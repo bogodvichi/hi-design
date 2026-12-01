@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GitBranchPicker } from '../../src/components/GitBranchPicker';
 import { I18nProvider } from '../../src/i18n';
@@ -101,6 +101,7 @@ describe('GitBranchPicker', () => {
     const onOpenCommit = vi.fn();
     const onPush = vi.fn();
     const onOpenMergeRequest = vi.fn();
+    const onStartLocalService = vi.fn();
     const onChange = vi.fn();
     const fetchMock = vi.fn(async () => Response.json({
       code: 0,
@@ -127,6 +128,7 @@ describe('GitBranchPicker', () => {
           onOpenCommit={onOpenCommit}
           onPush={onPush}
           onOpenMergeRequest={onOpenMergeRequest}
+          onStartLocalService={onStartLocalService}
           onChange={onChange}
         />
       </I18nProvider>,
@@ -144,11 +146,13 @@ describe('GitBranchPicker', () => {
       'git-branch-pull',
       'git-branch-push',
       'git-branch-merge-request',
+      'git-branch-start-service',
     ]);
     expect(screen.getByTestId('git-branch-pull')).toBeTruthy();
     expect(screen.getByTestId('git-branch-commit')).toBeTruthy();
     expect(screen.getByTestId('git-branch-push')).toBeTruthy();
     expect(screen.getByTestId('git-branch-merge-request')).toBeTruthy();
+    expect(screen.getByTestId('git-branch-start-service')).toBeTruthy();
     expect(screen.getByText('拉取更新 (pull)')).toBeTruthy();
 
     const hints = [
@@ -156,6 +160,7 @@ describe('GitBranchPicker', () => {
       ['git-branch-commit-hint', '仅提交任务成果物，不推送也不创建 MR'],
       ['git-branch-push-hint', '仅推送已提交的任务分支，不创建 MR'],
       ['git-branch-merge-request-hint', '确保任务分支已推送后创建 MR'],
+      ['git-branch-start-service-hint', '在任务服务运行目录启动本地开发服务进行调试'],
     ] as const;
     for (const [testId, hint] of hints) {
       const help = screen.getByTestId(testId);
@@ -174,6 +179,10 @@ describe('GitBranchPicker', () => {
     fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-merge-request'));
     expect(onOpenMergeRequest).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
+    fireEvent.click(screen.getByTestId('git-branch-start-service'));
+    expect(onStartLocalService).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-pull'));
@@ -253,6 +262,7 @@ describe('GitBranchPicker', () => {
       'git-branch-pull',
       'git-branch-push',
       'git-branch-merge-request',
+      'git-branch-start-service',
     ] as const;
     for (const testId of actionIds) {
       expect((screen.getByTestId(testId) as HTMLButtonElement).disabled).toBe(true);
@@ -319,6 +329,76 @@ describe('GitBranchPicker', () => {
       branch: 'release',
       gitRefId: '8a637433-a2a7-4bbe-9602-ab25cb838967',
     }));
+  });
+
+  it("hides the previous project's repositories while the new project loads", async () => {
+    let resolveTeamB!: (response: Response) => void;
+    const teamBResponse = new Promise<Response>((resolve) => {
+      resolveTeamB = resolve;
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
+      if (url === '/api/hdw/api/team/team-a/git-refs') {
+        return Response.json({
+          code: 0,
+          data: {
+            git_refs: [{
+              id: '17a848a4-025d-4399-a902-49149f6a9fa9',
+              git_url: 'https://example.com/team/a.git',
+              git_branch_name: 'team-a-main',
+            }],
+          },
+        });
+      }
+      if (url === '/api/hdw/api/team/team-b/git-refs') {
+        return teamBResponse;
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const renderPicker = (teamId: string) => (
+      <I18nProvider initial="zh-CN">
+        <GitBranchPicker
+          value={null}
+          teamId={teamId}
+          isTeamProject
+          onChange={vi.fn()}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(renderPicker('team-a'));
+
+    fireEvent.click(await screen.findByTestId('git-branch-trigger'));
+    expect(await screen.findByText('team-a-main')).toBeTruthy();
+
+    rerender(renderPicker('team-b'));
+
+    expect(screen.queryByText('team-a-main')).toBeNull();
+    expect(screen.getByText('仓库加载中')).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/hdw/api/team/team-b/git-refs',
+      expect.anything(),
+    );
+
+    await act(async () => {
+      resolveTeamB(Response.json({
+        code: 0,
+        data: {
+          git_refs: [{
+            id: '03294b2d-a41e-4904-a213-86dfae533f20',
+            git_url: 'https://example.com/team/b.git',
+            git_branch_name: 'team-b-main',
+          }],
+        },
+      }));
+    });
+
+    await waitFor(() => expect(screen.getByText('team-b-main')).toBeTruthy());
+    expect(screen.queryByText('team-a-main')).toBeNull();
   });
 
   it('allows reselecting the current branch and preserves its UUID ref id', async () => {

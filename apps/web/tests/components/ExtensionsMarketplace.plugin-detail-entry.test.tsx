@@ -1,12 +1,7 @@
 // @vitest-environment jsdom
 
-// Red spec for issue #5517: installed registry-backed plugin cards belong to
-// the full-page installed-extension detail route. Uninstalled Community cards
-// still use the existing install modal because they do not have an installed
-// record for PluginDetailView to load.
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { InstalledPluginRecordSchema } from '@open-design/contracts';
 
 import { ExtensionsMarketplace } from '../../src/components/PluginsView';
@@ -106,7 +101,7 @@ function MarketplaceRouteHarness() {
     return <PluginDetailView pluginId={route.pluginId} />;
   }
   if (route.kind === 'marketplace') return <MarketplaceView />;
-  return <ExtensionsMarketplace onCreatePlugin={vi.fn()} onUsePlugin={vi.fn()} />;
+  return <ExtensionsMarketplace onUsePlugin={vi.fn()} />;
 }
 
 function renderHarness() {
@@ -171,31 +166,13 @@ describe('ExtensionsMarketplace installed plugin detail entry', () => {
     expect(screen.queryByTestId('plugin-detail')).toBeNull();
   });
 
-  it('keeps an uninstalled Community card in a root-level install modal', async () => {
-    const { container } = renderHarness();
+  it('keeps the install action on the uninstalled Community card', async () => {
+    renderHarness();
 
-    fireEvent.click(
-      await screen.findByTestId(
-        'plugins-card-community:community/plugin-kit:1.0.0',
-      ),
-    );
-
-    const modal = await screen.findByTestId('plugins-available-details-modal');
+    const install = await screen.findByTestId('plugins-card-install-community:community/plugin-kit:1.0.0');
+    expect(install.textContent?.trim()).toBe('Install');
+    expect(install.closest('article')?.hasAttribute('tabindex')).toBe(false);
     expect(window.location.pathname).toBe('/plugins');
-    expect(screen.queryByTestId('plugin-detail')).toBeNull();
-    // The top-right account cluster is also portalled to <body>. Keeping the
-    // scrim inside the marketplace stacking context lets that cluster paint
-    // above the backdrop and escape its blur.
-    expect(modal.parentElement).toBe(document.body);
-    expect(
-      container.querySelector('[data-testid="plugins-available-details-modal"]'),
-    ).toBeNull();
-    expect(within(modal).getByText('Community Plugin Kit')).toBeTruthy();
-    expect(
-      within(modal).getByTestId(
-        'plugins-available-details-install-community/plugin-kit',
-      ),
-    ).toBeTruthy();
   });
 
   it('returns to the legacy marketplace when that was the detail source', async () => {

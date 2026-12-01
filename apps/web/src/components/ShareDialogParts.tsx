@@ -2,6 +2,7 @@ import { Button, DialogHeader, DialogTitle, Input } from '@open-design/component
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
+import { Icon } from './Icon';
 import { RemixIcon } from './RemixIcon';
 import { notifyToast } from './toast-context';
 import styles from './UnifiedShareDialog.module.css';
@@ -21,12 +22,13 @@ export function ShareDialogHeader({ title, onClose, closeDisabled }: {
   </DialogHeader>;
 }
 
-export function ShareLinkPanel({ url, hint, emptyHint, status, error }: {
+export function ShareLinkPanel({ url, hint, emptyHint, status, error, revokeAction }: {
   url?: string;
   hint: string;
-  emptyHint: string;
+  emptyHint?: string;
   status?: 'querying' | 'sharingToTeam' | 'generating';
   error?: string;
+  revokeAction?: { label: string; onClick: () => void };
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
@@ -55,10 +57,18 @@ export function ShareLinkPanel({ url, hint, emptyHint, status, error }: {
           <Input aria-label={t('share.linkLabel')} readOnly value={url} className={styles.linkInput} />
           <Button onClick={() => void copy()} className={styles.copyBtn}>{t(copied ? 'share.copied' : 'share.copyLink')}</Button>
         </div>
-        <a href={url} target="_blank" rel="noopener noreferrer" className={styles.openPreview}>
-          {t('share.openPreview')}
-          <RemixIcon name="external-link-line" size={14} />
-        </a>
-      </> : <p className={styles.linkHint}>{emptyHint}</p>}
+        <div className={styles.linkActions}>
+          <a href={url} target="_blank" rel="noopener noreferrer" className={styles.openPreview}>
+            {t('share.openPreview')}
+            <RemixIcon name="external-link-line" size={14} />
+          </a>
+          {revokeAction ? (
+            <button type="button" className={`${styles.openPreview} ${styles.revokeLink}`} onClick={revokeAction.onClick}>
+              {revokeAction.label}
+              <Icon name="unlink" size={14} aria-hidden />
+            </button>
+          ) : null}
+        </div>
+      </> : emptyHint ? <p className={styles.linkHint}>{emptyHint}</p> : null}
   </div>;
 }

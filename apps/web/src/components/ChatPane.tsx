@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { Button } from '@open-design/components';
 import { compactConversation } from '../state/projects';
 import {
@@ -51,8 +52,8 @@ import { useLiquidGlass } from '../hooks/useLiquidGlass';
 import { projectRawUrl } from '../providers/registry';
 import { appendResourceQuery } from '../collab/workspace-identity';
 import { useProjectCollabContext } from '../collab/collab-context';
-import { takeComposerSeedFor } from '../state/libraryHandoff';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
+import { TaskFileDeleteApproval } from './TaskFileDeleteApproval';
 import { splitOnQuestionForms } from '../artifacts/question-form';
 import { stripArtifact } from '../artifacts/strip';
 import type { TodoItem } from '../runtime/todos';
@@ -495,7 +496,7 @@ function ChatArtifactFallback({ kind }: { kind: ProjectFile['kind'] }) {
 }
 
 function chatArtifactIcon(kind: ProjectFile['kind']): IconName {
-  if (kind === 'html' || kind === 'code') return 'file-code';
+  if (kind === 'html' || kind === 'code' || kind === 'vue') return 'file-code';
   if (kind === 'image' || kind === 'sketch') return 'image';
   if (kind === 'video' || kind === 'audio') return 'play';
   if (kind === 'presentation') return 'present';
@@ -504,6 +505,7 @@ function chatArtifactIcon(kind: ProjectFile['kind']): IconName {
 
 function chatArtifactShortKind(kind: ProjectFile['kind']): string {
   if (kind === 'html') return 'HTML';
+  if (kind === 'vue') return 'VUE';
   if (kind === 'image') return 'IMG';
   if (kind === 'sketch') return 'SKETCH';
   if (kind === 'video') return 'VIDEO';
@@ -515,6 +517,7 @@ function chatArtifactShortKind(kind: ProjectFile['kind']): string {
 
 function chatArtifactKindLabel(kind: ProjectFile['kind'], t: TranslateFn): string {
   if (kind === 'html') return t('designFiles.kindHtml');
+  if (kind === 'vue') return t('designFiles.kindVue');
   if (kind === 'image') return t('designFiles.kindImage');
   if (kind === 'sketch') return t('designFiles.kindSketch');
   if (kind === 'video') return 'Video';
@@ -556,6 +559,9 @@ interface Props {
   // hides the empty-state starter cards, since a member cannot start a
   // conversation on someone else's shared project.
   viewerOnly?: boolean;
+  // A transient project-level lock (for example file materialization). Unlike
+  // `sendDisabled`, this also makes the composer editor non-editable.
+  inputDisabled?: boolean;
   queuedItems?: QueuedSendItem[];
   onRemoveQueuedSend?: (id: string) => void;
   onUpdateQueuedSend?: (id: string, update: QueuedSendUpdate) => void;
@@ -673,6 +679,8 @@ interface Props {
   onOpenSettings?: (section?: SettingsSection) => void;
   showByokRecoveryAction?: boolean;
   onSwitchToLocalCli?: () => void;
+  showByokPermissionRecoveryAction?: boolean;
+  onSwitchToByokForPermissionRecovery?: (failedAssistant: ChatMessage) => void;
   onOpenAmrSettings?: () => void;
   onSwitchToAmrAndRetry?: (failedAssistant: ChatMessage) => void;
   // PR #3157: Antigravity's `agy -p` can't complete OAuth on its own,
@@ -959,6 +967,7 @@ export function ChatPane({
   loading = false,
   sendDisabled = false,
   viewerOnly = false,
+  inputDisabled = false,
   queuedItems = [],
   error,
   errorSourceAssistantId,
@@ -1026,6 +1035,8 @@ export function ChatPane({
   onOpenSettings,
   showByokRecoveryAction = false,
   onSwitchToLocalCli,
+  showByokPermissionRecoveryAction = false,
+  onSwitchToByokForPermissionRecovery,
   onOpenAmrSettings,
   onSwitchToAmrAndRetry,
   onLaunchAntigravityOauth,
@@ -1140,6 +1151,7 @@ export function ChatPane({
   const logRef = useRef<HTMLDivElement | null>(null);
   const chatLogScrollIdleTimerRef = useRef<number | null>(null);
   const historyWrapRef = useRef<HTMLDivElement | null>(null);
+  const historyTriggerRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<ChatComposerHandle | null>(null);
   const composerSlotRef = useRef<HTMLDivElement | null>(null);
   const composerLayerRef = useRef<HTMLDivElement | null>(null);
@@ -1214,6 +1226,7 @@ export function ChatPane({
     onArtifactShare,
     onForkFromMessage,
     onShareToOpenDesign,
+    onUseByokForPermissionRecovery: onSwitchToByokForPermissionRecovery,
     onNextStepAiOptimize: onContinueBrandEnrichment,
     onNextStepContinueExtraction: onContinueBrandExtraction,
     onNextStepContinueAiExtraction: onContinueBrandAgentExtraction,
@@ -1228,6 +1241,7 @@ export function ChatPane({
     onArtifactShare,
     onForkFromMessage,
     onShareToOpenDesign,
+    onUseByokForPermissionRecovery: onSwitchToByokForPermissionRecovery,
     onNextStepAiOptimize: onContinueBrandEnrichment,
     onNextStepContinueExtraction: onContinueBrandExtraction,
     onNextStepContinueAiExtraction: onContinueBrandAgentExtraction,
@@ -1354,6 +1368,7 @@ export function ChatPane({
   ]);
   const [tab, setTab] = useState<Tab>('chat');
   const [showConvList, setShowConvList] = useState(false);
+  const [conversationToDelete, setConversationToDelete] = useState<Conversation | null>(null);
   const [conversationSearch, setConversationSearch] = useState('');
   const deferredConversationSearch = useDeferredValue(conversationSearch);
   const [scrolledFromBottom, setScrolledFromBottom] = useState(false);
@@ -1892,22 +1907,6 @@ export function ChatPane({
     lastDraftSignalNonceRef.current = composerDraftSignal.nonce;
     composerRef.current?.setDraft(composerDraftSignal.text);
   }, [composerDraftSignal]);
-
-  // Library "optimize design system" hand-off: when the user pushed selected
-  // assets into this project's design system from the Library, pre-fill the
-  // composer with the query + those assets (as attachment chips) so they only
-  // need to review and Send. Fires once, after the composer mounts for the
-  // routed conversation; re-checks on conversation change so an async-loaded
-  // composer still gets seeded. The seed is consumed (cleared) on apply.
-  const seededComposerSeedRef = useRef(false);
-  useEffect(() => {
-    if (seededComposerSeedRef.current) return;
-    if (!projectId || !composerRef.current) return;
-    const seed = takeComposerSeedFor(projectId);
-    if (!seed) return;
-    seededComposerSeedRef.current = true;
-    composerRef.current.restoreDraft({ text: seed.text, attachments: seed.attachments });
-  }, [projectId, activeConversationId]);
 
   useEffect(() => {
     if (!editingQueuedSendId) return;
@@ -2507,7 +2506,7 @@ export function ChatPane({
       onSkillsRefresh={onSkillsRefresh}
      sendDisabled={sendDisabled || compactBusy}
       nativeCompactAvailable={nativeCompactAvailable}
-      inputDisabled={viewerOnly}
+      inputDisabled={viewerOnly || inputDisabled}
       initialDraft={initialDraft}
       composerPlaceholder={composerPlaceholder}
       placeholderScenarios={composerPlaceholderScenarios}
@@ -2625,6 +2624,7 @@ export function ChatPane({
             variant="ghost"
             size="icon"
             className={`chat-session-trigger ${panelControls.button} od-tooltip`}
+            ref={historyTriggerRef}
             data-testid="conversation-history-trigger"
             title={historyTooltip}
             data-tooltip={historyTooltip}
@@ -2729,7 +2729,11 @@ export function ChatPane({
                         onSelectConversation(c.id);
                         setShowConvList(false);
                       }}
-                      onDelete={() => onDeleteConversation(c.id)}
+                      onDelete={() => {
+                        historyTriggerRef.current?.focus();
+                        setShowConvList(false);
+                        setConversationToDelete(c);
+                      }}
                       t={t}
                     />
                   ))
@@ -2740,6 +2744,19 @@ export function ChatPane({
         </div>
         {designFilesControl}
       </div>
+      {conversationToDelete ? <Modal alert
+        title={t('chat.deleteConversation')}
+        description={t('chat.deleteConversationConfirm', {
+          title: conversationToDelete.title || t('chat.untitledConversation'),
+        })}
+        cancelLabel={t('common.cancel')}
+        confirmLabel={t('common.delete')}
+        onCancel={() => setConversationToDelete(null)}
+        onConfirm={() => {
+          setConversationToDelete(null);
+          onDeleteConversation(conversationToDelete.id);
+        }}
+      /> : null}
       {tab === 'chat' ? (
         <>
           <div className={`chat-log-wrap${chatLogTray ? ' has-chat-log-tray' : ''}`}>
@@ -2864,6 +2881,8 @@ export function ChatPane({
                 errorCardOwnerId={errorCardOwnerId}
                 nextUserContentByAssistantId={nextUserContentByAssistantId}
                 assistantCallbacksRef={assistantCallbacksRef}
+                showByokPermissionRecoveryAction={showByokPermissionRecoveryAction}
+                onSwitchToByokForPermissionRecovery={onSwitchToByokForPermissionRecovery}
                 onBrandBrowserAssistConfirm={onBrandBrowserAssistConfirm}
                 onArtifactShare={onArtifactShare}
                 onToolboxAction={handleToolboxAction}
@@ -3231,6 +3250,10 @@ export function ChatPane({
                 }
               : undefined}
           />
+          {streaming && projectId && activeConversationId && !viewerOnly && (
+            <TaskFileDeleteApproval projectId={projectId} conversationId={activeConversationId}
+              onDeleted={onProjectFilesChange} />
+          )}
           <div
             className="chat-composer-slot"
             ref={composerSlotRef}
@@ -3274,6 +3297,9 @@ interface AssistantCallbacks {
   onArtifactShare: ((fileName: string) => void) | undefined;
   onForkFromMessage: ((message: ChatMessage) => void) | undefined;
   onShareToOpenDesign: ((assistantMessageId: string) => void) | undefined;
+  onUseByokForPermissionRecovery:
+    | ((failedAssistant: ChatMessage) => void)
+    | undefined;
   onNextStepAiOptimize: (() => void) | undefined;
   onNextStepContinueExtraction: (() => void) | undefined;
   onNextStepContinueAiExtraction: (() => void) | undefined;
@@ -3572,8 +3598,10 @@ function ChatRows({
   activeDesignSystem,
   hasActiveDesignSystem,
   errorCardOwnerId,
+  showByokPermissionRecoveryAction,
   nextUserContentByAssistantId,
   assistantCallbacksRef,
+  onSwitchToByokForPermissionRecovery,
   onBrandBrowserAssistConfirm,
   onArtifactShare,
   onToolboxAction,
@@ -3630,8 +3658,10 @@ function ChatRows({
   activeDesignSystem?: DesignSystemSummary | null;
   hasActiveDesignSystem: boolean;
   errorCardOwnerId: string | null;
+  showByokPermissionRecoveryAction?: boolean;
   nextUserContentByAssistantId: Map<string, string>;
   assistantCallbacksRef: MutableRefObject<AssistantCallbacks>;
+  onSwitchToByokForPermissionRecovery?: (failedAssistant: ChatMessage) => void;
   onBrandBrowserAssistConfirm?: BrandBrowserAssistConfirm;
   onArtifactShare?: (fileName: string) => void;
   onToolboxAction?: (id: DesignToolboxActionId) => void;
@@ -3798,6 +3828,15 @@ function ChatRows({
         showRole={assistantRoleByMessageId.get(m.id) ?? true}
         isLast={m.id === lastAssistantId}
         errorCardOwnerId={errorCardOwnerId}
+        showPermissionRecoveryHint={showByokPermissionRecoveryAction}
+        onUseByokForPermissionRecovery={
+          onSwitchToByokForPermissionRecovery
+            ? (failedAssistant) =>
+                assistantCallbacksRef.current.onUseByokForPermissionRecovery?.(
+                  failedAssistant,
+                )
+            : undefined
+        }
         nextUserContent={nextUserContentByAssistantId.get(m.id)}
         suppressDirectionForms={hasActiveDesignSystem}
         hasDesignSystemContext={hasActiveDesignSystem || !!activeDesignSystem}
@@ -4794,11 +4833,7 @@ function ConversationRow({
         title={t('chat.deleteConversation')}
         onClick={(e) => {
           e.stopPropagation();
-          if (
-            confirm(t('chat.deleteConversationConfirm', { title: displayTitle }))
-          ) {
-            onDelete();
-          }
+          onDelete();
         }}
       >
         <Icon name="close" size={12} />

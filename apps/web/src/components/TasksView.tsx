@@ -4,7 +4,7 @@
 
 
 import { FilterChip, FilterChipCount } from '@open-design/components';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AutomationEvolutionProposal,
   AutomationEvolutionProposalListResponse,
@@ -25,11 +25,6 @@ import type { SkillSummary } from '../types';
 type TranslateFn = ReturnType<typeof useT>;
 import { useAnalytics } from '../analytics/provider';
 import { trackAutomationsClick, trackPageView } from '../analytics/events';
-import {
-  NewAutomationModal,
-  type AutomationTemplate,
-  type AutomationTemplateKind,
-} from './NewAutomationModal';
 import { describeRoutineSchedule } from './routineScheduleLabels';
 import { useWorkspaceContext } from '../collab/useWorkspaceContext';
 import { listProjects } from '../state/projects';
@@ -51,11 +46,6 @@ type TemplateFilter =
   | 'release'
   | 'quality';
 
-type Modal =
-  | { kind: 'create'; template?: AutomationTemplate }
-  | { kind: 'edit'; routine: Routine }
-  | null;
-
 interface Props {
   projects?: ProjectSummary[];
   skills?: SkillSummary[];
@@ -63,6 +53,20 @@ interface Props {
   connectors?: ConnectorDetail[];
   connectorsLoading?: boolean;
 }
+
+type AutomationTemplateKind = 'routine' | 'orbit' | 'live-artifact';
+
+type AutomationTemplate = {
+  id: string;
+  category: string;
+  kind: AutomationTemplateKind;
+  icon: IconName;
+  title: string;
+  description: string;
+  prompt: string;
+  defaultName?: string;
+  skillId?: string | null;
+};
 
 function buildStaticTemplates(t: TranslateFn): ReadonlyArray<AutomationTemplate> {
   return [
@@ -442,15 +446,12 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [modal, setModal] = useState<Modal>(null);
   const [templateFilter, setTemplateFilter] = useState<TemplateFilter>('all');
   const [automationCatalog, setAutomationCatalog] = useState<ContractAutomationTemplate[]>([]);
   const [proposals, setProposals] = useState<AutomationEvolutionProposal[]>([]);
   const [proposalBusyId, setProposalBusyId] = useState<string | null>(null);
   const [crystallizingRunId, setCrystallizingRunId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [focusRoutineId, setFocusRoutineId] = useState<string | null>(null);
-  const routineRowRefs = useRef<Record<string, HTMLLIElement | null>>({});
   const [historyTick, setHistoryTick] = useState(0);
 
   const templates = useMemo(
@@ -531,13 +532,6 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
     [routines],
   );
 
-  useEffect(() => {
-    if (!focusRoutineId) return;
-    const node = routineRowRefs.current[focusRoutineId];
-    node?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    const timer = window.setTimeout(() => setFocusRoutineId(null), 4000);
-    return () => window.clearTimeout(timer);
-  }, [focusRoutineId, sortedRoutines]);
 
   const activeCount = sortedRoutines.filter((routine) => routine.enabled).length;
   const pausedCount = sortedRoutines.length - activeCount;
@@ -652,28 +646,6 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
     }
   };
 
-  const remove = async (id: string) => {
-    if (!window.confirm(t('automations.deleteConfirm')))
-      return;
-    setBusyId(id);
-    try {
-      const res = await fetch(`/api/routines/${id}`, {
-        method: 'DELETE',
-        ...(routineHeaders ? { headers: routineHeaders } : {}),
-      });
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}));
-        throw new Error(j.error || `delete failed: ${res.status}`);
-      }
-      if (expandedId === id) setExpandedId(null);
-      void refresh();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   return (
     <section className="automations-view" aria-labelledby="automations-title" data-testid="tasks-view">
       <header className="automations-hero">
@@ -692,18 +664,7 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
             <Metric label={t('automations.metricPaused')} value={pausedCount} />
             <Metric label={t('automations.metricTemplates')} value={templates.length} />
           </div>
-          <button
-            type="button"
-            className="automations-view__new"
-            onClick={() => {
-              fireClick('new_automation');
-              setModal({ kind: 'create' });
-            }}
-            data-testid="automations-new"
-          >
-            <Icon name="plus" size={14} />
-            <span>{t('automations.newAutomation')}</span>
-          </button>
+
         </div>
       </header>
 
@@ -719,13 +680,8 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
           {loading ? <span className="automations-section__meta">{t('automations.loading')}</span> : null}
         </div>
         {!loading && sortedRoutines.length === 0 ? (
-          <button
-            type="button"
+          <div
             className="automation-empty"
-            onClick={() => {
-              fireClick('new_automation');
-              setModal({ kind: 'create' });
-            }}
           >
             <span className="automation-empty__icon">
               <Icon name="plus" size={16} />
@@ -734,7 +690,7 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
               <strong>{t('automations.emptyTitle')}</strong>
               <span>{t('automations.emptyBody')}</span>
             </span>
-          </button>
+          </div>
         ) : null}
         {sortedRoutines.length > 0 ? (
           <ul className="automations-saved__list">
@@ -748,11 +704,7 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
               return (
                 <li
                   key={r.id}
-                  ref={(node) => {
-                    routineRowRefs.current[r.id] = node;
-                  }}
-                  data-testid={`automation-row-${r.id}`}
-                  className={`automation-row${r.enabled ? '' : ' is-paused'}${focusRoutineId === r.id ? ' is-focused' : ''}`}
+                  className={`automation-row${r.enabled ? '' : ' is-paused'}`}
                 >
                   <div className="automation-row__main">
                     <span className="automation-row__icon">
@@ -821,18 +773,7 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
                       <Icon name="history" size={14} />
                       <span>{isExpanded ? t('automations.hideHistory') : t('automations.history')}</span>
                     </button>
-                    <button
-                      type="button"
-                      className="automation-row__btn"
-                      onClick={() => {
-                        fireClick('edit');
-                        setModal({ kind: 'edit', routine: r });
-                      }}
-                      disabled={isBusy}
-                    >
-                      <Icon name="edit" size={14} />
-                      <span>{t('automations.edit')}</span>
-                    </button>
+
                     <button
                       type="button"
                       className="automation-row__btn"
@@ -844,19 +785,7 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
                     >
                       {r.enabled ? t('automations.pause') : t('automations.resume')}
                     </button>
-                    <button
-                      type="button"
-                      className="automation-row__btn automation-row__btn--danger"
-                      onClick={() => {
-                        fireClick('delete');
-                        remove(r.id);
-                      }}
-                      disabled={isBusy}
-                      aria-label={t('automations.deleteAria')}
-                      title={t('automations.deleteTitle')}
-                    >
-                      <Icon name="trash" size={14} />
-                    </button>
+
                   </div>
                   {isExpanded ? (
                     <AutomationRunHistory
@@ -1000,14 +929,9 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
         ) : null}
         <div className="automations-templates__grid" key={templateFilter}>
           {filteredTemplates.map((template) => (
-            <button
+            <div
               key={template.id}
-              type="button"
               className={`automation-template-card is-${template.kind}`}
-              onClick={() => {
-                fireClick('type_card', { template_kind: template.kind });
-                setModal({ kind: 'create', template });
-              }}
             >
               <span className="automation-template-card__icon" aria-hidden="true">
                 <Icon name={template.icon} size={16} />
@@ -1021,38 +945,12 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
                 {template.description ? (
                   <span className="automation-template-card__desc">{template.description}</span>
                 ) : null}
-                <span className="automation-template-card__cta">
-                  {t('automations.useTemplate')}
-                  <Icon name="chevron-right" size={14} />
-                </span>
               </span>
-            </button>
+            </div>
           ))}
         </div>
       </section>
 
-      <NewAutomationModal
-        open={modal !== null}
-        initial={
-          modal?.kind === 'edit'
-            ? { routine: modal.routine }
-            : modal?.kind === 'create' && modal.template
-              ? { template: modal.template }
-              : null
-        }
-        templates={templates}
-        projects={projects}
-        skills={skills}
-        connectors={connectors}
-        onClose={() => setModal(null)}
-        onSaved={(routine) => {
-          void (async () => {
-            await refresh();
-            setExpandedId(routine.id);
-            setFocusRoutineId(routine.id);
-          })();
-        }}
-      />
     </section>
   );
 }

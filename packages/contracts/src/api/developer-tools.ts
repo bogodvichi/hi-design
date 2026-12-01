@@ -9,6 +9,15 @@ export interface PreviewLaunchConfig {
   path?: string;
 }
 
+export interface BuildRecipe {
+  /** Task-relative working directory for both previously verified commands. */
+  cwd: string;
+  buildCommand: string;
+  verifyCommand: string;
+  /** Additional export configuration files relative to cwd. */
+  configFiles?: string[];
+}
+
 export interface CompiledArtifactBuild {
   id: string;
   status: 'building' | 'ready' | 'failed' | 'stale';
@@ -51,7 +60,7 @@ export type DeveloperToolsAction = (
   | { action: 'attach-preview'; url: string }
   | { action: 'start'; config: PreviewLaunchConfig }
   | { action: 'stop' | 'restart'; instanceId?: string }
-  | { action: 'build-complete'; file: string; buildId: string; sourceFile?: string }
+  | { action: 'build-complete'; file: string; buildId: string; sourceFile?: string; recipe?: BuildRecipe }
   | { action: 'build-failed'; buildId: string; error: string }
 ) & { runId?: string };
 

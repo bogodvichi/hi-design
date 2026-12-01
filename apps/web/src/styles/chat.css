@@ -1235,19 +1235,19 @@
     0 1px 2px color-mix(in srgb, var(--text) 6%, transparent),
     0 0 0 1px color-mix(in srgb, var(--accent) 6%, transparent);
 }
-.composer.composer-readonly .composer-shell,
-.composer.composer-readonly .composer-input-wrap {
+:is(.composer, .home-hero__composer-card).composer-readonly .composer-shell,
+:is(.composer, .home-hero__composer-card).composer-readonly .composer-input-wrap {
   background: color-mix(in srgb, var(--bg-fill-tertiary) 86%, var(--bg-subtle));
 }
-.composer.composer-readonly .composer-input-wrap:focus-within {
+:is(.composer, .home-hero__composer-card).composer-readonly .composer-input-wrap:focus-within {
   border-color: transparent;
 }
-.composer.composer-readonly .composer-editable {
+:is(.composer, .home-hero__composer-card).composer-readonly .composer-editable {
   cursor: not-allowed;
   color: var(--text-muted);
   caret-color: transparent;
 }
-.composer.composer-readonly .composer-input-placeholder {
+:is(.composer, .home-hero__composer-card).composer-readonly .composer-input-placeholder {
   right: 9px;
   max-width: none;
   overflow: visible;
@@ -1256,6 +1256,20 @@
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text-soft);
+}
+.composer-input-editor.composer-input--busy .composer-input-busy {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin: -8px -9px 6px;
+  padding: 8px 9px;
+  background: color-mix(in srgb, var(--bg-fill-tertiary) 96%, transparent);
+  color: var(--text-soft);
+  font-size: 13px;
+  line-height: 1.6;
+  pointer-events: none;
+  user-select: none;
+  overflow-wrap: anywhere;
 }
 /* Design-system picker row at the top of the composer card (moved out of
    the former chrome header). A full-bleed hairline divider separates it

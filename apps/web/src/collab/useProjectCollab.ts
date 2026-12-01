@@ -503,7 +503,8 @@ export function useProjectCollab(
   }
   // A repository-backed owner still needs one on-open HDW sync after the first
   // status answer: materialize takes HDW precedence, then daemon settlement can
-  // align the managed feature/hd_* baseline. It is not the member version loop.
+  // align the managed detached task worktree baseline. It is not the member
+  // version loop.
   const ownerOpenSyncRef = useRef({ scopeKey: null as string | null, completed: false });
   if (ownerOpenSyncRef.current.scopeKey !== projectKey) {
     ownerOpenSyncRef.current = { scopeKey: projectKey, completed: false };

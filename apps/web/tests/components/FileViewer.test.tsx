@@ -1423,6 +1423,34 @@ describe('FileViewer toolbar layout', () => {
     }
   });
 
+  it('opens a registered compiled Vue page through the source editor', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    const fileName = 'preview-dist/index.html';
+    const file = baseFile({ name: fileName, path: fileName, kind: 'html', mime: 'text/html' });
+    const html = '<!doctype html><html><body><div id="app"></div><script>boot()</script></body></html>';
+    const build = vi.fn((_method?: string, _body?: RequestInit['body']) => Response.json({
+      html: html.replace('<div id="app"></div>', '<main data-od-page-pilot="vabc-0">Edit me</main>'),
+      entryFile: 'source/index.html', entrySource: '<!doctype html><div id="app"></div>',
+      instrumentedHtml: true, components: [], stylesheets: [],
+    }));
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/page-pilot/vue')) return build(init?.method, init?.body);
+      if (String(input).includes(`/raw/${fileName}`)) return new Response(html, { headers: { 'Content-Type': 'text/html' } });
+      return Response.json({ files: [], deployments: [] });
+    }));
+    render(<FileViewer projectId="compiled-toolbar" projectKind="prototype" file={file} liveHtml={html} />);
+
+    const editor = screen.getByRole('button', { name: 'In-place editing' });
+    fireEvent.click(editor);
+    const frame = await screen.findByTestId('page-pilot-runtime-frame');
+    expect(frame.getAttribute('srcdoc')).toContain('data-od-page-pilot="vabc-0"');
+    expect(editor).toHaveAttribute('aria-pressed', 'true');
+    expect(build).toHaveBeenCalledWith('POST', JSON.stringify({ file: fileName }));
+  });
+
   it('keeps workspace HTML actions in place while the file and its comment count arrive', async () => {
     const context = teamWorkspaceContext();
     const file = baseFile({ name: 'loading-toolbar.html', path: 'loading-toolbar.html', mime: 'text/html', kind: 'html' });
@@ -3703,7 +3731,7 @@ describe('FileViewer SVG artifacts', () => {
     // session is acknowledged (the prior fix tore down here and lost the edit).
     fireEvent.click(toggle);
     await waitFor(() => {
-      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', commit: true }, '*');
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', id: 'copy', commit: true }, '*');
     });
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
 
@@ -3839,7 +3867,7 @@ describe('FileViewer SVG artifacts', () => {
 
     fireEvent.click(toggle);
     await waitFor(() => {
-      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', commit: true }, '*');
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', id: 'copy', commit: true }, '*');
     });
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {

@@ -1028,12 +1028,6 @@
   padding: 0;
   border: 0;
 }
-.image-export-format-field legend {
-  margin-bottom: 10px;
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
-}
 .image-export-format-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

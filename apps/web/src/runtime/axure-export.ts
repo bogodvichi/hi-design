@@ -10,10 +10,14 @@
 //    以 data/document.js 为模板注入生成的站点地图；
 // 6. buildZip 生成 Blob，triggerDownload 下载。
 
+import { renderPreviewArchive, type PreviewArchiveNavigation } from '@open-design/components';
 import { buildZip, type ZipEntry } from './zip';
+import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { fetchProjectFiles, fetchProjectFileText, fetchProjectFileBase64 } from '../providers/registry';
 import type { ProjectFile } from '../types';
 import { triggerDownload } from './exports';
+import { readZipEntries } from './zip-reader';
+import { exportProjectAsHtmlReviewZip } from './uedro-html-review-export';
 // 构建时生成的骨架文件清单（相对 axure-prototype/ 的路径列表）。
 import skeletonManifest from '../../public/axure-prototype/skeleton-manifest.json';
 
@@ -31,6 +35,7 @@ export interface AxureExportOptions {
   projectName?: string;
   onProgress?: (done: number, total: number) => void;
   returnBlob?: boolean;
+  interactionReview?: { entryFile?: string | null; workspaceContext?: WorkspaceCollabContext | null };
 }
 
 export type AxureExportResult =
@@ -100,7 +105,7 @@ interface PageInfo {
 }
 
 function buildPageTree(
-  htmlFiles: ProjectFile[],
+  htmlFiles: Array<Pick<ProjectFile, 'name' | 'path'>>,
   usedIds: Set<string>,
 ): { nodes: AxurePageNode[]; pages: PageInfo[] } {
   const pages: PageInfo[] = [];
@@ -406,22 +411,35 @@ function resolveWebResourcePath(ref: string, filePath: string): string {
 
 // 重写 HTML body 内容中的所有资源引用路径，使其指向 webresources/ 目录。
 // 处理：src="..."、href="..."、srcset="..."、CSS url(...)、poster="..."。
-function rewriteResourcePaths(html: string, filePath: string): string {
+function rewriteResourcePaths(html: string, filePath: string,
+  reviewResolve?: (ref: string) => string,
+): string {
   let result = html;
+  const resolve = reviewResolve ?? ((ref: string) => resolveWebResourcePath(ref, filePath));
 
   // src="..." 和 href="..." 和 poster="..." 属性（单引号或双引号）
   result = result.replace(/(\b(?:src|href|poster)\s*=\s*)(["'])([^"']*)\2/gi, (_m, prefix: string, _q: string, val: string) => {
-    return `${prefix}"${resolveWebResourcePath(val, filePath)}"`;
+    const resolved = resolve(val);
+    if (reviewResolve) return resolved === val ? _m : `${prefix}${_q}${resolved}${_q}`;
+    return `${prefix}"${resolved}"`;
   });
 
   // srcset="url1 1x, url2 2x" — 逐个 URL 重写
   result = result.replace(/(\bsrcset\s*=\s*)(["'])([^"']*)\2/gi, (_m, prefix: string, _q: string, val: string) => {
+    if (reviewResolve) {
+      const rewritten = val.replace(/(^|,)\s*(data:[^\s]+|[^\s,]+)([^,]*)/gi,
+        (match: string, separator: string, ref: string, descriptor: string) => {
+          const target = resolve(ref);
+          return target === ref ? match : `${separator} ${target}${descriptor}`;
+        });
+      return `${prefix}${_q}${rewritten}${_q}`;
+    }
     const rewritten = val.split(',').map((pair: string) => {
       const parts = pair.trim().split(/\s+/);
       if (parts.length === 0) return pair;
       const first = parts[0];
       if (first === undefined) return pair;
-      parts[0] = resolveWebResourcePath(first, filePath);
+      parts[0] = resolve(first);
       return parts.join(' ');
     }).join(', ');
     return `${prefix}"${rewritten}"`;
@@ -431,35 +449,122 @@ function rewriteResourcePaths(html: string, filePath: string): string {
   // 仅处理带文件后缀的资源路径（如 url(../images/logo.png)），
   // 跳过 SVG 引用（url(#gradientId)）、CSS 变量等无后缀值。
   result = result.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (m: string, _q: string, val: string) => {
-    if (!/\.[a-z0-9]+$/i.test(val.trim())) return m;
-    return `url(${resolveWebResourcePath(val, filePath)})`;
+    if (!reviewResolve && !/\.[a-z0-9]+$/i.test(val.trim())) return m;
+    const resolved = resolve(val);
+    if (reviewResolve) return resolved === val ? m : `url(${_q}${resolved}${_q})`;
+    return `url(${resolved})`;
   });
 
   return result;
 }
 
-export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise<AxureExportResult> {
-  const { projectId, title } = opts;
-  let files: ProjectFile[];
+const reviewPath = (path: string) => path.split('/').map(part =>
+  encodeURIComponent(part).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16)}`)).join('/');
+
+function interactionReviewNavigation(nodes: AxurePageNode[], initialUrl: string | undefined): PreviewArchiveNavigation {
+  const files: PreviewArchiveNavigation['files'][number][] = [];
+  const directory: PreviewArchiveNavigation['overview']['directory'] = [];
+  function add(branch: AxurePageNode[], parentId: string | null) {
+    for (const node of branch) {
+      if (node.children) {
+        const id = `folder-${directory.length}`;
+        directory.push({ id, parentId, name: node.pageName, kind: 'folder' });
+        add(node.children, id);
+      } else {
+        directory.push({ id: node.id, parentId, kind: 'reference' });
+        files.push({ referenceId: node.id, name: node.pageName, filePath: node.url, url: node.url, home: node.url === initialUrl });
+      }
+    }
+  }
+  add(nodes, null);
+  return { files, overview: { directory } };
+}
+
+function interactionResourcePath(ref: string, source: string, targets: ReadonlyMap<string, string>): string {
+  if (!ref.trim() || /^(?:[a-z][a-z0-9+.-]*:|\/\/|[#?])/i.test(ref.trim())) return ref;
   try {
-    files = await fetchProjectFiles(projectId);
+    const url = new URL(ref, `https://review.invalid/${reviewPath(source)}`);
+    const path = url.pathname.slice(1).split('/').map(decodeURIComponent).join('/');
+    const target = targets.get(path) ?? path;
+    if (target === path && !ref.trim().startsWith('/')) return ref;
+    const from = source.split('/').slice(0, -1);
+    const to = target.split('/');
+    while (from.length && from[0] === to[0]) {
+      from.shift();
+      to.shift();
+    }
+    return `${from.length ? '../'.repeat(from.length) : './'}${reviewPath(to.join('/'))}${url.search}${url.hash}`;
+  } catch {
+    return ref;
+  }
+}
+
+export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise<AxureExportResult> {
+  const { projectId, title, interactionReview } = opts;
+  let files: ProjectFile[] = [];
+  let reviewFiles: Map<string, Uint8Array> | undefined;
+  try {
+    if (interactionReview) {
+      const archive = await exportProjectAsHtmlReviewZip({ projectId, ...interactionReview, format: 'interaction-review' });
+      if (!archive.ok) return archive;
+      reviewFiles = await readZipEntries(archive.blob);
+    } else {
+      files = await fetchProjectFiles(projectId);
+    }
   } catch (err) {
     return { ok: false, error: `拉取任务文件失败：${String(err)}` };
   }
 
-  const htmlFiles = files.filter(isHtmlPage);
+  const htmlFiles = reviewFiles
+    ? [...reviewFiles.keys()].filter(path => !path.startsWith('.') && HTML_FILE_EXTS.test(path)).map(path => ({ path, name: path }))
+    : files.filter(isHtmlPage);
   if (htmlFiles.length === 0) {
-    return { ok: false, error: '当前任务没有 HTML 文件，无法生成 Axure 交互稿。' };
+    return { ok: false, error: interactionReview
+      ? '当前任务没有 HTML 文件，无法生成交互评审稿。'
+      : '当前任务没有 HTML 文件，无法生成 Axure 交互稿。' };
   }
 
   const usedIds = new Set<string>();
   const { nodes: pageNodes, pages } = buildPageTree(htmlFiles, usedIds);
-  const docName = title?.trim() || 'Axure RP HTML 交互稿';
+  const docName = title?.trim() || (interactionReview ? '交互评审稿' : 'Axure RP HTML 交互稿');
 
   const entries: ZipEntry[] = [];
+  const decoder = new TextDecoder();
+  const reviewTargets = new Map<string, string>();
+  if (interactionReview && reviewFiles) {
+    const names = new Set(['index', 'start']);
+    for (const page of pages) {
+      const basename = page.filePath.split('/').pop()!;
+      const key = basename.replace(HTML_FILE_EXTS, '').toLowerCase();
+      let target = page.filePath;
+      if (names.has(key)) {
+        const dir = page.filePath.slice(0, -basename.length);
+        target = dir + basename.replace(HTML_FILE_EXTS, '-review.html');
+        while (reviewFiles.has(target) || names.has(target.slice(dir.length, -5).toLowerCase())) {
+          target = target.slice(0, -5) + '-review.html';
+        }
+      }
+      names.add(target.split('/').pop()!.replace(HTML_FILE_EXTS, '').toLowerCase());
+      reviewTargets.set(page.filePath, target);
+      page.node.url = 'webresources/' + reviewPath(target);
+    }
+    const selected = pages.find(page => page.filePath === interactionReview.entryFile)
+      ?? pages.find(page => /^index\.html?$/i.test(page.filePath));
+    const urls = (selected ? [selected, ...pages.filter(page => page !== selected)] : pages).map(page => page.node.url);
+    const [playerTemplate, css] = await Promise.all([
+      fetchTextOrNull(`${SKELETON_BASE}/interaction-player.html`),
+      urls.length > 1 ? fetchTextOrNull('/review-navigation.css') : null,
+    ]);
+    if (!playerTemplate) return { ok: false, error: '无法加载交互评审页面模板' };
+    if (urls.length > 1 && !css) return { ok: false, error: '无法加载评审导航样式' };
+    const player = playerTemplate.replace('/* REVIEW_PAGE_URLS */ []', () => JSON.stringify(urls).replace(/</g, '\\u003c'));
+    const data = interactionReviewNavigation(pageNodes, urls[0]);
+    const entry = renderPreviewArchive({ title: docName, data, sidebarStyles: css ?? '', player });
+    entries.push({ path: 'index.html', content: entry }, { path: 'start.html', content: entry });
+  }
 
   // 拉取骨架全部资源（Axure RP 运行时 + CSS + 图片等）。
-  const skeletonFiles = (skeletonManifest as string[]).filter(isSkeletonAsset);
+  const skeletonFiles = interactionReview ? [] : (skeletonManifest as string[]).filter(isSkeletonAsset);
   for (const rel of skeletonFiles) {
     const url = `${SKELETON_BASE}/${rel}`;
     if (BINARY_FILE_EXTS.test(rel)) {
@@ -473,6 +578,7 @@ export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise
 
   // document.js 作为模板拉取后，用标记替换法注入生成的 PAGES 数组。
   const documentTemplate = await fetchTextOrNull(`${SKELETON_BASE}/data/document.js`);
+  if (interactionReview && !documentTemplate) return { ok: false, error: '无法加载交互评审稿件目录模板' };
   if (documentTemplate != null) {
     entries.push({ path: 'data/document.js', content: injectPagesIntoDocument(documentTemplate, pageNodes, docName) });
   }
@@ -484,13 +590,22 @@ export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise
   // 非页面文件按原始路径放入 webresources/<path>，使重写后的引用可解析。
   const pageFileSet = new Set(pages.map((pg) => pg.filePath));
   const nonHtmlFiles = files.filter((f) => f.type !== 'dir' && !pageFileSet.has(f.path || f.name));
-  const total = pages.length + nonHtmlFiles.length;
+  const total = reviewFiles?.size ?? pages.length + nonHtmlFiles.length;
   let done = 0;
   for (const pg of pages) {
     // 拉取 HTML 文件原始内容，保留原始 HTML 不变，
     // 只注入 Axure 运行时代码，原始样式和脚本全部保留。
-    const rawHtml = await fetchProjectFileText(projectId, pg.filePath);
+    if (reviewFiles) {
+      const rawHtml = decoder.decode(reviewFiles.get(pg.filePath)!);
+      const content = rewriteResourcePaths(rawHtml, pg.filePath,
+        ref => interactionResourcePath(ref, pg.filePath, reviewTargets));
+      entries.push({ path: 'webresources/' + reviewTargets.get(pg.filePath), content });
+      done += 1;
+      opts.onProgress?.(done, total);
+      continue;
+    }
     // 重写原始 HTML 中所有资源引用路径为 webresources/
+    const rawHtml = await fetchProjectFileText(projectId, pg.filePath);
     const rewrittenHtml = rewriteResourcePaths(rawHtml ?? '', pg.filePath);
     // 在原始 HTML 基础上注入 Axure 运行时（不拆解原始结构）
     entries.push({ path: `${pg.slug}.html`, content: injectAxureRuntimeIntoHtml(rewrittenHtml, pg.slug, pg.pageName) });
@@ -500,6 +615,17 @@ export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise
     entries.push({ path: `files/${pg.slug}/styles.css`, content: '' });
     done += 1;
     opts.onProgress?.(done, total);
+  }
+  if (reviewFiles) {
+    for (const [path, bytes] of reviewFiles) {
+      if (pageFileSet.has(path)) continue;
+      const content = /\.css$/i.test(path)
+        ? rewriteResourcePaths(decoder.decode(bytes), path, ref => interactionResourcePath(ref, path, reviewTargets))
+        : bytes;
+      entries.push({ path: 'webresources/' + path, content });
+      done += 1;
+      opts.onProgress?.(done, total);
+    }
   }
   for (const file of nonHtmlFiles) {
     const p = file.path || file.name;
@@ -524,7 +650,7 @@ export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise
     rawName
       .replace(/[/\\:*?"<>|]/g, '')
       .replace(/\s+/g, ' ')
-      .trim() || 'axure-prototype';
+      .trim() || (interactionReview ? '交互评审稿' : 'axure-prototype');
   if (opts.returnBlob) {
     return { ok: true, pageCount: pages.length, blob, zipName };
   }

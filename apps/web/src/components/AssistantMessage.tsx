@@ -393,6 +393,11 @@ interface Props {
   // top-level error card; that message's per-message error pill is suppressed
   // to avoid duplication. Other messages keep their error pill.
   errorCardOwnerId?: string | null;
+  // Permission-denied turns are not run failures: the CLI settled with
+  // narration but could not perform its tool call. The parent controls whether
+  // the local-CLI project should surface the BYOK OpenCode recovery hint.
+  showPermissionRecoveryHint?: boolean;
+  onUseByokForPermissionRecovery?: (failedAssistant: ChatMessage) => void;
   // The user message that immediately follows this assistant turn, if any.
   // Structured form replies are parsed back into the inline answered summary.
   nextUserContent?: string;
@@ -458,6 +463,7 @@ const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
   'showRole',
   'isLast',
   'errorCardOwnerId',
+  'showPermissionRecoveryHint',
   'nextUserContent',
   'questionFormSubmitDisabled',
   'forking',
@@ -530,6 +536,8 @@ function AssistantMessageImpl({
   showRole = true,
   isLast,
   errorCardOwnerId = null,
+  showPermissionRecoveryHint = false,
+  onUseByokForPermissionRecovery,
   nextUserContent,
   onSubmitQuestionForm,
   questionFormSubmitDisabled = false,
@@ -779,6 +787,8 @@ function AssistantMessageImpl({
       (latestFileWriteFailed(events) || latestToolPermissionDenied(events)),
     [streaming, message.runStatus, message.endedAt, message.strategyTaskDelivered, message.resultDeliveryState, events],
   );
+  const toolPermissionIncomplete =
+    fileWriteIncomplete && latestToolPermissionDenied(events);
   const isBrandBrowserAssistMessage =
     isBrandExtractionNextStepVariant(nextStepVariant) &&
     (message.content.includes('<od-card type="brand-browser-assist"') ||
@@ -901,7 +911,7 @@ function AssistantMessageImpl({
       : message.runStatus === "failed" || (!message.runStatus && events.some((e) => e.kind === "status" && e.label === "error"))
         ? t("critiqueTheater.failedHeading")
         : fileWriteIncomplete
-          ? t(latestToolPermissionDenied(events) ? "assistant.permissionIncompleteLabel" : "assistant.fileWriteIncompleteLabel")
+          ? t(toolPermissionIncomplete ? "assistant.permissionIncompleteLabel" : "assistant.fileWriteIncompleteLabel")
           : hasResultDeliveryFailure
             ? t("critiqueTheater.failedHeading")
             : hasEmptyResponse
@@ -990,6 +1000,20 @@ function AssistantMessageImpl({
             onThinkingLinkClick={thinkingLinkClick}
             renderNarration={renderProse}
           />
+        ) : null}
+        {toolPermissionIncomplete && showPermissionRecoveryHint ? (
+          <div className={styles.permissionRecoveryNotice} role="status">
+            <span>{t("assistant.permissionIncompleteByokHint")}</span>
+            {onUseByokForPermissionRecovery ? (
+              <button
+                type="button"
+                className={styles.permissionRecoveryAction}
+              onClick={() => onUseByokForPermissionRecovery?.(message)}
+              >
+                {t("assistant.permissionIncompleteUseByok")}
+              </button>
+            ) : null}
+          </div>
         ) : null}
         {contentBlocks.map((b, i) => {
           if (b.kind === "text") return renderProse(b.text, streaming && i === lastTextBlockIndex, i);
@@ -2372,7 +2396,7 @@ function kindIconName(
   if (kind === "html") return "file-code";
   if (kind === "image") return "image";
   if (kind === "sketch") return "pencil";
-  if (kind === "code") return "file-code";
+  if (kind === "code" || kind === "vue") return "file-code";
   return "file";
 }
 

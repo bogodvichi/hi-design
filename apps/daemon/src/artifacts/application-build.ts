@@ -125,7 +125,7 @@ export async function verifyApplicationBuildBytes(taskRoot: string, name: string
   }
 }
 
-async function processStep(command: string, args: string[], cwd: string, signal: AbortSignal): Promise<void> {
+export async function runApplicationBuildStep(command: string, args: string[], cwd: string, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   // Build tools never inherit the daemon's API credentials or runtime authority.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -177,17 +177,17 @@ async function compile({ cwd, outDir, signal, toolchainRoot }: { cwd: string; ou
     const invocation = npmLock ? createCommandInvocation({ command: 'npm', args: installArgs })
       : createPackageManagerInvocation(installArgs);
     await writeFile(installing, 'pending');
-    try { await processStep(invocation.command, invocation.args, cwd, signal); }
+    try { await runApplicationBuildStep(invocation.command, invocation.args, cwd, signal); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       const kind = npmLock ? 'npm' : 'pnpm';
       const manager = await ensureApplicationPackageManager(kind, toolchainRoot, signal);
-      await processStep(process.execPath, [manager, ...installArgs], cwd, signal);
+      await runApplicationBuildStep(process.execPath, [manager, ...installArgs], cwd, signal);
     }
     await rm(installing, { force: true });
     vite = await resolveVite();
   }
-  await processStep(process.execPath, [vite, 'build', '--outDir', outDir, '--emptyOutDir', '--base', './'], cwd, signal);
+  await runApplicationBuildStep(process.execPath, [vite, 'build', '--outDir', outDir, '--emptyOutDir', '--base', './'], cwd, signal);
 }
 
 function waitFor(work: Work, signal?: AbortSignal): Promise<string> {

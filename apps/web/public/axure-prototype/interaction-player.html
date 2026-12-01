@@ -1,0 +1,54 @@
+<!-- 羽点的交互评审查看器通过这些节点定位批注区域及隐藏播放器控件。 -->
+<div id="interfaceControlFrameCloseContainer" hidden></div>
+<div id="inspectControlFrameHeaderContainer" hidden></div>
+<script>
+  (function () {
+    var paths = /* REVIEW_PAGE_URLS */ [];
+    var frame = document.getElementById('mainFrame');
+    var activePath;
+    var pages = paths.map(function (path) {
+      var url = new URL(path, location.href);
+      return { path: path, url: url, key: decodeURIComponent(url.pathname.split('/').pop()).replace(/\.html?$/i, '') };
+    });
+    function setPage(page) {
+      var hash = new URLSearchParams(location.hash.slice(1));
+      if (hash.get('p') !== page.key) {
+        hash.set('p', page.key);
+        var nextHash = '#' + hash.toString().replace(/\+/g, '%20');
+        try { history.replaceState(null, '', nextHash); }
+        catch (error) { location.replace(nextHash); }
+      }
+      frame.dispatchEvent(new CustomEvent('review-page-change', { detail: page.path }));
+    }
+    function navigate(page) {
+      if (activePath !== page.path) {
+        activePath = page.path;
+        frame.src = page.path;
+      }
+      setPage(page);
+    }
+    window.reviewPlayer = { navigate: function (path) {
+      var page = pages.find(function (item) { return item.path === path; });
+      if (page) navigate(page);
+    } };
+    function navigateHash() {
+      var key = new URLSearchParams(location.hash.slice(1)).get('p');
+      var page = pages.find(function (item) { return item.key === key; });
+      if (page) navigate(page);
+      return Boolean(page);
+    }
+    window.addEventListener('hashchange', navigateHash);
+    frame.addEventListener('load', function () {
+      try {
+        var current = frame.contentWindow.location.pathname;
+        var page = pages.find(function (item) { return item.url.pathname === current; });
+        activePath = page && page.path;
+        if (page) setPage(page);
+      } catch (error) {
+        // The artifact may link to an external origin.
+        activePath = undefined;
+      }
+    });
+    if (!navigateHash() && pages.length) navigate(pages[0]);
+  })();
+</script>

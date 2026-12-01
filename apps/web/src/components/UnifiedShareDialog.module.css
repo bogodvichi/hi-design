@@ -253,6 +253,14 @@
   background: #4d90f7;
 }
 
+.linkActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 16px;
+}
+
 .openPreview {
   display: inline-flex;
   align-items: center;
@@ -265,6 +273,25 @@
 
 .openPreview:hover {
   text-decoration: underline;
+}
+
+.openPreview.revokeLink {
+  height: auto;
+  padding: 0;
+  border: 0;
+  color: var(--text-muted);
+  font-weight: inherit;
+  line-height: inherit;
+}
+
+.openPreview.revokeLink:is(:hover, :active, :focus-visible):not(:disabled) {
+  background: transparent;
+  transform: none;
+}
+
+.openPreview.revokeLink:focus-visible {
+  outline: 2px solid var(--selected);
+  outline-offset: 2px;
 }
 
 .placeholder {

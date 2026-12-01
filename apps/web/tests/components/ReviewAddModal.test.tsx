@@ -38,6 +38,8 @@ import { resolveUedroLaunchUrl } from '../../src/components/uedroLaunch';
 import { exportProjectAsAxureZip } from '../../src/runtime/axure-export';
 import { exportProjectAsHtmlReviewZip } from '../../src/runtime/uedro-html-review-export';
 
+const overviewReviewBindingPath = '/api/hik/uedro/workspaces/review-workspace/overview-review';
+
 function chooseSubtype(label: string) {
   fireEvent.click(screen.getByRole('combobox', { name: /^评审子类型:/ }));
   fireEvent.click(screen.getByRole('option', { name: label }));
@@ -51,19 +53,95 @@ afterEach(() => {
 });
 
 describe('review creation', () => {
-  it('submits the selected 羽点 template with the linked IRDMS project when the binding arrives after opening', async () => {
+  it('disables both overview update modes when only an unrelated review exists', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === overviewReviewBindingPath) return Response.json({ uedroReviewId: null });
+      if (url.endsWith('/reviewList')) return Response.json({
+        ok: true, data: [{ reviewId: 'unrelated', reviewType: 12, endStatus: 0 }],
+      });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<I18nProvider initial="zh-CN">
+      <ReviewAddModal open onClose={() => {}} overviewWorkspaceId="review-workspace" />
+    </I18nProvider>);
+
+    expect(screen.getByRole('radio', { name: '更新评审稿' })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: '更新评审信息' })).toBeDisabled();
+    expect(await screen.findByText('当前成果总览还没有评审单，只能新建评审')).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '新建评审' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '新建评审' })).toBeEnabled();
+    expect(screen.getByRole('radio', { name: '更新评审稿' })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: '更新评审信息' })).toBeDisabled();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([overviewReviewBindingPath]);
+  });
+
+  it('loads the bound overview review directly and applies the shared update rules to it', async () => {
+    const activeReview = { reviewId: 'active', reviewName: 'Active review', reviewType: 12, endStatus: 0 };
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === overviewReviewBindingPath) return Response.json({ uedroReviewId: 'active' });
+      if (url.endsWith('/reviewOne?reviewId=active')) return Response.json({ ok: true, data: activeReview });
+      if (url.endsWith('/reviewRepeat?reviewId=active')) return Response.json({ ok: true, data: null });
+      if (url.endsWith('/subProcess')) return Response.json({ ok: true, data: { list: [{ manuscriptId: 'ms-active' }] } });
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    render(<I18nProvider initial="zh-CN">
+      <ReviewAddModal open onClose={() => {}} overviewWorkspaceId="review-workspace" />
+    </I18nProvider>);
+
+    const manuscript = screen.getByRole('radio', { name: '更新评审稿' });
+    await waitFor(() => expect(manuscript).toBeChecked());
+    await waitFor(() => expect(screen.getByRole('button', { name: '确定' })).toBeEnabled());
+    expect(manuscript).toBeEnabled();
+    expect(screen.getByRole('radio', { name: '更新评审信息' })).toBeDisabled();
+    expect(screen.queryByRole('combobox', { name: '选择原评审单' })).toBeNull();
+  });
+
+  it('leaves both overview updates disabled when the bound review is closed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === overviewReviewBindingPath) return Response.json({ uedroReviewId: 'closed' });
+      if (url.endsWith('/reviewOne?reviewId=closed')) return Response.json({ ok: true, data: { endStatus: 3 } });
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    render(<ReviewAddModal open onClose={() => {}} overviewWorkspaceId="review-workspace" />);
+    await screen.findByText('该评审单已关闭或已完成，只能新建评审');
+    expect(screen.getByRole('radio', { name: '新建评审' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '更新评审稿' })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: '更新评审信息' })).toBeDisabled();
+  });
+
+  it.each(['overview', 'task'])('submits the selected 羽点 template with the linked IRDMS project from the %s entry', async (entry) => {
     const workspaceId = 'irdms-review-workspace';
+    const fromOverview = entry === 'overview';
     const workspaceContext = workspaceContextFromDirectoryItem({
       workspaceId, workspaceName: '设计项目', workspaceType: 'team', workspaceMemberId: 'member-1',
-      workspaceKind: 'irdms', role: 'owner', memberStatus: 'active', lifecycleState: 'active',
+      workspaceKind: fromOverview ? 'irdms' : undefined, role: 'owner', memberStatus: 'active', lifecycleState: 'active',
     });
-    const reviewPath = '/api/hik/uedro/workspaces/irdms-review-workspace/overview-review';
+    const entryProps = fromOverview ? { overviewWorkspaceId: workspaceId } : { projectId: 'task-1', entryFile: 'index.html' };
+    const reviewPath = '/api/hik/uedro/reviewAddition';
     const template = { reviewname_cn: '交互设计评审', reviewname: 'UX', reviewstyle: '2', resultsmatter: '034,267' };
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (fromOverview && url.endsWith(`/${workspaceId}/overview-review`)) return Response.json({ uedroReviewId: null });
+      if (url === '/api/hdw/api/team/irdms-review-workspace') {
+        return Response.json({ code: 0, data: { irdms_project_id: 'IRDMS-001' } });
+      }
       if (url === '/api/hik/uedro/projectList') {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ projNumOrName: 'IRDMS-001' });
         return Response.json({ ok: true, data: { list: [
+          { projNum: 'IRDMS-001-OTHER', projName: '相近项目' },
           { projNum: 'IRDMS-001', projName: '关联项目', projManager: '项目经理' },
         ] } });
+      }
+      if (url === '/api/projects/task-1/uedro-review') {
+        return Response.json(init?.method === 'PUT'
+          ? { remoteSaved: true }
+          : { projectId: 'task-1', uedroReviewId: null });
+      }
+      if (url === '/api/projects/task-1/workspace-scope') {
+        return Response.json({ scope: { kind: 'team', context: workspaceContext } });
+      }
+      if (url === '/api/hik/uedro/uploadManuscript') {
+        return Response.json({ ok: true, data: { manuscriptId: 'manuscript-1', reviewType: '1' } });
       }
       if (url === '/api/hik/uedro/reviewName') {
         expect(JSON.parse(String(init?.body))).toEqual({ projectId: 'IRDMS-001' });
@@ -72,21 +150,26 @@ describe('review creation', () => {
       if (url === reviewPath) {
         const { reviewName } = JSON.parse(String(init?.body));
         return reviewName === JSON.stringify(template)
-          ? Response.json({ ok: true, data: { manuscriptId: 'manuscript-1' } })
+          ? Response.json({ ok: true, data: { manuscriptId: 'manuscript-1', reviewId: 'review-1' } })
           : Response.json({ ok: false, msg: '未知错误，请联系管理员' }, { status: 422 });
       }
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
+    if (!fromOverview) vi.mocked(exportProjectAsAxureZip).mockResolvedValueOnce({
+      ok: true, blob: new Blob(['zip']), zipName: 'task', pageCount: 1,
+    });
 
     try {
       const onClose = vi.fn();
-      const modal = render(<ReviewAddModal open onClose={onClose} overviewWorkspaceId={workspaceId} workspaceContext={workspaceContext} />);
-      modal.rerender(<ReviewAddModal open onClose={onClose} overviewWorkspaceId={workspaceId}
-        workspaceContext={{ ...workspaceContext, irdmsProjectId: 'IRDMS-001' }} />);
+      const modal = render(<ReviewAddModal open onClose={onClose} {...entryProps} workspaceContext={workspaceContext} />);
+      if (fromOverview) {
+        modal.rerender(<ReviewAddModal open onClose={onClose} {...entryProps}
+          workspaceContext={{ ...workspaceContext, irdmsProjectId: 'IRDMS-001' }} />);
+      }
       expect(await screen.findByDisplayValue('（IRDMS-001）关联项目')).toBeInTheDocument();
 
-      chooseSubtype('html评审');
+      chooseSubtype(fromOverview ? 'html评审' : '交互评审');
       fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
       fireEvent.click(screen.getByRole('button', { name: '作者' }));
       fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
@@ -97,10 +180,19 @@ describe('review creation', () => {
       fireEvent.click(screen.getByRole('button', { name: '确定' }));
       await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
       const submitted = fetchMock.mock.calls.find(([url]) => url === reviewPath);
-      expect(JSON.parse(String(submitted?.[1]?.body))).toMatchObject({
+      const review = JSON.parse(String(submitted?.[1]?.body));
+      expect(review).toMatchObject({
         reviewModel: 1, projectId: 'IRDMS-001', projName: '关联项目', projManager: '项目经理',
-        reviewName: JSON.stringify(template),
+        reviewName: JSON.stringify(template), reviewType: fromOverview ? '12' : '1',
       });
+      expect(review.overviewWorkspaceId).toBe(fromOverview ? workspaceId : undefined);
+      if (!fromOverview) {
+        expect(exportProjectAsAxureZip).toHaveBeenCalledWith(expect.objectContaining({
+          interactionReview: { entryFile: 'index.html', workspaceContext },
+        }));
+        const binding = fetchMock.mock.calls.find(([url, init]) => url === '/api/projects/task-1/uedro-review' && init?.method === 'PUT');
+        expect(JSON.parse(String(binding?.[1]?.body))).toEqual({ uedroReviewId: 'review-1' });
+      }
     } finally {
       localStorage.removeItem('overview-review:["tester","irdms-review-workspace"]');
     }
@@ -110,19 +202,25 @@ describe('review creation', () => {
     const key = 'overview-review:["tester","review-workspace"]';
     const message = '下载评审稿所需资源超时，请重试：https://fonts.example.com/assets/notosanssc/v41/full-font-file.woff2';
     localStorage.removeItem(key);
+    const reviewPath = '/api/hik/uedro/reviewAddition';
     const failure = () => Response.json({ ok: false, msg: message }, { status: 422 });
     let resolvePending!: (response: Response) => void;
     const pending = new Promise<Response>(resolve => { resolvePending = resolve; });
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => failure())
-      .mockReturnValueOnce(pending);
+    const submitReview = vi.fn(async (_init?: RequestInit) => failure()).mockReturnValueOnce(pending);
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === overviewReviewBindingPath) return Response.json({ uedroReviewId: null });
+      if (url === reviewPath) return submitReview(init);
+      throw new Error(`Unexpected request: ${url}`);
+    });
     vi.stubGlobal('fetch', fetchMock);
-    function submit() {
+    async function submit() {
       const modal = render(
         <I18nProvider initial="zh-CN">
           <ReviewAddModal open onClose={() => {}} overviewWorkspaceId="review-workspace" />
           <TooltipLayer />
         </I18nProvider>,
       );
+      await waitFor(() => expect(screen.getByRole('button', { name: '确定' })).toBeEnabled());
       chooseSubtype('html评审');
       expect(screen.queryByRole('button', { name: '上传' })).toBeNull();
       fireEvent.change(screen.getByPlaceholderText('请输入评审名称'), { target: { value: '总览方案评审' } });
@@ -133,10 +231,10 @@ describe('review creation', () => {
       return modal;
     }
     try {
-      const first = submit();
+      const first = await submit();
       const status = screen.getByRole('status');
       expect(status).toHaveTextContent('正在生成并提交评审稿…');
-      expect(status).toHaveTextContent('下载外部资源可能需要一些时间，请稍候。');
+      expect(status).toHaveTextContent('正在打包依赖文件，下载外部资源可能需要一些时间，请稍候。');
       expect(screen.getByRole('button', { name: '正在生成并提交评审稿…' })).toBeDisabled();
       resolvePending(failure());
       const alert = await screen.findByRole('alert');
@@ -154,27 +252,26 @@ describe('review creation', () => {
       expect(screen.getByRole('tooltip')).toHaveTextContent(message);
       fireEvent.pointerOut(alert);
       first.unmount();
-      submit();
+      await submit();
       await screen.findByRole('alert');
-      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-        '/api/hik/uedro/workspaces/review-workspace/overview-review',
-        '/api/hik/uedro/workspaces/review-workspace/overview-review',
-      ]);
-      const requestIds = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).requestId);
+      expect(submitReview).toHaveBeenCalledTimes(2);
+      const requestIds = submitReview.mock.calls.map(([init]) => JSON.parse(String(init?.body)).requestId);
       expect(requestIds).toEqual([localStorage.getItem(key), localStorage.getItem(key)]);
       expect(requestIds[0]).toBeTruthy();
     } finally { localStorage.removeItem(key); }
   });
 
   it('defaults the overview to an automatically generated interaction manuscript', async () => {
-    const reviewPath = '/api/hik/uedro/workspaces/review-workspace/overview-review';
+    const reviewPath = '/api/hik/uedro/reviewAddition';
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === overviewReviewBindingPath) return Response.json({ uedroReviewId: null });
       if (url === reviewPath) return Response.json({ ok: true, data: { manuscriptId: 'interaction-1' } });
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
     const onClose = vi.fn();
     render(<ReviewAddModal open onClose={onClose} overviewWorkspaceId="review-workspace" />);
+    await waitFor(() => expect(screen.getByRole('button', { name: '确定' })).toBeEnabled());
 
     fireEvent.click(screen.getByRole('combobox', { name: '评审子类型: 交互评审' }));
     expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual([
@@ -188,15 +285,16 @@ describe('review creation', () => {
     fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([reviewPath]);
-    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({ reviewType: '1' });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([overviewReviewBindingPath, reviewPath]);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toMatchObject({ reviewType: '1' });
   });
 
   it('requires a choice between matching overview documents and sends only the selected reference', async () => {
     const overviewPath = '/api/hdw/api/workspaces/review-workspace/overview';
-    const reviewPath = '/api/hik/uedro/workspaces/review-workspace/overview-review';
+    const reviewPath = '/api/hik/uedro/reviewAddition';
     const files = ['方案.pdf', '说明.docx', '报价.xlsx'];
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === overviewReviewBindingPath) return Response.json({ uedroReviewId: null });
       if (url === overviewPath) return Response.json({
         revision: 1, role: 'owner', canEdit: true,
         items: files.map((name, index) => ({ id: `item-${index}`, kind: 'reference', name, sourceId: `source-${index}` })),
@@ -219,13 +317,13 @@ describe('review creation', () => {
     fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
     expect(screen.getByRole('alert')).toHaveTextContent(/选择成果物|Select/i);
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([overviewPath]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([overviewReviewBindingPath, overviewPath]);
     fireEvent.change(source, { target: { value: 'item-1' } });
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([overviewPath, reviewPath]);
-    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toMatchObject({ reviewType: '3', referenceId: 'item-1' });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([overviewReviewBindingPath, overviewPath, reviewPath]);
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toMatchObject({ reviewType: '3', referenceId: 'item-1' });
   });
 
   it('作者与评审组长相同时在组长字段下提示且不提交', async () => {
@@ -287,16 +385,15 @@ describe('review creation', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       const path = String(url);
       requests.push({ url: path, init });
-      // Project review binding read (probe) and write (save manuscriptId).
+      // Project review binding read and cloud write.
       if (path.endsWith('/api/projects/project-7/uedro-review')) {
         if (String(init?.method ?? 'GET').toUpperCase() === 'PUT') {
           return {
             ok: true,
             json: async () => ({
               projectId: 'project-7',
-              uedroReviewId: 'html-project-1',
-              localSaved: true,
-              remoteSaved: null,
+              uedroReviewId: 'review-project-1',
+              remoteSaved: true,
             }),
           };
         }
@@ -319,6 +416,7 @@ describe('review creation', () => {
     fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
     fireEvent.click(screen.getByRole('button', { name: '作者' }));
     fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '确定' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
     await waitFor(() => {
@@ -404,7 +502,6 @@ describe('review creation', () => {
             json: async () => ({
               projectId: 'project-7',
               uedroReviewId: 'review-project-1',
-              localSaved: true,
               remoteSaved: true,
             }),
           };
@@ -442,6 +539,7 @@ describe('review creation', () => {
     fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
     fireEvent.click(screen.getByRole('button', { name: '作者' }));
     fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '确定' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
     await waitFor(() => expect(putHeaders).toHaveLength(1));
@@ -455,7 +553,7 @@ describe('review creation', () => {
     expect(requests.some((r) => r.url.endsWith('/api/projects/project-7/workspace-scope'))).toBe(true);
   });
 
-  it('新建评审后云端同步失败（remoteSaved=false）时不关闭、不提示成功', async () => {
+  it('重试保存任务的云端评审关联时不重复创建评审', async () => {
     vi.mocked(exportProjectAsHtmlReviewZip).mockResolvedValue({
       ok: true,
       blob: new Blob(['ZIP'], { type: 'application/zip' }),
@@ -463,21 +561,15 @@ describe('review creation', () => {
     });
     const onClose = vi.fn();
     const requests: Array<{ url: string; init?: RequestInit }> = [];
+    let failBinding = true;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       const path = String(url);
       requests.push({ url: path, init });
       if (path.endsWith('/api/projects/project-7/uedro-review')) {
         if (String(init?.method ?? 'GET').toUpperCase() === 'PUT') {
-          return {
-            ok: true,
-            json: async () => ({
-              projectId: 'project-7',
-              uedroReviewId: 'review-project-1',
-              localSaved: true,
-              // 团队空间的 HDW 同步失败：本地写上了，云端没写上。
-              remoteSaved: false,
-            }),
-          };
+          return failBinding
+            ? Response.json({ error: { message: '保存任务评审关联失败' } }, { status: 502 })
+            : Response.json({ projectId: 'project-7', uedroReviewId: 'review-project-1', remoteSaved: true });
         }
         return { ok: true, json: async () => ({ projectId: 'project-7', uedroReviewId: null }) };
       }
@@ -496,20 +588,17 @@ describe('review creation', () => {
     fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
     fireEvent.click(screen.getByRole('button', { name: '作者' }));
     fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '确定' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
-    // PUT 已经发出（本地 + 远端尝试都发生在这一个请求里）。
-    await waitFor(() => {
-      expect(
-        requests.some(
-          (r) => r.url.endsWith('/api/projects/project-7/uedro-review')
-            && String(r.init?.method ?? 'GET').toUpperCase() === 'PUT',
-        ),
-      ).toBe(true);
-    });
-    // 云端同步失败时不能提示成功、不能关闭（让用户重试绑定）。
+    await screen.findByText('羽点评审已创建，云端关联保存失败，请重试');
     expect(onClose).not.toHaveBeenCalled();
     expect(resolveUedroLaunchUrl).not.toHaveBeenCalled();
+    failBinding = false;
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(requests.filter(request => request.url.endsWith('/reviewAddition'))).toHaveLength(1);
+    expect(requests.filter(request => request.url.endsWith('/uedro-review') && request.init?.method === 'PUT')).toHaveLength(2);
   });
 
   it('supports H5 carrier and dimensions when uploading an HTML ZIP', async () => {
@@ -666,6 +755,7 @@ describe('新建/更新评审模式', () => {
     reUpload?: { ok: boolean; data?: unknown };
     reUploadConfirm?: { ok: boolean };
     manuscripts?: Array<{ manuscriptId: string; version: number }>;
+    updatedManuscripts?: Array<{ manuscriptId: string; version: number }>;
   }) {
     const requests: Array<{ url: string; method: string; body: unknown }> = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -701,7 +791,9 @@ describe('新建/更新评审模式', () => {
         return { ok: true, json: async () => options.repeat ?? { ok: false } };
       }
       if (path.endsWith('/api/hik/uedro/subProcess')) {
-        return { ok: true, json: async () => ({ ok: true, data: { list: options.manuscripts ?? [] } }) };
+        const confirmed = requests.some(request => request.url.endsWith('/reUploadConfirm'));
+        const list = (confirmed ? options.updatedManuscripts : undefined) ?? options.manuscripts ?? [];
+        return { ok: true, json: async () => ({ ok: true, data: { list } }) };
       }
       if (path.endsWith('/api/hik/uedro/reviewEdit')) {
         return { ok: true, json: async () => options.reviewEdit ?? { ok: true } };
@@ -757,14 +849,16 @@ describe('新建/更新评审模式', () => {
     await waitFor(() => expect(screen.getByText('（PJ001）示例项目')).toBeTruthy());
   });
 
-  it('oneByReviewId 返回 data !== null 时自动切"更新评审信息"并回填，仅 4 个字段可改', async () => {
+  it('从默认的更新评审稿切到更新评审信息时回填，仅 4 个字段可改', async () => {
     stubBindingFetch({
       uedroReviewId: 'review-1',
       repeat: { ok: true, data: repeatData },
     });
     render(<ReviewAddModal open onClose={() => {}} projectId="project-1" />);
 
-    await waitFor(() => expect(modeRadio('更新评审信息').checked).toBe(true));
+    await waitFor(() => expect(modeRadio('更新评审稿')).toBeChecked());
+    fireEvent.click(modeRadio('更新评审信息'));
+    expect(modeRadio('更新评审信息')).toBeChecked();
     expect(modeRadio('更新评审稿').disabled).toBe(false);
     expect(modeRadio('更新评审信息').disabled).toBe(false);
 
@@ -799,7 +893,8 @@ describe('新建/更新评审模式', () => {
     });
     render(<ReviewAddModal open onClose={() => {}} projectId="project-1" />);
 
-    await waitFor(() => expect(modeRadio('更新评审信息').checked).toBe(true));
+    await waitFor(() => expect(modeRadio('更新评审稿')).toBeChecked());
+    fireEvent.click(modeRadio('更新评审信息'));
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
     await waitFor(() => {
@@ -841,6 +936,19 @@ describe('新建/更新评审模式', () => {
     expect(modeRadio('更新评审信息').disabled).toBe(true);
     // 新建模式仍显示稿件区域。
     expect(screen.getByRole('button', { name: '来自当前任务' })).toBeTruthy();
+  });
+
+  it('does not allow creation while the lookup of a known review fails', async () => {
+    const fetchMock = vi.fn(async (path: string) => path.endsWith('/uedro-review')
+      ? Response.json({ uedroReviewId: 'existing' })
+      : Response.json({ ok: false }, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<ReviewAddModal open projectId="project-1" onClose={() => {}} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('读取原评审失败');
+    expect(screen.getByRole('button', { name: '确定' })).toBeDisabled();
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      '/api/projects/project-1/uedro-review', '/api/hik/uedro/reviewOne?reviewId=existing',
+    ]);
   });
 
   it('绑定的评审单已关闭/已完成（endStatus=3）时禁用更新模式并提示', async () => {
@@ -890,8 +998,6 @@ describe('新建/更新评审模式', () => {
     });
     render(<ReviewAddModal open onClose={onClose} projectId="project-1" />);
 
-    await waitFor(() => expect(modeRadio('更新评审信息').checked).toBe(true));
-    fireEvent.click(modeRadio('更新评审稿'));
     await waitFor(() => expect(modeRadio('更新评审稿').checked).toBe(true));
 
     // 只换稿件：人员 / 抄送区域隐藏，稿件区域显示。
@@ -925,6 +1031,41 @@ describe('新建/更新评审模式', () => {
     expect(requests.some((r) => r.url.endsWith('/reviewEdit'))).toBe(false);
     expect(requests.some((r) => r.url.endsWith('/reviewAddition'))).toBe(false);
     await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  it('uses the latest bound HTML manuscript and opens its new version after replacing it', async () => {
+    const onClose = vi.fn();
+    const requests = stubBindingFetch({
+      uedroReviewId: 'review-1',
+      one: { ...reviewOneData, reviewType: 12 },
+      repeat: { ok: true, data: { ...repeatData, manuscriptId: 'v1' } },
+      manuscripts: [{ manuscriptId: 'v2', version: 2 }, { manuscriptId: 'v1', version: 1 }],
+      updatedManuscripts: [{ manuscriptId: 'v3', version: 3 }, { manuscriptId: 'v2', version: 2 }],
+      reUpload: { ok: true, data: { manuscriptId: 'v2', middleManuscriptId: 'v3', reviewType: '12' } },
+    });
+    let completeArchive!: (value: Awaited<ReturnType<typeof exportProjectAsHtmlReviewZip>>) => void;
+    vi.mocked(exportProjectAsHtmlReviewZip).mockReturnValueOnce(new Promise(resolve => { completeArchive = resolve; }));
+    render(<I18nProvider initial="zh-CN">
+      <ReviewAddModal open onClose={onClose} projectId="project-1" entryFile="remaining.html" />
+    </I18nProvider>);
+
+    await waitFor(() => expect(modeRadio('更新评审稿')).toBeChecked());
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    expect(screen.getByRole('status')).toHaveTextContent('正在生成并提交评审稿…');
+    expect(screen.getByRole('status')).toHaveTextContent('正在打包依赖文件，下载外部资源可能需要一些时间，请稍候。');
+    completeArchive({ ok: true, blob: new Blob(['latest-task-zip']), zipName: 'one-page' });
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(exportProjectAsHtmlReviewZip).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: 'project-1', entryFile: 'remaining.html',
+    }));
+    const upload = requests.find(request => request.url.endsWith('/reUploadManuscript'))?.body as FormData;
+    expect(upload.get('manuscriptId')).toBe('v2');
+    expect((upload.get('file') as File).name).toBe('one-page.zip');
+    expect(requests.find(request => request.url.endsWith('/reUploadConfirm'))?.body).toMatchObject({
+      manuscriptId: 'v2', middleManuscriptId: 'v3',
+    });
+    expect(requests.some(request => /\/(reviewEdit|reviewAddition)$/.test(request.url))).toBe(false);
+    expect(resolveUedroLaunchUrl).toHaveBeenCalledWith(expect.stringContaining('/uedro/html?id=v3&'));
   });
 
   it('校验评审单是否存在时显示 loading', async () => {

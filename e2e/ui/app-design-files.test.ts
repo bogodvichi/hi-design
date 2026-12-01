@@ -1,9 +1,8 @@
 import { expect, test } from '@/playwright/suite';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { openNewProjectModal as openNewProjectModalFromProjects } from '@/playwright/rail';
 import { applyStandardMocks, routeAgents } from '@/playwright/mock-factory';
-import { expectAllProjectFilesActive, openAllProjectFiles } from '@/playwright/workspace';
+import { openProjectFixture, expectAllProjectFilesActive, openAllProjectFiles } from '@/playwright/workspace';
 import type { Locator, Page, Request } from '@playwright/test';
 import { automatedUiScenarios } from '@/playwright/resources';
 import type { UiScenario } from '@/playwright/resources';
@@ -157,8 +156,7 @@ for (const entry of automatedUiScenarios().filter((scenario) => designFileFlows.
 }
 
 async function createProject(page: Page, entry: UiScenario) {
-  await createProjectNameOnly(page, entry);
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, entry.create.projectName);
 }
 
 async function createProjectViaApi(page: Page, name: string): Promise<string> {
@@ -232,14 +230,6 @@ test('[P1] reopens a working preview while keeping bound resources out of the fi
   expect(files.files.map((file: { name: string }) => file.name)).toEqual(['app/index.html']);
 });
 
-async function createProjectNameOnly(page: Page, entry: UiScenario) {
-  await openNewProjectModal(page);
-  if (entry.create.tab) {
-    await page.getByTestId(`new-project-tab-${entry.create.tab}`).click();
-  }
-  await page.getByTestId('new-project-name').fill(entry.create.projectName);
-}
-
 async function gotoEntryHome(page: Page) {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await waitForLoadingToClear(page);
@@ -250,10 +240,6 @@ async function gotoEntryHome(page: Page) {
   }
   await expect(page.getByTestId('home-hero')).toBeVisible();
   await expect(page.getByTestId('home-hero-input')).toBeVisible();
-}
-
-async function openNewProjectModal(page: Page) {
-  await openNewProjectModalFromProjects(page);
 }
 
 async function expectWorkspaceReady(page: Page) {
@@ -629,10 +615,6 @@ async function runDesignFilesUploadFlow(page: Page) {
 
 async function runDesignFilesDeleteFlow(page: Page) {
   const { projectId } = await getCurrentProjectContext(page);
-  page.on('dialog', async (dialog) => {
-    await dialog.accept();
-  });
-
   const pngBytes = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO5W6McAAAAASUVORK5CYII=',
     'base64',
@@ -660,6 +642,7 @@ async function runDesignFilesDeleteFlow(page: Page) {
   await fileRow.locator('[data-testid^="design-file-menu-"]').click();
   await expect(page.getByTestId('design-file-menu-popover')).toBeVisible();
   await page.locator('[data-testid^="design-file-delete-"]').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
 
   await expect(fileRow).toHaveCount(0);
   await expect(page.getByRole('tab', { name: /trash-me\.png/i })).toHaveCount(0);
@@ -681,9 +664,7 @@ test('[P1] design files page keeps the current single-file menu actions', async 
   await routeMockAgents(page);
 
   await gotoEntryHome(page);
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-name').fill('Design files current surface');
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, 'Design files current surface');
   await expectWorkspaceReady(page);
 
   const { projectId } = await getCurrentProjectContext(page);
@@ -737,14 +718,40 @@ test('[P1] design files new sketch creates a persisted sketch tab and restores i
   await expect(page.getByTestId('sketch-excalidraw-editor')).toBeVisible();
 });
 
+test('[P1] closing an unsaved sketch requires confirmation', async ({ page }) => {
+  const projectId = await openProjectFixture(page, 'Unsaved sketch close');
+  await expectWorkspaceReady(page);
+  await page.route(`**/api/projects/${projectId}/files`, async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({ status: 503, json: { error: 'Sketch save unavailable' } });
+  });
+
+  await openAllProjectFiles(page);
+  await page.getByTestId('design-files-empty-new-sketch').click();
+  const sketchTab = page.getByTestId('file-workspace').getByRole('tab', { name: /sketch-.*\.sketch\.json/i });
+  await expect(sketchTab).toBeVisible();
+  const closeTab = sketchTab.getByRole('button', { name: 'Close tab' });
+  const confirmation = page.getByRole('alertdialog');
+
+  await closeTab.click();
+  await expect(confirmation).toContainText('unsaved changes');
+  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(sketchTab).toBeVisible();
+
+  await closeTab.click();
+  await confirmation.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(sketchTab).toHaveCount(0);
+});
+
 test('[P1] design files tab launcher creates a sketch and exposes editor menu actions', async ({ page }) => {
   test.setTimeout(90_000);
   await routeMockAgents(page);
 
   await gotoEntryHome(page);
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-name').fill('Design files sketch launcher');
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, 'Design files sketch launcher');
   await expectWorkspaceReady(page);
   const { projectId } = await getCurrentProjectContext(page);
   await seedProjectFile(page, projectId, 'alpha.html', '<!doctype html><title>alpha</title><h1>alpha</h1>');
@@ -853,9 +860,7 @@ test('[P1] markdown plan documents support code, split, preview, and autosaved e
   await routeMockAgents(page);
 
   await gotoEntryHome(page);
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-name').fill('Markdown plan editor modes');
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, 'Markdown plan editor modes');
   await expectWorkspaceReady(page);
   const { projectId } = await getCurrentProjectContext(page);
   await seedProjectFile(
@@ -926,9 +931,7 @@ test('[P1] design files batch delete removes selected files and keeps cancel ret
   await routeMockAgents(page);
 
   await gotoEntryHome(page);
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-name').fill('Design files batch delete');
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, 'Design files batch delete');
   await expectWorkspaceReady(page);
 
   const { projectId } = await getCurrentProjectContext(page);
@@ -952,18 +955,14 @@ test('[P1] design files batch delete removes selected files and keeps cancel ret
   await expect(batchBar).toBeVisible();
   await expect(batchBar).toContainText('2');
 
-  page.once('dialog', async (dialog) => {
-    await dialog.dismiss();
-  });
   await page.getByTestId('design-files-batch-delete').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(batchBar).toBeVisible();
   await expect(alpha.getByRole('checkbox')).toHaveAttribute('aria-checked', 'true');
   await expect(beta.getByRole('checkbox')).toHaveAttribute('aria-checked', 'true');
 
-  page.once('dialog', async (dialog) => {
-    await dialog.accept();
-  });
   await page.getByTestId('design-files-batch-delete').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
 
   await expect(alpha).toHaveCount(0);
   await expect(beta).toHaveCount(0);
@@ -985,9 +984,7 @@ test('[P1] design files batch download posts selected names to the archive endpo
   await routeMockAgents(page);
 
   await gotoEntryHome(page);
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-name').fill('Design files batch download');
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, 'Design files batch download');
   await expectWorkspaceReady(page);
 
   const { projectId } = await getCurrentProjectContext(page);
@@ -1030,9 +1027,7 @@ test('[P0] @critical file workspace restores HTML preview after switching throug
   await routeMockAgents(page);
 
   await gotoEntryHome(page);
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-name').fill('File workspace preview restore');
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, 'File workspace preview restore');
   await expectWorkspaceReady(page);
 
   const { projectId } = await getCurrentProjectContext(page);

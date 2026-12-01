@@ -1089,7 +1089,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
   ): ProjectMetadata {
     const previousSelection = pulledGitBranchSelection(previousMetadata);
     if (!previousSelection) return pulledMetadata;
-    // The bound task branch is immutable after Git workspace activation. A
+    // The bound linked branch is immutable after Git workspace activation. A
     // catalog payload can lag that local binding, especially after a fresh
     // daemon has no matching repository option yet.
     return { ...pulledMetadata, defaultGitBranch: previousSelection };

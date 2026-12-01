@@ -1,4 +1,4 @@
-import { validOverviewPath, type ProjectPreviewUrlResponse, type WorkspaceOverviewFileMove } from '@open-design/contracts';
+import { validOverviewPath, type GetUedroReviewResponse, type ProjectPreviewUrlResponse, type SetUedroReviewResponse, type WorkspaceOverviewFileMove } from '@open-design/contracts';
 import { HdwCloudError } from '../../integrations/hdw-cloud.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
@@ -2054,7 +2054,7 @@ function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, un
   delete sourceMetadata.projectLocationId;
   delete sourceMetadata.fromTrustedPicker;
   delete sourceMetadata.orchestratorWorkspace;
-  // A managed Git task owns its partial clone and task branch. A copy is a
+  // A managed Git task owns its partial clone and detached task worktree. A copy is a
   // plain task: it receives files only and must not attach `.git` or reuse
   // the source branch.
   delete sourceMetadata.defaultGitBranch;
@@ -6185,36 +6185,19 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
     }
     if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
-    const binding = getWorkspaceProjectByProjectId(db, project.id);
-    let uedroReviewId = binding?.uedroReviewId ?? null;
-    // A team project may carry the binding on the HDW catalog row (written by
-    // another device or teammate). Prefer the local value; when the remote
-    // has one the local row does not, read it and write it back so the next
-    // read is daemon-local.
-    const bindingWorkspaceId =
-      typeof binding?.workspaceId === 'string' ? binding.workspaceId.trim() : '';
-    if (
-      binding?.visibility === 'team'
-      && bindingWorkspaceId
-      && hdwCloudClient?.getTeamProject
-    ) {
-      try {
-        const remote = await hdwCloudClient.getTeamProject(bindingWorkspaceId, project.id);
-        const remoteValue =
-          remote?.uedroReviewId ?? remote?.uedro_review_id ?? null;
-        if (remoteValue && remoteValue !== uedroReviewId) {
-          updateWorkspaceProject(db, binding.workspaceId, project.id, {
-            uedroReviewId: remoteValue,
-          });
-          uedroReviewId = remoteValue;
-        }
-      } catch {
-        // Transient HDW outage must not fail the read; the local value stands.
-      }
+    const workspaceId = getWorkspaceProjectByProjectId(db, project.id)?.workspaceId;
+    if (!workspaceId || !hdwCloudClient?.getTeamProject) {
+      return sendApiError(res, 503, 'SERVICE_UNAVAILABLE', '云端任务服务不可用，请重试');
     }
-    /** @type {import('@open-design/contracts').GetUedroReviewResponse} */
-    const body = { projectId: project.id, uedroReviewId };
-    res.json(body);
+    try {
+      const remote = await hdwCloudClient.getTeamProject(workspaceId, project.id);
+      if (!remote?.resourceId) return sendApiError(res, 409, 'PROJECT_NOT_SYNCED', '请将当前任务同步到云端后再发起评审');
+      res.set('Cache-Control', 'no-store');
+      const body: GetUedroReviewResponse = { projectId: project.id, uedroReviewId: remote.uedroReviewId ?? remote.uedro_review_id ?? null };
+      return res.json(body);
+    } catch {
+      return sendApiError(res, 502, 'BAD_GATEWAY', '读取任务评审关联失败，请重试');
+    }
   });
 
   app.put('/api/projects/:id/uedro-review', async (req, res) => {
@@ -6242,53 +6225,22 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         'uedroReviewId must be a string or null',
       );
     }
-    const binding = getWorkspaceProjectByProjectId(db, project.id);
-    let localSaved = false;
-    if (binding) {
-      updateWorkspaceProject(db, binding.workspaceId, project.id, {
-        uedroReviewId: value,
-      });
-      localSaved = true;
+    const workspaceId = getWorkspaceProjectByProjectId(db, project.id)?.workspaceId;
+    if (!workspaceId || !hdwCloudClient?.getTeamProject || !hdwCloudClient.upsertTeamProject) {
+      return sendApiError(res, 503, 'SERVICE_UNAVAILABLE', '云端任务服务不可用，请重试');
     }
-    // A team project mirrors the binding to the HDW catalog so teammates and
-    // other devices see it. No HDW client (personal workspace, dev stub) means
-    // there is no remote capability at all — report that explicitly as null.
-    const bindingWorkspaceId =
-      typeof binding?.workspaceId === 'string' ? binding.workspaceId.trim() : '';
-    let remoteSaved: boolean | null = null;
-    if (
-      binding?.visibility === 'team'
-      && bindingWorkspaceId
-      && hdwCloudClient?.upsertTeamProject
-    ) {
-      try {
-        const existing = hdwCloudClient.getTeamProject
-          ? await hdwCloudClient.getTeamProject(bindingWorkspaceId, project.id)
-          : null;
-        await hdwCloudClient.upsertTeamProject(bindingWorkspaceId, project.id, {
-          resourceId:
-            existing?.resourceId
-            ?? projectResourceIdFor(project.id, {
-              memberId: binding.createdByWorkspaceMemberId ?? '',
-              teamId: bindingWorkspaceId,
-              role: 'owner',
-              lifecycleState: 'active',
-            }),
-          uedroReviewId: value,
-        });
-        remoteSaved = true;
-      } catch {
-        remoteSaved = false;
-      }
+    try {
+      const remote = await hdwCloudClient.getTeamProject(workspaceId, project.id);
+      if (!remote?.resourceId) return sendApiError(res, 409, 'PROJECT_NOT_SYNCED', '请将当前任务同步到云端后再发起评审');
+      const saved = await hdwCloudClient.upsertTeamProject(workspaceId, project.id, { resourceId: remote.resourceId, uedroReviewId: value }) as
+        { uedroReviewId?: string | null; uedro_review_id?: string | null } | null;
+      const savedValue = saved?.uedroReviewId !== undefined ? saved.uedroReviewId : saved?.uedro_review_id;
+      if (savedValue !== value) return sendApiError(res, 502, 'BAD_GATEWAY', '云端未确认任务评审关联，请重试');
+      const body: SetUedroReviewResponse = { projectId: project.id, uedroReviewId: value, remoteSaved: true };
+      return res.json(body);
+    } catch {
+      return sendApiError(res, 502, 'BAD_GATEWAY', '保存任务评审关联失败，请重试');
     }
-    /** @type {import('@open-design/contracts').SetUedroReviewResponse} */
-    const body = {
-      projectId: project.id,
-      uedroReviewId: value,
-      localSaved,
-      remoteSaved,
-    };
-    res.json(body);
   });
 
   app.patch('/api/projects/:id', async (req, res) => {
@@ -9239,9 +9191,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         project.id,
         'writeFiles',
       )) return;
-      await deleteProjectFile(PROJECTS_DIR, projectId, rawSplat, project?.metadata);
-      recordOverviewFileMove(projectId, rawSplat, null);
-      await markProjectFileVersionStoreDeleted(PROJECTS_DIR, projectId, rawSplat, project?.metadata);
+      await deleteProjectFileWithHistory(projectId, rawSplat, project.metadata);
       /** @type {import('@open-design/contracts').DeleteProjectFileResponse} */
       const body = { ok: true };
       res.json(body);
@@ -9324,6 +9274,27 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       res.json(body);
     } catch (error) {
       sendApiError(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Vue preview unavailable');
+    }
+  });
+
+  app.post('/api/projects/:id/page-pilot/vue', async (req, res) => {
+    const project = getProject(db, req.params.id);
+    if (!project || project.metadata?.teamMirrorRevokedAt) return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
+    if (!await authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles' })) return;
+    const { file } = (req.body ?? {}) as Partial<import('@open-design/contracts').PagePilotVueBuildRequest>;
+    if (typeof file !== 'string' || !/\.html?$/i.test(file)) return sendApiError(res, 400, 'BAD_REQUEST', 'An HTML entry is required');
+    const controller = new AbortController();
+    const abort = () => { if (!res.writableEnded) controller.abort(); };
+    res.once('close', abort);
+    try {
+      const { prepareCompiledPagePilotVue } = await import('./page-pilot-vite.js');
+      const root = resolveProjectDir(PROJECTS_DIR, project.id, project.metadata);
+      const preview = await prepareCompiledPagePilotVue(root, file, controller.signal);
+      if (!controller.signal.aborted) res.set('Cache-Control', 'no-store').json(preview);
+    } catch (error) {
+      if (!controller.signal.aborted) sendApiError(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Vue preview unavailable');
+    } finally {
+      res.off('close', abort);
     }
   });
 
@@ -9951,6 +9922,12 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     updateProject(db, taskId, { metadata: { ...metadata, overviewFileMoves: [...(metadata.overviewFileMoves ?? []).slice(-255), move] } });
   }
 
+  async function deleteProjectFileWithHistory(taskId: string, file: string, metadata?: ProjectMetadata | null) {
+    await deleteProjectFile(PROJECTS_DIR, taskId, file, metadata);
+    recordOverviewFileMove(taskId, file, null);
+    await markProjectFileVersionStoreDeleted(PROJECTS_DIR, taskId, file, metadata);
+  }
+
   app.post('/api/projects/:id/files/rename', async (req, res) => {
     try {
       const { from, to } = req.body || {};
@@ -10019,9 +9996,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         delProject.id,
         'writeFiles',
       )) return;
-      await deleteProjectFile(PROJECTS_DIR, req.params.id, req.params.name, delProject?.metadata);
-      recordOverviewFileMove(delProject.id, req.params.name, null);
-      await markProjectFileVersionStoreDeleted(PROJECTS_DIR, req.params.id, req.params.name, delProject?.metadata);
+      await deleteProjectFileWithHistory(delProject.id, req.params.name, delProject.metadata);
       /** @type {import('@open-design/contracts').DeleteProjectFileResponse} */
       const body = { ok: true };
       res.json(body);
@@ -10036,6 +10011,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
   });
 
+  return { deleteProjectFileWithHistory };
 }
 
 export interface RegisterProjectUploadRoutesDeps extends RouteDeps<'db' | 'http' | 'uploads' | 'node' | 'paths' | 'projectStore' | 'projectFiles' | 'collabSync'> {

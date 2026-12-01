@@ -10,6 +10,18 @@ afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); process.exi
 const base = async () => 'http://daemon';
 
 describe('od project-library', () => {
+  it('captures a synced task file through the shared batch endpoint without sending local bytes', async () => {
+    const fetcher = vi.fn(async (_url: string, _options?: RequestInit) => Response.json({ items: [], results: [] }));
+    vi.stubGlobal('fetch', fetcher);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runWorkspaceLibraryCli(['capture', 'screens/index.html', '--workspace', 'workspace', '--project', 'task', '--parent', 'folder', '--json'], base);
+    expect(fetcher.mock.calls[0]?.[0]).toBe('http://daemon/api/hdw/api/workspaces/workspace/library/batch');
+    const form = fetcher.mock.calls[0]?.[1]?.body as FormData;
+    expect([...form.keys()]).toEqual(['operations']);
+    expect(JSON.parse(String(form.get('operations')))).toEqual([{
+      action: 'create', id: expect.any(String), parentId: 'folder', name: 'index.html', kind: 'reference', taskFile: { taskId: 'task', path: 'screens/index.html' },
+    }]);
+  });
   it('generates revision drafts without appending them and rejects oversized manual entries', async () => {
     const fetcher = vi.fn(async (_url: string, _options?: RequestInit) => Response.json({ content: 'Generated draft' }));
     vi.stubGlobal('fetch', fetcher); vi.spyOn(console, 'log').mockImplementation(() => {});

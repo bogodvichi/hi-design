@@ -6,11 +6,13 @@ import {
   WORKSPACE_OVERVIEW_SHARE_TARGET,
   workspaceOverviewApiPath,
   workspaceOverviewContentApiPath,
-  workspaceOverviewReviewApiPath,
+  UEDRO_CREATE_REVIEW_API_PATH,
+  UEDRO_REPLACE_MANUSCRIPT_API_PATH,
   type HdwRuntimeConfigResponse,
   type WorkspaceOverviewResponse,
   type WorkspaceOverviewReviewRequest,
   type WorkspaceOverviewReviewResult,
+  type WorkspaceOverviewReviewUpdateRequest,
   type WorkspaceOverviewSaveRequest,
   type WorkspaceOverviewShareLink,
   type WorkspaceOverviewShareTarget,
@@ -27,12 +29,14 @@ export async function runWorkspaceOverviewCli(
   } });
   const [command, value] = positionals;
   if (!command || values.help) {
-    console.log('od project-overview <list|sources [taskId]|save|preview <referenceId>|review|share <create|get|revoke>> --workspace <id> [--json]\n'
+    console.log('od project-overview <list|sources [taskId]|save|preview <referenceId>|review|review-update|share <create|get|revoke>> --workspace <id> [--json]\n'
       + '  save --prompt-file <path|->    Save {revision,items,folderSequence} from list\n'
       + '  review --prompt-file <path|->  Submit a review from a JSON file. Set "reviewType" to one of these string values:\n'
       + '      "1" Interaction (default if omitted), "2" Visual, "3" Document, "4" Spreadsheet,\n'
       + '      "11" Pixso-Handoff, "12" HTML. Keep the same requestId and reviewType across retries.\n'
       + '      To retry an HTML review started with an older CLI, set "reviewType": "12".\n'
+      + '  review-update --prompt-file <path|->  Replace an existing review manuscript with the latest overview.\n'
+      + '      Provide {requestId,reviewId,reviewType,referenceId?,description?}. Keep the same requestId across retries.\n'
       + '  preview <referenceId>         Resolve the access-checked content URL');
     return;
   }
@@ -66,8 +70,17 @@ export async function runWorkspaceOverviewCli(
   } else if (command === 'review' && values['prompt-file']) {
     const body = JSON.parse(readFileSync(values['prompt-file'] === '-' ? 0 : values['prompt-file'], 'utf8')) as WorkspaceOverviewReviewRequest;
     if (!body.requestId) throw new Error('review requires a stable requestId in --prompt-file');
-    const response = await request<{ data: WorkspaceOverviewReviewResult }>(`${base}${workspaceOverviewReviewApiPath(values.workspace)}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, reviewType: body.reviewType ?? '1' }),
+    const response = await request<{ data: WorkspaceOverviewReviewResult }>(`${base}${UEDRO_CREATE_REVIEW_API_PATH}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, overviewWorkspaceId: values.workspace, reviewType: body.reviewType ?? '1' }),
+    });
+    result = response.data;
+  } else if (command === 'review-update' && values['prompt-file']) {
+    const body = JSON.parse(readFileSync(values['prompt-file'] === '-' ? 0 : values['prompt-file'], 'utf8')) as WorkspaceOverviewReviewUpdateRequest;
+    if (!body.requestId || !body.reviewId || !body.reviewType) throw new Error('review-update requires requestId, reviewId and reviewType in --prompt-file');
+    const response = await request<{ data: WorkspaceOverviewReviewResult }>(`${base}${UEDRO_REPLACE_MANUSCRIPT_API_PATH}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, overviewWorkspaceId: values.workspace }),
     });
     result = response.data;
   } else if (command === 'share' && (value === 'create' || value === 'get' || value === 'revoke')) {

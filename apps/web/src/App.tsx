@@ -42,7 +42,7 @@ import type { ProjectMutationSource, ProjectTitleHint } from './components/Entry
 import type { IntegrationTab } from './components/IntegrationsView';
 import { MarketplaceView } from './components/MarketplaceView';
 import { PluginDetailView } from './components/PluginDetailView';
-import type { CreateInput, ImportClaudeDesignOutcome } from './components/NewProjectPanel';
+import type { CreateInput } from './types';
 import {
   MemoryToast,
   memoryToastSubscriptionMode,
@@ -57,8 +57,6 @@ import type {
   ProjectNameAuthorityResolution,
 } from './components/ProjectView';
 import { ProjectCreationPendingView } from './components/ProjectCreationPendingView';
-import { AmrArtifactUpgradeGate } from './components/AmrArtifactUpgradeGate';
-import { AmrArtifactUpgradeHomeCard } from './components/AmrArtifactUpgradeHomeCard';
 import { BackToTopButton } from './components/BackToTopButton';
 import { FeedbackFab } from './components/feedback/FeedbackFab';
 import { TooltipLayer } from './components/TooltipLayer';
@@ -176,10 +174,6 @@ import { randomUUID } from './utils/uuid';
 import { summarizeProjectNameFromPrompt } from './utils/projectName';
 import { armCompletionFeedbackOnFirstGesture } from './utils/notifications';
 import {
-  amrArtifactUpgradeHomeMockOffer,
-  type AmrArtifactUpgradeHomeOffer,
-} from './runtime/amr-artifact-upgrade';
-import {
   amrBalanceGateScopeForWorkspaceContext,
   amrBalanceGateScopesMatch,
   type AmrBalanceGateScope,
@@ -199,14 +193,11 @@ import {
   copySharedProjectToPersonal,
   duplicateProject,
   getProject,
-  importClaudeDesignZip,
-  importFolderProject,
   invalidatePluginCatalogCache,
   invalidateWorkspaceProjectLists,
   listWorkspaceProjectSummaries,
   listProjects,
   listTemplates,
-  deleteTemplate,
   duplicatePluginAsProject,
   patchProject,
   resolvedWorkspaceContextForWrite,
@@ -233,7 +224,7 @@ import {
   removeProjectFromDisplaySnapshots,
   writeProjectDisplaySnapshot,
 } from './state/project-display-cache';
-import { getOpenDesignHost, type OpenDesignHostProjectImportSuccess } from '@open-design/host';
+import { getOpenDesignHost } from '@open-design/host';
 import { useI18n } from './i18n';
 import { liveArtifactTabId } from './types';
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
@@ -1114,14 +1105,6 @@ function AppInner() {
     });
   }, [config.notifications?.desktopEnabled, config.notifications?.soundEnabled]);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [amrArtifactUpgradeHomeMockConfig] = useState<AmrArtifactUpgradeHomeOffer | null>(
-    () => process.env.NODE_ENV === 'development' && typeof window !== 'undefined'
-      ? amrArtifactUpgradeHomeMockOffer(window.location.search)
-      : null,
-  );
-  const amrArtifactUpgradeHomeMock = amrArtifactUpgradeHomeMockConfig !== null;
-  const [amrArtifactUpgradeHomeOffer, setAmrArtifactUpgradeHomeOffer] =
-    useState<AmrArtifactUpgradeHomeOffer | null>(() => amrArtifactUpgradeHomeMockConfig);
   // Surfaced when a Home-picked working dir could not be applied to a freshly
   // created project (expired/invalid desktop token, daemon rejection). Without
   // this the failure was swallowed and the user believed their folder was in
@@ -1855,21 +1838,6 @@ function AppInner() {
     }, remainingMs);
     return () => window.clearTimeout(timeout);
   }, [amrAuthRetryContinuation, clearAmrAuthRetryContinuation]);
-  // The plan that gates free-tier surfaces (today: the post-generation artifact
-  // upsell). vela's login status is ACCOUNT-scoped, so a member whose plan is
-  // held by the team workspace reads `free` there and used to be shown the
-  // free-user banner; the workspace context's plan id is authoritative and
-  // wins. See resolvePlanTier for the full precedence rule.
-  const resolvedAmrPlan = resolvePlanTier({
-    billing: workspaceBilling,
-    context: workspaceContext,
-    accountPlan:
-      workspaceContextLoading || workspaceContext?.workspaceType === 'team'
-        ? null
-        : amrLoginStatus?.account?.plan?.trim()
-          || amrLoginStatus?.user?.plan?.trim()
-          || null,
-  });
   // Child surfaces report status snapshots, not login events. Deduplicate the
   // signed-in transition here: restarting the model poll for every Settings
   // snapshot updates `agents`, which makes Settings fetch status again and
@@ -2706,12 +2674,6 @@ function AppInner() {
     const list = await listTemplates();
     setTemplates(list);
   }, []);
-
-  const handleDeleteTemplate = useCallback(async (id: string) => {
-    const ok = await deleteTemplate(id);
-    if (ok) await refreshTemplates();
-    return ok;
-  }, [refreshTemplates]);
 
   const reloadMediaProvidersFromDaemon = useCallback(async () => {
     const result = await fetchMediaProvidersFromDaemon();
@@ -3714,86 +3676,6 @@ function AppInner() {
     },
     [rememberLocalProject],
   );
-
-  const handleImportClaudeDesign = useCallback(async (
-    file: File,
-  ): Promise<ImportClaudeDesignOutcome> => {
-    try {
-      const result = await importClaudeDesignZip(
-        file,
-        resolvedWorkspaceContextForWrite(workspaceContextStateRef.current),
-      );
-      rememberLocalProject(result.project.id);
-      setProjects((curr) => [
-        result.project,
-        ...curr.filter((p) => p.id !== result.project.id),
-      ]);
-      navigate({
-        kind: 'project',
-        projectId: result.project.id,
-        fileName: result.entryFile,
-      });
-      return { ok: true };
-    } catch (err) {
-      return {
-        ok: false,
-        message: err instanceof Error ? err.message : 'The ZIP could not be imported.',
-      };
-    }
-  }, [rememberLocalProject]);
-
-  const handleImportFolder = useCallback(async (baseDir: string) => {
-    const result = await importFolderProject(
-      { baseDir },
-      resolvedWorkspaceContextForWrite(workspaceContextStateRef.current),
-    );
-    rememberLocalProject(result.project.id);
-    setProjects((curr) => [result.project, ...curr.filter((p) => p.id !== result.project.id)]);
-    navigate({
-      kind: 'project',
-      projectId: result.project.id,
-      fileName: null,
-    });
-  }, [rememberLocalProject]);
-
-  // PR #974: on desktop, the host bridge owns the picker and import POST
-  // atomically. The renderer never sees the path, token, or daemon DTO;
-  // it receives host-owned project identifiers and refreshes project state
-  // through the normal daemon API.
-  const handleImportFolderResponse = useCallback(async (result: OpenDesignHostProjectImportSuccess) => {
-    rememberLocalProject(result.projectId);
-    const importedProjectContext = workspaceContextRef.current;
-    const project = await getProject(result.projectId, importedProjectContext);
-    if (project != null) {
-      setProjects((curr) => [project, ...curr.filter((p) => p.id !== project.id)]);
-    } else {
-      // Daemon hasn't materialized the full record yet (race between the
-      // host's import POST and our /api/projects read). Seed a minimal
-      // placeholder so the route stays alive and ProjectView mounts; the
-      // pending-local id keeps reconcileFetchedProjects from evicting the
-      // stub until a project-list snapshot actually includes it, and the
-      // next refresh swaps it for the real Project record. Without the
-      // stub, a stale `[]` list response would replace `projects` with `[]`
-      // and the route-guard effect would bounce the user back to Home.
-      const stub: Project = {
-        id: result.projectId,
-        name: '',
-        skillId: null,
-        designSystemId: null,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      setProjects((curr) => [stub, ...curr.filter((p) => p.id !== stub.id)]);
-      const request = beginProjectListRequest(workspaceProjectView);
-      const list = await listCurrentWorkspaceProjects({ workspaceView: workspaceProjectView });
-      reconcileFetchedProjects(list, request);
-    }
-    navigate({
-      kind: 'project',
-      projectId: result.projectId,
-      fileName: null,
-    });
-  }, [beginProjectListRequest, listCurrentWorkspaceProjects, rememberLocalProject, reconcileFetchedProjects, workspaceProjectView]);
 
   const rememberAuthoritativeProjectName = useCallback((
     key: string,
@@ -5522,7 +5404,6 @@ if (fetchedProject) {
       designTemplates={enabledDesignTemplates}
       projects={projects}
       templates={templates}
-      onDeleteTemplate={handleDeleteTemplate}
       promptTemplates={promptTemplates}
       agents={agents}
       agentsLoading={agentsLoading || !daemonConfigLoaded}
@@ -5557,9 +5438,6 @@ if (fetchedProject) {
       promptTemplatesLoading={promptTemplatesLoading}
       onCreateProject={handleCreateProject}
       onCreatePluginShareProject={handleCreatePluginShareProject}
-      onImportClaudeDesign={handleImportClaudeDesign}
-      onImportFolder={handleImportFolder}
-      onImportFolderResponse={handleImportFolderResponse}
       onOpenProject={handleOpenProject}
       onOpenLiveArtifact={handleOpenLiveArtifact}
       onDeleteProject={handleDeleteProject}
@@ -5574,39 +5452,6 @@ if (fetchedProject) {
       onCompleteOnboarding={handleCompleteOnboarding}
       onSignedOut={handleActiveCloudSignOut}
       onAmrLoginStatusChange={handleAmrLoginStatusChange}
-      artifactUpgradeSlot={
-        amrArtifactUpgradeHomeOffer ? (
-          <AmrArtifactUpgradeHomeCard
-            key={amrArtifactUpgradeHomeOffer.sessionKey}
-            profile={amrLoginStatus?.profile ?? null}
-            metricsConsent={config.telemetry?.metrics === true}
-            installationId={config.installationId}
-            onViewArtifact={() => {
-              if (
-                !amrArtifactUpgradeHomeOffer.projectId
-                || !amrArtifactUpgradeHomeOffer.conversationId
-              ) {
-                navigate({ kind: 'home', view: 'projects' });
-                return;
-              }
-              navigate({
-                kind: 'project',
-                projectId: amrArtifactUpgradeHomeOffer.projectId,
-                conversationId: amrArtifactUpgradeHomeOffer.conversationId,
-                fileName: amrArtifactUpgradeHomeOffer.fileName,
-              });
-            }}
-            onDismiss={() => {
-              if (amrArtifactUpgradeHomeMock) return;
-              setAmrArtifactUpgradeHomeOffer((current) =>
-                current?.sessionKey === amrArtifactUpgradeHomeOffer.sessionKey
-                  ? null
-                  : current,
-              );
-            }}
-          />
-        ) : undefined
-      }
     />
   ) : null;
   if (pendingFirstRunOnboardingRoute) {
@@ -6015,28 +5860,6 @@ if (fetchedProject) {
       )}
       <TooltipLayer />
       <UpdateDialog />
-      <AmrArtifactUpgradeGate
-        cloudModelSelected={config.mode === 'daemon' && config.agentId === 'amr'}
-        homeVisible={route.kind === 'home' && route.view === 'home'}
-        activeProjectId={route.kind === 'project' ? route.projectId : null}
-        activeConversationId={
-          route.kind === 'project' ? route.conversationId ?? null : null
-        }
-        activeFileName={route.kind === 'project' ? route.fileName : null}
-        plan={resolvedAmrPlan}
-        planResolved={
-          amrLoginStatus !== null
-          && (!isAmrSessionAuthenticated(amrLoginStatus) || resolvedAmrPlan !== null)
-        }
-        profile={amrLoginStatus?.profile ?? null}
-        metricsConsent={config.telemetry?.metrics === true}
-        installationId={config.installationId}
-        onHomeOfferChange={
-          amrArtifactUpgradeHomeMock
-            ? undefined
-            : setAmrArtifactUpgradeHomeOffer
-        }
-      />
       <AnimatePresence>
       {settingsOpen ? (
         renderSettingsSurface('modal')

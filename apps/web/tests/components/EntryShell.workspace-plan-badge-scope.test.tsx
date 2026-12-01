@@ -293,7 +293,6 @@ async function mountHomeShell(initial: WorkspaceCollabContext): Promise<Harness>
         onRefreshAgents={vi.fn(() => [agent()])}
         onCreateProject={vi.fn(async () => true)}
         onCreatePluginShareProject={vi.fn()}
-        onImportClaudeDesign={vi.fn()}
         onOpenProject={vi.fn()}
         onOpenLiveArtifact={vi.fn()}
         onDeleteProject={vi.fn()}

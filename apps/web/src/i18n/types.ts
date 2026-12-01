@@ -14,6 +14,11 @@ export const LOCALE_LABEL: Record<Locale, string> = {
 // flat (not deeply nested) so missing-key TS errors point straight at the
 // offending string instead of a generic object mismatch.
 export interface Dict extends Record<keyof typeof feedbackEn, string> {
+  'fileApproval.title': string;
+  'fileApproval.description': string;
+  'fileApproval.approve': string;
+  'fileApproval.deny': string;
+  'fileApproval.failed': string;
   'developerTools.label': string;
   'developerTools.disconnect': string;
   'developerTools.reconnect': string;
@@ -83,27 +88,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'modelConnections.remove': string;
   'modelConnections.saveFailed': string;
 
-  'communityMigration.refresh': string;
-  'communityMigration.title': string;
-  'communityMigration.summary': string;
-  'communityMigration.preview': string;
-  'communityMigration.description': string;
-  'communityMigration.resource': string;
-  'communityMigration.creator': string;
-  'communityMigration.department': string;
-  'communityMigration.status': string;
-  'communityMigration.ready': string;
-  'communityMigration.apply': string;
-  'communityMigration.busy': string;
-  'communityMigration.unavailable': string;
-  'communityMigration.failed': string;
-  'communityMigration.changed': string;
-  'communityMigration.success': string;
-  'communityMigration.CREATOR_NOT_FOUND': string;
-  'communityMigration.CREATOR_ORGANIZATION_UNAVAILABLE': string;
-  'communityMigration.TARGET_OWNER_UNAVAILABLE': string;
-  'communityMigration.UPLOAD_IN_PROGRESS': string;
-  'communityMigration.SKILL_SNAPSHOT_INCOMPLETE': string;
   'communityScope.label': string;
   'communityScope.public': string;
   'communityScope.departmentUnavailable': string;
@@ -1394,7 +1378,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'personalScope.skillTabUpload': string;
   'personalScope.skillTabUrl': string;
   'personalScope.skillTabCommunity': string;
-  'personalScope.addSkillSubtitle': string;
   'personalScope.skillUploadZoneFolder': string;
   'personalScope.skillUploadZoneFolderHint': string;
  'personalScope.skillUploadZoneFile': string;
@@ -1991,11 +1974,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.more': string;
   'homeGitBranch.pullBranch': string;
   'homeGitBranch.pullBranchHint': string;
-  'homeGitBranch.pullBranchPrompt': string;
+  'homeGitBranch.pullingBranch': string;
   'homeGitBranch.pullPrompt': string;
   'homeGitBranch.pull': string;
   'homeGitBranch.pullHint': string;
-  'homeGitBranch.pullSuccess': string;
   'homeGitBranch.pullFailed': string;
   'homeGitBranch.commit': string;
   'homeGitBranch.commitHint': string;
@@ -2004,52 +1986,15 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.push': string;
   'homeGitBranch.pushHint': string;
   'homeGitBranch.pushPrompt': string;
-  'homeGitBranch.pushSuccess': string;
-  'homeGitBranch.pushFailed': string;
-  'homeGitBranch.mergeRequest': string;
-  'homeGitBranch.mergeRequestHint': string;
-  'homeGitBranch.mergeRequestPrompt': string;
-  'homeGitBranch.mergeRequestPromptWithoutDescription': string;
-  'homeGitBranch.fetchingRemoteUpdates': string;
-  'homeGitBranch.checkingLocalCommitUpdates': string;
-  'homeGitBranch.checkingLocalMergeUpdates': string;
-  'homeGitBranch.mergeRequestAlreadyMerged': string;
+  'homeGitBranch.startService': string;
+  'homeGitBranch.startServiceHint': string;
+  'homeGitBranch.startServicePrompt': string;
   'homeGitBranch.commitTitle': string;
   'homeGitBranch.commitDescription': string;
-  'homeGitBranch.mergeRequestTitle': string;
-  'homeGitBranch.mergeRequestDescription': string;
-  'homeGitBranch.mergeRequestDescriptionLabel': string;
-  'homeGitBranch.mergeRequestDescriptionPlaceholder': string;
-  'homeGitBranch.gitLabTokenLabel': string;
-  'homeGitBranch.gitLabTokenPlaceholder': string;
-  'homeGitBranch.gitLabTokenHelp': string;
-  'homeGitBranch.saveGitLabToken': string;
-  'homeGitBranch.gitLabTokenRequired': string;
-  'homeGitBranch.gitLabTokenRejected': string;
-  'homeGitBranch.gitLabTlsUntrusted': string;
-  'homeGitBranch.mergeRequestSource': string;
-  'homeGitBranch.mergeRequestTarget': string;
   'homeGitBranch.commitMessageLabel': string;
   'homeGitBranch.commitMessagePlaceholder': string;
-  'homeGitBranch.generateDraft': string;
-  'homeGitBranch.generatingDraft': string;
   'homeGitBranch.submitCommit': string;
   'homeGitBranch.submittingCommit': string;
-  'homeGitBranch.submitMergeRequest': string;
-  'homeGitBranch.submittingMergeRequest': string;
-  'homeGitBranch.noMergeRequestOutputs': string;
-  'homeGitBranch.noMergeRequestChanges': string;
-  'homeGitBranch.noCommitChanges': string;
-  'homeGitBranch.commitRequiredBeforeMerge': string;
-  'homeGitBranch.commitSuccess': string;
-  'homeGitBranch.commitFailed': string;
-  'homeGitBranch.mergeRequestSuccess': string;
-  'homeGitBranch.mergeRequestExisting': string;
-  'homeGitBranch.mergeRequestPushed': string;
-  'homeGitBranch.mergeRequestFailed': string;
-  'homeGitBranch.aiModelUnavailable': string;
-  'homeGitBranch.aiDraftFailed': string;
-  'homeGitBranch.aiDraftEmpty': string;
   'composer.skillApplyFailed': string;
   'workingDirPicker.title': string;
   'workingDirPicker.homeTitle': string;
@@ -4453,6 +4398,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.collapseGroup': string;
   'designFiles.sectionPages': string;
   'designFiles.sectionScripts': string;
+  'designFiles.sectionVue': string;
   'designFiles.sectionImages': string;
   'designFiles.sectionSketches': string;
   'designFiles.sectionLiveArtifacts': string;
@@ -4468,6 +4414,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.kindSketch': string;
   'designFiles.kindText': string;
   'designFiles.kindCode': string;
+  'designFiles.kindVue': string;
   'designFiles.kindPdf': string;
   'designFiles.kindDocument': string;
   'designFiles.kindPresentation': string;
@@ -4986,7 +4933,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.exportPptxModalSubtitle': string;
   'fileViewer.exportPptxScreenshot': string;
   'fileViewer.exportPptxScreenshotHint': string;
-  'fileViewer.exportPptxConfirm': string;
+  'fileViewer.exportConfirm': string;
   'fileViewer.exportPptxRecommended': string;
   'fileViewer.exportingProgress': string;
   'fileViewer.exportSlideProgress': string;
@@ -5251,6 +5198,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'assistant.unfinishedLabel': string;
   'assistant.fileWriteIncompleteLabel': string;
   'assistant.permissionIncompleteLabel': string;
+  'assistant.permissionIncompleteByokHint': string;
+  'assistant.permissionIncompleteUseByok': string;
   'assistant.unfinishedSummary': string;
   'assistant.unfinishedMore': string;
   'assistant.continueRemaining': string;
@@ -5848,10 +5797,16 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.runtimePreviewUnavailable': string;
   "workspaceOverview.reviewArchive": string;
   'workspaceOverview.reviewPreparing': string;
+  'workspaceOverview.reviewUpdateSuccess': string;
+  'workspaceOverview.reviewEmpty': string;
+  'workspaceOverview.reviewSourceEmpty': string;
+  'workspaceOverview.reviewUpdatePending': string;
   'workspaceOverview.reviewDownloadHint': string;
   'workspaceOverview.adminRequired': string;
   'workspaceOverview.memberRequired': string;
   'workspaceOverview.shareTitle': string;
+  'workspaceOverview.shareGenerate': string;
+  'workspaceOverview.shareRegenerate': string;
   'workspaceOverview.shareHint': string;
   'workspaceOverview.shareLoadFailed': string;
   'workspaceOverview.revokeShare': string;
@@ -5936,6 +5891,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 
   // Project-level material library (frontend preview).
   'workspaceLibrary.saveToLibrary': string;
+  'workspaceLibrary.taskFileReference': string;
+  'workspaceLibrary.taskFileUnavailable': string;
   'workspaceLibrary.upload': string;
   'workspaceLibrary.revision': string;
   'workspaceLibrary.revisionSaved': string;
@@ -5944,6 +5901,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.revisionGenerating': string;
   'workspaceLibrary.revisionGenerateFailed': string;
   'workspaceLibrary.search': string;
+  'workspaceLibrary.clearSearch': string;
   'workspaceLibrary.all': string;
   'workspaceLibrary.document': string;
   'workspaceLibrary.image': string;

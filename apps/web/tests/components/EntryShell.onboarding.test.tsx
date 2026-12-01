@@ -111,7 +111,6 @@ function renderOnboarding(
     onRefreshAgents: vi.fn(() => [amrAgent(), cliAgent()]),
     onCreateProject: vi.fn(),
     onCreatePluginShareProject: vi.fn(),
-    onImportClaudeDesign: vi.fn(),
     onOpenProject: vi.fn(),
     onOpenLiveArtifact: vi.fn(),
     onDeleteProject: vi.fn(),
@@ -173,7 +172,6 @@ function renderHome(
     onRefreshAgents: vi.fn(() => [cliAgent()]),
     onCreateProject: vi.fn(),
     onCreatePluginShareProject: vi.fn(),
-    onImportClaudeDesign: vi.fn(),
     onOpenProject: vi.fn(),
     onOpenLiveArtifact: vi.fn(),
     onDeleteProject: vi.fn(),
@@ -523,7 +521,7 @@ describe('EntryShell new project rail', () => {
   // new-project modal is still covered by the Projects-view CTA below, which is
   // the surviving entry point.
 
-  it('opens the new project modal from the Projects view new-project button', async () => {
+  it('opens a blank task draft from the Projects view new-project button', async () => {
     const fetchMock = vi.fn(
       async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
         const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
@@ -586,9 +584,9 @@ describe('EntryShell new project rail', () => {
     fireEvent.click(screen.getByTestId('designs-new-project'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('new-project-modal')).toBeTruthy();
+      expect(window.location.pathname).toBe('/new-task/%2Fprojects');
     });
-    expect(screen.getByTestId('new-project-panel')).toBeTruthy();
+    expect(screen.queryByTestId('new-project-panel')).toBeNull();
     expect(props.onOpenProject).not.toHaveBeenCalled();
     expect(props.onCreateProject).not.toHaveBeenCalled();
     const createCall = fetchMock.mock.calls.find(
@@ -606,46 +604,6 @@ describe('EntryShell new project rail', () => {
     );
   });
 
-  it('does not persist the modal hidden default Skill on an automatic OD Next route', async () => {
-    const onCreateProject = vi.fn(() => true);
-    renderHome({
-      skills: [{
-        id: 'agent-browser',
-        name: 'agent-browser',
-        description: 'Inspect rendered prototypes',
-        mode: 'prototype',
-        surface: 'web',
-        previewType: 'html',
-        designSystemRequired: true,
-        defaultFor: ['prototype'],
-        triggers: [],
-        upstream: null,
-        hasBody: true,
-        examplePrompt: '',
-        aggregatesExamples: false,
-      }],
-      projects: [{
-        id: 'project-existing',
-        name: 'Existing project',
-        skillId: null,
-        designSystemId: null,
-        createdAt: 1,
-        updatedAt: 2,
-        status: { value: 'not_started' },
-      }],
-      onCreateProject,
-    }, '/projects');
-
-    fireEvent.click(screen.getByTestId('designs-new-project'));
-    await screen.findByTestId('new-project-panel');
-    fireEvent.click(screen.getByTestId('create-project'));
-
-    await waitFor(() => expect(onCreateProject).toHaveBeenCalledTimes(1));
-    expect(onCreateProject).toHaveBeenCalledWith(expect.objectContaining({
-      skillId: null,
-      metadata: expect.objectContaining({ kind: 'prototype' }),
-    }));
-  });
 });
 
 describe('EntryShell Home submit handoff', () => {

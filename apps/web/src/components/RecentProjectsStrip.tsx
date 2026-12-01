@@ -1132,7 +1132,7 @@ const disabledKeys = useMemo(() => {
 
     const measureMenuPlacement = () => {
       const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 720;
-      const scrollBoundary = anchor.closest<HTMLElement>('.entry-main--scroll');
+      const scrollBoundary = anchor.closest<HTMLElement>('[data-entry-scroll-content], .entry-main--scroll');
       const scrollRect = scrollBoundary?.getBoundingClientRect();
       const visibleTop = Math.max(0, scrollRect?.top ?? 0);
       const visibleBottom = Math.min(viewportHeight, scrollRect?.bottom ?? viewportHeight);

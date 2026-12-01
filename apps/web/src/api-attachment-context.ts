@@ -11,7 +11,7 @@ import type {
 } from './types';
 import { isAnthropicSupportedImagePath } from './utils/apiProtocol';
 
-const API_ATTACHMENT_TEXT_KINDS = new Set<ProjectFileKind>(['html', 'text', 'code']);
+const API_ATTACHMENT_TEXT_KINDS = new Set<ProjectFileKind>(['html', 'vue', 'text', 'code']);
 const API_ATTACHMENT_PREVIEW_KINDS = new Set<ProjectFileKind>([
   'pdf',
   'document',
@@ -205,6 +205,7 @@ function inferProjectFileKind(name: string): ProjectFileKind {
   const baseName = lower.split('/').pop() ?? lower;
   if (lower.endsWith('.sketch.json')) return 'sketch';
   if (/\.(html|htm)$/.test(lower)) return 'html';
+  if (lower.endsWith('.vue')) return 'vue';
   if (lower.endsWith('.svg')) return 'sketch';
   if (/\.(png|jpe?g|gif|webp|avif)$/.test(lower)) {
     return baseName.startsWith('sketch-') ? 'sketch' : 'image';
@@ -233,6 +234,7 @@ function escapeMarkdownFence(text: string): string {
 function codeFenceLanguage(name: string): string {
   const lower = name.toLowerCase();
   if (/\.(html|htm)$/.test(lower)) return 'html';
+  if (lower.endsWith('.vue')) return 'vue';
   if (lower.endsWith('.css')) return 'css';
   if (/\.(js|mjs|cjs)$/.test(lower)) return 'js';
   if (/\.(ts|tsx)$/.test(lower)) return 'ts';

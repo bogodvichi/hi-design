@@ -128,6 +128,10 @@ test('overview and its public link resolve the latest directory and references, 
       await instance[action]();
       return { ...ctx, headers };
     }
+    assert.deepEqual((await call('GET', '/review-binding')).body, { uedroReviewId: null });
+    const firstBinding = { uedroReviewId: 'review-older', submittedAt: 1000 };
+    assert.equal((await call('PUT', '/review-binding', {}, firstBinding)).status, 204);
+    assert.equal((await call('GET')).body.revision, 0);
     const list = await call('GET', '/sources/:taskId', { taskId: 'task' });
     const selection = list.body.sources.find((entry: any) => entry.path === 'pages/index.html');
     const notesList = await call('GET', '/sources/:taskId', { taskId: 'notes-task' });
@@ -141,6 +145,12 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal(saved.body.sources[0].publishedVersion, 1);
     assert.equal((await call('PUT', '', {}, body)).body.revision, 1);
     assert.equal((await call('PUT', '', {}, { ...body, requestId: randomUUID() })).body.error, 'REVISION_CONFLICT');
+    assert.deepEqual((await call('GET', '/review-binding')).body, { uedroReviewId: 'review-older' });
+    assert.equal((await call('PUT', '/review-binding', {}, { uedroReviewId: 'review-new', submittedAt: 2000 })).status, 204);
+    assert.equal((await call('PUT', '/review-binding', {}, firstBinding)).status, 204);
+    assert.deepEqual((await call('GET', '/review-binding')).body, { uedroReviewId: 'review-new' });
+    assert.deepEqual((await call('GET', '/review-binding', { workspaceId: 'another-workspace' })).body, { uedroReviewId: null });
+    assert.equal((await call('GET')).body.revision, 1);
 
     const shared = await shareRequest('view');
     assert.match(shared.body, /\\u003cWorkspace\\u003e/);

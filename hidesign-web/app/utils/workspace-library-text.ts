@@ -2,6 +2,12 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const JSZip = require('jszip');
 const MAX_INDEX_BYTES = 100 * 1024 * 1024;
+const TEXT_EXTENSIONS = ['md', 'txt', 'csv', 'json', 'html', 'htm'];
+const DOCUMENT_EXTENSIONS = ['pdf', 'docx', 'pptx', 'xlsx'];
+export function workspaceLibraryCanIndex(name: string): boolean {
+  const extension = name.split('.').pop()?.toLowerCase() ?? '';
+  return TEXT_EXTENSIONS.includes(extension) || DOCUMENT_EXTENSIONS.includes(extension);
+}
 export interface LibraryTextIndex { text?: string; indexStatus: 'ready' | 'unsupported' | 'failed' }
 interface IndexEntry { name: string; dir: boolean; _data?: { uncompressedSize?: number }; async(type: 'string'): Promise<string> }
 
@@ -12,9 +18,9 @@ function xmlText(xml: string): string {
   }).replace(/&(amp|lt|gt|quot|apos);/g, (_, entity: string) => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })[entity] || '').replace(/\s+/g, ' ').trim();
 }
 export async function extractWorkspaceLibraryText(name: string, bytes: Buffer): Promise<LibraryTextIndex> {
-  const extension = name.split('.').pop()?.toLowerCase();
-  if (['md', 'txt', 'csv', 'json', 'html', 'htm'].includes(extension || '')) return { text: bytes.toString('utf8'), indexStatus: 'ready' };
-  if (!['pdf', 'docx', 'pptx', 'xlsx'].includes(extension || '')) return { indexStatus: 'unsupported' };
+  const extension = name.split('.').pop()?.toLowerCase() ?? '';
+  if (TEXT_EXTENSIONS.includes(extension)) return { text: bytes.toString('utf8'), indexStatus: 'ready' };
+  if (!DOCUMENT_EXTENSIONS.includes(extension)) return { indexStatus: 'unsupported' };
   try {
     if (extension === 'pdf') {
       const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');

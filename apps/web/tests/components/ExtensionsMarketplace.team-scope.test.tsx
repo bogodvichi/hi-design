@@ -157,7 +157,6 @@ function renderMarketplace(isActive = true) {
     <I18nProvider initial="en">
       <ExtensionsMarketplace
         isActive={isActive}
-        onCreatePlugin={vi.fn()}
         onUsePlugin={vi.fn()}
       />
     </I18nProvider>,
@@ -227,7 +226,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
 
     view.rerender(
       <I18nProvider initial="en">
-        <ExtensionsMarketplace isActive onCreatePlugin={vi.fn()} onUsePlugin={vi.fn()} />
+        <ExtensionsMarketplace isActive onUsePlugin={vi.fn()} />
       </I18nProvider>,
     );
     await waitFor(() => expect(fetchSkills).toHaveBeenCalledTimes(1));
@@ -413,7 +412,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
     workspaceContextLoading = false;
     view.rerender(
       <I18nProvider initial="en">
-        <ExtensionsMarketplace onCreatePlugin={vi.fn()} onUsePlugin={vi.fn()} />
+        <ExtensionsMarketplace onUsePlugin={vi.fn()} />
       </I18nProvider>,
     );
     await waitFor(() =>
@@ -425,7 +424,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
     workspaceContext = { ...FREE_TEAM_CONTEXT, workspaceId: 'ws-b', teamId: 'ws-b' };
     view.rerender(
       <I18nProvider initial="en">
-        <ExtensionsMarketplace onCreatePlugin={vi.fn()} onUsePlugin={vi.fn()} />
+        <ExtensionsMarketplace onUsePlugin={vi.fn()} />
       </I18nProvider>,
     );
     await waitFor(() =>
@@ -485,7 +484,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
     workspaceContext = { ...FREE_TEAM_CONTEXT, workspaceId: 'ws-b', teamId: 'ws-b' };
     view.rerender(
       <I18nProvider initial="en">
-        <ExtensionsMarketplace onCreatePlugin={vi.fn()} onUsePlugin={vi.fn()} />
+        <ExtensionsMarketplace onUsePlugin={vi.fn()} />
       </I18nProvider>,
     );
     await waitFor(() => expect(pluginRequest).toBe(4));
@@ -542,7 +541,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
     workspaceAccountGeneration = 1;
     view.rerender(
       <I18nProvider initial="en">
-        <ExtensionsMarketplace onCreatePlugin={vi.fn()} onUsePlugin={vi.fn()} />
+        <ExtensionsMarketplace onUsePlugin={vi.fn()} />
       </I18nProvider>,
     );
     expect(screen.queryByText('account-a-plugin')).toBeNull();
@@ -635,7 +634,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
     workspaceContext = { ...FREE_TEAM_CONTEXT, workspaceId: 'ws-b', teamId: 'ws-b' };
     view.rerender(
       <I18nProvider initial="en">
-        <ExtensionsMarketplace onCreatePlugin={vi.fn()} onUsePlugin={vi.fn()} />
+        <ExtensionsMarketplace onUsePlugin={vi.fn()} />
       </I18nProvider>,
     );
     await waitFor(() => expect(counts).toEqual({ plugins: 2, skills: 2 }));

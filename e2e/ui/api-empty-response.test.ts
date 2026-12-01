@@ -1,10 +1,10 @@
 import { expect, test } from '@/playwright/suite';
+import { openProjectFixture } from '@/playwright/workspace';
 import {
   fulfillAgentsRoute,
   routeSuccessfulRuns,
 } from '@/playwright/mock-factory';
 import { mockAmrPersonalWorkspace } from '@/playwright/amr';
-import { openNewProjectModal as openNewProjectModalFromProjects } from '@/playwright/rail';
 import type { Page } from '@playwright/test';
 import { T } from '@/timeouts';
 
@@ -92,10 +92,7 @@ test('[P0] @critical API empty stream shows No output instead of Done', async ({
 });
 
 async function createProject(page: Page, name: string) {
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill(name);
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, name);
 }
 
 async function gotoEntryHome(page: Page) {
@@ -108,10 +105,6 @@ async function gotoEntryHome(page: Page) {
   }
   await expect(page.getByTestId('home-hero')).toBeVisible();
   await expect(page.getByTestId('home-hero-input')).toBeVisible();
-}
-
-async function openNewProjectModal(page: Page) {
-  await openNewProjectModalFromProjects(page);
 }
 
 async function expectWorkspaceReady(page: Page) {

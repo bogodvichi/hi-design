@@ -111,6 +111,7 @@ import {
   activateProjectGitWorktreeSelection,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
+  projectGitRunnerPath,
   removeProjectGitWorktree,
 } from './git-workspace.js';
 import {
@@ -266,7 +267,6 @@ import {
   resolveSkillId,
 } from './skills.js';
 import { resolveSkillCatalogScope } from './skill-catalog-scope.js';
-import { registerCommunityResourceMigrationRoutes } from './routes/community-resource-migration.js';
 import { listCloudResourceRecords } from './collab/cloud-resource-catalog.js';
 import { canInstallCloudResource, communityPublicationSourceType, setCommunityPublication, updateCommunityPublication, SourceSkillSnapshotUnavailableError } from './collab/community-resource-copy.js';
 import {
@@ -430,7 +430,6 @@ import { readOpenCodeServiceFailure } from './runtimes/opencode-log.js';
 import { createAgentStderrVisibilityFilter } from './amr-stderr-filter.js';
 import { createQoderStreamHandler } from './runtimes/qoder-stream.js';
 import { subscribe as subscribeFileEvents } from './project-watchers.js';
-import { importFigmaFromBytes } from './figma/figma-import.js';
 import { createChatRunService } from './runtimes/runs.js';
 import { createInternalRunCreationService } from './services/internal-run-service.js';
 import {
@@ -2558,14 +2557,6 @@ const pluginUpload = multer({
   },
 });
 
-// Figma `.fig` import — memory storage so the offline decoder gets the raw
-// bytes without a temp-file round-trip. The decoder unzips + kiwi-decodes
-// in-process and writes the snapshot under the project cwd.
-const figmaUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 200 * 1024 * 1024 },  // community kits run large
-});
-
 const pluginShareTaskStore = createPluginShareTaskStore({
   randomUUID,
   execCommandViaLoginShell,
@@ -3951,12 +3942,6 @@ export async function startServer({
       }
     },
    describeProject: describeCollabProject,
-   // The uedro (羽点) review binding lives on the local `workspace_projects`
-   // row. Team catalog upserts carry it, so publishing a personal project into
-   // an HDW workspace (shared space / another team) keeps `uedro_review_id` in
-   // the remote team_projects row instead of dropping it on the way out.
-   getProjectUedroReviewId: (projectId: string) =>
-     getWorkspaceProjectByProjectId(db, projectId)?.uedroReviewId ?? null,
    ...((hdwTeamProjectCatalog ?? velaCliTeamProjectCatalog)
      ? { teamProjectCatalog: (hdwTeamProjectCatalog ?? velaCliTeamProjectCatalog)! }
      : {}),
@@ -9055,7 +9040,6 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
   };
 
  // External services
- registerCommunityResourceMigrationRoutes(app, { http: httpDeps, hdwClient: hdwCloudClient });
  registerMcpRoutes(app, {
    http: httpDeps,
    paths: pathDeps,
@@ -9104,57 +9088,28 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
   });
   registerProjectGitRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
-    validation: validationDeps, authorizeProjectRequest,
-  });
-  app.post('/api/projects/:id/figma/import', (req, res) => {
-    figmaUpload.single('file')(req, res, async (err) => {
-      if (err) return sendMulterError(res, err);
-      try {
-        const project = getProject(db, req.params.id);
-        if (!project) return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
-        if (!await enforceAuthoritativeProjectMutation(
-          req,
-          res,
-          sendApiError,
-          getWorkspaceProject,
-          getWorkspaceProjectByProjectId,
-          db,
-          project.id,
-          'writeFiles',
-        )) return;
+    validation: validationDeps,
+    authorizeProjectRequest,
+    syncProjectAfterWorktreeInit: async (projectId, req) => {
+      // Only the first successful worktree activation reaches this seam. Verify
+      // the caller's explicit workspace again before publishing: the request's
+      // team/member pair is the authoritative share scope, never an ambient or
+      // cached workspace selection.
+      const verification = await verifyWorkspaceRequestAuthority(req);
+      if (!verification.ok) return;
+      const principal = contextToResourceHubPrincipal(verification.context);
+      if (!principal || !verification.context.permissions.canShareProjects) return;
+      const binding = getWorkspaceProjectByProjectId(db, projectId);
+      if (binding && binding.workspaceId !== principal.teamId) return;
 
-        const body = req.body && typeof req.body === 'object' ? req.body : {};
-        const figmaUrl = typeof body.figmaUrl === 'string' ? body.figmaUrl.trim() : '';
-        if (!req.file) {
-          if (figmaUrl) {
-            return sendApiError(
-              res,
-              409,
-              'FIGMA_URL_NEEDS_MIGRATION',
-              'Figma URL imports must run through the Figma migration flow.',
-              { details: { figmaUrl } },
-            );
-          }
-          return sendApiError(res, 400, 'BAD_REQUEST', 'file is required');
-        }
-
-        const projectRoot = resolveProjectDir(PROJECTS_DIR, req.params.id, project.metadata);
-        const notes = typeof body.notes === 'string' ? body.notes : undefined;
-        const result = await importFigmaFromBytes(req.file.buffer, {
-          cwd: projectRoot,
-          label: decodeMultipartFilename(req.file.originalname || 'figma-import.fig'),
-          notes,
-        });
-        return res.json(result);
-      } catch (caught) {
-        return sendApiError(
-          res,
-          400,
-          'FIGMA_IMPORT_FAILED',
-          caught instanceof Error ? caught.message : String(caught),
-        );
-      }
-    });
+      const coverDigest = getProject(db, projectId)?.coverDigest ?? null;
+      await collab.requestTeamShare(projectId, principal, coverDigest);
+      invalidatePresenceReadCache(projectId);
+      emitTeamProjectsChanged(principal.teamId, {
+        projectId,
+        kind: 'metadata',
+      });
+    },
   });
  registerSocialShareRoutes(app, { http: httpDeps });
  // Share-access resolver: checks the HDW shared-space backend for a share
@@ -9433,7 +9388,7 @@ const projectRouteResult = registerProjectRoutes(app, {
         }
       : {}),
   });
-  const developerTools = createDeveloperToolsService();
+  const developerTools = createDeveloperToolsService(db);
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
@@ -9505,14 +9460,6 @@ const projectRouteResult = registerProjectRoutes(app, {
     authorizeProjectRequest,
     authorizeProjectToolRequest,
   });
-  registerTaskProcessRoutes(app, {
-    auth: authDeps,
-    http: httpDeps,
-    findActiveScope: (runId, projectId) => {
-      const scope = activeChatRunHandles.get(runId)?.processScope;
-      return scope?.projectId === projectId ? scope : undefined;
-    },
-  });
   registerHiMindMcpRoutes(app, {
     auth: authDeps,
     fetchToken: async runId => await fetchHiMindMcpToken(RUNTIME_DATA_DIR, runId),
@@ -9579,7 +9526,7 @@ const projectRouteResult = registerProjectRoutes(app, {
     isApiTokenAuthorization,
     projectPreviewScopes,
   });
-  registerProjectFileRoutes(app, {
+  const { deleteProjectFileWithHistory } = registerProjectFileRoutes(app, {
     applicationPreviews,
     dependencyToolAuth: authDeps,
     dependencyActorIdentity: taskDependencyAccess.identity,
@@ -9608,6 +9555,25 @@ const projectRouteResult = registerProjectRoutes(app, {
   notifyProjectFileChange: (projectId) =>
     collab.scheduler.notifyChanged(projectId, 'file-change'),
 });
+  registerTaskProcessRoutes(app, {
+    auth: authDeps,
+    http: httpDeps,
+    authorizeProjectRequest,
+    actorIdentity: taskDependencyAccess.identity,
+    deleteFile: async (scope, file) => {
+      const project = getProject(db, scope.projectId);
+      if (!project || !scope.isActive()
+        || scope.actorIdentity !== taskDependencyAccess.identity()
+        || resolveProjectDir(PROJECTS_DIR, project.id, project.metadata) !== scope.cwd) {
+        throw new Error('Task directory has changed');
+      }
+      await deleteProjectFileWithHistory(project.id, file, project.metadata);
+    },
+    findActiveScope: (runId, projectId) => {
+      const scope = activeChatRunHandles.get(runId)?.processScope;
+      return scope?.projectId === projectId && scope.isActive() ? scope : undefined;
+    },
+  });
 
 // Drain suspended cover tasks from auto-imported projects now that the
 // project routes (and their cover helpers) are registered. The desktop
@@ -11636,6 +11602,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           projectRecord.metadata,
           projectRecord.id,
           projectGitContextCheckoutPath,
+          projectGitRunnerPath(RUNTIME_DATA_DIR, projectRecord.id),
         )
       : '';
     const effectiveRunSkillId = resolveSkillId(
@@ -14507,12 +14474,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       firstOutputSeen = true;
       clearFirstOutputWatchdog();
     };
-    const activeInactivityTimeoutMs = () =>
-      resolveActiveInactivityTimeoutMs({
+    let pendingFileApprovalExpiresAt: number | null = null;
+    const activeInactivityTimeoutMs = () => {
+      const timeout = resolveActiveInactivityTimeoutMs({
         inactivityTimeoutMs,
         artifactQuietPeriodMs,
         artifactRegistered,
       });
+      if (timeout <= 0 || pendingFileApprovalExpiresAt === null) return timeout;
+      return Math.max(timeout, pendingFileApprovalExpiresAt - Date.now() + 1000);
+    };
     /**
      * The progress clock (`run.lastAgentActivityAt` → `last_progress_age_ms`)
      * stops at the moment the daemon gives up on this attempt.
@@ -14605,6 +14576,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       activeChatAgentEventSinks.delete(sinkRunId);
       activeChatRunHandles.delete(sinkRunId);
     };
+    const processScopeIsActive = () => !run.cancelRequested && !design.runs.isTerminal(run.status)
+      && activeChatRunHandles.get(toolTokenGrant?.runId)?.processScope?.isActive === processScopeIsActive;
     if (toolTokenGrant?.runId) {
       activeChatAgentEventSinks.set(toolTokenGrant.runId, (payload) => {
         lastAgentEventPhase = summarizeAgentEventForInactivity(payload);
@@ -14615,7 +14588,17 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       activeChatRunHandles.set(toolTokenGrant.runId, {
         noteArtifactRegistered,
         ...(taskProcessEnabled && cwd ? {
-          processScope: { projectId, cwd, protectedOutputs: Boolean(projectOutputContainmentRoot) },
+          processScope: {
+            projectId, conversationId: run.conversationId ?? conversationId, cwd, actorIdentity: toolActorIdentity,
+            protectedOutputs: Boolean(projectOutputContainmentRoot),
+            isActive: processScopeIsActive,
+            onApprovalWait: (expiresAt: number | null) => {
+              if (!processScopeIsActive()) return;
+              pendingFileApprovalExpiresAt = expiresAt;
+              if (expiresAt !== null) noteFirstOutputEvent({ type: 'tool_use' });
+              noteAgentActivity();
+            },
+          },
         } : {}),
       });
     }
@@ -15531,7 +15514,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       clearFirstOutputWatchdog();
       const recovery = violation.matchedOperation === 'shell output truncation inside the managed output directory'
         ? 'Use the platform dev-tools run-logged command to save diagnostics, or keep them in the tool response with 2>&1.'
-        : 'Use git add, git commit, and git push only; do not clean, discard, or reset task output.';
+        : violation.matchedOperation === 'shell deletion inside the managed output directory'
+          ? 'Use dev-tools scratch-release for a platform-allocated temporary directory, or dev-tools request-file-delete to ask permission to delete a task file.'
+          : 'Use git add, git commit, and git push only; do not clean, discard, or reset task output.';
       send(
         'error',
         createSseErrorPayload(

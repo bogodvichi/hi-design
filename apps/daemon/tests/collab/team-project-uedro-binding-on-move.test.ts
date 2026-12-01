@@ -1,13 +1,5 @@
-// The uedro (羽点) review binding is stored on the LOCAL `workspace_projects`
-// row. Moving a personal project into an HDW workspace (shared space or any
-// other team space) re-creates the remote `team_projects` row, so the binding
-// must be part of that upsert — otherwise the review silently detaches on the
-// way out and the destination space sees `uedro_review_id = NULL`.
-//
-// Covered here:
-//   - share/publish (personal → team) carries the binding;
-//   - an unbound project never sends the key (it must not clear a teammate's);
-//   - a cross-workspace transfer re-upserts the binding under the target team.
+// The cloud transfer carries the review binding. Daemon catalog publications
+// omit that field so they preserve the value already stored by the service.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createCollabRuntime, type CollabRuntime } from '../../src/collab/runtime.js';
@@ -20,7 +12,7 @@ const SOURCE_PRINCIPAL: ResourceHubPrincipal = {
   lifecycleState: 'active',
 };
 
-describe('team project catalog carries the uedro review binding', () => {
+describe('team project catalog preserves the cloud review binding', () => {
   let runtime: CollabRuntime | null = null;
 
   afterEach(() => {
@@ -28,30 +20,11 @@ describe('team project catalog carries the uedro review binding', () => {
     runtime = null;
   });
 
-  it('sends the local binding when a project is published into a team space', async () => {
-    const upsert = vi.fn(async (_input: Record<string, unknown>, _principal?: unknown) => {});
-    runtime = createCollabRuntime({
-      adapter: { publish: vi.fn(async () => ({ version: 3, versionId: 'v3' })) },
-      describeProject: () => ({ name: 'Project with review' }),
-      getProjectUedroReviewId: (projectId) =>
-        projectId === 'project-1' ? 'review-1' : null,
-      teamProjectCatalog: { upsert, remove: vi.fn(async () => {}) },
-    });
-
-    await runtime.requestTeamShare('project-1', SOURCE_PRINCIPAL, null);
-
-    expect(upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ projectId: 'project-1', uedroReviewId: 'review-1' }),
-      SOURCE_PRINCIPAL,
-    );
-  });
-
-  it('omits the key for an unbound project so a teammate binding is never cleared', async () => {
+  it('omits the review field from content and metadata publishing', async () => {
     const upsert = vi.fn(async (_input: Record<string, unknown>, _principal?: unknown) => {});
     runtime = createCollabRuntime({
       adapter: { publish: vi.fn(async () => ({ version: 1, versionId: 'v1' })) },
       describeProject: () => ({ name: 'Project without review' }),
-      getProjectUedroReviewId: () => null,
       teamProjectCatalog: { upsert, remove: vi.fn(async () => {}) },
     });
 
@@ -61,7 +34,7 @@ describe('team project catalog carries the uedro review binding', () => {
     expect('uedroReviewId' in input).toBe(false);
   });
 
-  it('re-upserts the binding under the target team after a cross-workspace move', async () => {
+  it('leaves the review carried by a cloud transfer intact during the follow-up upsert', async () => {
     const upsert = vi.fn(async (_input: Record<string, unknown>, _principal?: unknown) => {});
     const targetPrincipal: ResourceHubPrincipal = {
       ...SOURCE_PRINCIPAL,
@@ -79,8 +52,6 @@ describe('team project catalog carries the uedro review binding', () => {
         })),
       },
       describeProject: () => ({ name: 'Moved project' }),
-      getProjectUedroReviewId: (projectId) =>
-        projectId === 'project-1' ? 'review-1' : null,
       teamProjectCatalog: { upsert, remove: vi.fn(async () => {}) },
     });
 
@@ -92,8 +63,9 @@ describe('team project catalog carries the uedro review binding', () => {
     );
 
     expect(upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ projectId: 'project-1', uedroReviewId: 'review-1' }),
+      expect.objectContaining({ projectId: 'project-1' }),
       expect.objectContaining({ teamId: 'team-shared' }),
     );
+    expect(upsert.mock.calls[0]?.[0]).not.toHaveProperty('uedroReviewId');
   });
 });

@@ -3,8 +3,8 @@
 //
 // Extracted from CommunityView so BOTH template-detail entry points resolve
 // the same surfaces (飞书 recvqxDuYM6Uxk):
-//   • the Community gallery card opens the FULL plugin details modal
-//     (PluginDetailsModal), and
+//   • the Community gallery card opens the full template details dialog
+//     (CommunityTemplateDetailsDialog), and
 //   • the creation page's active template chip opens THIS lightweight
 //     preview (header title/category + close, footer category + Remix).
 // Keeping the projection (`buildCommunityTemplates`) and the modal together
@@ -201,7 +201,7 @@ export function TemplatePreviewModal({
 }) {
   const t = useT();
   // The overlay is `position: fixed; inset: 0`, so it must render as a direct
-  // child of <body> (the PluginDetailsModal convention). Left inline, any host
+  // child of <body> (the CommunityTemplateDetailsDialog convention). Left inline, any host
   // ancestor that forms a stacking context — e.g. `.home-view`'s
   // `isolation: isolate` (home-hero.css), which contains its kinetic-grid
   // canvas — traps the scrim's z-index locally, and shell chrome like the

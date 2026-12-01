@@ -428,7 +428,10 @@ describe('ChatComposer context pickers', () => {
     expect(dialog.getByRole('button', { name: 'Collapse Research' })).toBeInTheDocument();
     expect(dialog.getByRole('button', { name: 'Collapse Reviews' })).toBeInTheDocument();
     expect(dialog.getAllByRole('checkbox')).toHaveLength(1);
-    fireEvent.change(search, { target: { value: '' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Clear search' }));
+    expect(search).toHaveValue('');
+    expect(search).toHaveFocus();
+    expect(dialog.queryByRole('button', { name: 'Clear search' })).toBeNull();
 
     const brief = dialog.getByRole('checkbox', { name: briefName });
     const photo = dialog.getByRole('checkbox', { name: 'Photo.png' });
@@ -1597,10 +1600,7 @@ describe('ChatComposer context pickers', () => {
     expect(skillChips).toHaveLength(2);
     expect(skillChips[0]?.className).toBe(skillChips[1]?.className);
 
-    fireEvent.click(within(screen.getByTestId('staged-outside-contexts')).getByRole('button', { name: 'Deck Builder' }));
-    await screen.findByTestId('skill-details-modal');
-    expect(screen.getByText('skill body for deck-builder')).toBeTruthy();
-    fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!);
+    expect(within(screen.getByTestId('staged-outside-contexts')).queryByRole('button', { name: 'Deck Builder' })).toBeNull();
     expect(composerText().trim()).toBe('');
 
     await typeAndSettle('Create the outline');

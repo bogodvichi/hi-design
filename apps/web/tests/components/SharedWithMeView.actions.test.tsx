@@ -44,6 +44,7 @@ vi.mock('../../src/collab/shared-space-catalog', () => ({
 
 vi.mock('../../src/collab/useWorkspaceContext', () => ({
   useWorkspaceContext: () => ({ context: null, loading: false, failure: null }),
+  readWorkspaceDirectoryForCurrentGeneration: async () => ({ items: state.directoryItems }),
 }));
 
 vi.mock('../../src/components/RecentProjectsStrip', () => ({
@@ -82,9 +83,6 @@ beforeEach(() => {
   state.unshareFolder.mockClear();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.includes('/api/workspace/directory')) {
-      return new Response(JSON.stringify({ items: state.directoryItems }), { status: 200 });
-    }
     if (url.includes('/api/workspace/folders/shared-with-me')) {
       return new Response(JSON.stringify({ folders: state.folders }), { status: 200 });
     }

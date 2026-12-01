@@ -32,6 +32,7 @@ import { isTokenExpired, readAllTokens } from '../../mcp-tokens.js';
 import {
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
+  projectGitRunnerPath,
 } from '../../git-workspace.js';
 import { resolveProjectDir, usesProjectGitWorktree } from '../../projects.js';
 import { getSnapshot } from '../../plugins/snapshots.js';
@@ -309,6 +310,7 @@ export function createOdNextInitialPromptBundleService(
         project.metadata,
         projectId,
         projectGitContextCheckoutPath ?? undefined,
+        projectGitRunnerPath(deps.runtimeDataDir, projectId),
       )
       : '';
     const appliedPluginSnapshotId = stringValue(meta.appliedPluginSnapshotId);

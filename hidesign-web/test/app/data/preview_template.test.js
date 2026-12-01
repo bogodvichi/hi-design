@@ -4,11 +4,11 @@ const assert = require('assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { previewNavigation } = require('../../../../packages/components/src/preview-navigation.ts');
 
 describe('test/app/data/preview_template.test.js', () => {
   function createNavigationFixture(files, overview) {
-    const template = fs.readFileSync(path.join(__dirname, '../../../app/data/preview_template.html'), 'utf8');
-    const script = template.split('/* PREVIEW_NAV_SCRIPT_START */')[1].split('/* PREVIEW_NAV_SCRIPT_END */')[0];
+    const script = previewNavigation.script;
     const messages = [];
     const handlers = new Map();
     const parent = { postMessage: message => messages.push(message) };

@@ -42,6 +42,7 @@ function setWorkspace() {
 function renderComposer(onSend = vi.fn(), options: {
   conversationStarted?: boolean;
   worktreeState?: 'pending' | 'active';
+  inputDisabled?: boolean;
 } = {}) {
   return render(
     <I18nProvider initial="zh-CN">
@@ -54,6 +55,7 @@ function renderComposer(onSend = vi.fn(), options: {
         onStop={vi.fn()}
         skills={[]}
         conversationStarted={options.conversationStarted}
+        inputDisabled={options.inputDisabled}
         projectMetadata={{
           kind: 'prototype',
           defaultGitBranch: {
@@ -69,7 +71,18 @@ function renderComposer(onSend = vi.fn(), options: {
 
 it('initializes the Git workspace before it exists', async () => {
   setWorkspace();
-  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
+  let resolvePull: (response: Response) => void = () => undefined;
+  const pullResponse = new Promise<Response>((resolve) => {
+    resolvePull = resolve;
+  });
+  const fetcher = vi.fn((
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => (
+    String(input).endsWith('/api/projects/project-1/git/pull') && init?.method === 'POST'
+      ? pullResponse
+      : Promise.resolve(Response.json({}))
+  ));
   vi.stubGlobal('fetch', fetcher);
   const onSend = vi.fn((prompt: string) => undefined);
 
@@ -82,9 +95,37 @@ it('initializes the Git workspace before it exists', async () => {
   fireEvent.click(screen.getByTestId('git-branch-more'));
   fireEvent.click(await screen.findByTestId('git-branch-pull-branch'));
 
+  await waitFor(() => expect(screen.getByTestId('chat-composer-input').getAttribute('aria-placeholder'))
+    .toBe('正在拉取分支…'));
+  const editorWrapper = screen.getByTestId('chat-composer-input').closest('.composer-input-editor');
+  expect(editorWrapper?.classList.contains('composer-input--busy'))
+    .toBe(true);
+  expect(document.querySelector('.composer-input-placeholder.composer-input-busy')?.textContent)
+    .toBe('正在拉取分支…');
   await waitFor(() => expect(fetcher.mock.calls.some(([input, init]) => (
     String(input).endsWith('/api/projects/project-1/git/pull') && init?.method === 'POST'
   ))).toBe(true));
+  expect(onSend).not.toHaveBeenCalled();
+
+  resolvePull(Response.json({}));
+  await waitFor(() => expect(editorWrapper?.classList.contains('composer-input--busy'))
+    .toBe(false));
+});
+
+it('locks the editor and send path while input is disabled', async () => {
+  setWorkspace();
+  const onSend = vi.fn();
+
+  renderComposer(onSend, { inputDisabled: true });
+  await flushMounts();
+
+  const composer = screen.getByTestId('chat-composer');
+  expect(composer.classList.contains('composer-readonly')).toBe(true);
+  const editor = document.querySelector('.composer-input-editor');
+  expect(editor?.classList.contains('composer-input--readonly')).toBe(true);
+  expect(editor?.getAttribute('aria-disabled')).toBe('true');
+  expect(screen.getByRole('button', { name: '发送' }).hasAttribute('disabled'))
+    .toBe(true);
   expect(onSend).not.toHaveBeenCalled();
 });
 
@@ -124,6 +165,12 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   fireEvent.click(screen.getByTestId('git-branch-push'));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3));
   expect(onSend.mock.calls[2]?.[0]).toContain('请将当前任务分支 feature/hd_project-1 推送到远程');
+
+  fireEvent.click(screen.getByTestId('git-branch-trigger'));
+  fireEvent.click(await screen.findByTestId('git-branch-start-service'));
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(4));
+  expect(onSend.mock.calls[3]?.[0]).toContain('data/runners/project-1');
+  expect(onSend.mock.calls[3]?.[0]).toContain('预览就绪后，界面会自动在预览区域的浏览器页签打开');
 });
 
 it('sends a merge-request prompt from the retained dialog', async () => {

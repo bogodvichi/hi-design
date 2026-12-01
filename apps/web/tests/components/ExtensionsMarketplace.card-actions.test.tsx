@@ -2,14 +2,8 @@
 
 // Acceptance regressions for the #5517 扩展 marketplace port:
 //
-//   #129 — plugin AND skill cards were inert markup. The port kept the row
-//          chrome but dropped `is-clickable` + the click handler, so nothing in
-//          扩展 opened a detail view.
 //   #131 — a skill card carried `action: { kind: 'none' }`, so there was no
 //          affordance anywhere in the app to actually run a skill from 扩展.
-//   #132 — an import always lands in the user's own registry, which only the
-//          个人的 scope lists. The catalog stayed on whatever tab it was on, so
-//          a successful import looked like a no-op.
 //   #109 — the daemon-side lockfile write is now serialized per-path
 //          (apps/daemon/src/plugins/lockfile.ts), so distinct plugins can
 //          install at the same time without racing; each card only tracks
@@ -28,36 +22,10 @@ vi.mock('../../src/analytics/provider', async (importOriginal) => {
   return { ...actual, useAnalytics: () => ({ track: analyticsTrack }) };
 });
 
-const TEAM_CONTEXT = {
-  workspaceId: 'ws-team',
-  workspaceType: 'team',
-  workspaceMemberId: 'mem-owner',
-  role: 'owner',
-  memberStatus: 'active',
-  lifecycleState: 'active',
-  billingState: 'active',
-  planId: 'team-pro',
-  teamId: 'ws-team',
-  permissions: {
-    canManageMembers: true,
-    canManageBilling: true,
-    canInviteMembers: true,
-    canManageAutoRecharge: true,
-    canShareProjects: true,
-    canWriteSyncedFiles: true,
-    canViewWorkspaceSettings: true,
-    canManageSharedResources: true,
-  },
-  seatSummary: { seatLimit: 5, usedSeats: 1, availableSeats: 4, isSeatFull: false },
-  providerMode: 'cloud',
-};
-
-let workspaceContext: unknown = null;
-
 // Spread the real module — see the note in ExtensionsMarketplace.team-scope.test.tsx.
 vi.mock('../../src/collab/useWorkspaceContext', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/collab/useWorkspaceContext')>()),
-  useWorkspaceContext: () => ({ context: workspaceContext, loading: false, refresh: vi.fn() }),
+  useWorkspaceContext: () => ({ context: null, loading: false, refresh: vi.fn() }),
   useWorkspaceBilling: () => null,
 }));
 
@@ -99,11 +67,10 @@ const SKILL_MARKDOWN = [
   '## Child heading',
 ].join('\n');
 
-let skills: Array<typeof USER_SKILL>;
+const skills = [USER_SKILL, OFFICIAL_SKILL];
 let installResolvers: Array<() => void>;
 let skillDetailFailuresRemaining: number;
 let skillDetailRequests: number;
-let uploadFolderFailureCode: string | null;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -123,41 +90,12 @@ function installSuccessStream(id: string): Response {
 }
 
 beforeEach(() => {
-  workspaceContext = null;
-  skills = [USER_SKILL, OFFICIAL_SKILL];
   installResolvers = [];
   skillDetailFailuresRemaining = 0;
   skillDetailRequests = 0;
-  uploadFolderFailureCode = null;
   analyticsTrack.mockClear();
-  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString();
-    if (url === '/api/plugins/upload-folder' && uploadFolderFailureCode) {
-      return jsonResponse({
-        ok: false,
-        warnings: [],
-        message: 'Plugin manifest is missing.',
-        errorCode: uploadFolderFailureCode,
-        log: [],
-      }, 400);
-    }
-    if (url.startsWith('/api/skills/import')) {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string };
-      const imported = { ...USER_SKILL, id: body.name ?? 'imported', name: body.name ?? 'imported' };
-      skills = [...skills, imported];
-      return jsonResponse({ skill: imported });
-    }
-    if (url === '/api/skills/install') {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { source?: string };
-      const imported = {
-        ...USER_SKILL,
-        id: 'remote-skill',
-        name: 'remote-skill',
-        upstream: body.source ?? null,
-      };
-      skills = [...skills, imported];
-      return jsonResponse({ skill: imported });
-    }
     if (url === '/api/skills') return jsonResponse({ skills });
     if (url.startsWith('/api/skills/')) {
       skillDetailRequests += 1;
@@ -170,10 +108,6 @@ beforeEach(() => {
       return skill ? jsonResponse({ ...skill, body: SKILL_MARKDOWN }) : jsonResponse({}, 404);
     }
     if (url.startsWith('/api/plugins/install')) {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { source?: string };
-      // The dialog's URL import completes; a card install is held open so the
-      // test can observe the in-flight UI.
-      if (body.source === IMPORT_URL) return installSuccessStream('imported-plugin');
       return new Promise<Response>((resolve) => {
         installResolvers.push(() => resolve(installSuccessStream('alpha-plugin')));
       });
@@ -193,7 +127,7 @@ afterEach(() => {
 function renderMarketplace(props: Partial<Parameters<typeof ExtensionsMarketplace>[0]> = {}) {
   return render(
     <I18nProvider initial="en">
-      <ExtensionsMarketplace onCreatePlugin={vi.fn()} onUsePlugin={vi.fn()} {...props} />
+      <ExtensionsMarketplace onUsePlugin={vi.fn()} {...props} />
     </I18nProvider>,
   );
 }
@@ -212,28 +146,6 @@ async function showPersonalSkills(container: HTMLElement) {
 }
 
 describe('ExtensionsMarketplace card affordances', () => {
-  it('#129 — marks every card backed by a record as clickable and opens its detail', async () => {
-    const { container } = renderMarketplace();
-
-    // The default landing scope is the official plugin catalog.
-    await waitFor(() => {
-      expect(container.querySelectorAll('.plugin-marketplace__item').length).toBeGreaterThan(0);
-    });
-
-    const cards = [...container.querySelectorAll('.plugin-marketplace__item')];
-    expect(cards.length).toBeGreaterThan(0);
-    for (const card of cards) {
-      expect(card.classList.contains('is-clickable')).toBe(true);
-      expect(card.getAttribute('role')).toBe('button');
-      expect(card.getAttribute('tabindex')).toBe('0');
-    }
-
-    fireEvent.click(cards[0]!);
-    await waitFor(() => {
-      expect(document.querySelector('.plugin-details-modal')).toBeTruthy();
-    });
-  });
-
   it('#5517 — a skill card opens the demo-aligned full-page detail and returns to the same list', async () => {
     const { container } = renderMarketplace();
     await showPersonalSkills(container);
@@ -390,114 +302,5 @@ describe('ExtensionsMarketplace card affordances', () => {
     });
 
     installResolvers.forEach((resolve) => resolve());
-  });
-});
-
-describe('ExtensionsMarketplace import', () => {
-  it('tracks the daemon error code when plugin folder upload fails', async () => {
-    uploadFolderFailureCode = 'INVALID_MANIFEST';
-    const { container } = renderMarketplace();
-    await waitFor(() => {
-      expect(container.querySelectorAll('.plugin-marketplace__item').length).toBeGreaterThan(0);
-    });
-
-    fireEvent.click(container.querySelector('.plugin-marketplace__create')!);
-    const folderInput = await waitFor(() =>
-      container.querySelector<HTMLInputElement>('input[webkitdirectory]')!,
-    );
-    const folderFile = new File(['{}'], 'open-design.json', { type: 'application/json' });
-    fireEvent.change(folderInput, { target: { files: [folderFile] } });
-    fireEvent.click(screen.getByTestId('plugin-create-upload-folder'));
-
-    await waitFor(() => {
-      expect(analyticsTrack).toHaveBeenCalledWith(
-        'workspace_resource_action_result',
-        expect.objectContaining({
-          action: 'add',
-          resource_kind: 'expert_plugin',
-          result: 'failed',
-          error_code: 'INVALID_MANIFEST',
-        }),
-        undefined,
-      );
-    });
-  });
-
-  it('#132 — a successful plugin URL import keeps workspace authority and reveals the result', async () => {
-    workspaceContext = TEAM_CONTEXT;
-    const { container } = renderMarketplace();
-    await waitFor(() => {
-      expect(container.querySelectorAll('.plugin-marketplace__item').length).toBeGreaterThan(0);
-    });
-
-    // Everything the dialog creates is a personal resource, but the catalog
-    // lands on the official scope — so before the fix an import left the user
-    // staring at a list the new resource is not part of.
-    const personalTab = screen.getByTestId('plugins-tab-installed');
-    expect(personalTab.classList.contains('is-active')).toBe(false);
-
-    fireEvent.click(container.querySelector('.plugin-marketplace__create')!);
-    const urlInput = await waitFor(() =>
-      container.querySelector<HTMLInputElement>(
-        'input[placeholder="https://github.com/owner/plugin-repo"]',
-      )!,
-    );
-    fireEvent.change(urlInput, { target: { value: IMPORT_URL } });
-    fireEvent.click(screen.getByText('Import and upload'));
-
-    await waitFor(() => {
-      // Dialog closed and the catalog followed the resource to 个人的.
-      expect(container.querySelector('.plugin-marketplace__create-panel')).toBeNull();
-      expect(
-        screen.getByTestId('plugins-tab-installed').classList.contains('is-active'),
-      ).toBe(true);
-    });
-
-    const installCall = vi.mocked(globalThis.fetch).mock.calls.find(
-      ([input, init]) =>
-        String(input) === '/api/plugins/install'
-        && JSON.parse(String(init?.body ?? '{}')).source === IMPORT_URL,
-    );
-    expect(installCall).toBeTruthy();
-    expect(installCall?.[1]?.headers).toMatchObject({
-      'x-od-workspace-id': TEAM_CONTEXT.workspaceId,
-      'x-od-workspace-member-id': TEAM_CONTEXT.workspaceMemberId,
-      'x-od-workspace-type': TEAM_CONTEXT.workspaceType,
-    });
-  });
-
-  it('imports a skill URL through the daemon instead of showing the unsupported placeholder', async () => {
-    const { container } = renderMarketplace();
-    await waitFor(() => {
-      expect(container.querySelectorAll('.plugin-marketplace__item').length).toBeGreaterThan(0);
-    });
-
-    fireEvent.click(container.querySelector('.plugin-marketplace__create')!);
-    const kindTabs = [
-      ...container.querySelectorAll<HTMLButtonElement>('.plugin-marketplace__create-tabs button'),
-    ];
-    fireEvent.click(kindTabs[1]!);
-
-    const urlInput = await waitFor(() =>
-      container.querySelector<HTMLInputElement>(
-        'input[placeholder="https://github.com/owner/skill-repo"]',
-      )!,
-    );
-    fireEvent.change(urlInput, {
-      target: { value: 'https://github.com/owner/skill-repo' },
-    });
-    fireEvent.click(screen.getByTestId('plugin-create-import-url'));
-
-    await waitFor(() => {
-      const installCall = vi.mocked(globalThis.fetch).mock.calls.find(
-        ([input]) => String(input) === '/api/skills/install',
-      );
-      expect(installCall).toBeTruthy();
-      expect(JSON.parse(String(installCall?.[1]?.body))).toEqual({
-        source: 'https://github.com/owner/skill-repo',
-      });
-      expect(container.querySelector('.plugin-marketplace__create-panel')).toBeNull();
-      expect(screen.getByTestId('plugins-tab-installed').classList.contains('is-active')).toBe(true);
-    });
   });
 });

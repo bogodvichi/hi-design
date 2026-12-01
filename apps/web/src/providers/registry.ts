@@ -14,7 +14,6 @@ import type {
   ConnectorDetailResponse,
   ConnectorListResponse,
   ConnectorStatusResponse,
-  FigmaImportResult,
   ImportGitHubDesignSystemRequest,
   ImportGitHubDesignSystemResponse,
   ImportShadcnDesignSystemRequest,
@@ -2498,10 +2497,15 @@ export async function fetchProjectFilePreview(
 
 export async function fetchPagePilotVue(
   projectId: string, file: string, workspaceContext?: WorkspaceCollabContext | null,
+  options?: { build?: boolean; signal?: AbortSignal },
 ): Promise<import('@open-design/contracts').PagePilotVuePreview | null> {
-  const query = new URLSearchParams({ file });
-  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/page-pilot/vue?${query}`, {
-    cache: 'no-store', headers: workspaceContext ? workspaceProjectHeaders(workspaceContext) : undefined,
+  const url = `/api/projects/${encodeURIComponent(projectId)}/page-pilot/vue`;
+  const headers = workspaceContext ? workspaceProjectHeaders(workspaceContext) : {};
+  const body: import('@open-design/contracts').PagePilotVueBuildRequest = { file };
+  const response = await fetch(options?.build ? url : `${url}?${new URLSearchParams(body)}`, {
+    cache: 'no-store', signal: options?.signal, ...(options?.build
+      ? { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      : { headers }),
   });
   if (!response.ok) throw new Error('Vue preview unavailable');
   return response.json();
@@ -2574,9 +2578,9 @@ export async function fetchProjectFileText(
 export async function fetchProjectFileBase64(
   projectId: string,
   name: string,
-  options?: { cache?: RequestCache; cacheBustKey?: string | number },
+  options?: { cache?: RequestCache; cacheBustKey?: string | number; workspaceContext?: WorkspaceCollabContext | null },
 ): Promise<string | null> {
-  const url = projectFileUrl(projectId, name);
+  const url = projectFileUrl(projectId, name, options?.workspaceContext);
   const cacheBustKey = options?.cacheBustKey;
   const requestUrl =
     cacheBustKey == null
@@ -2584,6 +2588,7 @@ export async function fetchProjectFileBase64(
       : `${url}${url.includes('?') ? '&' : '?'}cacheBust=${encodeURIComponent(String(cacheBustKey))}`;
   const init: RequestInit = {};
   if (options?.cache) init.cache = options.cache;
+  if (options?.workspaceContext) init.headers = workspaceProjectHeaders(options.workspaceContext);
 
   try {
     const resp = await fetch(requestUrl, init);
@@ -3016,47 +3021,6 @@ export async function uploadProjectFile(
     return json.file;
   } catch {
     return null;
-  }
-}
-
-// Offline `.fig` import. Uploads the Figma file to the daemon, which decodes
-// it in-process (no Figma account) and stages a `figma/` snapshot into the
-// project. Returns the inventory + a ready-to-send reshape prompt, or an
-// error string the caller can surface.
-export async function importProjectFigma(
-  projectId: string,
-  file: File,
-  opts?: { notes?: string; subdir?: string },
-  workspaceContext?: WorkspaceCollabContext | null,
-): Promise<{ ok: true; result: FigmaImportResult } | { ok: false; error: string }> {
-  try {
-    const form = new FormData();
-    form.append('file', file);
-    if (opts?.notes && opts.notes.trim()) form.append('notes', opts.notes.trim());
-    if (opts?.subdir && opts.subdir.trim()) form.append('subdir', opts.subdir.trim());
-    const resp = await fetch(`/api/projects/${encodeURIComponent(projectId)}/figma/import`, {
-      method: 'POST',
-      ...(workspaceContext
-        ? { headers: workspaceProjectHeaders(workspaceContext) }
-        : {}),
-      body: form,
-    });
-    if (!resp.ok) {
-      let message = `import failed (${resp.status})`;
-      try {
-        const body = (await resp.json()) as { error?: { message?: string } | string };
-        const text = typeof body.error === 'string' ? body.error : body.error?.message;
-        if (text) message = text;
-      } catch {
-        /* keep the status-only message */
-      }
-      return { ok: false, error: message };
-    }
-    invalidateProjectFilesCache(projectId, workspaceContext);
-    const result = (await resp.json()) as FigmaImportResult;
-    return { ok: true, result };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

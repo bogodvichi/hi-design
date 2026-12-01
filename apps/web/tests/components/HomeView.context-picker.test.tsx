@@ -164,7 +164,7 @@ describe('HomeView context picker', () => {
     for (const example of examples) expect(screen.queryByText(example.name)).toBeNull();
   });
 
-  it('refreshes all Skills on first plus-menu open without switching scope tabs', async () => {
+  it('refreshes the Skill list each time the home plus-menu Skill picker opens', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
     const onSkillsRefresh = vi.fn(async () => {
       view.rerender(home([SKILL, DECK_SKILL]));
@@ -180,7 +180,7 @@ describe('HomeView context picker', () => {
     await waitFor(() => expect(onSkillsRefresh).toHaveBeenCalledWith(true));
     expect(await screen.findByRole('menuitem', { name: 'Prototype Lab' })).toBeTruthy();
     expect(await screen.findByRole('menuitem', { name: 'Deck Lab' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
     expect(onSkillsRefresh).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTestId('home-hero-plus-trigger'));

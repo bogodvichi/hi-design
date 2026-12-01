@@ -1,6 +1,11 @@
 import { parse, parseFragment, type DefaultTreeAdapterTypes as Html } from 'parse5';
 import { baseDirFor, resolveProjectRelativePath } from './project-preview-assets';
 
+export function developmentPageHash(url: string) {
+  const page = new URL(url);
+  return page.hash.startsWith('#/') ? page.hash : '#' + page.pathname + page.search;
+}
+
 export function developmentPageEntries(paths: ReadonlySet<string>, pageUrl: string) {
   const components = [...paths].filter(path => /\.vue$/i.test(path));
   const vue = [...paths].filter(path => {

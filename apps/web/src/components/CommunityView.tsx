@@ -15,7 +15,7 @@ import {
 } from './CommunityTemplatePreview';
 import { MediaSurface } from './plugins-home/cards/MediaSurface';
 import { canDuplicatePluginPreview } from './plugins-home/duplicate';
-import { PluginDetailsModal } from './PluginDetailsModal';
+import { CommunityTemplateDetailsDialog } from './CommunityTemplateDetailsDialog';
 import { CenteredLoader } from './Loading';
 import type { PluginUseAction } from './plugins-home/useActions';
 import { useInView } from './plugins-home/useInView';
@@ -382,7 +382,7 @@ export function CommunityView({ onRemixTemplate, onUsePrompt, onUsePlugin }: Com
         <Toast message={remixError} tone="error" onDismiss={() => setRemixError(null)} />
       ) : null}
       {detailsRecord ? (
-        <PluginDetailsModal
+        <CommunityTemplateDetailsDialog
           record={detailsRecord}
           compact
           workspaceContext={workspaceContext}

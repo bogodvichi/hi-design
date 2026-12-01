@@ -61,6 +61,10 @@
   overflow-wrap: anywhere;
 }
 
+.description:not(:last-child) {
+  margin-bottom: 12px;
+}
+
 .body > [data-dialog-field] {
   display: grid;
   gap: 6px;

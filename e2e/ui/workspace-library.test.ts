@@ -78,7 +78,7 @@ test('[P1] project library uploads, searches and manages materials across reload
       content: revisionText,
     }],
     ['review', { item: { ...materialDefaults, id: 'review', name: '项目评审', kind: 'folder' } }],
-    ['html', { item: { ...materialDefaults, id: 'html', name: 'index.html', kind: workspaceLibraryKind('index.html'), mime: 'text/html', size: Buffer.byteLength(html) }, content: html }],
+    ['html', { item: { ...materialDefaults, id: 'html', name: 'index.html', kind: workspaceLibraryKind('index.html'), mime: 'text/html', size: Buffer.byteLength(html), taskFile: { taskId, path: 'index.html' } }, content: html }],
   ]);
   await page.route(`**${libraryPath}**`, async route => {
     const request = route.request();
@@ -141,7 +141,7 @@ test('[P1] project library uploads, searches and manages materials across reload
     });
   }
 
-  const dialog = page.getByRole('dialog');
+  const dialog = page.getByRole('dialog').or(page.getByRole('alertdialog'));
   async function submitBatch(button: Locator, count: number): Promise<WorkspaceLibraryMaterial[]> {
     const saved = waitForLibraryResponse('POST', `${libraryPath}/batch`);
     await button.click();
@@ -169,6 +169,18 @@ test('[P1] project library uploads, searches and manages materials across reload
   const htmlPreview = dialog.frameLocator('iframe[title="index.html"]');
   await expect(htmlPreview.getByRole('heading')).toHaveText('告警查询');
   await expect(htmlPreview.getByRole('heading')).toHaveCSS('color', 'rgb(24, 65, 38)');
+  await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
+  const htmlRow = panel.getByRole('row').filter({ has: page.getByRole('button', { name: 'index.html', exact: true }) });
+  await expect(htmlRow.getByRole('img', { name: '设计文件引用' })).toBeVisible();
+  await expect(htmlRow.getByText('已更新', { exact: false })).toHaveCount(0);
+  const referencedHtml = materials.get('html')!;
+  referencedHtml.item.taskFile!.updatedAt = Date.parse('2026-12-01T07:34:30Z');
+  referencedHtml.content = '<h1>新版告警查询</h1>';
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(htmlRow.getByText('已更新：2026/12/01 15:34:30', { exact: true })).toHaveCSS('color', 'rgb(58, 140, 84)');
+  await testInfo.attach('library-reference-update', { body: await page.screenshot(), contentType: 'image/png' });
+  await htmlRow.getByRole('button', { name: 'index.html', exact: true }).click();
+  await expect(htmlPreview.getByRole('heading')).toHaveText('新版告警查询');
   await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
   const header = page.locator('section[aria-labelledby="team-space-title"] header');
   await expect(header.getByRole('button', { name: '新建文件夹', exact: true })).toHaveCount(0);
@@ -258,8 +270,9 @@ test('[P1] project library uploads, searches and manages materials across reload
 
   await uploadedRow.getByRole('checkbox').check();
   await panel.getByRole('toolbar', { name: '已选择 1 项' }).getByRole('button', { name: '移动到', exact: true }).click();
-  await page.getByRole('dialog').getByRole('combobox').selectOption({ label: '项目评审 / 集成测试资料' });
-  const moved = await submitBatch(dialog.getByRole('button', { name: '保存', exact: true }), 1);
+  await dialog.getByRole('combobox', { name: /^存放位置/ }).click();
+  await dialog.getByRole('option', { name: '项目评审 / 集成测试资料', exact: true }).click();
+  const moved = await submitBatch(dialog.getByRole('button', { name: '移动', exact: true }), 1);
   expect(moved.find(item => item.id === uploaded!.id)?.parentId).toBe(folder!.id);
   const reloaded = waitForLibraryResponse('GET', libraryPath, '');
   await page.reload();
@@ -269,8 +282,9 @@ test('[P1] project library uploads, searches and manages materials across reload
   await expect(panel.getByRole('navigation', { name: '当前位置' })).toHaveCount(0);
   await uploadedRow.getByRole('checkbox').check();
   await panel.getByRole('toolbar', { name: '已选择 1 项' }).getByRole('button', { name: '删除', exact: true }).click();
-  await expect(dialog.getByText(/永久删除 1 项资料/)).toBeVisible();
-  const remaining = await submitBatch(dialog.getByRole('button', { name: '删除', exact: true }), 1);
+  const deleteDialog = page.getByRole('alertdialog', { name: '删除所选资料？' });
+  await expect(deleteDialog.getByText(/永久删除 1 项资料/)).toBeVisible();
+  const remaining = await submitBatch(deleteDialog.getByRole('button', { name: '删除', exact: true }), 1);
   expect(remaining.map(item => item.id)).not.toContain(uploaded!.id);
   await expect(uploadedButton).toHaveCount(0);
   await expect(page.getByRole('button', { name: '更多操作', exact: true })).toHaveCount(0);

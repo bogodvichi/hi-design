@@ -15,7 +15,7 @@ describe('exportProjectAsHtmlReviewZip', () => {
     });
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/projects/p%20123/archive?format=html-review&entryFile=screens%2Findex.html',
-      {},
+      { cache: 'no-store' },
     );
     expect(result).toMatchObject({ ok: true, zipName: '页面 测试' });
     if (result.ok) expect(result.blob).toBe(zip);
@@ -28,7 +28,7 @@ describe('exportProjectAsHtmlReviewZip', () => {
     }));
     vi.stubGlobal('fetch', fetchMock);
     await exportProjectAsHtmlReviewZip({ projectId: 'p', entryFile: 'README.md' });
-    expect(fetchMock).toHaveBeenCalledWith('/api/projects/p/archive?format=html-review', {});
+    expect(fetchMock).toHaveBeenCalledWith('/api/projects/p/archive?format=html-review', { cache: 'no-store' });
   });
 
   it('surfaces server-side HTML export failures instead of uploading an invalid ZIP', async () => {

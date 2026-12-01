@@ -1,5 +1,5 @@
 import { randomUUID } from '../utils/uuid';
-import { WORKSPACE_LIBRARY_MAX_BYTES, type WorkspaceLibraryPermissions } from '@open-design/contracts';
+import { WORKSPACE_LIBRARY_MAX_BYTES, type WorkspaceLibraryMaterial, type WorkspaceLibraryPermissions } from '@open-design/contracts';
 
 export type LibraryKind = 'folder' | 'document' | 'image' | 'website' | 'archive' | 'other';
 export interface WorkspaceLibraryItem {
@@ -20,6 +20,7 @@ export interface WorkspaceLibraryItem {
   digest?: string;
   permissions?: WorkspaceLibraryPermissions;
   matchesQuery?: boolean;
+  taskFile?: WorkspaceLibraryMaterial['taskFile'];
 }
 
 export interface PendingLibraryFiles {

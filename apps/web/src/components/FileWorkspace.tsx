@@ -1,19 +1,6 @@
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
-import {
-  memo,
-  lazy,
-  Suspense,
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type DragEvent as ReactDragEvent,
-  type CSSProperties,
-  type ReactNode,
-} from 'react';
+import { memo, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type CSSProperties, type ReactNode } from 'react';
 import { Button, FileTabsViewport } from '@open-design/components';
 import { FileTabNavigation } from './workspace/file-tab-navigation';
 import fileTabStyles from './FileTab.module.css';
@@ -33,31 +20,12 @@ import {
   trackSketchExportResult,
 } from '../analytics/events';
 import { deriveUploadCohort } from '../analytics/upload-tracking';
-import { useI18n, useT, type Locale } from '../i18n';
+import { useI18n, useT } from '../i18n';
 import { artifactRendererRegistry } from '../artifacts/renderer-registry';
 import { useStableHandler } from '../lib/use-stable-handler';
-import { useDeckPreviewScale } from '../lib/use-deck-preview-scale';
+import { useModalConfirmation } from './useModalConfirmation';
 import { isMacPlatform } from '../utils/platform';
-import {
-  deleteProjectFile,
-  fetchProjectFileText,
-  fetchProjectFolders,
-  fetchPluginExampleHtml,
-  fetchPluginPreviewHtml,
-  projectFileUrl,
-  projectRawUrl,
-  applyLibraryAsset,
-  createProjectFolder,
-  deleteDesignSystemDraft,
-  deleteProjectFolder,
-  renameProjectFile,
-  startDesignSystemTokenContractRebuildJob,
-  updateDesignSystemDraft,
-  type UploadProjectFilesResult,
-  uploadProjectFiles,
-  writeProjectBase64File,
-  writeProjectTextFile,
-} from '../providers/registry';
+import { deleteProjectFile, fetchProjectFileText, fetchProjectFolders, projectFileUrl, projectRawUrl, createProjectFolder, deleteProjectFolder, renameProjectFile, startDesignSystemTokenContractRebuildJob, updateDesignSystemDraft, type UploadProjectFilesResult, uploadProjectFiles, writeProjectBase64File, writeProjectTextFile } from '../providers/registry';
 import type { Dict } from '../i18n/types';
 import { STAGE_ATTACHMENT_EVENT, type StageAttachmentEventDetail } from './ChatComposer';
 import { registerNavigationGuard } from '../router';
@@ -65,17 +33,10 @@ import { downloadDesignSystemArchive, downloadProjectArchive } from '../runtime/
 import { finalizeBrandProject } from '../runtime/brands';
 import { deriveFileOps, type FileOpEntry } from '../runtime/file-ops';
 import { parseDesignMd } from '../runtime/design-md-parse';
-import {
-  deleteBrandImage,
-  deleteBrandLogo,
-  readDesignMd,
-  replaceDesignMdColorAtIndex,
-  updateBrandColor,
-} from '../runtime/kit-edit';
+import { deleteBrandImage, deleteBrandLogo, readDesignMd, replaceDesignMdColorAtIndex } from '../runtime/kit-edit';
 import { latestTodosFromEvents, type TodoItem } from '../runtime/todos';
 import { deliverableSlideNavForActiveFile, isSlideNavDeliverableNow } from '../runtime/slide-nav';
 import { buildSrcdoc } from '../runtime/srcdoc';
-import { removeSpeakerNotesFromHtml } from '../runtime/speaker-notes';
 import { useDesignKit, hostnameOf, type KitColor } from '../runtime/design-kit';
 import { useKitModuleUpload } from '../runtime/kit-upload';
 import {
@@ -113,19 +74,13 @@ import {
   type ProjectFile,
   type ProjectFolder,
 } from '../types';
-import {
-  resolveLocalizedText,
-  type InstalledPluginRecord,
-  type LocalizedText,
-  type WorkspaceCollabContext,
-  type WorkspaceContextItem,
-} from '@open-design/contracts';
+import { type WorkspaceCollabContext, type WorkspaceContextItem } from '@open-design/contracts';
 import {
   notifyTeamProjectsChanged,
   TEAM_PROJECTS_CHANGED_EVENT,
 } from '../collab/useWorkspaceContext';
 import { useProjectCollabContext } from '../collab/collab-context';
-import { createTerminal, killTerminal, listPlugins, moveWorkspaceProject } from '../state/projects';
+import { createTerminal, killTerminal, moveWorkspaceProject } from '../state/projects';
 import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirmDialog';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import { DesignFilesPanel, type DesignFilesNavState } from './DesignFilesPanel';
@@ -155,23 +110,9 @@ import { TabLauncherMenu } from './workspace/TabLauncherMenu';
 import { buildLauncherActions, type LauncherContext } from './workspace/tab-launcher';
 import { SideChatTab, type ActiveConversationChatState } from './workspace/SideChatTab';
 import { TerminalViewer } from './workspace/TerminalViewer';
-import { CURATED_PLUGIN_IDS_BY_CHIP, curatedPluginPriority } from './plugins-home/curatedPriority';
-import {
-  extractCategories,
-  extractSubcategories,
-  buildSubcategoryCatalog,
-  type FacetOption,
-} from './plugins-home/facets';
-import { pluginCategoryLabel } from './plugins-home/categoryLabel';
-import { localizePluginDescription, localizePluginTitle } from './plugins-home/localization';
-import { pluginPresetQuery, renderPluginPresetQuery } from './plugins-home/presetSeedPrompt';
-import { inferPluginPreview, type PluginPreviewSpec } from './plugins-home/preview';
-import { pluginSubfacetLabel } from './plugins-home/subfacetLabel';
-import { useInView } from './plugins-home/useInView';
+import { localizePluginDescription } from './plugins-home/localization';
 import { LiveArtifactBadges } from './LiveArtifactBadges';
 import { MissingBrandFontsBanner } from './MissingBrandFontsBanner';
-import { LibraryPicker } from './LibraryPicker';
-import { QuickSwitcher } from './QuickSwitcher';
 import {
   emptySketchScene,
   isSketchJsonFileName,
@@ -180,7 +121,6 @@ import {
   type ExcalidrawSketchScene,
   type SketchItem,
 } from './sketch-model';
-import { AnimatePresence } from 'motion/react';
 import type { ChatMessage } from '../types';
 import type { CommentSendResult } from './comment-send-result';
 
@@ -325,7 +265,6 @@ interface Props {
   duplicateProjectBusy?: boolean;
   // Delete the backing project (and navigate away) for the design-system project
   // tab's "..." menu. Resolves to handleDeleteProject in App.
-  onDeleteDesignSystemProject?: (id: string) => Promise<boolean> | boolean;
   onDesignSystemNeedsWork?: (
     sectionTitle: string,
     feedback: string,
@@ -504,654 +443,11 @@ const RETAINED_VIEWER_INACTIVE_STYLE = {
   opacity: 0,
   pointerEvents: 'none',
 } satisfies CSSProperties;
-const QUICK_SWITCHER_DOCUMENT_CLASS = 'od-quick-switcher-open';
 const SKETCH_AUTOSAVE_DELAY_MS = 800;
 
 // Stable empty folder list so the render-phase project-switch reset is
 // idempotent (passing a fresh `[]` each render would re-trigger the reset).
 const EMPTY_PROJECT_FOLDERS: ProjectFolder[] = [];
-type ProjectPageKind =
-  | 'slides'
-  | 'prototype'
-  | 'wireframe'
-  | 'mobile'
-  | 'document'
-  | 'image'
-  | 'video'
-  | 'hyperframes'
-  | 'audio'
-  | 'liveArtifact';
-type ProjectPageCategoryId = 'recommended' | ProjectPageKind;
-type ProjectPagePresetId = string;
-type ProjectPagePresetSource = 'blank' | 'community';
-interface ProjectPagePreset {
-  id: ProjectPagePresetId;
-  category: ProjectPageKind;
-  title?: LocalizedText;
-  description?: LocalizedText;
-  titleKey?: keyof Dict;
-  descriptionKey?: keyof Dict;
-  icon: IconName;
-  fileBaseName: string;
-  source: ProjectPagePresetSource;
-  plugin?: InstalledPluginRecord;
-  pluginPreview?: PluginPreviewSpec;
-  pluginHtmlPreview?: PluginPreviewSpec;
-  featured?: boolean;
-}
-type PagePresetPreviewAvailability = Record<ProjectPagePresetId, 'ok' | 'missing'>;
-
-function pageText(en: string, zhCN?: string, zhTW?: string): LocalizedText {
-  if (!zhCN && !zhTW) return en;
-  return {
-    en,
-    'zh-CN': zhCN ?? en,
-  };
-}
-
-const BLANK_PAGE_PRESETS: ProjectPagePreset[] = [
-  {
-    id: 'blank-slides',
-    category: 'slides',
-    titleKey: 'homeHero.chip.deck',
-    descriptionKey: 'homeHero.chip.deckDesc',
-    icon: 'present',
-    fileBaseName: 'slides',
-    source: 'blank',
-    featured: true,
-  },
-  {
-    id: 'blank-prototype',
-    category: 'prototype',
-    titleKey: 'homeHero.chip.prototype',
-    descriptionKey: 'homeHero.chip.prototypeDesc',
-    icon: 'layout',
-    fileBaseName: 'prototype',
-    source: 'blank',
-    featured: true,
-  },
-  {
-    id: 'blank-wireframe',
-    category: 'wireframe',
-    titleKey: 'homeHero.chip.wireframe',
-    descriptionKey: 'homeHero.chip.wireframeDesc',
-    icon: 'grid',
-    fileBaseName: 'wireframe',
-    source: 'blank',
-    featured: true,
-  },
-  {
-    id: 'blank-mobile',
-    category: 'mobile',
-    titleKey: 'homeHero.chip.mobile',
-    descriptionKey: 'homeHero.chip.mobileDesc',
-    icon: 'smartphone',
-    fileBaseName: 'mobile-app',
-    source: 'blank',
-    featured: true,
-  },
-  {
-    id: 'blank-document',
-    category: 'document',
-    titleKey: 'homeHero.chip.document',
-    descriptionKey: 'homeHero.chip.documentDesc',
-    icon: 'file-text',
-    fileBaseName: 'document',
-    source: 'blank',
-    featured: true,
-  },
-  {
-    id: 'blank-image',
-    category: 'image',
-    titleKey: 'homeHero.chip.image',
-    descriptionKey: 'homeHero.chip.imageDesc',
-    icon: 'image',
-    fileBaseName: 'image-board',
-    source: 'blank',
-  },
-  {
-    id: 'blank-video',
-    category: 'video',
-    titleKey: 'homeHero.chip.video',
-    descriptionKey: 'homeHero.chip.videoDesc',
-    icon: 'play',
-    fileBaseName: 'video-storyboard',
-    source: 'blank',
-  },
-  {
-    id: 'blank-hyperframes',
-    category: 'hyperframes',
-    titleKey: 'homeHero.chip.hyperframes',
-    descriptionKey: 'homeHero.chip.hyperframesDesc',
-    icon: 'sparkles',
-    fileBaseName: 'hyperframes',
-    source: 'blank',
-  },
-  {
-    id: 'blank-audio',
-    category: 'audio',
-    titleKey: 'homeHero.chip.audio',
-    descriptionKey: 'homeHero.chip.audioDesc',
-    icon: 'volume',
-    fileBaseName: 'audio-brief',
-    source: 'blank',
-  },
-  {
-    id: 'blank-live-artifact',
-    category: 'liveArtifact',
-    titleKey: 'homeHero.chip.liveArtifact',
-    descriptionKey: 'homeHero.chip.liveArtifactDesc',
-    icon: 'kanban',
-    fileBaseName: 'live-artifact',
-    source: 'blank',
-  },
-];
-
-const COMMUNITY_PAGE_PRESETS: ProjectPagePreset[] = [
-  {
-    id: 'community-open-design-landing',
-    category: 'prototype',
-    title: pageText('HiDesign Landing', 'HiDesign 落地页', 'HiDesign 落地頁'),
-    description: pageText(
-      'Editorial landing page with a strong hero, proof points, and product narrative.',
-      '带强主视觉、信任证明和产品叙事的编辑风落地页。',
-      '帶強主視覺、信任證明和產品敘事的編輯風落地頁。',
-    ),
-    icon: 'globe',
-    fileBaseName: 'open-design-landing',
-    source: 'community',
-    featured: true,
-  },
-  {
-    id: 'community-kanban-board',
-    category: 'prototype',
-    title: pageText('Kanban Board', '看板任务板', '看板任務板'),
-    description: pageText(
-      'Dense work board with lanes, tags, filters, and task cards for operational flows.',
-      '适合运营流程的密集工作看板，包含泳道、标签、筛选和任务卡片。',
-      '適合營運流程的密集工作看板，包含泳道、標籤、篩選和任務卡片。',
-    ),
-    icon: 'kanban',
-    fileBaseName: 'kanban-board',
-    source: 'community',
-    featured: true,
-  },
-  {
-    id: 'community-social-carousel',
-    category: 'prototype',
-    title: pageText('Social Carousel', '社媒轮播', '社群輪播'),
-    description: pageText(
-      'Multi-panel social story layout for campaigns, launches, and creator content.',
-      '用于活动、发布和创作者内容的多页社媒故事版。',
-      '用於活動、發布和創作者內容的多頁社群故事版。',
-    ),
-    icon: 'slides',
-    fileBaseName: 'social-carousel',
-    source: 'community',
-    featured: true,
-  },
-  {
-    id: 'community-blog-post',
-    category: 'document',
-    title: pageText('Blog Post', '博客文章', '部落格文章'),
-    description: pageText(
-      'Long-form editorial article with pull quotes, section rhythm, and readable typography.',
-      '带引用、章节节奏和高可读排版的长篇编辑文章。',
-      '帶引用、章節節奏和高可讀排版的長篇編輯文章。',
-    ),
-    icon: 'file-text',
-    fileBaseName: 'blog-post',
-    source: 'community',
-    featured: true,
-  },
-  {
-    id: 'community-wireframe-sketch',
-    category: 'wireframe',
-    title: pageText('Wireframe Sketch', '手绘线框', '手繪線框'),
-    description: pageText(
-      'Hand-sketched screen map for early structure, hierarchy, and annotation passes.',
-      '用于早期结构、层级和批注推演的手绘线框页面。',
-      '用於早期結構、層級和批註推演的手繪線框頁面。',
-    ),
-    icon: 'draw',
-    fileBaseName: 'wireframe-sketch',
-    source: 'community',
-  },
-  {
-    id: 'community-wireframe-greybox',
-    category: 'wireframe',
-    title: pageText('Wireframe Greybox', '灰盒线框', '灰盒線框'),
-    description: pageText(
-      'Crisp greybox layout for dashboards, forms, tables, and multi-panel tools.',
-      '适合仪表盘、表单、表格和多面板工具的清晰灰盒布局。',
-      '適合儀表板、表單、表格和多面板工具的清晰灰盒版面。',
-    ),
-    icon: 'grid',
-    fileBaseName: 'wireframe-greybox',
-    source: 'community',
-  },
-  {
-    id: 'community-wireframe-mobile-flow',
-    category: 'wireframe',
-    title: pageText('Mobile Flow Wireframe', '移动流程线框', '行動流程線框'),
-    description: pageText(
-      'Phone-screen flow map for onboarding, checkout, or task completion paths.',
-      '用于入门、结账或任务完成路径的手机屏流程图。',
-      '用於入門、結帳或任務完成路徑的手機螢幕流程圖。',
-    ),
-    icon: 'smartphone',
-    fileBaseName: 'wireframe-mobile-flow',
-    source: 'community',
-  },
-  {
-    id: 'community-mobile-app',
-    category: 'mobile',
-    title: pageText('Mobile App', '移动应用', '行動應用'),
-    description: pageText(
-      'Native-feeling mobile screen with product hierarchy, controls, and states.',
-      '带产品层级、控件和状态的原生感移动界面。',
-      '帶產品層級、控制元件和狀態的原生感行動介面。',
-    ),
-    icon: 'smartphone',
-    fileBaseName: 'mobile-app-screen',
-    source: 'community',
-  },
-  {
-    id: 'community-mobile-onboarding',
-    category: 'mobile',
-    title: pageText('Mobile Onboarding', '移动端引导', '行動端引導'),
-    description: pageText(
-      'First-run app flow with value props, permissions, and account setup states.',
-      '首启应用流程，包含价值点、权限请求和账号设置状态。',
-      '首次啟動應用流程，包含價值點、權限請求和帳號設定狀態。',
-    ),
-    icon: 'smartphone',
-    fileBaseName: 'mobile-onboarding',
-    source: 'community',
-  },
-  {
-    id: 'community-gamified-app',
-    category: 'mobile',
-    title: pageText('Gamified App', '游戏化应用', '遊戲化應用'),
-    description: pageText(
-      'Mobile progression screen with streaks, rewards, missions, and playful states.',
-      '带连续记录、奖励、任务和趣味状态的移动进度页面。',
-      '帶連續紀錄、獎勵、任務和趣味狀態的行動進度頁面。',
-    ),
-    icon: 'star',
-    fileBaseName: 'gamified-app',
-    source: 'community',
-  },
-  {
-    id: 'community-resume-modern',
-    category: 'document',
-    title: pageText('Modern Resume', '现代简历', '現代履歷'),
-    description: pageText(
-      'Structured resume page with professional hierarchy, highlights, and printable rhythm.',
-      '带专业层级、亮点模块和打印节奏的结构化简历页面。',
-      '帶專業層級、亮點模組和列印節奏的結構化履歷頁面。',
-    ),
-    icon: 'file-text',
-    fileBaseName: 'modern-resume',
-    source: 'community',
-  },
-  {
-    id: 'community-data-report',
-    category: 'document',
-    title: pageText('Data Report', '数据报告', '資料報告'),
-    description: pageText(
-      'Analytical report with KPI callouts, charts, commentary, and executive summary.',
-      '包含 KPI 亮点、图表、解读和管理摘要的分析报告。',
-      '包含 KPI 亮點、圖表、解讀和管理摘要的分析報告。',
-    ),
-    icon: 'file-text',
-    fileBaseName: 'data-report',
-    source: 'community',
-  },
-  {
-    id: 'community-invoice',
-    category: 'document',
-    title: pageText('Invoice', '发票', '發票'),
-    description: pageText(
-      'Clean commercial document with line items, totals, terms, and payment notes.',
-      '整洁的商务文档，包含明细、总计、条款和付款说明。',
-      '整潔的商務文件，包含明細、總計、條款和付款說明。',
-    ),
-    icon: 'file-text',
-    fileBaseName: 'invoice',
-    source: 'community',
-  },
-  {
-    id: 'community-live-dashboard',
-    category: 'liveArtifact',
-    title: pageText('Live Dashboard', '实时仪表盘', '即時儀表板'),
-    description: pageText(
-      'Refreshable operations dashboard with KPIs, charts, controls, and data states.',
-      '可刷新的运营仪表盘，包含 KPI、图表、控件和数据状态。',
-      '可重新整理的營運儀表板，包含 KPI、圖表、控制元件和資料狀態。',
-    ),
-    icon: 'kanban',
-    fileBaseName: 'live-dashboard',
-    source: 'community',
-  },
-  {
-    id: 'community-trading-analysis',
-    category: 'liveArtifact',
-    title: pageText('Trading Analysis Dashboard', '交易分析看板', '交易分析看板'),
-    description: pageText(
-      'Market analysis workspace with chart panels, positions, alerts, and watchlists.',
-      '市场分析工作台，包含图表面板、持仓、提醒和关注列表。',
-      '市場分析工作台，包含圖表面板、持倉、提醒和關注列表。',
-    ),
-    icon: 'kanban',
-    fileBaseName: 'trading-analysis-dashboard',
-    source: 'community',
-  },
-  {
-    id: 'community-social-media-matrix',
-    category: 'liveArtifact',
-    title: pageText('Social Media Matrix', '社媒矩阵追踪', '社群矩陣追蹤'),
-    description: pageText(
-      'Content operations grid for channels, campaigns, publishing status, and metrics.',
-      '内容运营矩阵，跟踪渠道、活动、发布状态和指标。',
-      '內容營運矩陣，追蹤渠道、活動、發布狀態和指標。',
-    ),
-    icon: 'grid',
-    fileBaseName: 'social-media-matrix',
-    source: 'community',
-  },
-  {
-    id: 'community-pitch-book',
-    category: 'slides',
-    title: pageText('Pitch Book', '融资路演稿', '募資簡報'),
-    description: pageText(
-      'Investor-ready narrative deck with market, product, traction, team, and ask.',
-      '面向投资人的叙事型幻灯片，覆盖市场、产品、牵引力、团队和融资诉求。',
-      '面向投資人的敘事型投影片，涵蓋市場、產品、牽引力、團隊和募資訴求。',
-    ),
-    icon: 'present',
-    fileBaseName: 'pitch-book',
-    source: 'community',
-  },
-  {
-    id: 'community-replit-deck',
-    category: 'slides',
-    title: pageText('Replit Deck', 'Replit 风格幻灯片', 'Replit 風格投影片'),
-    description: pageText(
-      'Product storytelling deck with developer energy, system diagrams, and launch rhythm.',
-      '带开发者气质、系统图和发布节奏的产品叙事幻灯片。',
-      '帶開發者氣質、系統圖和發布節奏的產品敘事投影片。',
-    ),
-    icon: 'present',
-    fileBaseName: 'replit-deck',
-    source: 'community',
-  },
-  {
-    id: 'community-guizang-ppt',
-    category: 'slides',
-    title: pageText('Guizang PPT', '归藏 PPT', '歸藏 PPT'),
-    description: pageText(
-      'Polished Chinese presentation style with strong section rhythm and dense visuals.',
-      '成熟中文演示风格，章节节奏强，视觉信息密度高。',
-      '成熟中文簡報風格，章節節奏強，視覺資訊密度高。',
-    ),
-    icon: 'present',
-    fileBaseName: 'guizang-ppt',
-    source: 'community',
-  },
-  {
-    id: 'community-frontend-slides',
-    category: 'slides',
-    title: pageText('Frontend Slides', '前端分享幻灯片', '前端分享投影片'),
-    description: pageText(
-      'Technical talk deck with code-friendly structure, diagrams, and pacing.',
-      '适合技术分享的幻灯片，包含代码友好结构、图解和节奏控制。',
-      '適合技術分享的投影片，包含程式碼友善結構、圖解和節奏控制。',
-    ),
-    icon: 'present',
-    fileBaseName: 'frontend-slides',
-    source: 'community',
-  },
-  {
-    id: 'community-ecommerce-live-stream',
-    category: 'image',
-    title: pageText('E-commerce Live Stream UI', '电商直播界面', '電商直播介面'),
-    description: pageText(
-      'Image direction board for commerce livestream overlays, offers, and product cards.',
-      '用于电商直播叠层、优惠和商品卡片的图片方向板。',
-      '用於電商直播疊層、優惠和商品卡片的圖片方向板。',
-    ),
-    icon: 'image',
-    fileBaseName: 'ecommerce-live-stream-ui',
-    source: 'community',
-  },
-  {
-    id: 'community-dance-infographic',
-    category: 'image',
-    title: pageText('Dance Infographic', '舞蹈信息图', '舞蹈資訊圖'),
-    description: pageText(
-      'Storyboard-style visual sheet for choreography, motion beats, and explainers.',
-      '用于编舞、动作节拍和解说的故事板式视觉页面。',
-      '用於編舞、動作節拍和解說的故事板式視覺頁面。',
-    ),
-    icon: 'image',
-    fileBaseName: 'dance-infographic',
-    source: 'community',
-  },
-  {
-    id: 'community-avatar-portrait',
-    category: 'image',
-    title: pageText('Avatar Portrait', '头像肖像', '頭像肖像'),
-    description: pageText(
-      'Portrait art direction page for identity, lighting, styling, and crop references.',
-      '用于身份、光线、造型和裁切参考的肖像视觉方向页。',
-      '用於身份、光線、造型和裁切參考的肖像視覺方向頁。',
-    ),
-    icon: 'image',
-    fileBaseName: 'avatar-portrait',
-    source: 'community',
-  },
-  {
-    id: 'community-showa-magazine',
-    category: 'image',
-    title: pageText('Showa Magazine Cover', '昭和杂志封面', '昭和雜誌封面'),
-    description: pageText(
-      'Retro editorial image brief for magazine covers, posters, and social graphics.',
-      '复古编辑风图片 brief，适合杂志封面、海报和社媒图形。',
-      '復古編輯風圖片 brief，適合雜誌封面、海報和社群圖形。',
-    ),
-    icon: 'image',
-    fileBaseName: 'showa-magazine-cover',
-    source: 'community',
-  },
-  {
-    id: 'community-three-kingdoms-video',
-    category: 'video',
-    title: pageText('Three Kingdoms Cinematic', '三国电影感短片', '三國電影感短片'),
-    description: pageText(
-      'Cinematic video storyboard with hero action, environment notes, timing, and negatives.',
-      '电影感视频故事板，包含英雄动作、环境说明、时间线和负面约束。',
-      '電影感影片故事板，包含英雄動作、環境說明、時間軸和負面約束。',
-    ),
-    icon: 'play',
-    fileBaseName: 'three-kingdoms-cinematic',
-    source: 'community',
-  },
-  {
-    id: 'community-romance-short-film',
-    category: 'video',
-    title: pageText('Romance Short Film', '浪漫短片', '浪漫短片'),
-    description: pageText(
-      'Short-film plan with scene beats, lighting, camera moves, dialogue, and sound.',
-      '短片策划页，包含场景节拍、光线、镜头运动、对白和声音。',
-      '短片企劃頁，包含場景節拍、光線、鏡頭運動、對白和聲音。',
-    ),
-    icon: 'play',
-    fileBaseName: 'romance-short-film',
-    source: 'community',
-  },
-  {
-    id: 'community-hand-dance-video',
-    category: 'video',
-    title: pageText('Hand Dance Video', '手势舞视频', '手勢舞影片'),
-    description: pageText(
-      'Performance video sheet for motion timing, close-ups, styling, and edit beats.',
-      '表演类视频页面，规划动作时机、特写、造型和剪辑节拍。',
-      '表演類影片頁面，規劃動作時機、特寫、造型和剪輯節拍。',
-    ),
-    icon: 'play',
-    fileBaseName: 'hand-dance-video',
-    source: 'community',
-  },
-  {
-    id: 'community-supercar-video',
-    category: 'video',
-    title: pageText('Luxury Supercar Video', '豪车宣传片', '豪車宣傳片'),
-    description: pageText(
-      'Premium product-film storyboard with hero shots, pacing, materials, and sound design.',
-      '高端产品影片故事板，覆盖主视觉镜头、节奏、材质和声音设计。',
-      '高端產品影片故事板，涵蓋主視覺鏡頭、節奏、材質和聲音設計。',
-    ),
-    icon: 'play',
-    fileBaseName: 'luxury-supercar-video',
-    source: 'community',
-  },
-  {
-    id: 'community-hf-app-showcase',
-    category: 'hyperframes',
-    title: pageText('HyperFrames App Showcase', 'HyperFrames 应用展示', 'HyperFrames 應用展示'),
-    description: pageText(
-      'HTML motion composition plan with floating devices, labels, transitions, and timing.',
-      'HTML 动效方案，包含漂浮设备、标签、转场和时间线。',
-      'HTML 動效方案，包含漂浮裝置、標籤、轉場和時間軸。',
-    ),
-    icon: 'sparkles',
-    fileBaseName: 'hyperframes-app-showcase',
-    source: 'community',
-  },
-  {
-    id: 'community-hf-brand-sizzle',
-    category: 'hyperframes',
-    title: pageText('HyperFrames Brand Sizzle', 'HyperFrames 品牌混剪', 'HyperFrames 品牌混剪'),
-    description: pageText(
-      'Motion brand reel with kinetic type, scene cuts, shader transitions, and end card.',
-      '品牌动效混剪，包含动态排版、场景剪辑、着色器转场和收尾卡。',
-      '品牌動效混剪，包含動態排版、場景剪輯、著色器轉場和收尾卡。',
-    ),
-    icon: 'sparkles',
-    fileBaseName: 'hyperframes-brand-sizzle',
-    source: 'community',
-  },
-  {
-    id: 'community-hf-social-overlay',
-    category: 'hyperframes',
-    title: pageText('HyperFrames Social Overlay', 'HyperFrames 社交叠层', 'HyperFrames 社群疊層'),
-    description: pageText(
-      'Vertical motion stack with social cards, captions, lower thirds, and CTA timing.',
-      '竖屏动效叠层，包含社交卡片、字幕、下三分之一和 CTA 时间点。',
-      '直式動效疊層，包含社群卡片、字幕、下三分之一和 CTA 時間點。',
-    ),
-    icon: 'sparkles',
-    fileBaseName: 'hyperframes-social-overlay',
-    source: 'community',
-  },
-  {
-    id: 'community-hf-flight-map',
-    category: 'hyperframes',
-    title: pageText('HyperFrames Flight Map', 'HyperFrames 航线地图', 'HyperFrames 航線地圖'),
-    description: pageText(
-      'Animated route map brief with path drawing, counters, city labels, and camera moves.',
-      '动态航线地图 brief，包含路径绘制、计数器、城市标签和镜头运动。',
-      '動態航線地圖 brief，包含路徑繪製、計數器、城市標籤和鏡頭運動。',
-    ),
-    icon: 'sparkles',
-    fileBaseName: 'hyperframes-flight-map',
-    source: 'community',
-  },
-  {
-    id: 'community-hf-website-promo',
-    category: 'hyperframes',
-    title: pageText('Website to Video Promo', '网站转宣传片', '網站轉宣傳片'),
-    description: pageText(
-      'Website capture-to-motion plan with viewport shots, transitions, and marketing pacing.',
-      '网站捕获转动效方案，包含多视口镜头、转场和营销节奏。',
-      '網站擷取轉動效方案，包含多視口鏡頭、轉場和行銷節奏。',
-    ),
-    icon: 'sparkles',
-    fileBaseName: 'website-to-video-promo',
-    source: 'community',
-  },
-  {
-    id: 'community-audio-jingle',
-    category: 'audio',
-    title: pageText('Audio Jingle', '音频 Jingle', '音訊 Jingle'),
-    description: pageText(
-      'Audio generation brief for jingles, beds, voiceovers, SFX, duration, and delivery notes.',
-      '音频生成 brief，规划 jingle、铺底音乐、旁白、音效、时长和交付说明。',
-      '音訊生成 brief，規劃 jingle、鋪底音樂、旁白、音效、時長和交付說明。',
-    ),
-    icon: 'volume',
-    fileBaseName: 'audio-jingle',
-    source: 'community',
-  },
-];
-
-const PROJECT_PAGE_PRESETS: ProjectPagePreset[] = [
-  ...BLANK_PAGE_PRESETS,
-  ...COMMUNITY_PAGE_PRESETS,
-];
-const PROJECT_PAGE_CATEGORY_ORDER: ProjectPageCategoryId[] = [
-  'prototype',
-  'liveArtifact',
-  'slides',
-  'wireframe',
-  'mobile',
-  'document',
-  'image',
-  'video',
-  'hyperframes',
-  'audio',
-];
-const COMMUNITY_PLUGIN_CHIP_TO_PAGE_KIND: Record<string, ProjectPageKind> = {
-  prototype: 'prototype',
-  wireframe: 'wireframe',
-  mobile: 'mobile',
-  document: 'document',
-  deck: 'slides',
-  image: 'image',
-  video: 'video',
-  hyperframes: 'hyperframes',
-  'live-artifact': 'liveArtifact',
-};
-const PROJECT_PAGE_CATEGORIES: Array<{
-  id: ProjectPageCategoryId;
-  icon: IconName;
-  labelKey: keyof Dict;
-}> = [
-  { id: 'slides', icon: 'present', labelKey: 'homeHero.chip.deck' },
-  { id: 'prototype', icon: 'layout', labelKey: 'homeHero.chip.prototype' },
-  { id: 'wireframe', icon: 'grid', labelKey: 'homeHero.chip.wireframe' },
-  { id: 'mobile', icon: 'smartphone', labelKey: 'homeHero.chip.mobile' },
-  { id: 'document', icon: 'file-text', labelKey: 'homeHero.chip.document' },
-  { id: 'image', icon: 'image', labelKey: 'homeHero.chip.image' },
-  { id: 'video', icon: 'play', labelKey: 'homeHero.chip.video' },
-  { id: 'hyperframes', icon: 'sparkles', labelKey: 'homeHero.chip.hyperframes' },
-  { id: 'audio', icon: 'volume', labelKey: 'homeHero.chip.audio' },
-  { id: 'liveArtifact', icon: 'kanban', labelKey: 'homeHero.chip.liveArtifact' },
-];
-const PAGE_CREATOR_HIDDEN_CATEGORIES = new Set<ProjectPageKind>(['image', 'video', 'audio']);
-const PAGE_CREATOR_CATEGORIES = PROJECT_PAGE_CATEGORIES.filter((item) =>
-  pageCreatorCategoryVisible(item.id),
-);
-// Page categories that map onto a plugins-home facet primary with a meaningful
-// sub-category taxonomy (Prototype / Slides / Image / Video). Other kinds stay
-// flat — selecting them shows no second-level filter row.
-const PAGE_KIND_TO_FACET_SLUG: Partial<Record<ProjectPageKind, string>> = {
-  slides: 'deck',
-  prototype: 'prototype',
-  image: 'image',
-  video: 'video',
-};
 type TabDropEdge = 'before' | 'after';
 type BrowserWorkspaceTab = ProjectBrowserWorkspaceTab;
 export interface BrowserOpenRequest {
@@ -1381,7 +677,6 @@ export function FileWorkspace({
   createDesignSystemFromProjectBusy = false,
   onDuplicateProject,
   duplicateProjectBusy = false,
-  onDeleteDesignSystemProject,
   onDesignSystemNeedsWork,
   designSystemReview,
   onDesignSystemReviewDecision,
@@ -1480,7 +775,7 @@ export function FileWorkspace({
     ? `${designFilesTabLabel} · ${fileSyncBadgeLabel}`
     : designFilesTabLabel;
 
-  const [showLibraryPicker, setShowLibraryPicker] = useState(false);
+  const { requestConfirmation, confirmationModal } = useModalConfirmation();
   const [uploadError, setUploadError] = useState<string | null>(null);
   // The folder the Design Files panel is currently viewing (synced via
   // onCurrentDirChange). New files — uploads, pastes, sketches, dropped files —
@@ -1498,7 +793,6 @@ export function FileWorkspace({
   const pendingSketchSavesRef = useRef<Map<string, PendingSketchSave>>(new Map());
   const flushPendingSketchAutosavesRef = useRef<() => void>(() => {});
   const sketchPreloadInFlightRef = useRef<Map<string, Promise<boolean>>>(new Map());
-  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [projectFolders, setProjectFolders] = useState<ProjectFolder[]>(EMPTY_PROJECT_FOLDERS);
   // Reset the folder list during render — NOT in an effect — when the project
   // changes. DesignFilesPanel is keyed by `projectId`, so an effect-based reset
@@ -1530,14 +824,6 @@ export function FileWorkspace({
   const [projectShareAccessMenuOpen, setProjectShareAccessMenuOpen] = useState(false);
   const [projectShareConfirm, setProjectShareConfirm] = useState<'private' | 'workspace' | null>(null);
   const [projectShareBusy, setProjectShareBusy] = useState(false);
-  const [pageCreatorOpen, setPageCreatorOpen] = useState(false);
-  const [pageCreatorQuery, setPageCreatorQuery] = useState('');
-  const [pageCreatorCategory, setPageCreatorCategory] =
-    useState<ProjectPageCategoryId>('slides');
-  const [pageCreatorPreviewId, setPageCreatorPreviewId] =
-    useState<ProjectPagePresetId>(() => defaultPagePresetId(projectKind));
-  const [pageCreating, setPageCreating] = useState(false);
-  const [communityPluginPresets, setCommunityPluginPresets] = useState<ProjectPagePreset[]>([]);
   // Transient feedback when a launcher "create" action (e.g. New Terminal)
   // fails on the daemon side, so the click is never a silent no-op.
   const [launcherToast, setLauncherToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
@@ -1711,38 +997,10 @@ export function FileWorkspace({
   // ProjectView feeds its primary ChatPane.
   const sideChatFileNames = useMemo(() => new Set(files.map((file) => file.name)), [files]);
 
-  const projectPagePresets = useMemo(
-    () => [
-      ...BLANK_PAGE_PRESETS,
-      ...(communityPluginPresets.length > 0 ? communityPluginPresets : COMMUNITY_PAGE_PRESETS),
-    ],
-    [communityPluginPresets],
-  );
   const sketchFiles = useMemo(
     () => visibleFiles.filter((file) => isSketchName(file.name)),
     [visibleFiles],
   );
-
-  useEffect(() => {
-    setPageCreatorCategory('slides');
-    setPageCreatorPreviewId(defaultPagePresetId(projectKind));
-  }, [projectId, projectKind]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      void listPlugins({ workspaceContext }).then((records) => {
-        if (cancelled) return;
-        setCommunityPluginPresets(communityPluginPagePresets(records, workspaceContext));
-      });
-    };
-    load();
-    window.addEventListener('open-design:plugins-changed', load);
-    return () => {
-      cancelled = true;
-      window.removeEventListener('open-design:plugins-changed', load);
-    };
-  }, [workspaceContext]);
 
   const loadSketchFile = useCallback((file: ProjectFile): Promise<boolean> => {
     const sourceKey = sketchFileSourceKey(projectId, file);
@@ -2343,19 +1601,22 @@ export function FileWorkspace({
     openFile(name);
   }
 
-  function closeTab(name: string) {
-    if (manualEditExitHandlersRef.current.has(name)) {
-      const taskAtRequest = projectId;
-      return settleManualEdit(name).then(ok => ok && activeProjectIdRef.current === taskAtRequest && performCloseTab(name));
+  async function closeTab(name: string) {
+    const taskAtRequest = projectId;
+    if (manualEditExitHandlersRef.current.has(name) && !await settleManualEdit(name)) return false;
+    if (activeProjectIdRef.current !== taskAtRequest) return false;
+    const sketchEntry = sketchesRef.current[name];
+    if (sketchEntry && (sketchEntry.dirty || !sketchEntry.persisted)) {
+      const label = t('sketch.close');
+      if (!await requestConfirmation({ title: label, description: t('sketch.closeConfirm'), confirmLabel: label })) return false;
     }
-    return Promise.resolve(performCloseTab(name));
+    if (activeProjectIdRef.current !== taskAtRequest) return false;
+    return performCloseTab(name);
   }
 
   function performCloseTab(name: string) {
     const sketchEntry = sketchesRef.current[name];
     const isPending = sketchEntry && !sketchEntry.persisted;
-    const hasUnsavedStrokes = sketchEntry && (sketchEntry.dirty || !sketchEntry.persisted);
-    if (hasUnsavedStrokes && !confirm(t('sketch.closeConfirm'))) return false;
     const current = tabsStateRef.current;
     const nextActive = activeTabRef.current === name ? nextTabAfterClose(name) : activeTabRef.current;
     // Terminal tabs own a daemon PTY that now outlives unmount (so tab switches
@@ -2650,38 +1911,11 @@ export function FileWorkspace({
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   });
 
-  // Cmd+P (mac) / Ctrl+P (win/linux) opens the file palette. Capture phase
-  // so we beat the browser's default print dialog. Platform-gated so on
-  // macOS we don't steal Ctrl+P from native readline ("previous line") in
-  // text fields, and on win/linux we don't steal Cmd+P (rare but possible
-  // on remapped keyboards).
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const primary = isMacPlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (primary && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
-        if (e.isComposing) return;
-        e.preventDefault();
-        setQuickSwitcherOpen((open) => !open);
-      } else if (e.key === 'Escape' && quickSwitcherOpen) {
-        // The palette handles Esc itself, but also catch it here for the
-        // case where focus has drifted off the palette input.
-        setQuickSwitcherOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, { capture: true });
-    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [quickSwitcherOpen]);
-
-  useEffect(() => {
-    document.body.classList.toggle(QUICK_SWITCHER_DOCUMENT_CLASS, quickSwitcherOpen);
-    return () => {
-      document.body.classList.remove(QUICK_SWITCHER_DOCUMENT_CLASS);
-    };
-  }, [quickSwitcherOpen]);
-
   async function handleDelete(name: string) {
     if (mutationBlocked) return; // fail-closed project mutation gate
-    if (!confirm(t('workspace.deleteFileConfirm', { name }))) return;
+    const label = t('common.delete');
+    if (!await requestConfirmation({ title: label, description: t('workspace.deleteFileConfirm', { name }), confirmLabel: label })) return;
+    if (activeProjectIdRef.current !== projectId) return;
     const deletePath = projectFileDeletePath(files, name);
     const ok = await deleteProjectFile(projectId, deletePath, workspaceContext);
     if (ok) {
@@ -2718,7 +1952,9 @@ export function FileWorkspace({
   async function handleDeleteMany(names: string[]) {
     if (mutationBlocked) return; // fail-closed project mutation gate
     if (names.length === 0) return;
-    if (!confirm(t('workspace.deleteSelectedFilesConfirm', { n: names.length }))) return;
+    const label = t('common.delete');
+    if (!await requestConfirmation({ title: label, description: t('workspace.deleteSelectedFilesConfirm', { n: names.length }), confirmLabel: label })) return;
+    if (activeProjectIdRef.current !== projectId) return;
     const deleted: string[] = [];
     const failed: string[] = [];
     for (const name of names) {
@@ -2851,43 +2087,6 @@ export function FileWorkspace({
     await onRefreshFiles();
     await refreshProjectFolders();
     openFile(file.name, { forcePersist: true });
-  }
-
-  async function createBlankPage(presetId: ProjectPagePresetId) {
-    if (pageCreating) return;
-    const preset = projectPagePresetById(presetId, projectPagePresets) ?? projectPagePresets[0] ?? PROJECT_PAGE_PRESETS[0]!;
-    const target = nextHtmlPagePath(visibleFiles, pagePresetFileBaseName(preset, t, locale));
-    setPageCreating(true);
-    try {
-      const content = await contentForPagePreset(
-        target,
-        preset,
-        t,
-        locale,
-        workspaceContext,
-      );
-      const file = await writeProjectTextFile(projectId, target, content, {
-        versionSource: 'manual',
-        versionPrompt: pagePresetVersionPrompt(preset, t, locale),
-      }, workspaceContext);
-      if (!file) {
-        // Never let a failed create read as a silent no-op click.
-        setLauncherToast({ message: t('workspace.pageCreateFailed'), tone: 'error' });
-        return;
-      }
-      setPageCreatorOpen(false);
-      notifyToast({ message: t('feedback.created'), tone: 'success' });
-      setPageCreatorQuery('');
-      setPageCreatorCategory('slides');
-      await onRefreshFiles();
-      await refreshProjectFolders();
-      openFile(file.name, { forcePersist: true });
-    } catch (err) {
-      console.error('[pages] create blank page failed:', err);
-      setLauncherToast({ message: t('workspace.pageCreateFailed'), tone: 'error' });
-    } finally {
-      setPageCreating(false);
-    }
   }
 
   const activeSketchFile = useMemo(() => {
@@ -4020,10 +3219,6 @@ export function FileWorkspace({
     // Browser is owned by this branch's DesignBrowserPanel: spin up a browser
     // tab synchronously (no daemon round-trip) and let the launcher close.
     createBrowser: () => openBrowserTab(),
-    // "New blank page" lives in the "+" launcher: the tab strip's Design Files
-    // entry is a plain tab, so this is the only entry point to the page
-    // creator. The dialog itself still owns the actual write (createBlankPage).
-    createPage: () => setPageCreatorOpen(true),
     createSketch: () => void startNewSketch(),
     createDocument: () => void createMarkdownDocument(),
     uploadDesignFiles: () => fileInputRef.current?.click(),
@@ -4577,7 +3772,6 @@ export function FileWorkspace({
             defaultDesignSystemId={defaultDesignSystemId}
             onSetDefaultDesignSystem={onSetDefaultDesignSystem}
             onDesignSystemsRefresh={onDesignSystemsRefresh}
-            onDeleteDesignSystemProject={onDeleteDesignSystemProject}
             onNeedsWork={onDesignSystemNeedsWork}
             designSystemReview={designSystemReview}
             onReviewDecision={onDesignSystemReviewDecision}
@@ -4677,15 +3871,6 @@ export function FileWorkspace({
             createDesignSystemFromProjectBusy={createDesignSystemFromProjectBusy}
             onDuplicateProject={onDuplicateProject}
             duplicateProjectBusy={duplicateProjectBusy}
-            onSelectFromLibrary={() => {
-              if (mutationBlocked) return;
-              trackFileManagerClick(analytics.track, {
-                page_name: 'file_manager',
-                area: 'file_manager',
-                element: 'library',
-              });
-              setShowLibraryPicker(true);
-            }}
             uploadError={uploadError}
             onClearUploadError={() => setUploadError(null)}
             onPluginFolderAgentAction={onPluginFolderAgentAction}
@@ -4837,23 +4022,6 @@ export function FileWorkspace({
           </div>
         ) : null}
       </div>
-      {!initialMaterializationPending ? <PageCreatorDialog
-        open={pageCreatorOpen}
-        t={t}
-        locale={locale}
-        presets={projectPagePresets}
-        query={pageCreatorQuery}
-        category={pageCreatorCategory}
-        previewId={pageCreatorPreviewId}
-        creating={pageCreating}
-        onQueryChange={setPageCreatorQuery}
-        onCategoryChange={setPageCreatorCategory}
-        onPreviewChange={setPageCreatorPreviewId}
-        onCreate={(presetId) => void createBlankPage(presetId)}
-        onClose={() => {
-          if (!pageCreating) setPageCreatorOpen(false);
-        }}
-      /> : null}
       {!initialMaterializationPending ? <input
         ref={fileInputRef}
         type="file"
@@ -4862,54 +4030,7 @@ export function FileWorkspace({
         style={{ display: 'none' }}
         onChange={handleFilePicked}
       /> : null}
-      <AnimatePresence>
-        {!initialMaterializationPending && showLibraryPicker ? (
-          <LibraryPicker
-            onClose={() => setShowLibraryPicker(false)}
-            onConfirm={async (assets) => {
-              // Copy each picked asset into the project's design files (under the
-              // folder currently in view, if any). Apply records a provenance
-              // back-link so the registry knows the asset was consumed. For
-              // element-pick captures, `includeElement` also drops the captured
-              // markup as a companion `.element.html` file so the element's text
-              // lands in Design Files alongside its screenshot.
-              const dir = uploadDir || undefined;
-              let lastRelPath: string | null = null;
-              for (const asset of assets) {
-                const res = await applyLibraryAsset(
-                  asset.id,
-                  projectId,
-                  dir,
-                  { includeElement: true },
-                  workspaceContext,
-                );
-                if (res?.relPath) lastRelPath = res.relPath;
-                if (res?.elementRelPath) lastRelPath = res.elementRelPath;
-              }
-              await onRefreshFiles();
-              if (lastRelPath) openFile(lastRelPath);
-            }}
-          />
-        ) : null}
-      </AnimatePresence>
-      <AnimatePresence>
-        {!initialMaterializationPending && quickSwitcherOpen ? (
-          <QuickSwitcher
-            projectId={projectId}
-            files={visibleFiles}
-            workspaceContexts={workspaceContexts}
-            onOpenFile={(name) => {
-              activateWorkspaceTab(name);
-              setQuickSwitcherOpen(false);
-            }}
-            onOpenTab={(tabId) => {
-              activateWorkspaceTab(tabId);
-              setQuickSwitcherOpen(false);
-            }}
-            onClose={() => setQuickSwitcherOpen(false)}
-          />
-        ) : null}
-      </AnimatePresence>
+      {confirmationModal}
     </div>
   );
 }
@@ -4929,7 +4050,6 @@ function DesignSystemProjectPanel({
   defaultDesignSystemId,
   onSetDefaultDesignSystem,
   onDesignSystemsRefresh,
-  onDeleteDesignSystemProject,
   onNeedsWork,
   designSystemReview,
   onReviewDecision,
@@ -4952,7 +4072,6 @@ function DesignSystemProjectPanel({
   defaultDesignSystemId?: string | null;
   onSetDefaultDesignSystem?: (id: string | null) => Promise<void> | void;
   onDesignSystemsRefresh?: () => Promise<void> | void;
-  onDeleteDesignSystemProject?: (id: string) => Promise<boolean> | boolean;
   onNeedsWork?: (
     sectionTitle: string,
     feedback: string,
@@ -5115,23 +4234,6 @@ function DesignSystemProjectPanel({
     await refreshKitDependencies();
   }
 
-  async function saveDesignMd(nextBody: string) {
-    if (kitActionBusy) throw new Error(t('ds.actionFailed'));
-    setSavingDesignMd(true);
-    setKitActionBusy('design-md-save');
-    notifyKit('loading', t('ds.saving'));
-    try {
-      await persistDesignMd(nextBody);
-      notifyKit('success', t('ds.actionDone'));
-    } catch (err) {
-      notifyKit('error', t('ds.actionFailed'));
-      throw err;
-    } finally {
-      setSavingDesignMd(false);
-      setKitActionBusy(null);
-    }
-  }
-
   async function refreshKit() {
     if (kitActionBusy) return;
     setKitActionBusy('refresh');
@@ -5180,75 +4282,6 @@ function DesignSystemProjectPanel({
     } finally {
       setKitActionBusy(null);
     }
-  }
-
-  // Delete the whole design system from the project tab's "..." menu: remove the
-  // registered design system (so it leaves the Design Systems list) AND its
-  // backing project, then exit the tab. onDeleteDesignSystemProject is App's
-  // handleDeleteProject, which deletes the project, clears local state and
-  // navigates home — so the panel unmounts on success and there's no busy reset
-  // to do in the happy path.
-  async function deleteDesignSystemProject() {
-    if (kitActionBusy || !onDeleteDesignSystemProject || !editable) return;
-    const ok = window.confirm(
-      t('ds.deleteProjectConfirm', { title: system.title }),
-    );
-    if (!ok) return;
-    setKitActionBusy('delete');
-    notifyKitLoading(t('ds.deleteProjectAction', { title: system.title }));
-    try {
-      // Delete the backing project first: this navigates home and unmounts the
-      // panel, so the tab exits cleanly instead of briefly rendering an empty
-      // design-system view. Only on success do we drop the registered design
-      // system (so the Design Systems list keeps no ghost row) and refresh that
-      // list. deleteDesignSystemDraft is a no-op (404 → false) for systems that
-      // aren't user-editable; that's fine.
-      const deleted = await onDeleteDesignSystemProject(projectId);
-      if (!deleted) {
-        notifyKit('error', t('ds.actionFailed'));
-        setKitActionBusy(null);
-        return;
-      }
-      await deleteDesignSystemDraft(system.id, workspaceContext);
-      await onDesignSystemsRefresh?.();
-    } catch {
-      notifyKit('error', t('ds.actionFailed'));
-      setKitActionBusy(null);
-    }
-  }
-
-  async function changeKitColor(index: number, hex: string) {
-    if (kitActionBusy) throw new Error(t('ds.actionFailed'));
-    const nextHex = normalizeDesignKitHex(hex);
-    if (!nextHex) throw new Error(t('ds.invalidHexColor'));
-    setKitActionBusy('color');
-    notifyKit('loading', t('ds.saving'));
-    try {
-      const ok = await updateBrandColor(projectId, index, nextHex, workspaceContext);
-      if (!ok) {
-        const nextBody = designMdBodyWithColor(designMdBody, kit?.colors ?? [], index, nextHex);
-        await persistDesignMd(nextBody);
-      } else {
-        await refreshKitDependencies({ finalizeBrand: true });
-      }
-      notifyKit('success', t('ds.actionDone'));
-    } catch (err) {
-      notifyKit('error', t('ds.actionFailed'));
-      throw err;
-    } finally {
-      setKitActionBusy(null);
-    }
-  }
-
-  async function resetKitColor(index: number) {
-    const originalHex = initialDesignKitColorHex(index, {
-      brandJson: initialBrandJsonRef.current,
-      designMdBody: initialDesignMdRef.current,
-      swatches: system.swatches,
-      currentColors: kit?.colors ?? [],
-    });
-    if (!originalHex) throw new Error(t('ds.noOriginalColor'));
-    await changeKitColor(index, originalHex);
   }
 
   async function removeKitLogo(index: number) {
@@ -5746,22 +4779,6 @@ function DesignSystemProjectPanel({
           } satisfies HeaderMenuAction,
         ]
       : []),
-    // recvqb6mfyqXLD: deleting a design system the caller does not own must
-    // be unavailable here the same way it already is for refresh/download/
-    // default above — `editable` folds in `canMutate` (ProjectView.tsx), the
-    // daemon's own team-share ownership verdict.
-    ...(onDeleteDesignSystemProject
-      ? [
-          {
-            id: 'delete',
-            label: t('ds.deleteProjectAction', { title: system.title }),
-            icon: 'trash' as IconName,
-            onClick: () => void deleteDesignSystemProject(),
-            disabled: !editable || Boolean(kitActionBusy) || statusBusy || defaultBusy,
-            loading: kitActionBusy === 'delete',
-          } satisfies HeaderMenuAction,
-        ]
-      : []),
   ];
 
   const topSlot = (
@@ -5884,14 +4901,11 @@ function DesignSystemProjectPanel({
             canEdit: editable,
             ...(editable
               ? {
-                  onSave: saveDesignMd,
                   onOpenFile: () => onOpenFile('DESIGN.md'),
                 }
               : {}),
           }}
           onUploadModule={editable ? kitUploadModule : undefined}
-          onColorChange={editable ? (index, hex) => changeKitColor(index, hex) : undefined}
-          onColorReset={editable ? (index) => resetKitColor(index) : undefined}
           onDeleteLogo={editable ? (index) => void removeKitLogo(index) : undefined}
           onDeleteImage={editable ? (index) => void removeKitImage(index) : undefined}
           onRefresh={editable ? () => void refreshKit() : undefined}
@@ -5962,87 +4976,6 @@ function DesignSystemProjectLoading({
       </div>
     </div>
   );
-}
-
-function normalizeDesignKitHex(value: string): string | null {
-  const trimmed = value.trim();
-  const withHash = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
-  if (/^#[0-9a-fA-F]{6}$/.test(withHash)) return withHash.toUpperCase();
-  if (/^#[0-9a-fA-F]{3}$/.test(withHash)) {
-    return `#${withHash[1]}${withHash[1]}${withHash[2]}${withHash[2]}${withHash[3]}${withHash[3]}`.toUpperCase();
-  }
-  return null;
-}
-
-function initialDesignKitColorHex(
-  index: number,
-  sources: {
-    brandJson: string | null;
-    designMdBody: string | null;
-    swatches: string[] | undefined;
-    currentColors: KitColor[];
-  },
-): string | null {
-  const brandColor = colorHexFromBrandJson(sources.brandJson, index);
-  if (brandColor) return brandColor;
-  const designMdColor = colorHexFromDesignMd(sources.designMdBody ?? '', index);
-  if (designMdColor) return designMdColor;
-  return normalizeDesignKitHex(sources.swatches?.[index] ?? sources.currentColors[index]?.hex ?? '');
-}
-
-function colorHexFromBrandJson(raw: string | null, index: number): string | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as { colors?: Array<{ hex?: unknown }> };
-    const hex = parsed.colors?.[index]?.hex;
-    return typeof hex === 'string' ? normalizeDesignKitHex(hex) : null;
-  } catch {
-    return null;
-  }
-}
-
-function colorHexFromDesignMd(body: string, index: number): string | null {
-  if (!body.trim()) return null;
-  return normalizeDesignKitHex(parseDesignMd(body).colors[index]?.hex ?? '');
-}
-
-function designMdBodyWithColor(
-  body: string,
-  colors: KitColor[],
-  index: number,
-  hex: string,
-): string {
-  const replaced = replaceDesignMdColorAtIndex(body, index, hex);
-  if (replaced) return replaced;
-  const nextColors = colors.length > 0
-    ? colors.map((color, colorIndex) => ({
-        ...color,
-        hex: colorIndex === index ? hex : color.hex,
-      }))
-    : [];
-  while (nextColors.length <= index) {
-    nextColors.push({
-      role: `color-${nextColors.length + 1}`,
-      name: `Color ${nextColors.length + 1}`,
-      hex: nextColors.length === index ? hex : '#000000',
-      usage: '',
-    });
-  }
-  if (nextColors[index]) {
-    nextColors[index] = { ...nextColors[index], hex };
-  }
-  const table = [
-    '## Color Palette',
-    '',
-    '| Role | Name | Hex | Usage |',
-    '| --- | --- | --- | --- |',
-    ...nextColors.map((color, colorIndex) => {
-      const role = color.role || `color-${colorIndex + 1}`;
-      const name = color.name || role;
-      return `| ${role} | ${name} | \`${normalizeDesignKitHex(color.hex) ?? '#000000'}\` | ${color.usage || ''} |`;
-    }),
-  ].join('\n');
-  return `${body.trimEnd()}\n\n${table}\n`;
 }
 
 function designSystemHasSourceContext(system: DesignSystemSummary): boolean {
@@ -6898,257 +5831,6 @@ ${t('designFiles.documentTemplate.nextBody')}
 `;
 }
 
-function defaultPagePresetId(projectKind: TrackingProjectKind): ProjectPagePresetId {
-  switch (projectKind) {
-    case 'slide_deck':
-      return 'blank-slides';
-    case 'document':
-      return 'blank-document';
-    case 'template':
-    case 'prototype':
-    case 'wireframe':
-    case 'mobile':
-    default:
-      return 'blank-prototype';
-  }
-}
-
-function projectPagePresetById(
-  id: ProjectPagePresetId,
-  presets: ProjectPagePreset[] = PROJECT_PAGE_PRESETS,
-): ProjectPagePreset | undefined {
-  return presets.find((preset) => preset.id === id);
-}
-
-function pagePresetTitle(preset: ProjectPagePreset, t: TranslateFn, locale?: string): string {
-  if (preset.plugin) return localizePluginTitle(locale ?? 'en', preset.plugin);
-  if (preset.titleKey) return t(preset.titleKey);
-  return resolveLocalizedText(preset.title, locale) || preset.id;
-}
-
-function pagePresetDescription(preset: ProjectPagePreset, t: TranslateFn, locale?: string): string {
-  if (preset.plugin) return localizePluginDescription(locale ?? 'en', preset.plugin);
-  if (preset.descriptionKey) return t(preset.descriptionKey);
-  return resolveLocalizedText(preset.description, locale);
-}
-
-function pagePresetMatchesCategory(preset: ProjectPagePreset, category: ProjectPageCategoryId): boolean {
-  if (category === 'recommended') return preset.featured === true;
-  return preset.category === category;
-}
-
-function pageCreatorCategoryVisible(category: ProjectPageCategoryId): boolean {
-  return category !== 'recommended' && !PAGE_CREATOR_HIDDEN_CATEGORIES.has(category);
-}
-
-function pageCreatorPresetVisible(preset: ProjectPagePreset): boolean {
-  return preset.source !== 'blank' && pageCreatorCategoryVisible(preset.category);
-}
-
-function pagePresetSourceLabel(preset: ProjectPagePreset, t: TranslateFn): string {
-  return preset.source === 'blank' ? t('workspace.newBlankPage') : t('pluginsHome.title');
-}
-
-function pagePresetRemotePreviewUrl(preset: ProjectPagePreset): string | null {
-  const preview = preset.pluginPreview;
-  return preset.source !== 'blank' && preview?.kind === 'html' ? preview.src : null;
-}
-
-function pagePresetHasDisplayablePreview(
-  preset: ProjectPagePreset,
-  availability: PagePresetPreviewAvailability,
-): boolean {
-  if (preset.source === 'blank') return true;
-  const preview = preset.pluginPreview;
-  if (!preview || preview.kind === 'text') return false;
-  if (preview.kind === 'html') {
-    if (typeof fetch !== 'function') return true;
-    return availability[preset.id] === 'ok';
-  }
-  if (preview.kind === 'media') {
-    return Boolean(preview.poster || preview.videoUrl || preview.audioUrl);
-  }
-  return true;
-}
-
-function pagePresetPreviewErrorText(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return true;
-  const lower = trimmed.toLocaleLowerCase();
-  return lower.includes('preview not found') || /^\{\s*"error"\s*:/i.test(trimmed);
-}
-
-async function validatePagePresetRemotePreview(url: string, signal: AbortSignal): Promise<boolean> {
-  const response = await fetch(url, {
-    signal,
-    headers: { Accept: 'text/html,*/*' },
-  });
-  if (!response.ok) return false;
-  const contentType = response.headers.get('content-type')?.toLocaleLowerCase() ?? '';
-  if (contentType.includes('text/html')) return true;
-  const text = await response.text().catch(() => '');
-  if (contentType.includes('application/json')) return !pagePresetPreviewErrorText(text);
-  return !pagePresetPreviewErrorText(text);
-}
-
-function pageCategoryLabel(kind: ProjectPageKind, t: TranslateFn): string {
-  const item = PROJECT_PAGE_CATEGORIES.find((category) => category.id === kind);
-  return item ? t(item.labelKey) : kind;
-}
-
-function projectPageKindForCommunityPlugin(record: InstalledPluginRecord): ProjectPageKind | null {
-  for (const [chipId, pageKind] of Object.entries(COMMUNITY_PLUGIN_CHIP_TO_PAGE_KIND)) {
-    const ids = (CURATED_PLUGIN_IDS_BY_CHIP as Record<string, readonly string[] | undefined>)[chipId];
-    if (ids?.includes(record.id)) return pageKind;
-  }
-  const primaryCategory = extractCategories(record)[0];
-  switch (primaryCategory) {
-    case 'prototype':
-      return 'prototype';
-    case 'live-artifact':
-      return 'liveArtifact';
-    case 'deck':
-      return 'slides';
-    case 'image':
-      return 'image';
-    case 'video':
-      return 'video';
-    case 'hyperframes':
-      return 'hyperframes';
-    case 'audio':
-      return 'audio';
-    default:
-      return null;
-  }
-}
-
-function iconForPageKind(kind: ProjectPageKind): IconName {
-  switch (kind) {
-    case 'slides':
-      return 'present';
-    case 'prototype':
-      return 'layout';
-    case 'wireframe':
-      return 'grid';
-    case 'mobile':
-      return 'smartphone';
-    case 'document':
-      return 'file-text';
-    case 'image':
-      return 'image';
-    case 'video':
-      return 'play';
-    case 'hyperframes':
-      return 'sparkles';
-    case 'audio':
-      return 'volume';
-    case 'liveArtifact':
-      return 'kanban';
-  }
-}
-
-function slugifyPageFileBaseName(value: string, fallback = 'community-page'): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .normalize('NFKC')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
-    .replace(/-+/g, '-')
-    .replace(/(^-|-$)+/g, '')
-    || fallback;
-}
-
-function communityPluginPagePresets(
-  records: InstalledPluginRecord[],
-  workspaceContext?: WorkspaceCollabContext | null,
-): ProjectPagePreset[] {
-  return records
-    .map((record): ProjectPagePreset | null => {
-      const category = projectPageKindForCommunityPlugin(record);
-      if (!category) return null;
-      return {
-        id: `community-plugin-${record.id}`,
-        category,
-        icon: iconForPageKind(category),
-        fileBaseName: slugifyPageFileBaseName(record.title || record.manifest?.title || record.id),
-        source: 'community',
-        plugin: record,
-        pluginPreview: inferPluginPreview(record, { preferBaked: true, workspaceContext }),
-        pluginHtmlPreview: inferPluginPreview(record, { workspaceContext }),
-        featured: curatedPluginPriority(record) !== null,
-      };
-    })
-    .filter((preset): preset is ProjectPagePreset => preset !== null)
-    .sort((a, b) => {
-      const aFeatured = a.featured === true;
-      const bFeatured = b.featured === true;
-      if (aFeatured !== bFeatured) return aFeatured ? -1 : 1;
-      const aCategoryRank = PROJECT_PAGE_CATEGORY_ORDER.indexOf(a.category);
-      const bCategoryRank = PROJECT_PAGE_CATEGORY_ORDER.indexOf(b.category);
-      if (aCategoryRank !== bCategoryRank) return aCategoryRank - bCategoryRank;
-      const aPriority = a.plugin ? curatedPluginPriority(a.plugin) : null;
-      const bPriority = b.plugin ? curatedPluginPriority(b.plugin) : null;
-      if (aPriority !== null || bPriority !== null) {
-        return (aPriority ?? Number.MAX_SAFE_INTEGER) - (bPriority ?? Number.MAX_SAFE_INTEGER);
-      }
-      return a.fileBaseName.localeCompare(b.fileBaseName);
-    });
-}
-
-function pagePresetFileBaseName(
-  preset: ProjectPagePreset,
-  t: TranslateFn,
-  locale: Locale,
-): string {
-  const localized = slugifyPageFileBaseName(pagePresetTitle(preset, t, locale), '');
-  return localized || preset.fileBaseName;
-}
-
-function pagePresetVersionPrompt(
-  preset: ProjectPagePreset,
-  t: TranslateFn,
-  locale: Locale,
-): string | null {
-  if (preset.plugin) {
-    const query = pluginPresetQuery(preset.plugin, locale);
-    if (query) {
-      const rendered = renderPluginPresetQuery(preset.plugin, query).trim();
-      if (rendered) return rendered;
-      const raw = query.trim();
-      if (raw) return raw;
-    }
-  }
-  const title = pagePresetTitle(preset, t, locale).trim();
-  const description = pagePresetDescription(preset, t, locale).trim();
-  const fallbackPrompt = [title, description].filter(Boolean).join('\n\n').trim();
-  return fallbackPrompt || null;
-}
-
-async function contentForPagePreset(
-  target: string,
-  preset: ProjectPagePreset,
-  t: TranslateFn,
-  locale?: string,
-  workspaceContext?: WorkspaceCollabContext | null,
-): Promise<string> {
-  let html: string | null = null;
-  if (preset.plugin && preset.pluginHtmlPreview?.kind === 'html') {
-    const preview = preset.pluginHtmlPreview;
-    const result = preview.source === 'preview'
-      ? await fetchPluginPreviewHtml(preset.plugin.id, workspaceContext)
-      : await fetchPluginExampleHtml(
-          preset.plugin.id,
-          preview.exampleStem ?? '',
-          workspaceContext,
-        );
-    if ('html' in result && typeof result.html === 'string' && result.html.trim().length > 0) {
-      html = result.html;
-    }
-  }
-  return removeSpeakerNotesFromHtml(html ?? initialHtmlPage(target, preset, t, locale));
-}
-
 function isPrimaryWorkspaceTab(
   name: string,
   files: ProjectFile[],
@@ -7170,401 +5852,6 @@ function isPrimaryWorkspaceTab(
   }
   if (/\.html?$/i.test(name)) return true;
   return Boolean(isSketchName(name) && sketches[name]);
-}
-
-function pageDisplayName(name: string): string {
-  const basename = normalizeProjectFilePath(name).split('/').filter(Boolean).pop() ?? name;
-  return basename.replace(/\.html?$/i, '').replace(/[-_]+/g, ' ').trim() || basename;
-}
-
-function nextHtmlPagePath(files: ProjectFile[], baseName: string): string {
-  const safeBaseName = slugifyPageFileBaseName(baseName, 'page');
-  const existing = new Set(files.map((file) => normalizeProjectFilePath(file.name).toLowerCase()));
-  for (let index = 1; index < 1000; index += 1) {
-    const name = index === 1 ? `${safeBaseName}.html` : `${safeBaseName}-${index}.html`;
-    if (!existing.has(normalizeProjectFilePath(name).toLowerCase())) return name;
-  }
-  return `${safeBaseName}-${Date.now()}.html`;
-}
-
-function initialHtmlPage(path: string, preset: ProjectPagePreset, t: TranslateFn, locale?: string): string {
-  const title = pageTitleFromPath(path, pagePresetTitle(preset, t, locale));
-  const communityDescription = preset.source === 'community'
-    ? pagePresetDescription(preset, t, locale)
-    : undefined;
-  switch (preset.category) {
-    case 'slides':
-      return initialSlidesPage(title, communityDescription);
-    case 'document':
-      return initialDocumentPage(title, communityDescription);
-    case 'wireframe':
-      return initialWireframePage(title, communityDescription);
-    case 'mobile':
-      return initialMobilePage(title, communityDescription);
-    case 'image':
-      return initialImagePage(title, communityDescription);
-    case 'video':
-      return initialVideoPage(title, communityDescription);
-    case 'hyperframes':
-      return initialHyperframesPage(title, communityDescription);
-    case 'audio':
-      return initialAudioPage(title, communityDescription);
-    case 'liveArtifact':
-      return initialLiveArtifactPage(title, communityDescription);
-    case 'prototype':
-    default:
-      return initialPrototypePage(title, communityDescription);
-  }
-}
-
-function pageTitleFromPath(path: string, fallback: string): string {
-  const title = pageDisplayName(path)
-    .replace(/\b\w/g, (char) => char.toUpperCase())
-    .trim();
-  return title || fallback;
-}
-
-const DEFAULT_PROTOTYPE_PAGE_BODY =
-  'Turn product intent, references, and iteration notes into a polished page that can be reviewed, remixed, and shipped.';
-const DEFAULT_DOCUMENT_PAGE_BODY =
-  'Use this page for a brief, memo, case study, or structured design note that should read well in preview.';
-const DEFAULT_SLIDES_PAGE_BODY =
-  'A focused starter for narrative, critique, speaker notes, and live presentation.';
-
-function initialPrototypePage(title: string, body = DEFAULT_PROTOTYPE_PAGE_BODY): string {
-  const safeTitle = escapeHtmlText(title);
-  const safeBody = escapeHtmlText(body);
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${safeTitle}</title>
-  <style>
-    :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f4f5f7; color: #17202a; }
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 32px; }
-    main { width: min(1080px, 100%); min-height: 640px; display: grid; grid-template-columns: 1fr 0.9fr; overflow: hidden; border: 1px solid #d9dde5; background: #fff; box-shadow: 0 28px 80px rgba(17, 24, 39, 0.12); }
-    section { padding: 56px; }
-    .hero { display: flex; flex-direction: column; justify-content: space-between; background: #101820; color: #f9fafb; }
-    .eyebrow { color: #5ee0a0; font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
-    h1 { margin: 28px 0 18px; font-size: clamp(44px, 6vw, 80px); line-height: 0.95; letter-spacing: 0; }
-    p { margin: 0; max-width: 54ch; color: #d7dde6; font-size: 18px; line-height: 1.6; }
-    .panel { display: grid; align-content: center; gap: 18px; background: #f7f2ea; }
-    .step { padding: 18px; border: 1px solid #d7cdbf; background: rgba(255, 255, 255, 0.78); }
-    .step strong { display: block; margin-bottom: 6px; color: #111827; }
-    .step span { color: #556170; line-height: 1.5; }
-    @media (max-width: 820px) { main { grid-template-columns: 1fr; } section { padding: 32px; } }
-  </style>
-</head>
-<body>
-  <main>
-    <section class="hero">
-      <div>
-        <div class="eyebrow">OpenDesign</div>
-        <h1>${safeTitle}</h1>
-        <p>${safeBody}</p>
-      </div>
-      <p>Replace this starter with your own audience, workflow, and key screen.</p>
-    </section>
-    <section class="panel" aria-label="Prototype outline">
-      <div class="step"><strong>1. Promise</strong><span>State the concrete thing this page helps people do.</span></div>
-      <div class="step"><strong>2. Interaction</strong><span>Sketch the main action, state change, or decision path.</span></div>
-      <div class="step"><strong>3. Proof</strong><span>Add screenshots, data, or examples that make the design credible.</span></div>
-    </section>
-  </main>
-</body>
-</html>
-`;
-}
-
-function initialWireframePage(title: string, body = 'Map structure, priority, and flows before polishing visual style.'): string {
-  return initialPrototypePage(title, body)
-    .replace('1. Promise', '1. Flow')
-    .replace('2. Interaction', '2. Screen')
-    .replace('3. Proof', '3. Questions');
-}
-
-function initialMobilePage(title: string, body = 'Shape a mobile app screen with clear hierarchy, native-feeling controls, and handoff-ready states.'): string {
-  return initialPrototypePage(title, body)
-    .replace('width: min(1080px, 100%); min-height: 640px;', 'width: min(430px, 100%); min-height: 820px;')
-    .replace('grid-template-columns: 1fr 0.9fr;', 'grid-template-columns: 1fr;');
-}
-
-function initialImagePage(title: string, body = 'Collect image direction, composition notes, references, and generation constraints in one reviewable page.'): string {
-  return initialPrototypePage(title, body)
-    .replace('Prototype outline', 'Image direction')
-    .replace('1. Promise', '1. Subject')
-    .replace('2. Interaction', '2. Composition')
-    .replace('3. Proof', '3. Style');
-}
-
-function initialVideoPage(title: string, body = 'Draft scenes, timing, captions, motion, and export requirements before rendering video.'): string {
-  return initialPrototypePage(title, body)
-    .replace('Prototype outline', 'Video storyboard')
-    .replace('1. Promise', '1. Hook')
-    .replace('2. Interaction', '2. Sequence')
-    .replace('3. Proof', '3. Output');
-}
-
-function initialHyperframesPage(title: string, body = 'Author an HTML motion piece with scenes, transitions, audio-reactive moments, and capture notes.'): string {
-  return initialVideoPage(title, body);
-}
-
-function initialAudioPage(title: string, body = 'Use this page for voice, music, sound design, pronunciation, pacing, and final-use notes.'): string {
-  return initialDocumentPage(title, body);
-}
-
-function initialLiveArtifactPage(title: string, body = 'Plan data sources, widgets, filters, refresh cadence, and empty/loading/error states.'): string {
-  return initialPrototypePage(title, body)
-    .replace('Prototype outline', 'Live artifact plan')
-    .replace('1. Promise', '1. Data')
-    .replace('2. Interaction', '2. Controls')
-    .replace('3. Proof', '3. States');
-}
-
-function initialSlidesPage(title: string, body = DEFAULT_SLIDES_PAGE_BODY): string {
-  const safeTitle = escapeHtmlText(title);
-  const safeBody = escapeHtmlText(body);
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${safeTitle}</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg: #082015;
-      --fg: #f7fbf8;
-      --muted: #b8c9c0;
-      --accent: #34d399;
-      --surface: rgba(255, 255, 255, 0.08);
-      --shell: #050807;
-      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body {
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background: var(--shell);
-      color: var(--fg);
-      font: 18px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      -webkit-font-smoothing: antialiased;
-      -moz-osx-font-smoothing: grayscale;
-    }
-    .deck-shell { position: fixed; inset: 0; overflow: hidden; }
-    .deck-stage {
-      width: 1920px;
-      height: 1080px;
-      background: var(--bg);
-      position: relative;
-      transform-origin: top left;
-      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.35);
-    }
-    .slide {
-      position: absolute;
-      inset: 0;
-      overflow: hidden;
-      padding: 120px 140px;
-      background: radial-gradient(circle at 88% 12%, rgba(55, 199, 132, 0.2), transparent 28%), var(--bg);
-    }
-    .slide:not(.active) { display: none !important; }
-    :where(.slide.active) { display: flex; flex-direction: column; }
-    .deck-counter, .deck-hint {
-      display: none !important;
-      visibility: hidden !important;
-      pointer-events: none !important;
-    }
-    .cover { justify-content: center; }
-    .kicker { color: var(--accent); font-size: 22px; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; }
-    h1 { margin-top: 34px; max-width: 980px; font-size: 112px; line-height: 0.94; letter-spacing: 0; }
-    h2 { margin-top: 20px; max-width: 980px; font-size: 78px; line-height: 1; letter-spacing: 0; }
-    .body { margin-top: 30px; max-width: 760px; color: var(--muted); font-size: 30px; line-height: 1.45; }
-    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin-top: 76px; }
-    .card { min-height: 280px; padding: 34px; border: 1px solid rgba(255,255,255,0.16); background: var(--surface); }
-    .card strong { display: block; margin-bottom: 16px; font-size: 34px; line-height: 1.05; }
-    .card p { color: var(--muted); font-size: 24px; line-height: 1.42; }
-    .num { position: absolute; right: 108px; top: 78px; color: rgba(255,255,255,0.15); font-size: 150px; font-weight: 800; line-height: 1; }
-    .footer { position: absolute; left: 140px; right: 140px; bottom: 78px; display: flex; justify-content: space-between; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 22px; color: rgba(255,255,255,0.52); font-size: 20px; }
-    @media print {
-      @page { size: 1920px 1080px; margin: 0; }
-      html, body { width: 1920px !important; height: auto !important; overflow: visible !important; background: #fff !important; }
-      .deck-shell { position: static !important; display: block !important; inset: auto !important; }
-      .deck-stage { width: 1920px !important; height: auto !important; transform: none !important; box-shadow: none !important; position: static !important; }
-      .slide { display: flex !important; position: relative !important; inset: auto !important; width: 1920px !important; height: 1080px !important; page-break-after: always; break-after: page; }
-      .slide:last-child { page-break-after: auto; break-after: auto; }
-      .deck-counter, .deck-hint { display: none !important; }
-    }
-  </style>
-</head>
-<body>
-  <div class="deck-shell">
-    <main class="deck-stage" id="deck-stage">
-      <section class="slide active cover" data-screen-label="01 Cover">
-        <div class="kicker">OpenDesign deck</div>
-        <h1>${safeTitle}</h1>
-        <p class="body">${safeBody}</p>
-        <div class="num">01</div>
-        <div class="footer"><span>Starter deck</span><span>1920 x 1080</span></div>
-      </section>
-      <section class="slide" data-screen-label="02 Agenda">
-        <div class="kicker">Agenda</div>
-        <h2>Three points to make</h2>
-        <div class="grid">
-          <div class="card"><strong>Context</strong><p>What changed and why it matters.</p></div>
-          <div class="card"><strong>Design</strong><p>The artifact, flow, or direction to review.</p></div>
-          <div class="card"><strong>Decision</strong><p>The choice or next step you need.</p></div>
-        </div>
-        <div class="num">02</div>
-        <div class="footer"><span>Agenda</span><span>Keep delivery cues off-slide</span></div>
-      </section>
-      <section class="slide" data-screen-label="03 Decision">
-        <div class="kicker">Close</div>
-        <h2>What should happen next?</h2>
-        <p class="body">Keep the slide focused on the decision, owner, timing, and next step.</p>
-        <div class="num">03</div>
-        <div class="footer"><span>Decision</span><span>Owner / timing / next step</span></div>
-      </section>
-    </main>
-  </div>
-  <nav class="deck-counter" role="navigation" aria-label="Deck navigation">
-    <button type="button" id="deck-prev" aria-label="Previous slide">‹</button>
-    <span class="deck-count"><span id="deck-cur">01</span> / <span id="deck-total">03</span></span>
-    <button type="button" id="deck-next" aria-label="Next slide">›</button>
-  </nav>
-  <div class="deck-hint">← / → · space</div>
-  <script>
-    (function () {
-      var stage = document.getElementById('deck-stage');
-      var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
-      var prev = document.getElementById('deck-prev');
-      var next = document.getElementById('deck-next');
-      var cur = document.getElementById('deck-cur');
-      var total = document.getElementById('deck-total');
-      var STORE = 'deck:idx:' + (location.pathname || '/');
-      var idx = 0;
-      function fit() {
-        var sw = window.innerWidth;
-        var sh = window.innerHeight;
-        var pad = 32;
-        var s = Math.min((sw - pad) / 1920, (sh - pad) / 1080);
-        if (!isFinite(s) || s <= 0) s = 1;
-        var tx = (sw - 1920 * s) / 2;
-        var ty = (sh - 1080 * s) / 2;
-        stage.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + s + ')';
-      }
-      function pad2(n) { return (n < 10 ? '0' : '') + n; }
-      function paint() {
-        slides.forEach(function (el, i) { el.classList.toggle('active', i === idx); });
-        if (cur) cur.textContent = pad2(idx + 1);
-        if (total) total.textContent = pad2(slides.length);
-        if (prev) prev.toggleAttribute('disabled', idx <= 0);
-        if (next) next.toggleAttribute('disabled', idx >= slides.length - 1);
-      }
-      function go(i) {
-        idx = Math.max(0, Math.min(slides.length - 1, i));
-        paint();
-        try { localStorage.setItem(STORE, String(idx)); } catch (_) {}
-      }
-      function interactiveTarget(target) {
-        while (target && target !== document.body && target !== document.documentElement) {
-          var tag = String(target.tagName || '').toUpperCase();
-          if (tag === 'A' || tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable || target.getAttribute('role') === 'button' || target.getAttribute('role') === 'link') return true;
-          target = target.parentElement;
-        }
-        return false;
-      }
-      function focusDeck() { try { window.focus(); document.body.focus({ preventScroll: true }); } catch (_) {} }
-      function onKey(e) {
-        if (e.__odDeckKeyHandled) return;
-        var t = e.target;
-        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-        if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-        if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.__odDeckKeyHandled = true; e.preventDefault(); go(idx + 1); }
-        else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.__odDeckKeyHandled = true; e.preventDefault(); go(idx - 1); }
-        else if (e.key === 'Home' || String(e.key).toLowerCase() === 'r') { e.__odDeckKeyHandled = true; e.preventDefault(); go(0); }
-        else if (e.key === 'End') { e.__odDeckKeyHandled = true; e.preventDefault(); go(slides.length - 1); }
-      }
-      window.addEventListener('keydown', onKey, true);
-      document.addEventListener('keydown', onKey, true);
-      if (prev) prev.addEventListener('click', function () { go(idx - 1); });
-      if (next) next.addEventListener('click', function () { go(idx + 1); });
-      document.addEventListener('click', function (e) {
-        if (e.defaultPrevented || (e.button !== undefined && e.button !== 0) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || interactiveTarget(e.target)) return;
-        focusDeck();
-        if (e.clientX < window.innerWidth / 2) go(idx - 1);
-        else go(idx + 1);
-      }, true);
-      document.body.setAttribute('tabindex', '-1');
-      document.body.style.outline = 'none';
-      document.addEventListener('mousedown', focusDeck);
-      window.addEventListener('load', focusDeck);
-      try {
-        var saved = parseInt(localStorage.getItem(STORE) || '0', 10);
-        if (!isNaN(saved) && saved >= 0 && saved < slides.length) idx = saved;
-      } catch (_) {}
-      window.addEventListener('resize', fit);
-      fit();
-      paint();
-      focusDeck();
-    })();
-  </script>
-</body>
-</html>
-`;
-}
-
-function initialDocumentPage(title: string, body = DEFAULT_DOCUMENT_PAGE_BODY): string {
-  const safeTitle = escapeHtmlText(title);
-  const safeBody = escapeHtmlText(body);
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${safeTitle}</title>
-  <style>
-    :root { color-scheme: light; font-family: ui-serif, Georgia, "Times New Roman", serif; background: #eef1f4; color: #1c2630; }
-    * { box-sizing: border-box; }
-    body { margin: 0; padding: 40px 20px; }
-    article { width: min(860px, 100%); margin: 0 auto; padding: 72px; background: #fff; border: 1px solid #d8dee6; box-shadow: 0 18px 60px rgba(19, 31, 44, 0.1); }
-    .meta { color: #607083; font-family: Inter, ui-sans-serif, system-ui, sans-serif; font-size: 13px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
-    h1 { margin: 18px 0 28px; font-size: clamp(42px, 6vw, 72px); line-height: 1.02; letter-spacing: 0; }
-    h2 { margin: 42px 0 12px; font: 700 18px/1.25 Inter, ui-sans-serif, system-ui, sans-serif; color: #223044; }
-    p, li { font-size: 20px; line-height: 1.65; }
-    p { margin: 0 0 18px; }
-    ul { padding-left: 24px; }
-    @media (max-width: 720px) { article { padding: 36px 24px; } }
-  </style>
-</head>
-<body>
-  <article>
-    <div class="meta">OpenDesign document</div>
-    <h1>${safeTitle}</h1>
-    <p>${safeBody}</p>
-    <h2>Purpose</h2>
-    <p>State the audience, the decision, and the desired result.</p>
-    <h2>Key Points</h2>
-    <ul>
-      <li>What the artifact needs to communicate.</li>
-      <li>What evidence or references should guide the design.</li>
-      <li>What reviewers should respond to first.</li>
-    </ul>
-  </article>
-</body>
-</html>
-`;
-}
-
-function escapeHtmlText(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function documentTemplateScenarioKey(projectKind: TrackingProjectKind): keyof Dict {
@@ -8090,538 +6377,6 @@ function escapeDesignSystemPreviewCssUrl(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\a ');
 }
 
-function PageCreatorPresetFrame({
-  preset,
-  t,
-  locale,
-  sourceLabel,
-}: {
-  preset: ProjectPagePreset;
-  t: TranslateFn;
-  locale?: string;
-  sourceLabel: string;
-}) {
-  const preview = preset.pluginPreview;
-  const { ref, inView } = useInView<HTMLSpanElement>({ rootMargin: '520px', once: false });
-  // Decks preview at a fixed 1280×720 logical viewport (DECK_PREVIEW_DESIGN_WIDTH)
-  // that is visually scaled down to the 16:9 frame. The fixed 480×300 scale-0.4
-  // crop below is tuned for tall webpage previews and would clip a deck to a
-  // cramped top-left corner. Tag deck presets so the frame becomes a 16:9 box.
-  // Letting the iframe fill it natively (transform:none) only works for decks
-  // that self-scale to their viewport; a fixed-pixel-canvas template
-  // (`.deck{width:100vw;height:100vh}` + fixed-px content, no fit script) then
-  // renders full-size in the tiny iframe and overflows into a cramped mess.
-  // Rendering at the design width and scaling to fit — the same approach as
-  // PreviewModal — previews every template proportionally regardless of whether
-  // it ships a self-scaling stage.
-  const odMode = (preset.plugin?.manifest?.od as { mode?: unknown } | undefined)?.mode;
-  const isDeck = odMode === 'deck' || preset.category === 'slides';
-  const frameClass = isDeck
-    ? 'page-creator-card-frame page-creator-card-frame--deck'
-    : 'page-creator-card-frame';
-
-  // Publishes `--deck-preview-scale` (frame width / 1280) so the fixed-size deck
-  // iframe shrinks to exactly the card width — the frame is 16:9, so scaling by
-  // width fits both axes. Shares the frame's `useInView` ref (same element).
-  useDeckPreviewScale(ref, isDeck);
-
-  if (preset.source === 'blank') {
-    return (
-      <span ref={ref} className={frameClass} aria-hidden>
-        <span className="page-creator-blank-thumb">
-          <span className="page-creator-blank-plus">
-            <Icon name="plus" size={28} />
-          </span>
-          <span>{sourceLabel}</span>
-        </span>
-      </span>
-    );
-  }
-
-  if (preview?.kind === 'media') {
-    return (
-      <span ref={ref} className={frameClass} aria-hidden>
-        {preview.poster ? (
-          <img
-            className="page-creator-plugin-media"
-            src={preview.poster}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-          />
-        ) : (
-          <span className="page-creator-blank-thumb">
-            <span className="page-creator-blank-plus">
-              <Icon name={preset.icon} size={24} />
-            </span>
-            <span>{sourceLabel}</span>
-          </span>
-        )}
-      </span>
-    );
-  }
-
-  if (preview?.kind === 'html') {
-    return (
-      <span ref={ref} className={frameClass} aria-hidden>
-        {inView ? (
-          <iframe title="" src={preview.src} sandbox="allow-scripts" loading="lazy" tabIndex={-1} />
-        ) : (
-          <span className="page-creator-preview-skeleton" />
-        )}
-      </span>
-    );
-  }
-
-  return (
-    <span ref={ref} className={frameClass} aria-hidden>
-      {inView ? (
-        // allow-scripts (still origin-isolated) so templates that scale
-        // themselves — the slides deck stage — preview at fit instead of a
-        // clipped corner.
-        <iframe
-          title=""
-          srcDoc={initialHtmlPage(`${preset.fileBaseName}.html`, preset, t, locale)}
-          sandbox="allow-scripts"
-          loading="lazy"
-          tabIndex={-1}
-        />
-      ) : (
-        <span className="page-creator-preview-skeleton" />
-      )}
-    </span>
-  );
-}
-
-function PageCreatorDialog({
-  open,
-  t,
-  locale,
-  presets,
-  query,
-  category,
-  previewId,
-  creating,
-  onQueryChange,
-  onCategoryChange,
-  onPreviewChange,
-  onCreate,
-  onClose,
-}: {
-  open: boolean;
-  t: TranslateFn;
-  locale?: string;
-  presets: ProjectPagePreset[];
-  query: string;
-  category: ProjectPageCategoryId;
-  previewId: ProjectPagePresetId;
-  creating: boolean;
-  onQueryChange: (value: string) => void;
-  onCategoryChange: (value: ProjectPageCategoryId) => void;
-  onPreviewChange: (value: ProjectPagePresetId) => void;
-  onCreate: (value: ProjectPagePresetId) => void;
-  onClose: () => void;
-}) {
-  const [modalPreviewId, setModalPreviewId] = useState<ProjectPagePresetId | null>(null);
-  const [subcategory, setSubcategory] = useState<string | null>(null);
-  const [previewAvailability, setPreviewAvailability] = useState<PagePresetPreviewAvailability>({});
-  const visiblePresets = useMemo(() => presets.filter(pageCreatorPresetVisible), [presets]);
-  const remotePreviewValidationKey = useMemo(
-    () => visiblePresets
-      .map((preset) => {
-        const url = pagePresetRemotePreviewUrl(preset);
-        return url ? `${preset.id}:${url}` : null;
-      })
-      .filter((item): item is string => item !== null)
-      .join('|'),
-    [visiblePresets],
-  );
-  useEffect(() => {
-    if (!open) setModalPreviewId(null);
-  }, [open]);
-  // A sub-category filter is scoped to one big category; clear it whenever the
-  // active category changes or the dialog reopens.
-  useEffect(() => {
-    setSubcategory(null);
-  }, [category, open]);
-  useEffect(() => {
-    if (!open) return;
-    if (typeof fetch !== 'function') return;
-    const candidates = visiblePresets
-      .map((preset) => ({ preset, url: pagePresetRemotePreviewUrl(preset) }))
-      .filter((item): item is { preset: ProjectPagePreset; url: string } => Boolean(item.url));
-    if (candidates.length === 0) return;
-    let cancelled = false;
-    const controller = new AbortController();
-    for (const { preset, url } of candidates) {
-      void validatePagePresetRemotePreview(url, controller.signal)
-        .then((ok) => {
-          if (cancelled) return;
-          const status = ok ? 'ok' : 'missing';
-          setPreviewAvailability((prev) => (
-            prev[preset.id] === status ? prev : { ...prev, [preset.id]: status }
-          ));
-        })
-        .catch((err) => {
-          if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return;
-          setPreviewAvailability((prev) => (
-            prev[preset.id] === 'missing' ? prev : { ...prev, [preset.id]: 'missing' }
-          ));
-        });
-    }
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [open, visiblePresets, remotePreviewValidationKey]);
-  // Keep the search box instantly responsive while deferring the heavy
-  // (iframe-laden) grid re-render, so typing never blocks and results settle in
-  // smoothly instead of janking on every keystroke.
-  const deferredQuery = useDeferredValue(query);
-
-  if (!open) return null;
-
-  const normalizedQuery = deferredQuery.trim().toLocaleLowerCase();
-  const searchPending = query !== deferredQuery;
-  const displayablePresets = visiblePresets.filter((preset) =>
-    pagePresetHasDisplayablePreview(preset, previewAvailability),
-  );
-  // Facet slug for the active category (only Slides / Prototype / Image / Video
-  // carry a sub-category taxonomy). Undefined for flat categories.
-  const activeFacetSlug =
-    PAGE_KIND_TO_FACET_SLUG[category as ProjectPageKind] ?? undefined;
-  // Sub-category catalog (with counts + labels) built once from every preset's
-  // backing plugin, so both the chip row and per-card tags share one source.
-  const allPresetPlugins = displayablePresets
-    .map((preset) => preset.plugin)
-    .filter((record): record is InstalledPluginRecord => Boolean(record));
-  const subcategoryCatalog = buildSubcategoryCatalog(allPresetPlugins);
-  const subcategoryLabelBySlug = new Map<string, string>();
-  for (const options of Object.values(subcategoryCatalog)) {
-    for (const option of options) {
-      subcategoryLabelBySlug.set(option.slug, pluginSubfacetLabel(option.slug, option.label, t));
-    }
-  }
-  const subcategoryOptions: FacetOption[] = activeFacetSlug
-    ? (subcategoryCatalog[activeFacetSlug] ?? []).filter((option) => option.count > 0)
-    : [];
-  const showSubcategoryRow = !normalizedQuery && subcategoryOptions.length > 0;
-  // Resolve the type chip shown on a card. Prefer the commercial category
-  // ("品类") so the Create page cards read like the Community gallery and Home
-  // example row (Genspark / Skywork reference), then fall back to the plugin's
-  // sub-category (e.g. "Landing / marketing") and finally the preset's own
-  // category label so no card just reads "Community".
-  const presetTagLabel = (preset: ProjectPagePreset): string => {
-    if (preset.plugin) {
-      const commercial = pluginCategoryLabel(preset.plugin, t);
-      if (commercial) return commercial;
-    }
-    const slug = PAGE_KIND_TO_FACET_SLUG[preset.category];
-    if (slug && preset.plugin) {
-      const sub = extractSubcategories(preset.plugin, slug)[0];
-      const label = sub ? subcategoryLabelBySlug.get(sub) : undefined;
-      if (label) return label;
-    }
-    return pageCategoryLabel(preset.category, t);
-  };
-  const filteredPresets = displayablePresets.filter((preset) => {
-    if (normalizedQuery) {
-      const title = pagePresetTitle(preset, t, locale);
-      const description = pagePresetDescription(preset, t, locale);
-      const haystack = [
-        preset.id,
-        preset.fileBaseName,
-        preset.category,
-        pagePresetSourceLabel(preset, t),
-        presetTagLabel(preset),
-        title,
-        description,
-      ].join(' ').toLocaleLowerCase();
-      return haystack.includes(normalizedQuery);
-    }
-    if (!pagePresetMatchesCategory(preset, category)) return false;
-    if (subcategory && activeFacetSlug) {
-      // The blank card is a category-level action, not a sub-category template.
-      if (preset.source === 'blank' || !preset.plugin) return false;
-      return extractSubcategories(preset.plugin, activeFacetSlug).includes(subcategory);
-    }
-    return true;
-  });
-  const categoryCounts = new Map<ProjectPageCategoryId, number>(
-    PAGE_CREATOR_CATEGORIES.map((item) => [
-      item.id,
-      displayablePresets.filter((preset) => pagePresetMatchesCategory(preset, item.id)).length,
-    ]),
-  );
-  const previewPreset =
-    projectPagePresetById(previewId, displayablePresets)
-    ?? filteredPresets[0]
-    ?? displayablePresets[0]
-    ?? visiblePresets[0]
-    ?? PROJECT_PAGE_PRESETS[0]!;
-  const modalPreviewPreset = modalPreviewId
-    ? projectPagePresetById(modalPreviewId, displayablePresets) ?? previewPreset
-    : null;
-  const modalPreviewUrl =
-    modalPreviewPreset?.pluginHtmlPreview?.kind === 'html'
-      ? modalPreviewPreset.pluginHtmlPreview.src
-      : null;
-  const modalPreviewSrcDoc = modalPreviewPreset && !modalPreviewUrl
-    ? initialHtmlPage(`${modalPreviewPreset.fileBaseName}.html`, modalPreviewPreset, t, locale)
-    : '';
-
-  const dialog = (
-    <div data-dialog-backdrop=""
-      className="page-creator-backdrop"
-      role="presentation"
-    >
-      <section
-        data-dialog-surface="standard"
-        className="page-creator-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('workspace.pageCreatorTitle')}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <header data-dialog-part="header" className="page-creator-head">
-          <div>
-            <h2 data-dialog-part="title">{t('workspace.pageCreatorTitle')}</h2>
-          </div>
-          <button
-            data-dialog-part="close"
-            type="button"
-            className="page-creator-close od-tooltip"
-            onClick={onClose}
-            disabled={creating}
-            title={t('common.close')}
-            data-tooltip={t('common.close')}
-            aria-label={t('common.close')}
-          >
-            <Icon name="close" size={16} />
-          </button>
-        </header>
-        <div data-dialog-part="body" className="page-creator-body">
-          <aside className="page-creator-sidebar" aria-label={t('workspace.pageCreatorCategoryAll')}>
-            <label className="page-creator-search">
-              <Icon name="search" size={14} />
-              <input
-                value={query}
-                onChange={(event) => onQueryChange(event.target.value)}
-                placeholder={t('workspace.pageCreatorSearch')}
-                autoFocus
-              />
-            </label>
-            {PAGE_CREATOR_CATEGORIES.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={!normalizedQuery && category === item.id ? 'active' : ''}
-                onClick={() => {
-                  onCategoryChange(item.id);
-                  onQueryChange('');
-                  const firstPreset = displayablePresets.find((preset) =>
-                    pagePresetMatchesCategory(preset, item.id),
-                  );
-                  if (firstPreset) onPreviewChange(firstPreset.id);
-                }}
-              >
-                <Icon name={item.icon} size={14} />
-                <span>{t(item.labelKey)}</span>
-                <span className="page-creator-sidebar-count">{categoryCounts.get(item.id) ?? 0}</span>
-              </button>
-            ))}
-          </aside>
-          <div className="page-creator-main">
-            {showSubcategoryRow ? (
-              <div
-                className="page-creator-subcats"
-                role="tablist"
-                aria-label={t('pluginsHome.subcategoryFilterAria', {
-                  label: pageCategoryLabel(category as ProjectPageKind, t),
-                })}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={subcategory === null}
-                  className={`page-creator-subcat${subcategory === null ? ' active' : ''}`}
-                  onClick={() => setSubcategory(null)}
-                >
-                  <span>
-                    {t('pluginsHome.allCategory', {
-                      label: pageCategoryLabel(category as ProjectPageKind, t),
-                    })}
-                  </span>
-                </button>
-                {subcategoryOptions.map((option) => (
-                  <button
-                    key={option.slug}
-                    type="button"
-                    role="tab"
-                    aria-selected={subcategory === option.slug}
-                    className={`page-creator-subcat${subcategory === option.slug ? ' active' : ''}`}
-                    onClick={() => setSubcategory(option.slug)}
-                  >
-                    <span>{pluginSubfacetLabel(option.slug, option.label, t)}</span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            <div className={`page-creator-grid${searchPending ? ' is-pending' : ''}`} role="list">
-              {filteredPresets.length === 0 ? (
-                <p className="page-creator-empty">{t('workspace.pageCreatorEmpty')}</p>
-              ) : (
-                filteredPresets.map((preset) => {
-                  const title = pagePresetTitle(preset, t, locale);
-                  const description = pagePresetDescription(preset, t, locale);
-                  const sourceLabel = pagePresetSourceLabel(preset, t);
-                  const isBlank = preset.source === 'blank';
-                  const cardClassName = [
-                    'page-creator-card',
-                    `page-creator-card--${preset.source}`,
-                    previewPreset.id === preset.id ? 'active' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ');
-                  if (isBlank) {
-                    return (
-                      <article
-                        key={preset.id}
-                        className={cardClassName}
-                        role="listitem"
-                        onMouseEnter={() => onPreviewChange(preset.id)}
-                        onFocus={() => onPreviewChange(preset.id)}
-                      >
-                        <button
-                          type="button"
-                          className="page-creator-blank-card"
-                          onClick={() => onCreate(preset.id)}
-                          disabled={creating}
-                        >
-                          <span className="page-creator-blank-plus">
-                            <Icon name="plus" size={24} />
-                          </span>
-                          <span className="page-creator-blank-title">{sourceLabel}</span>
-                          <span className="page-creator-blank-hint">{description}</span>
-                        </button>
-                      </article>
-                    );
-                  }
-                  return (
-                    <article
-                      key={preset.id}
-                      className={cardClassName}
-                      role="listitem"
-                      onMouseEnter={() => onPreviewChange(preset.id)}
-                      onFocus={() => onPreviewChange(preset.id)}
-                    >
-                      <div className="page-creator-card-preview">
-                        <PageCreatorPresetFrame
-                          preset={preset}
-                          t={t}
-                          locale={locale}
-                          sourceLabel={sourceLabel}
-                        />
-                        <span className="page-creator-card-copy">
-                          <span className="page-creator-source">{presetTagLabel(preset)}</span>
-                          <strong>{title}</strong>
-                          <span>{description}</span>
-                        </span>
-                        <span className="page-creator-card-actions">
-                          <button
-                            type="button"
-                            className="page-creator-preview-button"
-                            onClick={() => setModalPreviewId(preset.id)}
-                            disabled={creating}
-                          >
-                            <Icon name="eye" size={14} />
-                            {t('workspace.pageCreatorPreview')}
-                          </button>
-                          <button
-                            type="button"
-                            className="primary page-creator-use"
-                            onClick={() => onCreate(preset.id)}
-                            disabled={creating}
-                          >
-                            {t('workspace.pageCreatorUse')}
-                          </button>
-                        </span>
-                      </div>
-                    </article>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-      </section>
-      {modalPreviewPreset ? (
-        <div data-dialog-backdrop=""
-          className="page-template-preview-backdrop"
-          role="presentation"
-        >
-          <section
-            data-dialog-surface="standard"
-            className="page-template-preview-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label={`${t('workspace.pageCreatorPreview')} ${pagePresetTitle(modalPreviewPreset, t, locale)}`}
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <header data-dialog-part="header" className="page-template-preview-head">
-              <div className="page-template-preview-heading">
-                <p data-dialog-part="description" className="page-creator-kicker">
-                  {t('workspace.pageCreatorPreview')}
-                </p>
-                <div className="page-template-preview-title-row">
-                  <h3 data-dialog-part="title">{pagePresetTitle(modalPreviewPreset, t, locale)}</h3>
-                  <span className="page-creator-source">{presetTagLabel(modalPreviewPreset)}</span>
-                </div>
-                {pagePresetDescription(modalPreviewPreset, t, locale) ? (
-                  <p data-dialog-part="description" className="page-template-preview-desc">
-                    {pagePresetDescription(modalPreviewPreset, t, locale)}
-                  </p>
-                ) : null}
-              </div>
-              <button
-                data-dialog-part="close"
-                type="button"
-                className="page-creator-close od-tooltip"
-                onClick={() => setModalPreviewId(null)}
-                title={t('common.close')}
-                data-tooltip={t('common.close')}
-                aria-label={t('common.close')}
-              >
-                <Icon name="close" size={16} />
-              </button>
-            </header>
-            <iframe
-              data-dialog-part="body"
-              className="page-template-preview-frame"
-              title={pagePresetTitle(modalPreviewPreset, t, locale)}
-              {...(modalPreviewUrl ? { src: modalPreviewUrl } : { srcDoc: modalPreviewSrcDoc })}
-              sandbox="allow-scripts"
-            />
-            <footer data-dialog-part="footer" className="page-template-preview-foot">
-              <Button
-                type="button"
-                variant="primary"
-                onClick={() => onCreate(modalPreviewPreset.id)}
-                disabled={creating}
-              >
-                {t('workspace.pageCreatorUse')}
-              </Button>
-            </footer>
-          </section>
-        </div>
-      ) : null}
-    </div>
-  );
-
-  return typeof document !== 'undefined' ? createPortal(dialog, document.body) : dialog;
-}
-
 // Stable per-key handler bundle produced by FileWorkspace's tabHandlersFor.
 // Identity stability is the contract: Tab below is memoized, so these must
 // not be re-created per render.
@@ -8833,6 +6588,7 @@ function kindIconName(
   if (kind === 'image') return 'image';
   if (kind === 'sketch') return 'pencil';
   if (kind === 'code') return 'file-code';
+  if (kind === 'vue') return 'file-code';
   if (kind === 'text') return 'file';
   return 'file';
 }

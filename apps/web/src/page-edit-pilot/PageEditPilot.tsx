@@ -49,6 +49,7 @@ interface Props {
   vue?: PagePilotVuePreview | null;
   fileName: string;
   baseHref: string;
+  initialHash?: string;
   viewportWidth?: number;
   viewportHeight?: number;
   preparePreview: (markup: string, stylesheets: ReadonlyMap<string, string>) => Promise<string>;
@@ -187,7 +188,7 @@ function VariablesPanel({ model, draft, update, loading, target, onNavigate }: {
   </>;
 }
 
-export function PageEditPilot({ active, source, vue, fileName, baseHref, viewportWidth, viewportHeight, preparePreview, loadStylesheets, onSave, onDirtyChange, onSavingChange, onClose }: Props) {
+export function PageEditPilot({ active, source, vue, fileName, baseHref, initialHash, viewportWidth, viewportHeight, preparePreview, loadStylesheets, onSave, onDirtyChange, onSavingChange, onClose }: Props) {
   const t = useT();
   const pageSource = useMemo(() => createPilotSource(source), [source]);
   const [stylesheets, setStylesheets] = useState<PilotStylesheet[]>(() => vue?.stylesheets ?? []);
@@ -288,13 +289,18 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
     if (stylesheetsLoading || prepared) return;
     let running = true;
     const previewModel = vue ? { ...htmlModel, source: vue.html } : htmlModel;
-    void preparePreview(renderPilotSource(previewModel, emptyDraft, true), new Map(stylesheets.map(sheet => [sheet.filePath, sheet.text]))).then(markup => {
+    const source = vue?.instrumentedHtml ? vue.html : renderPilotSource(previewModel, emptyDraft, true);
+    void preparePreview(source, new Map(stylesheets.map(sheet => [sheet.filePath, sheet.text]))).then(markup => {
+      if (initialHash?.startsWith('#/')) {
+        const value = JSON.stringify(initialHash).replace(/</g, '\\u003c');
+        markup = markup.replace(/<head\b[^>]*>/i, head => head + '<script>location.hash=' + value + '</script>');
+      }
       if (running) setPrepared({ markup, revision: newPreviewId(), baseHref });
     }, () => {
       if (running) setError(t('fileViewer.previewUnavailable'));
     });
     return () => { running = false; };
-  }, [htmlModel, vue, stylesheets, preparePreview, stylesheetsLoading, prepared, baseHref, t]);
+  }, [htmlModel, vue, stylesheets, preparePreview, stylesheetsLoading, prepared, baseHref, initialHash, t]);
 
   const interactiveHtml = useMemo(() => prepared ? buildSrcdoc(prepared.markup, {
     baseHref: prepared.baseHref, previewScrollbars: true, previewFocusGuard: true, pagePilotRuntime: prepared.revision,
