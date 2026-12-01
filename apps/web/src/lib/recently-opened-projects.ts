@@ -313,6 +313,19 @@ export function republishRecentlyOpenedProjectCover(projectId: string): void {
   if (entry?.coverDigest) publishProjectCoverDigest(projectId, entry.coverDigest);
 }
 
+/** Refresh a saved title without changing the order of recently opened tasks. */
+export function updateRecentlyOpenedProjectName(
+  project: Pick<Project, 'id' | 'name' | 'updatedAt'>,
+): void {
+  const entries = read();
+  const entry = entries.find((candidate) => candidate.id === project.id);
+  if (!entry || entry.updatedAt > project.updatedAt || entry.name === project.name) return;
+  entry.name = project.name;
+  entry.updatedAt = project.updatedAt;
+  write(entries);
+  notifyRecentlyOpenedProjectsChanged();
+}
+
 /** Fill authoritative creator metadata on an existing recent entry. */
 export function updateRecentlyOpenedProjectOwner(
   projectId: string,
