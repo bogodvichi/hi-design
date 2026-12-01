@@ -453,6 +453,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
       if (!home) home = (await k('share_links').where({ project_id: id }).first())?.workspace_id;
       if (action === 'get') {
         await project(username, home, id, false);
+        query.workspace_id = home;
       } else if (action === 'generate') {
         await project(username, home, id, false);
         await member(username, home, true);
@@ -497,20 +498,24 @@ function createWorkspaceAccess(app, dependencies = {}) {
         if (action === 'write' && (ctx.get('sec-fetch-site') !== 'same-origin' || !ctx.is('application/json'))) {
           throw denied(403, 'SAME_ORIGIN_REQUIRED');
         }
+        ctx.state.reviewLink = link;
+        let currentResource;
         if (isOverview) {
-          if (action === 'desktop') throw denied(403, 'REVIEW_HANDOFF_UNAVAILABLE');
           const { resolveWorkspaceOverviewReview } = require('./workspace-overview.ts');
           ctx.state.overviewReview = await resolveWorkspaceOverviewReview(db(), link, ctx.query.reference);
-        } else if (action !== 'read') {
-          const task = await db()('team_projects').where({
+        } else {
+          const task = link.resource_id && await db()('team_projects').where({
             workspace_id: link.workspace_id, project_id: link.project_id, resource_id: link.resource_id,
           }).first();
-          const current = task && await db()('resources').where({
+          currentResource = task && await db()('resources').where({
             id: task.resource_id, workspace_id: link.workspace_id,
           }).first();
-          if (!current || current.deleted_at) throw denied(403, 'SHARE_ACCESS_DENIED');
+          if (!currentResource || currentResource.deleted_at) {
+            if (action !== 'read') throw denied(403, 'SHARE_REVIEW_READ_ONLY');
+            ctx.state.reviewReadOnly = true;
+            return next();
+          }
         }
-        ctx.state.reviewLink = link;
         ctx.state.findReviewActor = async username => {
           if (username) {
             const actor = await db()('workspace_members').where({ workspace_id: link.workspace_id, username }).first();
@@ -519,13 +524,10 @@ function createWorkspaceAccess(app, dependencies = {}) {
                 let ownerMemberId = ctx.state.overviewReview?.ownerMemberId;
                 if (!isOverview) {
                   const task = await project(username, link.workspace_id, link.project_id, false);
-                  const currentResource = await db()('resources').where({
-                    id: task.resource_id, workspace_id: link.workspace_id,
-                  }).first();
-                  if (task.resource_id !== link.resource_id || currentResource?.deleted_at) {
+                  if (task.resource_id !== link.resource_id) {
                     throw denied(403, 'SHARE_ACCESS_DENIED');
                   }
-                  ownerMemberId = currentResource?.owner_member_id;
+                  ownerMemberId = currentResource.owner_member_id;
                 }
                 return {
                   id: actor.workspace_member_id,
@@ -545,10 +547,11 @@ function createWorkspaceAccess(app, dependencies = {}) {
           if (!ctx.state.reviewActor) throw denied(403, 'SHARE_ACCESS_DENIED');
           return next();
         }
-        if (ctx.headers.cookie) {
+        const preference = ctx.cookies?.get('hdw_review_preference', { signed: false });
+        if (ctx.headers.cookie && preference !== 'signed-out' && preference !== 'guest') {
           let username;
           try {
-            const cookie = ctx.headers.cookie.split(';').filter(part => !/^\s*hdw_review(?:_account|_challenge)?=/.test(part)).join(';');
+            const cookie = ctx.headers.cookie.split(';').filter(part => !/^\s*hdw_review(?:_account|_challenge(?:_[\w-]+)?|_preference)?=/.test(part)).join(';');
             const browser = { headers: { cookie }, request: {}, query: {}, state: {} };
             username = await authenticate(browser);
           } catch (err) {

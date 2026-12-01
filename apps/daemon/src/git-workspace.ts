@@ -216,7 +216,7 @@ export function renderProjectGitWorktreeHint(
       `The selected branch reference checkout is ${JSON.stringify(contextCheckoutPath)}.`,
       'Read existing source and business files there when you need repository context; it is read-only daemon-owned context.',
       'Never edit, switch, reset, clean, build, install dependencies in, or delete the reference checkout. Do not copy its dependencies or build output into the task worktree.',
-      'Copy only source files you genuinely need to modify into the task worktree before editing them.',
+      'Copy only the source, runtime assets, configuration, and lockfiles needed to modify, build, or preview the project into the same relative directories in the task worktree. Do not overwrite existing task changes. Fetching the base branch updates Git context; it does not populate the sparse task files.',
     ] : []),
     ...(runnerPath ? [
       `To start a local development service, materialize the latest linked branch code into the task service runner directory ${JSON.stringify(runnerPath)}.`,
@@ -275,6 +275,15 @@ async function gitSucceeds(args: readonly string[], cwd: string): Promise<boolea
   } catch {
     return false;
   }
+}
+
+/** Index paths identify repository inputs, excluding local cache files and submodules. */
+export async function listGitReferenceFiles(checkout: string): Promise<Set<string>> {
+  const entries = await runGit(['ls-files', '--stage', '-z'], checkout);
+  return new Set(entries.split('\0').flatMap((entry) => {
+    const match = /^100(?:644|755) [a-f0-9]+ 0\t([\s\S]+)$/.exec(entry);
+    return match?.[1] ? [match[1]] : [];
+  }));
 }
 
 function samePath(left: string, right: string): boolean {

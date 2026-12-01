@@ -1397,6 +1397,7 @@ describe('FileViewer toolbar layout', () => {
 
   it.each([
     ['carousel', '<main><div class="carousel"><div class="slide">A</div><div class="slide">B</div></div></main>', null],
+    ['static capability mentions', '<!-- <script>new Worker("demo.js")</script> --><main>OffscreenCanvas and demo.wasm</main><script type="application/json">{"note":"SharedArrayBuffer"}</script>', null],
     ['inferred deck', '<deck-stage><section data-screen-label="Intro">A</section></deck-stage>', 'In-place editing is unavailable for slides'],
     ['powered preview', '<main>Demo</main><script>new Worker("./worker.js")</script>', 'In-place editing is unavailable for powered previews'],
   ])('keeps the in-place editing icon visible for a workspace %s', async (_name, markup, disabledReason) => {

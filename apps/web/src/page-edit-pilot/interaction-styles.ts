@@ -1,13 +1,14 @@
-import type { PilotInteractionState } from './protocol';
+import type { PilotStyleState } from './protocol';
 
 export const controlStyleMarker = 'data-od-pilot-control-styles';
 export const controlStyleAnchor = 'data-od-pilot-control';
 export const controlPreviewMarker = 'data-od-pilot-style-state';
 
 // Used in saved CSS and serialized into the preview so both use the same state precedence.
-export function controlStateSelector(anchor: string, state: PilotInteractionState) {
+export function controlStateSelector(anchor: string, state: PilotStyleState) {
   const disabled = ':is(:disabled,[aria-disabled="true"],.is-disabled,.disabled)';
   const prefix = anchor + ':is(#od-pilot-control-state,*)';
+  if (state === 'normal') return prefix + ':not(:where(:hover,:focus,:active,' + disabled + '))';
   if (state === 'disabled') return prefix + disabled;
   const excluded = state === 'active' ? disabled : state === 'focus' ? ':focus-visible,:active,' + disabled : ':active,' + disabled;
   return prefix + ':' + state + ':not(:where(' + excluded + '))';

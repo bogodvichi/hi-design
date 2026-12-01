@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { clusterTest as test, expect } from '@/playwright/suite';
+import { SHARE_REVIEW_LOOPBACK } from '@open-design/contracts';
 const { makeShareCommentDocument, COMMENT_POINTER_FACTORY } = createRequire(import.meta.url)('../../hidesign-web/app/utils/share-preview-comments.ts') as
   typeof import('../../hidesign-web/app/utils/share-preview-comments.ts');
 
@@ -15,12 +15,20 @@ for (const overview of [false, true]) {
       Object.defineProperty(navigator, 'platform', { value: windows ? 'Win32' : 'MacIntel' });
       Object.defineProperty(navigator, 'userAgentData', { value: windows ? { platform: 'Windows' } : undefined });
     }, overview);
-    const shellTemplate = readFileSync(resolve(import.meta.dirname, '../../hidesign-web/app/data/preview_template.html'), 'utf8');
-    const share = 'http://localhost/share/comment-fixture';
+    const [shellTemplate, dialogCss] = await Promise.all([
+      readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8'),
+      readFile(new URL('../../packages/components/src/dialog-chrome.css', import.meta.url), 'utf8'),
+    ]);
+    const shareToken = 'testsharecomment0001';
+    const share = 'http://localhost/share/' + shareToken;
     const review = share + '/review' + (overview ? '?reference=reference' : '');
     const scriptJson = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
-    const reviewer = { id: 'reviewer', displayName: overview ? 'Alice' : '体验访客', isGuest: !overview };
-    let signedIn = overview;
+    const member = { id: 'reviewer', displayName: 'Alice', isGuest: false };
+    const guest = { id: 'guest', displayName: '体验访客', isGuest: true };
+    let actor: typeof member | null = null;
+    let autoDesktopAvailable = true;
+    let reviewReadOnly = false;
+    let manualDesktopRequested = false;
     const comments = [{
       id: 'thread', filePath: 'index.html', selector: '#target', elementId: 'target',
       position: { x: 70, y: 720, width: 100, height: 45, mx: 12, my: 12, pageId: 'detail' },
@@ -28,14 +36,18 @@ for (const overview of [false, true]) {
       status: 'open', authoredByViewer: true, canChangeStatus: true, parentId: undefined as string | undefined,
     }];
     const html = shellTemplate
+      .replace('/*PREVIEW_DIALOG_STYLES*/', () => dialogCss)
       .replace('/*LIVE_REVIEW*/false', 'true')
-      .replace('/*SHARED_COMMENTS*/null', () => scriptJson(makeShareCommentDocument('')))
+      .replace("/*DESKTOP_REVIEW_BRIDGE*/''", () => scriptJson(SHARE_REVIEW_LOOPBACK))
+      .replace('/*SHARED_COMMENTS*/null', () => scriptJson(makeShareCommentDocument()))
       .replace('/*SHARE_COMMENT_POINTER*/null', () => COMMENT_POINTER_FACTORY)
       .replace('/*HTML_FILES_DATA*/[]', () => scriptJson([{
         name: 'index.html', filePath: 'index.html', url: '/asset', referenceId: 'reference', interactive: overview,
-      }]))
+      }, ...(overview ? [{
+        name: 'Read-only notes', filePath: 'notes.txt', url: '/notes', referenceId: 'notes', interactive: false,
+      }] : [])]))
       .replace('/*OVERVIEW_DATA*/null', () => scriptJson(overview ? {
-        title: 'Fixture', directory: [{ kind: 'reference', id: 'reference', parentId: null }],
+        title: 'Fixture', directory: ['reference', 'notes'].map(id => ({ kind: 'reference', id, parentId: null })),
       } : null));
     const target = `<div style="height:1600px">
       <button id="target" style="position:absolute;top:720px;left:70px;width:100px;height:45px"
@@ -58,6 +70,19 @@ for (const overview of [false, true]) {
           return true;
         };
       </script>`;
+    await page.route(SHARE_REVIEW_LOOPBACK, async route => {
+      if (!overview && !manualDesktopRequested) return route.abort('connectionrefused');
+      const cors = {
+        'access-control-allow-origin': 'http://localhost',
+        'access-control-allow-methods': 'POST',
+        'access-control-allow-headers': 'content-type',
+      };
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+      expect(route.request().postDataJSON()).toEqual(overview
+        ? { token: shareToken, challenge: 'fixture-challenge', page: 1, reference: 'reference' }
+        : { token: shareToken, challenge: 'manual-challenge', page: 1 });
+      await route.fulfill({ headers: cors, json: { ticket: overview ? 'automatic-ticket' : 'manual-ticket' } });
+    });
     await page.route('http://localhost/**', async route => {
       const request = route.request();
       if (request.url() === review) {
@@ -72,17 +97,41 @@ for (const overview of [false, true]) {
             await route.fulfill({ json: { id: 'new', seq: 3 } });
           } else if (operation.action === 'guest') {
             expect(operation).toMatchObject({ nickname: '体验访客' });
-            signedIn = true;
+            actor = guest;
+            autoDesktopAvailable = false;
             await route.fulfill({ json: { ok: true } });
+          } else if (operation.action === 'login') {
+            expect(operation).toMatchObject({ username: 'alice', password: 'fixture-password' });
+            await route.fulfill({ status: 401, json: { error: 'INVALID_CREDENTIALS' } });
+          } else if (operation.action === 'logout') {
+            expect(actor).toBe(member);
+            actor = null;
+            autoDesktopAvailable = false;
+            await route.fulfill({ json: { ok: true } });
+          } else if (operation.action === 'desktopStart') {
+            manualDesktopRequested = operation.automatic === false;
+            await route.fulfill({ json: { challenge: manualDesktopRequested ? 'manual-challenge' : 'fixture-challenge' } });
+          } else if (operation.action === 'desktopFinish') {
+            expect(operation.ticket).toBe(operation.automatic ? 'automatic-ticket' : overview ? 'fixture-ticket' : 'manual-ticket');
+            autoDesktopAvailable = false;
+            actor = member;
+            await route.fulfill({ json: { ok: true } });
+          } else if (operation.action === 'resolve') {
+            expect(actor).toBe(member);
+            expect(operation.id).toBe('thread');
+            comments[0]!.status = 'resolved';
+            await route.fulfill({ json: { seq: 4 } });
           } else {
             expect(operation).toMatchObject({ action: 'reply', id: 'thread', note: 'A shared reply' });
-            expect(signedIn).toBe(true);
-            comments.push({ ...comments[0]!, id: 'reply', parentId: 'thread', displayName: reviewer.displayName, note: operation.note });
+            expect(actor).not.toBeNull();
+            comments.push({ ...comments[0]!, id: 'reply', parentId: 'thread', displayName: actor!.displayName, note: operation.note });
             await route.fulfill({ json: { id: 'reply', seq: 2 } });
           }
         } else {
           await route.fulfill({ json: {
-            comments, actor: signedIn ? reviewer : null, guestAvailable: true, desktopLoginAvailable: !overview,
+            comments: comments.map(comment => ({ ...comment, canChangeStatus: actor === member && !comment.parentId })),
+            actor, reviewReadOnly, guestAvailable: !reviewReadOnly, accountLoginAvailable: !reviewReadOnly,
+            desktopLoginAvailable: !reviewReadOnly, autoDesktopLoginAvailable: autoDesktopAvailable && !reviewReadOnly,
           } });
         }
         return;
@@ -98,18 +147,23 @@ for (const overview of [false, true]) {
     const panel = surface.locator('[data-comment-panel]');
     const popover = surface.locator('#comment-popover');
     const card = panel.locator('[data-comment-card][data-comment-id="thread"]');
+    const identity = page.getByRole('dialog');
     await page.getByRole('button', { name: '打开评论' }).click();
     await expect(page.getByRole('button', { name: '关闭评论' })).toHaveAttribute('aria-expanded', 'true');
     await expect(panel.locator('[data-comment-list]')).toHaveCSS('scrollbar-width', 'thin');
     await expect(panel.locator('.panel-head')).toHaveCSS('cursor', 'auto');
     await expect(panel.getByRole('separator')).toHaveCount(0);
-    await expect(panel.getByText('点击预览中的位置添加批注', { exact: true })).toBeVisible();
+    await expect(panel.getByText('点击预览中的位置添加批注', { exact: true })).toHaveCount(0);
+    await expect(identity).toBeHidden();
     if (!overview) {
-      await page.getByRole('button', { name: '登录或使用游客身份' }).click();
-      const identity = panel.getByRole('group', { name: '选择评审身份' });
-      await expect(identity.getByRole('textbox', { name: '游客昵称' })).toBeFocused();
-      await panel.getByRole('button', { name: '取消', exact: true }).click();
+      await card.hover();
+      await card.getByRole('button', { name: '解决' }).click();
+      await expect(page.getByRole('dialog', { name: 'HiDesign 登录' })).toBeVisible();
+      await expect(identity.getByRole('textbox', { name: 'HiDesign 账号' })).toBeFocused();
+      await identity.getByRole('button', { name: '关闭登录弹窗' }).click();
       await expect(identity).toBeHidden();
+    } else {
+      await expect(page.getByRole('button', { name: 'Alice', exact: true })).toBeVisible();
     }
     await card.click();
     const artifact = surface.frameLocator('iframe#preview');
@@ -125,18 +179,21 @@ for (const overview of [false, true]) {
       && response.request().method() === 'POST' && response.request().postDataJSON().action === 'reply');
     await popover.getByRole('button', { name: '回复' }).click();
     if (!overview) {
-      const identity = panel.getByRole('group', { name: '发送回复' });
-      const nickname = identity.getByRole('textbox', { name: '游客昵称' });
+      await expect(page.getByRole('dialog', { name: 'HiDesign 登录' })).toBeVisible();
+      await expect(identity.getByRole('textbox', { name: '用户名', exact: true })).toBeHidden();
+      await identity.getByRole('button', { name: '游客登录', exact: true }).click();
+      await expect(page.getByRole('dialog', { name: '游客登录' })).toBeVisible();
+      const nickname = identity.getByRole('textbox', { name: '用户名' });
       await expect(nickname).toBeFocused();
-      await expect(identity.getByRole('button', { name: '以游客身份发送' })).toBeVisible();
       await nickname.press('Enter');
-      await expect(panel.getByText('请输入游客昵称', { exact: true })).toBeVisible();
+      await expect(identity.getByText('请输入用户名', { exact: true })).toBeVisible();
       await nickname.fill('体验访客');
       await nickname.press('Enter');
     }
     expect((await saved).ok()).toBe(true);
     await expect(popover.getByText('A shared reply')).toBeVisible();
-    await expect(panel.getByText('评论已保存', { exact: true })).toBeVisible();
+    await expect(surface.locator('#comment-save-toast')).toHaveText('评论已保存');
+    await expect(panel.getByText('评论已保存', { exact: true })).toHaveCount(0);
 
     await popover.getByRole('button', { name: '关闭' }).click();
     await surface.locator('button.comment-saved-pin[data-comment-id="thread"]').click();
@@ -182,5 +239,55 @@ for (const overview of [false, true]) {
       const panelBox = await panel.boundingBox();
       return Boolean(stageBox && panelBox && panelBox.y >= stageBox.y + stageBox.height - 1);
     }).toBe(true);
+
+    if (!overview) {
+      await page.getByRole('button', { name: guest.displayName, exact: true }).click();
+      await page.getByRole('button', { name: '切换为 HiDesign 登录' }).click();
+      await expect(page.getByRole('dialog', { name: 'HiDesign 登录' })).toBeVisible();
+      await expect(identity.getByRole('button', { name: '游客登录' })).toBeHidden();
+      await identity.getByRole('textbox', { name: 'HiDesign 账号' }).fill('alice');
+      await identity.getByLabel('密码', { exact: true }).fill('fixture-password');
+      await identity.getByRole('button', { name: '登录', exact: true }).click();
+      await expect(identity.getByText('请检查 HiDesign 账号和密码')).toBeVisible();
+      const manualFinish = page.waitForResponse(response => response.url() === review
+        && response.request().method() === 'POST' && response.request().postDataJSON().action === 'desktopFinish');
+      const pageUrl = page.url();
+      await identity.getByRole('button', { name: '使用已登录的 HiDesign 客户端' }).click();
+      expect((await manualFinish).ok()).toBe(true);
+      await expect(page.getByRole('dialog')).toBeHidden();
+      await expect(page).toHaveURL(pageUrl);
+    }
+    const memberAvatar = page.getByRole('button', { name: member.displayName, exact: true });
+    await memberAvatar.click();
+    await page.getByRole('button', { name: '退出登录' }).click();
+    await expect(page.getByRole('button', { name: '登录', exact: true })).toBeEnabled();
+    await page.reload();
+    await expect(page.getByRole('button', { name: '登录', exact: true })).toBeEnabled();
+    if (overview) {
+      await page.getByRole('button', { name: '打开评论' }).click();
+      await card.hover();
+      await card.getByRole('button', { name: '解决' }).click();
+      await expect(identity).toBeVisible();
+      const marked = page.waitForResponse(response => response.url() === review
+        && response.request().method() === 'POST' && response.request().postDataJSON().action === 'resolve');
+      await page.goto(share + '?reference=reference#review_ticket=fixture-ticket');
+      await expect(memberAvatar).toBeEnabled();
+      await expect(page).toHaveURL(share + '?reference=reference');
+      expect((await marked).ok()).toBe(true);
+      await expect(identity).toBeHidden();
+      await page.getByRole('button', { name: 'Read-only notes', exact: true }).click();
+      await expect(page).toHaveURL(share + '?reference=notes');
+      await memberAvatar.click();
+      await expect(page.getByRole('button', { name: '退出登录' })).toBeVisible();
+    } else {
+      reviewReadOnly = true;
+      await page.reload();
+      await expect(page.getByText('此分享链接仅供查看。请使用当前项目生成的分享链接参与评论。')).toBeVisible();
+      await expect(page.getByRole('button', { name: '此分享链接仅供查看' })).toBeDisabled();
+      await page.getByRole('button', { name: '打开评论' }).click();
+      await card.click();
+      await expect(popover.getByText('Existing thread')).toBeVisible();
+      await expect(popover.getByRole('button', { name: '回复' })).toHaveCount(0);
+    }
   });
 }

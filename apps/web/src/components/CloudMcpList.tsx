@@ -1,17 +1,9 @@
 import { sortCommunitySkills as sortCommunityResources, type CommunitySkillSort, type CommunityPublicationStatus } from '@open-design/contracts';
+import { Modal } from './Modal';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { PageEmptyState } from './PageEmptyState';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
 import { Icon } from './Icon';
 import { CenteredLoader } from './Loading';
 import { useI18n, useT } from '../i18n';
@@ -108,9 +100,10 @@ export function CloudMcpList({
  picker?: boolean;
  onBusyChange?: (busy: boolean) => void;
 }) {
+  const instanceId = useId();
   const t = useT();
   const { locale } = useI18n();
-  const titleId = useId();
+
   const pendingInstall = useRef<AbortController | null>(null);
   useEffect(() => () => pendingInstall.current?.abort(), []);
   const [templates, setTemplates] = useState<CloudMcpItem[]>([]);
@@ -315,7 +308,7 @@ export function CloudMcpList({
   useEffect(() => {
     const handler = (event: Event) => {
       if (event instanceof CustomEvent && event.detail?.source === 'cloud-mcp-list') {
-        if (event.detail.instanceId === titleId) return;
+        if (event.detail.instanceId === instanceId) return;
         if (event.detail.action === 'install' || event.detail.action === 'uninstall') {
           if (event.detail.workspaceId === workspaceId && event.detail.workspaceMemberId === workspaceMemberId) {
             applyConnectionState(event.detail.installKey, event.detail.action === 'install');
@@ -328,7 +321,7 @@ export function CloudMcpList({
     };
     window.addEventListener('personal:mcp-refresh', handler);
     return () => window.removeEventListener('personal:mcp-refresh', handler);
-  }, [titleId, workspaceId, workspaceMemberId, applyConnectionState, loadTemplates, loadLocalServers]);
+  }, [instanceId, workspaceId, workspaceMemberId, applyConnectionState, loadTemplates, loadLocalServers]);
 
   async function handleInstall(tpl: CloudMcpItem) {
     const controller = new AbortController();
@@ -350,7 +343,7 @@ export function CloudMcpList({
       const installKey = cloudInstallKey(tpl.homeWorkspaceId || workspaceId, tpl.resourceId);
       applyConnectionState(installKey, true);
       window.dispatchEvent(new CustomEvent('personal:mcp-refresh', {
-        detail: { source: 'cloud-mcp-list', instanceId: titleId, action: 'install', installKey, workspaceId, workspaceMemberId },
+        detail: { source: 'cloud-mcp-list', instanceId, action: 'install', installKey, workspaceId, workspaceMemberId },
       }));
       if (mode === 'square' && (scope === 'public' || scope === 'community')) {
         // Metrics are best-effort and must not hold the button in a busy state.
@@ -398,7 +391,7 @@ export function CloudMcpList({
      const installKey = cloudInstallKey(homeWorkspaceId || workspaceId, tpl.resourceId);
      applyConnectionState(installKey, false);
      window.dispatchEvent(new CustomEvent('personal:mcp-refresh', {
-        detail: { source: 'cloud-mcp-list', instanceId: titleId, action: 'uninstall', installKey, workspaceId, workspaceMemberId },
+        detail: { source: 'cloud-mcp-list', instanceId, action: 'uninstall', installKey, workspaceId, workspaceMemberId },
       }));
       notifyToast({ message: t('feedback.disconnected'), tone: 'success' });
     } catch (err: any) {
@@ -426,7 +419,7 @@ export function CloudMcpList({
       }
       await loadTemplates();
       window.dispatchEvent(new CustomEvent('personal:mcp-refresh', {
-        detail: { source: 'cloud-mcp-list', instanceId: titleId },
+        detail: { source: 'cloud-mcp-list', instanceId },
       }));
       notifyToast({ message: t('feedback.deleted'), tone: 'success' });
     } catch (err: any) {
@@ -475,7 +468,7 @@ export function CloudMcpList({
       }
       await loadTemplates();
       window.dispatchEvent(new CustomEvent('personal:mcp-refresh', {
-        detail: { source: 'cloud-mcp-list', instanceId: titleId },
+        detail: { source: 'cloud-mcp-list', instanceId },
       }));
       notifyToast({ message: t(action === 'republish' ? 'feedback.published' : 'feedback.unpublished'), tone: 'success' });
     } catch (err: any) {
@@ -528,61 +521,31 @@ export function CloudMcpList({
   }
 
   const dialog = confirmAction ? (
-    <Dialog
-      className="modal-confirm"
-      role="alertdialog"
-      onClose={() => setConfirmAction(null)}
-      closeOnEscape
-      ariaLabelledBy={titleId}
-    >
-      <DialogHeader>
-        <DialogTitle id={titleId}>
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublishConfirmTitle' as any)
-            : mode === 'square'
-              ? t('squareScope.deleteConfirmTitle' as any)
-              : t('personalScope.cloudMcpDeleteConfirmTitle' as any)}
-        </DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription>
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublishResourceConfirmDesc', { title: confirmAction.item.label })
-            : mode === 'square'
-              ? t('squareScope.deleteConfirmDesc' as any, { title: confirmAction.item.label })
-              : mode === 'team'
-                ? locale.startsWith('zh')
-                  ? `确定删除项目 MCP「${confirmAction.item.label}」吗？项目成员已有的连接及任务引用可能受到影响。`
-                  : `Delete project MCP "${confirmAction.item.label}"? Existing connections and task references may stop working.`
-                : t('personalScope.cloudMcpDeleteConfirmDesc' as any)}
-        </DialogDescription>
-      </DialogBody>
-      <DialogFooter className="row">
-        <button
-          type="button"
-          onClick={() => setConfirmAction(null)}
-          disabled={!!uninstallingId || !!publicationBusyId || !!deletingId}
-        >
-          {t('common.cancel' as any)}
-        </button>
-        <button
-          type="button"
-          className={confirmAction.type === 'delete' ? undefined : 'primary'}
-          disabled={!!uninstallingId || !!publicationBusyId || !!deletingId}
-          onClick={() => {
-            if (confirmAction.type === 'unpublish') void handlePublication(confirmAction.item, 'unpublish');
-            else void handleDelete(confirmAction.item);
-          }}
-        >
-          {publicationBusyId || deletingId ? <Icon name="spinner" size={14} /> : null}
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublish' as any)
-            : mode === 'square'
-              ? t('common.delete' as any)
-              : t('personalScope.cloudMcpDelete' as any)}
-        </button>
-      </DialogFooter>
-    </Dialog>
+    <Modal
+      alert
+      title={confirmAction.type === 'unpublish'
+      ? t('squareScope.unpublishConfirmTitle')
+      : mode === 'square'
+        ? t('squareScope.deleteConfirmTitle')
+        : t('personalScope.cloudMcpDeleteConfirmTitle')}
+      description={confirmAction.type === 'unpublish'
+      ? t('squareScope.unpublishResourceConfirmDesc', { title: confirmAction.item.label })
+      : mode === 'square'
+        ? t('squareScope.deleteConfirmDesc', { title: confirmAction.item.label })
+        : mode === 'team'
+          ? locale.startsWith('zh')
+            ? `确定删除项目 MCP「${confirmAction.item.label}」吗？项目成员已有的连接及任务引用可能受到影响。`
+            : `Delete project MCP "${confirmAction.item.label}"? Existing connections and task references may stop working.`
+          : t('personalScope.cloudMcpDeleteConfirmDesc')}
+      cancelLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmBack' : 'common.cancel')}
+      confirmLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmAction' : 'common.delete')}
+      busy={!!uninstallingId || !!publicationBusyId || !!deletingId}
+      onCancel={() => setConfirmAction(null)}
+      onConfirm={() => {
+        if (confirmAction.type === 'unpublish') void handlePublication(confirmAction.item, 'unpublish');
+        else void handleDelete(confirmAction.item);
+      }}
+    />
   ) : null;
 
   return (
@@ -637,7 +600,7 @@ export function CloudMcpList({
           />;
         })}
       </div>
-      {typeof document !== 'undefined' && dialog ? createPortal(dialog, document.body) : dialog}
+      {dialog}
       {removeShareId ? <RemoveSharedResourceDialog key={removeShareId} shareId={removeShareId} kind="mcp"
         resourceName={templates.find((item) => item.shareId === removeShareId)?.label ?? t('feedback.objectMcp')}
         onClose={() => setRemoveShareId(null)}

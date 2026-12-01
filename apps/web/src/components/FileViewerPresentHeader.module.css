@@ -9,7 +9,9 @@
   gap: 12px;
   color: #f5f5f5;
   background: #202020;
-  border-bottom: 1px solid rgb(255 255 255 / 12%);
+  /* Balance the bottom divider so the 18px logo sits on a whole CSS pixel. */
+  border-block: 1px solid transparent;
+  border-block-end-color: rgb(255 255 255 / 12%);
 }
 
 .overlay {
@@ -27,7 +29,7 @@
 
 .start { min-width: 0; }
 .actions { flex-shrink: 0; }
-.header .logo { width: 24px; height: 24px; flex: none; background-color: currentColor; }
+.logo { width: 18px; height: 18px; flex: none; background: url(/preview-brand-icon.svg) center / contain no-repeat; }
 
 .title {
   overflow: hidden;
@@ -76,8 +78,6 @@
   flex: none;
   cursor: pointer;
 }
-
-.header .comment { padding-inline: 10px; }
 
 .header .icon:disabled { opacity: 0.5; cursor: default; }
 .header .icon[aria-pressed='true']:not(:hover) { background: #2c2c2c; }

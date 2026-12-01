@@ -10,7 +10,7 @@
 // no-name create path (`handleCreateProjectFromDesignSystem`, the New Project
 // panel's blank pick), which already tag `nameSource: 'generated'`.
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   buildWorkspacePermissions,
   buildWorkspaceSeatSummary,
@@ -906,6 +906,57 @@ describe('EntryShell defers blank-task creation until the first message', () => 
     await act(async () => { navigate({ kind: 'new-task', sourcePath: '/team/ws-1' }); });
     await waitFor(() => expect(screen.getByTestId('home-hero-input').textContent).toBe(''));
     expect(props.onCreateProject).not.toHaveBeenCalled();
+  });
+
+  it('confirms a new task’s destination before updating its welcome and first send', async () => {
+    const original = teamContext({ workspaceName: 'Original project' });
+    const destination = teamContext({
+      workspaceId: 'ws-2',
+      workspaceMemberId: 'wm-2',
+      workspaceName: 'Destination project',
+    });
+    vi.mocked(workspaceContextReads.useWorkspaceContext).mockReturnValue({ context: original, loading: false });
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).endsWith('/workspace/directory')) {
+        return jsonResponse(workspaceDirectoryFixture([original, destination]));
+      }
+      return baseFetch(input, init);
+    });
+    const props = renderAt('/new-task/' + encodeURIComponent('/team/ws-1'));
+    const trigger = await screen.findByTestId('working-dir-trigger');
+    const draft = within(screen.getByTestId('task-draft-view'));
+    const welcome = draft.getByText('Let’s make something together in');
+    expect(welcome).toHaveTextContent('Let’s make something together in Original project');
+    setHomeHeroPrompt('Design the project dashboard');
+
+    async function requestSwitch() {
+      fireEvent.click(trigger);
+      fireEvent.click(await screen.findByRole('menuitem', { name: destination.workspaceName }));
+      return screen.getByRole('alertdialog', { name: 'Switch project?' });
+    }
+
+    let dialog = await requestSwitch();
+    expect(dialog).toHaveAccessibleDescription('This task will be created in “Destination project” after you send your first message.');
+    expect(trigger).toHaveTextContent('Original project');
+    expect(welcome).toHaveTextContent('Let’s make something together in Original project');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(trigger).toHaveFocus();
+    expect(welcome).toHaveTextContent('Let’s make something together in Original project');
+
+    dialog = await requestSwitch();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Switch project' }));
+    expect(trigger).toHaveTextContent('Destination project');
+    expect(welcome).toHaveTextContent('Let’s make something together in Destination project');
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetWorkspaceId: destination.workspaceId,
+      targetFolderId: null,
+      pendingPrompt: 'Design the project dashboard',
+    })));
   });
 
   it('stages project library files before the first message of a new project task', async () => {

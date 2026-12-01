@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { STRUCTURED_CLARIFICATION_PROMPT } from '@open-design/contracts';
 
 import {
   formatFormAnswers,
@@ -14,6 +15,22 @@ const VALID_BODY = `{
       "options": ["Mobile", "Desktop", "Responsive"], "required": true }
   ]
 }`;
+
+it('parses the host prompt example and formats its selection for the next user turn', () => {
+  const example = STRUCTURED_CLARIFICATION_PROMPT.match(
+    /<question-form id="skill-decision"[^>]*>[\s\S]*?<\/question-form>/,
+  )?.[0];
+  expect(example).toBeDefined();
+  const segment = splitOnQuestionForms(example!).find((part) => part.kind === 'form');
+  if (!segment || segment.kind !== 'form') throw new Error('expected a parsed host question form');
+
+  expect(segment.form.questions).toMatchObject([
+    { id: 'approach', type: 'radio', required: true, allowCustom: true },
+  ]);
+  expect(formatFormAnswers(segment.form, { approach: 'Option B' })).toBe(
+    '[form answers — skill-decision]\n- Which approach should I use?: Option B',
+  );
+});
 
 describe('unterminated question-form detection', () => {
   // Production repro (OD Next strategy turn, no clarification needed): the

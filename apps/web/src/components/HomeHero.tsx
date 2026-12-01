@@ -294,6 +294,7 @@ interface Props {
     workspaceId: string;
     workspaceName?: string;
   } | null;
+  taskDraftWorkspaceId?: string | null;
   onPickWorkingDir?: () => Promise<string | null> | string | null | void;
   onPickLocalCodeDir?: () => Promise<string | null> | string | null | void;
   onSelectRecentWorkingDir?: (dir: string) => void;
@@ -504,6 +505,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     recentDirs = [],
     defaultGitBranch = null,
     defaultSelectedProject = null,
+    taskDraftWorkspaceId = null,
     onChangeDefaultGitBranch,
     onPullDefaultGitBranch,
     onOpenNewTeam,
@@ -2066,6 +2068,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               enableProjectSelection
               placement={taskDraft ? 'up' : 'down'}
               onOpenNewTeam={onOpenNewTeam}
+              taskDraftWorkspaceId={taskDraftWorkspaceId}
               defaultSelectedProject={defaultSelectedProject}
               onClearProjectSelection={() => onChangeDefaultGitBranch?.(null)}
               onPickDirectory={() => {

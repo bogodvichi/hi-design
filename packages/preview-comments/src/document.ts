@@ -62,7 +62,6 @@ export interface NewTabCommentWrapperOptions {
 export interface PreviewCommentDocumentAssets {
   overlayButtonCss: string;
   scrollbarsScript?: string;
-  identityCss?: string;
   header?: (safeTitle: string, controls: string) => string;
   headerStyles?: string;
   fullscreenScript?: string;
@@ -561,6 +560,8 @@ export function buildPreviewCommentDocument(
     .panel-summary { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:6px var(--comment-panel-inset); color:var(--text-muted); font-size:12px; }
     .panel-status { flex:0 0 auto; margin:8px var(--comment-panel-inset) 0; padding:6px 8px; border-radius:var(--radius-sm); background:var(--bg-subtle); font-size:12px; }
     .panel-status:empty { display:none; }
+    .comment-save-toast { position:absolute; z-index:60; top:16px; left:50%; transform:translateX(-50%); max-width:min(480px,calc(100% - 32px)); padding:10px 14px; border-radius:999px; background:rgb(31 35 40 / 78%); color:#fff; font-size:13px; line-height:1.4; box-shadow:0 4px 12px rgb(0 0 0 / 18%); pointer-events:none; }
+    .comment-save-toast:empty { display:none; }
     .empty { padding:28px 8px; text-align:center; color:var(--text-muted); font-size:13px; }
     .comment-card { position:relative; border:1px solid var(--border-soft); border-radius:var(--radius); color:var(--text); cursor:pointer; }
     .comment-card-header { display:flex; min-width:0; align-items:center; gap:8px; }
@@ -660,7 +661,6 @@ export function buildPreviewCommentDocument(
     ${COMMENT_APPEARANCE_CSS}
     ${assets.overlayButtonCss}
     ${options.parentToolbar ? "" : assets.headerStyles ?? ""}
-    ${assets.identityCss ?? ''}
     .share-picker { position:absolute; inset:0; z-index:13; cursor:crosshair; }
     .share-picker[hidden] { display:none; }
     .share-draft-pin {
@@ -702,6 +702,7 @@ export function buildPreviewCommentDocument(
           <div class="comment-popover-body" id="comment-popover-body"></div>
         </div>
       </section>
+      <div class="comment-save-toast" id="comment-save-toast" role="status"></div>
     </section>
       <aside class="panel" id="panel" data-comment-panel hidden>
       <header class="panel-head">
@@ -714,7 +715,6 @@ export function buildPreviewCommentDocument(
         </div>
         <button class="panel-close" id="panel-close" type="button" data-comment-action=""></button>
       </header>
-      <div id="review-identity-slot"></div>
       <div class="panel-controls">
         <label class="panel-search">
           <span class="panel-search-icon" id="comment-search-icon" aria-hidden="true"></span>
@@ -758,6 +758,8 @@ export function buildPreviewCommentDocument(
     var listEl = document.getElementById("comment-list");
     var selectionBar = document.getElementById("comment-selection");
     var statusEl = document.getElementById("status");
+    var saveToast = document.getElementById("comment-save-toast");
+    var saveToastTimer;
     var toggle = document.getElementById("comments-toggle");
     var countEl = document.getElementById("comments-count");
     var popover = document.getElementById("comment-popover");
@@ -949,6 +951,13 @@ export function buildPreviewCommentDocument(
       return "ntc-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
     }
     function setStatus(message, isError) {
+      if (!isError && message === CONFIG.labels.saved && message) {
+        statusEl.textContent = "";
+        saveToast.textContent = message;
+        clearTimeout(saveToastTimer);
+        saveToastTimer = setTimeout(function() { saveToast.textContent = ""; }, 2200);
+        return;
+      }
       statusEl.textContent = message || "";
       statusEl.style.color = isError ? "#b42318" : "#067647";
     }
@@ -2250,9 +2259,10 @@ export function buildPreviewCommentDocument(
         var operation = pending[data.requestId];
         if (!operation) return;
         if (data.ok && typeof operation.onSuccess === "function") operation.onSuccess(safeComment(data.comment));
+        else if (CONFIG.sharePreview && data.cancelled === true) setStatus("", false);
         else {
           if (typeof operation.onFailure === "function") operation.onFailure();
-          setStatus(CONFIG.labels.failed, true);
+          setStatus(CONFIG.sharePreview && typeof data.message === "string" ? data.message : CONFIG.labels.failed, true);
         }
         finishBusy(data.requestId);
         return;

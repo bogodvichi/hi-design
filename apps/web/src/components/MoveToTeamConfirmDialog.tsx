@@ -1,13 +1,5 @@
-import { useId, useState } from 'react';
-import { createPortal } from 'react-dom';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
+import { Modal } from './Modal';
+import { useState } from 'react';
 import { useT } from '../i18n';
 
 /** Same skip key the recent-projects grid persists its 不再提示 choice under. */
@@ -37,71 +29,43 @@ export function MoveToTeamConfirmDialog({
   onConfirm: () => void;
 }) {
   const t = useT();
-  const titleId = useId();
   const [dontRemind, setDontRemind] = useState(false);
-  const dialog = (
-    <Dialog
-      className="modal-confirm"
-      role="alertdialog"
-      onClose={onCancel}
-      closeOnEscape
-      ariaLabelledBy={titleId}
+  const movingToTeam = action === 'to-team';
+  return (
+    <Modal
+      alert
+      title={t(movingToTeam ? 'recentProjects.moveToTeam' : 'recentProjects.moveOutOfTeam')}
+      description={movingToTeam ? <>
+        {t('recentProjects.moveToTeamDescPre')}
+        <strong>{t('recentProjects.moveToTeamDescStrong')}</strong>
+        {t('recentProjects.moveToTeamDescPost')}
+      </> : <>
+        {t('recentProjects.moveToPersonalDescPre')}
+        <strong>{t('recentProjects.moveToPersonalDescStrong')}</strong>
+        {t('recentProjects.moveToPersonalDescPost')}
+      </>}
+      cancelLabel={t('common.cancel')}
+      confirmLabel={t('designFiles.move')}
+      onCancel={onCancel}
+      onConfirm={() => {
+        if (dontRemind) {
+          try {
+            window.localStorage.setItem(MOVE_CONFIRM_SKIP_KEY, '1');
+          } catch {
+            // best-effort persistence
+          }
+        }
+        onConfirm();
+      }}
     >
-      <DialogHeader>
-        <DialogTitle id={titleId}>
-          {action === 'to-team' ? t('recentProjects.moveToTeam') : t('recentProjects.moveOutOfTeam')}
-        </DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription>
-          {action === 'to-team' ? (
-            <>
-              {t('recentProjects.moveToTeamDescPre')}
-              <strong>{t('recentProjects.moveToTeamDescStrong')}</strong>
-              {t('recentProjects.moveToTeamDescPost')}
-            </>
-          ) : (
-            <>
-              {t('recentProjects.moveToPersonalDescPre')}
-              <strong>{t('recentProjects.moveToPersonalDescStrong')}</strong>
-              {t('recentProjects.moveToPersonalDescPost')}
-            </>
-          )}
-        </DialogDescription>
-      </DialogBody>
-      <DialogFooter className="row">
-        <label className="recent-projects__move-remind">
-          <input
-            type="checkbox"
-            checked={dontRemind}
-            onChange={(event) => setDontRemind(event.target.checked)}
-          />
-          {t('recentProjects.moveDontRemind')}
-        </label>
-        <button type="button" onClick={onCancel}>
-          {t('designs.renameCancel')}
-        </button>
-        <button
-          type="button"
-          className={`primary${action === 'to-team' ? ' recent-projects__move-confirm' : ''}`}
-          onClick={() => {
-            if (dontRemind) {
-              try {
-                window.localStorage.setItem(MOVE_CONFIRM_SKIP_KEY, '1');
-              } catch {
-                // best-effort persistence
-              }
-            }
-            onConfirm();
-          }}
-        >
-          {action === 'to-team'
-            ? t('recentProjects.confirmMoveToTeam')
-            : t('recentProjects.confirmMoveToPersonal')}
-        </button>
-      </DialogFooter>
-    </Dialog>
+      <label className="recent-projects__move-remind">
+        <input
+          type="checkbox"
+          checked={dontRemind}
+          onChange={(event) => setDontRemind(event.target.checked)}
+        />
+        {t('recentProjects.moveDontRemind')}
+      </label>
+    </Modal>
   );
-
-  return typeof document !== 'undefined' ? createPortal(dialog, document.body) : dialog;
 }

@@ -20,7 +20,7 @@ export function PreviewHeader({ title, navigation, children, className, showAvat
   return (
     <header className={`${styles.header} ${className ?? ''}`} data-preview-header="">
       <div className={styles.start}>
-        <span className={`od-brand-glyph ${styles.logo}`} role="img" aria-label={t('app.brand')} />
+        <span className={styles.logo} role="img" aria-label={t('app.brand')} />
         {navigation}
         <span className={styles.title} title={title}>{title}</span>
       </div>

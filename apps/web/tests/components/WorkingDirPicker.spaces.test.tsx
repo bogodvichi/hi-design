@@ -3,7 +3,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../src/collab/useWorkspaceContext', () => ({
+vi.mock('../../src/collab/useWorkspaceContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/collab/useWorkspaceContext')>(),
   activateDefaultWorkspace: vi.fn(),
   notifyTeamProjectsChanged: vi.fn(),
   notifyWorkspaceBillingRefresh: vi.fn(),

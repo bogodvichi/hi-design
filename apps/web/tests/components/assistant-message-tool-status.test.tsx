@@ -826,6 +826,88 @@ describe('AssistantMessage tool status', () => {
     expect(container.querySelector('.assistant-flow > .prose-block')?.textContent).toBe(answer.text);
   });
 
+  it('shows a single notice only after both narration and tool activity go quiet', async () => {
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    const read = { kind: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/repo/theme.css' } } satisfies AgentEvent;
+    const result = { kind: 'tool_result', toolUseId: 'read', content: 'Theme file read', isError: false } satisfies AgentEvent;
+    const check = { kind: 'tool_use', id: 'check', name: 'Bash', input: { command: 'pnpm test:theme' } } satisfies AgentEvent;
+    const narration = { kind: 'text', text: 'The theme is ready for verification.' } satisfies AgentEvent;
+    const view = (events: AgentEvent[], streaming = true) => (
+      <AssistantMessage
+        projectId="project-1"
+        streaming={streaming}
+        message={{ ...messageWithEvents(events), startedAt, endedAt: streaming ? undefined : Date.now(), runStatus: streaming ? 'running' : 'succeeded' }}
+      />
+    );
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const { container, rerender } = render(view([read]));
+    const toggle = screen.getByTestId('task-activity-toggle');
+    const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+    await advance(59_999);
+    expect(screen.queryByText('No recent progress updates')).toBeNull();
+    rerender(view([read, result]));
+    await advance(1);
+    expect(within(panel).queryByRole('status')).toBeNull();
+    expect(screen.queryByTestId('task-activity-preview')).toBeNull();
+
+    fireEvent.click(toggle);
+    const preview = screen.getByTestId('task-activity-preview');
+    expect(within(preview).queryByRole('status')).toBeNull();
+    await advance(59_998);
+    expect(within(preview).queryByRole('status')).toBeNull();
+    await advance(1);
+    expect(within(preview).getByText('No recent progress updates')).toBeTruthy();
+    expect(within(preview).getAllByRole('status')).toHaveLength(1);
+    rerender(view([read, result, check]));
+    expect(within(preview).getByTestId('task-activity-actions-toggle').textContent).toContain('Run tests');
+    expect(within(preview).queryByRole('status')).toBeNull();
+
+    rerender(view([read, result, check, narration]));
+    expect(within(preview).getByText(narration.text)).toBeTruthy();
+    expect(within(preview).queryByRole('status')).toBeNull();
+    await advance(59_999);
+    expect(within(preview).getByText(narration.text)).toBeTruthy();
+    rerender(view([read, result, check, narration], false));
+    expect(screen.queryByTestId('task-activity-preview')).toBeNull();
+    expect(container.querySelector('.assistant-flow > .prose-block')?.textContent).toBe(narration.text);
+  });
+
+  it('shows a tool-loop warning immediately in either disclosure state and reserves stopped for a failed run', async () => {
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    const read = { kind: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/repo/theme.css' } } satisfies AgentEvent;
+    const warning = {
+      kind: 'status', label: 'warning',
+      toolLoop: { action: 'warn', reason: 'consecutive-errors', toolName: 'Read', count: 8 },
+    } satisfies AgentEvent;
+    const halted = { ...warning, toolLoop: { ...warning.toolLoop, action: 'halt' as const, count: 10 } };
+    const view = (events: AgentEvent[], streaming = true) => (
+      <AssistantMessage
+        projectId="project-1"
+        streaming={streaming}
+        message={{ ...messageWithEvents(events), startedAt, endedAt: streaming ? undefined : Date.now(), runStatus: streaming ? 'running' : 'failed' }}
+      />
+    );
+    const { rerender } = render(view([read]));
+    const toggle = screen.getByTestId('task-activity-toggle');
+    const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+    rerender(view([read, warning, warning]));
+    const notice = 'Detected 8 consecutive tool failures · Latest action: Read file';
+    expect(within(panel).getAllByText(notice)).toHaveLength(1);
+    fireEvent.click(toggle);
+    expect(within(screen.getByTestId('task-activity-preview')).getByText(notice)).toBeTruthy();
+
+    rerender(view([read, warning, halted]));
+    const preview = screen.getByTestId('task-activity-preview');
+    expect(within(preview).getByText('Detected 10 consecutive tool failures · Latest action: Read file')).toBeTruthy();
+    expect(within(preview).queryByText('Stopped after repeated tool failures')).toBeNull();
+    rerender(view([read, warning, halted], false));
+    expect(screen.queryByTestId('task-activity-preview')).toBeNull();
+    fireEvent.click(toggle);
+    expect(within(panel).getByText('Stopped after repeated tool failures')).toBeTruthy();
+  });
+
   it('keeps distinct, collapsed compaction nodes in their original timeline positions', () => {
     const before: AgentEvent = { kind: 'text', text: 'Starting verification.' };
     const tool: AgentEvent = { kind: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/repo/theme.css' } };

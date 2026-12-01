@@ -3,14 +3,10 @@ import { useAuth } from '../auth/LoginGate';
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
+import { Modal } from './Modal';
 import manualEditStyles from './ManualEditPanel.module.css';
 import {
   Button,
-  Dialog,
-  DialogBody,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   Input,
   Select,
   ViewModeSwitch,
@@ -255,11 +251,8 @@ import {
   collectPreviewAssetPaths,
   htmlHasRelativeProjectAssetRefs,
   htmlHasRootRelativeProjectAssetRefs,
-  normalizeRootRelativeProjectAssetRefs,
-  rewriteProjectAssetRefsToRawUrls,
-  rewriteInlinedCssAssetRefs,
-  rewriteInlinedScriptAssetRefs,
 } from './file-viewer-preview-assets';
+import { baseDirFor, inlineRelativeAssets, resolveProjectRelativePath } from './project-preview-assets';
 import { resolvePoweredPreviewUrl } from '../runtime/powered-preview';
 import { useApplicationPreview } from '../runtime/use-application-preview';
 import { canUseScopedModulePreview } from '../runtime/preview-module-preloads';
@@ -17523,7 +17516,7 @@ async function openReviewListModal() {
       {workspaceActive && overviewComments?.actionsTarget && createPortal(
         <FileViewerCommentButton ref={commentPanelToggleRef}
           className={overviewComments.actionsTarget.closest('[data-preview-header]')
-            ? `${presentHeaderStyles.icon} ${presentHeaderStyles.comment} od-tooltip`
+            ? `${presentHeaderStyles.icon} od-tooltip`
             : 'viewer-action viewer-comment-toggle od-tooltip'}
           count={commentButtonCount} active={commentPanelOpen}
           aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
@@ -18318,7 +18311,7 @@ async function openReviewListModal() {
                 <PreviewHeaderButton
                   aria-expanded={presentNavigationExpanded}
                   label={t(presentNavigationExpanded ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
-                  icon={presentNavigationExpanded ? 'chevron-left' : 'panel-left'}
+                  icon={presentNavigationExpanded ? 'sidebar-fold' : 'panel-left'}
                   onClick={() => presentIframeRef.current?.contentWindow?.postMessage({ type: 'od:preview-navigation-toggle' }, '*')}
                 />
               ) : workspacePageSidebar ? (
@@ -18326,13 +18319,13 @@ async function openReviewListModal() {
                   aria-controls={presentPageSidebarId}
                   aria-expanded={workspacePageSidebar.pageMenuOpen}
                   label={t(workspacePageSidebar.pageMenuOpen ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
-                  icon={workspacePageSidebar.pageMenuOpen ? 'chevron-left' : 'panel-left'}
+                  icon={workspacePageSidebar.pageMenuOpen ? 'sidebar-fold' : 'panel-left'}
                   onClick={workspacePageSidebar.onTogglePageMenu}
                 />
               ) : null}
           >
               <FileViewerCommentButton
-                className={`${presentHeaderStyles.icon} ${presentHeaderStyles.comment} od-tooltip`}
+                className={`${presentHeaderStyles.icon} od-tooltip`}
                 data-testid="present-comment-toggle"
                 count={commentButtonCount}
                 active={commentPanelOpen}
@@ -19129,15 +19122,16 @@ async function openReviewListModal() {
         />,
         document.body,
      ) : null}
-    {pagePilotDiscardOpen && workspaceActive && typeof document !== 'undefined' ? createPortal(
-      <Dialog role="alertdialog" ariaLabel={t('pagePilot.discardTitle')} onClose={() => finishPagePilotDiscard(false)} closeOnEscape>
-        <DialogHeader><DialogTitle>{t('pagePilot.discardTitle')}</DialogTitle></DialogHeader>
-        <DialogBody>{t('pagePilot.discardDescription')}</DialogBody>
-        <DialogFooter>
-          <Button autoFocus onClick={() => finishPagePilotDiscard(false)}>{t('common.cancel')}</Button>
-          <Button variant="primary" onClick={() => finishPagePilotDiscard(true)}>{t('pagePilot.discard')}</Button>
-        </DialogFooter>
-      </Dialog>, document.body,
+    {pagePilotDiscardOpen && workspaceActive ? (
+      <Modal
+        alert
+        title={t('pagePilot.discardTitle')}
+        description={t('pagePilot.discardDescription')}
+        cancelLabel={t('common.back')}
+        confirmLabel={t('pagePilot.discard')}
+        onCancel={() => finishPagePilotDiscard(false)}
+        onConfirm={() => finishPagePilotDiscard(true)}
+      />
     ) : null}
     <ReviewAddModal open={reviewAddModalOpen} onClose={() => setReviewAddModalOpen(false)} projectId={projectId} entryFile={file?.name} workspaceContext={workspaceContext} />
     {unifiedShareOpen ? (
@@ -19157,11 +19151,6 @@ async function openReviewListModal() {
     ) : null}
   </div>
  );
-}
-
-function baseDirFor(fileName: string): string {
-  const idx = fileName.lastIndexOf('/');
-  return idx >= 0 ? fileName.slice(0, idx + 1) : '';
 }
 
 function toOwnerRelativePath(ownerFileName: string, targetPath: string): string {
@@ -19196,141 +19185,6 @@ function toOwnerRelativePath(ownerFileName: string, targetPath: string): string 
   const down = targetParts.slice(common);
   const rel = [...up, ...down].join('/');
   return rel || '.';
-}
-
-function isBlockedPreviewAssetScheme(assetRef: string): boolean {
-  const clean = assetRef.replace(/[\s\u0000-\u001F\u007F-\u009F]/g, '');
-  return /^(?:javascript|data):/i.test(clean);
-}
-
-async function inlineRelativeAssets(
-  html: string,
-  projectId: string,
-  fileName: string,
-  projectFilePaths: ReadonlySet<string> | null = null,
-  workspaceContext?: WorkspaceCollabContext | null,
-  options?: { preserveSemantics: boolean; stylesheets?: ReadonlyMap<string, string> },
-): Promise<string> {
-  const toRawUrl = (projectPath: string) =>
-    projectRawUrl(projectId, projectPath, workspaceContext);
-  // Root-relative project asset refs (confirmed against the real file list)
-  // become owner-relative first, so the stylesheet/script inlining below and
-  // the srcDoc <base href> rebasing treat them like any other relative ref.
-  const normalized = projectFilePaths
-    ? normalizeRootRelativeProjectAssetRefs(html, fileName, projectFilePaths)
-    : html;
-
-  const replacements: Array<Promise<{ from: string; to: string } | null>> = [];
-  const links = normalized.match(/<link\b[^>]*>/gi) ?? [];
-  for (const tag of links) {
-    const rel = readHtmlAttr(tag, 'rel');
-    const href = readHtmlAttr(tag, 'href');
-    if (!rel || !/\bstylesheet\b/i.test(rel) || !href) continue;
-    const media = options?.preserveSemantics ? readHtmlAttr(tag, 'media') : null;
-    const path = options?.stylesheets && resolveProjectRelativePath(fileName, href);
-    const draftCss = path ? options?.stylesheets?.get(path) : undefined;
-    const stylesheet = path && draftCss !== undefined
-      ? Promise.resolve({ filePath: path, text: draftCss })
-      : fetchProjectRelativeText(projectId, fileName, href, workspaceContext);
-    replacements.push(
-      stylesheet.then((asset) =>
-        asset == null
-          ? null
-          : {
-              from: tag,
-              to:
-                `<style data-od-inline-asset="${escapeHtmlAttr(href)}"${options?.stylesheets ? ` data-od-page-pilot-style="${escapeHtmlAttr(asset.filePath)}"` : ''}${media ? ` media="${escapeHtmlAttr(media)}"` : ''}>\n` +
-                `${rewriteInlinedCssAssetRefs(asset.text, asset.filePath, projectFilePaths, toRawUrl)
-                  .replace(/<\/style/gi, '<\\/style')}\n</style>`,
-            },
-      ),
-    );
-  }
-
-  const scripts = normalized.match(/<script\b[^>]*\bsrc\s*=\s*["'][^"']+["'][^>]*>\s*<\/script>/gi) ?? [];
-  for (const tag of scripts) {
-    const src = readHtmlAttr(tag, 'src');
-    if (!src) continue;
-    if (options?.preserveSemantics && workspaceContext?.workspaceType !== 'team' && readHtmlAttr(tag, 'type') === 'module') continue;
-    replacements.push(
-      fetchProjectRelativeText(projectId, fileName, src, workspaceContext).then((asset) => {
-        if (asset == null) return null;
-        const js = projectFilePaths
-          ? rewriteInlinedScriptAssetRefs(asset.text, asset.filePath, projectFilePaths, toRawUrl)
-          : asset.text;
-        const open = tag.match(/^<script\b[^>]*>/i)?.[0] ?? '<script>';
-        const attrs = open
-          .replace(/^<script/i, '')
-          .replace(/>$/i, '')
-          .replace(/\ssrc\s*=\s*(['"])[\s\S]*?\1/i, '');
-        return {
-          from: tag,
-          to: `<script${attrs}>\n${js.replace(/<\/script/gi, '<\\/script')}\n</script>`,
-        };
-      }),
-    );
-  }
-
-  const resolved = (await Promise.all(replacements)).filter(
-    (item): item is { from: string; to: string } => item !== null,
-  );
-  const inlined = resolved.reduce(
-    (next, { from, to }) => next.replace(from, () => to),
-    normalized,
-  );
-  return workspaceContext?.workspaceType === 'team' && projectFilePaths
-    ? rewriteProjectAssetRefsToRawUrls(inlined, fileName, projectFilePaths, toRawUrl)
-    : inlined;
-}
-
-async function fetchProjectRelativeText(
-  projectId: string,
-  ownerFileName: string,
-  assetRef: string,
-  workspaceContext?: WorkspaceCollabContext | null,
-): Promise<{ filePath: string; text: string } | null> {
-  const filePath = resolveProjectRelativePath(ownerFileName, assetRef);
-  if (!filePath) return null;
-  try {
-    const resp = await fetch(
-      projectRawUrl(projectId, filePath, workspaceContext),
-      workspaceContext
-        ? { headers: workspaceProjectHeaders(workspaceContext) }
-        : undefined,
-    );
-    if (!resp.ok) return null;
-    return { filePath, text: await resp.text() };
-  } catch {
-    return null;
-  }
-}
-
-function resolveProjectRelativePath(ownerFileName: string, assetRef: string): string | null {
-  if (isBlockedPreviewAssetScheme(assetRef)) return null;
-  if (/^(?:https?:|data:|blob:|mailto:|tel:|#|\/)/i.test(assetRef)) return null;
-  try {
-    const url = new URL(assetRef, `https://od.local/${baseDirFor(ownerFileName)}`);
-    if (url.origin !== 'https://od.local') return null;
-    const decodedPath = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
-    const parts = decodedPath.split(/[/\\]/);
-    if (parts.some((part) => part === '..' || part.trim() === '..')) return null;
-    return decodedPath;
-  } catch {
-    return null;
-  }
-}
-
-function readHtmlAttr(tag: string, name: string): string | null {
-  const match = tag.match(new RegExp(`\\s${name}\\s*=\\s*(['"])([\\s\\S]*?)\\1`, 'i'));
-  return match?.[2] ?? null;
-}
-
-function escapeHtmlAttr(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
 }
 
 async function fetchImageAsDataUrl(imageUrl: string): Promise<string> {

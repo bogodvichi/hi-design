@@ -1,4 +1,5 @@
-import { Button, Dialog, DialogBody, DialogDescription, DialogFooter } from '@open-design/components';
+import { Modal } from './Modal';
+import { Button, Dialog, DialogBody, DialogFooter } from '@open-design/components';
 import type { CollabMemberRole, WorkspaceOverviewShareLink } from '@open-design/contracts';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -88,32 +89,39 @@ function ShareDialog({ workspaceId, workspaceName, canRevoke, onClose, portalHos
     } finally { setRevoking(false); }
   }
 
-  const title = confirming ? t('workspaceOverview.revokeShare') : t('workspaceOverview.shareTitle', { name: workspaceName });
-  const close = confirming ? () => setConfirmRevoke(false) : onClose;
+  if (confirming) {
+    return (
+      <Modal
+        alert
+        title={t('workspaceOverview.revokeShare')}
+        description={t('workspaceOverview.revokeShareHint')}
+        cancelLabel={t('common.back')}
+        confirmLabel={t('workspaceOverview.revokeShareAction')}
+        busy={revoking}
+        onCancel={() => setConfirmRevoke(false)}
+        onConfirm={revoke}
+      />
+    );
+  }
+
+  const title = t('workspaceOverview.shareTitle', { name: workspaceName });
   const loading = link === undefined && !loadFailed;
   return createPortal(
-    <Dialog ariaLabel={title} role={confirming ? 'alertdialog' : 'dialog'} closeOnEscape={!revoking}
-      onClose={close} className={styles.dialog} backdropClassName={styles.backdrop}>
-      <ShareDialogHeader title={title} onClose={close} closeDisabled={revoking} />
+    <Dialog ariaLabel={title} closeOnEscape onClose={onClose} className={styles.dialog} backdropClassName={styles.backdrop}>
+      <ShareDialogHeader title={title} onClose={onClose} />
       <DialogBody className={styles.body}>
-        {confirming ? <DialogDescription>{t('workspaceOverview.revokeShareHint')}</DialogDescription>
-          : <ShareLinkPanel url={link?.url} hint={t('workspaceOverview.shareHint')} emptyHint={t('share.generateLinkHint')}
-            status={loading ? 'querying' : generating ? 'generating' : undefined}
-            error={loadFailed ? t('workspaceOverview.shareLoadFailed') : undefined} />}
+        <ShareLinkPanel url={link?.url} hint={t('workspaceOverview.shareHint')} emptyHint={t('share.generateLinkHint')}
+          status={loading ? 'querying' : generating ? 'generating' : undefined}
+          error={loadFailed ? t('workspaceOverview.shareLoadFailed') : undefined} />
       </DialogBody>
       <DialogFooter className={styles.footer}>
-        {confirming ? <>
-          <Button key="cancel" className={styles.footerSecondary} autoFocus disabled={revoking} onClick={close}>{t('common.cancel')}</Button>
-          <Button className={styles.footerAction} disabled={revoking} onClick={() => void revoke()}>{t('workspaceOverview.revokeShare')}</Button>
-        </> : <>
-          <Button key="close" className={styles.footerSecondary} autoFocus onClick={close}>{t('share.close')}</Button>
-          {link && canRevoke && <Button className={styles.footerSecondary} disabled={generating} onClick={() => setConfirmRevoke(true)}>{t('workspaceOverview.revokeShare')}</Button>}
-          {loadFailed
-            ? <Button className={styles.footerAction} onClick={() => { setLoadFailed(false); setRetry(current => current + 1); }}>{t('workspaceOverview.retry')}</Button>
-            : <Button className={styles.footerAction} disabled={loading || generating} onClick={() => void generate()}>
-              {t(generating ? 'share.generating' : link ? 'share.regenerateLink' : 'share.generateLink')}
-            </Button>}
-        </>}
+        <Button key="close" className={styles.footerSecondary} autoFocus onClick={onClose}>{t('share.close')}</Button>
+        {link && canRevoke && <Button className={styles.footerSecondary} disabled={generating} onClick={() => setConfirmRevoke(true)}>{t('workspaceOverview.revokeShare')}</Button>}
+        {loadFailed
+          ? <Button className={styles.footerAction} onClick={() => { setLoadFailed(false); setRetry(current => current + 1); }}>{t('workspaceOverview.retry')}</Button>
+          : <Button className={styles.footerAction} disabled={loading || generating} onClick={() => void generate()}>
+            {t(generating ? 'share.generating' : link ? 'share.regenerateLink' : 'share.generateLink')}
+          </Button>}
       </DialogFooter>
     </Dialog>,
     portalHost ?? document.body,

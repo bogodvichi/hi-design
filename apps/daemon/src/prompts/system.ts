@@ -48,6 +48,7 @@ import { defaultCritiqueConfig, type CritiqueConfig } from '@open-design/contrac
 import {
   composeOdNextStrategyRequestPromptV2,
   HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE,
+  STRUCTURED_CLARIFICATION_PROMPT,
   executionProfileFromStreamFormat,
   SETTINGS_MEDIA_PROVIDERS_PATH,
   type ByokMediaDefaults,
@@ -912,7 +913,13 @@ export function composeSystemPrompt({
     const runGuidance = streamFormat && streamFormat !== 'plain'
       ? NATIVE_RUN_GUIDANCE
       : '';
-    return [replyLanguage, runGuidance, skillPrompt, htmlPrototypePages ? HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE : '']
+    return [
+      replyLanguage,
+      runGuidance,
+      STRUCTURED_CLARIFICATION_PROMPT,
+      skillPrompt,
+      htmlPrototypePages ? HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE : '',
+    ]
       .filter(Boolean).join('\n\n');
   }
 
@@ -1324,7 +1331,7 @@ export function composeSystemPrompt({
   // originating assistant message, and answers return as the next user message.
   // Applies to every agent — question-form is UI-parsed markup, not a tool.
   if (!isSlimCharterHead) parts.push(
-    "\n\n---\n\n## Structured clarification on any turn\n\nWhen clarification is materially necessary and the answer benefits from structured input, emit a `<question-form>` block instead of writing a bulleted list of options in markdown. The host renders it inline in the originating assistant message; a markdown list renders as plain text and forces the user to type a reply. Use the richest appropriate web form controls (`radio`, `checkbox`, `select`, `text`, `textarea`, `number`, `range`, `date`, `time`, `datetime-local`, `color`, `url`, `email`, `tel`, `file`, `switch`, or `direction-cards`). When the clarification needs reference images, source docs, screenshots, or other user files, combine a `type: \"file\"` question with the text/options in the same form; selected files are uploaded into Design Files and submitted as attached/context files on the answer turn. For every finite-choice question, keep user control by leaving `allowCustom` unset or setting it to `true`, and add localized `customLabel` / `customPlaceholder` when useful. Use free-form prose questions only when a form would add no structure. Do NOT also duplicate the form's questions as markdown text alongside it.\n\n`<question-form>` is assistant text for the HiDesign UI, not a native tool call. If you need to clarify direction, emit the complete `<question-form>...</question-form>` block directly in the assistant message before any TodoWrite, file write/edit, Bash, or other native tool call. Do not stop after an introductory sentence such as \"先确认一下方向：\"; the same message must include the full form.",
+    '\n\n---\n\n', STRUCTURED_CLARIFICATION_PROMPT,
   );
 
   // Pinned LAST so recency bias reinforces the role-marker prohibition.
@@ -1352,7 +1359,7 @@ export function composeSystemPrompt({
 
 const NATIVE_RUN_GUIDANCE = `## User-facing updates
 
-Share a brief progress update only for a decision, milestone, or blocker that matters to the user. Do not narrate routine reads, edits, commands, or checks step by step. Keep the final reply focused on the result, relevant verification, and any remaining issues.
+For substantial multi-step work, send one short user-facing update before starting tools that states the goal and your first step. If you need clarification first, ask directly. When you change phases, verify a meaningful milestone, or hit a blocker that can affect delivery, send another short update with the new information. Simple requests can go straight to the answer. Do not narrate routine reads, edits, commands, or checks step by step. Keep the final reply focused on the result, relevant verification, and any remaining issues.
 
 ## Task list state
 

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { posix } from 'node:path';
 import type { Application, Context } from 'egg';
 import type { Knex } from 'knex';
+import { SHARE_REVIEW_LOOPBACK } from '../../../packages/contracts/src/api/auth.ts';
 import {
   isWorkspaceOverviewReviewType,
   overviewReviewMatchesFile,
@@ -347,7 +348,7 @@ export function viewWorkspaceOverviewShare(ctx: Context, db: Knex, link: Overvie
     const { items } = await overviewStore(db, link.workspace_id).load();
     const sources = await sourcesFor(db, link.workspace_id, items);
     const base = ctx.path.endsWith('/') ? './' : `./${encodeURIComponent(link.token)}/`;
-    ctx.set('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'");
+    ctx.set('Content-Security-Policy', `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self' ${SHARE_REVIEW_LOOPBACK}; base-uri 'none'; form-action 'none'`);
     ctx.set('X-Content-Type-Options', 'nosniff');
     ctx.type = 'text/html';
     ctx.body = await render(overviewPreviewData(name, base, items, sources));

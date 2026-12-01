@@ -13,6 +13,7 @@ import {
   buildPreviewObservabilityBridge,
 } from '@open-design/contracts/runtime/preview-observability';
 import {
+  createPoweredPreviewScanner,
   buildPreviewFocusGuard,
   buildPreviewRedirectGuard,
   buildPreviewSandboxShim,
@@ -7699,18 +7700,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     return Number.isFinite(since) && Math.floor(mtimeMs / 1000) * 1000 <= since;
   }
 
-  function htmlHasPoweredPreviewSignal(source: string): boolean {
-    if (/\bSharedArrayBuffer\b/.test(source)) return true;
-    if (/\bnew\s+(?:Worker|SharedWorker)\s*\(/.test(source)) return true;
-    if (/\bimportScripts\s*\(/.test(source)) return true;
-    if (/\bWebAssembly\s*\.\s*(?:instantiateStreaming|compileStreaming)\b/.test(source)) return true;
-    if (/\.wasm\b/.test(source)) return true;
-    if (/getContext\s*\(\s*["'`]webgl2["'`]/.test(source)) return true;
-    if (/\bOffscreenCanvas\b/.test(source)) return true;
-    if (/\bnavigator\s*\.\s*gpu\b/.test(source)) return true;
-    return false;
-  }
-
   async function detectPoweredPreviewHint(meta: {
     filePath: string;
     mime: string;
@@ -7725,7 +7714,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
 
     let scannedBytes = 0;
-    let tail = '';
+    const scanner = createPoweredPreviewScanner();
+    const decoder = new TextDecoder();
     for await (const chunk of fs.createReadStream(meta.filePath, {
       start: 0,
       end: scanLimit - 1,
@@ -7733,19 +7723,17 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     })) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       scannedBytes += buffer.byteLength;
-      const sample = tail + buffer.toString('utf8');
-      if (htmlHasPoweredPreviewSignal(sample)) {
+      if (scanner.write(decoder.decode(buffer, { stream: true }))) {
         return {
           required: true,
           scannedBytes,
           complete: scannedBytes >= meta.size,
         };
       }
-      tail = sample.slice(-512);
     }
 
     return {
-      required: false,
+      required: scannedBytes >= meta.size && scanner.end(decoder.decode()),
       scannedBytes,
       complete: scannedBytes >= meta.size,
     };

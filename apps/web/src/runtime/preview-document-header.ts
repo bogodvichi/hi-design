@@ -1,16 +1,15 @@
 import { REMIX_ICON_PATHS } from '../components/remix-icon-paths';
 
 export function previewDocumentHeaderStyles(baseHref: string): string {
-  const logo = `${baseHref}brand-icon.svg`;
+  const logo = `${baseHref}preview-brand-icon.svg`;
   return `
-    [data-preview-header]{box-sizing:border-box;flex:none;height:calc(40px + env(safe-area-inset-top, 0px));display:flex;align-items:center;gap:8px;padding:env(safe-area-inset-top, 0px) 16px 0;border-bottom:1px solid rgb(255 255 255 / 12%);background:#202020;color:#f5f5f5;font:500 14px system-ui}
-    .preview-document-brand{width:24px;height:24px;flex:none;background:currentColor;mask:url("${logo}") center/contain no-repeat}
+    [data-preview-header]{box-sizing:border-box;flex:none;height:calc(40px + env(safe-area-inset-top, 0px));display:flex;align-items:center;gap:8px;padding:env(safe-area-inset-top, 0px) 16px 0;border-block:1px solid transparent;border-block-end-color:rgb(255 255 255 / 12%);background:#202020;color:#f5f5f5;font:500 14px system-ui}
+    .preview-document-brand{width:18px;height:18px;flex:none;background:url("${logo}") center/contain no-repeat}
     .preview-document-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     [data-preview-header] button:not([hidden]){display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:32px;height:32px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer}
     [data-preview-header] button[aria-pressed="true"]:not(:hover){background:#2c2c2c}
     [data-preview-header] button:hover{background:#3c3c3c}
     [data-preview-header] button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
-    [data-preview-header] #comments-toggle{padding-inline:10px}
   `;
 }
 

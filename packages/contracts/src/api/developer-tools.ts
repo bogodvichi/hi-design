@@ -61,6 +61,15 @@ export interface DeveloperToolsResponse {
   prompt?: string;
 }
 
+/** Allocated using the calling Agent's active Run token. */
+export const TASK_COMMAND_LOGS_API_PATH = '/api/tools/task-process/command-logs';
+export interface TaskCommandLogScope {
+  taskRoot: string;
+  /** Unique, task-relative directory for this command's output. */
+  logDirectory: string;
+  protectedOutputs: boolean;
+}
+
 export function developerToolsApiPath(taskId: string, conversationId: string): string {
   return `/api/projects/${encodeURIComponent(taskId)}/conversations/${encodeURIComponent(conversationId)}/developer-tools`;
 }

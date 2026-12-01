@@ -1,16 +1,14 @@
+import { Modal } from './Modal';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { PageEmptyState } from './PageEmptyState';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  DialogHeader,
-  DialogBody,
+
   Button,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
+
+
 } from '@open-design/components';
 import { Icon } from './Icon';
 import { CenteredLoader } from './Loading';
@@ -146,9 +144,10 @@ export function CloudSkillList({
  picker?: boolean;
  onBusyChange?: (busy: boolean) => void;
 }) {
+  const instanceId = useId();
   const t = useT();
   const { locale } = useI18n();
-  const titleId = useId();
+
   const [skills, setSkills] = useState<CloudSkill[]>([]);
   const [localCloudCopies, setLocalCloudCopies] = useState<Map<string, { versionId?: string; canUpdate: boolean }>>(new Map());
   const [replacement, setReplacement] = useState<{ skill: CloudSkill; identity: string } | null>(null);
@@ -467,7 +466,7 @@ useEffect(() => {
  useEffect(() => {
    const handler = (event: Event) => {
      if (event instanceof CustomEvent && event.detail?.source === 'cloud-skill-list') {
-       if (event.detail.instanceId !== titleId) void loadLocalSkills();
+       if (event.detail.instanceId !== instanceId) void loadLocalSkills();
        return;
      }
      invalidateCommunitySkillCatalog(event);
@@ -476,7 +475,7 @@ useEffect(() => {
    };
     window.addEventListener('personal:skill-refresh', handler);
     return () => window.removeEventListener('personal:skill-refresh', handler);
-  }, [loadSkills, loadLocalSkills, titleId]);
+  }, [loadSkills, loadLocalSkills, instanceId]);
 
   async function handleInstall(skill: CloudSkill, update = false, sourceWasUpdated = false) {
     const issuedIdentity = currentIdentity.current;
@@ -531,7 +530,7 @@ useEffect(() => {
         }
       }
       window.dispatchEvent(new CustomEvent('personal:skill-refresh', {
-        detail: { source: 'cloud-skill-list', instanceId: titleId },
+        detail: { source: 'cloud-skill-list', instanceId },
       }));
       if (currentIdentity.current === issuedIdentity) {
         notifyToast({ message: t(update ? 'feedback.updated' : 'feedback.installed'), tone: 'success' });
@@ -579,7 +578,7 @@ useEffect(() => {
         item.resourceId === skill.resourceId ? { ...item, installed: false } : item
       )));
       window.dispatchEvent(new CustomEvent('personal:skill-refresh', {
-        detail: { source: 'cloud-skill-list', instanceId: titleId },
+        detail: { source: 'cloud-skill-list', instanceId },
       }));
       notifyToast({ message: t('feedback.uninstalled'), tone: 'success' });
     } catch (err: any) {
@@ -846,61 +845,31 @@ useEffect(() => {
   }
 
   const dialog = confirmAction ? (
-    <Dialog
-      className="modal-confirm"
-      role="alertdialog"
-      onClose={() => setConfirmAction(null)}
-      closeOnEscape
-      ariaLabelledBy={titleId}
-    >
-      <DialogHeader>
-        <DialogTitle id={titleId}>
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublishConfirmTitle' as any)
-            : mode === 'square'
-              ? t('squareScope.deleteConfirmTitle' as any)
-              : t('personalScope.cloudSkillDeleteConfirmTitle' as any)}
-        </DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription>
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublishResourceConfirmDesc', { title: confirmAction.item.title })
-            : mode === 'square'
-              ? t('squareScope.deleteConfirmDesc' as any, { title: confirmAction.item.title })
-              : mode === 'team'
-                ? locale.startsWith('zh')
-                  ? `确定删除项目 Skill「${confirmAction.item.title}」吗？项目成员已有的连接及任务引用可能受到影响。`
-                  : `Delete project Skill "${confirmAction.item.title}"? Existing connections and task references may stop working.`
-                : t('personalScope.cloudSkillDeleteConfirmDesc' as any)}
-        </DialogDescription>
-      </DialogBody>
-      <DialogFooter className="row">
-        <button
-          type="button"
-          onClick={() => setConfirmAction(null)}
-          disabled={!!uninstallingId || !!publicationBusyId || !!deletingId}
-        >
-          {t('common.cancel' as any)}
-        </button>
-        <button
-          type="button"
-          className={confirmAction.type === 'delete' ? undefined : 'primary'}
-          disabled={!!uninstallingId || !!publicationBusyId || !!deletingId}
-          onClick={() => {
-            if (confirmAction.type === 'unpublish') void handlePublication(confirmAction.item, 'unpublish');
-            else void handleDelete(confirmAction.item);
-          }}
-        >
-          {publicationBusyId || deletingId ? <Icon name="spinner" size={14} /> : null}
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublish' as any)
-            : mode === 'square'
-              ? t('common.delete' as any)
-              : t('personalScope.cloudSkillDelete' as any)}
-        </button>
-      </DialogFooter>
-    </Dialog>
+    <Modal
+      alert
+      title={confirmAction.type === 'unpublish'
+      ? t('squareScope.unpublishConfirmTitle')
+      : mode === 'square'
+        ? t('squareScope.deleteConfirmTitle')
+        : t('personalScope.cloudSkillDeleteConfirmTitle')}
+      description={confirmAction.type === 'unpublish'
+      ? t('squareScope.unpublishResourceConfirmDesc', { title: confirmAction.item.title })
+      : mode === 'square'
+        ? t('squareScope.deleteConfirmDesc', { title: confirmAction.item.title })
+        : mode === 'team'
+          ? locale.startsWith('zh')
+            ? `确定删除项目 Skill「${confirmAction.item.title}」吗？项目成员已有的连接及任务引用可能受到影响。`
+            : `Delete project Skill "${confirmAction.item.title}"? Existing connections and task references may stop working.`
+          : t('personalScope.cloudSkillDeleteConfirmDesc')}
+      cancelLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmBack' : 'common.cancel')}
+      confirmLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmAction' : 'common.delete')}
+      busy={!!uninstallingId || !!publicationBusyId || !!deletingId}
+      onCancel={() => setConfirmAction(null)}
+      onConfirm={() => {
+        if (confirmAction.type === 'unpublish') void handlePublication(confirmAction.item, 'unpublish');
+        else void handleDelete(confirmAction.item);
+      }}
+    />
   ) : null;
 
   const replacementSkill = replacement?.identity === identityKey ? replacement.skill : null;
@@ -1018,7 +987,7 @@ useEffect(() => {
               secondaryLabel={locale.startsWith('zh') ? '接入次数' : 'Connections'} /> : null}
           />;
         }} />
-      {typeof document !== 'undefined' && dialog ? createPortal(dialog, document.body) : dialog}
+      {dialog}
       {removeShareId ? <RemoveSharedResourceDialog key={removeShareId} shareId={removeShareId} kind="skill"
         resourceName={skills.find((item) => item.shareId === removeShareId)?.title ?? t('feedback.objectSkill')}
         onClose={() => setRemoveShareId(null)}

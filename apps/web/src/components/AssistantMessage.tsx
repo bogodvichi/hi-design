@@ -54,6 +54,7 @@ import {
   type OdCard,
   type OdCardBrandBrowserAssist,
   type RunContextSelection,
+  type ToolLoopWarning,
   type WorkspaceContextItem,
 } from "@open-design/contracts";
 import { OdCardView, type BrandBrowserAssistConfirm } from "./OdCard";
@@ -615,6 +616,20 @@ function AssistantMessageImpl({
     () => splitTaskActivity(blocks, streaming, message.sessionMode === "chat"),
     [blocks, message.sessionMode, streaming],
   );
+  const lastNarrationIndex = streaming ? lastMatchingIndex(blocks, isActivityNarration) : -1;
+  const lastNarration = blocks[lastNarrationIndex];
+  const lastLiveTool = liveCodeBlocks.at(-1);
+  const lastToolActivity = useMemo(() => {
+    if (!streaming) return undefined;
+    const index = lastMatchingIndex(displayEvents, (event) =>
+      event.kind === "tool_use" || event.kind === "tool_result" || event.kind === "context_compaction",
+    );
+    const event = displayEvents[index];
+    if (event?.kind === "tool_use") return `use:${index}:${event.id}`;
+    if (event?.kind === "tool_result") return `result:${index}:${event.toolUseId}`;
+    if (event?.kind === "context_compaction") return `${index}:${event.id}:${event.phase}`;
+    return undefined;
+  }, [displayEvents, streaming]);
   const fileOps = useMemo(() => deriveFileOps(displayEvents), [displayEvents]);
   const isOutputFile = useMemo(() => {
     const inputs = new Set((inputPaths ?? []).map(normalizeTouchedPath));
@@ -950,12 +965,15 @@ function AssistantMessageImpl({
       <div className="assistant-flow">
         {taskActivity || streaming ? (
           <TaskActivityCard
+            key={message.id}
             entries={taskActivity?.entries ?? []}
             trailingBlockKind={taskActivity?.trailingBlockKind}
+            lastNarration={lastNarration?.kind === "text" ? `${lastNarrationIndex}:${lastNarration.text}` : undefined}
+            lastToolActivity={lastToolActivity}
+            liveToolActivity={lastLiveTool?.kind === "live-tool" ? `${lastLiveTool.id}:${lastLiveTool.raw.length}` : undefined}
             runStreaming={streaming}
             runSucceeded={runSucceeded}
-            terminalRunSucceeded={message.runStatus === "succeeded"}
-            runCanceled={message.runStatus === "canceled"}
+            runStatus={message.runStatus}
             runIncomplete={fileWriteIncomplete}
             runFailed={
               !streaming &&
@@ -3703,10 +3721,12 @@ function ToolGroupCard({
 function TaskActivityCard({
   entries,
   trailingBlockKind,
+  lastNarration,
+  lastToolActivity,
+  liveToolActivity,
   runStreaming,
   runSucceeded,
-  terminalRunSucceeded,
-  runCanceled,
+  runStatus,
   runIncomplete,
   runFailed,
   startedAt,
@@ -3720,10 +3740,12 @@ function TaskActivityCard({
 }: {
   entries: TaskActivityEntry[];
   trailingBlockKind: Block["kind"] | undefined;
+  lastNarration: string | undefined;
+  lastToolActivity: string | undefined;
+  liveToolActivity: string | undefined;
   runStreaming: boolean;
   runSucceeded: boolean;
-  terminalRunSucceeded: boolean;
-  runCanceled: boolean;
+  runStatus: ChatMessage["runStatus"];
   runIncomplete: boolean;
   runFailed: boolean;
   startedAt: number | undefined;
@@ -3752,8 +3774,12 @@ function TaskActivityCard({
   );
   const steps = groupTaskActivity(visibleEntries);
   const currentEntry = visibleEntries.at(-1);
-  const hasActivity = visibleEntries.length > 0;
   const running = runStreaming;
+  const quiet = useTaskActivitySilence(running, startedAt, lastNarration, lastToolActivity, liveToolActivity);
+  const latestUpdate = visibleEntries[lastMatchingIndex(visibleEntries, (entry) => entry.kind === "tool-loop" || entry.kind === "text")];
+  const previewWarning = running && latestUpdate?.kind === "tool-loop" ? latestUpdate.warning : undefined;
+  const fallbackNotice = quiet && !previewWarning ? <TaskActivityNotice text={t("chat.execution.noUpdate")} /> : null;
+  const hasActivity = visibleEntries.length > 0 || !!fallbackNotice;
   let previewNarration: Extract<TaskActivityEntry, { kind: "text" }> | undefined;
   let previewActions: TaskActivityAction[] | undefined;
   if (running && !open) {
@@ -3773,10 +3799,11 @@ function TaskActivityCard({
     }
   }
   const showNarrationCursor = running && trailingBlockKind === "text";
+  const runCanceled = runStatus === "canceled";
   const hasError =
     !runStreaming &&
     (runFailed ||
-      (!terminalRunSucceeded &&
+      (runStatus !== "succeeded" &&
         settledItems.some(
           (item) => item.result?.isError || (!item.result && !runSucceeded),
         )));
@@ -3810,6 +3837,9 @@ function TaskActivityCard({
     }
     if (row.kind === "context_compaction") {
       return <ContextCompactionRow key={row.id} entry={row} streaming={runStreaming} onLinkClick={onThinkingLinkClick} />;
+    }
+    if (row.kind === "tool-loop") {
+      return <TaskActivityNotice key={`tool-loop-${index}`} warning={row.warning} stopped={!running && runStatus === "failed"} />;
     }
     return (
       <ThinkingBlock
@@ -3860,6 +3890,7 @@ function TaskActivityCard({
                     {rows.map(renderRow)}
                   </div>
                 ))}
+              {open ? fallbackNotice : null}
             </div>
           )}
         </ChatDisclosure>
@@ -3870,9 +3901,10 @@ function TaskActivityCard({
   return (
     <>
       {activity}
-      {previewNarration || previewActions ? (
+      {running && !open && (previewNarration || previewActions || fallbackNotice || previewWarning) ? (
         <div className={styles.activityPreview} data-testid="task-activity-preview">
-          {previewNarration ? (
+          {previewWarning ? <TaskActivityNotice warning={previewWarning} stopped={false} /> : fallbackNotice}
+          {previewNarration && !previewWarning && !fallbackNotice ? (
             <div className={styles.activityNarration}>
               {renderNarration(previewNarration.text, showNarrationCursor && previewNarration === currentEntry)}
             </div>
@@ -3881,6 +3913,66 @@ function TaskActivityCard({
         </div>
       ) : null}
     </>
+  );
+}
+
+const ACTIVITY_UPDATE_DELAY_MS = 60_000;
+
+function useTaskActivitySilence(
+  running: boolean,
+  startedAt: number | undefined,
+  narration: string | undefined,
+  toolActivity: string | undefined,
+  liveToolActivity: string | undefined,
+) {
+  const clock = useRef<{
+    startedAt: number | undefined;
+    narration: string | undefined;
+    toolActivity: string | undefined;
+    liveToolActivity: string | undefined;
+    lastUpdateAt: number;
+  } | null>(null);
+  const [quiet, setQuiet] = useState(false);
+  useEffect(() => {
+    if (!running) {
+      clock.current = null;
+      setQuiet(false);
+      return;
+    }
+    const now = Date.now();
+    const start = Math.min(startedAt ?? now, now);
+    const previous = clock.current?.startedAt === startedAt ? clock.current : null;
+    // Only a new observation can refresh the activity clock. A history snapshot
+    // may contain old actions without event timestamps.
+    const observedUpdate = (narration !== undefined && narration !== previous?.narration) ||
+      (previous && toolActivity !== undefined && toolActivity !== previous.toolActivity) ||
+      (liveToolActivity !== undefined && liveToolActivity !== previous?.liveToolActivity);
+    const lastUpdateAt = observedUpdate ? now : previous?.lastUpdateAt ?? start;
+    clock.current = { startedAt, narration, toolActivity, liveToolActivity, lastUpdateAt };
+
+    const remaining = lastUpdateAt + ACTIVITY_UPDATE_DELAY_MS - now;
+    setQuiet(remaining <= 0);
+    if (remaining <= 0) return;
+    const timer = window.setTimeout(() => setQuiet(true), remaining);
+    return () => window.clearTimeout(timer);
+  }, [running, startedAt, narration, toolActivity, liveToolActivity]);
+  return running && quiet;
+}
+
+function TaskActivityNotice(props: { text: string } | { warning: ToolLoopWarning; stopped: boolean }) {
+  const t = useT();
+  const warning = "warning" in props ? props.warning : undefined;
+  const text = "text" in props ? props.text
+    : props.warning.action === "halt" && props.stopped ? t("chat.execution.toolLoop.stopped")
+    : t(props.warning.reason === "consecutive-errors" ? "chat.execution.toolLoop.consecutive" : "chat.execution.toolLoop.repeated", {
+      count: props.warning.count,
+      action: t(summarizeToolActivity(props.warning.toolName).labels[0]!),
+    });
+  return (
+    <div className={styles.activityNotice} role="status">
+      {warning ? <Icon name="alert-triangle" size={14} /> : null}
+      <span>{text}</span>
+    </div>
   );
 }
 
@@ -4091,13 +4183,14 @@ type Block =
       draftPath?: string | null | undefined;
     }
   | { kind: "status"; label: string; detail?: string | undefined }
+  | { kind: "tool-loop"; warning: ToolLoopWarning }
   | { kind: "size_recovery"; limit: "request" | "context" };
 
 type TaskActivityAction = Extract<Block, { kind: "live-tool" }> | { kind: "tool"; item: ToolItem };
 
 type TaskActivityRow =
   | Extract<Block, { kind: "thinking" }>
-  | Extract<Block, { kind: "size_recovery" }>
+  | Extract<Block, { kind: "size_recovery" | "tool-loop" }>
   | ContextCompactionBlock
   | { kind: "actions"; actions: TaskActivityAction[] };
 
@@ -4119,7 +4212,7 @@ function groupTaskActivity(entries: TaskActivityEntry[]) {
     } else if (entry.kind === "context_compaction") {
       step = { narration: null, rows: [] };
       steps.push({ narration: null, rows: [entry] }, step);
-    } else if (entry.kind === "thinking" || entry.kind === "size_recovery") {
+    } else if (entry.kind === "thinking" || entry.kind === "size_recovery" || entry.kind === "tool-loop") {
       step.rows.push(entry);
     } else {
       const previous = step.rows.at(-1);
@@ -4128,6 +4221,17 @@ function groupTaskActivity(entries: TaskActivityEntry[]) {
     }
   }
   return steps;
+}
+
+function isActivityNarration(block: Block): block is Extract<Block, { kind: "text" }> {
+  return block.kind === "text" && !!block.text.trim() && !/<(?:question-form|od-card|artifact)\b/i.test(block.text);
+}
+
+function lastMatchingIndex<T>(values: readonly T[], predicate: (value: T) => boolean): number {
+  for (let index = values.length - 1; index >= 0; index--) {
+    if (predicate(values[index]!)) return index;
+  }
+  return -1;
 }
 
 function splitTaskActivity(blocks: Block[], streaming: boolean, chatMode: boolean): {
@@ -4147,14 +4251,11 @@ function splitTaskActivity(blocks: Block[], streaming: boolean, chatMode: boolea
   for (const [index, block] of blocks.entries()) {
     // Streaming text can still be followed by a tool. Keep it in the timeline
     // until the run settles and the trailing reply can be identified.
-    if (
-      block.kind === "text" && (showTextInTimeline || index < lastToolIndex) && block.text.trim() &&
-      !/<(?:question-form|od-card|artifact)\b/i.test(block.text)
-    ) {
+    if ((showTextInTimeline || index < lastToolIndex) && isActivityNarration(block)) {
       entries.push(block);
       continue;
     }
-    if (block.kind === "thinking" || block.kind === "context_compaction" || block.kind === "size_recovery") {
+    if (block.kind === "thinking" || block.kind === "context_compaction" || block.kind === "size_recovery" || block.kind === "tool-loop") {
       entries.push(block);
       continue;
     }
@@ -4230,9 +4331,21 @@ function suppressDuplicateQuestionForms(blocks: Block[]): Block[] {
   });
 }
 
+function toolLoopWarningFromEvent(event: Extract<AgentEvent, { kind: "status" }>): ToolLoopWarning | undefined {
+  if (event.label !== "warning") return undefined;
+  if (event.toolLoop) return event.toolLoop;
+  // Older saved messages only have the warning string written by the daemon.
+  const detail = event.detail ?? "";
+  const halted = /^Run stopped: the agent repeated a failing (.+) call (\d+)× without progress\./.exec(detail);
+  const match = halted ?? /^Heads up — the agent has repeated a failing (.+) call (\d+)× and may be stuck\./.exec(detail);
+  if (!match || !match[1] || !match[2]) return undefined;
+  return { action: halted ? "halt" : "warn", reason: "repeated-failure", toolName: match[1], count: Number(match[2]) };
+}
+
 function buildBlocks(events: AgentEvent[]): Block[] {
   const out: Block[] = [];
   const compactionIndices = new Map<string, number>();
+  const loopWarnings = new Set<string>();
   let completedCompaction: ContextCompactionBlock | undefined;
   const resultByToolId = new Map<
     string,
@@ -4299,6 +4412,15 @@ function buildBlocks(events: AgentEvent[]): Block[] {
       continue;
     }
     if (ev.kind === "status") {
+      const warning = toolLoopWarningFromEvent(ev);
+      if (warning) {
+        const key = JSON.stringify([warning.action, warning.reason, warning.toolName, warning.count]);
+        if (!loopWarnings.has(key)) {
+          loopWarnings.add(key);
+          out.push({ kind: "tool-loop", warning });
+        }
+        continue;
+      }
       if (ev.label === "request_size_recovered" || ev.label === "context_size_recovered") {
         out.push({ kind: "size_recovery", limit: ev.label === "request_size_recovered" ? "request" : "context" });
         continue;

@@ -13,7 +13,7 @@
 // rubber-band box drag, Cmd/Ctrl+A — and the selection can be bulk-deleted from
 // the action bar or with Delete / Backspace.
 
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LibraryAsset } from '@open-design/contracts';
 import {
   deleteLibraryAsset,
@@ -25,17 +25,15 @@ import {
   syncLibrary,
   type LibraryAssetQuery,
 } from '../providers/registry';
+import { Modal } from './Modal';
 import { useInView } from './plugins-home/useInView';
 import { navigate } from '../router';
 import { setHomeComposerAssetSeed } from '../state/libraryHandoff';
 import {
-  DialogHeader,
-  DialogBody,
+
   Button,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
+
+
 } from '@open-design/components';
 import { Icon } from './Icon';
 import {
@@ -489,7 +487,7 @@ export function LibrarySection({ active, onOpenProject }: Props) {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [seedFiles, setSeedFiles] = useState<File[] | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const confirmDeleteTitleId = useId();
+
   // Asset currently being turned into an editable OD page (spinner gate).
   const [editingId, setEditingId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'grid' | 'timeline'>('grid');
@@ -1184,36 +1182,15 @@ export function LibrarySection({ active, onOpenProject }: Props) {
       ) : null}
 
       {confirmDeleteOpen ? (
-        <Dialog
-          className="modal-confirm"
-          role="alertdialog"
-          onClose={() => setConfirmDeleteOpen(false)}
-          closeOnEscape
-          ariaLabelledBy={confirmDeleteTitleId}
-        >
-          <DialogHeader>
-            <DialogTitle id={confirmDeleteTitleId}>
-              {selectedCount === 1
-                ? t('library.confirmDeleteTitleOne', { count: selectedCount })
-                : t('library.confirmDeleteTitleMany', { count: selectedCount })}
-            </DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <DialogDescription className="modal-confirm-message">
-              {selectedCount === 1
-                ? t('library.confirmDeleteBodyOne')
-                : t('library.confirmDeleteBodyMany')}
-            </DialogDescription>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button type="button" onClick={() => setConfirmDeleteOpen(false)}>
-              {t('library.cancel')}
-            </button>
-            <button type="button" className="primary danger" autoFocus onClick={confirmDeleteSelected}>
-              {t('library.deleteCount', { count: selectedCount })}
-            </button>
-          </DialogFooter>
-        </Dialog>
+        <Modal
+          alert
+          title={t(selectedCount === 1 ? 'library.confirmDeleteTitleOne' : 'library.confirmDeleteTitleMany', { count: selectedCount })}
+          description={t(selectedCount === 1 ? 'library.confirmDeleteBodyOne' : 'library.confirmDeleteBodyMany')}
+          cancelLabel={t('library.cancel')}
+          confirmLabel={t('common.delete')}
+          onCancel={() => setConfirmDeleteOpen(false)}
+          onConfirm={confirmDeleteSelected}
+        />
       ) : null}
 
       {previewAsset ? (

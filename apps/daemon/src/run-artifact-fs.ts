@@ -102,6 +102,64 @@ async function fingerprintFileAsync(
 // path -> fingerprint for every artifact-extension file under the project root.
 export type ArtifactSnapshot = Map<string, ArtifactFingerprint>;
 
+/** Copying a tracked file into a sparse task does not change its ownership. */
+export function unchangedGitInputs(
+  root: string,
+  checkout: string,
+  trackedPaths: ReadonlySet<string>,
+  before: ArtifactSnapshot,
+  after: ArtifactSnapshot,
+): Map<string, string> {
+  const unchanged = new Map<string, string>();
+  for (const [file, fingerprint] of after) {
+    const prior = before.get(file);
+    if (prior && prior.size === fingerprint.size && prior.mtimeMs === fingerprint.mtimeMs
+      && prior.hash === fingerprint.hash) continue;
+    const relative = path.relative(root, file).replaceAll('\\', '/');
+    if (!trackedPaths.has(relative)) continue;
+    const reference = path.join(checkout, relative);
+    try {
+      const referenceStat = fs.lstatSync(reference);
+      if (!referenceStat.isFile() || referenceStat.size !== fingerprint.size
+        || path.relative(checkout, fs.realpathSync(reference)).replaceAll('\\', '/') !== relative) continue;
+      if (fingerprint.hash !== null) {
+        if (fingerprintFile(reference, referenceStat.size, referenceStat.mtimeMs).hash !== fingerprint.hash) continue;
+      } else if (fingerprint.size <= HASH_MAX_BYTES) {
+        if (!fs.readFileSync(reference).equals(fs.readFileSync(file))) continue;
+      } else {
+        // Do not read unbounded media into memory, or classify it by size alone.
+        if (!fileContentsMatch(reference, file, fingerprint.size)) continue;
+      }
+      unchanged.set(file, relative);
+    } catch {
+      // Missing or inaccessible evidence cannot establish Git provenance.
+    }
+  }
+  return unchanged;
+}
+
+function fileContentsMatch(left: string, right: string, size: number): boolean {
+  const leftBuffer = Buffer.allocUnsafe(64 * 1024);
+  const rightBuffer = Buffer.allocUnsafe(leftBuffer.length);
+  const leftFd = fs.openSync(left, 'r');
+  try {
+    const rightFd = fs.openSync(right, 'r');
+    try {
+      for (let offset = 0; offset < size; offset += leftBuffer.length) {
+        const length = Math.min(leftBuffer.length, size - offset);
+        if (fs.readSync(leftFd, leftBuffer, 0, length, offset) !== length
+          || fs.readSync(rightFd, rightBuffer, 0, length, offset) !== length
+          || !leftBuffer.subarray(0, length).equals(rightBuffer.subarray(0, length))) return false;
+      }
+      return true;
+    } finally {
+      fs.closeSync(rightFd);
+    }
+  } finally {
+    fs.closeSync(leftFd);
+  }
+}
+
 // Directories that never hold user-facing artifacts; skipped so the walk stays
 // cheap and never wanders into dependencies, VCS, or daemon scratch.
 const IGNORED_DIR_NAMES: ReadonlySet<string> = new Set([
@@ -308,6 +366,7 @@ export interface RunArtifactDiff {
 export function diffRunArtifacts(
   before: ArtifactSnapshot,
   after: ArtifactSnapshot,
+  gitInputs?: ReadonlyMap<string, string>,
 ): RunArtifactDiff {
   let created = 0;
   let modified = 0;
@@ -322,6 +381,7 @@ export function diffRunArtifacts(
   const contentTouchedPaths: string[] = [];
   const renderDependencyTouchedPaths: string[] = [];
   for (const [filePath, fingerprint] of after) {
+    if (gitInputs?.has(filePath)) continue;
     const prior = before.get(filePath);
     const isNew = !prior;
     const isChanged =

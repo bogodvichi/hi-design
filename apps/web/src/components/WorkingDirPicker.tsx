@@ -12,6 +12,7 @@ import {
   WORKSPACE_CONTEXT_REFRESH_EVENT,
 } from '../collab/useWorkspaceContext';
 import { Icon } from './Icon';
+import { Modal } from './Modal';
 import {
   fetchProjectFolderIndex,
   type ProjectFolderNode,
@@ -52,6 +53,8 @@ interface Props {
   onOpenNewTeam?: () => void;
   /** Treat a workspace item as the target for the next Home-created project. */
   enableProjectSelection?: boolean;
+  /** Project that opened the draft, when switching projects needs confirmation. */
+  taskDraftWorkspaceId?: string | null;
   /** Reports that a selected project was cleared, so linked composer state can reset. */
   onClearProjectSelection?: () => void;
   /**
@@ -77,6 +80,11 @@ interface HomeFolderContext {
   folderId?: string | null;
   folderPath?: string;
   suppressFolderTag?: boolean;
+}
+
+interface ProjectLocation extends HomeFolderContext {
+  workspaceId: string;
+  workspaceName: string;
 }
 
 interface FolderTreeState {
@@ -159,6 +167,7 @@ export function WorkingDirPicker({
   onOpen,
   onOpenNewTeam,
   enableProjectSelection = false,
+  taskDraftWorkspaceId = null,
   defaultSelectedProject = null,
   onClearProjectSelection,
 }: Props) {
@@ -170,10 +179,12 @@ export function WorkingDirPicker({
   const [spacesLoading, setSpacesLoading] = useState(false);
   const [spacesError, setSpacesError] = useState(false);
   const [selectedSpace, setSelectedSpace] = useState<HomeFolderContext | null>(null);
+  const [pendingLocation, setPendingLocation] = useState<ProjectLocation | null>(null);
   const [expandedWorkspaces, setExpandedWorkspaces] = useState<Set<string>>(() => new Set());
   const [folderStates, setFolderStates] = useState<Record<string, FolderTreeState>>({});
   const [query, setQuery] = useState('');
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const defaultSelectionRef = useRef<HomeFolderContext | null>(null);
   const defaultSelectionActiveRef = useRef(false);
 
@@ -403,22 +414,35 @@ export function WorkingDirPicker({
     window.dispatchEvent(new Event('od:folder-context-changed'));
   }
 
+  function applyLocation(context: HomeFolderContext) {
+    if (workingDir && onClear) onClear();
+    setSelectedSpace(context);
+    writeFolderContext(context);
+    setOpen(false);
+  }
+
+  function selectProjectLocation(location: ProjectLocation) {
+    const currentWorkspaceId = selectedSpace?.workspaceId ?? taskDraftWorkspaceId;
+    if (taskDraftWorkspaceId && location.workspaceId !== currentWorkspaceId) {
+      // Return focus to the picker when the native modal closes.
+      triggerRef.current?.focus();
+      setPendingLocation(location);
+      setOpen(false);
+      return;
+    }
+    applyLocation(location);
+  }
+
   function selectSpace(item: WorkspaceDirectoryItem) {
     if (!enableProjectSelection) return;
-    if (selectedSpace?.workspaceId === item.workspaceId) return;
-    if (workingDir && onClear) onClear();
-    setSelectedSpace({
-      workspaceId: item.workspaceId,
-      workspaceName: item.workspaceName,
-    });
-    writeFolderContext({
+    if (selectedSpace?.workspaceId === item.workspaceId && !selectedSpace.folderId) return;
+    selectProjectLocation({
       workspaceId: item.workspaceId,
       workspaceName: item.workspaceName,
       folderId: null,
       folderPath: item.workspaceName,
       suppressFolderTag: true,
     });
-    setOpen(false);
   }
 
   function selectPersonalRoot() {
@@ -442,22 +466,16 @@ export function WorkingDirPicker({
     if (!personal
       && selectedSpace?.workspaceId === item.workspaceId
       && selectedSpace?.folderId === folder.id) return;
-    if (workingDir && onClear) onClear();
     if (personal) {
-      const next = { folderId: folder.id, folderPath };
-      setSelectedSpace(next);
-      writeFolderContext(next);
+      applyLocation({ folderId: folder.id, folderPath });
     } else {
-      const next = {
+      selectProjectLocation({
         workspaceId: item.workspaceId,
         workspaceName: item.workspaceName,
         folderId: folder.id,
         folderPath,
-      };
-      setSelectedSpace(next);
-      writeFolderContext(next);
+      });
     }
-    setOpen(false);
   }
 
   function toggleWorkspaceFolders(item: WorkspaceDirectoryItem) {
@@ -501,7 +519,10 @@ export function WorkingDirPicker({
     && (!sharedSpaceTeamId || item.workspaceId !== sharedSpaceTeamId)
   )), [spaces, sharedSpaceTeamId]);
 
-  const triggerLabel = (enableProjectSelection ? selectedSpace?.workspaceName : null)
+  const selectedWorkspaceName = selectedSpace?.workspaceName
+    || visibleSpaces.find((item) => item.workspaceId === selectedSpace?.workspaceId)?.workspaceName
+    || (selectedSpace?.workspaceId === defaultSelectedProject?.workspaceId ? defaultSelectedProject?.workspaceName : null);
+  const triggerLabel = (enableProjectSelection ? selectedWorkspaceName : null)
     ?? (enableProjectSelection && !selectedSpace?.workspaceId ? selectedSpace?.folderPath : null)
     ?? (workingDir ? basename(workingDir) : null);
 
@@ -513,6 +534,7 @@ export function WorkingDirPicker({
     >
       <div className={styles.triggerRow}>
         <button
+          ref={triggerRef}
           type="button"
           className={`working-dir-picker-trigger ${styles.trigger}${invalid ? ` ${styles.triggerInvalid}` : ''}`}
           data-testid="working-dir-trigger"
@@ -782,6 +804,20 @@ export function WorkingDirPicker({
             </button>
           ) : null}
         </div>
+      ) : null}
+      {pendingLocation ? (
+        <Modal
+          alert
+          title={t('homeWorkingDir.switchProjectTitle')}
+          description={t('homeWorkingDir.switchProjectDescription', { name: pendingLocation.workspaceName })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('homeWorkingDir.switchProjectConfirm')}
+          onCancel={() => setPendingLocation(null)}
+          onConfirm={() => {
+            applyLocation(pendingLocation);
+            setPendingLocation(null);
+          }}
+        />
       ) : null}
     </div>
   );

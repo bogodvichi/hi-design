@@ -194,6 +194,90 @@ describe('findProjectOutputDestructiveCommandViolation', () => {
     }
   });
 
+  it.each([
+    '& $env:OD_NODE_BIN $env:OD_BIN --help 2>&1 | Out-String',
+    'git status --short --branch 2>&1',
+    'pnpm.cmd install --frozen-lockfile 2>&1 | Tee-Object -FilePath "$env:OD_PROCESS_DIR/install.log"',
+    'git status 1>&2',
+  ])('allows diagnostic redirection: %s', (command) => {
+    expect(findProjectOutputDestructiveCommandViolation(toolUse('Bash', { command }))).toBeNull();
+  });
+
+  it.each([
+    ['win32', 'git sparse-checkout list 2>$null'],
+    ['win32', 'git status 2>NUL'],
+    ['win32', 'git status 2>"nul"'],
+    ['linux', 'git status 2>/dev/null'],
+    ['linux', 'git status 2> "/dev/null"'],
+  ] as const)('allows null sinks on %s: %s', (platform, command) => {
+    expect(findProjectOutputDestructiveCommandViolation(toolUse('Bash', { command }), platform)).toBeNull();
+  });
+
+  it.each(['git status >NUL', 'git status >$null'])('protects ordinary POSIX files named like Windows null sinks: %s', (command) => {
+    expect(findProjectOutputDestructiveCommandViolation(toolUse('Bash', { command }), 'linux'))
+      .toMatchObject({ matchedOperation: 'shell output truncation inside the managed output directory' });
+  });
+
+  it.each([
+    'echo replace>index.html',
+    'echo replace 2>&1 > index.html',
+    'echo replace 2>&1>index.html',
+    'echo replace 2>$null > index.html',
+    'echo replace >$null.html',
+    'echo replace >NUL.html',
+    "echo replace >'$null'",
+    'echo replace >&output.html',
+  ])('still blocks file truncation after diagnostic redirection: %s', (command) => {
+    expect(findProjectOutputDestructiveCommandViolation(toolUse('Bash', { command })))
+      .toMatchObject({ matchedOperation: 'shell output truncation inside the managed output directory' });
+  });
+
+  it('allows the recorded Playwright path check with a quoted arrow', () => {
+    const command = String.raw`$paths = @("source\node_modules\playwright","source\node_modules\playwright-core","$env:LOCALAPPDATA\ms-playwright"); foreach ($p in $paths) { "$p => $(Test-Path $p)" }; echo "--- global npm root ---"; if (Test-Path source\node_modules) { Get-ChildItem source\node_modules -Filter "playwright*" -Directory | Select-Object Name }`;
+    expect(findProjectOutputDestructiveCommandViolation(toolUse('bash', { command }), 'win32')).toBeNull();
+  });
+
+  it.each([
+    ['win32', 'Write-Output "path => exists"'],
+    ['win32', "Write-Output 'path > exists'"],
+    ['win32', 'Write-Output "say `"path > exists`""'],
+    ['win32', "Write-Output 'it''s > here'"],
+    ['win32', 'Write-Output path`>exists'],
+    ['win32', 'Write-Output @"\nA "quoted > example"\n"@'],
+    ['win32', "Write-Output @'\nA 'quoted > example'\n'@"],
+    ['win32', 'Write-Output "$(Write-Output \'inner > text\') => result"'],
+    ['linux', 'printf "%s" "path => exists"'],
+    ['linux', "printf '%s' 'path > exists'"],
+    ['linux', String.raw`printf '%s' "say \"path > exists\""`],
+    ['linux', String.raw`echo path\>exists`],
+    ['linux', 'printf "%s" "$(printf \'inner > text\') => result"'],
+    ['linux', 'printf "%s" "`printf \'inner > text\'` => result"'],
+    ['linux', "echo bash -c 'path > exists'"],
+    ['linux', "bash -c 'printf \"path > exists\"'"],
+  ] as const)('allows literal greater-than text on %s: %s', (platform, command) => {
+    expect(findProjectOutputDestructiveCommandViolation(toolUse('bash', { command }), platform)).toBeNull();
+  });
+
+  it.each([
+    ['win32', 'Write-Output "path => exists" > "index.html"'],
+    ['win32', 'Write-Output "$(Write-Output x > index.html)"'],
+    ['win32', 'Write-Output "$(Write-Output (Get-Date) > index.html)"'],
+    ['win32', 'Write-Output @"\n$(Write-Output x > index.html)\n"@'],
+    ['win32', "pwsh -Command 'Write-Output x > index.html'"],
+    ['win32', "Write-Output 'it''s > here'; Write-Output x > index.html"],
+    ['linux', 'printf "%s" "path => exists" > "index.html"'],
+    ['linux', 'echo "$(printf x > index.html)"'],
+    ['linux', 'echo "`printf x > index.html`"'],
+    ['linux', "bash -c 'printf x > index.html'"],
+    ['linux', '"bash" -c "printf x > index.html"'],
+    ['linux', "env bash -lc 'printf x > index.html'"],
+    ['win32', '& "pwsh.exe" -NoProfile -Command "Write-Output x > index.html"'],
+    ['linux', String.raw`echo "safe \"quote\"" >index.html`],
+  ] as const)('still detects executable redirection on %s: %s', (platform, command) => {
+    expect(findProjectOutputDestructiveCommandViolation(toolUse('bash', { command }), platform))
+      .toMatchObject({ matchedOperation: 'shell output truncation inside the managed output directory' });
+  });
+
   it('ignores non-tool events and commands without shell input', () => {
     expect(findProjectOutputDestructiveCommandViolation(
       { type: 'tool_result', content: 'git clean' },

@@ -1897,6 +1897,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
  if (blankTask) {
    return (
      <TaskDraftView
+        key={blankTask.sourcePath}
         workspaceName={blankTaskTarget?.targetWorkspaceId
           ? blankTaskTarget.workspaceName
             || ((workspaceContext?.workspaceId === blankTaskTarget.targetWorkspaceId ? workspaceContext?.workspaceName : null) || t('entry.navTeamSection'))

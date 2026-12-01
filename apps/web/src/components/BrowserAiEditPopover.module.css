@@ -1,0 +1,53 @@
+.selection {
+  position: absolute;
+  z-index: 1;
+  outline: 2px solid var(--accent-strong);
+  pointer-events: none;
+}
+
+.popover {
+  position: absolute;
+  z-index: 2;
+  inset: 12px 12px auto auto;
+  display: grid;
+  gap: 8px;
+  width: min(320px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.header .close {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+
+.target {
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popover textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+}
+
+.actions { display: flex; justify-content: flex-end; }
+.error { color: var(--text-muted); }

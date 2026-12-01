@@ -373,7 +373,7 @@ describe('DesignsTab select mode', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
     fireEvent.click(
       within(screen.getByRole('alertdialog')).getByRole('button', {
-        name: 'Delete selected',
+        name: 'Delete',
       }),
     );
 
@@ -383,7 +383,7 @@ describe('DesignsTab select mode', () => {
     expect(onDelete).toHaveBeenNthCalledWith(1, 'project-1');
     expect(onDelete).toHaveBeenNthCalledWith(2, 'project-2');
     expect(screen.getByRole('status').textContent).toContain(
-      '2 project(s) deleted successfully.',
+      '2 task(s) deleted successfully.',
     );
     expect(screen.queryByText('2 selected')).toBeNull();
   });
@@ -404,7 +404,7 @@ describe('DesignsTab select mode', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
       fireEvent.click(
         within(screen.getByRole('alertdialog')).getByRole('button', {
-          name: 'Delete selected',
+          name: 'Delete',
         }),
       );
       await flushDelete();
@@ -425,7 +425,7 @@ describe('DesignsTab select mode', () => {
 
       await deleteSelectedProject();
       expect(screen.getByRole('status').textContent).toContain(
-        '1 project(s) deleted successfully.',
+        '1 task(s) deleted successfully.',
       );
 
       act(() => {
@@ -437,7 +437,7 @@ describe('DesignsTab select mode', () => {
         vi.advanceTimersByTime(1000);
       });
       expect(screen.getByRole('status').textContent).toContain(
-        '1 project(s) deleted successfully.',
+        '1 task(s) deleted successfully.',
       );
 
       act(() => {

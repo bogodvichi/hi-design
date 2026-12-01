@@ -121,6 +121,23 @@
   gap: 4px;
 }
 
+.activityNotice {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.activityNotice > svg {
+  align-self: center;
+  flex: 0 0 14px;
+  color: var(--amber);
+}
+
 .activityActions {
   --activity-icon-size: 14px;
   --activity-label-gap: 6px;

@@ -2115,11 +2115,10 @@
   color: var(--text-muted);
 }
 
-.plugin-share-confirm__panel {
-  max-width: 720px;
-}
-.plugin-share-confirm .plugin-details-modal__foot {
-  padding: 16px 24px 22px;
+.plugin-share-confirm__details {
+  margin-top: 12px;
+  color: var(--text-muted);
+  font-size: 13px;
 }
 .plugin-share-confirm__steps {
   margin: 12px 0 0;
@@ -2133,7 +2132,7 @@
 }
 .plugin-share-confirm__facts {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   margin: 0;
 }
@@ -2163,11 +2162,6 @@
   font-size: 12px;
 }
 
-@media (max-width: 640px) {
-  .plugin-share-confirm__facts {
-    grid-template-columns: 1fr;
-  }
-}
 
 /* Plugin info pane — adapter for embedding the manifest-driven meta
    sections inside narrow contexts (PreviewModal sidebar, design-system
