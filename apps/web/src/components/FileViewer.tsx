@@ -15954,11 +15954,12 @@ async function openReviewListModal() {
   const setPagePilotDirty = useCallback((dirty: boolean) => { pagePilotDirtyRef.current = dirty; }, []);
   const setPagePilotSaving = useCallback((saving: boolean) => { pagePilotSavingRef.current = saving; }, []);
   const pilotStylesheetPaths = useRef(new Set<string>());
+  const pagePilotSourcePath = pagePilot?.vue?.entryFile ?? file.name;
   const loadPagePilotStylesheets = useCallback(async (refs: string[], signal: AbortSignal) => {
     const paths = new Map<string, string[]>();
     for (const href of refs) {
       const rootRelative = href.startsWith('/') && !href.startsWith('//');
-      const path = rootRelative ? resolveProjectRelativePath('', href.slice(1)) : resolveProjectRelativePath(file.name, href);
+      const path = rootRelative ? resolveProjectRelativePath('', href.slice(1)) : resolveProjectRelativePath(pagePilotSourcePath, href);
       if (path && /\.css$/i.test(path) && (!rootRelative || projectFilePathSet?.has(path))) {
         const hrefs = paths.get(path);
         if (hrefs) hrefs.push(href); else paths.set(path, [href]);
@@ -15972,12 +15973,12 @@ async function openReviewListModal() {
       for (const sheet of stylesheets) pilotStylesheetPaths.current.add(sheet.filePath);
     }
     return stylesheets;
-  }, [projectId, file.name, projectFilePathSet, workspaceContext]);
+  }, [projectId, pagePilotSourcePath, projectFilePathSet, workspaceContext]);
   const preparePagePilotPreview = useCallback((markup: string, stylesheets: ReadonlyMap<string, string>) =>
-    inlineRelativeAssets(markup, projectId, file.name, projectFilePathSet, workspaceContext, {
+    inlineRelativeAssets(markup, projectId, pagePilotSourcePath, projectFilePathSet, workspaceContext, {
       preserveSemantics: true, stylesheets,
     }),
-  [projectId, file.name, projectFilePathSet, workspaceContext]);
+  [projectId, pagePilotSourcePath, projectFilePathSet, workspaceContext]);
   useEffect(() => {
     if (pagePilot && pagePilot.identity !== currentSourceIdentity) {
       pagePilotDirtyRef.current = false;
@@ -16028,7 +16029,14 @@ async function openReviewListModal() {
       }
       const hasVueEntry = /<script\b(?=[^>]*\btype\s*=\s*["']module["'])(?=[^>]*\bsrc\s*=\s*["'][^"']+\.(?:ts|js)["'])[^>]*>/i.test(baseline)
         && (projectFilePathSet === null || [...projectFilePathSet].some(path => /\.vue$/i.test(path)));
-      const vue = hasVueEntry ? await fetchPagePilotVue(projectId, file.name, workspaceContext) : null;
+      const appShell = /<div\b[^>]*\sid\s*=\s*["'](?:app|root)["'][^>]*>\s*<\/div\s*>/i.test(baseline)
+        && /<script\b/i.test(baseline);
+      const lightweight = hasVueEntry ? await fetchPagePilotVue(projectId, file.name, workspaceContext).catch(() => null) : null;
+      if (currentSourceIdentityRef.current !== identity) return;
+      // The build route resolves the authored entry from a registered output.
+      const vue = lightweight ?? (hasVueEntry || appShell
+        ? await fetchPagePilotVue(projectId, file.name, workspaceContext, { build: true })
+        : null);
       if (currentSourceIdentityRef.current !== identity) return;
       pilotStylesheetPaths.current = new Set([
         ...vue?.stylesheets.map(sheet => sheet.filePath) ?? [],
@@ -16057,7 +16065,7 @@ async function openReviewListModal() {
     const identity = pagePilot?.identity;
     const isPage = targetPath === file.name;
     if (!identity || currentSourceIdentityRef.current !== identity || viewerOnly || isTeamGuest || streaming
-      || (!isPage && !pilotStylesheetPaths.current.has(targetPath))) {
+      || (!isPage && targetPath !== pagePilotSourcePath && !pilotStylesheetPaths.current.has(targetPath))) {
       return t('pagePilot.saveFailed');
     }
     const [textPatch, parentVersionId] = await Promise.all([
@@ -16866,7 +16874,7 @@ async function openReviewListModal() {
       <div className="viewer-body" ref={previewBodyRef}>
         {pagePilot?.identity === currentSourceIdentity ? (
           <Suspense fallback={<FileViewerLoading />}>
-            <PageEditPilot key={pagePilot.identity} source={pagePilot.source} vue={pagePilot.vue} fileName={file.name}
+            <PageEditPilot key={pagePilot.identity} source={pagePilot.source} vue={pagePilot.vue} fileName={pagePilotSourcePath}
               active={workspaceActive && !pagePilotDiscardOpen} baseHref={latestSrcDocPreviewBaseHref}
               viewportWidth={pagePilot.width} viewportHeight={pagePilot.height}
               preparePreview={preparePagePilotPreview} loadStylesheets={loadPagePilotStylesheets} onSave={savePagePilot}

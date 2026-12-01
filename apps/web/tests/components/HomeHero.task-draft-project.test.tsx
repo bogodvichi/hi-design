@@ -1,0 +1,186 @@
+// @vitest-environment jsdom
+
+import type { WorkspaceDirectoryItem } from '@open-design/contracts';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../src/components/home-hero/PlaceholderCarousel', () => ({
+  PlaceholderCarousel: () => null,
+}));
+
+import { HomeHero } from '../../src/components/HomeHero';
+import { I18nProvider } from '../../src/i18n';
+
+const HOME_FOLDER_CONTEXT_KEY = 'od:home-folder-context';
+
+const TEAM_WORKSPACES: WorkspaceDirectoryItem[] = [
+  {
+    workspaceId: 'team-a',
+    workspaceName: 'Team A',
+    workspaceType: 'team',
+    workspaceMemberId: 'member-a',
+    role: 'owner',
+    memberStatus: 'active',
+    lifecycleState: 'active',
+  },
+  {
+    workspaceId: 'team-b',
+    workspaceName: 'Team B',
+    workspaceType: 'team',
+    workspaceMemberId: 'member-b',
+    role: 'owner',
+    memberStatus: 'active',
+    lifecycleState: 'active',
+  },
+];
+
+function gitRefsResponse(id: string, repository: string, branch: string): Response {
+  return Response.json({
+    code: 0,
+    data: {
+      git_refs: [{
+        id,
+        git_url: repository,
+        git_branch_name: branch,
+      }],
+    },
+  });
+}
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+describe('HomeHero task draft project switching', () => {
+  it('loads Git repositories for the explicitly selected project and keeps a cleared selection cleared', async () => {
+    let resolveTeamB!: (response: Response) => void;
+    const teamBResponse = new Promise<Response>((resolve) => {
+      resolveTeamB = resolve;
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
+      if (url === '/api/hdw/api/team/team-a/git-refs') {
+        return gitRefsResponse(
+          'cc12433b-cbcf-4617-b4c0-fd11484eff7e',
+          'https://example.com/team/a.git',
+          'team-a-main',
+        );
+      }
+      if (url === '/api/hdw/api/team/team-b/git-refs') {
+        return teamBResponse;
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onChangeDefaultGitBranch = vi.fn();
+    const props = {
+      taskDraft: true,
+      prompt: '',
+      onPromptChange: () => undefined,
+      onSubmit: () => undefined,
+      activePluginTitle: null,
+      activeChipId: null,
+      onClearActivePlugin: () => undefined,
+      pluginOptions: [],
+      pluginsLoading: false,
+      pendingPluginId: null,
+      pendingChipId: null,
+      onPickPlugin: () => undefined,
+      onPickChip: () => undefined,
+      contextItemCount: 0,
+      error: null,
+      taskDraftWorkspaceId: 'team-a',
+      defaultSelectedProject: {
+        workspaceId: 'team-a',
+        workspaceName: 'Team A',
+      },
+      teamWorkspaceItems: TEAM_WORKSPACES,
+      onChangeDefaultGitBranch,
+    } satisfies React.ComponentProps<typeof HomeHero>;
+    const { rerender } = render(
+      <I18nProvider initial="zh-CN">
+        <HomeHero {...props} />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('git-branch-trigger'));
+    expect(await screen.findByText('team-a-main')).toBeTruthy();
+
+    await act(async () => {
+      localStorage.setItem(HOME_FOLDER_CONTEXT_KEY, JSON.stringify({
+        workspaceId: 'team-b',
+        workspaceName: 'Team B',
+      }));
+      window.dispatchEvent(new Event('od:folder-context-changed'));
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/hdw/api/team/team-b/git-refs',
+      expect.anything(),
+    );
+    expect(screen.queryByText('team-a-main')).toBeNull();
+    expect(screen.getByText('仓库加载中')).toBeTruthy();
+    expect(onChangeDefaultGitBranch).toHaveBeenCalledTimes(1);
+    expect(onChangeDefaultGitBranch).toHaveBeenLastCalledWith(null);
+
+    await act(async () => {
+      resolveTeamB(gitRefsResponse(
+        '81d1720d-4a76-466f-bb3a-19fa36b1eb21',
+        'https://example.com/team/b.git',
+        'team-b-main',
+      ));
+    });
+    await waitFor(() => expect(screen.getByText('team-b-main')).toBeTruthy());
+
+    await act(async () => {
+      localStorage.setItem(HOME_FOLDER_CONTEXT_KEY, JSON.stringify({
+        workspaceId: 'team-b',
+        workspaceName: 'Team B',
+        folderId: 'folder-b',
+        folderPath: 'Team B / Folder B',
+      }));
+      window.dispatchEvent(new Event('od:folder-context-changed'));
+    });
+
+    expect(onChangeDefaultGitBranch).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('team-b-main')).toBeTruthy();
+
+    await act(async () => {
+      localStorage.removeItem(HOME_FOLDER_CONTEXT_KEY);
+      window.dispatchEvent(new Event('od:folder-context-changed'));
+    });
+
+    expect(screen.queryByText('team-b-main')).toBeNull();
+    expect(onChangeDefaultGitBranch).toHaveBeenCalledTimes(2);
+    expect(onChangeDefaultGitBranch).toHaveBeenLastCalledWith(null);
+
+    rerender(
+      <I18nProvider initial="zh-CN">
+        <HomeHero
+          {...props}
+          defaultSelectedProject={{
+            workspaceId: 'team-a',
+            workspaceName: 'Team A refreshed',
+          }}
+        />
+      </I18nProvider>,
+    );
+
+    expect(screen.queryByText('team-a-main')).toBeNull();
+    expect(screen.queryByText('team-b-main')).toBeNull();
+    expect(onChangeDefaultGitBranch).toHaveBeenCalledTimes(2);
+  });
+});

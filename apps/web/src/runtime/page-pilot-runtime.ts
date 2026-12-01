@@ -210,7 +210,7 @@ function runPilot(
     if (candidate instanceof Text && candidate.data.trim() === original.trim()) return candidate;
     const sameText = (node: Node): node is Text => node instanceof Text && node.data.trim() === original.trim();
     const matches = [...el.childNodes].filter(sameText);
-    if (matches.length === 0 && tag === 'el-button') {
+    if (matches.length === 0 && (tag === 'el-button' || tag === 'h-button')) {
       // HUI renders a plain Vue button label inside an unmarked slot span.
       // Never search through a separately mapped child or pick an ambiguous match.
       for (const span of el.children) {

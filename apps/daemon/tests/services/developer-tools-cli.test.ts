@@ -30,5 +30,13 @@ it('forwards launch argv and explicit workspace identity to the same API as the 
       body: JSON.stringify({ action: 'start', config }),
     }));
     expect(JSON.parse(output.mock.calls[0]![0]).status.preview.state).toBe('running');
+    const recipe = { cwd: 'source', buildCommand: 'pnpm export', verifyCommand: 'pnpm test:export' };
+    const recipeFile = path.join(root, 'recipe.json');
+    await writeFile(recipeFile, '\uFEFF' + JSON.stringify(recipe));
+    await runDeveloperToolsCli(['build-complete', '--build-id', 'build', '--file', 'review.html', '--task', 'task',
+      '--conversation', 'conversation', '--recipe-file', recipeFile], async () => 'http://127.0.0.1:1234');
+    expect(request).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({
+      body: JSON.stringify({ action: 'build-complete', file: 'review.html', buildId: 'build', recipe }),
+    }));
   } finally { await rm(root, { recursive: true, force: true }); }
 });

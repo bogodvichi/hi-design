@@ -1,0 +1,26 @@
+.list {
+  display: grid;
+  gap: 8px;
+  margin: 0 16px 8px;
+}
+
+.card {
+  display: grid;
+  gap: 8px;
+}
+
+.card p,
+.list > p {
+  margin: 0;
+}
+
+.path {
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}

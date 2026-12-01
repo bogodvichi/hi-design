@@ -8,7 +8,7 @@
  * survives reload / history review (regression: #3083 review).
  */
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { AssistantMessage } from '../../src/components/AssistantMessage';
@@ -99,4 +99,33 @@ it('does not show a completed run when its final read was automatically denied',
   render(<AssistantMessage message={message} streaming={false} projectId="p1" onFeedback={vi.fn()} />);
   expect(screen.getByText('Incomplete · Tool access blocked')).toBeTruthy();
   expect(screen.getByTestId('task-activity-toggle').getAttribute('data-run-state')).toBe('incomplete');
+});
+
+it('offers a BYOK OpenCode recovery action for a permission-blocked local CLI run', () => {
+  const onUseByok = vi.fn();
+  const message = {
+    ...failedMessage(),
+    content: 'Now let me read the manifest and other key references in parallel.',
+    runStatus: 'succeeded',
+    events: [
+      { kind: 'tool_use', id: 'read-manifest', name: 'read', input: { filePath: '/knowledge/manifest.yaml' } },
+      { kind: 'tool_result', toolUseId: 'read-manifest', isError: true, content: 'The user rejected permission to use this specific tool call.' },
+      { kind: 'text', text: 'Now let me read the manifest and other key references in parallel.' },
+    ],
+  } as ChatMessage;
+  render(
+    <AssistantMessage
+      message={message}
+      streaming={false}
+      projectId="p1"
+      showPermissionRecoveryHint
+      onUseByokForPermissionRecovery={onUseByok}
+      onFeedback={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText('Use API · BYOK to retry through OpenCode with task-file access.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Use API · BYOK' }));
+  expect(onUseByok).toHaveBeenCalledTimes(1);
+  expect(onUseByok).toHaveBeenCalledWith(message);
 });

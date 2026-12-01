@@ -2497,10 +2497,15 @@ export async function fetchProjectFilePreview(
 
 export async function fetchPagePilotVue(
   projectId: string, file: string, workspaceContext?: WorkspaceCollabContext | null,
+  options?: { build?: boolean; signal?: AbortSignal },
 ): Promise<import('@open-design/contracts').PagePilotVuePreview | null> {
-  const query = new URLSearchParams({ file });
-  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/page-pilot/vue?${query}`, {
-    cache: 'no-store', headers: workspaceContext ? workspaceProjectHeaders(workspaceContext) : undefined,
+  const url = `/api/projects/${encodeURIComponent(projectId)}/page-pilot/vue`;
+  const headers = workspaceContext ? workspaceProjectHeaders(workspaceContext) : {};
+  const body: import('@open-design/contracts').PagePilotVueBuildRequest = { file };
+  const response = await fetch(options?.build ? url : `${url}?${new URLSearchParams(body)}`, {
+    cache: 'no-store', signal: options?.signal, ...(options?.build
+      ? { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      : { headers }),
   });
   if (!response.ok) throw new Error('Vue preview unavailable');
   return response.json();

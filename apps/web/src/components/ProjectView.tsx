@@ -3060,6 +3060,10 @@ export function ProjectView({
   const recoveredArtifactMessagesRef = useRef<Set<string>>(new Set());
   const messagesRef = useRef<ChatMessage[]>([]);
   const startingQueuedChatSendIdRef = useRef<string | null>(null);
+  const byokPermissionRetryRef = useRef<{
+    conversationId: string;
+    failedAssistant: ChatMessage;
+  } | null>(null);
   const [queuedAutoStartTick, setQueuedAutoStartTick] = useState(0);
   // We auto-save the most recent artifact to the project folder. Track the
   // last name we persisted so re-renders during streaming don't spawn
@@ -3736,7 +3740,7 @@ export function ProjectView({
 
     // A Git selection is activated during the run, but the project detail
     // snapshot was fetched before activation. Refresh it once the run settles
-    // so the composer can expose the managed Pull/MR actions.
+    // so the composer can expose the managed linked-branch actions.
     if (currentProject.metadata?.defaultGitBranch?.worktreeState !== 'active') {
       void projectDetail.refresh().catch(() => {});
     }
@@ -9389,6 +9393,40 @@ const coalescedCoverRefresh = useCoalescedCallback(
     [currentConversationActionDisabled, handleSend, messages],
   );
 
+  const handleSwitchToByokForPermissionRecovery = useCallback(
+    (failedAssistant: ChatMessage) => {
+      setError(null);
+      if (byokPreflightBlockReason(config)) {
+        onOpenSettings('execution');
+        return;
+      }
+      if (!activeConversationId) return;
+      byokPermissionRetryRef.current = {
+        conversationId: activeConversationId,
+        failedAssistant,
+      };
+      onModeChange('api');
+    },
+    [activeConversationId, config, onModeChange, onOpenSettings],
+  );
+
+  useEffect(() => {
+    const pending = byokPermissionRetryRef.current;
+    if (!pending || config.mode !== 'api') return;
+    if (pending.conversationId !== activeConversationId) {
+      byokPermissionRetryRef.current = null;
+      return;
+    }
+    if (currentConversationActionDisabled) return;
+    byokPermissionRetryRef.current = null;
+    handleRetry(pending.failedAssistant, 'switch_runtime_retry');
+  }, [
+    activeConversationId,
+    config.mode,
+    currentConversationActionDisabled,
+    handleRetry,
+  ]);
+
   // "Switch to AMR & retry" crosses the Settings route, which intentionally
   // unmounts this ProjectView. Arm the exact failed turn in App before any
   // config or navigation write; a fresh ProjectView may consume it only after
@@ -11924,6 +11962,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 setError(null);
                 onModeChange('daemon');
               }}
+              showByokPermissionRecoveryAction={
+                config.mode === 'daemon' && daemonLive
+              }
+              onSwitchToByokForPermissionRecovery={handleSwitchToByokForPermissionRecovery}
               onOpenAmrSettings={onOpenAmrSettings}
               onSwitchToAmrAndRetry={handleSwitchToAmrAndRetry}
               onLaunchAntigravityOauth={handleLaunchAntigravityOauth}

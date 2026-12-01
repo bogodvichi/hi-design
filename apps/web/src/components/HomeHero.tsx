@@ -133,6 +133,57 @@ import {
 
 const HOME_FOLDER_CONTEXT_KEY = 'od:home-folder-context';
 
+interface HomeFolderWorkspaceSelection {
+  workspaceId: string | null;
+  workspaceName: string | null;
+  explicit: boolean;
+}
+
+function readStoredHomeFolderWorkspace(): HomeFolderWorkspaceSelection | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as {
+      workspaceId?: unknown;
+      workspaceName?: unknown;
+    };
+    return {
+      workspaceId: typeof parsed.workspaceId === 'string'
+        ? parsed.workspaceId.trim() || null
+        : null,
+      workspaceName: typeof parsed.workspaceName === 'string'
+        ? parsed.workspaceName.trim() || null
+        : null,
+      explicit: true,
+    };
+  } catch {
+    return { workspaceId: null, workspaceName: null, explicit: true };
+  }
+}
+
+function fallbackHomeFolderWorkspace(
+  defaultSelectedProject: Props['defaultSelectedProject'],
+  workspaceContext: WorkspaceCollabContext | null,
+): HomeFolderWorkspaceSelection {
+  const defaultWorkspaceId = defaultSelectedProject?.workspaceId?.trim() || null;
+  if (defaultWorkspaceId) {
+    return {
+      workspaceId: defaultWorkspaceId,
+      workspaceName: defaultSelectedProject?.workspaceName?.trim() || null,
+      explicit: false,
+    };
+  }
+  const contextWorkspaceId = workspaceContext?.workspaceId?.trim() || null;
+  return {
+    workspaceId: contextWorkspaceId,
+    workspaceName: contextWorkspaceId
+      ? workspaceContext?.workspaceName?.trim() || null
+      : null,
+    explicit: false,
+  };
+}
+
 export interface HomeHeroSubmitHandler {
   (): void;
 }
@@ -528,8 +579,21 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   // The Home project picker writes the chosen team to `od:home-folder-context`;
   // git refs are per-team, so the branch panel reads that id (falling back to
   // the current workspace) the same way the working-dir picker does.
-  const [homeFolderWorkspaceId, setHomeFolderWorkspaceId] = useState<string | null>(null);
-  const [homeFolderWorkspaceName, setHomeFolderWorkspaceName] = useState<string | null>(null);
+  const [initialHomeFolderWorkspace] = useState(() => (
+    readStoredHomeFolderWorkspace()
+    ?? fallbackHomeFolderWorkspace(defaultSelectedProject, workspaceContext)
+  ));
+  const [homeFolderWorkspaceId, setHomeFolderWorkspaceId] = useState<string | null>(
+    initialHomeFolderWorkspace.workspaceId,
+  );
+  const [homeFolderWorkspaceName, setHomeFolderWorkspaceName] = useState<string | null>(
+    initialHomeFolderWorkspace.workspaceName,
+  );
+  const homeFolderSelectionExplicitRef = useRef(initialHomeFolderWorkspace.explicit);
+  const repositoryScopeKey = homeFolderWorkspaceId
+    ? `workspace:${homeFolderWorkspaceId}`
+    : 'shared';
+  const previousRepositoryScopeRef = useRef(repositoryScopeKey);
   const selectedProjectIsTeam = Boolean(
     homeFolderWorkspaceId
     && teamWorkspaceItems.some((item) => item.workspaceId === homeFolderWorkspaceId),
@@ -543,45 +607,39 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       ? workspaceContext
       : null;
   useEffect(() => {
-    function syncHomeFolderWorkspace() {
-      if (taskDraft) {
-        setHomeFolderWorkspaceId(
-          defaultSelectedProject?.workspaceId?.trim() || workspaceContext?.workspaceId || null,
-        );
-        setHomeFolderWorkspaceName(
-          defaultSelectedProject?.workspaceName?.trim()
-          || workspaceContext?.workspaceName?.trim()
-          || null,
-        );
+    function syncHomeFolderWorkspace(forceExplicit = false) {
+      const stored = readStoredHomeFolderWorkspace();
+      if (stored) {
+        homeFolderSelectionExplicitRef.current = true;
+        setHomeFolderWorkspaceId(stored.workspaceId);
+        setHomeFolderWorkspaceName(stored.workspaceName);
         return;
       }
-      try {
-        const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
-        const parsed = raw
-          ? JSON.parse(raw) as { workspaceId?: string; workspaceName?: string }
-          : null;
-        const nextWorkspaceId = parsed?.workspaceId?.trim()
-          || workspaceContext?.workspaceId
-          || null;
-        setHomeFolderWorkspaceId(nextWorkspaceId);
-        setHomeFolderWorkspaceName(
-          parsed?.workspaceName?.trim()
-          || (nextWorkspaceId === workspaceContext?.workspaceId
-            ? workspaceContext?.workspaceName?.trim()
-            : null)
-          || null,
-        );
-      } catch {
-        setHomeFolderWorkspaceId(workspaceContext?.workspaceId || null);
-        setHomeFolderWorkspaceName(workspaceContext?.workspaceName?.trim() || null);
+      if (forceExplicit) {
+        homeFolderSelectionExplicitRef.current = true;
       }
+      if (homeFolderSelectionExplicitRef.current) {
+        setHomeFolderWorkspaceId(null);
+        setHomeFolderWorkspaceName(null);
+        return;
+      }
+      const fallback = fallbackHomeFolderWorkspace(defaultSelectedProject, workspaceContext);
+      setHomeFolderWorkspaceId(fallback.workspaceId);
+      setHomeFolderWorkspaceName(fallback.workspaceName);
+    }
+    function onStorage(event: StorageEvent) {
+      if (event.key !== HOME_FOLDER_CONTEXT_KEY) return;
+      syncHomeFolderWorkspace(true);
+    }
+    function onFolderContextChanged() {
+      syncHomeFolderWorkspace(true);
     }
     syncHomeFolderWorkspace();
-    window.addEventListener('storage', syncHomeFolderWorkspace);
-    window.addEventListener('od:folder-context-changed', syncHomeFolderWorkspace);
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('od:folder-context-changed', onFolderContextChanged);
     return () => {
-      window.removeEventListener('storage', syncHomeFolderWorkspace);
-      window.removeEventListener('od:folder-context-changed', syncHomeFolderWorkspace);
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('od:folder-context-changed', onFolderContextChanged);
     };
   }, [
     taskDraft,
@@ -591,6 +649,11 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     defaultSelectedProject?.workspaceName,
   ]);
   useEffect(() => {
+    if (previousRepositoryScopeRef.current === repositoryScopeKey) return;
+    previousRepositoryScopeRef.current = repositoryScopeKey;
+    onChangeDefaultGitBranch?.(null);
+  }, [onChangeDefaultGitBranch, repositoryScopeKey]);
+  useEffect(() => {
     function onWorkspaceDeleted(event: Event) {
       const deletedId = (event as CustomEvent<{ workspaceId?: string }>).detail?.workspaceId;
       if (!deletedId) return;
@@ -598,6 +661,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
         deletedId !== homeFolderWorkspaceId
         && deletedId !== defaultSelectedProject?.workspaceId
       ) return;
+      homeFolderSelectionExplicitRef.current = true;
       setHomeFolderWorkspaceId(null);
       setHomeFolderWorkspaceName(null);
     }

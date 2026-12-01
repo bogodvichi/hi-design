@@ -7,6 +7,7 @@ import { createDeveloperToolsService } from '../../src/services/developer-tools.
 import { developmentDependencyFailure, developmentRunIsReady } from '../../src/services/development-run.js';
 import { installProjectPnpmDependencies } from '../../src/services/developer-pnpm.js';
 import { developerToolsPrompt } from '../../src/prompts/developer-tools.js';
+import { renderDevelopmentContract } from '../../src/prompts/development-contract.js';
 import { createServer } from 'node:http';
 
 it('connects a Skill-started local service without taking ownership or restarting/killing it', async () => {
@@ -124,6 +125,12 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(preview).toContain('{port}');
   expect(preview).toContain('start --config-file');
   expect(build).toContain('file://');
+  for (const instructions of [build,
+    developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' }),
+    renderDevelopmentContract(input),
+  ]) {
+    expect(instructions).toContain('sandbox="allow-scripts allow-downloads"');
+  }
   expect(build).toContain('Vue 已挂载');
   expect(build).toContain('run-logged --json --');
   expect(build).toContain('2>&1');

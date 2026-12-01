@@ -256,7 +256,6 @@ const PROJECT_STRING_FLAGS = new Set([
   'pending-prompt', 'project', 'conversation', 'message', 'prompt',
   'prompt-file', 'task-execution', 'path', 'dir', 'as', 'url',
   'client-request-id', 'description',
-  'token-file',
   'agent', 'model', 'service-tier', 'snapshot-id', 'inputs', 'grant-caps', 'editor',
   'title', 'label', 'against', 'seed-from', 'fork-after', 'mode',
   'source',
@@ -269,7 +268,7 @@ const PROJECT_RESOURCE_STRING_FLAGS = new Set([
   'skill-member',
 ]);
 const PROJECT_BOOLEAN_FLAGS = new Set([
-  'help', 'h', 'json', 'follow', 'no-skip-discovery', 'save-token',
+  'help', 'h', 'json', 'follow', 'no-skip-discovery',
 ]);
 const WORKSPACE_STRING_FLAGS = new Set([
   'daemon-url', 'workspace', 'view', 'visibility', 'owner', 'project',
@@ -7323,22 +7322,13 @@ async function runProject(args) {
   od project duplicate <id> [--name "<title>"] [--json]
                     Duplicate a project and copy its Design Files.
   od project git pull <id> [--json]
-                    Fetch the task's selected upstream branch.
+                    Fetch the linked branch and refresh Git context without
+                    overwriting task files.
   od project git commit <id> --message "<text>" [--json]
-                    Stage and commit task outputs without pushing.
+                    Integrate the linked branch if needed, then commit task
+                    outputs without pushing.
   od project git push <id> [--json]
-                    Push the committed task branch without creating a merge request.
-  od project git mr <id> --description "<text>" [--json]
-                    Ensure the task branch is pushed and create a merge request.
-                    Optional: --token-file <path|-> [--save-token].
-  od project git token-status <id> [--json]
-                    Show whether a GitLab token is available without printing it.
-  od project git token-set <id> --token-file <path|-> [--json]
-                    Validate and securely save a GitLab access token.
-  od project git token-clear <id> [--json]
-                    Remove the saved token for this GitLab host.
-  od project git mr-check <id> [--json]
-                    Check whether committed task outputs can be merged.
+                    Push the committed HEAD to the linked branch without force.
   od project git commit-message <id> [--json]
                     Draft a commit message from managed output changes.
   od project import <baseDir> [--name "<title>"]
@@ -7398,12 +7388,7 @@ Common options:
         pull: 'pull',
         commit: 'commit',
         push: 'push',
-        mr: 'mr',
-        'mr-check': 'mr-check',
         'commit-message': 'commit-message',
-        'token-status': 'mr-token/status',
-        'token-set': 'mr-token',
-        'token-clear': 'mr-token/clear',
       } as const;
       const actionPath = action && Object.hasOwn(gitActionPaths, action)
         ? gitActionPaths[action as keyof typeof gitActionPaths]
@@ -7417,10 +7402,8 @@ Common options:
         || !gitPath
       ) {
         console.error(
-          'Usage: od project git <pull|commit|push|mr|mr-check|commit-message|token-status|token-set|token-clear> <id>'
+          'Usage: od project git <pull|commit|push|commit-message> <id>'
           + (action === 'commit' ? ' --message "<text>"' : '')
-          + (action === 'mr' ? ' --description "<text>" [--token-file <path|->] [--save-token]' : '')
-          + (action === 'token-set' ? ' --token-file <path|->' : '')
           + ' [--json]',
         );
         process.exit(2);
@@ -7429,31 +7412,12 @@ Common options:
         console.error('Usage: od project git commit <id> --message "<text>" [--json]');
         process.exit(2);
       }
-      if (action === 'mr' && !(typeof flags.description === 'string' && flags.description.trim())) {
-        console.error('Usage: od project git mr <id> --description "<text>" [--token-file <path|->] [--json]');
-        process.exit(2);
-      }
-      let token = '';
-      if (action === 'mr' || action === 'token-set') {
-        token = ((await readFileFlagOrStdin(flags['token-file'])) ?? '').trim();
-        if (action === 'token-set' && !token) {
-          console.error('Usage: od project git token-set <id> --token-file <path|-> [--json]');
-          process.exit(2);
-        }
-      }
       const data = await postJsonToDaemon(
         base,
         gitPath,
         action === 'commit'
           ? { message: String(flags.message).trim() }
-          : action === 'mr'
-            ? {
-                description: String(flags.description).trim(),
-                ...(token ? { token, saveToken: flags['save-token'] === true } : {}),
-              }
-            : action === 'token-set'
-              ? { token }
-            : {},
+          : {},
         workspaceHeaders,
       );
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
@@ -7463,26 +7427,8 @@ Common options:
         console.log(`[project] committed ${data.changedFiles} files at ${data.commit}`);
       } else if (action === 'push') {
         console.log(`[project] pushed ${data.branch} at ${data.commit}`);
-      } else if (action === 'mr-check') {
-        console.log(`[project] MR readiness: ${data.state}`);
       } else if (action === 'commit-message') {
         console.log(data.content);
-      } else if (action === 'token-status' || action === 'token-set' || action === 'token-clear') {
-        console.log(
-          data.configured
-            ? `[project] GitLab token configured (${data.source})`
-            : '[project] GitLab token not configured',
-        );
-      } else {
-        const mergeRequestState = data.mergeRequestCreated
-          ? 'created'
-          : data.mergeRequestUrl
-            ? 'already exists'
-            : 'not confirmed';
-        console.log(
-          `[project] MR ${mergeRequestState} `
-          + `${data.branch} -> ${data.selectedBranch}${data.mergeRequestUrl ? `: ${data.mergeRequestUrl}` : ''}`,
-        );
       }
       return;
     }
@@ -8693,7 +8639,7 @@ async function runFiles(args) {
   od files unbind-dependency <taskId> <id>     Release a binding; keep its staged bytes.
   od files read   <projectId> <relpath>        Stream file bytes to stdout.
   od files preview <taskId> <relpath>          Resolve an authorized preview URL and application transport.
-  od files preview-vue <projectId> <entry.html>
+  od files preview-vue <projectId> <entry.html> [--build]
                                                Compile a Vue preview. Use --json to include source mappings.
   od files write  <projectId> <relpath> [< stdin]
                                                Write content from stdin.
@@ -8835,11 +8781,15 @@ Common options:
     case 'preview-vue': {
       const [id, entry] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
       if (!id || !entry) {
-        console.error('Usage: od files preview-vue <projectId> <entry.html> [--json]');
+        console.error('Usage: od files preview-vue <projectId> <entry.html> [--build] [--json]');
         process.exit(2);
       }
       const query = new URLSearchParams({ file: entry });
-      const resp = await fetch(`${base}/api/projects/${encodeURIComponent(id)}/page-pilot/vue?${query}`, { headers: workspaceHeaders });
+      const url = `${base}/api/projects/${encodeURIComponent(id)}/page-pilot/vue`;
+      const body: import('@open-design/contracts').PagePilotVueBuildRequest = { file: entry };
+      const resp = flags.build
+        ? await fetch(url, { method: 'POST', headers: { ...workspaceHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        : await fetch(`${url}?${query}`, { headers: workspaceHeaders });
       if (!resp.ok) return structuredHttpFailure(resp);
       const data = await resp.json();
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
