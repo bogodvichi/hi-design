@@ -8829,6 +8829,7 @@ function kindIconName(
   if (kind === 'image') return 'image';
   if (kind === 'sketch') return 'pencil';
   if (kind === 'code') return 'file-code';
+  if (kind === 'vue') return 'file-code';
   if (kind === 'text') return 'file';
   return 'file';
 }

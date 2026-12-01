@@ -504,6 +504,7 @@ function chatArtifactIcon(kind: ProjectFile['kind']): IconName {
 
 function chatArtifactShortKind(kind: ProjectFile['kind']): string {
   if (kind === 'html') return 'HTML';
+  if (kind === 'vue') return 'VUE';
   if (kind === 'image') return 'IMG';
   if (kind === 'sketch') return 'SKETCH';
   if (kind === 'video') return 'VIDEO';
@@ -677,6 +678,8 @@ interface Props {
   onOpenSettings?: (section?: SettingsSection) => void;
   showByokRecoveryAction?: boolean;
   onSwitchToLocalCli?: () => void;
+  showByokPermissionRecoveryAction?: boolean;
+  onSwitchToByokForPermissionRecovery?: (failedAssistant: ChatMessage) => void;
   onOpenAmrSettings?: () => void;
   onSwitchToAmrAndRetry?: (failedAssistant: ChatMessage) => void;
   // PR #3157: Antigravity's `agy -p` can't complete OAuth on its own,
@@ -1031,6 +1034,8 @@ export function ChatPane({
   onOpenSettings,
   showByokRecoveryAction = false,
   onSwitchToLocalCli,
+  showByokPermissionRecoveryAction = false,
+  onSwitchToByokForPermissionRecovery,
   onOpenAmrSettings,
   onSwitchToAmrAndRetry,
   onLaunchAntigravityOauth,
@@ -1219,6 +1224,7 @@ export function ChatPane({
     onArtifactShare,
     onForkFromMessage,
     onShareToOpenDesign,
+    onUseByokForPermissionRecovery: onSwitchToByokForPermissionRecovery,
     onNextStepAiOptimize: onContinueBrandEnrichment,
     onNextStepContinueExtraction: onContinueBrandExtraction,
     onNextStepContinueAiExtraction: onContinueBrandAgentExtraction,
@@ -1233,6 +1239,7 @@ export function ChatPane({
     onArtifactShare,
     onForkFromMessage,
     onShareToOpenDesign,
+    onUseByokForPermissionRecovery: onSwitchToByokForPermissionRecovery,
     onNextStepAiOptimize: onContinueBrandEnrichment,
     onNextStepContinueExtraction: onContinueBrandExtraction,
     onNextStepContinueAiExtraction: onContinueBrandAgentExtraction,
@@ -2869,6 +2876,8 @@ export function ChatPane({
                 errorCardOwnerId={errorCardOwnerId}
                 nextUserContentByAssistantId={nextUserContentByAssistantId}
                 assistantCallbacksRef={assistantCallbacksRef}
+                showByokPermissionRecoveryAction={showByokPermissionRecoveryAction}
+                onSwitchToByokForPermissionRecovery={onSwitchToByokForPermissionRecovery}
                 onBrandBrowserAssistConfirm={onBrandBrowserAssistConfirm}
                 onArtifactShare={onArtifactShare}
                 onToolboxAction={handleToolboxAction}
@@ -3279,6 +3288,9 @@ interface AssistantCallbacks {
   onArtifactShare: ((fileName: string) => void) | undefined;
   onForkFromMessage: ((message: ChatMessage) => void) | undefined;
   onShareToOpenDesign: ((assistantMessageId: string) => void) | undefined;
+  onUseByokForPermissionRecovery:
+    | ((failedAssistant: ChatMessage) => void)
+    | undefined;
   onNextStepAiOptimize: (() => void) | undefined;
   onNextStepContinueExtraction: (() => void) | undefined;
   onNextStepContinueAiExtraction: (() => void) | undefined;
@@ -3577,8 +3589,10 @@ function ChatRows({
   activeDesignSystem,
   hasActiveDesignSystem,
   errorCardOwnerId,
+  showByokPermissionRecoveryAction,
   nextUserContentByAssistantId,
   assistantCallbacksRef,
+  onSwitchToByokForPermissionRecovery,
   onBrandBrowserAssistConfirm,
   onArtifactShare,
   onToolboxAction,
@@ -3635,8 +3649,10 @@ function ChatRows({
   activeDesignSystem?: DesignSystemSummary | null;
   hasActiveDesignSystem: boolean;
   errorCardOwnerId: string | null;
+  showByokPermissionRecoveryAction?: boolean;
   nextUserContentByAssistantId: Map<string, string>;
   assistantCallbacksRef: MutableRefObject<AssistantCallbacks>;
+  onSwitchToByokForPermissionRecovery?: (failedAssistant: ChatMessage) => void;
   onBrandBrowserAssistConfirm?: BrandBrowserAssistConfirm;
   onArtifactShare?: (fileName: string) => void;
   onToolboxAction?: (id: DesignToolboxActionId) => void;
@@ -3803,6 +3819,15 @@ function ChatRows({
         showRole={assistantRoleByMessageId.get(m.id) ?? true}
         isLast={m.id === lastAssistantId}
         errorCardOwnerId={errorCardOwnerId}
+        showPermissionRecoveryHint={showByokPermissionRecoveryAction}
+        onUseByokForPermissionRecovery={
+          onSwitchToByokForPermissionRecovery
+            ? (failedAssistant) =>
+                assistantCallbacksRef.current.onUseByokForPermissionRecovery?.(
+                  failedAssistant,
+                )
+            : undefined
+        }
         nextUserContent={nextUserContentByAssistantId.get(m.id)}
         suppressDirectionForms={hasActiveDesignSystem}
         hasDesignSystemContext={hasActiveDesignSystem || !!activeDesignSystem}

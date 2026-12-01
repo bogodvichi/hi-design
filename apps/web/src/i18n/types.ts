@@ -5255,6 +5255,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'assistant.unfinishedLabel': string;
   'assistant.fileWriteIncompleteLabel': string;
   'assistant.permissionIncompleteLabel': string;
+  'assistant.permissionIncompleteByokHint': string;
+  'assistant.permissionIncompleteUseByok': string;
   'assistant.unfinishedSummary': string;
   'assistant.unfinishedMore': string;
   'assistant.continueRemaining': string;

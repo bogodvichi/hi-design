@@ -4581,6 +4581,9 @@ export const zhCN: Dict = {
   "assistant.unfinishedLabel": "已停止，仍有未完成任务",
   "assistant.fileWriteIncompleteLabel": "未完成，文件修改失败",
   "assistant.permissionIncompleteLabel": "未完成，读取权限受阻",
+  "assistant.permissionIncompleteByokHint":
+    "可使用 API · BYOK 通过 OpenCode 重试，并保留任务文件读写权限。",
+  "assistant.permissionIncompleteUseByok": "使用 API · BYOK",
   "assistant.unfinishedSummary": "剩余 {n} 个任务",
   "assistant.unfinishedMore": "还有 {n} 个",
   "assistant.continueRemaining": "继续剩余任务",

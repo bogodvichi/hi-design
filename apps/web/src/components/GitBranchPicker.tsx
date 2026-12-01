@@ -36,10 +36,8 @@ interface Props {
   onPullBranch?: () => void;
   /** Open the commit-only dialog. */
   onOpenCommit?: () => void;
-  /** Push the already-committed task branch without creating an MR. */
+  /** Push the committed detached HEAD to the linked branch. */
   onPush?: () => void;
-  /** Open the merge-request dialog. */
-  onOpenMergeRequest?: () => void;
   /** Submit a prompt to run a local dev service from the runner directory. */
   onStartLocalService?: () => void;
   /**
@@ -333,7 +331,6 @@ export function GitBranchPicker({
   onPullBranch,
   onOpenCommit,
   onPush,
-  onOpenMergeRequest,
   onStartLocalService,
   placement = 'down',
   className,
@@ -342,10 +339,11 @@ export function GitBranchPicker({
   const [open, setOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [repos, setRepos] = useState<GitBranchRepositoryGroup[] | null>(null);
-  const [reposLoading, setReposLoading] = useState(false);
+  const [reposScopeKey, setReposScopeKey] = useState<string | null>(null);
   const [repositoryRequest, setRepositoryRequest] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const repositoryScopeKey = isTeamProject && teamId ? `team:${teamId}` : 'shared';
 
   useEffect(() => {
     if (!open && !actionsOpen) return;
@@ -372,7 +370,6 @@ export function GitBranchPicker({
   // visible while loading or when no options exist so users can create one.
   useEffect(() => {
     const controller = new AbortController();
-    setReposLoading(true);
 
     async function loadRepositories() {
       try {
@@ -390,17 +387,17 @@ export function GitBranchPicker({
         // A missing source is still "no options" in the selection panel;
         // configuration surfaces report load errors separately.
         setRepos(mergeRepositoryGroups(results));
+        setReposScopeKey(repositoryScopeKey);
       } catch {
         if (controller.signal.aborted) return;
         setRepos([]);
-      } finally {
-        if (!controller.signal.aborted) setReposLoading(false);
+        setReposScopeKey(repositoryScopeKey);
       }
     }
 
     void loadRepositories();
     return () => controller.abort();
-  }, [isTeamProject, repositoryRequest, teamId]);
+  }, [isTeamProject, repositoryRequest, repositoryScopeKey, teamId]);
 
   function selectBranch(repo: GitBranchRepositoryGroup, branch: string) {
     const configuredIndex = repo.configuredBranches.indexOf(branch);
@@ -417,7 +414,13 @@ export function GitBranchPicker({
 
   const triggerLabel = value?.branch ?? t('homeGitBranch.trigger');
   const selectedRepositoryKey = value ? repositoryUrlKey(value.repositoryUrl) : null;
-  const reposWithOptions = withSelectedBranchOption(value, repos);
+  // Never let a result from the previous project leak into the current scope,
+  // and do not inject the previous project's bound branch while the new refs
+  // are still loading.
+  const visibleRepos = reposScopeKey === repositoryScopeKey ? repos : null;
+  const reposWithOptions = visibleRepos === null
+    ? null
+    : withSelectedBranchOption(value, visibleRepos);
   const panelOpen = open && !createOpen && !readOnly;
   const actionsPanelOpen = actionsOpen && showGitActions && Boolean(value);
   const triggerControlsActions = readOnly && gitWorkspaceReady
@@ -571,24 +574,6 @@ export function GitBranchPicker({
                     testId="git-branch-push-hint"
                   />
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.item}
-                  data-testid="git-branch-merge-request"
-                  disabled={gitActionsBusy}
-                  onClick={() => {
-                    setActionsOpen(false);
-                    onOpenMergeRequest?.();
-                  }}
-                >
-                  <Icon name="upload" size={14} className={styles.itemIcon} />
-                  <span className={styles.itemLabel}>{t('homeGitBranch.mergeRequest')}</span>
-                  <GitActionHint
-                    hint={t('homeGitBranch.mergeRequestHint')}
-                    testId="git-branch-merge-request-hint"
-                  />
-                </button>
                 <span className={styles.divider} aria-hidden />
                 <button
                   type="button"
@@ -624,7 +609,7 @@ export function GitBranchPicker({
         >
           {!readOnly ? (
             <div className={styles.repoList}>
-              {reposLoading && repos === null ? (
+              {visibleRepos === null ? (
                 <div className={styles.empty}>{t('homeGitBranch.reposLoading')}</div>
               ) : reposWithOptions?.length === 0 ? (
                 <div className={styles.empty}>{t('homeGitBranch.reposEmpty')}</div>

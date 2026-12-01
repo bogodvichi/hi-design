@@ -65,7 +65,6 @@ import {
 import { WorkingDirPicker } from './WorkingDirPicker';
 import { GitBranchPicker } from './GitBranchPicker';
 import { GitCommitDialog } from './GitCommitDialog';
-import { GitMergeRequestDialog } from './GitMergeRequestDialog';
 import {
   DESIGN_TOOLBOX_ACTIONS,
   designToolboxActionBadge,
@@ -90,10 +89,7 @@ import {
 } from '../utils/inlineMentions';
 import { workspaceContextLinkedDir, workspaceContextLinkedDirs } from './workspace-context';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
-import {
-  projectGitTaskBranch,
-  pullProjectGitBranch,
-} from '../state/project-git';
+import { pullProjectGitBranch } from '../state/project-git';
 import { currentWorkspaceAccountGeneration, useWorkspaceContext } from '../collab/useWorkspaceContext';
 import { useProjectCollabContext } from '../collab/collab-context';
 import {
@@ -701,7 +697,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
     const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
     const [commitDialogOpen, setCommitDialogOpen] = useState(false);
-    const [mergeRequestOpen, setMergeRequestOpen] = useState(false);
     const [pullBranchBusy, setPullBranchBusy] = useState(false);
     const composerInputDisabled = inputDisabled || pullBranchBusy;
     const composerSendDisabled = sendDisabled || pullBranchBusy;
@@ -2708,32 +2703,11 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     function submitPushProjectGitBranch() {
       if (!projectId || !gitActionsAvailable) return;
       sendComposedTurn(
-        t('homeGitBranch.pushPrompt', { branch: projectGitTaskBranch(projectId) }),
+        t('homeGitBranch.pushPrompt', { branch: selectedDefaultGitBranch?.branch ?? '' }),
         [],
         [],
         currentRunContextMeta(),
       );
-    }
-
-    function handleOpenProjectGitMergeRequest() {
-      if (!projectId || !gitActionsAvailable) return;
-      setMergeRequestOpen(true);
-    }
-
-    function submitProjectGitMergeRequest({ description }: { description: string }) {
-      if (!projectId || !gitActionsAvailable) return false;
-      const trimmedDescription = description.trim();
-      const prompt = trimmedDescription
-        ? t('homeGitBranch.mergeRequestPrompt', {
-          sourceBranch: projectGitTaskBranch(projectId),
-          targetBranch: selectedDefaultGitBranch?.branch ?? '',
-          description: trimmedDescription,
-        })
-        : t('homeGitBranch.mergeRequestPromptWithoutDescription', {
-          sourceBranch: projectGitTaskBranch(projectId),
-          targetBranch: selectedDefaultGitBranch?.branch ?? '',
-        });
-      return sendComposedTurn(prompt, [], [], currentRunContextMeta());
     }
 
     // Lexical drives every text change through this callback. `present` is the
@@ -3722,7 +3696,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               onPull={() => submitPullSelectedGitBranch()}
               onOpenCommit={handleOpenProjectGitCommit}
               onPush={() => submitPushProjectGitBranch()}
-              onOpenMergeRequest={handleOpenProjectGitMergeRequest}
               onStartLocalService={() => submitStartLocalService()}
               onChange={(value) => void setDefaultGitBranch(value)}
             />
@@ -3749,16 +3722,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             skillId={detailsSkill.id}
             summary={detailsSkill.summary}
             onClose={() => setDetailsSkill(null)}
-          />
-        ) : null}
-        {gitActionsAvailable && projectId && projectMetadata?.defaultGitBranch && mergeRequestOpen ? (
-          <GitMergeRequestDialog
-            projectId={projectId}
-            repositoryUrl={projectMetadata.defaultGitBranch.repositoryUrl}
-            sourceBranch={projectGitTaskBranch(projectId)}
-            targetBranch={projectMetadata.defaultGitBranch.branch}
-            onClose={() => setMergeRequestOpen(false)}
-            onSubmit={submitProjectGitMergeRequest}
           />
         ) : null}
         {gitActionsAvailable && projectId && projectMetadata?.defaultGitBranch && commitDialogOpen ? (

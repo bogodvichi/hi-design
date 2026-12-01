@@ -4413,6 +4413,8 @@ export const en: Dict = {
   'assistant.unfinishedLabel': 'Stopped with unfinished work',
   'assistant.fileWriteIncompleteLabel': 'Incomplete · File change failed',
   'assistant.permissionIncompleteLabel': 'Incomplete · Tool access blocked',
+  'assistant.permissionIncompleteByokHint': 'Use API · BYOK to retry through OpenCode with task-file access.',
+  'assistant.permissionIncompleteUseByok': 'Use API · BYOK',
   'assistant.unfinishedSummary': '{n} task(s) remain',
   'assistant.unfinishedMore': '+{n} more',
   'assistant.continueRemaining': 'Continue remaining tasks',
