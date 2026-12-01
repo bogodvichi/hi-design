@@ -1,14 +1,15 @@
 import { expect, test } from '@/playwright/suite';
-import { ensureRailOpen, openNewProjectModal as openNewProjectModalFromProjects } from '@/playwright/rail';
+import { ensureRailOpen } from '@/playwright/rail';
 import { runErrorCard } from '@/playwright/chat';
 import {
+  openProjectFixture,
   clickDeckNextSlide,
   clickDeckPreviousSlide,
   expectAllProjectFilesActive,
   expectAllProjectFilesInactive,
   openAllProjectFiles,
 } from '@/playwright/workspace';
-import type { Dialog, Locator, Page, Request, Response } from '@playwright/test';
+import type { Locator, Page, Request, Response } from '@playwright/test';
 import { automatedUiScenarios } from '@/playwright/resources';
 import type { UiScenario } from '@/playwright/resources';
 import { T } from '@/timeouts';
@@ -735,10 +736,6 @@ test('[P0] @critical reloading the project keeps the latest conversation selecte
 });
 
 test('[P0] @critical deleting the active conversation selects the remaining conversation in history', async ({ page }) => {
-  page.on('dialog', async (dialog: Dialog) => {
-    await dialog.accept();
-  });
-
   await routeMockAgents(page);
 
   await routeSimpleSuccessfulRun(page, 'conversation-history-delete-run');
@@ -768,6 +765,13 @@ test('[P0] @critical deleting the active conversation selects the remaining conv
   const activeRow = historyList.getByTestId(`conversation-item-${secondContext.conversationId}`);
   await expect(activeRow).toHaveClass(/active/);
   await activeRow.getByTestId(/conversation-delete-/).click();
+  const confirmation = page.getByRole('alertdialog');
+  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.locator('.msg.user .user-text').filter({ hasText: secondPrompt }).first()).toBeVisible();
+
+  await page.getByTestId('conversation-history-trigger').click();
+  await activeRow.getByTestId(/conversation-delete-/).click();
+  await confirmation.getByRole('button', { name: 'Delete', exact: true }).click();
 
   await expect(page.locator('.msg.user .user-text').filter({ hasText: firstPrompt }).first()).toBeVisible();
   await expect(page.locator('.msg.user .user-text').filter({ hasText: secondPrompt })).toHaveCount(0);
@@ -2441,15 +2445,7 @@ function runtimeSkill(id: string, name: string) {
 
 async function createEmptyProject(page: Page, name: string): Promise<string> {
   await gotoEntryHome(page);
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-tab-live-artifact').click();
-  await page.getByTestId('new-project-name').fill(name);
-  await page.getByTestId('create-project').click();
-  await expect(page).toHaveURL(/\/projects\//, { timeout: T.long });
-  const current = new URL(page.url());
-  const [, projects, projectId] = current.pathname.split('/');
-  if (projects !== 'projects' || !projectId) throw new Error(`unexpected project route: ${current.pathname}`);
-  return projectId;
+  return openProjectFixture(page, name, { kind: 'prototype', intent: 'live-artifact', nameSource: 'user' });
 }
 
 async function seedHtmlArtifact(
@@ -2577,8 +2573,10 @@ async function createProject(
   page: Page,
   entry: UiScenario,
 ) {
-  await createProjectNameOnly(page, entry);
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, entry.create.projectName, {
+    kind: entry.create.tab === 'deck' ? 'deck' : 'prototype',
+    nameSource: 'user',
+  });
 }
 
 async function expectWorkspaceReady(page: Page) {
@@ -2685,23 +2683,6 @@ function isCreateRunResponse(resp: Response): boolean {
 function isCreateRunRequest(request: Request): boolean {
   const url = new URL(request.url());
   return url.pathname === '/api/runs' && request.method() === 'POST';
-}
-
-async function runDesignSystemSelectionFlow(
-  page: Page,
-  entry: UiScenario,
-) {
-  await createProjectNameOnly(page, entry);
-  await page.getByTestId('design-system-trigger').click();
-  await expect(page.getByTestId('design-system-search')).toBeVisible();
-  await page.getByTestId('design-system-search').fill('Nexu');
-  await page.getByRole('option', { name: /Nexu Soft Tech/i }).click();
-  await expect(page.getByTestId('design-system-trigger')).toContainText('Nexu Soft Tech');
-  await page.getByTestId('create-project').click();
-
-  await expect(page).toHaveURL(/\/projects\//);
-  await expect(page.getByTestId('chat-composer')).toBeVisible();
-  await expect(page.getByTestId('project-meta')).toHaveCount(0);
 }
 
 async function runExampleUsePromptFlow(
@@ -2935,17 +2916,6 @@ async function seedProjectFile(
   expect(response.ok()).toBeTruthy();
 }
 
-async function createProjectNameOnly(
-  page: Page,
-  entry: UiScenario,
-) {
-  await openNewProjectModal(page);
-  if (entry.create.tab) {
-    await page.getByTestId(`new-project-tab-${entry.create.tab}`).click();
-  }
-  await page.getByTestId('new-project-name').fill(entry.create.projectName);
-}
-
 async function gotoEntryHome(page: Page) {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await waitForLoadingToClear(page);
@@ -2956,10 +2926,6 @@ async function gotoEntryHome(page: Page) {
   }
   await expect(page.getByTestId('home-hero')).toBeVisible();
   await expect(page.getByTestId('home-hero-input')).toBeVisible();
-}
-
-async function openNewProjectModal(page: Page) {
-  await openNewProjectModalFromProjects(page);
 }
 
 async function gotoProjectRoute(page: Page, path: string) {
@@ -2981,10 +2947,7 @@ async function reloadCurrentRoute(page: Page) {
 }
 
 async function createPrototypeProject(page: Page, projectName: string) {
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill(uniqueProjectName(projectName));
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, uniqueProjectName(projectName));
 }
 
 function uniqueProjectName(base: string): string {
@@ -3231,10 +3194,6 @@ async function runDesignFilesUploadFlow(
 async function runDesignFilesDeleteFlow(
   page: Page,
 ) {
-  page.on('dialog', async (dialog: Dialog) => {
-    await dialog.accept();
-  });
-
   const pngBytes = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO5W6McAAAAASUVORK5CYII=',
     'base64',
@@ -3265,6 +3224,7 @@ async function runDesignFilesDeleteFlow(
   await fileRow.locator('[data-testid^="design-file-menu-"]').click();
   await expect(page.getByTestId('design-file-menu-popover')).toBeVisible();
   await page.locator('[data-testid^="design-file-delete-"]').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
 
   await expect(fileRow).toHaveCount(0);
   await expect(page.getByRole('tab', { name: /trash-me\.png/i })).toHaveCount(0);
@@ -3319,10 +3279,6 @@ async function runConversationDeleteRecoveryFlow(
   page: Page,
   entry: UiScenario,
 ) {
-  page.on('dialog', async (dialog: Dialog) => {
-    await dialog.accept();
-  });
-
   await sendPrompt(page, entry.prompt);
   await expect(
     page.locator('.msg.user .user-text').filter({ hasText: entry.prompt }).first(),
@@ -3347,6 +3303,7 @@ async function runConversationDeleteRecoveryFlow(
     .first();
   await expect(activeRow).toBeVisible();
   await activeRow.getByTestId(/conversation-delete-/).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
 
   await expect(
     page.locator('.msg.user .user-text').filter({ hasText: entry.prompt }).first(),

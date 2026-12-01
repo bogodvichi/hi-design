@@ -143,7 +143,6 @@ describe('Onboarding welcome (theme toggle removed)', () => {
           onRefreshAgents={vi.fn(() => AGENTS)}
           onCreateProject={vi.fn()}
           onCreatePluginShareProject={vi.fn()}
-          onImportClaudeDesign={vi.fn()}
           onOpenProject={vi.fn()}
           onOpenLiveArtifact={vi.fn()}
           onDeleteProject={vi.fn()}

@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { API_KEY_CONSOLE_LINKS } from '../state/apiProtocols';
 import { ModelConnectionCards } from './ModelConnectionCards';
 import { CliConnectionForm } from './CliConnectionForm';
@@ -6228,6 +6229,7 @@ function MediaProvidersSection({
 }) {
   const { t } = useI18n();
   const analytics = useAnalytics();
+  const [providerToClear, setProviderToClear] = useState<MediaProvider | null>(null);
   const [reloadRunning, setReloadRunning] = useState(false);
   const [reloadNotice, setReloadNotice] = useState<{ kind: 'error' | 'success'; message: string } | null>(null);
   const [visibleApiKeys, setVisibleApiKeys] = useState<ReadonlySet<string>>(
@@ -6610,27 +6612,7 @@ function MediaProvidersSection({
                   // dashboard cares about the intent signal.
                   is_configured: activeClearable,
                 });
-                // Match the existing window.confirm guard the rest of
-                // the app uses for destructive actions (conversation
-                // delete, design delete, file delete in FileWorkspace).
-                // Without this a stray click on the Clear button wipes
-                // the saved key with no recovery. Issue #737.
-                if (
-                  !confirm(
-                    t('settings.mediaProviderClearConfirm', {
-                      name: activeProvider.label,
-                    }),
-                  )
-                ) {
-                  return;
-                }
-                updateProvider(activeProvider, {
-                  apiKey: '',
-                  baseUrl: '',
-                  model: '',
-                  apiKeyConfigured: false,
-                  apiKeyTail: '',
-                });
+                setProviderToClear(activeProvider);
               }}
             >
               {t('settings.mediaProviderClear')}
@@ -6638,6 +6620,17 @@ function MediaProvidersSection({
           </div>
         </article>
       ) : null}
+      {providerToClear ? <Modal alert
+        title={t('settings.mediaProviderClear')}
+        description={t('settings.mediaProviderClearConfirm', { name: providerToClear.label })}
+        cancelLabel={t('common.cancel')}
+        confirmLabel={t('common.clear')}
+        onCancel={() => setProviderToClear(null)}
+        onConfirm={() => {
+          updateProvider(providerToClear, { apiKey: '', baseUrl: '', model: '', apiKeyConfigured: false, apiKeyTail: '' });
+          setProviderToClear(null);
+        }}
+      /> : null}
       {comingSoonProviders.length > 0 ? (
         // Roadmap drawer. We still want to advertise that we know
         // these providers exist (so users don't ask "where is Fal?"),

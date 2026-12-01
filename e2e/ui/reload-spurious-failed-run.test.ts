@@ -1,5 +1,5 @@
 import { expect, test } from '@/playwright/suite';
-import { openNewProjectModal as openNewProjectModalFromProjects } from '@/playwright/rail';
+import { openProjectFixture } from '@/playwright/workspace';
 import type { Page, Response } from '@playwright/test';
 import { createFakeAgentRuntimes } from '@/playwright/fake-agents';
 import type { FakeAgentId } from '@/playwright/fake-agents';
@@ -246,10 +246,7 @@ async function createProject(page: Page, name: string, agentId: FakeAgentId = 'c
   await setBrowserAgentConfig(page, agentId);
   await configureFakeAgent(page, agentId);
   await dismissPrivacyDialog(page);
-  await openNewProjectModalFromProjects(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill(name);
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, name);
 }
 
 async function gotoEntryHome(page: Page) {

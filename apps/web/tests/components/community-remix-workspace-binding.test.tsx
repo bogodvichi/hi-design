@@ -364,7 +364,6 @@ function renderEntryShellCommunity(
         onRefreshAgents={vi.fn(() => [codexAgent()])}
         onCreateProject={handlers.onCreateProject ?? vi.fn(async () => true)}
         onCreatePluginShareProject={vi.fn()}
-        onImportClaudeDesign={vi.fn()}
         onOpenProject={handlers.onOpenProject ?? vi.fn()}
         onOpenLiveArtifact={vi.fn()}
         onDeleteProject={vi.fn()}

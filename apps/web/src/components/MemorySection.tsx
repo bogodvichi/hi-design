@@ -542,11 +542,6 @@ async function deleteExtraction(id: string): Promise<boolean> {
   return resp.ok;
 }
 
-async function clearExtractionHistory(): Promise<boolean> {
-  const resp = await fetch('/api/memory/extractions', { method: 'DELETE' });
-  return resp.ok;
-}
-
 // Map a record back to a single human label for the small badge that
 // appears next to the row's preview text. Centralised so phase + skip
 // reason render consistently across the empty banner and the list.
@@ -1494,15 +1489,6 @@ export function MemorySection({
     }
   }, [reloadExtractions]);
 
-  const onClearExtractions = useCallback(async () => {
-    if (!window.confirm(t('settings.memoryExtractionsClearConfirm'))) return;
-    setExtractions([]);
-    const ok = await clearExtractionHistory();
-    if (!ok) {
-      void reloadExtractions();
-    }
-  }, [reloadExtractions, t]);
-
 	  const memoryTabs: ReadonlyArray<{
 	    id: MemoryTab;
 	    label: string;
@@ -2422,17 +2408,6 @@ export function MemorySection({
               })}
             </div>
             <div className="memory-management-actions">
-              {visibleExtractions.length > 0 ? (
-                <button
-                  type="button"
-                  className="ghost memory-clear-extractions"
-                  onClick={() => void onClearExtractions()}
-                  title={t('settings.memoryExtractionsClearTitle')}
-                >
-                  <Icon name="close" size={14} />
-                  <span>{t('settings.memoryExtractionsClear')}</span>
-                </button>
-              ) : null}
               {visibleExtractions.length > 0 ? (
                 <button
                   type="button"

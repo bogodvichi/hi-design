@@ -83,27 +83,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'modelConnections.remove': string;
   'modelConnections.saveFailed': string;
 
-  'communityMigration.refresh': string;
-  'communityMigration.title': string;
-  'communityMigration.summary': string;
-  'communityMigration.preview': string;
-  'communityMigration.description': string;
-  'communityMigration.resource': string;
-  'communityMigration.creator': string;
-  'communityMigration.department': string;
-  'communityMigration.status': string;
-  'communityMigration.ready': string;
-  'communityMigration.apply': string;
-  'communityMigration.busy': string;
-  'communityMigration.unavailable': string;
-  'communityMigration.failed': string;
-  'communityMigration.changed': string;
-  'communityMigration.success': string;
-  'communityMigration.CREATOR_NOT_FOUND': string;
-  'communityMigration.CREATOR_ORGANIZATION_UNAVAILABLE': string;
-  'communityMigration.TARGET_OWNER_UNAVAILABLE': string;
-  'communityMigration.UPLOAD_IN_PROGRESS': string;
-  'communityMigration.SKILL_SNAPSHOT_INCOMPLETE': string;
   'communityScope.label': string;
   'communityScope.public': string;
   'communityScope.departmentUnavailable': string;
@@ -1394,7 +1373,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'personalScope.skillTabUpload': string;
   'personalScope.skillTabUrl': string;
   'personalScope.skillTabCommunity': string;
-  'personalScope.addSkillSubtitle': string;
   'personalScope.skillUploadZoneFolder': string;
   'personalScope.skillUploadZoneFolderHint': string;
  'personalScope.skillUploadZoneFile': string;
@@ -4990,7 +4968,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.exportPptxModalSubtitle': string;
   'fileViewer.exportPptxScreenshot': string;
   'fileViewer.exportPptxScreenshotHint': string;
-  'fileViewer.exportPptxConfirm': string;
+  'fileViewer.exportConfirm': string;
   'fileViewer.exportPptxRecommended': string;
   'fileViewer.exportingProgress': string;
   'fileViewer.exportSlideProgress': string;
@@ -5856,6 +5834,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.adminRequired': string;
   'workspaceOverview.memberRequired': string;
   'workspaceOverview.shareTitle': string;
+  'workspaceOverview.shareGenerate': string;
+  'workspaceOverview.shareRegenerate': string;
   'workspaceOverview.shareHint': string;
   'workspaceOverview.shareLoadFailed': string;
   'workspaceOverview.revokeShare': string;
@@ -5948,6 +5928,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.revisionGenerating': string;
   'workspaceLibrary.revisionGenerateFailed': string;
   'workspaceLibrary.search': string;
+  'workspaceLibrary.clearSearch': string;
   'workspaceLibrary.all': string;
   'workspaceLibrary.document': string;
   'workspaceLibrary.image': string;

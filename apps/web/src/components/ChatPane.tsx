@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { Button } from '@open-design/components';
 import { compactConversation } from '../state/projects';
 import {
@@ -51,7 +52,6 @@ import { useLiquidGlass } from '../hooks/useLiquidGlass';
 import { projectRawUrl } from '../providers/registry';
 import { appendResourceQuery } from '../collab/workspace-identity';
 import { useProjectCollabContext } from '../collab/collab-context';
-import { takeComposerSeedFor } from '../state/libraryHandoff';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import { splitOnQuestionForms } from '../artifacts/question-form';
 import { stripArtifact } from '../artifacts/strip';
@@ -1145,6 +1145,7 @@ export function ChatPane({
   const logRef = useRef<HTMLDivElement | null>(null);
   const chatLogScrollIdleTimerRef = useRef<number | null>(null);
   const historyWrapRef = useRef<HTMLDivElement | null>(null);
+  const historyTriggerRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<ChatComposerHandle | null>(null);
   const composerSlotRef = useRef<HTMLDivElement | null>(null);
   const composerLayerRef = useRef<HTMLDivElement | null>(null);
@@ -1359,6 +1360,7 @@ export function ChatPane({
   ]);
   const [tab, setTab] = useState<Tab>('chat');
   const [showConvList, setShowConvList] = useState(false);
+  const [conversationToDelete, setConversationToDelete] = useState<Conversation | null>(null);
   const [conversationSearch, setConversationSearch] = useState('');
   const deferredConversationSearch = useDeferredValue(conversationSearch);
   const [scrolledFromBottom, setScrolledFromBottom] = useState(false);
@@ -1897,22 +1899,6 @@ export function ChatPane({
     lastDraftSignalNonceRef.current = composerDraftSignal.nonce;
     composerRef.current?.setDraft(composerDraftSignal.text);
   }, [composerDraftSignal]);
-
-  // Library "optimize design system" hand-off: when the user pushed selected
-  // assets into this project's design system from the Library, pre-fill the
-  // composer with the query + those assets (as attachment chips) so they only
-  // need to review and Send. Fires once, after the composer mounts for the
-  // routed conversation; re-checks on conversation change so an async-loaded
-  // composer still gets seeded. The seed is consumed (cleared) on apply.
-  const seededComposerSeedRef = useRef(false);
-  useEffect(() => {
-    if (seededComposerSeedRef.current) return;
-    if (!projectId || !composerRef.current) return;
-    const seed = takeComposerSeedFor(projectId);
-    if (!seed) return;
-    seededComposerSeedRef.current = true;
-    composerRef.current.restoreDraft({ text: seed.text, attachments: seed.attachments });
-  }, [projectId, activeConversationId]);
 
   useEffect(() => {
     if (!editingQueuedSendId) return;
@@ -2630,6 +2616,7 @@ export function ChatPane({
             variant="ghost"
             size="icon"
             className={`chat-session-trigger ${panelControls.button} od-tooltip`}
+            ref={historyTriggerRef}
             data-testid="conversation-history-trigger"
             title={historyTooltip}
             data-tooltip={historyTooltip}
@@ -2734,7 +2721,11 @@ export function ChatPane({
                         onSelectConversation(c.id);
                         setShowConvList(false);
                       }}
-                      onDelete={() => onDeleteConversation(c.id)}
+                      onDelete={() => {
+                        historyTriggerRef.current?.focus();
+                        setShowConvList(false);
+                        setConversationToDelete(c);
+                      }}
                       t={t}
                     />
                   ))
@@ -2745,6 +2736,19 @@ export function ChatPane({
         </div>
         {designFilesControl}
       </div>
+      {conversationToDelete ? <Modal alert
+        title={t('chat.deleteConversation')}
+        description={t('chat.deleteConversationConfirm', {
+          title: conversationToDelete.title || t('chat.untitledConversation'),
+        })}
+        cancelLabel={t('common.cancel')}
+        confirmLabel={t('common.delete')}
+        onCancel={() => setConversationToDelete(null)}
+        onConfirm={() => {
+          setConversationToDelete(null);
+          onDeleteConversation(conversationToDelete.id);
+        }}
+      /> : null}
       {tab === 'chat' ? (
         <>
           <div className={`chat-log-wrap${chatLogTray ? ' has-chat-log-tray' : ''}`}>
@@ -4799,11 +4803,7 @@ function ConversationRow({
         title={t('chat.deleteConversation')}
         onClick={(e) => {
           e.stopPropagation();
-          if (
-            confirm(t('chat.deleteConversationConfirm', { title: displayTitle }))
-          ) {
-            onDelete();
-          }
+          onDelete();
         }}
       >
         <Icon name="close" size={12} />

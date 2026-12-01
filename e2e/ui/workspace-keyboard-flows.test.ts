@@ -1,6 +1,5 @@
 import { expect, test } from '@/playwright/suite';
-import { ensureRailOpen, openNewProjectModal as openNewProjectModalFromProjects } from '@/playwright/rail';
-import { expectAllProjectFilesActive, expectAllProjectFilesInactive, openAllProjectFiles } from '@/playwright/workspace';
+import { openProjectFixture, expectAllProjectFilesActive, expectAllProjectFilesInactive, openAllProjectFiles } from '@/playwright/workspace';
 import type { Locator, Page, Response } from '@playwright/test';
 import { applyStandardMocks, routeSuccessfulRuns, successfulRunEventBody } from '@/playwright/mock-factory';
 
@@ -8,98 +7,6 @@ const CHAT_PANEL_WIDTH_STORAGE_KEY = 'open-design.project.chatPanelWidth';
 
 test.beforeEach(async ({ page }) => {
   await applyStandardMocks(page);
-});
-
-test('[P1] quick switcher opens from keyboard and activates the selected file', async ({ page }) => {
-  await gotoEntryHome(page);
-  await createProject(page, 'Quick switcher keyboard flow');
-  await expectWorkspaceReady(page);
-
-  await uploadTinyPng(page, 'alpha-file.png');
-  await uploadTinyPng(page, 'beta-file.png');
-
-  const alphaTab = tabBySuffix(page, 'alpha-file.png');
-  const betaTab = tabBySuffix(page, 'beta-file.png');
-  await expect(alphaTab).toBeVisible();
-  await expect(betaTab).toBeVisible();
-  await alphaTab.click();
-  await expect(alphaTab).toHaveAttribute('aria-selected', 'true');
-
-  await openQuickSwitcher(page);
-  const quickSwitcher = page.locator('.qs-overlay');
-  const quickSwitcherInput = page.locator('.qs-input');
-  await expect(quickSwitcher).toBeVisible();
-  await expect(quickSwitcherInput).toBeVisible();
-
-  await quickSwitcherInput.fill('beta');
-  await expect(page.getByRole('option', { name: /beta-file\.png/i }).first()).toBeVisible();
-  await quickSwitcherInput.press('Enter');
-
-  await expect(quickSwitcher).toBeHidden();
-  await expect(betaTab).toHaveAttribute('aria-selected', 'true');
-  await expect(alphaTab).toHaveAttribute('aria-selected', 'false');
-
-  await openQuickSwitcher(page);
-  await expect(quickSwitcher).toBeVisible();
-  await quickSwitcherInput.press('Escape');
-  await expect(quickSwitcher).toBeHidden();
-});
-
-test('[P1] quick switcher keeps the current file when search has no matches', async ({ page }) => {
-  await gotoEntryHome(page);
-  await createProject(page, 'Quick switcher empty search flow');
-  await expectWorkspaceReady(page);
-
-  await uploadTinyPng(page, 'alpha-empty-search.png');
-  await uploadTinyPng(page, 'beta-empty-search.png');
-
-  const alphaTab = tabBySuffix(page, 'alpha-empty-search.png');
-  await expect(alphaTab).toBeVisible();
-  await alphaTab.click();
-  await expect(alphaTab).toHaveAttribute('aria-selected', 'true');
-
-  await openQuickSwitcher(page);
-  const quickSwitcher = page.locator('.qs-overlay');
-  const quickSwitcherInput = page.locator('.qs-input');
-  await expect(quickSwitcher).toBeVisible();
-
-  await quickSwitcherInput.fill('no-file-with-this-name');
-  await expect(page.locator('.qs-empty')).toBeVisible();
-  await expect(page.getByRole('option')).toHaveCount(0);
-
-  await quickSwitcherInput.press('Enter');
-  await expect(quickSwitcher).toBeVisible();
-  await quickSwitcherInput.press('Escape');
-  await expect(quickSwitcher).toBeHidden();
-  await expect(alphaTab).toHaveAttribute('aria-selected', 'true');
-});
-
-test('[P1] quick switcher arrow keys move selection before opening a file', async ({ page }) => {
-  await gotoEntryHome(page);
-  await createProject(page, 'Quick switcher arrow navigation flow');
-  await expectWorkspaceReady(page);
-
-  await uploadTinyPng(page, 'arrow-alpha.png');
-  await uploadTinyPng(page, 'arrow-beta.png');
-  await uploadTinyPng(page, 'arrow-gamma.png');
-
-  await openQuickSwitcher(page);
-  const quickSwitcher = page.locator('.qs-overlay');
-  const quickSwitcherInput = page.locator('.qs-input');
-  const selectedOption = quickSwitcher.getByRole('option', { selected: true });
-  await expect(quickSwitcher).toBeVisible();
-  expect(await quickSwitcher.getByRole('option').count()).toBeGreaterThanOrEqual(3);
-
-  const initialSelection = await selectedOption.textContent();
-  await quickSwitcherInput.press('ArrowDown');
-  const nextSelection = await selectedOption.textContent();
-  expect(nextSelection).not.toBe(initialSelection);
-
-  await quickSwitcherInput.press('Enter');
-  await expect(quickSwitcher).toBeHidden();
-
-  const selectedFileName = selectedBaseName(nextSelection);
-  await expect(tabBySuffix(page, selectedFileName)).toHaveAttribute('aria-selected', 'true');
 });
 
 test('[P0] workspace tab launcher creates a Browser tab on the reference board home', async ({ page }) => {
@@ -258,171 +165,11 @@ test('[P0] @critical project chat Enter sends while Shift+Enter inserts a newlin
   );
 });
 
-test('[P1] quick switcher still activates another file after the project reloads', async ({ page }) => {
-  await gotoEntryHome(page);
-  await createProject(page, 'Quick switcher after reload');
-  await expectWorkspaceReady(page);
-  const projectId = currentProjectId(page);
-
-  await uploadTinyPng(page, 'reload-alpha.png');
-  await uploadTinyPng(page, 'reload-beta.png');
-
-  const alphaTab = tabBySuffix(page, 'reload-alpha.png');
-  const betaTab = tabBySuffix(page, 'reload-beta.png');
-  await alphaTab.click();
-  await expect(alphaTab).toHaveAttribute('aria-selected', 'true');
-  await expect(betaTab).toHaveAttribute('aria-selected', 'false');
-
-  await page.reload();
-  await expectWorkspaceReady(page);
-  await expect(alphaTab).toHaveAttribute('aria-selected', 'true');
-
-  await openQuickSwitcher(page);
-  const quickSwitcher = page.locator('.qs-overlay');
-  const quickSwitcherInput = page.locator('.qs-input');
-  await expect(quickSwitcher).toBeVisible();
-
-  await quickSwitcherInput.fill('reload-beta');
-  await expect(quickSwitcher.getByRole('option', { name: /reload-beta\.png/i }).first()).toBeVisible();
-  await quickSwitcherInput.press('Enter');
-
-  await expect(quickSwitcher).toBeHidden();
-  await expect(betaTab).toHaveAttribute('aria-selected', 'true');
-  await expect(alphaTab).toHaveAttribute('aria-selected', 'false');
-  await expectProjectFilesToIncludeSuffixes(page, projectId, ['reload-alpha.png', 'reload-beta.png']);
-});
-
-test('[P1] quick switcher only lists files from the active project after switching projects', async ({ page }) => {
-  await gotoEntryHome(page);
-  await createProject(page, 'Quick switcher Project Alpha');
-  await expectWorkspaceReady(page);
-  const alphaProjectId = currentProjectId(page);
-
-  await uploadTinyPng(page, 'alpha-project-file.png');
-  await uploadTinyPng(page, 'alpha-project-secondary.png');
-  await page.goto('/projects', { waitUntil: 'domcontentloaded' });
-  await expectProjectsView(page);
-
-  await createProject(page, 'Quick switcher Project Beta');
-  await expectWorkspaceReady(page);
-  const betaProjectId = currentProjectId(page);
-
-  await uploadTinyPng(page, 'beta-project-file.png');
-  await uploadTinyPng(page, 'beta-project-secondary.png');
-
-  await openQuickSwitcher(page);
-  const quickSwitcher = page.locator('.qs-overlay');
-  const quickSwitcherInput = page.locator('.qs-input');
-  await expect(quickSwitcher).toBeVisible();
-
-  await quickSwitcherInput.fill('project');
-  await expect(quickSwitcher.getByRole('option', { name: /beta-project-file\.png/i }).first()).toBeVisible();
-  await expect(quickSwitcher.getByRole('option', { name: /beta-project-secondary\.png/i }).first()).toBeVisible();
-  await expect(quickSwitcher.getByRole('option', { name: /alpha-project-file\.png/i })).toHaveCount(0);
-  await expect(quickSwitcher.getByRole('option', { name: /alpha-project-secondary\.png/i })).toHaveCount(0);
-  await expectProjectFilesToIncludeSuffixes(page, betaProjectId, ['beta-project-file.png', 'beta-project-secondary.png']);
-  await expectProjectFilesToIncludeSuffixes(page, alphaProjectId, ['alpha-project-file.png', 'alpha-project-secondary.png']);
-
-  await quickSwitcherInput.press('Escape');
-  await expect(quickSwitcher).toBeHidden();
-});
-
-test('[P1] quick switcher leaves the Design Files panel and opens the selected file tab', async ({ page }) => {
-  await gotoEntryHome(page);
-  await createProject(page, 'Quick switcher from Design Files');
-  await expectWorkspaceReady(page);
-
-  await uploadTinyPng(page, 'design-files-alpha.png');
-  await uploadTinyPng(page, 'design-files-beta.png');
-
-  await openAllProjectFiles(page);
-  await expectAllProjectFilesActive(page);
-
-  // #5517 deleted the preview pane, so "parked on the Design Files panel" is
-  // now expressed by the panel being the active surface with its rows on
-  // screen. Clicking a row would open that file and leave the panel, which is
-  // exactly the transition this test wants the quick switcher to perform.
-  await expect(rowBySuffix(page, 'design-files-beta.png')).toBeVisible();
-
-  await openQuickSwitcher(page);
-  const quickSwitcher = page.locator('.qs-overlay');
-  const quickSwitcherInput = page.locator('.qs-input');
-  await expect(quickSwitcher).toBeVisible();
-
-  await quickSwitcherInput.fill('design-files-alpha');
-  await expect(quickSwitcher.getByRole('option', { name: /design-files-alpha\.png/i }).first()).toBeVisible();
-  await quickSwitcherInput.press('Enter');
-
-  await expect(quickSwitcher).toBeHidden();
-  await expectAllProjectFilesInactive(page);
-  await expect(page.getByRole('tab', { name: /design-files-alpha\.png/i })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByTestId('design-file-preview')).toHaveCount(0);
-});
-
-test('[P1] quick switcher can switch from a design file tab back to a generated artifact tab', async ({ page }) => {
-  const artifact =
-    '<artifact identifier="quick-switcher-artifact" type="text/html" title="Quick Switcher Artifact">' +
-    '<!doctype html><html><body><main><h1>Quick Switcher Artifact</h1></main></body></html>' +
-    '</artifact>';
-  await routeSuccessfulRuns(page, {
-    runIdPrefix: 'mock-run',
-    eventBody: successfulRunEventBody([
-      'event: start',
-      'data: {"bin":"mock-agent"}',
-      '',
-      'event: stdout',
-      `data: ${JSON.stringify({ chunk: artifact })}`,
-      '',
-    ]),
-  });
-
-  await gotoEntryHome(page);
-  await createProject(page, 'Quick switcher artifact mix');
-  await expectWorkspaceReady(page);
-
-  await sendPrompt(page, 'Create a quick switcher artifact');
-  const artifactTab = page.getByRole('tab', { name: /quick-switcher-artifact\.html/i });
-  await expect(artifactTab).toHaveAttribute('aria-selected', 'true');
-
-  await uploadTinyPng(page, 'artifact-mix-file.png');
-  const fileTab = tabBySuffix(page, 'artifact-mix-file.png');
-  await fileTab.click();
-  await expect(fileTab).toHaveAttribute('aria-selected', 'true');
-  await expect(artifactTab).toHaveAttribute('aria-selected', 'false');
-
-  await openQuickSwitcher(page);
-  const quickSwitcher = page.locator('.qs-overlay');
-  const quickSwitcherInput = page.locator('.qs-input');
-  await expect(quickSwitcher).toBeVisible();
-
-  await quickSwitcherInput.fill('quick-switcher-artifact');
-  await expect(quickSwitcher.getByRole('option', { name: /quick-switcher-artifact\.html/i }).first()).toBeVisible();
-  await quickSwitcherInput.press('Enter');
-
-  await expect(quickSwitcher).toBeHidden();
-  await expect(artifactTab).toHaveAttribute('aria-selected', 'true');
-  await expect(fileTab).toHaveAttribute('aria-selected', 'false');
-  const current = new URL(page.url());
-  const [, projects, projectId] = current.pathname.split('/');
-  if (projects !== 'projects' || !projectId) throw new Error(`unexpected project route: ${current.pathname}`);
-  await expect
-    .poll(async () => {
-      const response = await page.request.get(`/api/projects/${projectId}/files/quick-switcher-artifact.html`);
-      if (!response.ok()) return '';
-      return response.text();
-    })
-    .toContain('Quick Switcher Artifact');
-});
-
-
 async function createProject(
   page: Page,
   projectName: string,
 ) {
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill(projectName);
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, projectName);
 }
 
 async function gotoEntryHome(page: Page) {
@@ -437,55 +184,12 @@ async function gotoEntryHome(page: Page) {
   await expect(page.getByTestId('home-hero-input')).toBeVisible();
 }
 
-async function openNewProjectModal(page: Page) {
-  await openNewProjectModalFromProjects(page);
-}
-
-async function expectProjectsView(page: Page) {
-  const legacyProjectsToolbar = page.locator('.tab-panel-toolbar');
-  const projectsHeading = page.getByRole('heading', { name: /^Projects$/i });
-  const homeRecentProjects = page.getByRole('heading', { name: /recent projects|最近项目/i });
-  if (await legacyProjectsToolbar.isVisible().catch(() => false)) return;
-  if (await projectsHeading.isVisible().catch(() => false)) return;
-  if (await homeRecentProjects.isVisible().catch(() => false)) return;
-
-  await ensureRailOpen(page);
-  const projectsNav = page.getByTestId('entry-nav-projects');
-  if (await projectsNav.isVisible().catch(() => false)) {
-    await projectsNav.click();
-    await expect(legacyProjectsToolbar).toBeVisible();
-    return;
-  }
-
-  const allProjectsNav = page.getByTestId('entry-nav-all-projects');
-  if (await allProjectsNav.isVisible().catch(() => false)) {
-    await allProjectsNav.click();
-    await expect(page.getByRole('heading', { name: /all projects|全部项目/i })).toBeVisible();
-    return;
-  }
-
-  await expect(projectsHeading.or(homeRecentProjects)).toBeVisible();
-}
-
 async function expectWorkspaceReady(page: Page) {
   await expect(page).toHaveURL(/\/projects\//);
   await expect(page.getByText('Loading HiDesign…')).toHaveCount(0);
   await expect(page.getByTestId('chat-composer')).toBeVisible();
   await expect(page.getByTestId('chat-composer-input')).toBeVisible();
   await expect(page.getByTestId('file-workspace')).toBeVisible();
-}
-
-async function uploadTinyPng(
-  page: Page,
-  name: string,
-) {
-  const pngBytes = Buffer.from(TINY_PNG_B64, 'base64');
-  await page.getByTestId('design-files-upload-input').setInputFiles({
-    name,
-    mimeType: 'image/png',
-    buffer: pngBytes,
-  });
-  await expect(tabBySuffix(page, name)).toBeVisible();
 }
 
 const TINY_PNG_B64 =
@@ -508,51 +212,11 @@ async function seedProjectFile(
   expect(response.ok(), await response.text()).toBeTruthy();
 }
 
-async function listProjectFiles(page: Page, projectId: string) {
-  const response = await page.request.get(`/api/projects/${projectId}/files`);
-  expect(response.ok()).toBeTruthy();
-  const body = (await response.json()) as { files: Array<{ name: string }> };
-  return body.files;
-}
-
-async function expectProjectFilesToIncludeSuffixes(
-  page: Page,
-  projectId: string,
-  suffixes: string[],
-) {
-  await expect
-    .poll(async () => {
-      const names = (await listProjectFiles(page, projectId)).map((file) => file.name);
-      return suffixes.every((suffix) => names.some((name) => name.endsWith(suffix)));
-    })
-    .toBe(true);
-}
-
 async function readChatPanelWidth(handle: Locator): Promise<number> {
   const raw = await handle.getAttribute('aria-valuenow');
   const parsed = Number.parseInt(raw ?? '', 10);
   expect(Number.isFinite(parsed)).toBeTruthy();
   return parsed;
-}
-
-async function openQuickSwitcher(page: Page) {
-  const quickSwitcher = page.locator('.qs-overlay');
-  await page.keyboard.press('Meta+P');
-  if (await quickSwitcher.isVisible()) return;
-  await page.keyboard.press('Control+P');
-  await expect(quickSwitcher).toBeVisible();
-}
-
-async function sendPrompt(page: Page, prompt: string) {
-  const input = page.getByTestId('chat-composer-input');
-  const sendButton = page.getByTestId('chat-send');
-  await input.click();
-  await input.fill(prompt);
-  await expect(input).toHaveText(prompt, { timeout: 1500 });
-  await expect(sendButton).toBeEnabled({ timeout: 1500 });
-  const chatResponse = page.waitForResponse(isCreateRunResponse, { timeout: 2000 });
-  await sendButton.evaluate((button: HTMLButtonElement) => button.click());
-  await chatResponse;
 }
 
 function tabBySuffix(page: Page, name: string): Locator {
@@ -562,22 +226,11 @@ function tabBySuffix(page: Page, name: string): Locator {
 // Uploaded files can land under a deduplicated name, and #5517 image cards
 // carry no visible filename text, so match the row by its `data-testid`
 // suffix instead of by rendered text.
-function rowBySuffix(page: Page, name: string): Locator {
-  return page.locator(`[data-testid^="design-file-row-"][data-testid$="${name}"]`).first();
-}
-
 function currentProjectId(page: Page): string {
   const url = new URL(page.url());
   const [, projectId] = url.pathname.match(/\/projects\/([^/]+)/) ?? [];
   expect(projectId).toBeTruthy();
   return projectId!;
-}
-
-function selectedBaseName(selectionText: string | null): string {
-  const normalized = selectionText?.replace(/\s+/g, ' ').trim() ?? '';
-  const match = normalized.match(/arrow-(alpha|beta|gamma)\.png/i);
-  expect(match?.[0]).toBeTruthy();
-  return match![0];
 }
 
 function escapeRegExp(value: string): string {

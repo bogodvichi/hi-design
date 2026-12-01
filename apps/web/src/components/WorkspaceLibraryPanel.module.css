@@ -81,11 +81,12 @@
 .field > .hint { font-weight: 400; }
 .revisionTools { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .revisionCount { align-self: flex-end; color: var(--text-muted); font-size: 12px; font-weight: 400; }
-.taskSelectTrigger.taskSelectTrigger { min-height: 40px; padding: 8px 12px; border-radius: 6px; font-size: 14px; font-weight: 400; }
-.taskSelectMenu.taskSelectMenu { box-sizing: border-box; background: var(--bg-panel); border-color: var(--border); border-radius: var(--radius); box-shadow: var(--shadow-md); backdrop-filter: none; -webkit-backdrop-filter: none; animation: none; font-weight: 400; }
-.taskSelectMenu :global(.od-select-option) { min-height: 34px; padding: 0 10px; line-height: 20px; font-weight: 400; }
-.taskSelectMenu :global(.od-select-option):is(:hover, .active, .selected):not(:disabled) { background: var(--bg-subtle); }
-.taskSelectMenu :global(.od-select-option-check) { color: var(--text-muted); }
+.selectTrigger.selectTrigger { min-height: 40px; padding: 8px 12px; border-radius: 6px; font-size: 14px; font-weight: 400; }
+.selectMenu.selectMenu { box-sizing: border-box; background: var(--bg-panel); border-color: var(--border); border-radius: var(--radius); box-shadow: var(--shadow-md); backdrop-filter: none; -webkit-backdrop-filter: none; animation: none; font-weight: 400; }
+.selectMenu.selectMenu:global(.inline) { position: static; margin-top: 4px; }
+.selectMenu :global(.od-select-option) { min-height: 34px; padding: 0 10px; line-height: 20px; font-weight: 400; }
+.selectMenu :global(.od-select-option):is(:hover, .active, .selected):not(:disabled) { background: var(--bg-subtle); }
+.selectMenu :global(.od-select-option-check) { color: var(--text-muted); }
 
 .uploadFields { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .uploadFields { gap: 18px; }
@@ -95,7 +96,7 @@
 .dropTarget > svg { flex-shrink: 0; }
 .dropTarget:disabled { cursor: default; opacity: 0.55; }
 .dropFormats { max-width: 420px; font-size: 12px; line-height: 1.6; color: var(--text-muted); }
-.pixsoSection { display: flex; flex-direction: column; gap: 12px; padding-top: 18px; border-top: 1px solid var(--border); }
+.pixsoSection { display: flex; flex-direction: column; gap: 12px; }
 .linkInput { position: relative; display: flex; align-items: center; }
 .linkInput > svg { position: absolute; left: 12px; color: var(--text-muted); pointer-events: none; }
 .linkInput > input { width: 100%; padding-left: 36px; }

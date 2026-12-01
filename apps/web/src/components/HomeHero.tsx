@@ -42,7 +42,6 @@ import { Spinner } from './Loading';
 import { useAnalytics } from '../analytics/provider';
 import {
   trackContextLinkResult,
-  trackFigmaHelpModalSurfaceView,
   trackHomeChatComposerClick,
   trackProjectReferenceModalSurfaceView,
 } from '../analytics/events';
@@ -96,7 +95,6 @@ import { useDeckPreviewScale } from '../lib/use-deck-preview-scale';
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND } from './ComposerPlusMenu';
 import { WorkspaceLibraryAttachmentPicker } from './WorkspaceLibraryAttachmentPicker';
 import type { WorkspaceLibraryItem } from './workspace-library-model';
-import { FigmaHelpModal } from './FigmaHelpModal';
 import { navigate } from '../router';
 import { TemplatePicker } from './home-hero/TemplatePicker';
 import { TypePillRow } from './home-hero/TypePillRow';
@@ -218,7 +216,6 @@ interface Props {
   onAddConnector?: () => void;
   onAddMcp?: () => void;
   onOpenPluginDetails?: (record: InstalledPluginRecord) => void;
-  onOpenSkillDetails?: (skill: SkillSummary) => void;
   pluginInputFields?: InputFieldSpec[];
   pluginInputValues?: Record<string, unknown>;
   pluginInputTemplate?: string | null;
@@ -239,7 +236,6 @@ interface Props {
   onAddFiles?: (files: File[]) => void;
   onRemoveFile?: (index: number) => void;
   /** Opens the "Import from Figma" dialog; omit to hide the menu entry. */
-  onImportFigma?: () => void;
   pluginOptions: InstalledPluginRecord[];
   pluginsLoading: boolean;
   skillOptions?: SkillSummary[];
@@ -451,7 +447,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     onAddConnector = () => undefined,
     onAddMcp = () => undefined,
     onOpenPluginDetails = () => undefined,
-    onOpenSkillDetails = () => undefined,
     pluginInputFields = EMPTY_INPUT_FIELDS,
     pluginInputValues = EMPTY_PLUGIN_INPUT_VALUES,
     onPluginInputValuesChange = () => undefined,
@@ -465,7 +460,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     onAddLibraryFiles,
     onRemoveLibraryFile,
     onAddFiles = () => undefined,
-    onImportFigma,
     onRemoveFile = () => undefined,
     pluginOptions,
     pluginsLoading,
@@ -528,7 +522,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const [dragActive, setDragActive] = useState(false);
   const [libraryPickerWorkspace, setLibraryPickerWorkspace] = useState<string | null>(null);
   const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
-  const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const homeHeroRef = useRef<HTMLElement | null>(null);
   const [animationsRequested, setAnimationsRequested] = useState(false);
@@ -683,7 +676,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       icon: 'sparkles' as const,
       label: skill.label,
       mentionLabels: [skill.record?.name ?? skill.label, skill.id],
-      onOpen: skill.record ? () => onOpenSkillDetails(skill.record!) : undefined,
       onRemove: onRemoveSkill ? () => onRemoveSkill(skill.id) : onClearActiveSkill,
       removeLabel: t('chat.removeAria', { name: skill.label }),
       testId: `home-hero-context-skill-${skill.id}`,
@@ -1953,26 +1945,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 void handleLinkLocalCodeContext();
               } : undefined}
-              onImportFigma={onImportFigma ? () => {
-                trackHomeChatComposerClick(analytics.track, {
-                  page_name: 'home',
-                  area: 'chat_composer',
-                  element: 'figma_import',
-                });
-                onImportFigma();
-              } : undefined}
-              onShowFigmaHelp={() => {
-                trackHomeChatComposerClick(analytics.track, {
-                  page_name: 'home',
-                  area: 'chat_composer',
-                  element: 'figma_help',
-                });
-                trackFigmaHelpModalSurfaceView(analytics.track, {
-                  page_name: 'home',
-                  area: 'figma_help_modal',
-                });
-                setFigmaHelpOpen(true);
-              }}
             />
             {libraryPickerWorkspace && libraryPickerWorkspace === libraryWorkspaceId && onAddLibraryFiles ? (
               <WorkspaceLibraryAttachmentPicker
@@ -1999,9 +1971,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 }}
                 onSelect={handleReferenceProjects}
               />
-            ) : null}
-            {figmaHelpOpen ? (
-              <FigmaHelpModal onClose={() => setFigmaHelpOpen(false)} />
             ) : null}
             {/* <TemplatePicker
               templates={templateChips}

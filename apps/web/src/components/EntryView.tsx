@@ -1,14 +1,6 @@
 import type { ConversationExecutionSelection } from '@open-design/contracts';
-import {
-  useCallback,
-  useEffect,
-  useState,
-  type Dispatch,
-  type ReactNode,
-  type SetStateAction,
-} from 'react';
+import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 import type { ChatSessionMode, ConnectorDetail } from '@open-design/contracts';
-import type { OpenDesignHostProjectImportSuccess } from '@open-design/host';
 import {
   DEFAULT_AUDIO_MODEL,
   DEFAULT_IMAGE_MODEL,
@@ -34,7 +26,7 @@ import type {
 // connector lifecycle, exported helpers) stay close to a no-op here.
 import { EntryShell, type ProjectMutationSource, type ProjectTitleHint } from './EntryShell';
 import type { IntegrationTab } from './IntegrationsView';
-import type { CreateInput, ImportClaudeDesignOutcome } from './NewProjectPanel';
+import type { CreateInput } from '../types';
 import {
   CONNECTOR_CALLBACK_MESSAGE_TYPE,
   listenForConnectorsChanged,
@@ -75,7 +67,6 @@ interface Props {
   designTemplates: SkillSummary[];
   projects: Project[];
   templates: ProjectTemplate[];
-  onDeleteTemplate: (id: string) => Promise<boolean>;
   promptTemplates: PromptTemplateSummary[];
   agents: AgentInfo[];
   // Forwarded to EntryShell → OnboardingView so the AMR cloud card can show a
@@ -123,11 +114,6 @@ interface Props {
     action: PluginShareAction,
     locale?: string,
   ) => Promise<PluginShareProjectOutcome>;
-  onImportClaudeDesign: (
-    file: File,
-  ) => Promise<ImportClaudeDesignOutcome | void> | ImportClaudeDesignOutcome | void;
-  onImportFolder?: (baseDir: string) => Promise<void> | void;
-  onImportFolderResponse?: (response: OpenDesignHostProjectImportSuccess) => Promise<void> | void;
   onOpenProject: (
     id: string,
     fileName?: string,
@@ -160,7 +146,6 @@ interface Props {
   onCompleteOnboarding: () => void;
   onSignedOut?: () => void | Promise<void>;
   onAmrLoginStatusChange?: (status: VelaLoginStatus | null) => void;
-  artifactUpgradeSlot?: ReactNode;
 }
 
 export function isTrustedConnectorCallbackOrigin(origin: string, currentOrigin?: string): boolean {
@@ -262,7 +247,6 @@ export function EntryView({
   designTemplates,
   projects,
   templates,
-  onDeleteTemplate,
   promptTemplates,
   agents,
   agentsLoading,
@@ -291,9 +275,6 @@ export function EntryView({
   promptTemplatesLoading: _promptTemplatesLoading = false,
   onCreateProject,
   onCreatePluginShareProject,
-  onImportClaudeDesign,
-  onImportFolder,
-  onImportFolderResponse,
   onOpenProject,
   onOpenLiveArtifact,
   onDeleteProject,
@@ -308,7 +289,6 @@ export function EntryView({
   onCompleteOnboarding,
   onSignedOut,
   onAmrLoginStatusChange,
-  artifactUpgradeSlot,
 }: Props) {
   const [connectors, setConnectors] = useState<ConnectorDetail[]>([]);
   const [connectorsLoading, setConnectorsLoading] = useState(false);
@@ -382,7 +362,6 @@ export function EntryView({
       designTemplates={designTemplates}
       projects={projects}
       templates={templates}
-      onDeleteTemplate={onDeleteTemplate}
       promptTemplates={promptTemplates}
       connectors={connectors}
       connectorsLoading={connectorsLoading}
@@ -412,9 +391,6 @@ export function EntryView({
           onRefreshAgents={onRefreshAgents}
       onCreateProject={onCreateProject}
       onCreatePluginShareProject={onCreatePluginShareProject}
-      onImportClaudeDesign={onImportClaudeDesign}
-      {...(onImportFolder ? { onImportFolder } : {})}
-      {...(onImportFolderResponse ? { onImportFolderResponse } : {})}
       onOpenProject={onOpenProject}
       onOpenLiveArtifact={onOpenLiveArtifact}
       onDeleteProject={onDeleteProject}
@@ -429,7 +405,6 @@ export function EntryView({
       onCompleteOnboarding={onCompleteOnboarding}
       onSignedOut={onSignedOut}
       onAmrLoginStatusChange={onAmrLoginStatusChange}
-      artifactUpgradeSlot={artifactUpgradeSlot}
     />
   );
 }

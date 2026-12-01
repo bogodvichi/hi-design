@@ -1,5 +1,6 @@
 import { expect, test } from '@/playwright/suite';
-import { ensureRailOpen, openNewProjectModal as openNewProjectModalFromProjects } from '@/playwright/rail';
+import { openProjectFixture } from '@/playwright/workspace';
+import { ensureRailOpen } from '@/playwright/rail';
 import { settingsSurface } from '@/playwright/amr';
 import type { Locator, Page } from '@playwright/test';
 import { applyStandardMocks } from '@/playwright/mock-factory';
@@ -48,10 +49,7 @@ test('[P0] @critical settings dialog is reachable from home', async ({ page }) =
 
 test('[P0] @critical prototype project creation reaches the workspace shell', async ({ page }) => {
   await gotoEntryHome(page);
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill('Critical smoke project');
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, 'Critical smoke project');
 
   await expectWorkspaceReady(page);
 });
@@ -66,10 +64,6 @@ async function gotoEntryHome(page: Page) {
   }
   await expect(page.getByTestId('home-hero')).toBeVisible();
   await expect(page.getByTestId('home-hero-input')).toBeVisible();
-}
-
-async function openNewProjectModal(page: Page) {
-  await openNewProjectModalFromProjects(page);
 }
 
 async function clickVisible(locator: Locator) {

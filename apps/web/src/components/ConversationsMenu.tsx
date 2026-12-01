@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useT } from '../i18n';
@@ -26,6 +27,7 @@ export function ConversationsMenu({
 }: Props) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
   const pillRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -83,12 +85,23 @@ export function ConversationsMenu({
                 setOpen(false);
                 onCreate();
               }}
-              onDelete={onDelete}
+              onDelete={id => {
+                setPendingDelete(conversations.find(item => item.id === id) ?? null);
+                setOpen(false);
+              }}
               onRename={onRename}
             />,
             document.body,
           )
         : null}
+      {pendingDelete ? <Modal alert
+        title={t('conv.delete')}
+        description={t('conv.deleteConfirm', { title: pendingDelete.title || t('conv.untitled') })}
+        cancelLabel={t('common.cancel')}
+        confirmLabel={t('common.delete')}
+        onCancel={() => { setPendingDelete(null); pillRef.current?.focus(); }}
+        onConfirm={() => { onDelete(pendingDelete.id); setPendingDelete(null); pillRef.current?.focus(); }}
+      /> : null}
     </>
   );
 }
@@ -198,15 +211,7 @@ function ConversationsDropdown({
                 title={t('conv.delete')}
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (
-                    confirm(
-                      t('conv.deleteConfirm', {
-                        title: c.title || t('conv.untitled'),
-                      }),
-                    )
-                  ) {
-                    onDelete(c.id);
-                  }
+                  onDelete(c.id);
                 }}
               >
                 ×

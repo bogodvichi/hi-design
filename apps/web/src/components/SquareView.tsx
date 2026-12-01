@@ -17,7 +17,6 @@ import type { PublishToolSelection } from './PublishDialog';
 import type { PublishMcpSelection } from './PublishDialog';
 import type { PublishSkillSelection } from './PublishDialog';
 import { CloudSkillList } from './CloudSkillList';
-import { CommunityResourceMigration } from './CommunityResourceMigration';
 import { CloudMcpList } from './CloudMcpList';
 import { CloudToolList } from './CloudToolList';
 import { CommunityResourceStats } from './CommunityResourceStats';
@@ -1274,7 +1273,6 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
           </div>
       </div>
 
-      {(activeTab === 'skill' || activeTab === 'mcp') && <CommunityResourceMigration />}
       <div className={styles.content} role="tabpanel">
       {activeTab === 'projects' ? (
         <ProjectsPanel

@@ -203,7 +203,6 @@ export interface ComposerPlusMenuProps {
 
   /** Opens the "Import from Figma" dialog (offline .fig decode or a Figma
    *  URL → webpage); omit to hide the row. */
-  onImportFigma?: () => void;
   /**
    * Accepted for API compatibility but no longer rendered. The "查看方法"
    * (.fig download guide) row was removed from this menu: the "+" menu is a
@@ -211,7 +210,6 @@ export interface ComposerPlusMenuProps {
    * them — it pushed a documentation detour into the middle of the attach
    * flow. The Figma import row itself stays.
    */
-  onShowFigmaHelp?: () => void;
   /**
    * Accepted for API compatibility but no longer rendered: both callers
    * implement it by clicking the design-system trigger that already sits in
@@ -303,7 +301,6 @@ export function ComposerPlusMenu({
   onLinkLocalCode,
   onAttachLibraryFiles,
   attachLibraryPending,
-  onImportFigma,
   renderToolbox,
   toolboxLabel,
   triggerTestId,

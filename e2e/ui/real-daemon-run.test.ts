@@ -1,7 +1,6 @@
 import { expect, test } from '@/playwright/suite';
-import { openNewProjectModal as openNewProjectModalFromProjects } from '@/playwright/rail';
 import { runErrorCard } from '@/playwright/chat';
-import { openAllProjectFiles } from '@/playwright/workspace';
+import { openProjectFixture, openAllProjectFiles } from '@/playwright/workspace';
 import type { Locator, Page, Request, Response } from '@playwright/test';
 import {
   createFakeAgentRuntimes,
@@ -1066,10 +1065,7 @@ async function prepareLocalOdNextCanary(page: Page, name: string): Promise<void>
   await configureFakeAgent(page, 'opencode');
   await expectBrowserAgentConfig(page, 'opencode');
   await dismissPrivacyDialog(page);
-  await openNewProjectModalFromProjects(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill(name);
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, name);
   await expectWorkspaceReady(page);
   await configureFakeAgent(page, 'opencode');
   const response = await page.request.get('/api/agents');
@@ -1094,10 +1090,7 @@ async function createByokOpenCodeProject(page: Page, name: string) {
   await configureByokOpenCodeWithoutProvider(page);
   await expectBrowserAgentConfig(page, 'byok-opencode');
   await dismissPrivacyDialog(page);
-  await openNewProjectModalFromProjects(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill(name);
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, name);
 }
 
 async function createProjectViaApi(
@@ -1280,13 +1273,6 @@ async function sendPromptAndReloadBeforeCreateResponse(page: Page, prompt: strin
   await page.reload({ waitUntil: 'domcontentloaded' });
   releaseResponse();
   await page.unroute(runRoute).catch(() => {});
-}
-
-async function openNewProjectModal(page: Page) {
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await waitForLoadingToClear(page);
-  await dismissPrivacyDialog(page);
-  await openNewProjectModalFromProjects(page);
 }
 
 async function dismissPrivacyDialog(page: Page) {

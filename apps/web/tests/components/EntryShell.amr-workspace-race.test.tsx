@@ -210,7 +210,6 @@ describe('EntryShell AMR workspace precheck race', () => {
             onRefreshAgents={vi.fn(() => [amrAgent()])}
             onCreateProject={onCreateProject}
             onCreatePluginShareProject={vi.fn()}
-            onImportClaudeDesign={vi.fn()}
             onOpenProject={vi.fn()}
             onOpenLiveArtifact={vi.fn()}
             onDeleteProject={vi.fn()}
@@ -289,7 +288,6 @@ describe('EntryShell AMR workspace precheck race', () => {
           onRefreshAgents={vi.fn(() => [amrAgent()])}
           onCreateProject={onCreateProject}
           onCreatePluginShareProject={vi.fn()}
-          onImportClaudeDesign={vi.fn()}
           onOpenProject={vi.fn()}
           onOpenLiveArtifact={vi.fn()}
           onDeleteProject={vi.fn()}
@@ -368,7 +366,6 @@ describe('EntryShell AMR workspace precheck race', () => {
           onRefreshAgents={vi.fn(() => [amrAgent()])}
           onCreateProject={onCreateProject}
           onCreatePluginShareProject={vi.fn()}
-          onImportClaudeDesign={vi.fn()}
           onOpenProject={vi.fn()}
           onOpenLiveArtifact={vi.fn()}
           onDeleteProject={vi.fn()}
@@ -438,7 +435,6 @@ describe('EntryShell AMR workspace precheck race', () => {
           onRefreshAgents={vi.fn(() => [amrAgent()])}
           onCreateProject={onCreateProject}
           onCreatePluginShareProject={vi.fn()}
-          onImportClaudeDesign={vi.fn()}
           onOpenProject={vi.fn()}
           onOpenLiveArtifact={vi.fn()}
           onDeleteProject={vi.fn()}
@@ -523,7 +519,6 @@ describe('EntryShell AMR workspace precheck race', () => {
           onRefreshAgents={vi.fn(() => [amrAgent()])}
           onCreateProject={onCreateProject}
           onCreatePluginShareProject={vi.fn()}
-          onImportClaudeDesign={vi.fn()}
           onOpenProject={vi.fn()}
           onOpenLiveArtifact={vi.fn()}
           onDeleteProject={vi.fn()}
@@ -606,7 +601,6 @@ describe('EntryShell AMR workspace precheck race', () => {
           onRefreshAgents={vi.fn(() => [amrAgent()])}
           onCreateProject={vi.fn()}
           onCreatePluginShareProject={vi.fn()}
-          onImportClaudeDesign={vi.fn()}
           onOpenProject={vi.fn()}
           onOpenLiveArtifact={vi.fn()}
           onDeleteProject={vi.fn()}
@@ -675,7 +669,6 @@ describe('EntryShell AMR workspace precheck race', () => {
           onRefreshAgents={vi.fn(() => [amrAgent()])}
           onCreateProject={vi.fn()}
           onCreatePluginShareProject={vi.fn()}
-          onImportClaudeDesign={vi.fn()}
           onOpenProject={vi.fn()}
           onOpenLiveArtifact={vi.fn()}
           onDeleteProject={vi.fn()}
@@ -756,7 +749,6 @@ describe('EntryShell AMR workspace precheck race', () => {
           onRefreshAgents={vi.fn(() => [amrAgent()])}
           onCreateProject={onCreateProject}
           onCreatePluginShareProject={vi.fn()}
-          onImportClaudeDesign={vi.fn()}
           onOpenProject={vi.fn()}
           onOpenLiveArtifact={vi.fn()}
           onDeleteProject={vi.fn()}
@@ -850,7 +842,6 @@ describe('EntryShell AMR workspace precheck race', () => {
           onRefreshAgents={vi.fn(() => [amrAgent()])}
           onCreateProject={onCreateProject}
           onCreatePluginShareProject={vi.fn()}
-          onImportClaudeDesign={vi.fn()}
           onOpenProject={vi.fn()}
           onOpenLiveArtifact={vi.fn()}
           onDeleteProject={vi.fn()}

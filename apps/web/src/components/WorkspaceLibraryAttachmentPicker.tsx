@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ChatAttachment, WorkspaceCollabContext } from '@open-design/contracts';
 import { Button, Input } from '@open-design/components';
 import { getStoredUsername } from '../auth/auth';
 import { useI18n } from '../i18n';
 import { Icon } from './Icon';
+import { CenteredLoader } from './Loading';
 import { LibraryModal } from './WorkspaceLibraryDialogs';
 import { loadWorkspaceLibrary, materializeLibraryReferences } from './workspace-library-api';
 import { libraryChildren, readLibrarySort, type WorkspaceLibraryItem } from './workspace-library-model';
+import pickerStyles from './PublishDialog.module.css';
 import styles from './WorkspaceLibraryAttachmentPicker.module.css';
 
 type Props = { onClose: () => void } & (
@@ -19,6 +21,7 @@ export function WorkspaceLibraryAttachmentPicker(props: Props) {
   const { onClose } = props;
   const workspaceId = 'onPick' in props ? props.workspaceId : props.workspaceContext.workspaceId;
   const lifetime = useRef<AbortController | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<WorkspaceLibraryItem[]>([]);
   const [sort] = useState(() => readLibrarySort(JSON.stringify([getStoredUsername() ?? '', workspaceId])));
   const [query, setQuery] = useState('');
@@ -28,6 +31,24 @@ export function WorkspaceLibraryAttachmentPicker(props: Props) {
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  useLayoutEffect(() => {
+    const dialog = searchRef.current?.closest<HTMLElement>('[data-dialog-surface]');
+    if (!dialog) return;
+    const content = document.querySelector('.workspace-shell__body');
+    if (!content) {
+      dialog.style.maxHeight = '60dvh';
+      return;
+    }
+    // The dialog is portaled to the document, outside the workspace grid.
+    const updateHeight = () => {
+      dialog.style.maxHeight = `${content.getBoundingClientRect().height * 0.6}px`;
+    };
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -59,6 +80,11 @@ export function WorkspaceLibraryAttachmentPicker(props: Props) {
     const visible = available.filter(item => paths.get(item.id)?.toLocaleLowerCase().includes(term));
     return { children: libraryChildren(available, visible, locale, sort), paths };
   }, [available, query, locale, sort]);
+
+  function changeQuery(value: string) {
+    setQuery(value);
+    setCollapsedFolders(new Set());
+  }
 
   function renderBranch(parentId: string | null) {
     return (
@@ -152,21 +178,32 @@ export function WorkspaceLibraryAttachmentPicker(props: Props) {
         </Button>
       </>
     }>
-      <Input
-        type="search"
-        aria-label={t('workspaceLibrary.search')}
-        placeholder={t('workspaceLibrary.search')}
-        value={query}
-        disabled={busy}
-        onChange={event => {
-          setQuery(event.target.value);
-          setCollapsedFolders(new Set());
-        }}
-      />
-      {(loadFailed || error) && <p role="alert" className={styles.error}>{loadFailed ? t('workspaceLibrary.loadError') : error}</p>}
-      {loading && <p role="status">{t('libraryPicker.loading')}</p>}
-      {!loading && children.has(null) && renderBranch(null)}
-      {!loading && !children.has(null) && !loadFailed && <p role="status">{t('workspaceLibrary.noResults')}</p>}
+      <div className={styles.content}>
+        <div className={`${pickerStyles.projectSearchBox} ${styles.search}`}>
+          <Icon name="search" size={16} aria-hidden />
+          <Input
+            ref={searchRef}
+            type="search"
+            aria-label={t('workspaceLibrary.search')}
+            placeholder={t('workspaceLibrary.search')}
+            value={query}
+            disabled={busy}
+            onChange={event => changeQuery(event.target.value)}
+          />
+          {query ? (
+            <button type="button" aria-label={t('workspaceLibrary.clearSearch')} disabled={busy} onClick={() => {
+              changeQuery('');
+              searchRef.current?.focus();
+            }}>
+              <Icon name="close" size={14} aria-hidden />
+            </button>
+          ) : null}
+        </div>
+        {(loadFailed || error) && <p role="alert" className={styles.error}>{loadFailed ? t('workspaceLibrary.loadError') : error}</p>}
+        {loading && <CenteredLoader label={t('libraryPicker.loading')} />}
+        {!loading && children.has(null) && renderBranch(null)}
+        {!loading && !children.has(null) && !loadFailed && <p role="status">{t('workspaceLibrary.noResults')}</p>}
+      </div>
     </LibraryModal>
   );
 }

@@ -176,7 +176,6 @@ function renderAt(path: string, overrides: Partial<React.ComponentProps<typeof E
     onRefreshAgents: vi.fn(() => [cliAgent()]),
     onCreateProject: vi.fn(() => Promise.resolve(true)),
     onCreatePluginShareProject: vi.fn(),
-    onImportClaudeDesign: vi.fn(),
     onOpenProject: vi.fn(),
     onOpenLiveArtifact: vi.fn(),
     onDeleteProject: vi.fn(),

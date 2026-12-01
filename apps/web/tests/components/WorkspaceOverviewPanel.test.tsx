@@ -5,6 +5,7 @@ import { NativeScrollbars } from '@open-design/components';
 import type { PreviewComment, PreviewCommentUpsertRequest } from '@open-design/contracts';
 import { fetchPreviewComments, upsertPreviewComment } from '../../src/providers/registry';
 import { OverviewContent, WorkspaceOverviewPanel } from '../../src/components/WorkspaceOverviewPanel';
+import { WorkspaceOverviewShare } from '../../src/components/WorkspaceOverviewShare';
 import { en } from '../../src/i18n/locales/en';
 import { createOverviewDemo } from './fixtures/workspace-overview-demo';
 import { I18nProvider } from '../../src/i18n';
@@ -68,6 +69,36 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('project overview frontend', () => {
+  it('puts the owner’s revoke action next to the preview link and confirms before revoking', async () => {
+    const url = 'https://example.com/shared-overview';
+    const requests = vi.fn(async (input: string, init?: RequestInit) => {
+      if (input === '/api/hdw/runtime-config') return Response.json({ sharePublicBase: 'https://example.com' });
+      if (init?.method === 'POST') return Response.json({ code: 0, data: { token: 'test-overview', url } });
+      if (init?.method === 'DELETE') return Response.json({ code: 0, data: { deleted: true } });
+      return Response.json({ code: 0, data: null });
+    });
+    vi.stubGlobal('fetch', requests);
+    render(<I18nProvider initial="en"><WorkspaceOverviewShare workspaceId={workspaceId} workspaceName="Product workspace" role="owner" /></I18nProvider>);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await waitFor(() => expect(dialog.queryByRole('status')).toBeNull());
+    expect(dialog.queryByText('Generate a link to share this overview.')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: en['workspaceOverview.shareGenerate'] }));
+
+    const preview = await dialog.findByRole('link', { name: 'Open preview' });
+    const revoke = dialog.getByRole('button', { name: 'Revoke link' });
+    expect(preview.getAttribute('href')).toBe(url);
+    expect(preview.nextElementSibling).toBe(revoke);
+    expect(revoke.querySelector('svg')).toBeTruthy();
+    fireEvent.click(revoke);
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disable' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(requests.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(1);
+    expect(screen.queryByRole('link', { name: 'Open preview' })).toBeNull();
+  });
+
   it('keeps the last deliverable preview while a folder is selected', () => {
     const demo = createOverviewDemo(name => en[name]);
     sessions.set(JSON.stringify([identity.account, workspaceId]), {

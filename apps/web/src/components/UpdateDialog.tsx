@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OpenDesignHostUpdaterStatusSnapshot } from '@open-design/host';
 
@@ -45,9 +46,6 @@ export function UpdateDialog() {
   analyticsTrackRef.current = analytics.track;
   const statusRef = useRef<OpenDesignHostUpdaterStatusSnapshot | null>(null);
   const statusRevisionRef = useRef(0);
-  const laterRef = useRef<HTMLButtonElement | null>(null);
-  const closeRef = useRef<HTMLButtonElement | null>(null);
-  const primaryRef = useRef<HTMLButtonElement | null>(null);
   const [status, setStatus] = useState<OpenDesignHostUpdaterStatusSnapshot | null>(null);
   const [open, setOpen] = useState(false);
   const [source, setSource] = useState(MENU_SOURCE);
@@ -156,16 +154,6 @@ export function UpdateDialog() {
     });
   }, [analytics.track, readySurfaceKey, versionProps]);
 
-  useEffect(() => {
-    if (restartSafety == null) return;
-    laterRef.current?.focus();
-  }, [restartSafety]);
-
-  useEffect(() => {
-    if (!open || restartSafety != null) return;
-    (primaryRef.current ?? closeRef.current)?.focus();
-  }, [open, restartSafety, status?.state]);
-
   const close = useCallback(() => {
     if (actionBusy) return;
     trackUpdateIndicatorClick(analytics.track, {
@@ -179,15 +167,6 @@ export function UpdateDialog() {
     setRestartSafety(null);
     setActionError(null);
   }, [actionBusy, analytics.track, versionProps]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [close, open]);
 
   const checkAgain = useCallback(async () => {
     setActionBusy(true);
@@ -385,117 +364,63 @@ export function UpdateDialog() {
   const primaryDisabled = actionBusy || checking || downloading || installing;
 
   return (
-    <div data-dialog-backdrop=""
-      className={styles.backdrop}
+    <Modal
+      testId="update-dialog"
+      size="medium"
+      title={title}
+      focusCancel={showSafety}
+      cancelLabel={t(model.upToDate ? 'common.close' : 'updater.later')}
+      confirmLabel={model.upToDate ? t('updater.viewVersionFeatures')
+        : showSafety ? t('updater.restartAnyway')
+        : !checking && !downloading && !installing ? primaryLabel : undefined}
+      busy={actionBusy}
+      confirmDisabled={primaryDisabled}
+      onCancel={close}
+      onConfirm={() => {
+        if (model.upToDate) openReleaseNotes();
+        else if (showSafety) void installAndQuit(true);
+        else if (ready) void installAndQuit(false);
+        else if (available) void download();
+        else if (unsupported) openReleaseNotes();
+        else void checkAgain();
+      }}
     >
-      <section
-        data-dialog-surface="standard"
-        aria-describedby="update-dialog-status"
-        aria-labelledby="update-dialog-title"
-        aria-modal="true"
-        className={styles.dialog}
-        data-testid="update-dialog"
-        role="dialog"
+      <div
+        className={`${styles.icon} ${showSafety ? styles.iconWarning : styles.iconBrand}`}
+        aria-hidden
       >
-        <div data-dialog-part="header">
-          <h2 data-dialog-part="title" className={styles.title} id="update-dialog-title">
-            {title}
-          </h2>
-          <button
-            data-dialog-part="close"
-            aria-label={t('common.close')}
-            className={styles.close}
-            disabled={actionBusy}
-            onClick={close}
-            ref={closeRef}
-            type="button"
-          >
-            <Icon name="close" size={16} />
-          </button>
+        {showSafety ? (
+          <Icon name="alert-triangle" size={22} />
+        ) : (
+          <span className={`${styles.brandGlyph} od-brand-glyph`} />
+        )}
+      </div>
+      <p className={styles.status} id="update-dialog-status" aria-live="polite">
+        {statusMessage}
+      </p>
+      {!showSafety && downloading && progress != null ? (
+        <div className={styles.progress} aria-hidden>
+          <span style={{ width: `${progress}%` }} />
         </div>
-        <div data-dialog-part="body">
-          <div
-            className={`${styles.icon} ${showSafety ? styles.iconWarning : styles.iconBrand}`}
-            aria-hidden
-          >
-            {showSafety ? (
-              <Icon name="alert-triangle" size={22} />
-            ) : (
-              <span className={`${styles.brandGlyph} od-brand-glyph`} />
-            )}
-          </div>
-          <p className={styles.status} id="update-dialog-status" aria-live="polite">
-            {statusMessage}
-          </p>
-          {!showSafety && downloading && progress != null ? (
-            <div className={styles.progress} aria-hidden>
-              <span style={{ width: `${progress}%` }} />
-            </div>
-          ) : null}
-          {!showSafety && (available || ready) ? (
-            <div className={styles.metaRow}>
-              {reinstallUrl != null ? (
-                <button
-                  className={styles.releaseLink}
-                  data-testid="update-dialog-reinstall-learn-more"
-                  onClick={() => void openExternalUrl(reinstallUrl)}
-                  type="button"
-                >
-                  {t('updater.reinstallLearnMore')} <Icon name="external-link" size={14} />
-                </button>
-              ) : (
-                <button className={styles.releaseLink} onClick={openReleaseNotes} type="button">
-                  {t('updater.viewVersionFeatures')} <Icon name="external-link" size={14} />
-                </button>
-              )}
-            </div>
-          ) : null}
-        </div>
-        <div
-          data-dialog-part="footer"
-          className={`${styles.actions} ${model.upToDate ? styles.actionsCentered : ''}`}
-        >
-          {!model.upToDate ? (
-            <button className={styles.secondaryButton} onClick={close} ref={laterRef} type="button">
-              {t('updater.later')}
-            </button>
-          ) : null}
-          {model.upToDate ? (
+      ) : null}
+      {!showSafety && (available || ready) ? (
+        <div className={styles.metaRow}>
+          {reinstallUrl != null ? (
             <button
-              className={styles.primaryButton}
-              onClick={openReleaseNotes}
-              ref={primaryRef}
+              className={styles.releaseLink}
+              data-testid="update-dialog-reinstall-learn-more"
+              onClick={() => void openExternalUrl(reinstallUrl)}
               type="button"
             >
+              {t('updater.reinstallLearnMore')} <Icon name="external-link" size={14} />
+            </button>
+          ) : (
+            <button className={styles.releaseLink} onClick={openReleaseNotes} type="button">
               {t('updater.viewVersionFeatures')} <Icon name="external-link" size={14} />
             </button>
-          ) : showSafety ? (
-            <button
-              className={styles.dangerButton}
-              disabled={actionBusy}
-              onClick={() => void installAndQuit(true)}
-              type="button"
-            >
-              {t('updater.restartAnyway')}
-            </button>
-          ) : !checking && !downloading && !installing ? (
-            <button
-              className={styles.primaryButton}
-              disabled={primaryDisabled}
-              onClick={() => {
-                if (ready) void installAndQuit(false);
-                else if (available) void download();
-                else if (unsupported) openReleaseNotes();
-                else void checkAgain();
-              }}
-              ref={primaryRef}
-              type="button"
-            >
-              {primaryLabel}
-            </button>
-          ) : null}
+          )}
         </div>
-      </section>
-    </div>
+      ) : null}
+    </Modal>
   );
 }

@@ -632,8 +632,6 @@ describe('ComposerPlusMenu module wiring', () => {
     const { props } = renderMenu({
       onReferenceProject: vi.fn(),
       onLinkLocalCode: vi.fn(),
-      onImportFigma: vi.fn(),
-      onShowFigmaHelp: vi.fn(),
     });
 
     // Each row closes the menu, so re-open before clicking the next one.
@@ -651,24 +649,13 @@ describe('ComposerPlusMenu module wiring', () => {
     clickRow('composer-plus-local-code');
     expect(props.onLinkLocalCode).toHaveBeenCalledTimes(1);
 
-    clickRow('composer-plus-figma');
-    expect(props.onImportFigma).toHaveBeenCalledTimes(1);
   });
 
-  // The "+" menu lists things to ATTACH to the message. 「查看方法」 (the .fig
-  // download guide) was a help article wedged into that list, so it is gone —
-  // even when a caller still passes the handler, which both composers do.
-  it('does not offer the Figma help article as a row', () => {
-    renderMenu({
-      onImportFigma: vi.fn(),
-      onShowFigmaHelp: vi.fn(),
-    });
+  it('omits the removed Figma rows', () => {
+    renderMenu();
     openMenu();
-
+    expect(screen.queryByTestId('composer-plus-figma')).toBeNull();
     expect(screen.queryByTestId('composer-plus-figma-help')).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: /Learn how/i })).toBeNull();
-    // The import row it sat beside is untouched.
-    expect(screen.getByTestId('composer-plus-figma')).toBeTruthy();
   });
 
   // Skills and design systems are deliberately NOT "+" menu rows: skills are

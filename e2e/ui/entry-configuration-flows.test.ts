@@ -1,5 +1,5 @@
 import { expect, test } from '@/playwright/suite';
-import { ensureRailOpen, openNewProjectModal } from '@/playwright/rail';
+import { ensureRailOpen } from '@/playwright/rail';
 import { expectStableCount } from '@/playwright/assertions';
 import { routeAgents } from '@/playwright/mock-factory';
 import { T } from '@/timeouts';
@@ -45,22 +45,6 @@ const CONNECTORS = [
   },
 ];
 
-const IMAGE_TEMPLATE = {
-  id: 'editorial-poster',
-  surface: 'image',
-  title: 'Editorial Poster',
-  summary: 'A punchy launch poster for a product announcement.',
-  category: 'Marketing',
-  tags: ['poster', 'launch'],
-  model: 'gpt-image-1',
-  aspect: '4:5',
-  source: {
-    repo: 'open-design/test-prompts',
-    license: 'MIT',
-    author: 'HiDesign QA',
-  },
-};
-
 async function readSavedConfig(page: Page) {
   return page.evaluate((key) => {
     const raw = window.localStorage.getItem(key);
@@ -96,89 +80,6 @@ test.beforeEach(async ({ page }) => {
       models: [{ id: 'default', label: 'Default' }],
     },
   ]);
-});
-
-test('[P1] prompt template retry preserves the edited body in project metadata', async ({ page }) => {
-  let detailRequests = 0;
-  await page.route('**/api/prompt-templates', async (route) => {
-    await route.fulfill({ json: { promptTemplates: [IMAGE_TEMPLATE] } });
-  });
-  await page.route('**/api/prompt-templates/image/editorial-poster', async (route) => {
-    detailRequests += 1;
-    if (detailRequests === 1) {
-      await route.fulfill({ status: 500, body: 'template unavailable' });
-      return;
-    }
-    await route.fulfill({
-      json: {
-        promptTemplate: {
-          ...IMAGE_TEMPLATE,
-          prompt: 'Original poster prompt with dramatic type and product photography.',
-        },
-      },
-    });
-  });
-
-  await gotoEntryHome(page);
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-tab-media').click();
-  await page.getByTestId('new-project-media-surface-image').click();
-  await page.getByTestId('new-project-name').fill('Prompt template retry metadata');
-
-  await page.getByTestId('prompt-template-trigger').click();
-  await page.getByTestId('prompt-template-search').fill('poster');
-  await page.getByRole('option', { name: /Editorial Poster/i }).click();
-
-  await expect(page.getByTestId('prompt-template-error')).toBeVisible();
-  await page.getByTestId('prompt-template-retry').click();
-  await expect(page.getByTestId('prompt-template-error')).toHaveCount(0);
-  await expect(page.getByTestId('prompt-template-body')).toContainText('Original poster prompt');
-
-  await page.getByTestId('prompt-template-body').fill('');
-  await expect(page.getByTestId('prompt-template-empty-hint')).toBeVisible();
-  await page.getByTestId('prompt-template-body').fill(
-    'Edited QA prompt: bold poster, one hero product, crisp headline.',
-  );
-  await expect(page.getByTestId('create-project')).toBeEnabled();
-  const createResponsePromise = page.waitForResponse((response) =>
-    response.url().endsWith('/api/projects') &&
-    response.request().method() === 'POST',
-  );
-  await page.getByTestId('create-project').click();
-  const createResponse = await createResponsePromise;
-  expect(createResponse.ok(), await createResponse.text()).toBeTruthy();
-
-  const project = await fetchCurrentProject(page);
-  expect(project.metadata?.promptTemplate).toMatchObject({
-    id: 'editorial-poster',
-    surface: 'image',
-    title: 'Editorial Poster',
-    prompt: 'Edited QA prompt: bold poster, one hero product, crisp headline.',
-  });
-});
-
-test('[P1] live artifact empty connector CTA opens the gated connector setup path', async ({ page }) => {
-  await routeConnectors(page, []);
-  await routeComposioConfig(page, { configured: false, apiKeyTail: '' });
-
-  await gotoEntryHome(page);
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-tab-live-artifact').click();
-  await expect(page.getByTestId('new-project-connectors')).toBeVisible();
-
-  // The empty CTA now opens Integrations → Connectors directly. The Composio
-  // API key field sits at the top of the section; the catalog (and its gate)
-  // sits below it.
-  await page.getByTestId('new-project-connectors-empty').click();
-  await expect(page.getByTestId('new-project-modal')).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'Integrations' })).toBeVisible();
-  await expect(page.getByTestId('integrations-tab-connectors')).toHaveAttribute(
-    'aria-selected',
-    'true',
-  );
-  await expect(page.getByPlaceholder('Paste Composio API key')).toBeVisible();
-  await expect(page.getByTestId('connector-gate')).toBeVisible();
-  await expect(page.getByTestId('connectors-search-input')).toBeDisabled();
 });
 
 test('[P2] connectors search supports empty results and keyboard-closeable details', async ({ page }) => {
@@ -423,27 +324,4 @@ async function routeComposioConfig(
 
 function connectorCard(scope: Page | Locator, id: string) {
   return scope.locator(`article.connector-card[data-connector-id="${id}"]`);
-}
-
-async function fetchCurrentProject(page: Page) {
-  await expect(page).toHaveURL(/\/projects\/[^/]+/);
-  const url = new URL(page.url());
-  const [, projectId] = url.pathname.match(/\/projects\/([^/]+)/) ?? [];
-  expect(projectId).toBeTruthy();
-
-  const response = await page.request.get(`/api/projects/${projectId}`);
-  expect(response.ok()).toBeTruthy();
-  const body = (await response.json()) as {
-    project: {
-      metadata?: {
-        promptTemplate?: {
-          id: string;
-          surface: string;
-          title: string;
-          prompt: string;
-        };
-      };
-    };
-  };
-  return body.project;
 }
