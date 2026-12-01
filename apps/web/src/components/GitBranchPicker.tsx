@@ -30,13 +30,13 @@ interface Props {
   gitWorkspaceReady?: boolean;
   /** Whether Git actions should not start another prompt yet. */
   actionsBusy?: boolean;
-  /** Fetch the immutable selected upstream ref without touching outputs. */
+  /** Refresh the linked branch reference without touching task outputs. */
   onPull?: () => void;
   /** Submit a task initialization prompt for the selected repository branch. */
   onPullBranch?: () => void;
   /** Open the commit-only dialog. */
   onOpenCommit?: () => void;
-  /** Push the committed detached HEAD to the linked branch. */
+  /** Push the committed HEAD to the linked branch. */
   onPush?: () => void;
   /** Submit a prompt to run a local dev service from the runner directory. */
   onStartLocalService?: () => void;
@@ -524,24 +524,6 @@ export function GitBranchPicker({
                   type="button"
                   role="menuitem"
                   className={styles.item}
-                  data-testid="git-branch-commit"
-                  disabled={gitActionsBusy}
-                  onClick={() => {
-                    setActionsOpen(false);
-                    onOpenCommit?.();
-                  }}
-                >
-                  <Icon name="check" size={14} className={styles.itemIcon} />
-                  <span className={styles.itemLabel}>{t('homeGitBranch.commit')}</span>
-                  <GitActionHint
-                    hint={t('homeGitBranch.commitHint')}
-                    testId="git-branch-commit-hint"
-                  />
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.item}
                   data-testid="git-branch-pull"
                   disabled={gitActionsBusy}
                   onClick={() => {
@@ -554,6 +536,24 @@ export function GitBranchPicker({
                   <GitActionHint
                     hint={t('homeGitBranch.pullHint')}
                     testId="git-branch-pull-hint"
+                  />
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.item}
+                  data-testid="git-branch-commit"
+                  disabled={gitActionsBusy}
+                  onClick={() => {
+                    setActionsOpen(false);
+                    onOpenCommit?.();
+                  }}
+                >
+                  <Icon name="check" size={14} className={styles.itemIcon} />
+                  <span className={styles.itemLabel}>{t('homeGitBranch.commit')}</span>
+                  <GitActionHint
+                    hint={t('homeGitBranch.commitHint')}
+                    testId="git-branch-commit-hint"
                   />
                 </button>
                 <button

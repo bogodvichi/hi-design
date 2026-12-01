@@ -293,7 +293,7 @@ function hasOutputTruncation(command: string, platform: NodeJS.Platform, scriptD
 
 /**
  * Managed workspaces contain only the task's deliverables plus daemon-owned Git
- * metadata. A destructive cleanup cannot be interpreted as "preparing an MR":
+ * metadata. A destructive cleanup cannot be interpreted as a linked-branch operation:
  * it deletes the product. Fail closed before the shell command starts.
  */
 export function findProjectOutputDestructiveCommandViolation(

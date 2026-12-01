@@ -3797,7 +3797,7 @@ export function ProjectView({
 
     // A Git selection is activated during the run, but the project detail
     // snapshot was fetched before activation. Refresh it once the run settles
-    // so the composer can expose the managed Pull/MR actions.
+    // so the composer can expose the managed linked-branch actions.
     if (currentProject.metadata?.defaultGitBranch?.worktreeState !== 'active') {
       void projectDetail.refresh().catch(() => {});
     }

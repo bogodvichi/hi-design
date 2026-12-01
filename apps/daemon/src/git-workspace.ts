@@ -78,7 +78,10 @@ export interface ProjectGitCommitMessageContext {
   context: string;
 }
 
-export type ProjectGitOperationErrorCode = 'GIT_PUSH_FAILED';
+export type ProjectGitOperationErrorCode =
+  | 'GIT_COMMIT_CONFLICT'
+  | 'GIT_PUSH_REJECTED'
+  | 'GIT_PUSH_FAILED';
 
 export class ProjectGitOperationError extends Error {
   constructor(
@@ -130,8 +133,9 @@ export function projectGitRunnerPath(
 }
 
 /**
- * Managed tasks are detached worktrees of the linked branch. Natural-language
- * Git requests must not invent temporary task branches or configure remotes.
+ * Managed tasks are independent HEAD worktrees of the linked branch.
+ * Natural-language Git requests must not invent temporary task branches or
+ * configure remotes.
  */
 export function renderProjectGitWorktreeHint(
   metadata: ProjectMetadata | null | undefined,
@@ -152,14 +156,14 @@ export function renderProjectGitWorktreeHint(
     '',
     'Managed Git workspace rule:',
     `This project is a sparse Git worktree of repository ${JSON.stringify(repositoryUrl)}.`,
-    `This worktree is detached from the linked branch ${JSON.stringify(branch)}.`,
-    'Its current HEAD is not a named branch. Do not create, switch to, or push a temporary task branch.',
-    'The daemon stages deliverable changes automatically, but it does not auto-commit them.',
-    'Commit task outputs on the current detached HEAD.',
-    `Push only the committed HEAD to the linked branch with \`git push origin HEAD:refs/heads/${branch}\`.`,
+    `This worktree tracks the linked branch ${JSON.stringify(branch)} through its current HEAD.`,
+    'Multiple tasks may target the same linked branch. Do not create, switch to, or push a temporary task branch.',
+    'Before staging anything, fetch the linked branch and check whether its remote tip is already integrated into HEAD. If it is not, inspect the incoming changed paths and integrate those commits with a normal merge, resolving conflicts without discarding task outputs or user changes. Do not rebase. If local changes block the merge, first preserve them in a local task commit. If integration or verification cannot be completed safely, stop, report the affected paths, and do not push.',
+    'Stage and commit task outputs on HEAD only when the user explicitly asks you to commit.',
+    `Push only the committed HEAD to the linked branch with \`git push origin HEAD:refs/heads/${branch}\`. Never use force, force-with-lease, or another destructive remote update.`,
     'The daemon blocks destructive Git cleanup and discard commands; do not attempt git clean, git reset --hard, git checkout, git restore, git rm, git stash, or shell deletion of task output.',
     `Your current working directory is the task repository root for project ${JSON.stringify(projectId)}.`,
-    'When this is a repository task, the repository\'s existing directory structure is the baseline to continue and extend. Inspect the selected-branch reference checkout first, identify its language/framework/layout conventions, and place new or modified deliverables in the directory the repository already uses for that kind of file.',
+    'When this is a repository task, the repository\'s existing directory structure is the baseline to continue and extend. Inspect the linked-branch reference checkout first, identify its language/framework/layout conventions, and place new or modified deliverables in the directory the repository already uses for that kind of file.',
     'Do not impose a parallel output structure or dump generated outputs into the task root merely because it is the writable root. Augment the existing source, app, pages, components, assets, docs, scripts, tests, and generated-output directories. Create a new directory only when it follows an established repository pattern or no suitable existing location exists. Use the task root only for a standalone preview, a repository-root file, or when no suitable existing convention exists.',
     'When a new deliverable references an existing repository resource such as an image, font, icon, stylesheet, script, or data/config file, copy that resource into the task worktree at the relative path required by the deliverable. Preserve or consistently update relative references so they resolve inside the task output for platform preview; do not point only to the read-only reference checkout or another path outside the task directory.',
     'Write every user-facing deliverable in this directory or one of its subdirectories.',
@@ -167,18 +171,19 @@ export function renderProjectGitWorktreeHint(
     'The only reserved paths are daemon-owned Git metadata in .git and local snapshots in .file-versions; neither is a deliverable location.',
     'The task worktree starts sparse and has no checked-out base files; do not infer repository structure from the task root. Do not create or use a .hidesign subdirectory.',
     ...(contextCheckoutPath ? [
-      `The selected branch reference checkout is ${JSON.stringify(contextCheckoutPath)}.`,
+      'The linked branch has a read-only reference checkout under the daemon-owned Git context cache.',
       'Read existing source and business files there when you need repository context; it is read-only daemon-owned context.',
       'Never edit, switch, reset, clean, build, install dependencies in, or delete the reference checkout. Do not copy its dependencies or build output into the task worktree.',
       'Copy only the source, runtime assets, configuration, and lockfiles needed to modify, build, or preview the project into the same relative directories in the task worktree. Do not overwrite existing task changes. Fetching the base branch updates Git context; it does not populate the sparse task files.',
     ] : []),
     ...(runnerPath ? [
-      `To start a local development service, materialize the latest linked branch code into the task service runner directory ${JSON.stringify(runnerPath)}.`,
+      `To start a local development service, materialize the latest linked branch code into this task's exclusive logical service directory runners/${projectId}.`,
       'Then copy this task worktree\'s deliverable outputs into that runner directory at their original relative paths before starting the service.',
       'If required dependencies are missing there, install them before starting the service. Do not run services or install dependencies in the read-only reference checkout.',
+      'Do not share, delete, or reuse this runner directory from another task.',
       'Keep the service isolated from the product runtime: run it only from the runner directory, do not reuse or override OD_PORT or OD_WEB_PORT, and never restart, stop, or kill the daemon or web process.',
     ] : []),
-    'Do not change remotes, Git config, branches, or repository history.',
+    'Do not change remotes, Git config, branches, or rewrite repository history.',
   ].join('\n');
 }
 
@@ -556,6 +561,49 @@ async function configuredValue(cwd: string, key: string): Promise<string | null>
   }
 }
 
+async function fetchLinkedProjectGitBranch(
+  worktreeRoot: string,
+  branch: string,
+): Promise<string> {
+  await runGit(
+    [
+      'fetch',
+      '--no-tags',
+      'origin',
+      `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+    ],
+    worktreeRoot,
+    GIT_CLONE_TIMEOUT_MS,
+  );
+  return (await runGit(
+    ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`],
+    worktreeRoot,
+  )).trim();
+}
+
+async function assertLinkedProjectGitBranchIntegrated(
+  worktreeRoot: string,
+  branch: string,
+  operation: 'commit' | 'push',
+): Promise<string> {
+  const upstreamCommit = await fetchLinkedProjectGitBranch(worktreeRoot, branch);
+  if (
+    await gitSucceeds(
+      ['merge-base', '--is-ancestor', upstreamCommit, 'HEAD'],
+      worktreeRoot,
+    )
+  ) {
+    return upstreamCommit;
+  }
+  const message = operation === 'commit'
+    ? `linked branch has upstream changes not integrated into HEAD; fetch, inspect, and integrate them before committing`
+    : `linked branch has upstream changes not integrated into HEAD; refusing non-fast-forward push`;
+  throw new ProjectGitOperationError(
+    message,
+    operation === 'commit' ? 'GIT_COMMIT_CONFLICT' : 'GIT_PUSH_REJECTED',
+  );
+}
+
 function sameGitSelection(left: string, right: string): boolean {
   return process.platform === 'win32'
     ? left.toLowerCase() === right.toLowerCase()
@@ -573,7 +621,7 @@ async function migrateLegacyProjectGitHead(
   const checkedOutBranch = await currentGitBranch(worktreeRoot);
   if (checkedOutBranch === 'HEAD') return;
   if (checkedOutBranch !== legacyProjectGitTaskBranch(projectId)) {
-    throw new Error('managed git workspace HEAD is not detached');
+    throw new Error('managed git workspace HEAD is attached to an unexpected branch');
   }
   const commit = (await runGit(['rev-parse', 'HEAD'], worktreeRoot)).trim();
   await runGit(
@@ -581,7 +629,7 @@ async function migrateLegacyProjectGitHead(
     worktreeRoot,
   );
   if (await currentGitBranch(worktreeRoot) !== 'HEAD') {
-    throw new Error('failed to detach managed git workspace HEAD');
+    throw new Error('failed to prepare an independent managed git workspace HEAD');
   }
 }
 
@@ -643,20 +691,28 @@ async function projectGitChangeContext(
   const committedDiff = selectedBase
     ? await runGit(
       ['diff', '--no-color', '--no-ext-diff', '--find-renames',
-        `refs/heads/${selectedBase}...HEAD`, '--', ...pathspec],
+        `refs/remotes/origin/${selectedBase}...HEAD`, '--', ...pathspec],
       worktreeRoot,
     ).catch(() => '')
     : '';
-  const changedNames = status
+  const committedNames = selectedBase
+    ? (await runGit(
+      ['diff', '--name-only', '--find-renames',
+        `refs/remotes/origin/${selectedBase}...HEAD`, '--', ...pathspec],
+      worktreeRoot,
+    ).catch(() => '')).split('\n').map((name) => name.trim()).filter(Boolean)
+    : [];
+  const workingNames = status
     ? status.split('\n').map((line) => line.slice(3).trim()).filter(Boolean)
     : [];
+  const changedNames = new Set([...committedNames, ...workingNames]);
   const context = [
     status ? `Status:\n${status}` : '',
     stagedDiff.trim() ? `Staged diff:\n${stagedDiff}` : '',
     unstagedDiff.trim() ? `Unstaged diff:\n${unstagedDiff}` : '',
     committedDiff.trim() ? `Committed task diff:\n${committedDiff}` : '',
   ].filter(Boolean).join('\n\n').slice(0, 24_000);
-  return { changedFiles: changedNames.length, context };
+  return { changedFiles: changedNames.size, context };
 }
 
 export async function getProjectGitCommitMessageContext(input: {
@@ -1019,7 +1075,7 @@ export async function prepareProjectGitWorktree(
 }
 
 /**
- * Fetch only the selected upstream ref, then refresh the shared read-only
+ * Fetch only the linked branch, then refresh the shared read-only
  * reference checkout to the fetched branch tip. This intentionally never
  * checks out, merges, or resets the task worktree; the task's current working
  * tree is the authoritative deliverable surface and must remain untouched.
@@ -1089,8 +1145,9 @@ export async function fetchSelectedProjectGitBranch(input: {
 }
 
 /**
- * Commit only daemon-owned task outputs. This operation deliberately does not
- * push to the linked branch; users can review the commit before pushing.
+ * Commit only daemon-owned task outputs after proving the linked branch tip is
+ * integrated. This operation deliberately does not push; users can review the
+ * commit before pushing.
  */
 export async function createProjectGitCommit(input: {
   projectId: string;
@@ -1109,6 +1166,12 @@ export async function createProjectGitCommit(input: {
     input.metadata,
   );
   const pathspec = projectGitOutputPathspec(workspace.relativeOutputDir);
+  const branch = input.metadata!.defaultGitBranch!.branch.trim();
+  await assertLinkedProjectGitBranchIntegrated(
+    workspace.worktreeRoot,
+    branch,
+    'commit',
+  );
   await runGit(
     ['add', '--sparse', '--all', '--', ...pathspec],
     workspace.worktreeRoot,
@@ -1125,7 +1188,6 @@ export async function createProjectGitCommit(input: {
     workspace.worktreeRoot,
   );
   const commit = (await runGit(['rev-parse', 'HEAD'], workspace.worktreeRoot)).trim();
-  const branch = input.metadata!.defaultGitBranch!.branch.trim();
   return {
     projectId: input.projectId,
     branch,
@@ -1136,8 +1198,9 @@ export async function createProjectGitCommit(input: {
 }
 
 /**
- * Push only the already-committed detached HEAD to the linked branch. This
- * operation never stages, commits, merges, resets, or changes the working tree.
+ * Push only the already-committed HEAD after proving the linked branch has
+ * been integrated. This operation never stages, commits, merges, resets, or
+ * changes the working tree.
  */
 export async function pushProjectGitBranch(input: {
   projectId: string;
@@ -1150,6 +1213,11 @@ export async function pushProjectGitBranch(input: {
     input.metadata,
   );
   const branch = input.metadata!.defaultGitBranch!.branch.trim();
+  await assertLinkedProjectGitBranchIntegrated(
+    workspace.worktreeRoot,
+    branch,
+    'push',
+  );
   const commit = (await runGit(['rev-parse', 'HEAD'], workspace.worktreeRoot)).trim();
   try {
     await runGitWithDiagnostics(
@@ -1158,6 +1226,17 @@ export async function pushProjectGitBranch(input: {
       GIT_CLONE_TIMEOUT_MS,
     );
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      /non-fast-forward|fetch first|remote contains work|updates were rejected|stale info|\[rejected\]/iu
+        .test(message)
+    ) {
+      throw new ProjectGitOperationError(
+        'linked branch advanced while pushing; integrate the new commits and retry without force',
+        'GIT_PUSH_REJECTED',
+        { cause: error },
+      );
+    }
     throw new ProjectGitOperationError(
       'failed to push linked branch',
       'GIT_PUSH_FAILED',

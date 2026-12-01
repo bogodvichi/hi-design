@@ -7467,11 +7467,13 @@ async function runProject(args) {
   od project duplicate <id> [--name "<title>"] [--json]
                     Duplicate a project and copy its Design Files.
   od project git pull <id> [--json]
-                    Fetch the task's selected upstream branch.
+                    Fetch the linked branch and refresh Git context without
+                    overwriting task files.
   od project git commit <id> --message "<text>" [--json]
-                    Stage and commit task outputs without pushing.
+                    Integrate the linked branch if needed, then commit task
+                    outputs without pushing.
   od project git push <id> [--json]
-                    Push the committed detached HEAD to the linked branch.
+                    Push the committed HEAD to the linked branch without force.
   od project git commit-message <id> [--json]
                     Draft a commit message from managed output changes.
   od project import <baseDir> [--name "<title>"]

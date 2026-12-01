@@ -2054,7 +2054,7 @@ function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, un
   delete sourceMetadata.projectLocationId;
   delete sourceMetadata.fromTrustedPicker;
   delete sourceMetadata.orchestratorWorkspace;
-  // A managed Git task owns its partial clone and task branch. A copy is a
+  // A managed Git task owns its partial clone and detached task worktree. A copy is a
   // plain task: it receives files only and must not attach `.git` or reuse
   // the source branch.
   delete sourceMetadata.defaultGitBranch;

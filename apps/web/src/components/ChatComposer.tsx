@@ -2689,9 +2689,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     function submitProjectGitCommit({ description }: { description: string }) {
       if (!projectId || !gitActionsAvailable) return false;
       const trimmedDescription = description.trim();
+      const branch = selectedDefaultGitBranch?.branch ?? '';
       const prompt = trimmedDescription
-        ? t('homeGitBranch.commitPrompt', { description: trimmedDescription })
-        : t('homeGitBranch.commitPromptWithoutDescription');
+        ? t('homeGitBranch.commitPrompt', { branch, description: trimmedDescription })
+        : t('homeGitBranch.commitPromptWithoutDescription', { branch });
       return sendComposedTurn(
         prompt,
         [],
