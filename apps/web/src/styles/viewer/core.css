@@ -2546,57 +2546,61 @@ button.comment-saved-pin:hover:not(:disabled) {
 .comment-tool-menu {
   position: absolute;
   top: calc(100% + 4px);
-  right: 0;
+  inset-inline-end: 0;
   z-index: 20;
-  min-width: 150px;
+  inline-size: max-content;
+  min-inline-size: 180px;
   padding: 4px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel, #fff);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-md);
 }
 .comment-tool-menu button {
+  box-sizing: border-box;
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr);
+  grid-template-columns: 15px minmax(0, 1fr);
   align-items: center;
-  column-gap: 6px;
+  column-gap: 10px;
   width: 100%;
-  text-align: start;
+  min-height: 34px;
+  padding: 4px 10px;
   border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text);
-  font-size: 12px;
-  padding: 6px 8px;
-  border-radius: var(--radius-xs);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  text-align: start;
   cursor: pointer;
 }
 .comment-tool-menu button:hover:not(:disabled) {
   background: var(--bg-subtle);
 }
+.comment-tool-menu button:focus-visible {
+  outline: 2px solid var(--text-soft, var(--text-muted));
+  outline-offset: -2px;
+}
 .comment-tool-menu button:disabled {
   opacity: .45;
   cursor: default;
 }
-.comment-tool-menu button.selected,
-.comment-tool-menu button[aria-current='true'] {
-  font-weight: 700;
-  color: var(--comment-accent-strong, var(--text));
-}
 .comment-tool-menu button > svg {
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
   visibility: hidden;
 }
-.comment-tool-menu button.selected > svg,
-.comment-tool-menu button[aria-current='true'] > svg {
+.comment-tool-menu button[aria-checked="true"] > svg {
   visibility: visible;
 }
 .comment-tool-menu i.comment-tool-menu-sep {
   display: block;
-  height: 1px;
-  margin: 4px 0;
-  background: var(--border);
+  block-size: 0.5px;
+  margin: 4px 10px;
+  background: var(--border-soft);
 }
 
 .comment-selection-toolbar {

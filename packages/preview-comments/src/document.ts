@@ -548,15 +548,61 @@ export function buildPreviewCommentDocument(
     .panel-menu-toggle { display:inline-flex; width:30px; height:30px; align-items:center; justify-content:center; padding:0; border:1px solid transparent; border-radius:var(--radius-sm); background:transparent; color:var(--text-muted); cursor:pointer; }
     .panel-menu-toggle:hover, .panel-menu-toggle[aria-expanded="true"] { border-color:var(--border); background:var(--bg-subtle); color:var(--text); }
     .panel-menu-toggle svg { width:16px; height:16px; }
-    .panel-menu { position:absolute; z-index:30; top:calc(100% + 4px); right:0; display:flex; min-width:210px; flex-direction:column; gap:1px; padding:4px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--bg-panel); box-shadow:0 8px 24px rgb(0 0 0 / 12%); }
-    .panel-menu[hidden] { display:none; }
-    .panel-menu button { display:grid; grid-template-columns:14px minmax(0,1fr); align-items:center; column-gap:6px; width:100%; padding:6px 8px; border:0; border-radius:var(--radius-xs); background:transparent; color:var(--text); font-size:12px; text-align:start; cursor:pointer; }
-    .panel-menu button:hover:not(:disabled) { background:var(--bg-subtle); }
-    .panel-menu button:disabled { opacity:.45; cursor:default; }
-    .panel-menu button[aria-current="true"] { color:var(--comment-accent); font-weight:700; }
-    .panel-menu button svg { width:14px; height:14px; visibility:hidden; }
-    .panel-menu button[aria-current="true"] svg { visibility:visible; }
-    .panel-menu-sep { display:block; height:1px; margin:4px 0; background:var(--border); }
+    .panel-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      inset-inline-end: 0;
+      z-index: 30;
+      inline-size: max-content;
+      min-inline-size: 180px;
+      padding: 4px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--bg-panel);
+      box-shadow: var(--shadow-md, 0 8px 24px rgb(0 0 0 / 12%));
+    }
+    .panel-menu button {
+      box-sizing: border-box;
+      display: grid;
+      grid-template-columns: 15px minmax(0, 1fr);
+      align-items: center;
+      column-gap: 10px;
+      width: 100%;
+      min-height: 34px;
+      padding: 4px 10px;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 400;
+      line-height: 20px;
+      text-align: start;
+      cursor: pointer;
+    }
+    .panel-menu button:hover:not(:disabled) {
+      background: var(--bg-subtle);
+    }
+    .panel-menu button:focus-visible {
+      outline: 2px solid var(--text-soft, var(--text-muted));
+      outline-offset: -2px;
+    }
+    .panel-menu button:disabled {
+      opacity: .45;
+      cursor: default;
+    }
+    .panel-menu button > svg {
+      width: 15px;
+      height: 15px;
+      color: var(--text-muted);
+      visibility: hidden;
+    }
+    .panel-menu button[aria-checked="true"] > svg {
+      visibility: visible;
+    }
+    .panel-menu[hidden] { display: none; }
+    .panel-menu-sep { display:block; block-size:0.5px; margin:4px 10px; background:var(--border-soft); }
     .panel-summary { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:6px var(--comment-panel-inset); color:var(--text-muted); font-size:12px; }
     .panel-status { flex:0 0 auto; margin:8px var(--comment-panel-inset) 0; padding:6px 8px; border-radius:var(--radius-sm); background:var(--bg-subtle); font-size:12px; }
     .panel-status:empty { display:none; }
@@ -1841,7 +1887,6 @@ export function buildPreviewCommentDocument(
       button.type = "button";
       button.setAttribute("role", role);
       button.setAttribute("aria-checked", selected ? "true" : "false");
-      if (selected) button.setAttribute("aria-current", "true");
       if (disabled) {
         button.disabled = true;
         button.setAttribute("aria-disabled", "true");

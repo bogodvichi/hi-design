@@ -640,7 +640,6 @@ describe('FileViewer presentation comments', () => {
     });
     expect(currentPageFilter).toBeDisabled();
     expect(currentPageFilter).toHaveAttribute('aria-checked', 'true');
-    expect(currentPageFilter).toHaveClass('selected');
     fireEvent.click(currentPageFilter);
     expect(currentPageFilter).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByTestId('comment-saved-marker-saved-hero')).toBeTruthy();

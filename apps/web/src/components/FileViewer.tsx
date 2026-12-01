@@ -4996,66 +4996,57 @@ export function CommentSidePanel({
             <div className="comment-tool-menu" role="menu">
               <button
                 type="button"
-                className={sortMode === 'newest' ? 'selected' : ''}
                 role="menuitemradio"
                 aria-checked={sortMode === 'newest'}
-                aria-current={sortMode === 'newest'}
                 onClick={() => { setSortMode('newest'); setSortMenuOpen(false); }}
               >
-                <Icon name="check" size={14} />
+                <Icon name="check" size={15} />
                 {t('chat.comments.sortNewest')}
               </button>
               <button
                 type="button"
-                className={sortMode === 'oldest' ? 'selected' : ''}
                 role="menuitemradio"
                 aria-checked={sortMode === 'oldest'}
-                aria-current={sortMode === 'oldest'}
                 onClick={() => { setSortMode('oldest'); setSortMenuOpen(false); }}
               >
-                <Icon name="check" size={14} />
+                <Icon name="check" size={15} />
                 {t('chat.comments.sortOldest')}
               </button>
-             <i className="comment-tool-menu-sep" role="separator" />
-             <button
-               type="button"
-               className={!showMultiplePages ? 'selected' : ''}
-               role="menuitemcheckbox"
-               aria-checked={!showMultiplePages}
-               disabled={!canShowMultiplePages}
-               onClick={toggleCurrentPageFilter}
-             >
-               <Icon name="check" size={14} />
-               {t('chat.comments.showCurrentPage')}
-             </button>
-             <button
-               type="button"
-                className={resolvedOnly ? 'selected' : ''}
-               role="menuitemcheckbox"
+              <i className="comment-tool-menu-sep" role="separator" />
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={!showMultiplePages}
+                disabled={!canShowMultiplePages}
+                onClick={toggleCurrentPageFilter}
+              >
+                <Icon name="check" size={15} />
+                {t('chat.comments.showCurrentPage')}
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
                 aria-checked={resolvedOnly}
-                aria-current={resolvedOnly}
-               onClick={() => {
+                onClick={() => {
                   setResolvedOnly((v) => !v);
-                 setSortMenuOpen(false);
-               }}
-             >
-               <Icon name="check" size={14} />
-               {t('chat.comments.filterResolved')}
-             </button>
-             <button
-               type="button"
-                className={filterRelatedToMe ? 'selected' : ''}
-               role="menuitemcheckbox"
+                  setSortMenuOpen(false);
+                }}
+              >
+                <Icon name="check" size={15} />
+                {t('chat.comments.filterResolved')}
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
                 aria-checked={filterRelatedToMe}
-                aria-current={filterRelatedToMe}
-               onClick={() => {
+                onClick={() => {
                   setFilterRelatedToMe((v) => !v);
-                 setSortMenuOpen(false);
-               }}
-             >
-               <Icon name="check" size={14} />
-               {t('chat.comments.filterMentioned')}
-             </button>
+                  setSortMenuOpen(false);
+                }}
+              >
+                <Icon name="check" size={15} />
+                {t('chat.comments.filterMentioned')}
+              </button>
             </div>
           ) : null}
         </span>
