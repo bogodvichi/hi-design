@@ -12,6 +12,7 @@ import { dragNativeScrollbar } from '@/playwright/scrollbars';
 
 import { expect, test } from '@/playwright/suite';
 import type { Page } from '@playwright/test';
+import { mockAmrPersonalWorkspace } from '@/playwright/amr';
 import { applyStandardMocks } from '@/playwright/mock-factory';
 import { ensureRailOpen } from '@/playwright/rail';
 import { T } from '@/timeouts';
@@ -108,7 +109,7 @@ async function routeMappingFixtures(page: Page) {
       body: '<!doctype html><html><body><h1>Deck preview</h1></body></html>',
     });
   });
-  await page.route(`**/api/plugins/${DECK_PLUGIN.id}/apply`, async (route) => {
+  await page.route(`**/api/plugins/${DECK_PLUGIN.id}/{apply,apply-local}`, async (route) => {
     await route.fulfill({ json: makeApplyResult(DECK_PLUGIN.id) });
   });
 }
@@ -151,7 +152,7 @@ test('[P2] global scrollbars remain usable against the bottom and right viewport
   const community = page.locator('.entry-main--scroll');
   await expect(community).toHaveCSS('scrollbar-width', 'thin');
   const color = await community.evaluate(e => getComputedStyle(e).scrollbarColor);
-  expect(color).toContain('0.18');
+  expect(color).toBe('rgba(0, 0, 0, 0.08) rgba(0, 0, 0, 0)');
   await expect(scrollport).toHaveCSS('scrollbar-width', 'thin');
   await expect(scrollport).toHaveCSS('scrollbar-color', color);
   await scrollport.evaluate(e => { e.style.colorScheme = 'dark'; });
@@ -215,12 +216,13 @@ test('[P2] community preview aligns actions right and uses slim scrollbars insid
   const row = dialog.locator('.ds-modal-header-top');
   expect.soft(await row.evaluate(element => Math.abs(element.getBoundingClientRect().right - element.parentElement!.getBoundingClientRect().right + parseFloat(getComputedStyle(element.parentElement!).paddingRight))))
     .toBeLessThan(1);
-  const frame = dialog.frameLocator('iframe');
+  const preview = dialog.locator('iframe');
+  const frame = preview.contentFrame();
   await expect(frame.locator('html')).toHaveAttribute('data-od-native-scrollbars', '');
   // Standard native defaults replace legacy pixel styling; explicit standard colors still win.
   await expect(frame.locator('#rounded')).toHaveCSS('scrollbar-width', 'thin');
   expect(await frame.locator('#inner').evaluate(e => getComputedStyle(e).scrollbarColor)).toContain('rgb(80, 80, 80)');
-  await dragNativeScrollbar(page, frame.locator('html'));
+  await dragNativeScrollbar(page, frame.locator('html'), 'vertical', preview);
   await expect.poll(() => frame.locator('html').evaluate(e => e.scrollTop)).toBeGreaterThan(0);
   await frame.locator('html').evaluate(e => { e.scrollTop = 0; });
   for (const id of ['rounded', 'inner']) {
@@ -233,10 +235,35 @@ test('[P2] community preview aligns actions right and uses slim scrollbars insid
   await page.screenshot({ path: testInfo.outputPath('community-preview-scrollbars.png') });
 });
 
-test('[P1] community template card opens the full details modal (Use split + Share), not the lightweight preview', async ({ page }) => {
+test('[P1] published community template opens with the light detail header', async ({ page }, testInfo) => {
+  const name = 'published-template';
+  const title = 'Published Community Template';
+  const endpoint = '**/api/marketplaces/hdw-community/plugins';
+  await page.route(endpoint, route => route.fulfill({ json: { plugins: [{ name, title, version: '1.0.0' }] } }));
+  await page.route(`${endpoint}/${name}/preview`, route => route.fulfill({
+    contentType: 'text/html', body: '<h1>Published preview</h1>',
+  }));
+  await page.goto('/square');
+  await page.getByTestId('square-projects-grid').getByRole('button', { name: new RegExp(title) }).click();
+
+  const dialog = page.getByRole('dialog', { name: `${title} preview` });
+  const header = dialog.locator('.ds-modal > header');
+  await expect(header).toHaveCSS('background-color', 'rgb(250, 250, 250)');
+  await expect(header.locator('[data-dialog-part="title"]')).toHaveText(title);
+  await expect(dialog.frameLocator('iframe').getByRole('heading', { name: 'Published preview' })).toBeVisible();
+  await testInfo.attach('community-template-detail', { body: await page.screenshot(), contentType: 'image/png' });
+});
+
+test('[P1] community template card opens the full details modal (Use split + Share), not the lightweight preview', async ({ page }, testInfo) => {
   await gotoCommunity(page);
 
+  await page.getByRole('button', { name: 'Slides', exact: true }).click();
   await page.locator('article.community-template-card').first().click();
+
+  const header = page.locator('.ds-modal > header');
+  await expect(header).toHaveCSS('background-color', 'rgb(250, 250, 250)');
+  await expect(header.locator('[data-dialog-part="title"]')).toHaveText(DECK_PLUGIN.title);
+  await testInfo.attach('template-detail', { body: await page.screenshot(), contentType: 'image/png' });
 
   // Full modal chrome: Use split action (main face + caret), Share menu,
   // and the ds-modal shell — the lightweight footer-Remix preview must not
@@ -252,21 +279,34 @@ test('[P1] community template card opens the full details modal (Use split + Sha
   await expect(page.getByTestId(`plugin-details-use-with-query-${DECK_PLUGIN.id}`)).toBeVisible();
   await expect(page.getByTestId(`plugin-details-use-option-${DECK_PLUGIN.id}`)).toBeVisible();
   await expect(page.getByTestId(`plugin-details-duplicate-${DECK_PLUGIN.id}`)).toBeVisible();
-  await page.keyboard.press('Escape');
+  await page.getByTestId(`plugin-details-use-${DECK_PLUGIN.id}-menu`).click();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(header.locator('[data-dialog-part="title"]')).toBeInViewport();
+  await header.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(header).toHaveCount(0);
 });
 
 test('[P1] community Use hands into Home and the active template chip opens the lightweight preview', async ({ page }) => {
+  await mockAmrPersonalWorkspace(page);
   await gotoCommunity(page);
 
   // Use from the community card's full modal routes the plugin as the Home
   // composer's active driver (EntryShell onUsePlugin hand-off).
+  await page.getByRole('button', { name: 'Slides', exact: true }).click();
   await page.locator('article.community-template-card').first().click();
+  const applied = page.waitForResponse(response =>
+    response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `/api/plugins/${DECK_PLUGIN.id}/apply-local`,
+  );
   await page.getByTestId(`plugin-details-use-${DECK_PLUGIN.id}`).click();
-  await expect(page.getByTestId('home-hero-active-plugin')).toBeVisible();
+  expect((await applied).ok()).toBe(true);
+  const activeTemplate = page.getByTestId('home-hero-active-plugin').getByRole('button', {
+    name: DECK_PLUGIN.title, exact: true,
+  });
 
   // The chip's detail entry opens the LIGHTWEIGHT preview: footer category +
   // Remix, no Use split action, no Share menu.
-  await page.getByTestId('home-hero-active-plugin').locator('.home-hero__active-chip-body').click();
+  await activeTemplate.click();
   await expect(page.locator('.community-template-preview')).toBeVisible();
   const foot = page.locator('.community-template-preview__foot');
   await expect(foot).toContainText('Remix');
@@ -276,7 +316,7 @@ test('[P1] community Use hands into Home and the active template chip opens the 
   // Close chrome works and returns to the composer untouched.
   await page.getByRole('button', { name: 'Close preview' }).click();
   await expect(page.locator('.community-template-preview')).toHaveCount(0);
-  await expect(page.getByTestId('home-hero-active-plugin')).toBeVisible();
+  await expect(activeTemplate).toBeVisible();
 });
 
 test('[P1] community category tabs filter the current template catalog', async ({ page }) => {
@@ -284,12 +324,12 @@ test('[P1] community category tabs filter the current template catalog', async (
 
   const cards = page.locator('article.community-template-card');
   await expect(cards).toHaveCount(1);
-  await expect(cards.locator('.community-template-card__foot')).toContainText('Slides');
+  await expect(cards.locator('.community-template-card__foot')).toContainText('Prototype');
 
-  await page.getByRole('button', { name: 'Prototype', exact: true }).click();
+  await page.getByRole('button', { name: 'Slides', exact: true }).click();
 
   await expect(cards).toHaveCount(1);
-  await expect(cards.locator('.community-template-card__foot')).toContainText('Prototype');
+  await expect(cards.locator('.community-template-card__foot')).toContainText('Slides');
 });
 
 test('[P1] Remix finishes before returning to the preserved template page', async ({ page, toolsDev }, testInfo) => {
@@ -308,7 +348,7 @@ test('[P1] Remix finishes before returning to the preserved template page', asyn
   });
   await page.getByRole('button', { name: 'Remix', exact: true }).click();
   await expect(page).toHaveURL(/\/projects\//);
-  await page.getByRole('button', { name: 'Back to projects', exact: true }).click();
+  await page.goBack();
   await expect(page).toHaveURL(/\/community$/);
   await expect(page.getByTestId('entry-nav-community')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remix', exact: true })).toBeEnabled();

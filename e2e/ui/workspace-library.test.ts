@@ -165,10 +165,14 @@ test('[P1] project library uploads, searches and manages materials across reload
   const panel = page.getByTestId('workspace-library-panel');
   await expect(panel).toBeVisible();
   await panel.getByRole('button', { name: 'index.html', exact: true }).click();
+  const previewHeader = dialog.locator('.ds-modal > header');
+  await expect(previewHeader).toHaveCSS('background-color', 'rgb(250, 250, 250)');
+  await expect(previewHeader.locator('[data-dialog-part="title"]')).toHaveText('index.html');
   await expect(dialog.locator('iframe[title="index.html"]')).toHaveAttribute('sandbox', 'allow-scripts');
   const htmlPreview = dialog.frameLocator('iframe[title="index.html"]');
   await expect(htmlPreview.getByRole('heading')).toHaveText('告警查询');
   await expect(htmlPreview.getByRole('heading')).toHaveCSS('color', 'rgb(24, 65, 38)');
+  await testInfo.attach('library-material-detail', { body: await page.screenshot(), contentType: 'image/png' });
   await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
   const htmlRow = panel.getByRole('row').filter({ has: page.getByRole('button', { name: 'index.html', exact: true }) });
   await expect(htmlRow.getByRole('img', { name: '设计文件引用' })).toBeVisible();
