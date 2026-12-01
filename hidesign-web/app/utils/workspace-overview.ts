@@ -16,6 +16,8 @@ import {
   type WorkspaceOverviewFileMove,
   type WorkspaceOverviewItem,
   type WorkspaceOverviewResponse,
+  type WorkspaceOverviewReviewBinding,
+  type WorkspaceOverviewReviewBindingWrite,
   type WorkspaceOverviewSource,
   type WorkspaceOverviewSourceNode,
 } from '../../../packages/contracts/src/api/workspace-overview.ts';
@@ -34,7 +36,7 @@ type OverviewActor = LibraryActor & { canEdit: boolean };
 interface TaskRow { project_id: string; resource_id: string; display_name: string | null; folder_id: string | null; owner_member_id: string }
 interface Version { resource_id: string; version: number; manifest_digest: string; created_at: Date }
 interface Entry { path: string; digest: string; size: number }
-interface Saved { revision: number; folderSequence: number; items: WorkspaceOverviewItem[]; requestId?: string; requestDigest?: string }
+interface Saved { revision: number; folderSequence: number; items: WorkspaceOverviewItem[]; requestId?: string; requestDigest?: string; reviewBinding?: WorkspaceOverviewReviewBindingWrite }
 interface Binding { resourceId: string; version: number; path: string }
 
 class OverviewError extends Error {
@@ -139,10 +141,10 @@ function overviewStore(db: Knex, workspaceId: string) {
   }
   async function save(value: Saved, actor: OverviewActor) {
     const metadata = JSON.stringify(value);
-    if (value.revision === 1) {
-      await db('resources').insert({ id, workspace_id: workspaceId, kind: KIND, owner_member_id: actor.workspace_member_id, metadata });
-    } else {
+    if (await row().first('id')) {
       await row().update({ metadata, updated_at: new Date() });
+    } else {
+      await db('resources').insert({ id, workspace_id: workspaceId, kind: KIND, owner_member_id: actor.workspace_member_id, metadata });
     }
   }
   return { load, save };
@@ -392,6 +394,22 @@ export function registerWorkspaceOverviewRoutes(
   app.router.get(prefix, access('workspaceOverview', 'read'), handle(async (ctx, db, workspaceId, actor) => {
     ctx.body = await responseFor(db, workspaceId, actor, await overviewStore(db, workspaceId).load());
   }));
+  app.router.get(`${prefix}/review-binding`, access('workspaceOverview', 'manage'), handle(async (ctx, db, workspaceId) => {
+    const { reviewBinding } = await overviewStore(db, workspaceId).load();
+    ctx.body = { uedroReviewId: reviewBinding?.uedroReviewId ?? null } satisfies WorkspaceOverviewReviewBinding;
+  }));
+  app.router.put(`${prefix}/review-binding`, access('workspaceOverview', 'manage'), handle(async (ctx, db, workspaceId, actor) => {
+    const { uedroReviewId, submittedAt } = ctx.request.body ?? {};
+    if (!isId(uedroReviewId) || !Number.isSafeInteger(submittedAt) || submittedAt <= 0) fail(400, 'INVALID_REQUEST');
+    await db.transaction(async trx => {
+      await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`workspace-overview:${workspaceId}`]);
+      const store = overviewStore(trx, workspaceId);
+      const prior = await store.load();
+      if (prior.reviewBinding && prior.reviewBinding.submittedAt >= submittedAt) return;
+      await store.save({ ...prior, reviewBinding: { uedroReviewId, submittedAt } }, actor);
+    });
+    ctx.status = 204;
+  }));
   app.router.get(`${prefix}/review-archive`, access('workspaceOverview', 'manage'), handle(async (ctx, db, workspaceId) => {
     if (ctx.query?.access === '1') {
       ctx.status = 204;
@@ -473,7 +491,7 @@ export function registerWorkspaceOverviewRoutes(
         node.sourceId = sourceId({ resourceId: binding.resourceId, version: latest!.version, path: result.file.path });
         node.linkedAt = Date.now();
       }
-      const next = { revision: prior.revision + 1, folderSequence, items: nodes, requestId, requestDigest };
+      const next = { ...prior, revision: prior.revision + 1, folderSequence, items: nodes, requestId, requestDigest };
       await store.save(next, actor);
       return next;
     });

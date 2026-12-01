@@ -3,8 +3,8 @@
  * NOT the Axure wireframe export used by interaction reviews.
  *
  * The daemon streams an asset-only project archive with a root index.html
- * and stable relative HTML/CSS/JS/image/font paths. Never silently fall
- * back to an unrelated/single-file ZIP on error.
+ * for HTML reviews. The interaction player adds its own entry to the same
+ * task files and verified runtime dependencies.
  */
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
@@ -20,14 +20,16 @@ export async function exportProjectAsHtmlReviewZip(opts: {
   projectName?: string;
   entryFile?: string | null;
   workspaceContext?: WorkspaceCollabContext | null;
+  format?: 'interaction-review';
 }): Promise<HtmlReviewZipResult> {
-  const params = new URLSearchParams({ format: 'html-review' });
+  const params = new URLSearchParams({ format: opts.format ?? 'html-review' });
   if (opts.entryFile && /\.html?$/i.test(opts.entryFile)) {
     params.set('entryFile', opts.entryFile);
   }
   const url = `/api/projects/${encodeURIComponent(opts.projectId)}/archive?${params.toString()}`;
   try {
     const resp = await fetch(url, {
+      cache: 'no-store',
       ...(opts.workspaceContext
         ? { headers: workspaceProjectHeaders(opts.workspaceContext) }
         : {}),

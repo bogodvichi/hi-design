@@ -5830,6 +5830,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.runtimePreviewUnavailable': string;
   "workspaceOverview.reviewArchive": string;
   'workspaceOverview.reviewPreparing': string;
+  'workspaceOverview.reviewUpdateSuccess': string;
+  'workspaceOverview.reviewEmpty': string;
+  'workspaceOverview.reviewSourceEmpty': string;
+  'workspaceOverview.reviewUpdatePending': string;
   'workspaceOverview.reviewDownloadHint': string;
   'workspaceOverview.adminRequired': string;
   'workspaceOverview.memberRequired': string;

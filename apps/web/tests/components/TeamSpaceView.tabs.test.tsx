@@ -21,6 +21,7 @@ const sharePath = '/api/hdw/api/share-link';
 let overviewRole: CollabMemberRole;
 let workspaceKind: WorkspaceKind;
 let currentLink: typeof shareLink | null;
+let overviewReviewId: string | null;
 
 function RoutedTeamSpace() {
   const route = useRoute();
@@ -34,6 +35,7 @@ beforeEach(() => {
   overviewRole = 'owner';
   workspaceKind = 'normal';
   currentLink = null;
+  overviewReviewId = null;
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === '/api/hdw/api/workspaces/team-1/overview') {
@@ -72,6 +74,28 @@ beforeEach(() => {
       return Response.json({ ok: true, data: JSON.stringify([
         { reviewname_cn: '交互设计评审', reviewname: 'UX', reviewstyle: '2', resultsmatter: '034,267' },
       ]) });
+    }
+    if (url === '/api/hik/uedro/workspaces/team-1/overview-review') {
+      return Response.json({ uedroReviewId: overviewReviewId });
+    }
+    if (url === '/api/hik/uedro/reviewOne?reviewId=original') {
+      return Response.json({ ok: true, data: { reviewId: 'original', reviewName: 'Overview review', reviewType: 12, endStatus: 0 } });
+    }
+    if (url === '/api/hik/uedro/reviewRepeat?reviewId=original') {
+      return Response.json({ ok: true, data: {
+        manuscriptId: 'old-version', content: 'Existing note',
+        reviewers: [{ id: 'lead', name: 'Lead' }],
+        coreReviewers: [{ id: 'core', name: 'Core' }],
+        author: [{ id: 'author', name: 'Author' }],
+        copyPersons: [{ id: 'cc', name: 'Copy' }],
+      } });
+    }
+    if (url === '/api/hik/uedro/subProcess') {
+      return Response.json({ ok: true, data: { list: [{ manuscriptId: 'old-version', version: 1 }] } });
+    }
+    if (url === '/api/hik/uedro/reviewEdit') return Response.json({ ok: true });
+    if (url === '/api/hik/uedro/reUploadConfirm' && init?.method === 'POST') {
+      return Response.json({ ok: true, data: { reviewId: 'original', manuscriptId: 'new-version', latestVersionVerified: true } });
     }
     if (url === '/api/hdw/api/team/team-1/member/member-1') return Response.json({ code: 0, data: { workspace_member_id: 'member-1', role: 'owner' } });
     if (url === '/api/workspace/members') {
@@ -245,6 +269,56 @@ describe('team space tab navigation', () => {
     } finally {
       errors.mockRestore();
     }
+  });
+
+  it('updates the bound review from the overview entry without creating a review', async () => {
+    overviewReviewId = 'original';
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    const start = await screen.findByRole('button', { name: 'Start review' });
+    await waitFor(() => expect(start).toHaveAttribute('aria-disabled', 'false'));
+    fireEvent.click(start);
+    const updateMode = screen.getByRole('radio', { name: '更新评审稿' });
+    await waitFor(() => expect(updateMode).toBeChecked());
+    const dialog = within(screen.getByRole('dialog', { name: '发起评审' }));
+    const submit = dialog.getByRole('button', { name: '确定' });
+    expect(submit).toBeEnabled();
+    expect(dialog.queryByRole('combobox', { name: 'Select the original review' })).toBeNull();
+    const note = await dialog.findByDisplayValue('Existing note');
+    fireEvent.change(note, { target: { value: 'Manuscript note' } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '发起评审' })).toBeNull());
+    const updates = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/reUploadConfirm'));
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.[1]?.method).toBe('POST');
+    expect(JSON.parse(String(updates[0]?.[1]?.body))).toEqual({
+      overviewWorkspaceId: 'team-1', reviewId: 'original', reviewType: '12', requestId: expect.any(String), description: 'Manuscript note',
+    });
+    expect(notifyToast).toHaveBeenCalledWith({ message: 'Review manuscript updated.', tone: 'success' });
+  });
+
+  it('edits the bound overview review with the shared review fields and edit endpoint', async () => {
+    overviewReviewId = 'original';
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    const start = await screen.findByRole('button', { name: 'Start review' });
+    await waitFor(() => expect(start).toHaveAttribute('aria-disabled', 'false'));
+    fireEvent.click(start);
+    const updateMode = screen.getByRole('radio', { name: '更新评审信息' });
+    await waitFor(() => expect(updateMode).toBeEnabled());
+    fireEvent.click(updateMode);
+    const dialog = within(screen.getByRole('dialog', { name: '发起评审' }));
+    fireEvent.change(await dialog.findByDisplayValue('Existing note'), { target: { value: 'Edited review note' } });
+    expect(dialog.queryByText('Generate manuscript from the overview')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: '确定' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '发起评审' })).toBeNull());
+    const writes = vi.mocked(fetch).mock.calls.filter(([url]) => /reviewEdit|reUploadConfirm|reviewAddition|[uU]ploadManuscript/.test(String(url)));
+    expect(writes.map(([url]) => url)).toEqual(['/api/hik/uedro/reviewEdit']);
+    expect(JSON.parse(String(writes[0]?.[1]?.body))).toMatchObject({
+      reviewId: 'original', content: 'Edited review note',
+      coreReviewers: [{ id: 'core', name: 'Core' }],
+      copyPersons: [{ id: 'cc', name: 'Copy' }],
+    });
   });
 
   it('selects the exact IRDMS project and leaves its review template for the user to select', async () => {

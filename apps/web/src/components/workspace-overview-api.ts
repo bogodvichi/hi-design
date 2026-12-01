@@ -1,8 +1,10 @@
 import {
   WORKSPACE_OVERVIEW_SHARE_API_PATH,
   WORKSPACE_OVERVIEW_SHARE_TARGET,
+  overviewReviewMatchesFile,
   workspaceOverviewApiPath,
   type WorkspaceOverviewResponse,
+  type WorkspaceOverviewReviewType,
   type WorkspaceOverviewSaveRequest,
   type WorkspaceOverviewShareLink,
   type WorkspaceOverviewShareTarget,
@@ -29,6 +31,15 @@ async function readOverview(url: string, init: RequestInit) {
 
 export const loadOverview = (workspaceId: string, signal?: AbortSignal) =>
   readOverview(workspaceOverviewApiPath(workspaceId), { signal });
+
+export function overviewReviewFileOptions(overview: WorkspaceOverviewResponse, reviewType: WorkspaceOverviewReviewType) {
+  const sources = new Map(overview.sources.map(source => [source.id, source]));
+  return overview.items.flatMap(item => {
+    const source = item.kind === 'reference' ? sources.get(item.sourceId) : undefined;
+    return source && overviewReviewMatchesFile(reviewType, source.path)
+      ? [{ id: item.id, name: item.name, path: source.path }] : [];
+  });
+}
 
 export const saveOverview = (workspaceId: string, body: WorkspaceOverviewSaveRequest) =>
   readOverview(workspaceOverviewApiPath(workspaceId), {

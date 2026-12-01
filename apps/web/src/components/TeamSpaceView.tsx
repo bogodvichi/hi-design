@@ -144,6 +144,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const libraryHeaderRef = useRef<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
   const [reviewWorkspaceId, setReviewWorkspaceId] = useState<string | null>(null);
+  const overviewReviewTrigger = useRef<HTMLButtonElement>(null);
   const [overviewActor, setOverviewActor] = useState<{ teamId: string; role: CollabMemberRole } | null>(null);
   const [workspaceDirectoryItems, setWorkspaceDirectoryItems] = useState<WorkspaceDirectoryItem[]>([]);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
@@ -453,6 +454,10 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const overviewRole = overviewActor?.teamId === teamId ? overviewActor?.role
     : teamWorkspaceContext?.workspaceId === teamId ? teamWorkspaceContext?.role : undefined;
   const canReviewOverview = overviewRole === 'owner' || overviewRole === 'admin';
+  function closeOverviewReview() {
+    setReviewWorkspaceId(null);
+    requestAnimationFrame(() => overviewReviewTrigger.current?.focus());
+  }
   const deliverablesFullscreenLabel = deliverablesFullscreen
     ? t('common.exitFullscreen')
     : t('common.fullscreen');
@@ -601,14 +606,14 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
         {activeTab === 'deliverables' ? (
           <div className={styles.typeTabsActions}>
             <div ref={setOverviewCommentActionsEl} />
-            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
+            <Button ref={overviewReviewTrigger} variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
               onClick={() => {
                 if (canReviewOverview && teamId) setReviewWorkspaceId(teamId);
                 else notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' });
               }}><RemixIcon name="draft-line" size={16} /></Button>
             {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
               key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}
-              onClose={() => setReviewWorkspaceId(null)} />}
+              onClose={closeOverviewReview} />}
             {teamId && active && <WorkspaceOverviewShare key={teamId} workspaceId={teamId} workspaceName={title} role={overviewRole} />}
             <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
             <Button

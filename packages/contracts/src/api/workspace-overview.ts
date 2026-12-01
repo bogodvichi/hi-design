@@ -64,6 +64,17 @@ export function workspaceOverviewContentApiPath(workspaceId: string, referenceId
 export const workspaceOverviewReviewApiPath = (workspaceId: string) =>
   `/api/hik/uedro/workspaces/${encodeURIComponent(workspaceId)}/overview-review`;
 
+/** GET the review bound to this workspace's overview. */
+export interface WorkspaceOverviewReviewBinding {
+  uedroReviewId: string | null;
+}
+
+/** HDW metadata for a confirmed overview submission. Older retries preserve the latest binding. */
+export interface WorkspaceOverviewReviewBindingWrite {
+  uedroReviewId: string;
+  submittedAt: number;
+}
+
 export type WorkspaceOverviewReviewType = '1' | '2' | '3' | '4' | '11' | '12';
 
 export function isWorkspaceOverviewReviewType(value: unknown): value is WorkspaceOverviewReviewType {
@@ -109,6 +120,19 @@ export interface WorkspaceOverviewReviewRequest {
 export interface WorkspaceOverviewReviewResult {
   manuscriptId: string;
   reviewId: string;
+}
+
+/** Replace the manuscript of an existing review with the current overview. */
+export interface WorkspaceOverviewReviewUpdateRequest {
+  requestId: string;
+  reviewId: string;
+  reviewType: WorkspaceOverviewReviewType;
+  referenceId?: string;
+  description?: string;
+}
+
+export interface WorkspaceOverviewReviewUpdateResult extends WorkspaceOverviewReviewResult {
+  latestVersionVerified: boolean;
 }
 
 export const WORKSPACE_OVERVIEW_SHARE_TARGET = 'workspace_overview';

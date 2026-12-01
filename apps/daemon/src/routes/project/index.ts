@@ -1,4 +1,4 @@
-import { validOverviewPath, type ProjectPreviewUrlResponse, type WorkspaceOverviewFileMove } from '@open-design/contracts';
+import { validOverviewPath, type GetUedroReviewResponse, type ProjectPreviewUrlResponse, type SetUedroReviewResponse, type WorkspaceOverviewFileMove } from '@open-design/contracts';
 import { HdwCloudError } from '../../integrations/hdw-cloud.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
@@ -6185,36 +6185,19 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
     }
     if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
-    const binding = getWorkspaceProjectByProjectId(db, project.id);
-    let uedroReviewId = binding?.uedroReviewId ?? null;
-    // A team project may carry the binding on the HDW catalog row (written by
-    // another device or teammate). Prefer the local value; when the remote
-    // has one the local row does not, read it and write it back so the next
-    // read is daemon-local.
-    const bindingWorkspaceId =
-      typeof binding?.workspaceId === 'string' ? binding.workspaceId.trim() : '';
-    if (
-      binding?.visibility === 'team'
-      && bindingWorkspaceId
-      && hdwCloudClient?.getTeamProject
-    ) {
-      try {
-        const remote = await hdwCloudClient.getTeamProject(bindingWorkspaceId, project.id);
-        const remoteValue =
-          remote?.uedroReviewId ?? remote?.uedro_review_id ?? null;
-        if (remoteValue && remoteValue !== uedroReviewId) {
-          updateWorkspaceProject(db, binding.workspaceId, project.id, {
-            uedroReviewId: remoteValue,
-          });
-          uedroReviewId = remoteValue;
-        }
-      } catch {
-        // Transient HDW outage must not fail the read; the local value stands.
-      }
+    const workspaceId = getWorkspaceProjectByProjectId(db, project.id)?.workspaceId;
+    if (!workspaceId || !hdwCloudClient?.getTeamProject) {
+      return sendApiError(res, 503, 'SERVICE_UNAVAILABLE', '云端任务服务不可用，请重试');
     }
-    /** @type {import('@open-design/contracts').GetUedroReviewResponse} */
-    const body = { projectId: project.id, uedroReviewId };
-    res.json(body);
+    try {
+      const remote = await hdwCloudClient.getTeamProject(workspaceId, project.id);
+      if (!remote?.resourceId) return sendApiError(res, 409, 'PROJECT_NOT_SYNCED', '请将当前任务同步到云端后再发起评审');
+      res.set('Cache-Control', 'no-store');
+      const body: GetUedroReviewResponse = { projectId: project.id, uedroReviewId: remote.uedroReviewId ?? remote.uedro_review_id ?? null };
+      return res.json(body);
+    } catch {
+      return sendApiError(res, 502, 'BAD_GATEWAY', '读取任务评审关联失败，请重试');
+    }
   });
 
   app.put('/api/projects/:id/uedro-review', async (req, res) => {
@@ -6242,53 +6225,22 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         'uedroReviewId must be a string or null',
       );
     }
-    const binding = getWorkspaceProjectByProjectId(db, project.id);
-    let localSaved = false;
-    if (binding) {
-      updateWorkspaceProject(db, binding.workspaceId, project.id, {
-        uedroReviewId: value,
-      });
-      localSaved = true;
+    const workspaceId = getWorkspaceProjectByProjectId(db, project.id)?.workspaceId;
+    if (!workspaceId || !hdwCloudClient?.getTeamProject || !hdwCloudClient.upsertTeamProject) {
+      return sendApiError(res, 503, 'SERVICE_UNAVAILABLE', '云端任务服务不可用，请重试');
     }
-    // A team project mirrors the binding to the HDW catalog so teammates and
-    // other devices see it. No HDW client (personal workspace, dev stub) means
-    // there is no remote capability at all — report that explicitly as null.
-    const bindingWorkspaceId =
-      typeof binding?.workspaceId === 'string' ? binding.workspaceId.trim() : '';
-    let remoteSaved: boolean | null = null;
-    if (
-      binding?.visibility === 'team'
-      && bindingWorkspaceId
-      && hdwCloudClient?.upsertTeamProject
-    ) {
-      try {
-        const existing = hdwCloudClient.getTeamProject
-          ? await hdwCloudClient.getTeamProject(bindingWorkspaceId, project.id)
-          : null;
-        await hdwCloudClient.upsertTeamProject(bindingWorkspaceId, project.id, {
-          resourceId:
-            existing?.resourceId
-            ?? projectResourceIdFor(project.id, {
-              memberId: binding.createdByWorkspaceMemberId ?? '',
-              teamId: bindingWorkspaceId,
-              role: 'owner',
-              lifecycleState: 'active',
-            }),
-          uedroReviewId: value,
-        });
-        remoteSaved = true;
-      } catch {
-        remoteSaved = false;
-      }
+    try {
+      const remote = await hdwCloudClient.getTeamProject(workspaceId, project.id);
+      if (!remote?.resourceId) return sendApiError(res, 409, 'PROJECT_NOT_SYNCED', '请将当前任务同步到云端后再发起评审');
+      const saved = await hdwCloudClient.upsertTeamProject(workspaceId, project.id, { resourceId: remote.resourceId, uedroReviewId: value }) as
+        { uedroReviewId?: string | null; uedro_review_id?: string | null } | null;
+      const savedValue = saved?.uedroReviewId !== undefined ? saved.uedroReviewId : saved?.uedro_review_id;
+      if (savedValue !== value) return sendApiError(res, 502, 'BAD_GATEWAY', '云端未确认任务评审关联，请重试');
+      const body: SetUedroReviewResponse = { projectId: project.id, uedroReviewId: value, remoteSaved: true };
+      return res.json(body);
+    } catch {
+      return sendApiError(res, 502, 'BAD_GATEWAY', '保存任务评审关联失败，请重试');
     }
-    /** @type {import('@open-design/contracts').SetUedroReviewResponse} */
-    const body = {
-      projectId: project.id,
-      uedroReviewId: value,
-      localSaved,
-      remoteSaved,
-    };
-    res.json(body);
   });
 
   app.patch('/api/projects/:id', async (req, res) => {

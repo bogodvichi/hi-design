@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { exportProjectAsAxureZip } from '../../src/runtime/axure-export';
 import { fetchProjectFiles, fetchProjectFileText } from '../../src/providers/registry';
 import { readZipEntries } from '../../src/runtime/zip-reader';
-import type { ProjectFile } from '../../src/types';
+import { buildZip } from '../../src/runtime/zip';
 import { GET as getPreviewNavigationStyles } from '../../app/review-navigation.css/route';
 
 vi.mock('../../src/providers/registry', () => ({
@@ -22,16 +22,16 @@ const publicAssets = new URL('../../public/', import.meta.url);
 describe('task interaction review export', () => {
   it.each([false, true])('packages intact HTML with navigation only when there are multiple pages (%s)', async (multiPage) => {
     const files: Record<string, string> = {
-      'design/index.html': '<link rel="stylesheet" href="../style.css"><button id="local">Try it</button>',
+      'design/index.html': '<link rel="stylesheet" href="../style.css"><script src="../.od-resources/hui/vue.js"></script><button id="local">Try it</button>',
       'style.css': 'button { color: red }',
+      '.od-resources/hui/vue.js': 'window.Vue = {};',
+      '.od-resources/hui/demo.html': '<p>Dependency example</p>',
     };
     if (multiPage) files['design/details.html'] = '<a href="./index.html#local">Home</a>';
-    vi.mocked(fetchProjectFiles).mockResolvedValue(Object.keys(files).map(path => ({
-      name: path, path, mime: 'text/plain', type: 'file',
-    } as ProjectFile)));
-    vi.mocked(fetchProjectFileText).mockImplementation(async (_project, path) => files[path] ?? null);
-
     const fetchAsset = vi.fn(async (path: string) => {
+      if (path === '/api/projects/task/archive?format=interaction-review&entryFile=design%2Findex.html') {
+        return new Response(buildZip(Object.entries(files).map(([path, content]) => ({ path, content }))));
+      }
       if (path === '/review-navigation.css') {
         return getPreviewNavigationStyles();
       }
@@ -55,12 +55,16 @@ describe('task interaction review export', () => {
     const entry = [...zip.keys()].find(path => path.startsWith('webresources/design/index'))!;
     expect(read(entry)).toBe(files['design/index.html']);
     expect(read('webresources/style.css')).toBe(files['style.css']);
+    expect(read('webresources/.od-resources/hui/vue.js')).toBe(files['.od-resources/hui/vue.js']);
+    expect(read('data/document.js')).not.toContain('demo.html');
     expect(read('index.html').includes('id="sidebarList"')).toBe(multiPage);
     if (multiPage) {
       expect(read('index.html')).toMatch(/\[data-preview-page-sidebar\] \{[^}]*background: #000/);
       expect(read('index.html')).toContain('mountPreviewNavigation(data.files, data.overview, select, false)');
       expect(read('webresources/design/details.html')).toContain(`./${entry.split('/').pop()}#local`);
     }
-    expect(fetchAsset).toHaveBeenCalledTimes(multiPage ? 3 : 2);
+    expect(fetchProjectFiles).not.toHaveBeenCalled();
+    expect(fetchProjectFileText).not.toHaveBeenCalled();
+    expect(fetchAsset).toHaveBeenCalledTimes(multiPage ? 4 : 3);
   });
 });

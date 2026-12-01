@@ -70,6 +70,24 @@ test('packages the overview tree and transitive dependencies from distinct publi
   assert.deepEqual(snapshot.versions.map((task: { version: number }) => task.version), [3, 4]);
 });
 
+test('a removed HTML reference is absent from the next overview manuscript and its navigation', async () => {
+  const { content, input } = fixture();
+  content['a/pages/main.html'] = '<p>Remaining page</p>';
+  const first = await buildOverviewReviewManuscript({ ...input, items: [...input.items] }, '12');
+  assert.ok((await JSZip.loadAsync(first.bytes)).file('tasks/b/pages/result.html'));
+
+  const revised = await buildOverviewReviewManuscript({
+    ...input, revision: 8,
+    items: input.items.filter(item => item.id !== 'second'),
+    references: input.references.filter(reference => reference.itemId !== 'second'),
+  }, '12');
+  const zip = await JSZip.loadAsync(revised.bytes);
+  const index = await zip.file('index.html')!.async('string');
+  const { files } = JSON.parse(index.match(/var data = (\{[^\n]+\});/)![1]!);
+  assert.deepEqual(files.map((file: { url: string }) => file.url), ['tasks/a/pages/main.html']);
+  assert.equal(zip.file('tasks/b/pages/result.html'), null);
+});
+
 test('generates an interaction manuscript with only the overview navigation and original page dependencies', async () => {
   const { input } = fixture();
   const manuscript = await buildOverviewReviewManuscript({ ...input, items: [...input.items] }, '1');

@@ -16,6 +16,8 @@ import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { fetchProjectFiles, fetchProjectFileText, fetchProjectFileBase64 } from '../providers/registry';
 import type { ProjectFile } from '../types';
 import { triggerDownload } from './exports';
+import { readZipEntries } from './zip-reader';
+import { exportProjectAsHtmlReviewZip } from './uedro-html-review-export';
 // 构建时生成的骨架文件清单（相对 axure-prototype/ 的路径列表）。
 import skeletonManifest from '../../public/axure-prototype/skeleton-manifest.json';
 
@@ -103,7 +105,7 @@ interface PageInfo {
 }
 
 function buildPageTree(
-  htmlFiles: ProjectFile[],
+  htmlFiles: Array<Pick<ProjectFile, 'name' | 'path'>>,
   usedIds: Set<string>,
 ): { nodes: AxurePageNode[]; pages: PageInfo[] } {
   const pages: PageInfo[] = [];
@@ -499,15 +501,23 @@ function interactionResourcePath(ref: string, source: string, targets: ReadonlyM
 
 export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise<AxureExportResult> {
   const { projectId, title, interactionReview } = opts;
-  const readOptions = interactionReview ? { workspaceContext: interactionReview.workspaceContext } : undefined;
-  let files: ProjectFile[];
+  let files: ProjectFile[] = [];
+  let reviewFiles: Map<string, Uint8Array> | undefined;
   try {
-    files = await fetchProjectFiles(projectId, readOptions && { ...readOptions, requireAuthoritative: true });
+    if (interactionReview) {
+      const archive = await exportProjectAsHtmlReviewZip({ projectId, ...interactionReview, format: 'interaction-review' });
+      if (!archive.ok) return archive;
+      reviewFiles = await readZipEntries(archive.blob);
+    } else {
+      files = await fetchProjectFiles(projectId);
+    }
   } catch (err) {
     return { ok: false, error: `拉取任务文件失败：${String(err)}` };
   }
 
-  const htmlFiles = files.filter(isHtmlPage);
+  const htmlFiles = reviewFiles
+    ? [...reviewFiles.keys()].filter(path => !path.startsWith('.') && HTML_FILE_EXTS.test(path)).map(path => ({ path, name: path }))
+    : files.filter(isHtmlPage);
   if (htmlFiles.length === 0) {
     return { ok: false, error: interactionReview
       ? '当前任务没有 HTML 文件，无法生成交互评审稿。'
@@ -519,10 +529,10 @@ export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise
   const docName = title?.trim() || (interactionReview ? '交互评审稿' : 'Axure RP HTML 交互稿');
 
   const entries: ZipEntry[] = [];
+  const decoder = new TextDecoder();
   const reviewTargets = new Map<string, string>();
-  if (interactionReview) {
+  if (interactionReview && reviewFiles) {
     const names = new Set(['index', 'start']);
-    const originalPaths = new Set(files.map(file => file.path || file.name));
     for (const page of pages) {
       const basename = page.filePath.split('/').pop()!;
       const key = basename.replace(HTML_FILE_EXTS, '').toLowerCase();
@@ -530,7 +540,7 @@ export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise
       if (names.has(key)) {
         const dir = page.filePath.slice(0, -basename.length);
         target = dir + basename.replace(HTML_FILE_EXTS, '-review.html');
-        while (originalPaths.has(target) || names.has(target.slice(dir.length, -5).toLowerCase())) {
+        while (reviewFiles.has(target) || names.has(target.slice(dir.length, -5).toLowerCase())) {
           target = target.slice(0, -5) + '-review.html';
         }
       }
@@ -580,14 +590,13 @@ export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise
   // 非页面文件按原始路径放入 webresources/<path>，使重写后的引用可解析。
   const pageFileSet = new Set(pages.map((pg) => pg.filePath));
   const nonHtmlFiles = files.filter((f) => f.type !== 'dir' && !pageFileSet.has(f.path || f.name));
-  const total = pages.length + nonHtmlFiles.length;
+  const total = reviewFiles?.size ?? pages.length + nonHtmlFiles.length;
   let done = 0;
   for (const pg of pages) {
     // 拉取 HTML 文件原始内容，保留原始 HTML 不变，
     // 只注入 Axure 运行时代码，原始样式和脚本全部保留。
-    const rawHtml = await fetchProjectFileText(projectId, pg.filePath, readOptions);
-    if (interactionReview) {
-      if (rawHtml == null) return { ok: false, error: `无法读取评审页面：${pg.filePath}` };
+    if (reviewFiles) {
+      const rawHtml = decoder.decode(reviewFiles.get(pg.filePath)!);
       const content = rewriteResourcePaths(rawHtml, pg.filePath,
         ref => interactionResourcePath(ref, pg.filePath, reviewTargets));
       entries.push({ path: 'webresources/' + reviewTargets.get(pg.filePath), content });
@@ -596,6 +605,7 @@ export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise
       continue;
     }
     // 重写原始 HTML 中所有资源引用路径为 webresources/
+    const rawHtml = await fetchProjectFileText(projectId, pg.filePath);
     const rewrittenHtml = rewriteResourcePaths(rawHtml ?? '', pg.filePath);
     // 在原始 HTML 基础上注入 Axure 运行时（不拆解原始结构）
     entries.push({ path: `${pg.slug}.html`, content: injectAxureRuntimeIntoHtml(rewrittenHtml, pg.slug, pg.pageName) });
@@ -606,17 +616,25 @@ export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise
     done += 1;
     opts.onProgress?.(done, total);
   }
+  if (reviewFiles) {
+    for (const [path, bytes] of reviewFiles) {
+      if (pageFileSet.has(path)) continue;
+      const content = /\.css$/i.test(path)
+        ? rewriteResourcePaths(decoder.decode(bytes), path, ref => interactionResourcePath(ref, path, reviewTargets))
+        : bytes;
+      entries.push({ path: 'webresources/' + path, content });
+      done += 1;
+      opts.onProgress?.(done, total);
+    }
+  }
   for (const file of nonHtmlFiles) {
     const p = file.path || file.name;
     if (TEXT_FILE_EXTS.test(p) || file.mime.startsWith('text/')) {
-      const content = await fetchProjectFileText(projectId, p, readOptions);
-      if (interactionReview && content == null) return { ok: false, error: `无法读取评审资源：${p}` };
-      if (content != null) entries.push({ path: `webresources/${p}`, content: interactionReview && /\.css$/i.test(p)
-        ? rewriteResourcePaths(content, p, ref => interactionResourcePath(ref, p, reviewTargets)) : content });
+      const content = await fetchProjectFileText(projectId, p);
+      if (content != null) entries.push({ path: `webresources/${p}`, content });
     } else {
-      const dataUrl = await fetchProjectFileBase64(projectId, p, readOptions);
+      const dataUrl = await fetchProjectFileBase64(projectId, p);
       const binary = base64DataUrlToBytes(dataUrl);
-      if (interactionReview && !binary) return { ok: false, error: `无法读取评审资源：${p}` };
       if (binary) entries.push({ path: `webresources/${p}`, content: binary });
     }
     done += 1;
