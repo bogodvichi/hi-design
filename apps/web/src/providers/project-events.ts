@@ -7,6 +7,7 @@ import {
   type LiveArtifactRefreshSsePayload,
   type LiveArtifactSsePayload,
   type ProjectConversationCreatedSsePayload,
+  type ProjectConversationMessagesChangedSsePayload,
   type ProjectContentTransferStateSsePayload,
   type WorkspaceCollabContext,
 } from '@open-design/contracts';
@@ -37,6 +38,7 @@ export type ProjectCollabInvalidationEvent = CollabProjectInvalidationSsePayload
 export type ProjectEvent =
   | ProjectFileChangeEvent
   | ProjectConversationCreatedEvent
+  | ProjectConversationMessagesChangedSsePayload
   | ProjectLiveArtifactEvent
   | ProjectCollabInvalidationEvent
   | ProjectContentTransferStateSsePayload;
@@ -173,6 +175,15 @@ export function createProjectEventsConnection(
           // eslint-disable-next-line no-console
           console.warn('[project-events] malformed conversation-created payload', err);
         }
+      }
+    });
+    es.addEventListener('conversation-messages-changed', (evt) => {
+      try {
+        const data = JSON.parse((evt as MessageEvent).data) as ProjectConversationMessagesChangedSsePayload;
+        if (data?.type === 'conversation-messages-changed' && data.projectId === projectId
+          && typeof data.conversationId === 'string') onChange(data);
+      } catch {
+        // Ignore malformed invalidation frames.
       }
     });
     // Collab realtime hop-2: forward the project-scoped thin invalidation events

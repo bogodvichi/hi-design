@@ -17555,6 +17555,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
 
   registerRunRoutes(app, {
     db,
+    onConversationMessagesChanged: (projectId, conversationId) => {
+      emitProjectEvent(projectId, { type: 'conversation-messages-changed', projectId, conversationId });
+    },
     design,
     resources: { listAllSkillLikeEntries },
     http: httpDeps,

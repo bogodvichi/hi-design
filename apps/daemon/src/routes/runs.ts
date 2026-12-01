@@ -673,6 +673,7 @@ function automaticOdNextFallbackDecision(
 }
 
 export interface RegisterRunRoutesDeps {
+  onConversationMessagesChanged?: (projectId: string, conversationId: string) => void;
   db: SqliteDb;
   design: RunRoutesDesignService;
   resources: RunRoutesSkillCatalogService;
@@ -3202,6 +3203,10 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       db.prepare('UPDATE conversations SET execution_selection_json = ? WHERE id = ? AND execution_selection_json IS NULL').run(JSON.stringify(meta.executionSelection), meta.conversationId);
     }
     res.status(202).json(body);
+    if (missingClientPin && runUserSeed && typeof meta.projectId === 'string'
+      && runUserSeed.attachments.commentAttachments?.length) {
+      ctx.onConversationMessagesChanged?.(meta.projectId, runUserSeed.conversationId);
+    }
     if (
       !clarificationTask
       && !resumed

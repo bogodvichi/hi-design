@@ -200,10 +200,6 @@ import {
   type ExportProgress,
   type ImageExportFormat,
 } from '../runtime/exports';
-import {
-  createNewTabCommentSession,
-  type NewTabCommentSession,
-} from '../runtime/new-tab-comments';
 import { COMMENT_POPOVER_DISMISS_EXCLUSIONS } from '../runtime/comment-appearance';
 import { fetchAppVersionInfo } from '../providers/registry';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
@@ -1872,6 +1868,7 @@ interface Props {
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
   overviewComments?: OverviewCommentControls;
+  externalCommentToolbar?: { actionsTarget: HTMLElement | null };
   // Bumped nonce asking this viewer to open its Share/Export menu (chat-side
   // "Share" next-step action). Only HTML artifacts expose a Share menu.
   shareRequest?: { nonce: number } | null;
@@ -1949,6 +1946,7 @@ function FileViewerContent({
   commentPortalId,
   onCommentModeChange,
   overviewComments,
+  externalCommentToolbar,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -2049,6 +2047,7 @@ function FileViewerContent({
         commentPortalId={commentPortalId}
         onCommentModeChange={onCommentModeChange}
         overviewComments={overviewComments}
+        externalCommentToolbar={externalCommentToolbar}
         shareRequest={shareRequest}
         downloadRequest={downloadRequest}
         slideNavRequest={slideNavRequest}
@@ -7874,6 +7873,7 @@ function HtmlViewer({
   commentPortalId,
   onCommentModeChange,
   overviewComments,
+  externalCommentToolbar,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -7920,6 +7920,7 @@ function HtmlViewer({
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
   overviewComments?: OverviewCommentControls;
+  externalCommentToolbar?: { actionsTarget: HTMLElement | null };
   shareRequest?: { nonce: number } | null;
   downloadRequest?: { nonce: number } | null;
   slideNavRequest?: { slideIndex: number; nonce: number } | null;
@@ -10026,11 +10027,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     () => htmlPreviewSlideState.get(previewStateKey) ?? null,
   );
   const presenterWindowRef = useRef<Window | null>(null);
-  const newTabCommentSessionRef = useRef<NewTabCommentSession | null>(null);
-  useEffect(() => {
-    newTabCommentSessionRef.current?.updateSnapshot(previewComments);
-  }, [previewComments]);
-  useEffect(() => () => newTabCommentSessionRef.current?.close(), []);
   const presentOverlayRef = useRef<HTMLDivElement | null>(null);
   const presentationCommentActivatedRef = useRef(false);
   // Brief "Press Esc to exit" hint shown in the main window whenever a
@@ -14923,43 +14919,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }, '*');
   }
 
-  function startBrowserCommentSession() {
-    newTabCommentSessionRef.current?.close();
-    const commentSession = createNewTabCommentSession({
-      filePath: file.name,
-      comments: previewComments,
-      resolveAuthor: (memberId) => {
-        const author = resolveCommentAuthor(memberId);
-        if (!author) return null;
-        return {
-          displayName: author.displayName,
-          avatarUrl: author.avatarUrl,
-        };
-      },
-      onSave: onSavePreviewComment
-        ? (target, note) => onSavePreviewComment(target, note, false)
-        : undefined,
-      onEdit: viewerOnly ? undefined : saveCommentEdit,
-      canEditComment: commentAuthoredByMe,
-      onReply: onReplyPreviewComment,
-      onRemove: onRemovePreviewComment,
-      canDeleteComment,
-      canChangeCommentStatus,
-      onChangeStatus: onChangeCommentStatus,
-      canSendComment: (comment) => commentAuthoredByMe(comment) || iAmProjectOwner,
-      describeTarget: (comment) => commentDisplayLabel(comment, t),
-      onSendComments: !viewerOnly && onSendBoardCommentAttachments
-        ? async (comments) => {
-            if (commentSendDisabled) return false;
-            fireCommentPopoverClick('send_to_chat');
-            return commentSendSucceeded(await onSendBoardCommentAttachments(commentsToAttachments(comments)));
-          }
-        : undefined,
-    });
-    newTabCommentSessionRef.current = commentSession;
-    return commentSession;
-  }
-
   // Snapshot this project as a reusable template. The daemon snapshots
   // EVERY html/text/code file in the project (not just the file open in
   // the viewer), so the template captures the whole design, not a single
@@ -15341,14 +15300,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const conversationId = previewConversationId ?? (route.kind === 'project' && route.projectId === projectId
       ? route.conversationId
       : null);
-    // The desktop shell and external browser have separate BroadcastChannel partitions.
-    const session = !isOpenDesignHostAvailable() && typeof BroadcastChannel === 'function'
-      ? startBrowserCommentSession()
-      : null;
     const href = artifactPreviewHref(projectId, file.name, effectiveDeck ? activeDeckSlideIndex : null, {
       conversationId,
       workspaceId: workspaceContext?.workspaceId,
-      commentToken: session?.token,
       title: projectName,
     });
     const opened = await openArtifactPreview(href).catch(() => false);
@@ -17522,19 +17476,20 @@ async function openReviewListModal() {
     </section>
   ) : null;
 
+  const commentActionsTarget = externalCommentToolbar?.actionsTarget ?? overviewComments?.actionsTarget;
   return (
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
-      {workspaceActive && overviewComments?.actionsTarget && createPortal(
+      {workspaceActive && commentActionsTarget && createPortal(
         <FileViewerCommentButton ref={commentPanelToggleRef}
-          className={overviewComments.actionsTarget.closest('[data-preview-header]')
+          className={commentActionsTarget.closest('[data-preview-header]')
             ? `${presentHeaderStyles.icon} od-tooltip`
             : 'viewer-action viewer-comment-toggle od-tooltip'}
           count={commentButtonCount} active={commentPanelOpen}
           aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
           onClick={event => toggleCommentMode(event.currentTarget)} />,
-        overviewComments.actionsTarget,
+        commentActionsTarget,
       )}
-      {!overviewComments && <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
+      {!overviewComments && !externalCommentToolbar && <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
         <div className="viewer-toolbar-left">
           <ViewModeSwitch label={t('fileViewer.viewMode')} value={mode}
             onChange={(id) => { fireArtifactToolbarClick(id); closeToolbarMenu(); selectMode(id); }}
