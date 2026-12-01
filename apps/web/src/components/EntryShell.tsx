@@ -1320,12 +1320,15 @@ useEffect(() => {
   if (pending) setHomePromptHandoff(pending);
 }, [active, blankTask, view]);
 const entryMainScrollRef = useRef<HTMLElement | null>(null);
+ const workspaceTab = entryRoute.view === 'team-space' ? entryRoute.tab : undefined;
+ const scrollsBelowHeader = view === 'square' || view === 'personal-all' || view === 'shared-with-me'
+   || (view === 'team-space' && workspaceTab !== 'library' && workspaceTab !== 'deliverables');
  // Entry views share this element, so route changes must not inherit the previous view's offset.
  useLayoutEffect(() => {
    const scrollContainer = entryMainScrollRef.current;
    if (!scrollContainer) return;
    scrollContainer.scrollTop = 0;
- }, [view]);
+ }, [view, scrollsBelowHeader]);
  const analytics = useAnalytics();
  function changeView(next: EntryViewKind) {
    const navElement = navElementForView(next);
@@ -1385,7 +1388,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    sync();
    scrollContainer.addEventListener('scroll', sync, { passive: true });
    return () => scrollContainer.removeEventListener('scroll', sync);
- }, [view]);
+ }, [view, scrollsBelowHeader]);
 
  useEffect(() => {
    setIntegrationTab(integrationInitialTab);
@@ -1806,7 +1809,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
          />
        ) : null}
        <div className={styles.contentFrame}>
-       <main className={`entry-main entry-main--scroll${view === 'team-space' && entryRoute.tab === 'library' ? ' entry-main--library' : ''}${view === 'team-space' && entryRoute.tab === 'deliverables' ? ' entry-main--overview' : ''}`} ref={entryMainScrollRef}>
+       <main className={`entry-main entry-main--scroll${workspaceTab === 'library' ? ' entry-main--library' : ''}${workspaceTab === 'deliverables' ? ' entry-main--overview' : ''}${scrollsBelowHeader ? ' entry-main--scroll-content' : ''}`} ref={entryMainScrollRef}>
          {/* #5517: no entry topbar. The rail toggle is the pinned Home tab in
              the workspace tabs bar (entryRailBridge), the updater popup host
              lives in the rail footer, and everything below is fixed-position

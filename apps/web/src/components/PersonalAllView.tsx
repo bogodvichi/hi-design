@@ -728,7 +728,8 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
  const subtitle = t('personalScope.subtitlePersonal');
 
  return (
-   <section className={styles.view} aria-labelledby="personal-all-title">
+   <section className={`${styles.view} ${styles.scrollView}`} aria-labelledby="personal-all-title">
+     <div className={styles.scrollHeader}>
      <header className={styles.header}>
        <div className={styles.titleBlock}>
          <h1 id="personal-all-title" className={styles.title}>{title}</h1>
@@ -810,7 +811,8 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
      </div>
      </div>
 
-     <div className={styles.content} role="tabpanel">
+     </div>
+     <div key={activeTab} className={styles.content} role="tabpanel" data-entry-scroll-content="" tabIndex={0}>
        {activeTab === 'projects' ? (
          <PersonalProjectsPanel
            controlsPortalTarget={typeTabsEl}

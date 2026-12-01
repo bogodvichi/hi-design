@@ -10,7 +10,8 @@
   color: var(--text);
 }
 
-.overviewView {
+.overviewView,
+.scrollView {
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -18,7 +19,8 @@
   padding-bottom: 0;
 }
 
-.overviewView > .content {
+.overviewView > .content,
+.scrollView > .content {
   flex: 1;
   min-height: 0;
 }
@@ -26,6 +28,27 @@
 .overviewView .header,
 .overviewView .typeTabsRow {
   flex-shrink: 0;
+}
+
+.scrollHeader {
+  position: relative;
+  z-index: 6;
+  flex-shrink: 0;
+  padding-inline: var(--entry-scroll-content-inset);
+}
+
+.scrollView > .content {
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
+  padding: 4px var(--entry-scroll-content-inset) 24px;
+}
+
+.scrollView > .content > * {
+  flex-shrink: 0;
+}
+
+.scrollView > .content:focus-visible {
+  outline-offset: -2px;
 }
 
 .header {

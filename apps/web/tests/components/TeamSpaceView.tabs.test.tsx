@@ -282,7 +282,7 @@ describe('team space tab navigation', () => {
     const dialog = within(await screen.findByRole('dialog', { name: dialogTitle }));
     expect(dialog.queryByRole('tablist')).toBeNull();
     expect(dialog.getByText('Share link')).toBeTruthy();
-    const generate = dialog.getByRole('button', { name: 'Generate Link' });
+    const generate = dialog.getByRole('button', { name: /^Generate$/ });
     await waitFor(() => expect(generate).toBeEnabled());
     fireEvent.click(generate);
     expect(dialog.getByRole('status').textContent).toBe('Generating share link…');
@@ -295,7 +295,7 @@ describe('team space tab navigation', () => {
     }));
     expect(dialog.queryByRole('button', { name: 'Revoke link' })).toBeNull();
     expect(dialog.getByRole('link', { name: 'Open preview' }).getAttribute('href')).toBe(shareLink.url);
-    fireEvent.click(dialog.getByRole('button', { name: 'Regenerate Link' }));
+    fireEvent.click(dialog.getByRole('button', { name: /^Regenerate$/ }));
     expect((await dialog.findByRole<HTMLInputElement>('textbox', { name: 'Share link' })).value).toBe(shareLink.url);
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === `${sharePath}/generate`)).toHaveLength(2);
     fireEvent.click(dialog.getByRole('button', { name: 'Copy link' }));
@@ -317,11 +317,12 @@ describe('team space tab navigation', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Revoke link' }));
     const confirmation = within(screen.getByRole('alertdialog', { name: 'Revoke link' }));
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
-    fireEvent.click(confirmation.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(confirmation.getByRole('button', { name: 'Back' }));
     expect(screen.getByRole('textbox', { name: 'Share link' })).toBeTruthy();
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Revoke link' }));
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Revoke link' }));
-    await screen.findByRole('button', { name: 'Generate Link' });
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disable' }));
+    await screen.findByRole('button', { name: /^Generate$/ });
     expect(fetch).toHaveBeenCalledWith(`${sharePath}?target_type=workspace_overview&workspace_id=team-1`, expect.objectContaining({ method: 'DELETE' }));
     expect(screen.queryByRole('textbox', { name: 'Share link' })).toBeNull();
   });

@@ -489,9 +489,12 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
     );
   }
 
+  const scrollsBelowHeader = activeTab === 'projects' || activeTab === 'members';
+  const layoutClass = activeTab === 'deliverables' ? styles.overviewView : scrollsBelowHeader ? styles.scrollView : '';
+
   return (
-    <section className={activeTab === 'deliverables' ? `${styles.view} ${styles.overviewView}` : styles.view} aria-labelledby="team-space-title">
-     <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : styles.headerGroup}>
+    <section className={`${styles.view} ${layoutClass}`} aria-labelledby="team-space-title">
+     <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : scrollsBelowHeader ? styles.scrollHeader : styles.headerGroup}>
      <header className={styles.header}>
        <div className={styles.titleBlock}>
           <h1 id="team-space-title" className={styles.title} title={title}>{title}</h1>
@@ -626,7 +629,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
       </div>
 
      </div>
-      <div className={styles.content} role="tabpanel">
+      <div key={scrollsBelowHeader ? activeTab : undefined} className={styles.content} role="tabpanel" data-entry-scroll-content={scrollsBelowHeader ? '' : undefined} tabIndex={scrollsBelowHeader ? 0 : undefined}>
         {activeTab === 'projects' ? (
           <ProjectsPanel controlsPortalTarget={typeTabsEl} teamId={teamId} workspaceName={title} workspaceContext={teamWorkspaceContext} operator={operator} showCreateGroup={showCreateGroup} onShowCreateGroupChange={setShowCreateGroup} designSystems={designSystems} onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
         ) : null}
