@@ -46,7 +46,7 @@ interface Props {
   onSharePopoverItemClick?: (item: PreviewSharePopoverItem) => void;
 }
 
-export function PluginDetailsModal({
+export function CommunityTemplateDetailsDialog({
   record,
   onClose,
   onUse,

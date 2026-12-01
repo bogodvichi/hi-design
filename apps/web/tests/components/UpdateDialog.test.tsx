@@ -178,8 +178,8 @@ describe('UpdateDialog', () => {
     }));
     expect(await screen.findByText("You're already on the latest version. (v1.2.3)")).toBeTruthy();
     expect(screen.queryByText('Version 1.2.3')).toBeNull();
-    const releaseNotes = screen.getByRole('button', { name: 'Explore new features' });
-    expect(releaseNotes.parentElement?.children).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Explore new features' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Later' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
   });

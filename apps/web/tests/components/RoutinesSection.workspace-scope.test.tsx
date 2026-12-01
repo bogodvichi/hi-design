@@ -49,52 +49,6 @@ afterEach(() => {
 });
 
 describe('RoutinesSection Workspace scope', () => {
-  it('persists the exact tab Workspace for create-each-run automations', async () => {
-    const creates: Array<{ body: any; headers: Headers }> = [];
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = input.toString();
-      if (url === '/api/routines' && !init?.method) {
-        return Response.json({ routines: [] });
-      }
-      if (url === '/api/routines' && init?.method === 'POST') {
-        creates.push({
-          body: JSON.parse(String(init.body)),
-          headers: new Headers(init.headers),
-        });
-        return Response.json({
-          routine: {
-            id: 'routine-a',
-            ...JSON.parse(String(init.body)),
-            skillId: null,
-            agentId: null,
-            nextRunAt: null,
-            lastRun: null,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          },
-        }, { status: 201 });
-      }
-      return Response.json({}, { status: 404 });
-    }) as typeof fetch;
-
-    render(<RoutinesSection />);
-    fireEvent.click(await screen.findByRole('button', { name: 'New automation' }));
-    fireEvent.change(screen.getByLabelText('Name'), {
-      target: { value: 'A digest' },
-    });
-    fireEvent.change(screen.getByLabelText('Prompt'), {
-      target: { value: 'Summarize A.' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-
-    await waitFor(() => expect(creates).toHaveLength(1));
-    expect(creates[0]!.body.context.workspaceScope).toEqual({
-      workspaceId: 'workspace-a',
-      workspaceMemberId: 'member-a',
-    });
-    expect(creates[0]!.headers.get('x-od-workspace-id')).toBe('workspace-a');
-    expect(creates[0]!.headers.get('x-od-workspace-member-id')).toBe('member-a');
-  });
 
   it('keeps a stale A card action scoped to A while the shell switches to B', async () => {
     const patches: Headers[] = [];
@@ -148,7 +102,7 @@ describe('RoutinesSection Workspace scope', () => {
     expect(patches[0]!.get('x-od-workspace-member-id')).toBe('member-a');
   });
 
-  it('uses the routine scope for list, run, history, and delete requests', async () => {
+  it('uses the routine scope for list, run, and history requests', async () => {
     const observed = new Map<string, Headers>();
     const routineA = {
       id: 'routine-a',
@@ -170,7 +124,6 @@ describe('RoutinesSection Workspace scope', () => {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
-    window.confirm = vi.fn(() => true);
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input.toString();
       const method = init?.method ?? 'GET';
@@ -184,9 +137,6 @@ describe('RoutinesSection Workspace scope', () => {
       if (url === '/api/routines/routine-a/runs?limit=10' && method === 'GET') {
         return Response.json({ runs: [] });
       }
-      if (url === '/api/routines/routine-a' && method === 'DELETE') {
-        return new Response(null, { status: 204 });
-      }
       return Response.json({}, { status: 404 });
     }) as typeof fetch;
 
@@ -199,16 +149,11 @@ describe('RoutinesSection Workspace scope', () => {
     await waitFor(() => {
       expect(observed.has('GET /api/routines/routine-a/runs?limit=10')).toBe(true);
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    await waitFor(() => {
-      expect(observed.has('DELETE /api/routines/routine-a')).toBe(true);
-    });
 
     for (const key of [
       'GET /api/routines',
       'POST /api/routines/routine-a/run',
       'GET /api/routines/routine-a/runs?limit=10',
-      'DELETE /api/routines/routine-a',
     ]) {
       expect(observed.get(key)?.get('x-od-workspace-id'), key).toBe('workspace-a');
       expect(observed.get(key)?.get('x-od-workspace-member-id'), key).toBe('member-a');

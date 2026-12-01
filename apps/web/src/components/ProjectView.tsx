@@ -63,13 +63,11 @@ import {
   runAgentProviderId,
 } from '../analytics/run-task';
 import { useCoalescedCallback } from '../hooks/useCoalescedCallback';
-import { requestAmrArtifactUpgrade } from '../runtime/amr-artifact-upgrade';
 import {
   resolveQuestionFormStrategyTaskExecutionId,
   strategySettledMessageFields,
 } from '../runtime/strategy-question-continuation';
 import {
-  type AmrWalletSnapshot,
   type ByokChatProviderConfig,
   type ByokMediaDefaults,
   type ByokChatProtocol,
@@ -154,9 +152,6 @@ import {
   isAmrBalanceGateScope,
   type AmrBalanceGateScope,
 } from '../runtime/amr-balance-gate';
-import { isPaidAmrPlan, resolveAmrPlan } from '../runtime/amr-low-balance-plan';
-import { AmrBalanceDialog } from './AmrBalanceDialog';
-import { AmrLowBalanceDialog, type AmrLowBalanceDecision } from './AmrLowBalanceDialog';
 import {
   cancelBrandExtraction,
   continueBrandExtraction,
@@ -190,40 +185,8 @@ import {
   DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE,
   isDesignSystemWorkspacePrompt,
 } from '../design-system-auto-prompt';
-import {
-  createConversation,
-  deleteConversation as deleteConversationApi,
-  duplicatePluginAsProject,
-  fetchAppliedPluginSnapshot,
-  getProject,
-  installGeneratedPluginFolder,
-  listConversations,
-  listMessages,
-  loadTabs,
-  patchConversation,
-  patchProject,
-  ProjectConversationsHttpError,
-  ProjectMessageListError,
-  saveMessage,
-  startGeneratedPluginShareTask,
-  cacheTabsLocally,
-  persistTabsToDaemonNow,
-  listPlugins,
-  resolvedWorkspaceContextForWrite,
-  type SaveMessageOptions,
-  waitGeneratedPluginShareTask,
-} from '../state/projects';
-import type {
-  AppliedPluginSnapshot,
-  BrandStatus,
-  ChatAnalyticsEntryFrom,
-  ChatSessionMode,
-  InstalledPluginRecord,
-  RunContextSelection,
-  WorkspaceCollabContext,
-  WorkspaceContextItem,
-  WorkspaceDirectoryItem,
-} from '@open-design/contracts';
+import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
+import type { AppliedPluginSnapshot, BrandStatus, ChatAnalyticsEntryFrom, ChatSessionMode, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type {
   AgentEvent,
   AgentInfo,
@@ -263,7 +226,6 @@ import { InlineModelSwitcher } from './InlineModelSwitcher';
 import type { ProviderModelsCache } from './providerModelsCache';
 import { Icon } from './Icon';
 import { isProjectHtmlFile } from './project-file-html';
-import { localizePluginTitle } from './plugins-home/localization';
 import { PresenceBar } from '../collab/PresenceBar';
 import { useProjectCollab, type ProjectCollab } from '../collab/useProjectCollab';
 import {
@@ -297,7 +259,6 @@ import {
 } from '../collab/collab-context';
 import { persistCommentAnchors } from '../collab/comment-anchor-client';
 import type { AnchorWriteBack } from '../comments';
-import { PluginDetailsModal } from './PluginDetailsModal';
 import { ChatPane } from './ChatPane';
 import type { ChatSendMeta, ChatSendOutcome } from './ChatComposer';
 import {
@@ -2929,24 +2890,6 @@ export function ProjectView({
   const autoOpenedBrandDesignSystemRef = useRef<string | null>(null);
   const brandEmptyTranscriptRetriesRef = useRef<Map<string, number>>(new Map());
   const [chatSeed, setChatSeed] = useState<{ id: string; value: string } | null>(null);
-  // Hard block from the pre-run balance gate (empty wallet or signed out);
-  // non-null renders the AmrBalanceDialog. `conversationId` remembers whose
-  // queue to resume when the dialog resolves (sign-in done / recharge landed).
-  const [amrBalanceGateBlock, setAmrBalanceGateBlock] = useState<
-    {
-      reason: 'insufficient' | 'signed_out';
-      snapshot: AmrWalletSnapshot;
-      conversationId: string;
-    } | null
-  >(null);
-  // Soft low-balance warning holding a pending send: the dialog resolves the
-  // promise the gate is awaiting ('proceed' continues the very same send).
-  const [amrLowBalanceWarn, setAmrLowBalanceWarn] = useState<
-    {
-      snapshot: AmrWalletSnapshot;
-      resolve: (decision: AmrLowBalanceDecision) => void;
-    } | null
-  >(null);
   // Conversations with a balance-gate check currently in flight. Sends that
   // arrive during the check queue instead of racing a duplicate run through
   // the not-yet-busy window the gate's await opens.
@@ -7619,35 +7562,14 @@ const coalescedCoverRefresh = useCoalescedCallback(
               recoveryActionType: 'manual_retry',
               recoveryActionInstanceId,
             };
-            setAmrBalanceGateBlock({
-              reason: gate.reason,
-              snapshot: gate.snapshot,
-              conversationId: gateConversationId,
-            });
+            const message = gate.reason === 'signed_out'
+              ? t('chat.amrBalanceGate.signedOutTitle')
+              : t('chat.amrBalanceGate.message', { balance: gate.snapshot.balanceUsd ?? '0' });
+            notifyToast({ message, tone: 'error' });
             return acceptedQueuedHomeHandoff(parkBlockedSend());
           }
           if (gate.kind === 'unavailable') {
             return acceptedQueuedHomeHandoff(parkBlockedSend());
-          }
-          if (gate.kind === 'soft') {
-            // Low balance: pause THIS send while the reminder dialog waits
-            // for a decision. 'proceed' resumes the very same send below —
-            // a continuation, not a re-submit.
-            const plan = await resolveAmrPlan(gate.snapshot);
-            if (messagesConversationIdRef.current !== activeConversationId) {
-              return acceptedQueuedHomeHandoff(queueGateSend());
-            }
-            if (isPaidAmrPlan(plan)) {
-              const decision = await new Promise<AmrLowBalanceDecision>((resolve) => {
-                setAmrLowBalanceWarn({ snapshot: gate.snapshot, resolve });
-              });
-              setAmrLowBalanceWarn(null);
-              // Same conversation-switch guard for the dialog-open window; the
-              // payload is parked (not sent) so nothing is lost either way.
-              if (decision !== 'proceed' || messagesConversationIdRef.current !== activeConversationId) {
-                return acceptedQueuedHomeHandoff(parkBlockedSend());
-              }
-            }
           }
           amrGatePausedQueueConversationsRef.current.delete(gateConversationId);
         } finally {
@@ -9219,17 +9141,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
       commentAttachments: ChatCommentAttachment[],
       meta?: ChatSendMeta,
     ): Promise<ChatSendOutcome> => {
-      if (activeConversationId && cloudModelSelected) {
-        const decision = await requestAmrArtifactUpgrade({
-          projectId: project.id,
-          conversationId: activeConversationId,
-          source: 'chat_send',
-        });
-        if (decision === 'cancel') return 'restore-draft';
-      }
       void handleSend(prompt, attachments, commentAttachments, meta);
     },
-    [activeConversationId, cloudModelSelected, handleSend, project.id],
+    [handleSend],
   );
 
   // Cancel every in-flight run for the current conversation (the user's own
@@ -11604,8 +11518,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
   // the project switches away mid-flight to avoid setState-on-unmount.
   const [activePluginSnapshot, setActivePluginSnapshot] =
     useState<AppliedPluginSnapshot | null>(null);
-  const [contextPluginDetails, setContextPluginDetails] =
-    useState<InstalledPluginRecord | null>(null);
   useEffect(() => {
     const snapshotId = project.appliedPluginSnapshotId;
     if (!snapshotId) {
@@ -11621,34 +11533,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
       cancelled = true;
     };
   }, [project.appliedPluginSnapshotId]);
-  const handleOpenContextPluginDetails = useCallback(async (pluginId: string) => {
-    const normalizedId = pluginId.trim();
-    if (!normalizedId) return;
-    const plugins = await listPlugins({ includeHidden: true });
-    const record = plugins.find((plugin) => plugin.id === normalizedId);
-    if (record) setContextPluginDetails(record);
+  const handleOpenContextPluginDetails = useCallback((pluginId: string) => {
+    if (pluginId.trim()) navigate({ kind: 'marketplace-detail', pluginId: pluginId.trim() });
   }, []);
-  const handleDuplicateContextPlugin = useCallback(async (record: InstalledPluginRecord) => {
-    try {
-      const result = await duplicatePluginAsProject(record.id, {
-        name: localizePluginTitle(locale, record),
-      }, resolvedWorkspaceContextForWrite(workspaceContextState));
-      setContextPluginDetails(null);
-      navigate({
-        kind: 'project',
-        projectId: result.projectId,
-        conversationId: result.conversationId,
-        fileName: result.relPath,
-      });
-    } catch {
-      setProjectActionsToast({
-        message: t('pluginCard.duplicateFailed'),
-        details: null,
-        tone: 'error',
-        ttlMs: 3000,
-      });
-    }
-  }, [locale, t, workspaceContextState]);
   // Lift finalize errors into the shared project-actions toast so the
   // user sees both the daemon's category message and any upstream
   // detail (per #450 verification commitment).
@@ -12305,7 +12192,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           defaultDesignSystemId={config.designSystemId}
           onDuplicateProject={onDuplicateProject ? handleDuplicateProject : undefined}
           duplicateProjectBusy={projectDuplicateStarting}
-          onDeleteDesignSystemProject={onDeleteProject}
           onDesignSystemNeedsWork={sendDesignSystemFeedback}
           designSystemReview={currentProject.metadata?.designSystemReview}
           onDesignSystemReviewDecision={persistDesignSystemReviewDecision}
@@ -12348,17 +12234,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           conversationId={activeConversationId}
         />}
       </div>
-      {contextPluginDetails ? (
-        <PluginDetailsModal
-          record={contextPluginDetails}
-          workspaceContext={projectRunWorkspaceContext}
-          onClose={() => setContextPluginDetails(null)}
-          onUse={() => setContextPluginDetails(null)}
-          onDuplicate={(record) => void handleDuplicateContextPlugin(record)}
-          isApplying={false}
-          hideUseAction
-        />
-      ) : null}
       {/* One-time first-generation hint (spec §8.3) is scoped to the new-user
           onboarding handoff: only projects started from the Home recommendation
           carry a consumed `onboardingEntryRef`. Without this gate the hint
@@ -12366,37 +12241,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           and burn its once-ever localStorage budget outside the intended flow. */}
       {onboardingEntryRef.current && hasPreviewableArtifact && !currentConversationStreaming ? (
         <FirstArtifactHint />
-      ) : null}
-      {amrBalanceGateBlock ? (
-        <AmrBalanceDialog
-          reason={amrBalanceGateBlock.reason}
-          balanceUsd={amrBalanceGateBlock.snapshot.balanceUsd}
-          profile={amrBalanceGateBlock.snapshot.profile}
-          entrySource="chat_balance_gate_upgrade"
-          metricsConsent={config.telemetry?.metrics === true}
-          installationId={config.installationId}
-          onClose={() => setAmrBalanceGateBlock(null)}
-          onResolved={() => {
-            // Sign-in completed or the recharge landed: lift the balance
-            // pause and kick the drain so the parked send starts on its own
-            // (it still re-gates, so a half-measure recharge surfaces the
-            // soft reminder rather than silently failing mid-run).
-            const conversationId = amrBalanceGateBlock.conversationId;
-            setAmrBalanceGateBlock(null);
-            amrGatePausedQueueConversationsRef.current.delete(conversationId);
-            setQueuedAutoStartTick((tick) => tick + 1);
-          }}
-        />
-      ) : null}
-      {amrLowBalanceWarn ? (
-        <AmrLowBalanceDialog
-          balanceUsd={amrLowBalanceWarn.snapshot.balanceUsd}
-          profile={amrLowBalanceWarn.snapshot.profile}
-          entrySource="chat_low_balance_warn_recharge"
-          metricsConsent={config.telemetry?.metrics === true}
-          installationId={config.installationId}
-          onDecision={amrLowBalanceWarn.resolve}
-        />
       ) : null}
       <AnimatePresence>
         {projectActionsToast && !projectActionsToastInChatPane ? projectActionsToastNode : null}

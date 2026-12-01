@@ -18,6 +18,7 @@ it.each(['personal', 'team'])('offers only owned Skill sources in %s', (workspac
   render(<I18nProvider initial="zh-CN"><AddSkillDialog open onClose={vi.fn()} workspaceContext={context} /></I18nProvider>);
   expect(screen.queryByRole('tab', { name: '社区' })).toBeNull();
   expect(screen.queryByText(/从社区/)).toBeNull();
+  expect(screen.queryByText('从本地文件或外部链接添加。')).toBeNull();
   expect(screen.getAllByRole('tab')).toHaveLength(2);
   expect(screen.getByRole('button', { name: /拖拽或点击上传/ })).toBeTruthy();
   const uploadTab = screen.getByRole('tab', { name: '上传本地文件' });

@@ -6,14 +6,6 @@ const entryShellSource = readFileSync(
   resolve(process.cwd(), 'src/components/EntryShell.tsx'),
   'utf8',
 );
-const entryNavRailSource = readFileSync(
-  resolve(process.cwd(), 'src/components/EntryNavRail.tsx'),
-  'utf8',
-);
-const appSource = readFileSync(
-  resolve(process.cwd(), 'src/App.tsx'),
-  'utf8',
-);
 const workbenchCampaignBadgeSource = readFileSync(
   resolve(process.cwd(), 'src/components/WorkbenchCampaignBadge.tsx'),
   'utf8',
@@ -30,47 +22,10 @@ const homeViewSource = readFileSync(
   resolve(process.cwd(), 'src/components/HomeView.tsx'),
   'utf8',
 );
-const campaignModalSource = readFileSync(
-  resolve(process.cwd(), 'src/components/DeepSeekV4FlashCampaign.tsx'),
-  'utf8',
-);
-const campaignModalStyles = readFileSync(
-  resolve(process.cwd(), 'src/components/DeepSeekV4FlashCampaign.module.css'),
-  'utf8',
-);
-
 describe('DeepSeek V4 Flash workbench campaign entry', () => {
-  it('removes the Go-only media branch from the active campaign modal', () => {
-    expect(campaignModalSource).not.toContain('unpkg.com');
-    expect(campaignModalSource).not.toContain('/go-plan/');
-    expect(campaignModalSource).not.toContain('styles.goWelcome');
-  });
-
-  it('uses the top-right campaign slot only for the active DeepSeek audience', () => {
-    expect(entryShellSource).toContain('<WorkbenchCampaignBadge');
-    expect(workbenchCampaignBadgeSource).toContain('deepseek-campaign-pricing-badge');
-    expect(workbenchCampaignBadgeSource).not.toContain("kind === 'go'");
-    expect(workbenchCampaignBadgeSource).not.toContain('goPlanCopy.workbenchBadge');
-    expect(workbenchCampaignBadgeSource).toContain("t('campaign.deepseekV4Flash.workbenchBadge')");
-    expect(workbenchCampaignBadgeSource).toContain("t('campaign.deepseekV4Flash.workbenchBadgeAria')");
-    expect(entryShellSource).not.toContain("subscriptionAudience === 'unpaid'");
-    expect(entryShellSource).not.toContain('goPlanCampaignVisibility.visible');
-    expect(entryShellSource).toContain("deepSeekV4FlashCampaignAudience === 'unknown'");
-  });
-
-  it('keeps the top-right campaign entry visible across entry tabs and project detail', () => {
-    expect(entryShellSource).toMatch(
-      /topRightSlot=\{\s*topRightCampaignAudience \? \(/,
-    );
-    expect(entryShellSource).not.toMatch(
-      /topRightSlot=\{\s*view === 'home'/,
-    );
-    expect(entryNavRailSource).toMatch(
-      /export function WorkspaceTopRightAccountCluster[\s\S]*?leadingSlot=\{campaignAudience \? \([\s\S]*?<WorkbenchCampaignBadge[\s\S]*?audience=\{campaignAudience\}[\s\S]*?page="project"/,
-    );
-    expect(appSource).toMatch(
-      /<WorkspaceTopRightAccountCluster[\s\S]*?amrLoggedIn=\{amrLoginStatus\?\.loggedIn \?\? null\}[\s\S]*?metricsConsent=\{config\.telemetry\?\.metrics === true\}/,
-    );
+  it('omits the retired campaign prompt from the entry shell and home composer', () => {
+    expect(entryShellSource).not.toContain('<WorkbenchCampaignBadge');
+    expect(homeViewSource).not.toContain('<DeepSeekV4FlashCampaign');
   });
 
   it('sends both Go and paid DeepSeek badges to public Pricing', () => {
@@ -108,45 +63,6 @@ describe('DeepSeek V4 Flash workbench campaign entry', () => {
     expect(modelSwitcherSource).toContain('campaignNeedsUpgrade');
   });
 
-  it('mounts the campaign modal gated on the active home view only', () => {
-    // EntryShell hides inactive entry views with display:none while the
-    // Dialog portals to document.body, so visibility CSS alone cannot stop
-    // the modal from interrupting projects/tasks/... routes. The home-view
-    // activity signal must reach the modal as a prop.
-    expect(entryShellSource).toContain("isActive={view === 'home'}");
-    expect(homeViewSource).toMatch(
-      /<DeepSeekV4FlashCampaign[\s\S]*?active=\{isActive\}/,
-    );
-    expect(campaignModalSource).toMatch(/if \(!active\)/);
-  });
-
-  it('re-arms the unseen modal when the user returns to the home view', () => {
-    // Leaving home closes the dialog WITHOUT marking it seen; the open
-    // effect must therefore re-run on the activity flip, not only on the
-    // audience settling.
-    expect(campaignModalSource).toMatch(/\}, \[active, activeCampaignId, audience\]\);/);
-    expect(campaignModalSource).toMatch(
-      /if \(!active \|\| !modalOpen \|\| audience === 'unknown'/,
-    );
-  });
-
-  it('wires the paid use_now CTA to the real agent/model switch (D5)', () => {
-    // The modal's callback must reach EntryShell's persistence pair — the
-    // same onAgentChange/onAgentModelChange the InlineModelSwitcher writes
-    // through — so 立即使用 changes the workbench, not just the UI.
-    // Mode must flip to daemon first: a paid BYOK user (mode === 'api')
-    // would otherwise keep the BYOK provider after agent/model ids change.
-    expect(entryShellSource).toContain('applyDeepSeekCampaignModel');
-    expect(entryShellSource).toMatch(
-      /onModeChange\('daemon'\);\s*onAgentChange\(agentId\);\s*onAgentModelChange\(agentId, \{ model: modelId \}\)/,
-    );
-    expect(entryShellSource).toMatch(
-      /\[onAgentChange, onAgentModelChange, onModeChange\]/,
-    );
-    expect(homeViewSource).toContain('onUseCampaignModel={onDeepSeekV4FlashCampaignUseNow}');
-    expect(campaignModalSource).toContain("onUseCampaignModel?.('amr', campaign.modelId)");
-  });
-
   it('keeps every campaign surface free of URL-parameter reads (product decision)', () => {
     const campaignLibSource = readFileSync(
       resolve(process.cwd(), 'src/campaigns/deepseek-v4-flash.ts'),
@@ -156,7 +72,7 @@ describe('DeepSeek V4 Flash workbench campaign entry', () => {
     // parameters) were removed for good. Campaign visibility comes from the
     // real window and the real audience only; pre-launch review happens by
     // temporarily overriding the startAt constant, never through a URL.
-    for (const source of [campaignLibSource, campaignModalSource, modelSwitcherSource]) {
+    for (const source of [campaignLibSource, modelSwitcherSource]) {
       expect(source).not.toContain('URLSearchParams');
       expect(source).not.toContain('location.search');
     }

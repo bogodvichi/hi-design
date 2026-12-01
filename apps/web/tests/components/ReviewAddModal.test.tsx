@@ -51,19 +51,37 @@ afterEach(() => {
 });
 
 describe('review creation', () => {
-  it('submits the selected 羽点 template with the linked IRDMS project when the binding arrives after opening', async () => {
+  it.each(['overview', 'task'])('submits the selected 羽点 template with the linked IRDMS project from the %s entry', async (entry) => {
     const workspaceId = 'irdms-review-workspace';
+    const fromOverview = entry === 'overview';
     const workspaceContext = workspaceContextFromDirectoryItem({
       workspaceId, workspaceName: '设计项目', workspaceType: 'team', workspaceMemberId: 'member-1',
-      workspaceKind: 'irdms', role: 'owner', memberStatus: 'active', lifecycleState: 'active',
+      workspaceKind: fromOverview ? 'irdms' : undefined, role: 'owner', memberStatus: 'active', lifecycleState: 'active',
     });
-    const reviewPath = '/api/hik/uedro/workspaces/irdms-review-workspace/overview-review';
+    const entryProps = fromOverview ? { overviewWorkspaceId: workspaceId } : { projectId: 'task-1', entryFile: 'index.html' };
+    const reviewPath = fromOverview
+      ? '/api/hik/uedro/workspaces/irdms-review-workspace/overview-review'
+      : '/api/hik/uedro/reviewAddition';
     const template = { reviewname_cn: '交互设计评审', reviewname: 'UX', reviewstyle: '2', resultsmatter: '034,267' };
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/hdw/api/team/irdms-review-workspace') {
+        return Response.json({ code: 0, data: { irdms_project_id: 'IRDMS-001' } });
+      }
       if (url === '/api/hik/uedro/projectList') {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ projNumOrName: 'IRDMS-001' });
         return Response.json({ ok: true, data: { list: [
+          { projNum: 'IRDMS-001-OTHER', projName: '相近项目' },
           { projNum: 'IRDMS-001', projName: '关联项目', projManager: '项目经理' },
         ] } });
+      }
+      if (url === '/api/projects/task-1/uedro-review') {
+        return Response.json({ ok: true, localSaved: true, remoteSaved: true });
+      }
+      if (url === '/api/projects/task-1/workspace-scope') {
+        return Response.json({ scope: { kind: 'team', context: workspaceContext } });
+      }
+      if (url === '/api/hik/uedro/uploadManuscript') {
+        return Response.json({ ok: true, data: { manuscriptId: 'manuscript-1', reviewType: '1' } });
       }
       if (url === '/api/hik/uedro/reviewName') {
         expect(JSON.parse(String(init?.body))).toEqual({ projectId: 'IRDMS-001' });
@@ -72,21 +90,26 @@ describe('review creation', () => {
       if (url === reviewPath) {
         const { reviewName } = JSON.parse(String(init?.body));
         return reviewName === JSON.stringify(template)
-          ? Response.json({ ok: true, data: { manuscriptId: 'manuscript-1' } })
+          ? Response.json({ ok: true, data: { manuscriptId: 'manuscript-1', reviewId: 'review-1' } })
           : Response.json({ ok: false, msg: '未知错误，请联系管理员' }, { status: 422 });
       }
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
+    if (!fromOverview) vi.mocked(exportProjectAsAxureZip).mockResolvedValueOnce({
+      ok: true, blob: new Blob(['zip']), zipName: 'task', pageCount: 1,
+    });
 
     try {
       const onClose = vi.fn();
-      const modal = render(<ReviewAddModal open onClose={onClose} overviewWorkspaceId={workspaceId} workspaceContext={workspaceContext} />);
-      modal.rerender(<ReviewAddModal open onClose={onClose} overviewWorkspaceId={workspaceId}
-        workspaceContext={{ ...workspaceContext, irdmsProjectId: 'IRDMS-001' }} />);
+      const modal = render(<ReviewAddModal open onClose={onClose} {...entryProps} workspaceContext={workspaceContext} />);
+      if (fromOverview) {
+        modal.rerender(<ReviewAddModal open onClose={onClose} {...entryProps}
+          workspaceContext={{ ...workspaceContext, irdmsProjectId: 'IRDMS-001' }} />);
+      }
       expect(await screen.findByDisplayValue('（IRDMS-001）关联项目')).toBeInTheDocument();
 
-      chooseSubtype('html评审');
+      chooseSubtype(fromOverview ? 'html评审' : '交互评审');
       fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
       fireEvent.click(screen.getByRole('button', { name: '作者' }));
       fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
@@ -99,8 +122,15 @@ describe('review creation', () => {
       const submitted = fetchMock.mock.calls.find(([url]) => url === reviewPath);
       expect(JSON.parse(String(submitted?.[1]?.body))).toMatchObject({
         reviewModel: 1, projectId: 'IRDMS-001', projName: '关联项目', projManager: '项目经理',
-        reviewName: JSON.stringify(template),
+        reviewName: JSON.stringify(template), reviewType: fromOverview ? '12' : '1',
       });
+      if (!fromOverview) {
+        expect(exportProjectAsAxureZip).toHaveBeenCalledWith(expect.objectContaining({
+          interactionReview: { entryFile: 'index.html', workspaceContext },
+        }));
+        const binding = fetchMock.mock.calls.find(([url, init]) => url === '/api/projects/task-1/uedro-review' && init?.method === 'PUT');
+        expect(JSON.parse(String(binding?.[1]?.body))).toEqual({ uedroReviewId: 'review-1' });
+      }
     } finally {
       localStorage.removeItem('overview-review:["tester","irdms-review-workspace"]');
     }

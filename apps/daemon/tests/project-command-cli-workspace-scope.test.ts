@@ -40,7 +40,6 @@ type CommandFixture = {
 let server: http.Server;
 let baseUrl = '';
 let tempDir = '';
-let figmaFile = '';
 let requests: RequestRecord[] = [];
 
 function parseJsonBody(request: RequestRecord): Record<string, unknown> {
@@ -170,8 +169,6 @@ function successResponse(request: RequestRecord, res: http.ServerResponse): void
 
 beforeAll(async () => {
   tempDir = await mkdtemp(path.join(os.tmpdir(), 'od-project-command-scope-'));
-  figmaFile = path.join(tempDir, 'fixture.fig');
-  await writeFile(figmaFile, Buffer.from('fixture fig bytes'));
 
   server = http.createServer((req, res) => {
     let body = '';
@@ -339,49 +336,6 @@ const commandFixtures: CommandFixture[] = [
       `POST /api/projects/${projectId}/plugin-candidates/candidate-1/dismiss`,
     ],
   },
-  {
-    label: 'Figma URL import',
-    args: (projectId) => [
-      'figma',
-      'import',
-      '--project',
-      projectId,
-      '--figma-url',
-      'https://figma.com/file/fixture',
-      '--json',
-    ],
-    requests: () => ['POST /api/runs'],
-  },
-  {
-    label: 'local Figma import',
-    args: (projectId) => [
-      'figma',
-      'import',
-      '--project',
-      projectId,
-      '--file',
-      figmaFile,
-      '--json',
-    ],
-    requests: (projectId) => [`POST /api/projects/${projectId}/figma/import`],
-  },
-  {
-    label: 'local Figma import and build',
-    args: (projectId) => [
-      'figma',
-      'import',
-      '--project',
-      projectId,
-      '--file',
-      figmaFile,
-      '--build',
-      '--json',
-    ],
-    requests: (projectId) => [
-      `POST /api/projects/${projectId}/figma/import`,
-      'POST /api/runs',
-    ],
-  },
 ];
 
 const readFixtures = commandFixtures.filter((fixture) => [
@@ -502,18 +456,6 @@ describe('project command CLI explicit Workspace scope', () => {
       label: 'plugin candidates',
       args: ['plugin', 'candidates', 'list', '--project', 'bound-project', '--json'],
     },
-    {
-      label: 'Figma',
-      args: [
-        'figma',
-        'import',
-        '--project',
-        'bound-project',
-        '--figma-url',
-        'https://figma.com/file/fixture',
-        '--json',
-      ],
-    },
   ])('$label rejects either partial Workspace pair before HTTP', async ({ args }) => {
     for (const partial of [
       ['--workspace', TEAM_WORKSPACE_ID],
@@ -540,7 +482,6 @@ describe('project command CLI explicit Workspace scope', () => {
     ['plugin', ['plugin', 'help']],
     ['plugin snapshots', ['plugin', 'snapshots', 'help']],
     ['plugin candidates', ['plugin', 'candidates', 'help']],
-    ['Figma', ['figma', 'help']],
   ])('%s help documents the explicit Workspace pair', async (_label, args) => {
     const result = await runCli(args);
 

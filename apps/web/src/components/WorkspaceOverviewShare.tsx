@@ -1,14 +1,12 @@
 import { Modal } from './Modal';
-import { Button, Dialog, DialogBody, DialogFooter } from '@open-design/components';
+import { Button } from '@open-design/components';
 import type { CollabMemberRole, WorkspaceOverviewShareLink } from '@open-design/contracts';
 import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useT } from '../i18n';
 import { RemixIcon } from './RemixIcon';
-import { ShareDialogHeader, ShareLinkPanel } from './ShareDialogParts';
+import { ShareLinkPanel } from './ShareDialogParts';
 import { notifyToast } from './toast-context';
 import { generateOverviewShare, loadOverviewShare, revokeOverviewShare } from './workspace-overview-api';
-import styles from './UnifiedShareDialog.module.css';
 import headerStyles from './FileViewerPresentHeader.module.css';
 
 export function WorkspaceOverviewShare({ workspaceId, workspaceName, role, portalHost }: {
@@ -31,19 +29,18 @@ export function WorkspaceOverviewShare({ workspaceId, workspaceName, role, porta
       }}>
       <RemixIcon name="share-forward-line" size={16} />
     </Button>
-    {open && canShare && <ShareDialog workspaceId={workspaceId} workspaceName={workspaceName} portalHost={portalHost} canRevoke={role === 'owner'} onClose={() => {
+    {open && canShare && <ShareDialog workspaceId={workspaceId} workspaceName={workspaceName} canRevoke={role === 'owner'} onClose={() => {
       setOpen(false);
       trigger.current?.focus();
     }} />}
   </>;
 }
 
-function ShareDialog({ workspaceId, workspaceName, canRevoke, onClose, portalHost }: {
+function ShareDialog({ workspaceId, workspaceName, canRevoke, onClose }: {
   workspaceId: string;
   workspaceName: string;
   canRevoke: boolean;
   onClose: () => void;
-  portalHost?: HTMLElement | null;
 }) {
   const t = useT();
   const [link, setLink] = useState<WorkspaceOverviewShareLink | null>();
@@ -106,24 +103,27 @@ function ShareDialog({ workspaceId, workspaceName, canRevoke, onClose, portalHos
 
   const title = t('workspaceOverview.shareTitle', { name: workspaceName });
   const loading = link === undefined && !loadFailed;
-  return createPortal(
-    <Dialog ariaLabel={title} closeOnEscape onClose={onClose} className={styles.dialog} backdropClassName={styles.backdrop}>
-      <ShareDialogHeader title={title} onClose={onClose} />
-      <DialogBody className={styles.body}>
-        <ShareLinkPanel url={link?.url} hint={t('workspaceOverview.shareHint')} emptyHint={t('share.generateLinkHint')}
-          status={loading ? 'querying' : generating ? 'generating' : undefined}
-          error={loadFailed ? t('workspaceOverview.shareLoadFailed') : undefined} />
-      </DialogBody>
-      <DialogFooter className={styles.footer}>
-        <Button key="close" className={styles.footerSecondary} autoFocus onClick={onClose}>{t('share.close')}</Button>
-        {link && canRevoke && <Button className={styles.footerSecondary} disabled={generating} onClick={() => setConfirmRevoke(true)}>{t('workspaceOverview.revokeShare')}</Button>}
-        {loadFailed
-          ? <Button className={styles.footerAction} onClick={() => { setLoadFailed(false); setRetry(current => current + 1); }}>{t('workspaceOverview.retry')}</Button>
-          : <Button className={styles.footerAction} disabled={loading || generating} onClick={() => void generate()}>
-            {t(generating ? 'share.generating' : link ? 'share.regenerateLink' : 'share.generateLink')}
-          </Button>}
-      </DialogFooter>
-    </Dialog>,
-    portalHost ?? document.body,
+  return (
+    <Modal size="medium" title={title}
+      cancelLabel={t('share.close')}
+      confirmLabel={t(loadFailed ? 'workspaceOverview.retry' : link ? 'workspaceOverview.shareRegenerate' : 'workspaceOverview.shareGenerate')}
+      busy={generating} busyLabel={t('share.generating')} confirmDisabled={loading}
+      onCancel={onClose}
+      onConfirm={() => {
+        if (loadFailed) {
+          setLoadFailed(false);
+          setRetry(current => current + 1);
+        } else {
+          void generate();
+        }
+      }}>
+      <ShareLinkPanel url={link?.url} hint={t('workspaceOverview.shareHint')}
+        status={loading ? 'querying' : generating ? 'generating' : undefined}
+        error={loadFailed ? t('workspaceOverview.shareLoadFailed') : undefined}
+        revokeAction={canRevoke ? {
+          label: t('workspaceOverview.revokeShare'),
+          onClick: () => setConfirmRevoke(true),
+        } : undefined} />
+    </Modal>
   );
 }

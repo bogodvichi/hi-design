@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectFile } from '../../src/types';
 
@@ -8,6 +8,7 @@ const {
   captureHostIframeSnapshotMock,
   downloadImageDataUrlMock,
   exportProjectImageDataUrlMock,
+  exportProjectAsPptxMock,
   imageDataUrlToBlobMock,
   isOpenDesignHostAvailableMock,
   prepareImageExportTargetMock,
@@ -17,6 +18,7 @@ const {
   captureHostIframeSnapshotMock: vi.fn(),
   downloadImageDataUrlMock: vi.fn(),
   exportProjectImageDataUrlMock: vi.fn(),
+  exportProjectAsPptxMock: vi.fn(),
   imageDataUrlToBlobMock: vi.fn(),
   // Default: no desktop host, so existing tests exercise the host-snapshot
   // fallback path exactly as before. The runtime-deck test flips this on.
@@ -35,6 +37,7 @@ vi.mock('../../src/runtime/exports', async () => {
     captureHostIframeSnapshot: captureHostIframeSnapshotMock,
     downloadImageDataUrl: downloadImageDataUrlMock,
     exportProjectImageDataUrl: exportProjectImageDataUrlMock,
+    exportProjectAsPptx: exportProjectAsPptxMock,
     imageDataUrlToBlob: imageDataUrlToBlobMock,
     isOpenDesignHostAvailable: isOpenDesignHostAvailableMock,
     prepareImageExportTarget: prepareImageExportTargetMock,
@@ -88,14 +91,20 @@ function renderHtmlPreview(
   return { ...view, activeFrame, srcDocFrame: srcDocFrame as HTMLIFrameElement };
 }
 
+async function openToolbarSubmenu(name: string | RegExp) {
+  fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+  fireEvent.click(screen.getByRole('menuitem', { name }));
+}
+
 async function openImageExportDialog() {
-  fireEvent.click(await screen.findByRole('button', { name: /export/i }));
+  await openToolbarSubmenu('Export');
   fireEvent.click(screen.getByRole('menuitem', { name: /export as image/i }));
   expect(await screen.findByRole('dialog', { name: /export as image/i })).toBeTruthy();
 }
 
-async function waitForSaveButton() {
-  const button = await screen.findByRole('button', { name: /^save$/i });
+async function waitForExportButton() {
+  const dialog = await screen.findByRole('dialog', { name: 'Export as image' });
+  const button = within(dialog).getByRole('button', { name: 'Export' });
   await waitFor(() => {
     expect((button as HTMLButtonElement).disabled).toBe(false);
   });
@@ -103,10 +112,10 @@ async function waitForSaveButton() {
 }
 
 // The modal no longer renders eagerly on open: the user picks a format, then
-// Save closes the modal and runs the capture → download/save behind the portaled
-// export toast (unified with the PPTX/PDF flow). Each test drives Save explicitly.
-async function clickSave() {
-  fireEvent.click(await waitForSaveButton());
+// Export closes the modal and runs the capture → download/save behind the portaled
+// export toast (unified with the PPTX/PDF flow). Each test drives Export explicitly.
+async function clickExport() {
+  fireEvent.click(await waitForExportButton());
 }
 
 describe('FileViewer image export', () => {
@@ -126,14 +135,13 @@ describe('FileViewer image export', () => {
     const { container } = renderHtmlPreview();
     await openImageExportDialog();
 
-    const backdrop = document.body.querySelector('.viewer-modal-backdrop');
-    expect(backdrop).toBeTruthy();
-    expect(backdrop?.classList.contains('image-export-backdrop')).toBe(true);
-    expect(backdrop?.parentElement).toBe(document.body);
-    expect(container.querySelector('.viewer-modal-backdrop')).toBeNull();
+    const dialog = screen.getByRole('dialog', { name: 'Export as image' });
+    expect(dialog).toBeInstanceOf(HTMLDialogElement);
+    expect(dialog.parentElement).toBe(document.body);
+    expect(container.querySelector('dialog')).toBeNull();
 
-    // Capture runs on Save (not eagerly on open).
-    await clickSave();
+    // Capture runs on Export (not eagerly on open).
+    await clickExport();
     await waitFor(() => {
       expect(imageDataUrlToBlobMock).toHaveBeenCalledWith('data:image/png;base64,ok', 'png');
     });
@@ -151,17 +159,17 @@ describe('FileViewer image export', () => {
     imageDataUrlToBlobMock.mockResolvedValueOnce(new Blob(['png'], { type: 'image/png' }));
 
     renderHtmlPreview();
-    fireEvent.click(await screen.findByRole('button', { name: /export/i }));
-    expect(screen.getByRole('menu')).toBeTruthy();
+    await openToolbarSubmenu('Export');
+    expect(screen.getByRole('menu', { name: 'Export' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('menuitem', { name: /export as image/i }));
 
     expect(screen.queryByRole('menu')).toBeNull();
-    // Opening the dialog must not capture; capture is deferred until Save.
+    // Opening the dialog must not capture; capture is deferred until Export.
     expect(captureHostIframeSnapshotMock).not.toHaveBeenCalled();
 
     expect(await screen.findByRole('dialog', { name: /export as image/i })).toBeTruthy();
-    await clickSave();
+    await clickExport();
     await waitFor(() => {
       expect(captureHostIframeSnapshotMock).toHaveBeenCalledTimes(1);
       expect(imageDataUrlToBlobMock).toHaveBeenCalledWith('data:image/png;base64,host', 'png');
@@ -189,10 +197,11 @@ describe('FileViewer image export', () => {
     const { activeFrame } = renderHtmlPreview();
     await openImageExportDialog();
     expect(screen.getByRole('radio', { name: 'PNG' })).toBeTruthy();
+    expect(within(screen.getByRole('dialog', { name: 'Export as image' })).queryByText('Format')).toBeNull();
 
     // Pick the format BEFORE saving — the chosen format drives the single capture.
     fireEvent.click(screen.getByRole('radio', { name: 'JPEG' }));
-    await clickSave();
+    await clickExport();
 
     await waitFor(() => {
       expect(requestPreviewSnapshotMock).toHaveBeenCalledWith(activeFrame, 1500, undefined);
@@ -207,13 +216,13 @@ describe('FileViewer image export', () => {
 
   it('does not capture eagerly on open or on format change', async () => {
     // The old modal captured a preview on open and re-rendered it on every format
-    // switch (a "preparing" state that disabled Save). The new modal defers all
-    // capture work to Save, so switching format is free and Save stays ready.
+    // switch (a "preparing" state that disabled Export). The new modal defers all
+    // capture work to Export, so switching format keeps Export enabled.
     renderHtmlPreview();
     await openImageExportDialog();
 
-    const save = await waitForSaveButton();
-    expect((save as HTMLButtonElement).disabled).toBe(false);
+    const exportButton = await waitForExportButton();
+    expect((exportButton as HTMLButtonElement).disabled).toBe(false);
 
     fireEvent.click(screen.getByRole('radio', { name: 'JPEG' }));
 
@@ -221,9 +230,26 @@ describe('FileViewer image export', () => {
     expect(captureHostIframeSnapshotMock).not.toHaveBeenCalled();
     expect(imageDataUrlToBlobMock).not.toHaveBeenCalled();
 
-    const saveAfter = screen.getByRole('button', { name: /^save$/i });
-    expect((saveAfter as HTMLButtonElement).disabled).toBe(false);
+    expect((exportButton as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole('button', { name: /saving image/i })).toBeNull();
+  });
+
+  it('exports the selected PPTX mode without a visible format heading', async () => {
+    exportProjectAsPptxMock.mockResolvedValueOnce({ ok: true });
+    renderHtmlPreview('<html><body><div class="deck"><section class="slide">Cover</section></div></body></html>', 'srcdoc');
+
+    await openToolbarSubmenu('Export');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Export as PPTX' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Export as PPTX' }));
+    expect(dialog.queryByText('Format')).toBeNull();
+    fireEvent.click(dialog.getByRole('radio', { name: /Screenshot PPTX/ }));
+    expect(exportProjectAsPptxMock).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Export' }));
+
+    await waitFor(() => expect(exportProjectAsPptxMock).toHaveBeenCalledWith(expect.objectContaining({
+      fileName: 'workspace.html',
+      editable: false,
+    })));
   });
 
   it('retries the srcDoc snapshot bridge before giving up on URL-loaded previews', async () => {
@@ -243,7 +269,7 @@ describe('FileViewer image export', () => {
 
     const { srcDocFrame } = renderHtmlPreview();
     await openImageExportDialog();
-    await clickSave();
+    await clickExport();
 
     await waitFor(() => {
       expect(requestPreviewSnapshotMock).toHaveBeenCalledWith(srcDocFrame, 1500, undefined);
@@ -268,7 +294,7 @@ describe('FileViewer image export', () => {
 
     const { activeFrame, srcDocFrame } = renderHtmlPreview();
     await openImageExportDialog();
-    await clickSave();
+    await clickExport();
 
     await waitFor(() => {
       expect(requestPreviewSnapshotMock).toHaveBeenCalledWith(activeFrame, 1500, undefined);
@@ -294,7 +320,7 @@ describe('FileViewer image export', () => {
 
     renderHtmlPreview();
     await openImageExportDialog();
-    await clickSave();
+    await clickExport();
 
     await waitFor(() => {
       expect(prepareImageExportTargetMock).toHaveBeenCalledWith('workspace', 'png', { useNativePicker: false });
@@ -322,10 +348,10 @@ describe('FileViewer image export', () => {
     });
 
     renderHtmlPreview();
-    fireEvent.click(screen.getByRole('button', { name: 'Preview viewport' }));
-    fireEvent.click(screen.getByRole('option', { name: /mobile/i }));
+    await openToolbarSubmenu(/device preview/i);
+    fireEvent.click(screen.getByRole('menuitem', { name: /mobile/i }));
     await openImageExportDialog();
-    await clickSave();
+    await clickExport();
 
     await waitFor(() => {
       expect(exportProjectImageDataUrlMock).toHaveBeenCalledWith(expect.objectContaining({
@@ -351,10 +377,10 @@ describe('FileViewer image export', () => {
     imageDataUrlToBlobMock.mockResolvedValueOnce(new Blob(['png'], { type: 'image/png' }));
 
     renderHtmlPreview();
-    fireEvent.click(screen.getByRole('button', { name: 'Preview viewport' }));
-    fireEvent.click(screen.getByRole('option', { name: /desktop/i }));
+    await openToolbarSubmenu(/device preview/i);
+    fireEvent.click(screen.getByRole('menuitem', { name: /desktop/i }));
     await openImageExportDialog();
-    await clickSave();
+    await clickExport();
 
     await waitFor(() => {
       expect(exportProjectImageDataUrlMock).toHaveBeenCalled();
@@ -385,10 +411,10 @@ describe('FileViewer image export', () => {
       '<html><body><div class="deck"><section class="slide">Cover</section></div></body></html>',
       'srcdoc',
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Preview viewport' }));
-    fireEvent.click(screen.getByRole('option', { name: /mobile/i }));
+    await openToolbarSubmenu(/device preview/i);
+    fireEvent.click(screen.getByRole('menuitem', { name: /mobile/i }));
     await openImageExportDialog();
-    await clickSave();
+    await clickExport();
 
     await waitFor(() => {
       expect(exportProjectImageDataUrlMock).toHaveBeenCalled();
@@ -413,7 +439,7 @@ describe('FileViewer image export', () => {
 
     renderHtmlPreview();
     await openImageExportDialog();
-    await clickSave();
+    await clickExport();
 
     await waitFor(() => {
       expect(screen.getByRole('alert').textContent).toBe(CAPTURE_FAILED_TEXT);
@@ -438,7 +464,7 @@ describe('FileViewer image export', () => {
 
     renderHtmlPreview();
     await openImageExportDialog();
-    await clickSave();
+    await clickExport();
 
     await waitFor(() => {
       expect(screen.getByRole('alert').textContent).toBe(CAPTURE_FAILED_TEXT);
@@ -474,6 +500,7 @@ describe('FileViewer image export', () => {
       />,
     );
 
+    await openToolbarSubmenu('Screen tools');
     fireEvent.click(screen.getByTestId('edit-screenshot-to-chat-button'));
 
     await waitFor(() => {

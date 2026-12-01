@@ -1,7 +1,7 @@
 import { Modal } from './Modal';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Input, Select, Textarea } from '@open-design/components';
+import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Input, Textarea } from '@open-design/components';
 import { WORKSPACE_LIBRARY_REVISION_MAX_CHARS, workspaceLibraryFilenameParts, workspaceLibraryRenameName, type Conversation, type TeamProject, type WorkspaceCollabContext, type WorkspaceLibraryBatchResponse } from '@open-design/contracts';
 import { createProject, createConversation, listConversations } from '../state/projects';
 import { navigate } from '../router';
@@ -159,12 +159,14 @@ function LibraryMaterialPreview({ item, onClose }: { item: WorkspaceLibraryItem;
   </div>, document.body);
 }
 
-function FolderOptions({ items, excluded }: { items: WorkspaceLibraryItem[]; excluded: Set<string> }) {
+function folderOptions(items: WorkspaceLibraryItem[], excluded: Set<string>) {
   function path(item: WorkspaceLibraryItem): string {
     const parent = items.find(candidate => candidate.id === item.parentId);
     return parent ? `${path(parent)} / ${item.name}` : item.name;
   }
-  return <>{items.filter(item => item.kind === 'folder' && !item.deletedAt && !excluded.has(item.id)).map(item => <option key={item.id} value={item.id}>{path(item)}</option>)}</>;
+  return items
+    .filter(item => item.kind === 'folder' && !item.deletedAt && !excluded.has(item.id))
+    .map(item => ({ value: item.id, label: path(item) }));
 }
 
 function titleFor(kind: Exclude<LibraryAction['kind'], 'preview'>, t: T): string {
@@ -387,9 +389,31 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
       </Modal>
     );
   }
+  if (action.kind === 'move') {
+    return (
+      <Modal title={titleFor(action.kind, t)}
+        cancelLabel={t('workspaceLibrary.cancel')} confirmLabel={t('designFiles.move')}
+        busy={busy} onCancel={onClose} onConfirm={submit}>
+        <div className={styles.field}>
+          <span>{t('workspaceLibrary.uploadLocation')}</span>
+          <CustomSelect
+            ariaLabel={t('workspaceLibrary.uploadLocation')}
+            value={destination}
+            options={[{ value: '', label: t('workspaceLibrary.root') }, ...folderOptions(items, excluded)]}
+            onChange={setDestination}
+            disabled={busy}
+            portal={false}
+            triggerClassName={styles.selectTrigger}
+            menuClassName={styles.selectMenu}
+          />
+        </div>
+        {error ? <p className={styles.error} role="alert">{error}</p> : null}
+      </Modal>
+    );
+  }
   return <LibraryModal title={titleFor(action.kind, t)} onClose={busy ? () => {} : onClose} footer={<>
     <Button onClick={onClose} disabled={busy}>{t('workspaceLibrary.cancel')}</Button>
-    {action.kind === 'task' ? <Button variant="primary" disabled={busy || targetLoading || !taskId} onClick={() => void submit()}>{t('workspaceLibrary.addToTask')}</Button> : <Button variant="primary" disabled={saveDisabled} onClick={() => void submit()}>{busy ? <Icon name="spinner" size={16} /> : null}{t(action.kind === 'upload' ? 'workspaceLibrary.add' : 'workspaceLibrary.save')}</Button>}
+    {action.kind === 'task' ? <Button variant="primary" disabled={busy || targetLoading || !taskId} onClick={() => void submit()}>{t('workspaceLibrary.add')}</Button> : <Button variant="primary" disabled={saveDisabled} onClick={() => void submit()}>{busy ? <Icon name="spinner" size={16} /> : null}{t(action.kind === 'upload' ? 'workspaceLibrary.add' : 'workspaceLibrary.save')}</Button>}
   </>}>
     <div className={styles.form}>
 
@@ -401,7 +425,6 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
         <Textarea id={revisionContentId} rows={8} maxLength={WORKSPACE_LIBRARY_REVISION_MAX_CHARS} disabled={busy || generating} value={content} onChange={event => setContent(event.target.value)} />
         <span className={styles.revisionCount} aria-live="polite">{content.length} / {WORKSPACE_LIBRARY_REVISION_MAX_CHARS}</span>
       </div> : null}
-      {action.kind === 'move' ? <label className={styles.field}>{t('workspaceLibrary.uploadLocation')}<Select value={destination} onChange={event => setDestination(event.target.value)}><option value="">{t('workspaceLibrary.root')}</option><FolderOptions items={items} excluded={excluded} /></Select></label> : null}
 
       {action.kind === 'upload' ? <>
         <WorkspaceLibraryLocationPicker items={folderItems} value={destination} disabled={busy} onChange={setDestination} onCreate={createFolder} onEditingChange={setCreatingFolder} />
@@ -438,7 +461,7 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
       {action.kind === 'task' ? <>
         <div className={styles.field}><span>{t('workspaceLibrary.taskLabel')}</span><CustomSelect ariaLabel={t('workspaceLibrary.taskLabel')} value={taskId}
           placeholder={t(tasksLoading ? 'workspaceLibrary.taskLoading' : 'workspaceLibrary.taskPlaceholder')}
-          disabled={tasksLoading || referenced.current.size > 0} triggerClassName={styles.taskSelectTrigger} menuClassName={styles.taskSelectMenu}
+          disabled={tasksLoading || referenced.current.size > 0} triggerClassName={styles.selectTrigger} menuClassName={styles.selectMenu}
           options={[{ value: '__new__', label: t('workspaceLibrary.newConversation') }, ...tasks.map(task => ({ value: task.projectId, label: task.name || task.projectId }))]}
           onChange={value => { setTaskId(value); referenceTarget.current = null; }} /></div>
         {taskId === '__new__' && <label className={styles.field}>{t('workspaceLibrary.conversationName')}<Input value={conversationName} maxLength={200} onChange={event => setConversationName(event.target.value)} /></label>}

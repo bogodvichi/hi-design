@@ -31,7 +31,6 @@ export * from './api/files.js';
 export * from './api/task-dependencies.js';
 export * from './api/task-context.js';
 export * from './api/page-pilot.js';
-export * from './api/figma.js';
 export * from './api/host-tools.js';
 export * from './api/finalize.js';
 export * from './api/github.js';

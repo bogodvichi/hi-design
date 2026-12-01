@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 // Regression coverage for the shared composer "+" menu (replaces the deleted
-// ChatComposer.tools-menu-caret.test.tsx, #3195): the connector / plugin / MCP
+// ChatComposer.tools-menu-caret.test.tsx, #3195): the Skill and MCP
 // pick rows must cancel `mousedown` so the editor keeps focus and the caller's
 // insertMention lands at the caret instead of the draft end.
 
@@ -18,8 +18,7 @@ afterEach(() => {
   cleanup();
 });
 
-const CONNECTOR = { id: 'c1', name: 'Notion', status: 'connected' } as never;
-const PLUGIN = { id: 'p1', title: 'Deck Maker', manifest: {} } as never;
+const SKILL = { id: 's1', name: 'Wireframe Kit', triggers: [] } as never;
 const MCP_SERVER = { id: 'm1', label: 'Linear', enabled: true } as never;
 
 function renderMenu(
@@ -27,10 +26,12 @@ function renderMenu(
   options: { chatBoundary?: Pick<DOMRect, 'left' | 'right'> } = {},
 ) {
   const props: ComponentProps<typeof ComposerPlusMenu> = {
-    connectors: [CONNECTOR],
+    connectors: [],
     onPickConnector: vi.fn(),
-    plugins: [PLUGIN],
+    plugins: [],
     onPickPlugin: vi.fn(),
+    skills: [SKILL],
+    onPickSkill: vi.fn(),
     mcpServers: [MCP_SERVER],
     onPickMcp: vi.fn(),
     onAttachFiles: vi.fn(),
@@ -103,51 +104,60 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
     expect(community).toHaveBeenCalledOnce();
   });
 
-  it('cancels mousedown on the connector / plugin / MCP pick rows', () => {
+  it('cancels mousedown on the Skill and MCP pick rows', () => {
     renderMenu();
     fireEvent.click(screen.getByTestId('plus-trigger'));
 
-    fireEvent.click(screen.getByRole('menuitem', { name: /Connectors/i }));
-    expectPickRowPreventsMousedown(/Notion/i);
-
-    fireEvent.click(screen.getByRole('menuitem', { name: /Plugins/i }));
-    expectPickRowPreventsMousedown(/Deck Maker/i);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Select Skill' }));
+    expectPickRowPreventsMousedown(/Wireframe Kit/i);
 
     fireEvent.click(screen.getByRole('menuitem', { name: /^Select MCP/i }));
     expectPickRowPreventsMousedown(/Linear/i);
   });
 
-  it('keeps the plugin flyout open when filtering reflows fire a mouseleave mid-search', () => {
+  it('keeps the Skill flyout open when filtering reflows fire a mouseleave mid-search', () => {
     vi.useFakeTimers();
     try {
       renderMenu({
-        plugins: [
-          PLUGIN,
-          { id: 'p2', title: 'Slide Builder', manifest: {} } as never,
+        skills: [
+          SKILL,
+          { id: 's2', name: 'Slide Builder', triggers: [] } as never,
         ],
       });
       fireEvent.click(screen.getByTestId('plus-trigger'));
-      fireEvent.click(screen.getByRole('menuitem', { name: /Plugins/i }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Select Skill' }));
 
       // The user clicks into the search box (focus enters the flyout) and types,
       // pruning the list. In a real browser the shrinking list reflows rows out
       // from under the stationary cursor, so Chromium synthesizes a `mouseleave`
       // on the flyout even though the pointer never moved.
-      const search = screen.getByPlaceholderText('Plugins') as HTMLInputElement;
+      const search = screen.getByRole('textbox', { name: 'Skills' });
       search.focus();
-      fireEvent.change(search, { target: { value: 'deck' } });
-      const flyout = document.querySelector('.plus-menu__flyout') as HTMLElement;
+      fireEvent.change(search, { target: { value: 'wireframe' } });
+      expect(screen.queryByRole('menuitem', { name: 'Slide Builder' })).not.toBeInTheDocument();
+      const flyout = screen.getAllByRole('menu')[1]!;
       fireEvent.mouseLeave(flyout);
 
       // The hover-close grace period elapses; the panel must survive because the
-      // search box still owns focus — yanking it away would make the plugin
+      // search box still owns focus — yanking it away would make the Skill
       // impossible to pick.
       act(() => {
         vi.advanceTimersByTime(400);
       });
 
-      expect(screen.queryByPlaceholderText('Plugins')).not.toBeNull();
-      expect(screen.getByRole('menuitem', { name: /Deck Maker/i })).toBeTruthy();
+      expect(search).toHaveFocus();
+      expect(screen.getByRole('menuitem', { name: 'Wireframe Kit' })).toBeVisible();
+
+      search.blur();
+      fireEvent.mouseLeave(flyout);
+      act(() => {
+        vi.advanceTimersByTime(199);
+      });
+      expect(search).toBeVisible();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(search).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
@@ -157,16 +167,16 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
     renderMenu();
     fireEvent.click(screen.getByTestId('plus-trigger'));
 
-    fireEvent.click(screen.getByRole('menuitem', { name: /Plugins/i }));
-    const pluginSearch = screen.getByPlaceholderText('Plugins') as HTMLInputElement;
-    fireEvent.change(pluginSearch, { target: { value: 'deck' } });
-    expect(pluginSearch.value).toBe('deck');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Select Skill' }));
+    const skillSearch = screen.getByRole('textbox', { name: 'Skills' });
+    fireEvent.change(skillSearch, { target: { value: 'wireframe' } });
+    expect(skillSearch).toHaveValue('wireframe');
 
     // Moving to the MCP submenu must clear the query so it doesn't cross-filter.
     fireEvent.click(screen.getByRole('menuitem', { name: /^Select MCP/i }));
-    const mcpSearch = screen.getByPlaceholderText('MCP') as HTMLInputElement;
-    expect(mcpSearch.value).toBe('');
-    expect(screen.getByText('Linear')).toBeTruthy();
+    const mcpSearch = screen.getByRole('textbox', { name: 'MCP' });
+    expect(mcpSearch).toHaveValue('');
+    expect(screen.getByRole('menuitem', { name: 'Linear' })).toBeVisible();
   });
 
   it('portals the menu and constrains it to the available viewport height', async () => {
@@ -200,9 +210,8 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
       expect(menu.style.maxHeight).toBe('356px');
       expect(menu.style.top).toBe('auto');
       expect(menu.style.bottom).toBe('52px');
-      expect(screen.getByRole('menuitem', { name: /Connectors/i })).toBeTruthy();
-      expect(screen.getByRole('menuitem', { name: /Plugins/i })).toBeTruthy();
-      expect(screen.getByRole('menuitem', { name: /^Select MCP/i })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Select Skill' })).toBeVisible();
+      expect(screen.getByRole('menuitem', { name: 'Select MCP' })).toBeVisible();
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
@@ -267,10 +276,10 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
 
       fireEvent.click(trigger);
       const menu = screen.getByRole('menu');
-      expect(menu.className).toContain('plus-menu__popup--flyout-left');
 
-      fireEvent.click(screen.getByRole('menuitem', { name: /Plugins/i }));
-      expect(screen.getByRole('menuitem', { name: /Deck Maker/i })).toBeTruthy();
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Select Skill' }));
+      expect(menu).toHaveClass('plus-menu__popup--flyout-left');
+      expect(screen.getByRole('menuitem', { name: 'Wireframe Kit' })).toBeVisible();
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
@@ -301,10 +310,10 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
 
       fireEvent.click(trigger);
       const menu = screen.getByRole('menu');
-      expect(menu.className).toContain('plus-menu__popup--flyout-contained');
 
-      fireEvent.click(screen.getByRole('menuitem', { name: /Plugins/i }));
-      expect(screen.getByRole('menuitem', { name: /Deck Maker/i })).toBeTruthy();
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Select Skill' }));
+      expect(menu).toHaveClass('plus-menu__popup--flyout-contained');
+      expect(screen.getByRole('menuitem', { name: 'Wireframe Kit' })).toBeVisible();
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
@@ -335,10 +344,10 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
 
       fireEvent.click(trigger);
       const menu = screen.getByRole('menu');
-      expect(menu.className).toContain('plus-menu__popup--flyout-contained');
 
-      fireEvent.click(screen.getByRole('menuitem', { name: /Plugins/i }));
-      expect(screen.getByRole('menuitem', { name: /Deck Maker/i })).toBeTruthy();
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Select Skill' }));
+      expect(menu).toHaveClass('plus-menu__popup--flyout-contained');
+      expect(screen.getByRole('menuitem', { name: 'Wireframe Kit' })).toBeVisible();
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
@@ -368,9 +377,9 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
         }) as DOMRect;
 
       fireEvent.click(trigger);
-      const pluginParent = screen.getByRole('menuitem', { name: /Plugins/i });
-      const pluginRow = pluginParent.closest('.plus-menu__submenu-row') as HTMLDivElement;
-      pluginRow.getBoundingClientRect = () =>
+      const skillParent = screen.getByRole('menuitem', { name: 'Select Skill' });
+      const skillRow = skillParent.closest('.plus-menu__submenu-row') as HTMLDivElement;
+      skillRow.getBoundingClientRect = () =>
         ({
           x: 24,
           y: 210,
@@ -383,13 +392,13 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
           toJSON: () => ({}),
         }) as DOMRect;
 
-      fireEvent.click(pluginParent);
+      fireEvent.click(skillParent);
 
       const menu = screen.getAllByRole('menu')[0];
       expect(menu).toBeDefined();
       expect(menu?.className).toContain('plus-menu__popup--flyout-y-down');
       expect(menu?.style.getPropertyValue('--plus-menu-flyout-max-height')).toBe('303px');
-      expect(screen.getByRole('menuitem', { name: /Deck Maker/i })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Wireframe Kit' })).toBeVisible();
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
@@ -619,7 +628,7 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
 
 // Usability guard (user request): every module offered by the "+" menu must be
 // wired to a working handler, not just rendered. These tests open the menu and
-// click each row — direct items and every submenu's pick + "Add …" row — and
+// click direct items, resource picks and community links, then
 // assert the corresponding callback fires. A row that renders but no longer
 // calls its handler (a refactor dropping the onClick, a mis-wired prop) turns
 // this red.
@@ -632,8 +641,6 @@ describe('ComposerPlusMenu module wiring', () => {
     const { props } = renderMenu({
       onReferenceProject: vi.fn(),
       onLinkLocalCode: vi.fn(),
-      onImportFigma: vi.fn(),
-      onShowFigmaHelp: vi.fn(),
     });
 
     // Each row closes the menu, so re-open before clicking the next one.
@@ -651,75 +658,53 @@ describe('ComposerPlusMenu module wiring', () => {
     clickRow('composer-plus-local-code');
     expect(props.onLinkLocalCode).toHaveBeenCalledTimes(1);
 
-    clickRow('composer-plus-figma');
-    expect(props.onImportFigma).toHaveBeenCalledTimes(1);
   });
 
-  // The "+" menu lists things to ATTACH to the message. 「查看方法」 (the .fig
-  // download guide) was a help article wedged into that list, so it is gone —
-  // even when a caller still passes the handler, which both composers do.
-  it('does not offer the Figma help article as a row', () => {
-    renderMenu({
-      onImportFigma: vi.fn(),
-      onShowFigmaHelp: vi.fn(),
-    });
+  it('omits the removed Figma rows', () => {
+    renderMenu();
     openMenu();
-
+    expect(screen.queryByTestId('composer-plus-figma')).toBeNull();
     expect(screen.queryByTestId('composer-plus-figma-help')).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: /Learn how/i })).toBeNull();
-    // The import row it sat beside is untouched.
-    expect(screen.getByTestId('composer-plus-figma')).toBeTruthy();
   });
 
-  // Skills and design systems are deliberately NOT "+" menu rows: skills are
-  // picked through the composer's `@` mention popover and the design system
-  // through the picker already sitting in the same composer footer. Both used
-  // to be duplicated here, which pushed the stack past the viewport (#50).
-  it('does not duplicate the skills or design-system surfaces as rows', () => {
+  it('offers Skill and MCP without the connector, plugin or design-system shortcuts', () => {
     renderMenu({
-      skills: [{ id: 's1', name: 'Wireframe Kit', description: 'Skill fixture.' } as never],
-      onPickSkill: vi.fn(),
+      connectors: [{ id: 'c1', name: 'Notion', status: 'connected' } as never],
+      plugins: [{ id: 'p1', title: 'Deck Maker', manifest: {} } as never],
       onOpenDesignSystems: vi.fn(),
     });
     openMenu();
-    expect(screen.queryByTestId('composer-plus-skills')).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'Select Skill' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: 'Select MCP' })).toBeVisible();
+    expect(screen.queryByRole('menuitem', { name: /Connectors|Plugins/i })).not.toBeInTheDocument();
     expect(screen.queryByTestId('composer-plus-design-system')).toBeNull();
   });
 
-  it('invokes every submenu pick and "Add …" row handler', () => {
+  it('invokes the Skill and MCP pick and community handlers', () => {
     const { props } = renderMenu({
-      onAddConnector: vi.fn(),
-      onAddPlugin: vi.fn(),
+      onManageSkills: vi.fn(),
       onManageMcp: vi.fn(),
     });
 
-    // A submenu flyout opens on click and stays open until a pick/add row
-    // closes the whole menu, so re-open the menu + submenu for each row.
-    const openSubmenu = (rowName: RegExp) => {
+    // Picking a resource or browsing Community closes the menu.
+    const openSubmenu = (rowName: string) => {
       openMenu();
       fireEvent.click(screen.getByRole('menuitem', { name: rowName }));
     };
 
-    openSubmenu(/Connectors/i);
-    fireEvent.click(screen.getByRole('menuitem', { name: /Notion/i }));
-    expect(props.onPickConnector).toHaveBeenCalledWith(CONNECTOR);
-    openSubmenu(/Connectors/i);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Add connectors' }));
-    expect(props.onAddConnector).toHaveBeenCalledTimes(1);
-
-    openSubmenu(/Plugins/i);
-    fireEvent.click(screen.getByRole('menuitem', { name: /Deck Maker/i }));
-    expect(props.onPickPlugin).toHaveBeenCalledWith(PLUGIN);
-    openSubmenu(/Plugins/i);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Add plugin' }));
-    expect(props.onAddPlugin).toHaveBeenCalledTimes(1);
-
-    openSubmenu(/^Select MCP/i);
-    fireEvent.click(screen.getByRole('menuitem', { name: /Linear/i }));
-    expect(props.onPickMcp).toHaveBeenCalledWith(MCP_SERVER);
-    openSubmenu(/^Select MCP/i);
+    openSubmenu('Select Skill');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Wireframe Kit' }));
+    expect(props.onPickSkill).toHaveBeenCalledExactlyOnceWith(SKILL);
+    openSubmenu('Select Skill');
     fireEvent.click(screen.getByRole('menuitem', { name: 'Browse Community' }));
-    expect(props.onManageMcp).toHaveBeenCalledTimes(1);
+    expect(props.onManageSkills).toHaveBeenCalledOnce();
+
+    openSubmenu('Select MCP');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Linear' }));
+    expect(props.onPickMcp).toHaveBeenCalledExactlyOnceWith(MCP_SERVER);
+    openSubmenu('Select MCP');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Browse Community' }));
+    expect(props.onManageMcp).toHaveBeenCalledOnce();
   });
 
   it('renders the Design toolbox submenu when a toolbox renderer is provided', () => {

@@ -7,7 +7,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useAnalytics } from '../analytics/provider';
 import { trackFileManagerClick } from '../analytics/events';
 import { useT } from '../i18n';
-import { LIBRARY_UI_VISIBLE } from '../features/libraryUi';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
@@ -97,7 +96,6 @@ interface Props {
   onDuplicateProject?: () => void;
   duplicateProjectBusy?: boolean;
   /** Opens the "Select from library" picker to pull registry assets in. */
-  onSelectFromLibrary?: () => void;
   // Reports the folder the panel is currently viewing so the parent can create
   // new files (upload / paste / new sketch / dropped files) under it instead
   // of the project root. Fires whenever the user navigates folders.
@@ -475,7 +473,6 @@ export function DesignFilesPanel({
   createDesignSystemFromProjectBusy = false,
   onDuplicateProject,
   duplicateProjectBusy = false,
-  onSelectFromLibrary,
   uploadError = null,
   onClearUploadError,
   onCurrentDirChange,
@@ -1319,17 +1316,6 @@ export function DesignFilesPanel({
 
   const fileActions = viewerOnly ? null : (
     <div className="df-actions">
-      {LIBRARY_UI_VISIBLE && onSelectFromLibrary ? (
-        <button
-          type="button"
-          data-testid="design-files-library-trigger"
-          onClick={onSelectFromLibrary}
-          title={t('designFiles.library.title')}
-        >
-          <Icon name="layers-filled" size={14} />
-          <span>{t('designFiles.library.label')}</span>
-        </button>
-      ) : null}
       {onCreateDesignSystemFromProject || onDuplicateProject ? (
         <div className={`${toolbarStyles.toolbar} ${toolbarStyles.inlineActions}`}>
           <FileViewerActionBar moreLabel={t('designFiles.projectMenu')} groups={[[

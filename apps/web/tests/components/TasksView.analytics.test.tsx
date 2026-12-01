@@ -126,28 +126,14 @@ describe('TasksView analytics', () => {
     expect(pageViews[0]?.[1]).toMatchObject({ page_name: 'automations' });
   });
 
-  it('tracks the new-automation hero click', async () => {
-    mockFetch();
-    render(<TasksView />);
-    fireEvent.click(await screen.findByTestId('automations-new'));
 
-    expect(lastClick()).toMatchObject({
-      page_name: 'automations',
-      area: 'automations',
-      element: 'new_automation',
-    });
-  });
-
-  // Run / Pause / Delete each trigger a refresh + re-render, so each row
+  // Run / Pause each trigger a refresh + re-render, so each row
   // action gets an isolated render to avoid asserting against a stale node.
   it.each([
     { button: 'Run', element: 'run_now' },
     { button: 'Pause', element: 'pause' },
     { button: 'History', element: 'history' },
-    { button: 'Edit', element: 'edit' },
-    { button: 'Delete automation', element: 'delete' },
   ])('tracks the $element row action', async ({ button, element }) => {
-    window.confirm = vi.fn(() => true);
     mockFetch({ routines: [routine()] });
     render(<TasksView />);
     const row = (await screen.findByText('Orbit digest')).closest('li')!;
@@ -194,12 +180,4 @@ describe('TasksView analytics', () => {
     expect(lastClick()).toMatchObject({ element: 'filter_tab', filter_id: 'orbit' });
   });
 
-  it('tracks a template card click with its template_kind', async () => {
-    mockFetch();
-    render(<TasksView />);
-    // Fallback orbit template ("Daily connector digest") is always rendered.
-    fireEvent.click(await screen.findByRole('button', { name: /Daily connector digest/i }));
-
-    expect(lastClick()).toMatchObject({ element: 'type_card', template_kind: 'orbit' });
-  });
 });
