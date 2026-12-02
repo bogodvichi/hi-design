@@ -126,24 +126,7 @@ button:not(:where([data-preview-overlay-button])):disabled {
   top: 0;
   left: 0;
   z-index: 4000;
-  max-width: min(260px, calc(100vw - 16px));
-  padding: 5px 8px;
-  border: 1px solid var(--material-separator);
-  border-radius: var(--radius-sm);
-  /* Thick material: tooltips are small precise text, which per the material
-     spec takes the highest-contrast (most opaque) tier. */
-  background: var(--material-thick);
-  -webkit-backdrop-filter: var(--material-thick-backdrop);
-  backdrop-filter: var(--material-thick-backdrop);
-  box-shadow: var(--shadow-sm);
-  color: var(--vibrancy-label);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.2;
   contain: layout paint style;
-  pointer-events: none;
-  overflow-wrap: anywhere;
-  white-space: normal;
   will-change: transform;
 }
 

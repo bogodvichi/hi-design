@@ -22,10 +22,12 @@ for (const overview of [false, true]) {
         });
       }
     }, overview);
-    const [shellTemplate, dialogCss, sidebarCss] = await Promise.all([
+    const [shellTemplate, dialogCss, sidebarCss, tooltipCss, toastCss] = await Promise.all([
       readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8'),
       readFile(new URL('../../packages/components/src/dialog-chrome.css', import.meta.url), 'utf8'),
       readFile(new URL('../../packages/components/src/preview-page-sidebar.css', import.meta.url), 'utf8'),
+      readFile(new URL('../../packages/components/src/tooltip.css', import.meta.url), 'utf8'),
+      readFile(new URL('../../packages/components/src/operation-toast.css', import.meta.url), 'utf8'),
     ]);
     const shareToken = 'testsharecomment0001';
     const share = 'http://localhost/share/' + shareToken;
@@ -55,6 +57,8 @@ for (const overview of [false, true]) {
       .replace('<!-- PREVIEW_NAV_SIDEBAR -->', () => previewNavigation.sidebar)
       .replace('/* PREVIEW_NAV_SCRIPT */', () => previewNavigation.script)
       .replace('/*PREVIEW_DIALOG_STYLES*/', () => dialogCss)
+      .replace('/*PREVIEW_TOOLTIP_STYLES*/', () => tooltipCss)
+      .replace('/*PREVIEW_TOAST_STYLES*/', () => toastCss)
       .replace('/*LIVE_REVIEW*/false', 'true')
       .replace("/*DESKTOP_REVIEW_BRIDGE*/''", () => scriptJson(SHARE_REVIEW_LOOPBACK))
       .replace('/*SHARED_COMMENTS*/null', () => scriptJson(makeShareCommentDocument()))
@@ -170,9 +174,19 @@ for (const overview of [false, true]) {
     const identity = page.getByRole('dialog');
     const actions = page.locator('.preview-header-actions');
     const openComments = actions.getByRole('button', { name: '打开评论' });
+    const readAppearance = (element: typeof openComments, pseudo?: string) => element.evaluate((node, pseudo) => {
+      const css = getComputedStyle(node, pseudo);
+      return [css.backgroundColor, css.color, css.border, css.borderRadius, css.backdropFilter, css.boxShadow, css.padding];
+    }, pseudo);
     const assertTip = async (button: typeof openComments, label: string) => {
       await button.hover();
       await expect.poll(() => button.evaluate(node => getComputedStyle(node, '::after').content)).toBe(JSON.stringify(label));
+      const appearance = await readAppearance(button, '::after');
+      expect(appearance).toEqual([
+        'rgba(250, 250, 250, 0.85)', 'rgba(32, 32, 32, 0.92)', '1px solid rgba(73, 73, 73, 0.18)', '4px',
+        'blur(40px) saturate(1.6)', 'rgba(28, 27, 26, 0.05) 0px 1px 2px 0px, rgba(28, 27, 26, 0.04) 0px 1px 3px 0px',
+        '5px 8px',
+      ]);
     };
     expect(await actions.locator(':scope > *').evaluateAll(elements => elements.map(element =>
       element.getAttribute('aria-label') ?? element.getAttribute('role'),
@@ -182,8 +196,16 @@ for (const overview of [false, true]) {
     const shareAction = actions.getByRole('button', { name: '分享', exact: true });
     await assertTip(shareAction, '分享');
     await shareAction.click();
-    await expect(page.locator('#previewCopyStatus')).toHaveText('已复制分享链接');
+    const copyStatus = page.locator('#previewCopyStatus');
+    await expect(copyStatus).toHaveText('已复制分享链接');
+    expect(await copyStatus.evaluate(node => getComputedStyle(node).borderRadius)).toBe('999px');
+    await expect(copyStatus).toHaveCSS('background-color', 'color(srgb 0.884706 0.950039 0.902824)');
+    await expect(copyStatus.locator('.od-toast-icon svg:visible')).toHaveCount(1);
+    const toast = (await copyStatus.boundingBox())!;
+    expect(toast.x + toast.width / 2).toBeCloseTo(1024 / 2, 0);
+    expect(toast.y).toBe(64);
     await expect(page.locator('html')).toHaveAttribute('data-copied-url', page.url());
+    await assertTip(openComments, '打开评论');
     const fullscreen = actions.getByRole('button', { name: '全屏', exact: true });
     await assertTip(fullscreen, '全屏');
     await fullscreen.click();

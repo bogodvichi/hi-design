@@ -40,16 +40,21 @@
     .preview-header button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
     .preview-header button svg { width: 18px; height: 18px; flex: none; }
     .preview-header-divider { width: 1px; height: 16px; background: rgb(255 255 255 / 20%); }
-    .preview-header-actions > button { position: relative; }
-    .preview-header-actions > button:is(:hover, :focus-visible):not([hidden])::after {
+    /*PREVIEW_TOOLTIP_STYLES*/
+    .preview-header-actions > [data-od-tooltip] { position: relative; }
+    .preview-header-actions > [data-od-tooltip]:is(:hover, :focus-visible):not([hidden])::after {
       content: attr(aria-label);
       position: absolute; z-index: 1003; top: calc(100% + 7px); left: 50%; transform: translateX(-50%);
-      padding: 5px 8px; border-radius: 6px; background: #202020; color: #fff;
-      font: 500 12px/1.2 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      white-space: nowrap; pointer-events: none;
+      width: max-content; box-sizing: border-box;
+    }
+    .preview-header-actions > [data-od-tooltip]::after,
+    .preview-copy-status {
+      font-family: "Albert Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
     .preview-header-actions > button#previewFullscreen::after { left: auto; right: 0; transform: none; }
-    body:has(.preview-copy-status:not(:empty)) #previewShare::after { display: none; }
+    body:has(.preview-copy-status:not([hidden])) #previewShare::after { display: none; }
+    /*PREVIEW_TOAST_STYLES*/
     /*PREVIEW_DIALOG_STYLES*/
     #reviewIdentity {
       --color-text: #252525; --color-text-secondary: #5c5c5c; --color-border: #e5e5e5;
@@ -116,8 +121,14 @@
     .comment-fab { font: inherit; font-size: 12px; }
     .comment-fab-badge { font-variant-numeric: tabular-nums; }
     .comment-fab-badge:empty, .comment-fab[hidden], .comment-popup[hidden] { display: none; }
-    .preview-copy-status { position: absolute; inset: 48px 16px auto auto; z-index: 1003; padding: 6px 10px; border-radius: 6px; background: #202020; color: #f5f5f5; font-size: 12px; }
-    .preview-copy-status:empty { display: none; }
+    .preview-copy-status {
+      position: fixed; top: calc(max(56px, env(safe-area-inset-top, 0px)) + 8px); left: 50%;
+      transform: translateX(-50%); z-index: 11000; width: max-content; max-width: min(464px, calc(100vw - 48px));
+      padding: 10px 14px; overflow-wrap: anywhere; pointer-events: none;
+    }
+    .preview-copy-status[hidden],
+    .preview-copy-status:not(.tone-success) .preview-copy-success-icon,
+    .preview-copy-status:not(.tone-error) .preview-copy-error-icon { display: none; }
     .preview-review-status {
       background: #f5f5f5; color: #454545; padding: 8px 16px;
       font-size: 13px; line-height: 1.5; border-bottom: 1px solid #e5e5e5;
@@ -225,21 +236,27 @@
       <span class="preview-header-title" id="previewTitle">预览</span>
     </div>
     <div class="preview-header-actions">
-      <button class="comment-fab" id="commentFab" type="button" aria-label="打开评论" aria-expanded="false" aria-pressed="false" aria-controls="commentPopup">
+      <button class="comment-fab" id="commentFab" type="button" data-od-tooltip aria-label="打开评论" aria-expanded="false" aria-pressed="false" aria-controls="commentPopup">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg>
         <span class="comment-fab-badge" id="commentBadge"></span>
       </button>
-      <button id="previewShare" type="button" aria-label="分享">
+      <button id="previewShare" type="button" data-od-tooltip aria-label="分享">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 14H11C7.54202 14 4.53953 15.9502 3.03239 18.8107C3.01093 18.5433 3 18.2729 3 18C3 12.4772 7.47715 8 13 8V2.5L23.5 11L13 19.5V14ZM11 12H15V15.3078L20.3214 11L15 6.69224V10H13C10.5795 10 8.41011 11.0749 6.94312 12.7735C8.20873 12.2714 9.58041 12 11 12Z"/></svg>
       </button>
       <span id="previewFullscreenDivider" class="preview-header-divider" role="separator" aria-orientation="vertical" hidden></span>
-      <button id="previewFullscreen" type="button" aria-label="全屏" hidden>
+      <button id="previewFullscreen" type="button" data-od-tooltip aria-label="全屏" hidden>
         <svg class="fullscreen-enter" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 3V5H4V9H2V3H8ZM2 21V15H4V19H8V21H2ZM22 21H16V19H20V15H22V21ZM22 9H20V5H16V3H22V9Z"/></svg>
         <svg class="fullscreen-exit" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 7H22V9H16V3H18V7ZM8 9H2V7H6V3H8V9ZM18 17V21H16V15H22V17H18ZM8 15V21H6V17H2V15H8Z"/></svg>
       </button>
     </div>
   </header>
-  <div class="preview-copy-status" id="previewCopyStatus" role="status"></div>
+  <div class="preview-copy-status od-toast od-toast-body" id="previewCopyStatus" role="status" hidden>
+    <span class="od-toast-icon" aria-hidden="true">
+      <svg class="preview-copy-success-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+      <svg class="preview-copy-error-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4m0 4h.01"/></svg>
+    </span>
+    <span class="od-toast-message" id="previewCopyMessage"></span>
+  </div>
   <p class="preview-review-status" id="previewReviewStatus" role="status" hidden>此分享链接仅供查看。请使用当前项目生成的分享链接参与评论。</p>
   <div class="preview-content">
   <!-- PREVIEW_NAV_SIDEBAR -->
@@ -2148,16 +2165,26 @@
         fullscreenButton.setAttribute('aria-label', label);
       });
       var copyStatus = document.getElementById('previewCopyStatus');
+      var copyMessage = document.getElementById('previewCopyMessage');
       var copyTimeout;
+      function showPreviewToast(message, tone) {
+        copyStatus.classList.remove('tone-success', 'tone-error');
+        copyStatus.classList.add('tone-' + tone);
+        copyStatus.hidden = false;
+        copyMessage.textContent = message;
+      }
       document.getElementById('previewShare').addEventListener('click', async function() {
         try {
           await navigator.clipboard.writeText(location.href);
-          copyStatus.textContent = '已复制分享链接';
+          showPreviewToast('已复制分享链接', 'success');
         } catch (_) {
-          copyStatus.textContent = '复制失败';
+          showPreviewToast('复制失败', 'error');
         }
         clearTimeout(copyTimeout);
-        copyTimeout = setTimeout(function() { copyStatus.textContent = ''; }, 2500);
+        copyTimeout = setTimeout(function() {
+          copyStatus.hidden = true;
+          copyMessage.textContent = '';
+        }, 2500);
       });
       var navigation = mountPreviewNavigation(HTML_FILES, OVERVIEW, loadPage, LIVE_REVIEW);
       if (SHARED_COMMENTS && navigation?.initial) mountSharedComments();
@@ -2192,7 +2219,7 @@
         try {
           if (!document.hidden) await refreshReview();
         } catch (error) {
-          if (!reviewRevision) copyStatus.textContent = error.message;
+          if (!reviewRevision) showPreviewToast(error.message, 'error');
         }
       }
 
