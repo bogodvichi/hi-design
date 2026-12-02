@@ -298,6 +298,7 @@ export function createOdNextInitialPromptBundleService(
     let projectGitContextCheckoutPath: string | null = null;
     if (project && projectId && usesProjectGitWorktree(project.metadata)) {
       const preparedGitWorktree = await prepareProjectGitWorktree({
+        preferLocalReference: true,
         metadata: project.metadata,
         projectId,
         projectsRoot: deps.projectsDir,

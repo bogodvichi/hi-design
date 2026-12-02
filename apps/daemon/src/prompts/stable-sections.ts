@@ -60,7 +60,7 @@ const SECTION_INPUTS = {
     'designSystemPullIndex',
     'designSystemImportMode',
   ],
-  skill: ['skillBody', 'skillName', 'skillMode', 'skillModes'],
+  skill: ['skillBody', 'inheritedSkillEntry', 'skillName', 'skillMode', 'skillModes'],
   craft: ['craftBody', 'craftSections'],
   plugin: ['pluginBlock', 'activeStageBlocks'],
   // Hash-gated OD Next recipe. Its payload includes the strategy package hash

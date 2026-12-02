@@ -60,6 +60,12 @@ export interface ProjectConversationCreatedSsePayload {
   createdAt: number;
 }
 
+export interface ProjectConversationMessagesChangedSsePayload {
+  type: 'conversation-messages-changed';
+  projectId: string;
+  conversationId: string;
+}
+
 export const CHAT_SSE_PROTOCOL_VERSION = 1;
 
 export interface ChatSseStartPayload {

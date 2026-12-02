@@ -2962,6 +2962,8 @@ export const zhCN: Dict = {
   "chat.comments.sentToast": "发送成功",
   "chat.comments.edit": "编辑评论",
   "chat.comments.select": "选择",
+  "chat.comments.batchActions": "多选",
+  "chat.comments.exitBatch": "退出多选",
   "chat.comments.selectAll": "全选",
   "chat.comments.deselect": "取消选择",
   "chat.comments.nSelected": "已选择 {n} 个",

@@ -86,7 +86,8 @@ import { moveWorkspaceProject } from '../state/projects';
 import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirmDialog';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import type { Dict, Locale } from '../i18n/types';
-import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchPagePilotVue, fetchProjectFileTextPreview, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
+import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchPagePilotPreparation, fetchProjectFileTextPreview, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
+import { pagePilotMarkup, readPagePilotStylesheets, resolvePagePilotSource, type PreparedPagePilotSource } from './development-page-source';
 import type { ProjectFilePreview } from '../providers/registry';
 import {
   downloadImageDataUrl,
@@ -117,10 +118,6 @@ import {
   type ExportProgress,
   type ImageExportFormat,
 } from '../runtime/exports';
-import {
-  createNewTabCommentSession,
-  type NewTabCommentSession,
-} from '../runtime/new-tab-comments';
 import { COMMENT_POPOVER_DISMISS_EXCLUSIONS } from '../runtime/comment-appearance';
 import { fetchAppVersionInfo } from '../providers/registry';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
@@ -1654,6 +1651,7 @@ interface Props {
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
   overviewComments?: OverviewCommentControls;
+  externalCommentToolbar?: { actionsTarget: HTMLElement | null };
   // Bumped nonce asking this viewer to open its Share/Export menu (chat-side
   // "Share" next-step action). Only HTML artifacts expose a Share menu.
   shareRequest?: { nonce: number } | null;
@@ -1731,6 +1729,7 @@ function FileViewerContent({
   commentPortalId,
   onCommentModeChange,
   overviewComments,
+  externalCommentToolbar,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -1831,6 +1830,7 @@ function FileViewerContent({
         commentPortalId={commentPortalId}
         onCommentModeChange={onCommentModeChange}
         overviewComments={overviewComments}
+        externalCommentToolbar={externalCommentToolbar}
         shareRequest={shareRequest}
         downloadRequest={downloadRequest}
         slideNavRequest={slideNavRequest}
@@ -4290,12 +4290,13 @@ function commentMatchesSearch(
   comment: PreviewComment,
   query: string,
   resolveAuthor: (memberId: string | null | undefined) => CollabCloudMemberDirectoryEntry | null,
+  location: string,
 ): boolean {
   if (!query) return true;
   const authorDisplayName = comment.authorDisplayName?.trim()
     || resolveAuthor(comment.authorMemberId)?.displayName
     || '';
-  return [comment.note, authorDisplayName].some((value) => value?.toLowerCase().includes(query));
+  return [comment.note, authorDisplayName, location].some((value) => value?.toLowerCase().includes(query));
 }
 
 function commentAuthorRoleLabel(role: CollabMemberRole): string {
@@ -4436,6 +4437,8 @@ export function CommentSidePanel({
   const [resolvedOnly, setResolvedOnly] = useState(false);
   const [filterRelatedToMe, setFilterRelatedToMe] = useState(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const selectingComments = allowSendToChat && batchMode;
   const [replyEditorId, setReplyEditorId] = useState<string | null>(null);
   const [replyDraftById, setReplyDraftById] = useState<Record<string, string>>({});
   const [localRepliesById, setLocalRepliesById] = useState<Record<string, Array<{
@@ -4484,7 +4487,15 @@ export function CommentSidePanel({
     const currentMemberId = currentUser?.memberId?.trim().toLowerCase();
     let list = scopedComments;
     if (q) {
-      list = list.filter((c) => commentMatchesSearch(c, q, resolveCommentAuthor));
+      list = list.filter((comment) => {
+        const number = commentNumbers.get(comment.id);
+        const location = [
+          number === undefined ? undefined : `#${number}`,
+          comment.filePath,
+          commentDisplayLabel(comment, t),
+        ].filter(Boolean).join(' · ');
+        return commentMatchesSearch(comment, q, resolveCommentAuthor, location);
+      });
     }
     list = list.filter((comment) => (comment.status === 'resolved') === resolvedOnly);
     // "Related to me": author is the current user, or the current user has
@@ -4510,6 +4521,8 @@ export function CommentSidePanel({
    return sortedList;
   }, [
     scopedComments,
+    commentNumbers,
+    t,
     searchQuery,
     resolvedOnly,
     filterRelatedToMe,
@@ -4731,75 +4744,77 @@ export function CommentSidePanel({
             <div className="comment-tool-menu" role="menu">
               <button
                 type="button"
-                className={sortMode === 'newest' ? 'selected' : ''}
                 role="menuitemradio"
                 aria-checked={sortMode === 'newest'}
-                aria-current={sortMode === 'newest'}
                 onClick={() => { setSortMode('newest'); setSortMenuOpen(false); }}
               >
-                <Icon name="check" size={14} />
+                <Icon name="check" size={15} />
                 {t('chat.comments.sortNewest')}
               </button>
               <button
                 type="button"
-                className={sortMode === 'oldest' ? 'selected' : ''}
                 role="menuitemradio"
                 aria-checked={sortMode === 'oldest'}
-                aria-current={sortMode === 'oldest'}
                 onClick={() => { setSortMode('oldest'); setSortMenuOpen(false); }}
               >
-                <Icon name="check" size={14} />
+                <Icon name="check" size={15} />
                 {t('chat.comments.sortOldest')}
               </button>
-             <i className="comment-tool-menu-sep" role="separator" />
-             <button
-               type="button"
-               className={!showMultiplePages ? 'selected' : ''}
-               role="menuitemcheckbox"
-               aria-checked={!showMultiplePages}
-               disabled={!canShowMultiplePages}
-               onClick={toggleCurrentPageFilter}
-             >
-               <Icon name="check" size={14} />
-               {t('chat.comments.showCurrentPage')}
-             </button>
-             <button
-               type="button"
-                className={resolvedOnly ? 'selected' : ''}
-               role="menuitemcheckbox"
+              <i className="comment-tool-menu-sep" role="separator" />
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={!showMultiplePages}
+                disabled={!canShowMultiplePages}
+                onClick={toggleCurrentPageFilter}
+              >
+                <Icon name="check" size={15} />
+                {t('chat.comments.showCurrentPage')}
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
                 aria-checked={resolvedOnly}
-                aria-current={resolvedOnly}
-               onClick={() => {
+                onClick={() => {
                   setResolvedOnly((v) => !v);
-                 setSortMenuOpen(false);
-               }}
-             >
-               <Icon name="check" size={14} />
-               {t('chat.comments.filterResolved')}
-             </button>
-             <button
-               type="button"
-                className={filterRelatedToMe ? 'selected' : ''}
-               role="menuitemcheckbox"
+                  setSortMenuOpen(false);
+                }}
+              >
+                <Icon name="check" size={15} />
+                {t('chat.comments.filterResolved')}
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
                 aria-checked={filterRelatedToMe}
-                aria-current={filterRelatedToMe}
-               onClick={() => {
+                onClick={() => {
                   setFilterRelatedToMe((v) => !v);
-                 setSortMenuOpen(false);
-               }}
-             >
-               <Icon name="check" size={14} />
-               {t('chat.comments.filterMentioned')}
-             </button>
+                  setSortMenuOpen(false);
+                }}
+              >
+                <Icon name="check" size={15} />
+                {t('chat.comments.filterMentioned')}
+              </button>
             </div>
           ) : null}
         </span>
       </div>
       <div className="comment-selection-toolbar">
-        {allowSendToChat ? <label>
+        {allowSendToChat ? (
+          <Button
+            variant="ghost"
+            aria-pressed={selectingComments}
+            onClick={() => {
+              if (batchMode) onClearSelection();
+              setBatchMode(!batchMode);
+            }}
+          >
+            {t(batchMode ? 'chat.comments.exitBatch' : 'chat.comments.batchActions')}
+          </Button>
+        ) : null}
+        {selectingComments ? <label>
           <input
             type="checkbox"
-            data-comment-checkbox=""
             aria-label={t('chat.comments.selectAll')}
             checked={allSelected}
             disabled={sendableIds.length === 0}
@@ -4823,7 +4838,7 @@ export function CommentSidePanel({
             {t('chat.comments.emptySaved')}
           </div>
         ) : filteredComments.map((comment) => {
-         const selected = visibleSelectedIds.has(comment.id);
+         const selected = selectingComments && visibleSelectedIds.has(comment.id);
          const active = comment.id === activeCommentId;
          const sendable = canSend(comment);
          const author = resolveCommentAuthor(comment.authorMemberId);
@@ -4858,8 +4873,6 @@ export function CommentSidePanel({
             isDragging ? 'dragging' : '',
             dropClass.trim(),
           ].filter(Boolean).join(' ');
-          const anchorLabel = commentDisplayLabel(comment, t);
-          const num = commentNumbers.get(comment.id);
           return (
             <article
               key={comment.id}
@@ -4904,47 +4917,65 @@ export function CommentSidePanel({
                     </time>
                   </span>
                 </span>
-                <span className="comment-card-header-actions" data-comment-card-actions="" data-comment-hover-actions="">
-                  {deleteComment ? (
-                    <button
+                <span className="comment-card-header-actions" data-comment-card-actions="" data-comment-hover-actions={selectingComments ? undefined : ''}>
+                  {selectingComments ? (
+                    <label className="comment-card-selection" onClick={(event) => event.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        aria-label={t('chat.comments.select')}
+                        title={t('chat.comments.select')}
+                        checked={selected}
+                        disabled={!sendable}
+                        onChange={() => onToggleSelect(comment.id)}
+                      />
+                    </label>
+                  ) : <>
+                    {deleteComment ? (
+                      <button
+                        type="button"
+                        data-comment-action=""
+                        aria-label={t('chat.comments.deleteComment')}
+                        title={t('chat.comments.deleteComment')}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void deleteComment(comment.id);
+                        }}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    ) : null}
+                    {changeStatus || isResolved ? (
+                      <button
+                        type="button"
+                        data-comment-action=""
+                        data-comment-resolved={isResolved ? '' : undefined}
+                        disabled={!changeStatus}
+                        aria-label={statusLabel}
+                        title={statusLabel}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void changeStatus?.(comment.id, isResolved ? 'open' : 'resolved');
+                        }}
+                      >
+                        <RemixIcon name="checkbox-circle-line" size={14} />
+                      </button>
+                    ) : null}
+                    {allowSendToChat ? <button
                       type="button"
                       data-comment-action=""
-                      aria-label={t('chat.comments.deleteComment')}
-                      title={t('chat.comments.deleteComment')}
+                      data-comment-always-visible=""
+                      aria-label={t('chat.comments.sendToChat')}
+                      title={sendDisabledReason || t('chat.comments.sendToChat')}
+                      disabled={sending || sendDisabled || !sendable}
                       onClick={(event) => {
                         event.stopPropagation();
-                        void deleteComment(comment.id);
+                        if (onSendComment) void onSendComment(comment);
+                        else onReply(comment);
                       }}
                     >
-                      <Icon name="trash" size={14} />
-                    </button>
-                  ) : null}
-                  {changeStatus || isResolved ? (
-                    <button
-                      type="button"
-                      data-comment-action=""
-                      data-comment-resolved={isResolved ? '' : undefined}
-                      disabled={!changeStatus}
-                      aria-label={statusLabel}
-                      title={statusLabel}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void changeStatus?.(comment.id, isResolved ? 'open' : 'resolved');
-                      }}
-                    >
-                      <RemixIcon name="checkbox-circle-line" size={14} />
-                    </button>
-                  ) : null}
-                  {sendable ? (
-                    <input
-                      type="checkbox"
-                      aria-label={t('chat.comments.select')}
-                      title={t('chat.comments.select')}
-                      checked={selected}
-                      onClick={(event) => event.stopPropagation()}
-                      onChange={() => onToggleSelect(comment.id)}
-                    />
-                  ) : null}
+                      <RemixIcon name="chat-ai-line" size={16} />
+                    </button> : null}
+                  </>}
                 </span>
               </header>
               <p className="comment-card-copy">{comment.note}</p>
@@ -5073,39 +5104,19 @@ export function CommentSidePanel({
                   })}
                 </div>
               ) : null}
-              <footer className="comment-card-footer-row">
-                <span className="comment-anchor" data-comment-meta="" title={`${comment.filePath} · ${anchorLabel}`}>
-                  <Icon name="mouse-pointer" size={12} />
-                  {num === undefined ? null : <span className="comment-card-pin">{`#${num} ·`}</span>}
-                  <span className="comment-card-file">{comment.filePath}</span>
-                  <span className="comment-card-target">{`· ${anchorLabel}`}</span>
-                </span>
-                {replyCount > 0 ? (
+              {replyCount > 0 ? (
+                <footer className="comment-card-footer-row">
                   <span className="comment-card-user-inline" data-comment-meta="">
                     <RemixIcon name="question-answer-line" size={12} />
                     <span>{t('chat.comments.nReplies', { n: replyCount })}</span>
                   </span>
-                ) : null}
-                {allowSendToChat ? <button
-                  type="button"
-                  data-comment-action=""
-                  aria-label={t('chat.comments.sendToChat')}
-                  title={sendDisabledReason || t('chat.comments.sendToChat')}
-                  disabled={!allowSendToChat || sending || sendDisabled || !canSend(comment)}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    if (onSendComment) void onSendComment(comment);
-                    else onReply(comment);
-                  }}
-                >
-                  <RemixIcon name="chat-ai-line" size={16} />
-                </button> : null}
-              </footer>
+                </footer>
+              ) : null}
             </article>
           );
         })}
       </div>
-      {selectedCount > 0 ? (
+      {selectingComments && selectedCount > 0 ? (
         <div className="comment-side-selectbar" data-testid="comment-side-selectbar">
           <div className="comment-side-selection-controls">
             <span data-comment-selection-count="">{t('chat.comments.nSelected', { n: selectedCount })}</span>
@@ -7611,6 +7622,7 @@ function HtmlViewer({
   commentPortalId,
   onCommentModeChange,
   overviewComments,
+  externalCommentToolbar,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -7657,6 +7669,7 @@ function HtmlViewer({
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
   overviewComments?: OverviewCommentControls;
+  externalCommentToolbar?: { actionsTarget: HTMLElement | null };
   shareRequest?: { nonce: number } | null;
   downloadRequest?: { nonce: number } | null;
   slideNavRequest?: { slideIndex: number; nonce: number } | null;
@@ -8541,8 +8554,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // for hint managing hint box state
   const [openHintBox, setOpenHintBox] = useState(true);
   const [manualEditMode, setManualEditModeRaw] = useState(false);
-  const [pagePilot, setPagePilot] = useState<{ identity: string; source: string; vue?: import('@open-design/contracts').PagePilotVuePreview | null; width?: number; height?: number } | null>(null);
+  const [pagePilot, setPagePilot] = useState<{ identity: string; document: PreparedPagePilotSource; width?: number; height?: number } | null>(null);
   const [pagePilotLoading, setPagePilotLoading] = useState(false);
+  const pagePilotPreparation = useRef<AbortController | null>(null);
   const [pagePilotDiscardOpen, setPagePilotDiscardOpen] = useState(false);
   const pagePilotDirtyRef = useRef(false);
   const pagePilotSavingRef = useRef(false);
@@ -9587,11 +9601,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     () => htmlPreviewSlideState.get(previewStateKey) ?? null,
   );
   const presenterWindowRef = useRef<Window | null>(null);
-  const newTabCommentSessionRef = useRef<NewTabCommentSession | null>(null);
-  useEffect(() => {
-    newTabCommentSessionRef.current?.updateSnapshot(previewComments);
-  }, [previewComments]);
-  useEffect(() => () => newTabCommentSessionRef.current?.close(), []);
   const presentOverlayRef = useRef<HTMLDivElement | null>(null);
   const presentationCommentActivatedRef = useRef(false);
   // Brief "Press Esc to exit" hint shown in the main window whenever a
@@ -14438,43 +14447,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }, '*');
   }
 
-  function startBrowserCommentSession() {
-    newTabCommentSessionRef.current?.close();
-    const commentSession = createNewTabCommentSession({
-      filePath: file.name,
-      comments: previewComments,
-      resolveAuthor: (memberId) => {
-        const author = resolveCommentAuthor(memberId);
-        if (!author) return null;
-        return {
-          displayName: author.displayName,
-          avatarUrl: author.avatarUrl,
-        };
-      },
-      onSave: onSavePreviewComment
-        ? (target, note) => onSavePreviewComment(target, note, false)
-        : undefined,
-      onEdit: viewerOnly ? undefined : saveCommentEdit,
-      canEditComment: commentAuthoredByMe,
-      onReply: onReplyPreviewComment,
-      onRemove: onRemovePreviewComment,
-      canDeleteComment,
-      canChangeCommentStatus,
-      onChangeStatus: onChangeCommentStatus,
-      canSendComment: (comment) => commentAuthoredByMe(comment) || iAmProjectOwner,
-      describeTarget: (comment) => commentDisplayLabel(comment, t),
-      onSendComments: !viewerOnly && onSendBoardCommentAttachments
-        ? async (comments) => {
-            if (commentSendDisabled) return false;
-            fireCommentPopoverClick('send_to_chat');
-            return commentSendSucceeded(await onSendBoardCommentAttachments(commentsToAttachments(comments)));
-          }
-        : undefined,
-    });
-    newTabCommentSessionRef.current = commentSession;
-    return commentSession;
-  }
-
   // Snapshot this project as a reusable template. The daemon snapshots
   // EVERY html/text/code file in the project (not just the file open in
   // the viewer), so the template captures the whole design, not a single
@@ -14612,14 +14584,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const conversationId = previewConversationId ?? (route.kind === 'project' && route.projectId === projectId
       ? route.conversationId
       : null);
-    // The desktop shell and external browser have separate BroadcastChannel partitions.
-    const session = !isOpenDesignHostAvailable() && typeof BroadcastChannel === 'function'
-      ? startBrowserCommentSession()
-      : null;
     const href = artifactPreviewHref(projectId, file.name, effectiveDeck ? activeDeckSlideIndex : null, {
       conversationId,
       workspaceId: workspaceContext?.workspaceId,
-      commentToken: session?.token,
       title: projectName,
     });
     const opened = await openArtifactPreview(href).catch(() => false);
@@ -15954,31 +15921,19 @@ async function openReviewListModal() {
   const setPagePilotDirty = useCallback((dirty: boolean) => { pagePilotDirtyRef.current = dirty; }, []);
   const setPagePilotSaving = useCallback((saving: boolean) => { pagePilotSavingRef.current = saving; }, []);
   const pilotStylesheetPaths = useRef(new Set<string>());
-  const pagePilotSourcePath = pagePilot?.vue?.entryFile ?? file.name;
+  const pagePilotSourcePath = pagePilot?.document.fileName ?? file.name;
+  const pagePilotAssetPath = pagePilot?.document.assetFile ?? file.name;
   const loadPagePilotStylesheets = useCallback(async (refs: string[], signal: AbortSignal) => {
-    const paths = new Map<string, string[]>();
-    for (const href of refs) {
-      const rootRelative = href.startsWith('/') && !href.startsWith('//');
-      const path = rootRelative ? resolveProjectRelativePath('', href.slice(1)) : resolveProjectRelativePath(pagePilotSourcePath, href);
-      if (path && /\.css$/i.test(path) && (!rootRelative || projectFilePathSet?.has(path))) {
-        const hrefs = paths.get(path);
-        if (hrefs) hrefs.push(href); else paths.set(path, [href]);
-      }
-    }
-    const results = await Promise.all([...paths].map(async ([filePath, hrefs]) => ({
-      filePath, hrefs, text: await fetchProjectFileText(projectId, filePath, { cache: 'no-store', workspaceContext, signal }),
-    })));
-    const stylesheets = results.flatMap(({ filePath, hrefs, text }) => text === null ? [] : [{ filePath, hrefs, text }]);
-    if (!signal.aborted) {
-      for (const sheet of stylesheets) pilotStylesheetPaths.current.add(sheet.filePath);
-    }
+    const stylesheets = await readPagePilotStylesheets(projectId, pagePilotAssetPath, refs, projectFilePathSet, workspaceContext, signal);
+    if (!signal.aborted) for (const sheet of stylesheets) pilotStylesheetPaths.current.add(sheet.filePath);
     return stylesheets;
-  }, [projectId, pagePilotSourcePath, projectFilePathSet, workspaceContext]);
+  }, [projectId, pagePilotAssetPath, projectFilePathSet, workspaceContext]);
   const preparePagePilotPreview = useCallback((markup: string, stylesheets: ReadonlyMap<string, string>) =>
-    inlineRelativeAssets(markup, projectId, pagePilotSourcePath, projectFilePathSet, workspaceContext, {
+    inlineRelativeAssets(pagePilotMarkup(pagePilot?.document ?? null, markup), projectId, pagePilotAssetPath, projectFilePathSet, workspaceContext, {
       preserveSemantics: true, stylesheets,
     }),
-  [projectId, pagePilotSourcePath, projectFilePathSet, workspaceContext]);
+  [projectId, pagePilot?.document, pagePilotAssetPath, projectFilePathSet, workspaceContext]);
+  useEffect(() => () => pagePilotPreparation.current?.abort(), [currentSourceIdentity]);
   useEffect(() => {
     if (pagePilot && pagePilot.identity !== currentSourceIdentity) {
       pagePilotDirtyRef.current = false;
@@ -16019,29 +15974,18 @@ async function openReviewListModal() {
     }
     if (!pagePilotCanOpen || pagePilotLoading) return;
     const identity = currentSourceIdentityRef.current;
+    const controller = new AbortController();
+    pagePilotPreparation.current = controller;
     setPagePilotLoading(true);
     try {
-      const baseline = await loadFullSource();
-      if (currentSourceIdentityRef.current !== identity) return;
-      if (baseline == null) {
-        setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
+      const result = await fetchPagePilotPreparation(projectId, { kind: 'file', file: file.name }, workspaceContext, controller.signal);
+      if (controller.signal.aborted || currentSourceIdentityRef.current !== identity) return;
+      const document = result.kind === 'ready' ? resolvePagePilotSource(result.document) : null;
+      if (!document) {
+        setExportToast({ message: t('designBrowser.pageEdit.unmapped'), tone: 'error' });
         return;
       }
-      const hasVueEntry = /<script\b(?=[^>]*\btype\s*=\s*["']module["'])(?=[^>]*\bsrc\s*=\s*["'][^"']+\.(?:ts|js)["'])[^>]*>/i.test(baseline)
-        && (projectFilePathSet === null || [...projectFilePathSet].some(path => /\.vue$/i.test(path)));
-      const appShell = /<div\b[^>]*\sid\s*=\s*["'](?:app|root)["'][^>]*>\s*<\/div\s*>/i.test(baseline)
-        && /<script\b/i.test(baseline);
-      const lightweight = hasVueEntry ? await fetchPagePilotVue(projectId, file.name, workspaceContext).catch(() => null) : null;
-      if (currentSourceIdentityRef.current !== identity) return;
-      // The build route resolves the authored entry from a registered output.
-      const vue = lightweight ?? (hasVueEntry || appShell
-        ? await fetchPagePilotVue(projectId, file.name, workspaceContext, { build: true })
-        : null);
-      if (currentSourceIdentityRef.current !== identity) return;
-      pilotStylesheetPaths.current = new Set([
-        ...vue?.stylesheets.map(sheet => sheet.filePath) ?? [],
-        ...vue?.components.map(component => component.filePath) ?? [],
-      ]);
+      pilotStylesheetPaths.current = new Set(document.writableFiles);
       closeCommentMode();
       setInspectMode(false);
       setDrawOverlayOpen(false);
@@ -16050,14 +15994,17 @@ async function openReviewListModal() {
       const desktopWidth = iframeRef.current?.clientWidth || (previewBodyRef.current?.clientWidth ?? 0) / previewScale;
       const desktopHeight = iframeRef.current?.clientHeight || (previewBodyRef.current?.clientHeight ?? 0) / previewScale;
       setPagePilot({
-        identity, source: vue?.entrySource ?? baseline, vue,
+        identity, document,
         width: previewViewport === 'desktop' ? desktopWidth || undefined : preset?.width ?? undefined,
         height: preset?.height ?? (desktopHeight || undefined),
       });
     } catch {
-      setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
+      if (!controller.signal.aborted) setExportToast({ message: t('designBrowser.pageEdit.unavailable'), tone: 'error' });
     } finally {
-      setPagePilotLoading(false);
+      if (pagePilotPreparation.current === controller) {
+        pagePilotPreparation.current = null;
+        setPagePilotLoading(false);
+      }
     }
   }
 
@@ -16065,7 +16012,7 @@ async function openReviewListModal() {
     const identity = pagePilot?.identity;
     const isPage = targetPath === file.name;
     if (!identity || currentSourceIdentityRef.current !== identity || viewerOnly || isTeamGuest || streaming
-      || (!isPage && targetPath !== pagePilotSourcePath && !pilotStylesheetPaths.current.has(targetPath))) {
+      || !pilotStylesheetPaths.current.has(targetPath)) {
       return t('pagePilot.saveFailed');
     }
     const [textPatch, parentVersionId] = await Promise.all([
@@ -16087,6 +16034,8 @@ async function openReviewListModal() {
         sourceRef.current = after;
         setSource(after);
         captureCoverAfterSave(after);
+      } else if (pagePilot?.document.requiresBuild) {
+        setExportToast({ message: t('designBrowser.pageEdit.rebuildRequired'), tone: 'success' });
       }
       setInlinedSource(null);
       setReloadKey(key => key + 1);
@@ -16589,19 +16538,20 @@ async function openReviewListModal() {
     </section>
   ) : null;
 
+  const commentActionsTarget = externalCommentToolbar?.actionsTarget ?? overviewComments?.actionsTarget;
   return (
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
-      {workspaceActive && overviewComments?.actionsTarget && createPortal(
+      {workspaceActive && commentActionsTarget && createPortal(
         <FileViewerCommentButton ref={commentPanelToggleRef}
-          className={overviewComments.actionsTarget.closest('[data-preview-header]')
+          className={commentActionsTarget.closest('[data-preview-header]')
             ? `${presentHeaderStyles.icon} od-tooltip`
             : 'viewer-action viewer-comment-toggle od-tooltip'}
           count={commentButtonCount} active={commentPanelOpen}
           aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
           onClick={event => toggleCommentMode(event.currentTarget)} />,
-        overviewComments.actionsTarget,
+        commentActionsTarget,
       )}
-      {!overviewComments && <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
+      {!overviewComments && !externalCommentToolbar && <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
         <div className="viewer-toolbar-left">
           <ViewModeSwitch label={t('fileViewer.viewMode')} value={mode}
             onChange={(id) => { fireArtifactToolbarClick(id); closeToolbarMenu(); selectMode(id); }}
@@ -16874,7 +16824,7 @@ async function openReviewListModal() {
       <div className="viewer-body" ref={previewBodyRef}>
         {pagePilot?.identity === currentSourceIdentity ? (
           <Suspense fallback={<FileViewerLoading />}>
-            <PageEditPilot key={pagePilot.identity} source={pagePilot.source} vue={pagePilot.vue} fileName={pagePilotSourcePath}
+            <PageEditPilot key={pagePilot.identity} source={pagePilot.document.source} vue={pagePilot.document.vue} fileName={pagePilotSourcePath}
               active={workspaceActive && !pagePilotDiscardOpen} baseHref={latestSrcDocPreviewBaseHref}
               viewportWidth={pagePilot.width} viewportHeight={pagePilot.height}
               preparePreview={preparePagePilotPreview} loadStylesheets={loadPagePilotStylesheets} onSave={savePagePilot}

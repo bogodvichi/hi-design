@@ -1,31 +1,37 @@
 import { parse, parseFragment, type DefaultTreeAdapterTypes as Html } from 'parse5';
-import { baseDirFor, resolveProjectRelativePath } from './project-preview-assets';
+import type { PagePilotDocument, WorkspaceCollabContext } from '@open-design/contracts';
+import { fetchProjectFileText } from '../providers/registry';
+import { resolveProjectRelativePath } from './project-preview-assets';
 
-export function developmentPageHash(url: string) {
-  const page = new URL(url);
-  return page.hash.startsWith('#/') ? page.hash : '#' + page.pathname + page.search;
+export type PreparedPagePilotSource = PagePilotDocument & { embeddedRange?: { start: number; end: number } };
+
+export function resolvePagePilotSource(document: PagePilotDocument): PreparedPagePilotSource | null {
+  if (document.embeddedHtml === undefined) return document;
+  const embeddedRange = embeddedTemplateRange(document.embeddedHtml, document.source);
+  return embeddedRange ? { ...document, embeddedRange } : null;
 }
 
-export function developmentPageEntries(paths: ReadonlySet<string>, pageUrl: string) {
-  const components = [...paths].filter(path => /\.vue$/i.test(path));
-  const vue = [...paths].filter(path => {
-    if (!isEditableHtmlPath(path)) return false;
-    const dir = baseDirFor(path);
-    return paths.has(`${dir}package.json`) && components.some(component => component.startsWith(dir));
-  }).sort();
-  const pathname = new URL(pageUrl).pathname;
-  const route = pathname.endsWith('/') ? `${pathname}index.html` : pathname;
-  const html = resolveProjectRelativePath('', route.slice(1));
-  // An unambiguous URL-to-file match only takes precedence for HTML served
-  // directly. A Vite route can use the root index from a nested task folder.
-  if (html && paths.has(html) && isEditableHtmlPath(html)) {
-    return { entries: [html], vue: new Set(vue) };
+export function pagePilotMarkup(source: PreparedPagePilotSource | null, markup: string) {
+  const range = source?.embeddedRange;
+  if (!range || source.embeddedHtml === undefined) return markup;
+  return source.embeddedHtml.slice(0, range.start) + markup + source.embeddedHtml.slice(range.end);
+}
+
+export async function readPagePilotStylesheets(projectId: string, assetFile: string, refs: string[],
+  knownFiles: ReadonlySet<string> | null, workspaceContext: WorkspaceCollabContext | null | undefined, signal: AbortSignal) {
+  const byPath = new Map<string, string[]>();
+  for (const href of refs) {
+    const rootRelative = href.startsWith('/') && !href.startsWith('//');
+    const local = resolveProjectRelativePath(assetFile, rootRelative ? `.${href}` : href);
+    const taskRoot = rootRelative ? resolveProjectRelativePath('', href.slice(1)) : null;
+    const candidates = [taskRoot, local].filter((file): file is string => !!file && /\.css$/i.test(file));
+    const file = knownFiles ? candidates.find(path => knownFiles.has(path)) : candidates[0];
+    if (file) byPath.set(file, [...(byPath.get(file) ?? []), href]);
   }
-  return { entries: vue, vue: new Set(vue) };
-}
-
-function isEditableHtmlPath(path: string) {
-  return /\.html?$/i.test(path) && !/(?:^|\/)(?:\.[^/]+|dist|node_modules)\//.test(path);
+  const sheets = await Promise.all([...byPath].map(async ([filePath, hrefs]) => ({
+    filePath, hrefs, text: await fetchProjectFileText(projectId, filePath, { cache: 'no-store', workspaceContext, signal }),
+  })));
+  return sheets.flatMap(({ filePath, hrefs, text }) => signal.aborted || text === null ? [] : [{ filePath, hrefs, text }]);
 }
 
 function elements(node: Html.ParentNode) {

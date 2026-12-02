@@ -119,5 +119,11 @@ it('checks task/conversation ownership and write authority before invoking devel
     authorize.mockImplementationOnce(async (_req, res) => { res.sendStatus(403); return false; });
     expect((await fetch(`${url}/valid/developer-tools`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'start', config: {} }) })).status).toBe(403);
     expect(start).not.toHaveBeenCalled();
+    const prepare = (body: unknown) => fetch(`http://127.0.0.1:${address.port}/api/projects/task/page-pilot/prepare`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    expect((await prepare({ kind: 'preview', conversationId: 'foreign', url: 'http://127.0.0.1:5144/' })).status).toBe(404);
+    expect((await prepare({ kind: 'file', file: '../other/index.html' })).status).toBe(400);
+    expect((await prepare({ kind: 'preview', conversationId: 'valid', url: 'http://127.0.0.1:5144/' })).status).toBe(400);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await service.shutdown(); }
 });

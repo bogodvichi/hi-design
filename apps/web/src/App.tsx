@@ -211,6 +211,7 @@ import {
   recentlyOpenedSharedWithMeWorkspaceId,
   removeRecentlyOpenedProject,
   touchRecentlyOpenedProject,
+  updateRecentlyOpenedProjectName,
   updateRecentlyOpenedProjectOwner,
   RECENTLY_OPENED_PROJECTS_CHANGED_EVENT,
   republishRecentlyOpenedProjectCover,
@@ -4324,6 +4325,9 @@ if (fetchedProject) {
         projectRenameStatesRef.current.get(renameProjectionKey) === renameState
         && renameState.generation === renameGeneration;
       if (!isLatestQueuedRename) return null;
+      if (persisted && currentWorkspaceAccountGeneration() === renameAccountGeneration) {
+        updateRecentlyOpenedProjectName(persisted);
+      }
       const nextProject = persisted ?? renameState.confirmed;
       const pendingProjection = pendingProjectNameProjectionsRef.current.get(renameProjectionKey);
       if (pendingProjection?.mutationVersion === renameMutationVersion) {
@@ -4572,6 +4576,9 @@ if (fetchedProject) {
     const key = JSON.stringify([token.accountGeneration, token.scopeKey, token.projectId]);
     const pending = pendingProjectNameProjectionsRef.current.get(key);
     if (!pending || pending.mutationVersion !== token.mutationVersion) return;
+    if (token.accountGeneration === currentWorkspaceAccountGeneration()) {
+      updateRecentlyOpenedProjectName(confirmed);
+    }
     pending.project = confirmed;
     pending.confirmed = true;
   }, []);
@@ -4920,6 +4927,13 @@ if (fetchedProject) {
     identityScopeKey === null || nextTabScopeAccountId === UNSET_ACCOUNT_BUCKET
       ? null
       : `${nextTabScopeAccountId}::global`;
+  const loadWorkspaceTabProjectName = useCallback(async (projectId: string) => {
+    const accountGeneration = currentWorkspaceAccountGeneration();
+    const result = await bootstrapProjectRoute(projectId, { accountGeneration });
+    return result.kind === 'found' && currentWorkspaceAccountGeneration() === accountGeneration
+      ? result.project.name?.trim() || null
+      : null;
+  }, []);
   const activeAuthoritativeProjectName =
     route.kind === 'project'
       ? authoritativeProjectNames[
@@ -5799,6 +5813,7 @@ if (fetchedProject) {
           }
           onboardingCompleted={config.onboardingCompleted === true}
           identityScopeKey={workspaceTabsIdentityScopeKey}
+          loadProjectName={daemonLive ? loadWorkspaceTabProjectName : undefined}
           onActivateProjectTab={restoreProjectTab}
         />
         {/* Avatar + credits keep their home-view spot (the fixed top-right

@@ -110,6 +110,8 @@ export interface ChatRequest {
   assistantMessageId?: string | null;
   clientRequestId?: string | null;
   skillId?: string | null;
+  /** The client echoed this project's default Skill. An unmarked supplied ID is an explicit selection. */
+  skillIdSource?: 'project';
   // Per-turn skill ids picked via the composer's @-mention popover. The
   // daemon concatenates each skill's body into the system prompt for
   // this run only — they are NOT persisted on the project. Use this to
@@ -576,6 +578,8 @@ export interface ChatRunExecutionDiagnostics {
   timing: {
     queueDurationMs: ChatRunDiagnosticValue<number>;
     promptBuildDurationMs: ChatRunDiagnosticValue<number>;
+    gitPreparationDurationMs?: ChatRunDiagnosticValue<number>;
+    skillPreparationDurationMs?: ChatRunDiagnosticValue<number>;
     launchPreflightDurationMs: ChatRunDiagnosticValue<number>;
     processSpawnDurationMs: ChatRunDiagnosticValue<number>;
     stdinWriteDurationMs: ChatRunDiagnosticValue<number>;

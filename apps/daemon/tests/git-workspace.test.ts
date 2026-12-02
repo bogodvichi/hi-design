@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -128,6 +128,57 @@ async function currentBranch(dir: string): Promise<string> {
 }
 
 describe('prepareProjectGitWorktree', () => {
+  it('opens an existing chat worktree offline with its selected reference', { timeout: 120_000 }, async () => {
+    const dataDir = await makeDataRoot();
+    const remote = path.join(dataDir, 'upstream');
+    await makeRepository(remote);
+    const input = {
+      metadata: branchMetadata('main', remote),
+      projectId: 'chat-reuses-branch',
+      projectsRoot: path.join(dataDir, 'projects'),
+      dataDir,
+      preferLocalReference: true,
+    };
+    const initial = await prepareProjectGitWorktree(input);
+    await rename(remote, path.join(dataDir, 'offline'));
+    const resumed = await prepareProjectGitWorktree(input);
+    expect(resumed).toMatchObject({ worktreeCreated: false, contextCheckoutPath: initial!.contextCheckoutPath });
+    expect((await readFile(path.join(resumed!.contextCheckoutPath, 'README.md'), 'utf8')).trim()).toBe('main');
+    await expect(fetchSelectedProjectGitBranch(input)).rejects.toThrow();
+  });
+
+  it('follows a native push from the shared repository even when the files are unchanged', { timeout: 120_000 }, async () => {
+    const dataDir = await makeDataRoot();
+    const remote = path.join(dataDir, 'upstream');
+    await makeRepository(remote);
+    await git(['config', 'receive.denyCurrentBranch', 'updateInstead'], remote);
+    const options = { repositoryUrl: remote, branch: 'main', dataDir };
+    const context = await getSharedProjectGitContextCheckout(options);
+    const cache = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], context);
+    const base = await git(['rev-parse', 'HEAD'], context);
+    const pushed = await git([
+      '-c', 'user.name=Test User', '-c', 'user.email=test@example.com',
+      'commit-tree', `${base}^{tree}`, '-p', base, '-m', 'same files',
+    ], cache);
+    await git(['push', 'origin', `${pushed}:refs/heads/main`], cache);
+    await getSharedProjectGitContextCheckout({ ...options, preferLocalReference: true });
+    expect(await git(['rev-parse', 'HEAD'], context)).toBe(pushed);
+  });
+
+  it('keeps the synchronized branch when its local tracking ref is older', { timeout: 120_000 }, async () => {
+    const dataDir = await makeDataRoot();
+    const remote = path.join(dataDir, 'upstream');
+    await makeRepository(remote);
+    const old = await git(['rev-parse', 'HEAD'], remote);
+    await git(['commit', '--allow-empty', '-m', 'advance branch'], remote);
+    const current = await git(['rev-parse', 'HEAD'], remote);
+    const options = { repositoryUrl: remote, branch: 'main', dataDir };
+    const context = await getSharedProjectGitContextCheckout(options);
+    await git(['update-ref', 'refs/remotes/origin/main', old], context);
+    await getSharedProjectGitContextCheckout({ ...options, preferLocalReference: true });
+    expect(await git(['rev-parse', 'HEAD'], context)).toBe(current);
+  });
+
   it('initializes an empty project workspace on the first pull', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
@@ -200,33 +251,26 @@ describe('prepareProjectGitWorktree', () => {
   });
 
   it('refreshes the shared context checkout when pulling the selected branch', { timeout: 120_000 }, async () => {
-    const root = await makeDataRoot();
-    const dataDir = path.join(root, 'data');
+    const dataDir = await makeDataRoot();
     const projectsRoot = path.join(dataDir, 'projects');
-    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
-    await pushBranch(seedDir, 'feature/one');
+    const remoteDir = path.join(dataDir, 'upstream');
+    await makeRepository(remoteDir, 'feature/one');
     const projectId = 'git-workspace-pull-context';
     const worktreeRoot = path.join(projectsRoot, projectId);
 
-    await activateProjectGitWorktreeSelection({
-      metadata: pendingMetadata('feature/one', remoteDir),
+    const workspace = await prepareProjectGitWorktree({
+      metadata: branchMetadata('feature/one', remoteDir),
       projectId,
       projectsRoot,
       dataDir,
     });
-    const contextPath = await getSharedProjectGitContextCheckout({
-      repositoryUrl: remoteDir,
-      branch: 'feature/one',
-      dataDir,
-    });
+    const contextPath = workspace!.contextCheckoutPath;
     const readContextReadme = async () =>
       (await readFile(path.join(contextPath, 'README.md'), 'utf8')).replace(/\r\n/gu, '\n');
     expect(await readContextReadme()).toBe('feature/one\n');
 
-    await writeFile(path.join(seedDir, 'README.md'), 'feature/one updated\n', 'utf8');
-    await git(['add', 'README.md'], seedDir);
-    await git(['commit', '-m', 'update selected branch'], seedDir);
-    await git(['push', 'origin', 'feature/one:refs/heads/feature/one'], seedDir);
+    await writeFile(path.join(remoteDir, 'README.md'), 'feature/one updated\n', 'utf8');
+    await git(['commit', '-am', 'update selected branch'], remoteDir);
 
     const result = await fetchSelectedProjectGitBranch({
       metadata: branchMetadata('feature/one', remoteDir),

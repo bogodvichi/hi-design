@@ -103,6 +103,7 @@ export function runLifecycleMarkersForStreamEvent(
 
 export function createRunLifecycleTracer(run: RunWithLifecycleTelemetry): {
   mark(mark: RunLifecycleMark, timestamp?: number): void;
+  measurePreparation<T>(field: 'gitPreparationDurationMs' | 'skillPreparationDurationMs', work: () => Promise<T>): Promise<T>;
   markFirstModelEvent(
     type: TrackingFirstModelEventType,
     producerStartedAt?: number,
@@ -121,6 +122,16 @@ export function createRunLifecycleTracer(run: RunWithLifecycleTelemetry): {
 
   return {
     mark,
+    async measurePreparation(field, work) {
+      const start = performance.now();
+      try {
+        return await work();
+      } finally {
+        const elapsed = Math.round(performance.now() - start);
+        const telemetry = run.analyticsTelemetry ?? {};
+        run.analyticsTelemetry = { ...telemetry, [field]: (telemetry[field] ?? 0) + elapsed };
+      }
+    },
     markFirstModelEvent(
       type: TrackingFirstModelEventType,
       producerStartedAt?: number,

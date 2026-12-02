@@ -10,6 +10,9 @@ vi.mock('../src/App', () => {
   workbenchImported();
   return { App: () => <div>Workbench for {useAuth().username}</div> };
 });
+vi.mock('../src/components/ArtifactBrowserPreview', () => ({
+  default: () => <div>Artifact preview for {useAuth().username}</div>,
+}));
 vi.mock('../src/auth/auth', async (original) => ({
   ...await original<typeof import('../src/auth/auth')>(),
   checkAuthStatus: vi.fn(),
@@ -20,7 +23,20 @@ vi.mock('../src/components/UpdaterPopup', () => ({ UpdaterPopup: () => null }));
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, '', '/');
   document.documentElement.removeAttribute('data-od-app-mounted');
+});
+
+it('keeps a file preview in the standalone artifact route', async () => {
+  const href = '/artifact-preview?task=task-1&file=design.html&slide=2#comments=session';
+  window.history.replaceState(null, '', href);
+  vi.mocked(checkAuthStatus).mockResolvedValueOnce({ ok: true, username: 'synthetic-user' });
+
+  render(<AppEntry />);
+
+  expect(await screen.findByText('Artifact preview for synthetic-user')).toBeTruthy();
+  expect(screen.queryByText('Workbench for synthetic-user')).toBeNull();
+  expect(window.location.pathname + window.location.search + window.location.hash).toBe(href);
 });
 
 it('loads workbench code only after authentication and preserves the authenticated context', async () => {

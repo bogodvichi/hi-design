@@ -1,6 +1,10 @@
 import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus, PreviewLaunchConfig } from '@open-design/contracts';
 import { redactSecrets } from '../redact.js';
 
+export function developerToolsCliEntry(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? '& $env:OD_NODE_BIN $env:OD_BIN dev-tools' : '"$OD_NODE_BIN" "$OD_BIN" dev-tools';
+}
+
 export function developerToolsPrompt(input: {
   action: 'prompt-preview' | 'prompt-build'; taskId: string; conversationId: string; cwd: string;
   daemonUrl: string; workspaceId?: string | undefined; memberId?: string | undefined; workspaceType?: string | undefined;
@@ -13,9 +17,7 @@ export function developerToolsPrompt(input: {
   platform?: NodeJS.Platform | undefined;
 }): string {
   // JSON-quoted arguments are examples for the agent to adapt to its actual shell.
-  const cliEntry = (input.platform ?? process.platform) === 'win32'
-    ? '& $env:OD_NODE_BIN $env:OD_BIN dev-tools'
-    : '"$OD_NODE_BIN" "$OD_BIN" dev-tools';
+  const cliEntry = developerToolsCliEntry(input.platform);
   const cli = [cliEntry, '--task', JSON.stringify(input.taskId), '--conversation', JSON.stringify(input.conversationId),
     '--daemon-url', JSON.stringify(input.daemonUrl),
     ...(input.workspaceId ? ['--workspace', JSON.stringify(input.workspaceId)] : []),

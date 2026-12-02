@@ -13,6 +13,7 @@ import {
 import {
   composeSystemPrompt,
   resolvePromptCoreVariant,
+  selectNativeSkillContext,
 } from '../../src/prompts/system.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -398,6 +399,34 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
     }
   });
 
+  it('offers a staged project Skill on demand only for inherited chat and plan requests', () => {
+    const base = { skillBody: 'FULL SKILL INSTRUCTIONS', skillDir: '/catalog/meeting', projectSkillId: 'meeting',
+      sessionMode: 'chat' as const, canStage: true, hasSnapshot: false };
+    const render = (overrides: Partial<Parameters<typeof selectNativeSkillContext>[0]>) =>
+      composeSystemPrompt({ promptCoreVariant: 'native', ...selectNativeSkillContext({ ...base, ...overrides }) });
+    for (const sessionMode of ['chat', 'plan'] as const) {
+      const prompt = render({ sessionMode });
+      expect(prompt).toMatch(/\.od-skills\/meeting-[a-f0-9]{10}\/SKILL\.md/);
+      expect(prompt).not.toContain(base.skillBody);
+      expect(render({ sessionMode, requestedSkillId: 'meeting', skillIdSource: 'project' })).toBe(prompt);
+    }
+    for (const overrides of [
+      { sessionMode: 'design' as const }, { requestedSkillId: 'meeting' }, { mentionedSkillIds: ['meeting'] },
+      { mentionedSkillIds: ['second'] }, { canStage: false }, { hasSnapshot: true }, { skillDir: null },
+      { projectSkillId: null }, { requestedSkillId: 'other', skillIdSource: 'project' as const },
+    ]) {
+      expect(render(overrides)).toContain(base.skillBody);
+    }
+  });
+
+  it('limits native HTML authoring requirements to design sessions', () => {
+    for (const sessionMode of ['chat', 'plan', 'design'] as const) {
+      const out = composeSystemPrompt({ promptCoreVariant: 'native', htmlPrototypePages: true, sessionMode });
+      expect(out.includes('od:preview-page-change')).toBe(sessionMode === 'design');
+      expect(out).toContain('read only what informs it before asking');
+    }
+  });
+
   it('carries a reply-language preference in native mode even without a skill', () => {
     const out = composeSystemPrompt({ promptCoreVariant: 'native', locale: 'zh-CN' });
     expect(out).toContain("Honor the user's explicit language preference");
@@ -459,9 +488,10 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
 
     expect(out).toContain(
       '## Active skill \u2014 landing-page\n\n'
-      + 'Follow this skill for the current request.\n\n'
-      + '# Landing page skill\n\nBuild the requested page.',
+      + 'Use this skill for the requested outcome.',
     );
+    expect(out).toContain('# Landing page skill\n\nBuild the requested page.');
+    expect(out).toContain('including mandatory Skill decisions');
     expect(out).not.toContain('Brand system');
     expect(out).not.toContain('task brief');
     expect(out).not.toContain('craft self-check');
