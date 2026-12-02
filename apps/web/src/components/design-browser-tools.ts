@@ -79,6 +79,15 @@ export interface BrowserElementSnapshot {
   selectionKind?: 'element';
 }
 
+export const DEVELOPMENT_PREVIEW_TAB_ID = '__browser__:dev-preview';
+
+export interface DevelopmentPreviewEditing {
+  disabled: boolean;
+  conversationId?: string | null;
+  canEditPage: (url: string) => Promise<boolean>;
+  send: (url: string, target: BrowserElementSnapshot, instruction: string) => Promise<boolean>;
+}
+
 export interface BrowserMeasureTargetRequest {
   elementId: string;
   key: string;
@@ -332,9 +341,11 @@ export function isBrowserPageArchiveManifest(value: unknown): value is BrowserPa
   );
 }
 
-export function browserElementPickerScript(filePath: string): string {
+export function browserElementPickerScript(filePath: string, expectedPageUrl?: string): string {
   return `
 (() => new Promise((resolve) => {
+  const expectedPageUrl = ${JSON.stringify(expectedPageUrl ?? null)};
+  if (expectedPageUrl && location.href !== expectedPageUrl) return resolve(null);
   const previousCancel = window.__openDesignBrowserPickerCancel;
   if (typeof previousCancel === 'function') {
     try { previousCancel(); } catch (_) {}
@@ -423,12 +434,16 @@ export function browserElementPickerScript(filePath: string): string {
     const identity = selectorFor(el);
     const tag = el.tagName ? el.tagName.toLowerCase() : 'element';
     const cls = typeof el.className === 'string' && el.className.trim()
-      ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.')
+      ? el.className.trim().split(/\\s+/).filter(name => name !== '__open_design_browser_pick_hover__').slice(0, 2).map(name => '.' + name).join('')
       : '';
     let htmlHint = '';
     try {
-      const match = String(el.outerHTML || '').replace(/\\s+/g, ' ').match(/^<[^>]+>/);
-      htmlHint = match ? match[0] : '';
+      // AI edit instructions need a tag hint, not arbitrary attribute values.
+      if (expectedPageUrl) htmlHint = '<' + tag + '>';
+      else {
+        const match = String(el.outerHTML || '').replace(/\\s+/g, ' ').match(/^<[^>]+>/);
+        htmlHint = match ? match[0] : '';
+      }
     } catch (_) {}
     return {
       filePath,
@@ -469,6 +484,7 @@ export function browserElementPickerScript(filePath: string): string {
     setHover(elementFor(ev.target));
   }
   function onClick(ev) {
+    if (expectedPageUrl && location.href !== expectedPageUrl) return cleanup(null);
     const el = elementFor(ev.target);
     if (!el) return;
     ev.preventDefault();

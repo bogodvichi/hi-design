@@ -203,7 +203,6 @@ export interface ComposerPlusMenuProps {
 
   /** Opens the "Import from Figma" dialog (offline .fig decode or a Figma
    *  URL → webpage); omit to hide the row. */
-  onImportFigma?: () => void;
   /**
    * Accepted for API compatibility but no longer rendered. The "查看方法"
    * (.fig download guide) row was removed from this menu: the "+" menu is a
@@ -211,7 +210,6 @@ export interface ComposerPlusMenuProps {
    * them — it pushed a documentation detour into the middle of the attach
    * flow. The Figma import row itself stays.
    */
-  onShowFigmaHelp?: () => void;
   /**
    * Accepted for API compatibility but no longer rendered: both callers
    * implement it by clicking the design-system trigger that already sits in
@@ -303,7 +301,6 @@ export function ComposerPlusMenu({
   onLinkLocalCode,
   onAttachLibraryFiles,
   attachLibraryPending,
-  onImportFigma,
   renderToolbox,
   toolboxLabel,
   triggerTestId,
@@ -567,7 +564,7 @@ export function ComposerPlusMenu({
           >
             <Icon
               name={attachLoading ? 'spinner' : 'attach'}
-              size={15}
+              size={16}
               className="plus-menu__item-icon"
             />
             <span>{t('chat.plus.attachFiles')}</span>
@@ -585,7 +582,7 @@ export function ComposerPlusMenu({
                 onAttachLibraryFiles?.();
               }}
             >
-              <Icon name="file" size={15} className="plus-menu__item-icon" />
+              <Icon name="file" size={16} className="plus-menu__item-icon" />
               <span>{t('chat.plus.attachLibraryFiles')}</span>
             </button>
           ) : null}
@@ -600,7 +597,7 @@ export function ComposerPlusMenu({
                 onReferenceProject();
               }}
             >
-              <Icon name="folder" size={15} className="plus-menu__item-icon" />
+              <Icon name="folder" size={16} className="plus-menu__item-icon" />
               <span>{t('chat.plus.referenceProject')}</span>
             </button>
           ) : null}
@@ -615,7 +612,7 @@ export function ComposerPlusMenu({
                 onLinkLocalCode();
               }}
             >
-              <Icon name="file-code" size={15} className="plus-menu__item-icon" />
+              <Icon name="file-code" size={16} className="plus-menu__item-icon" />
               <span>{t('chat.plus.linkLocalCode')}</span>
             </button>
           ) : null}
@@ -664,7 +661,7 @@ export function ComposerPlusMenu({
                       onPickSkill?.(skill);
                     }}
                   >
-                    <Icon name="sparkles" size={15} className="plus-menu__item-icon" />
+                    <Icon name="sparkles" size={16} className="plus-menu__item-icon" />
                     <span>{localizeSkillName(locale, skill)}</span>
                   </button>
                 ))
@@ -685,7 +682,7 @@ export function ComposerPlusMenu({
                       onManageSkills();
                     }}
                   >
-                    <Icon name="settings" size={15} className="plus-menu__item-icon" />
+                    <Icon name="settings" size={16} className="plus-menu__item-icon" />
                     <span>{t('homeHero.browseCommunity')}</span>
                   </button>
                 ) : null}
@@ -726,7 +723,7 @@ export function ComposerPlusMenu({
                       onPickMcp(server);
                     }}
                   >
-                    <Icon name="link" size={15} className="plus-menu__item-icon" />
+                    <Icon name="link" size={16} className="plus-menu__item-icon" />
                     <span>{server.label || server.id}</span>
                   </button>
                 ))
@@ -745,7 +742,7 @@ export function ComposerPlusMenu({
                     onManageMcp();
                   }}
                 >
-                  <Icon name="settings" size={15} className="plus-menu__item-icon" />
+                  <Icon name="settings" size={16} className="plus-menu__item-icon" />
                   <span>{t('homeHero.browseCommunity')}</span>
                 </button>
               </>
@@ -795,7 +792,7 @@ function PlusSubmenuRow({
         aria-expanded={open}
         onClick={() => (open ? onClose() : onOpen(rowRef.current))}
       >
-        <Icon name={icon} size={15} className="plus-menu__item-icon" />
+        <Icon name={icon} size={16} className="plus-menu__item-icon" />
         <span>{label}</span>
         <Icon name="chevron-right" size={14} className="plus-menu__chevron" />
       </button>

@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { TaskContextBinding, TaskContextRequest, EnterpriseGitTaskDependencySource } from '@open-design/contracts';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useTaskContext } from '../../src/artifacts/task-context.js';
+import { formatTaskContextOutput } from '../../src/artifacts/task-context-output.js';
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -32,6 +33,30 @@ async function fixture() {
   return { dataDir, state, access, git, run, prepare, read, id };
 }
 
+it('stages only the archive declared by a pinned release and checks its digest before publication', async () => {
+  const f = await fixture();
+  const bytes = Buffer.from('zip fixture');
+  const manifest = { file: '知识-1.zip', sha256: createHash('sha256').update(bytes).digest('hex') };
+  f.git.readContextFile.mockResolvedValue(Buffer.from(JSON.stringify(manifest)));
+  const readArchive = vi.fn(async () => bytes);
+  const stage = () => useTaskContext({
+    dataDir: f.dataDir, access: f.access, git: f.git, readBindings: () => f.state.bindings,
+    request: { operation: 'release-pack', path: 'releases/latest.json', runId: 'r' },
+    authorizeTask: async () => true, retain: async () => {},
+    releasePack: { cwd: f.dataDir, readArchive, prepareDirectory: async () => f.dataDir },
+  });
+  const result = await stage();
+  if (result.operation !== 'release-pack') throw new Error('Missing pack');
+  expect(readArchive).toHaveBeenCalledWith(source, 'releases/知识-1.zip', undefined);
+  expect(JSON.parse(await readFile(path.join(f.dataDir, result.manifestPath), 'utf8'))).toEqual(manifest);
+  const entries = await readdir(f.dataDir);
+  readArchive.mockResolvedValue(Buffer.from('corrupt'));
+  await expect(stage()).rejects.toMatchObject({ code: 'DEPENDENCY_CHANGED' });
+  f.git.readContextFile.mockResolvedValue(Buffer.from(JSON.stringify({ ...manifest, file: '../escape.zip' })));
+  await expect(stage()).rejects.toMatchObject({ code: 'INVALID_CONTEXT_FILE' });
+  expect(await readdir(f.dataDir)).toEqual(entries);
+});
+
 it('pins moving refs once per task and reads only demanded files with paginated text', async () => {
   const f = await fixture();
   await f.prepare(); expect(f.git.resolveContext).toHaveBeenCalledOnce();
@@ -44,6 +69,44 @@ it('pins moving refs once per task and reads only demanded files with paginated 
   expect(f.access.authorize).toHaveBeenCalledTimes(5);
   expect(await f.run({ operation: 'read', path: '知识/说明.md', startLine: 2, lineCount: 1 })).toMatchObject({ content: '第二行' });
   expect(await readdir(f.dataDir)).toEqual(['context-cache']);
+});
+
+it('reads ordered slices and directory pages from one pinned source, isolating invalid items', async () => {
+  const f = await fixture();
+  const read = { operation: 'read', path: '知识/说明.md', lineCount: 1 } as const;
+  const response = await f.run({ operation: 'batch', items: [
+    { operation: 'list', path: '知识', page: 2 }, read,
+    { operation: 'read', path: '../other' }, { ...read, startLine: 2 },
+  ] });
+  expect(response).toMatchObject({ operation: 'batch', context: { id: f.id }, results: [
+    { operation: 'list', path: '知识', entries: [{ path: '知识', kind: 'directory' }] },
+    { operation: 'read', path: read.path, content: 'first', nextLine: 2 },
+    { operation: 'error', code: 'INVALID_DEPENDENCY_PATH' },
+    { operation: 'read', path: read.path, content: '第二行', nextLine: 3 },
+  ] });
+  expect(f.git.listContext).toHaveBeenCalledExactlyOnceWith(source, '知识', 2, undefined);
+  expect(f.git.readContextFile).toHaveBeenCalledExactlyOnceWith(source, read.path, undefined);
+  const text = formatTaskContextOutput(response, false);
+  expect(text).toContain('[1] 知识\n知识/');
+  expect(text).toContain('[2] 知识/说明.md:1 (nextLine 2)\nfirst');
+  expect(text).toContain('[3] INVALID_DEPENDENCY_PATH:');
+  expect(JSON.parse(formatTaskContextOutput(response, true))).toEqual(response);
+  await expect(f.run({ operation: 'batch', items: Array(9).fill(read) })).rejects.toMatchObject({ code: 'INVALID_CONTEXT_REQUEST' });
+});
+
+it('paginates large batch reads and withholds all results if repository access is revoked during a batch', async () => {
+  const f = await fixture();
+  const read = { operation: 'read', path: '说明.md' } as const;
+  f.git.readContextFile.mockResolvedValue(Buffer.from(Array(40).fill('a'.repeat(1000)).join('\n')));
+  const response = await f.run({ operation: 'batch', items: [read, { operation: 'list' }] });
+  expect(response).toMatchObject({ results: [{ nextLine: 32, totalLines: 40 }, { operation: 'list' }] });
+  expect(await f.run(read)).toMatchObject({ nextLine: null, totalLines: 40 });
+  f.git.listContext.mockImplementationOnce(async () => {
+    f.state.allowed = false;
+    return { entries: [], nextPage: null };
+  });
+  await expect(f.run({ operation: 'batch', items: [read, { operation: 'list' }] }))
+    .rejects.toMatchObject({ code: 'DEPENDENCY_ACCESS_DENIED' });
 });
 
 it('rechecks authority on cache hits and refuses task removal and cross-account operations', async () => {

@@ -191,7 +191,9 @@ describe('GET /api/projects/:id/raw/* range request route', () => {
     await writeFile(path.join(dir, 'page.html'), Buffer.from('<html/>'));
     await writeFile(
       path.join(dir, 'large.html'),
-      Buffer.from(`<!doctype html><html><body><main>Large Preview</main>${'x'.repeat((2 * 1024 * 1024) + 256)}</body></html>`),
+      Buffer.from(`<!doctype html><html><body><main>Large Preview</main>
+        <!-- ${'x'.repeat((2 * 1024 * 1024) + 256)}<script>new Worker("example.js")</script> -->
+        <p>OffscreenCanvas and sample.wasm documentation</p></body></html>`),
     );
     await writeFile(
       path.join(dir, 'large-powered.html'),

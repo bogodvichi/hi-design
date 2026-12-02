@@ -5,7 +5,6 @@
 
 import { useSyncExternalStore } from 'react';
 import { COMMUNITY_UI_VISIBLE } from './features/communityUi';
-import { LIBRARY_UI_VISIBLE } from './features/libraryUi';
 
 // Entry-shell sub-views. The home/project landing renders one of three
 // columns and each sub-view now owns a top-level path so the browser
@@ -168,9 +167,7 @@ export function parseRoute(pathname: string): Route {
   if (parts[0] === 'plugins' && !parts[1]) {
     return { kind: 'home', view: 'plugins' };
   }
-  if (LIBRARY_UI_VISIBLE && parts[0] === 'library' && !parts[1]) {
-    return { kind: 'home', view: 'library' };
-  }
+
   if (parts[0] === 'integrations') {
     return { kind: 'home', view: 'integrations' };
   }
@@ -289,7 +286,7 @@ export function buildPath(route: Route): string {
     if (route.view === 'tasks') return '/automations';
     if (route.view === 'plugins') return '/plugins';
     if (route.view === 'design-systems') return '/design-systems';
-    if (route.view === 'library') return LIBRARY_UI_VISIBLE ? '/library' : '/';
+    if (route.view === 'library') return '/';
     if (route.view === 'brands') {
       return route.brandId ? `/brands/${encodeURIComponent(route.brandId)}` : '/brands';
     }
@@ -569,8 +566,13 @@ interface NavigationOptions {
 }
 
 function commitNavigation(route: Route, opts: NavigationOptions = {}): void {
-  const target = buildPath(route);
-  if (target === window.location.pathname) return;
+  const path = buildPath(route);
+  if (path === window.location.pathname) return;
+  const current = parseRoute(window.location.pathname);
+  const keepTaskPreview = route.kind === 'project' && current.kind === 'project'
+    && route.projectId === current.projectId && Boolean(route.fileName)
+    && new URLSearchParams(window.location.search).get('preview') === '1';
+  const target = keepTaskPreview ? path + '?preview=1' : path;
   const index = readHistoryIndex();
   // `replace` keeps the current depth (it swaps the entry in place); a push
   // adds one level so the entry we are leaving becomes the "previous layer".

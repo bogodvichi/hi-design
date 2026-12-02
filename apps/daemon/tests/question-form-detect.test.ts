@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   countRenderableQuestionForms,
+  recoverExplicitChoiceForm,
   emittedRenderableQuestionForm,
   scanQuestionForms,
 } from '../src/question-form-detect.js';
@@ -11,6 +12,14 @@ import {
 // requires a closed, renderable block, not a bare tag.
 const RENDERABLE_BODY = '{"questions":[{"id":"surface","label":"Which surface?"}]}';
 const RENDERABLE_FORM = `<question-form id="q">${RENDERABLE_BODY}</question-form>`;
+
+it('recovers the pilot choice without guessing the answer or changing a normal final reply', () => {
+  const options = '- **A. 单页**\n- **B. 完整外壳**\n\n';
+  const request = options + '请回复 **A** 或 **B + 导航类型**。';
+  expect(emittedRenderableQuestionForm(recoverExplicitChoiceForm(request))).toBe(true);
+  expect(recoverExplicitChoiceForm(options + '已完成。')).toBeNull();
+  expect(recoverExplicitChoiceForm(request + RENDERABLE_FORM)).toBeNull();
+});
 
 // The exact production regression (OD Next strategy turn, PR #7016): the agent
 // declared it had nothing to ask AND still emitted the literal marker, with

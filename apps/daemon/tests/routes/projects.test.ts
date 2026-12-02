@@ -314,8 +314,11 @@ describe('GET /api/projects/:id resolvedDir', () => {
     const forkBody = (await forkResp.json()) as {
       conversation: { id: string; title: string; sessionMode: string };
     };
-    expect(forkBody.conversation.title).toBe('Fork');
-    expect(forkBody.conversation.sessionMode).toBe('chat');
+    expect(forkBody.conversation).toMatchObject({
+      title: 'Fork',
+      sessionMode: 'chat',
+      userMessageCount: 1,
+    });
 
     const forkMessagesResp = await fetch(
       `${baseUrl}/api/projects/${projectId}/conversations/${forkBody.conversation.id}/messages`,

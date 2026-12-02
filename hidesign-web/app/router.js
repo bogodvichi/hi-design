@@ -82,6 +82,7 @@ module.exports = app => {
   router.post('/hdw/api/folder/project/move', access('folder', 'moveProject'), controller.api.folder.moveProject);
   // api:resource // ResourceHub — 内容寻址资源存储
   router.put('/hdw/api/workspaces/:workspaceId/resources/:resourceId/versions', access('resource', 'publish'), controller.api.resource.publish);
+  router.put('/hdw/api/workspaces/:workspaceId/resources/:resourceId/community-publication', access('resource', 'setCommunityPublication'), controller.api.resource.setCommunityPublication);
   router.get('/hdw/api/workspaces/:workspaceId/resources/:resourceId/refs/:ref', access('resource', 'head'), controller.api.resource.head);
   router.post('/hdw/api/workspaces/:workspaceId/resources/:resourceId/materialize', access('resource', 'materialize'), controller.api.resource.materialize);
   router.del('/hdw/api/workspaces/:workspaceId/resources/:resourceId', access('resource', 'remove'), controller.api.resource.remove);

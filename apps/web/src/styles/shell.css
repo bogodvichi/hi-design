@@ -497,8 +497,8 @@ html.od-radial-open .workspace-shell {
    replacement is present. */
 .workspace-chrome-logo-swap {
   display: none;
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
 }
 .workspace-tab__rail-toggle:not(.is-inert):has(> .workspace-chrome-logo-swap):hover .workspace-chrome-logo {
@@ -744,8 +744,8 @@ html.od-radial-open .workspace-shell {
   border-color: transparent;
 }
 .workspace-tabs-list__icon {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
@@ -2533,7 +2533,7 @@ a.avatar-item:visited {
 .comment-side-composer {
   flex: 0 0 auto;
   padding: 12px var(--comment-panel-inset, 12px);
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--content-divider);
   background: var(--comment-panel-bg);
 }
 .pane {

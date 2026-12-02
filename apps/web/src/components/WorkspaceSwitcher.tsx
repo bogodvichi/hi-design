@@ -98,13 +98,13 @@ export function WorkspaceSwitcher({ context: contextProp, onInvite, onCreateTeam
             <>
               <div className={styles.divider} role="separator" />
               <button type="button" className={styles.item} role="menuitem" onClick={handleInvite}>
-                <Icon name="send" size={15} />
+                <Icon name="send" size={16} />
                 {t('workspaceSwitcher.invite')}
               </button>
             </>
           ) : null}
           <button type="button" className={styles.item} role="menuitem" onClick={handleCreateTeam}>
-            <Icon name="plus" size={15} />
+            <Icon name="plus" size={16} />
             {t('workspaceSwitcher.createTeam')}
           </button>
         </div>

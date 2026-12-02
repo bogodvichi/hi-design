@@ -345,36 +345,46 @@ describe('App AMR polling', () => {
     expect(mockedFetchAmrModels).toHaveBeenCalledTimes(2);
   });
 
-  it('returns every authenticated surface to onboarding when Cloud auth definitively expires', async () => {
+  it('keeps a completed user on the active project when Cloud auth requires reauthorization', async () => {
     mockedLoadConfig.mockReturnValue({
       ...baseConfig,
       mode: 'daemon',
       agentId: 'amr',
     });
-    useRouteMock.mockReturnValue({
+    const projectRoute = {
       kind: 'project',
       projectId: 'project-with-expired-auth',
       conversationId: null,
       fileName: null,
-    });
-    mockedFetchVelaLoginStatus.mockResolvedValue({
+    } as const;
+    useRouteMock.mockReturnValue(projectRoute);
+    const signedInStatus = {
       loggedIn: true,
       loginInFlight: false,
       profile: 'local',
       user: { id: 'expired-user', email: 'expired@example.com' },
       configPath: '/tmp/amr-config.json',
-      sessionState: 'reauth_required',
       credentialRevision: 'expired-revision',
-    });
+    };
+    mockedFetchVelaLoginStatus.mockResolvedValue({ ...signedInStatus, sessionState: 'authenticated' });
 
     render(<App />);
+    await waitFor(() => expect(mockedFetchVelaLoginStatus).toHaveBeenCalled());
 
     await waitFor(() => {
-      expect(mockedNavigate).toHaveBeenCalledWith(
-        { kind: 'home', view: 'onboarding' },
-        { replace: true },
-      );
+      expect(mockedFetchVelaLoginStatus).toHaveBeenCalled();
     });
+    await waitFor(() => {
+      const projectTab = document.querySelector(
+        '[data-workspace-tab-id^="project:project-with-expired-auth:"]',
+      );
+      expect(projectTab?.getAttribute('aria-selected')).toBe('true');
+    });
+    expect(document.querySelector('.entry-shell--onboarding')).toBeNull();
+    expect(mockedNavigate).not.toHaveBeenCalledWith(
+      { kind: 'home', view: 'onboarding' },
+      { replace: true },
+    );
   });
 
   it('starts AMR preset polling before the agent probe resolves', { timeout: 10_000 }, async () => {
@@ -515,9 +525,10 @@ describe('App AMR polling', () => {
       configPath: '/tmp/amr-config.json',
     });
 
-    fireEvent.click(screen.getByText('open settings'));
-    expect(screen.getByText('mark amr signed in')).toBeTruthy();
-    fireEvent.click(screen.getByText('mark amr signed in'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('open settings'));
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'mark amr signed in' }));
     await advanceTestClock(0);
 
     // Settings is a full-page route now; return home so the EntryView

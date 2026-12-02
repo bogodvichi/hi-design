@@ -485,8 +485,12 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
     throw err;
   }
 
-  const compiledReview = options?.format === 'html-review'
-    ? await resolveCompiledDelivery(projectRoot, options.entryFile || undefined) : null;
+  const htmlReview = options?.format === 'html-review';
+  const interactionReview = options?.format === 'interaction-review';
+  const reviewArchive = htmlReview || interactionReview;
+  const compiledReview = reviewArchive
+    ? await resolveCompiledDelivery(projectRoot, options.entryFile || undefined, { allowSourceWhenOutputMissing: interactionReview })
+    : null;
   const entries = [];
   await collectArchiveEntries(archiveRoot, '', entries);
   const archivePrefix = path.relative(await realpath(projectRoot), await realpath(archiveRoot)).split(path.sep).join('/');
@@ -507,25 +511,35 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
     throw err;
   }
 
-  const htmlReview = options?.format === 'html-review';
-  if (htmlReview && root) throw new Error('HTML review ZIP must use the project root');
-  const zipEntries = compiledReview ? [{ relPath: 'index.html', content: compiledReview.buffer,
-    size: compiledReview.buffer.length, mtime: compiledReview.build.completedAt }] : htmlReview
-    ? entries.filter((entry) => HTML_REVIEW_RESOURCE_EXTS.test(entry.relPath))
+  if (reviewArchive && root) throw new Error('Review ZIP must use the project root');
+  const compiledEntry = compiledReview && (interactionReview
+    ? (/\.html?$/i.test(compiledReview.build.sourceFile) ? compiledReview.build.sourceFile : compiledReview.file)
+    : 'index.html');
+  let zipEntries = reviewArchive
+    ? entries.filter(entry => HTML_REVIEW_RESOURCE_EXTS.test(entry.relPath) || (interactionReview && dependencyEntries.includes(entry)))
     : entries;
-  const htmlEntries = htmlReview
-    ? zipEntries.filter((entry) => /\.html?$/i.test(entry.relPath))
+  if (compiledReview) {
+    const compiled = { relPath: compiledEntry, content: compiledReview.buffer,
+      size: compiledReview.buffer.length, mtime: compiledReview.build.completedAt };
+    // The interaction player still needs the other task pages and their assets.
+    const sources = interactionReview
+      ? zipEntries.filter(entry => entry.relPath !== compiledEntry && entry.relPath !== compiledReview.file)
+      : [];
+    zipEntries = [compiled, ...sources];
+  }
+  const htmlEntries = reviewArchive
+    ? zipEntries.filter(entry => /\.html?$/i.test(entry.relPath) && (!interactionReview || !entry.relPath.startsWith('.')))
     : [];
-  if (htmlReview && !htmlEntries.length) {
+  if (reviewArchive && !htmlEntries.length) {
     throw new Error('当前任务没有 HTML 页面，无法创建 html评审压缩包');
   }
-  if (htmlReview) {
+  if (reviewArchive) {
     const totalBytes = zipEntries.reduce((sum, entry) => sum + entry.size, 0);
     if (totalBytes >= HTML_REVIEW_MAX_SOURCE_BYTES) {
       throw new Error('当前任务的 HTML 资源超过 500MB，请先精简后再上传');
     }
   }
-  const requestedEntry = compiledReview ? 'index.html' : htmlReview && typeof options?.entryFile === 'string'
+  const requestedEntry = compiledReview ? compiledEntry : reviewArchive && typeof options?.entryFile === 'string'
     ? options.entryFile.trim()
     : '';
   const matchingEntry = requestedEntry
@@ -544,7 +558,7 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
       ?? htmlEntries.sort((a, b) => b.mtime - a.mtime)[0]
     : undefined;
   const zip = new JSZip();
-  if (!htmlReview && (metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime')
+  if (!reviewArchive && (metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime')
     || metadata?.applicationPreviewVersion === 1)) {
     if (entries.some(entry => entry.relPath === TASK_RUNTIME_ARCHIVE_PATH)) throw new Error('The runtime archive manifest path is reserved');
     zip.file(TASK_RUNTIME_ARCHIVE_PATH, JSON.stringify(taskRuntimeArchiveManifest(metadata)));
@@ -570,7 +584,7 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
     if (selectedEntry.relPath !== 'index.html') {
       zip.file('index.html', htmlReviewEntryDocument(selectedEntry.relPath));
     }
-  } else {
+  } else if (!interactionReview) {
     addDesignHandoff(zip, entries, archiveBaseName || path.basename(projectRoot));
     addDesignManifest(zip, entries, archiveBaseName || path.basename(projectRoot));
   }
@@ -2099,6 +2113,7 @@ export function isSafeId(id) {
 const EXT_MIME = {
   '.html': 'text/html; charset=utf-8',
   '.htm': 'text/html; charset=utf-8',
+  '.vue': 'text/x-vue; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
@@ -2236,6 +2251,7 @@ export function kindFor(name) {
   if (name.endsWith('.sketch.json')) return 'sketch';
   const ext = path.extname(name).toLowerCase();
   if (ext === '.html' || ext === '.htm') return 'html';
+  if (ext === '.vue') return 'vue';
   if (ext === '.svg') return 'sketch';
   if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif'].includes(ext)) {
     if (name.startsWith('sketch-')) return 'sketch';

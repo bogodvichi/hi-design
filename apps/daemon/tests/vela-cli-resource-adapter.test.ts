@@ -207,7 +207,13 @@ describe('createVelaCliResourceAdapter', () => {
     const adapter = createVelaCliResourceAdapter({
       ...OPTS,
       kind: 'project',
-      describeProject: () => ({ name: 'Launch Deck' }),
+      describeProject: () => ({
+        name: 'Launch Deck',
+        metadata: {
+          framework: 'other',
+          vueArtifactCheck: { status: 'not-applicable', checkedAt: 1, source: 'daemon' },
+        },
+      }),
       run,
     });
 
@@ -215,7 +221,14 @@ describe('createVelaCliResourceAdapter', () => {
 
     expect(calls[0]?.slice(-2)).toEqual([
       '--metadata-json',
-      JSON.stringify({ projectId: 'p1', name: 'Launch Deck' }),
+      JSON.stringify({
+        projectId: 'p1',
+        name: 'Launch Deck',
+        metadata: {
+          framework: 'other',
+          vueArtifactCheck: { status: 'not-applicable', checkedAt: 1, source: 'daemon' },
+        },
+      }),
     ]);
   });
 

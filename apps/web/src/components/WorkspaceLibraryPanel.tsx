@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '@open-design/components';
-import { workspaceLibraryFilenameParts, type WorkspaceCollabContext } from '@open-design/contracts';
+import { formatWorkspaceLibraryRevisionTime, workspaceLibraryFilenameParts, type WorkspaceCollabContext } from '@open-design/contracts';
 import { getStoredUsername } from '../auth/auth';
 import { useI18n, useT } from '../i18n';
 import { Icon, type IconName } from './Icon';
@@ -14,6 +14,7 @@ import {
   writeLibrarySession, writeLibrarySort, type LibraryKind, type LibrarySort, type WorkspaceLibraryItem,
 } from './workspace-library-model';
 import styles from './WorkspaceLibraryPanel.module.css';
+import overviewStyles from './WorkspaceOverviewPanel.module.css';
 import teamStyles from './TeamSpaceView.module.css';
 
 const KINDS = ['all', 'folder', 'document', 'image', 'website', 'archive', 'other'] as const;
@@ -47,6 +48,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
   const checkRef = useRef<HTMLInputElement>(null);
   const loadVersion = useRef(0);
+  const saving = useRef(false);
   const ownerId = context?.workspaceMemberId ?? '';
   const canWrite = Boolean(account && context?.memberStatus === 'active' && context.lifecycleState === 'active' && ['owner', 'admin', 'member'].includes(context.role));
   const isAdmin = context?.role === 'owner' || context?.role === 'admin';
@@ -77,14 +79,29 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   useEffect(() => {
     if (!account || !ownerId || context?.memberStatus !== 'active' || context.lifecycleState !== 'active') return;
     const controller = new AbortController();
-    const version = ++loadVersion.current;
+    let loading = false;
     setLoadError(false);
-    void loadWorkspaceLibrary(workspaceId, query, controller.signal).then(next => {
-      if (controller.signal.aborted || version !== loadVersion.current) return;
-      writeLibrarySession(scope, next);
-      setItems(next);
-    }).catch(() => { if (!controller.signal.aborted && version === loadVersion.current) { setItems([]); writeLibrarySession(scope, []); setLoadError(true); } });
-    return () => controller.abort();
+    async function refresh(initial = false) {
+      if (loading || (!initial && (saving.current || !readLibrarySession(scope).some(item => item.taskFile)))) return;
+      const version = ++loadVersion.current;
+      loading = true;
+      try {
+        const next = await loadWorkspaceLibrary(workspaceId, query, controller.signal);
+        if (controller.signal.aborted || version !== loadVersion.current || saving.current) return;
+        writeLibrarySession(scope, next);
+        setItems(next);
+        setLoadError(false);
+      } catch {
+        if (initial && !controller.signal.aborted && version === loadVersion.current) { setItems([]); writeLibrarySession(scope, []); setLoadError(true); }
+      } finally {
+        loading = false;
+      }
+    }
+    const refreshReferences = () => { if (document.visibilityState !== 'hidden') void refresh(); };
+    void refresh(true);
+    const timer = window.setInterval(refreshReferences, 15000);
+    window.addEventListener('focus', refreshReferences);
+    return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener('focus', refreshReferences); };
   }, [scope, workspaceId, query, account, ownerId, context?.memberStatus, context?.lifecycleState, context?.role]);
   useEffect(() => { if (checkRef.current) checkRef.current.indeterminate = selection.length > 0 && !allChecked; }, [selection, allChecked]);
   useEffect(() => {
@@ -105,7 +122,8 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
 
   async function commit(next: WorkspaceLibraryItem[], message: string) {
     ++loadVersion.current;
-    const result = await saveWorkspaceLibrary(workspaceId, items, next, query);
+    saving.current = true;
+    const result = await saveWorkspaceLibrary(workspaceId, items, next, query).finally(() => { saving.current = false; });
     writeLibrarySession(scope, result.items);
     setItems(result.items);
     setSelection([]);
@@ -145,12 +163,16 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   function fileRow(item: WorkspaceLibraryItem, depth: number) {
     const folder = item.kind === 'folder';
     const expanded = !collapsedFolders.has(item.id);
+    const sourceUpdatedAt = item.taskFile?.updatedAt;
     return <tr key={item.id} className={selection.includes(item.id) ? styles.selectedRow : undefined} data-depth={depth}>
       <td className={styles.checkboxCell}><input type="checkbox" checked={selection.includes(item.id)} aria-label={t('workspaceLibrary.select', { name: item.name })} onChange={() => toggle(item.id)} /></td>
       <td><div className={styles.nameCell} style={{ paddingInlineStart: depth * 20 }}>
         {folder && children.has(item.id) ? <button type="button" className={styles.folderToggle} aria-label={t(expanded ? 'workspaceLibrary.collapseFolder' : 'workspaceLibrary.expandFolder', { name: item.name })} aria-expanded={expanded} onClick={() => toggleFolder(item.id)}><Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} /></button> : <span className={styles.treeSpacer} />}
         <span className={styles.fileIcon}><Icon name={KIND_ICON[item.kind]} size={16} /></span>
         <button type="button" className={`${styles.fileName} ${folder ? styles.folderName : ''}`} aria-label={item.name} title={item.name} onClick={() => { if (folder) toggleFolder(item.id); else openAction({ kind: 'preview', item }); }}>{workspaceLibraryFilenameParts(item).baseName}</button>{item.pinned ? <span className={styles.pinned}>{t('workspaceLibrary.pinned')}</span> : null}
+        {item.taskFile && <span className={styles.referenceIcon} role="img" aria-label={t('workspaceLibrary.taskFileReference')} title={t('workspaceLibrary.taskFileReference')}><Icon name="link" size={14} aria-hidden /></span>}
+        {item.taskFile?.unavailable ? <span className={overviewStyles.unavailable} title={t('workspaceOverview.sourceUnavailable')}>{t('workspaceOverview.unavailable')}</span>
+          : sourceUpdatedAt !== undefined && <span className={overviewStyles.updated}>{t('workspaceOverview.updated')}<time dateTime={new Date(sourceUpdatedAt).toISOString()}>{t('workspaceOverview.updatedAt', { time: formatWorkspaceLibraryRevisionTime(sourceUpdatedAt).replaceAll('-', '/') })}</time></span>}
       </div></td>
       <td>{typeLabel(item)}</td><td title={item.updatedBy}>{item.updatedBy}</td><td><time dateTime={new Date(item.updatedAt).toISOString()} title={new Date(item.updatedAt).toLocaleString(locale)}>{new Date(item.updatedAt).toLocaleDateString(locale)}</time></td><td>{folder || item.url ? '—' : formatLibrarySize(item.size)}</td>
       <td className={styles.actionCell}>{!folder ? <div className={styles.rowActions}>
@@ -190,20 +212,20 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
     {loadError && <p role="alert">{t('workspaceLibrary.loadError')}</p>}
     {selection.length > 0 ? <div className={styles.bulkbar} role="toolbar" aria-label={t('workspaceLibrary.selected', { count: selection.length })}><strong>{t('workspaceLibrary.selected', { count: selection.length })}</strong><div className={styles.inlineActions}>
       {selectedTaskFiles && <Button variant="ghost" onClick={() => openAction({ kind: 'task', ids: selection })}><Icon name="chat-ai" size={16} />{t('workspaceLibrary.addToTask')}</Button>}
-      {canMoveSelection && <Button variant="ghost" onClick={() => openAction({ kind: 'move', ids: selection })}><Icon name="move" size={15} />{t('workspaceLibrary.move')}</Button>}
+      {canMoveSelection && <Button variant="ghost" onClick={() => openAction({ kind: 'move', ids: selection })}><Icon name="move" size={16} />{t('workspaceLibrary.move')}</Button>}
       {canDeleteSelection && <Button variant="ghost" className={styles.dangerText} onClick={() => openAction({ kind: 'delete', ids: selection })}>{t('workspaceLibrary.delete')}</Button>}
       <Button variant="ghost" onClick={() => setSelection([])}>{t('workspaceLibrary.clear')}</Button>
     </div></div> : null}
     {scopedItems.length > 0 || q || category !== 'all' ? <div className={styles.tableScroll}>
       <table className={styles.table}><colgroup><col className={styles.checkColumn} /><col /><col className={styles.typeColumn} /><col className={styles.personColumn} /><col className={styles.dateColumn} /><col className={styles.sizeColumn} /><col className={styles.actionsColumn} /></colgroup><thead><tr>
         <th className={styles.checkboxCell}><input ref={checkRef} type="checkbox" aria-label={t('workspaceLibrary.selectAll')} checked={allChecked} disabled={!visible.length} onChange={() => setSelection(allChecked ? [] : visible.map(item => item.id))} /></th>
-        <th aria-sort={sort.key === 'name' ? sort.descending ? 'descending' : 'ascending' : 'none'}><button onClick={() => sortBy('name')}>{t('workspaceLibrary.name')}<Icon name="arrow-down-up" size={13} /></button></th>
+        <th aria-sort={sort.key === 'name' ? sort.descending ? 'descending' : 'ascending' : 'none'}><button onClick={() => sortBy('name')}>{t('workspaceLibrary.name')}<Icon name="arrow-down-up" size={14} /></button></th>
         <th><button ref={filterTrigger} type="button" className={`${styles.typeFilter} ${category !== 'all' ? styles.filterActive : ''}`} aria-label={t('workspaceLibrary.typeFilter')} aria-haspopup="menu" aria-expanded={Boolean(filterMenu)} onClick={event => {
           if (filterMenu) { setFilterMenu(null); return; }
           const rect = event.currentTarget.getBoundingClientRect();
           setMenu(null);
           setFilterMenu({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 168)), top: Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 270)) });
-        }}><span>{t('workspaceLibrary.type')}{category !== 'all' ? ` · ${t(`workspaceLibrary.${category}`)}` : ''}</span><Icon name="sliders" size={14} /></button></th><th>{t('workspaceLibrary.updatedBy')}</th><th aria-sort={sort.key === 'updatedAt' ? sort.descending ? 'descending' : 'ascending' : 'none'}><button onClick={() => sortBy('updatedAt')}>{t('workspaceLibrary.updatedAt')}<Icon name="arrow-down-up" size={13} /></button></th><th>{t('workspaceLibrary.size')}</th><th>{t('workspaceLibrary.operations')}</th>
+        }}><span>{t('workspaceLibrary.type')}{category !== 'all' ? ` · ${t(`workspaceLibrary.${category}`)}` : ''}</span><Icon name="sliders" size={14} /></button></th><th>{t('workspaceLibrary.updatedBy')}</th><th aria-sort={sort.key === 'updatedAt' ? sort.descending ? 'descending' : 'ascending' : 'none'}><button onClick={() => sortBy('updatedAt')}>{t('workspaceLibrary.updatedAt')}<Icon name="arrow-down-up" size={14} /></button></th><th>{t('workspaceLibrary.size')}</th><th>{t('workspaceLibrary.operations')}</th>
       </tr></thead><tbody>
         {rows.map(({ item, depth }) => fileRow(item, depth))}
         {rows.length === 0 && <tr className={styles.emptyRow}><td colSpan={7} className={styles.emptyCell}><PageEmptyState title={t('workspaceLibrary.noResults')} search /></td></tr>}

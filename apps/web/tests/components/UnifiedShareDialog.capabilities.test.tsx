@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as toastContext from '../../src/components/toast-context';
@@ -40,12 +40,14 @@ function stubHdwFetch(options: {
   generatedData?: unknown;
   syncIntentStatus?: number;
   syncIntentData?: unknown;
+  revokeResponse?: { code: number; data?: { deleted: boolean } };
 } = {}) {
+  let { existingData = null } = options;
   const {
-    existingData = null,
     generatedData = { token: 'generated-token' },
     syncIntentStatus = 200,
     syncIntentData = { ok: true, syncState: 'synced', publishedVersion: 1 },
+    revokeResponse = { code: 0, data: { deleted: true } },
   } = options;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -59,9 +61,14 @@ function stubHdwFetch(options: {
       return Response.json(syncIntentData, { status: syncIntentStatus });
     }
     if (url.startsWith('/api/hdw/api/share-link?')) {
+      if (init?.method === 'DELETE') {
+        if (revokeResponse.data?.deleted) existingData = null;
+        return Response.json(revokeResponse);
+      }
       return Response.json({ code: 0, data: existingData });
     }
     if (url === '/api/hdw/api/share-link/generate' && init?.method === 'POST') {
+      existingData = generatedData;
       return Response.json({ code: 0, data: generatedData });
     }
     return Response.json({}, { status: 404 });
@@ -374,5 +381,52 @@ describe('UnifiedShareDialog capabilities', () => {
 
     expect(await screen.findByText('点击右下角的"生成链接"以创建分享链接。')).toBeTruthy();
     expect(await getEnabledGenerateButton()).toBeTruthy();
+  });
+
+  it('lets the task owner confirm revocation of a generated link', async () => {
+    const fetchMock = stubHdwFetch();
+    const workspaceContext = workspaceContextFixture({ workspaceId: 'current-workspace', workspaceMemberId: 'task-owner' });
+    const props = { canPublishToCommunity: false, canShareFile: false, canRevokeLink: true, workspaceContext };
+    const { unmount } = renderDialog(props);
+    expect(screen.queryByRole('button', { name: '撤销链接' })).toBeNull();
+    fireEvent.click(await getEnabledGenerateButton());
+    fireEvent.click(await screen.findByRole('button', { name: '撤销链接' }));
+    const confirmation = within(screen.getByRole('alertdialog', { name: '撤销链接' }));
+    fireEvent.click(confirmation.getByRole('button', { name: '返回' }));
+    expect(screen.getByRole('textbox', { name: '分享链接' })).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: '撤销链接' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '停用' }));
+    await screen.findByRole('button', { name: '生成链接' });
+    expect(fetchMock).toHaveBeenCalledWith('/api/hdw/api/share-link?project_id=project-1&workspace_id=current-workspace', expect.objectContaining({
+      method: 'DELETE',
+      headers: expect.objectContaining({ 'x-od-workspace-member-id': 'task-owner' }),
+    }));
+    expect(screen.queryByRole('textbox', { name: '分享链接' })).toBeNull();
+    unmount();
+    renderDialog(props);
+    await getEnabledGenerateButton();
+    expect(screen.queryByRole('button', { name: '撤销链接' })).toBeNull();
+  });
+
+  it('keeps an existing link when the server rejects revocation', async () => {
+    const notify = vi.spyOn(toastContext, 'notifyToast').mockImplementation(() => {});
+    stubHdwFetch({ existingData: { token: 'existing-token' }, revokeResponse: { code: -1 } });
+    renderDialog({ canPublishToCommunity: false, canShareFile: false, canRevokeLink: true });
+    fireEvent.click(await screen.findByRole('button', { name: '撤销链接' }));
+    const confirmation = within(screen.getByRole('alertdialog'));
+    fireEvent.click(confirmation.getByRole('button', { name: '停用' }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith({ message: '撤销分享链接失败，请重试。', tone: 'error' }));
+    fireEvent.click(confirmation.getByRole('button', { name: '返回' }));
+    expect(screen.getByRole('textbox', { name: '分享链接' })).toHaveValue(`${RUNTIME_PUBLIC_BASE}/hdw/share/existing-token`);
+  });
+
+  it('does not offer revocation to someone who can generate a link without owning the task', async () => {
+    stubHdwFetch({ existingData: { token: 'existing-token' } });
+    renderDialog({ canPublishToCommunity: false, canShareFile: false });
+    await screen.findByRole('textbox', { name: '分享链接' });
+    expect(screen.getByRole('button', { name: '重新生成链接' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '撤销链接' })).toBeNull();
   });
 });

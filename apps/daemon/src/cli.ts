@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // @ts-nocheck
-import { isCommunityPublicationScope, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB } from '@open-design/contracts';
+import { hdwTaskShareLinkPath, isCommunityPublicationScope, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB } from '@open-design/contracts';
+import { formatTaskContextOutput } from './artifacts/task-context-output.js';
 import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
@@ -31,7 +32,7 @@ import {
   removeJsonInstall,
 } from './mcp-agent-install.js';
 import { resolveMcpWorkspaceContext } from './mcp-workspace-context.js';
-import type { ArtifactLintFinding, LintArtifactCliResultEnvelope, LintArtifactResponse, LintFailOn } from '@open-design/contracts';
+import type { ArtifactLintFinding, HdwShareLinkRevokeResponse, LintArtifactCliResultEnvelope, LintArtifactResponse, LintFailOn } from '@open-design/contracts';
 
 const argv = process.argv.slice(2);
 
@@ -108,7 +109,7 @@ const MCP_BOOLEAN_FLAGS = new Set([
   'h',
 ]);
 
-const AUTH_STRING_FLAGS = new Set(['daemon-url', 'target-url', 'token', 'challenge', 'page']);
+const AUTH_STRING_FLAGS = new Set(['daemon-url', 'target-url', 'token', 'challenge', 'page', 'reference']);
 const AUTH_BOOLEAN_FLAGS = new Set(['help', 'h', 'json']);
 
 // Hoisted next to MCP_*_FLAGS for the same TDZ reason as the MEDIA flags
@@ -256,7 +257,6 @@ const PROJECT_STRING_FLAGS = new Set([
   'pending-prompt', 'project', 'conversation', 'message', 'prompt',
   'prompt-file', 'task-execution', 'path', 'dir', 'as', 'url',
   'client-request-id', 'description',
-  'token-file',
   'agent', 'model', 'service-tier', 'snapshot-id', 'inputs', 'grant-caps', 'editor',
   'title', 'label', 'against', 'seed-from', 'fork-after', 'mode',
   'source',
@@ -269,7 +269,7 @@ const PROJECT_RESOURCE_STRING_FLAGS = new Set([
   'skill-member',
 ]);
 const PROJECT_BOOLEAN_FLAGS = new Set([
-  'help', 'h', 'json', 'follow', 'no-skip-discovery', 'save-token',
+  'help', 'h', 'json', 'follow', 'no-skip-discovery', 'all', 'refresh-context',
 ]);
 const WORKSPACE_STRING_FLAGS = new Set([
   'daemon-url', 'workspace', 'view', 'visibility', 'owner', 'project',
@@ -330,24 +330,10 @@ const MEMORY_BOOLEAN_FLAGS = new Set([
   'help', 'h', 'json',
 ]);
 const SHARE_STRING_FLAGS = new Set([
-  'daemon-url', 'url', 'title', 'text', 'copy-text', 'locale', 'platform',
+  'daemon-url', 'url', 'title', 'text', 'copy-text', 'locale', 'platform', 'task', 'workspace',
 ]);
 const SHARE_BOOLEAN_FLAGS = new Set([
   'help', 'h', 'json',
-]);
-// Defined near the top because `runFigma` is reachable through the
-// top-of-file SUBCOMMAND_MAP dispatch during module evaluation; a `const`
-// further down would still be in TDZ when the handler reads it.
-const FIGMA_STRING_FLAGS = new Set([
-  'daemon-url', 'project', 'file', 'figma-url', 'notes', 'prompt', 'prompt-file',
-]);
-const FIGMA_PROJECT_RESOURCE_STRING_FLAGS = new Set([
-  ...FIGMA_STRING_FLAGS,
-  'workspace',
-  'workspace-member',
-]);
-const FIGMA_BOOLEAN_FLAGS = new Set([
-  'help', 'h', 'json', 'build',
 ]);
 // same /api/brands store. The CLI form is the embeddability contract: an
 // external agent (hermes-agent, openclaw, scripted job) can extract, list,
@@ -423,7 +409,6 @@ const SUBCOMMAND_MAP = {
   deploy: runDeploy,
   daemon: runDaemon,
   atoms: runAtoms,
-  community: runCommunity,
   skill: runSkills,
   skills: runSkills,
 
@@ -441,7 +426,6 @@ const SUBCOMMAND_MAP = {
   library: runLibrary,
   'project-overview': args => runWorkspaceOverviewCli(args, libraryDaemonUrl),
   'project-library': args => runWorkspaceLibraryCli(args, libraryDaemonUrl),
- figma: runFigma,
  'shared-space': runSharedSpace,
 };
 
@@ -462,7 +446,7 @@ async function runAuth(args) {
   const supportedSubcommands = new Set(['himind', 'avatar', 'uedro-launch', 'share-review']);
   if (flags.help || flags.h || (sub && !supportedSubcommands.has(sub))) {
     const usage = 'Usage: od auth <himind|avatar|uedro-launch> [--target-url <url>] [--daemon-url <url>] [--json]\n'
-      + '       od auth share-review --token <token> --challenge <challenge> --page <n> [--daemon-url <url>] [--json]';
+      + '       od auth share-review --token <token> --challenge <challenge> --page <n> [--reference <id>] [--daemon-url <url>] [--json]';
     if (sub && !supportedSubcommands.has(sub)) {
       console.error(`unknown subcommand: od auth ${sub}`);
       console.error(usage);
@@ -478,7 +462,9 @@ async function runAuth(args) {
     const response = await fetch(`${base}/api/auth/share-review/desktop`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: flags.token, challenge: flags.challenge, page: Number(flags.page) }),
+      body: JSON.stringify({
+        token: flags.token, challenge: flags.challenge, page: Number(flags.page), reference: flags.reference,
+      }),
     });
     const body = await response.json().catch(() => null);
     if (!response.ok || typeof body?.returnUrl !== 'string') {
@@ -1112,8 +1098,9 @@ function printRootHelp() {
   od [--port <n>] [--host <addr>] [--no-open]
       Start the local daemon and open the web UI.
 
-  od project-overview <list|sources|save|preview|review|share <create|get|revoke>> --workspace <id> [--json]
+  od project-overview <list|sources|save|preview|review|review-update|share <create|get|revoke>> --workspace <id> [--json]
   od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|attach-preview|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]
+  od dev-tools run-logged [--json] -- <executable> [args...]
   od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
       Manage project materials and copy references into an existing or new conversation.
 
@@ -1160,9 +1147,9 @@ function printRootHelp() {
   od memory tree <list|view|edit|move> [args]
       Inspect and edit the memory tree that is injected into agent prompts.
 
-  od share <open-design|url> [options]
-      Build localized social-share targets for the HiDesign repo or a
-      deployed project URL. Use --json for scripted integrations.
+  od share <open-design|url|revoke> [options]
+      Build localized social-share targets or revoke a public task link.
+      Use --json for scripted integrations.
 
   od ui <list|show|respond|revoke|prefill> [args]
       Read and answer GenUI surfaces (form / choice / confirmation / oauth-prompt) headlessly.
@@ -3481,6 +3468,8 @@ async function runMarketplace(args) {
   od marketplace plugins <id> <plugin> --publish             Republish an owned HDW community plugin after unpublish.
   od marketplace plugins <id> <plugin> --unpublish            Soft-unpublish owned HDW community plugin.
   od marketplace plugins <id> <plugin> --delete               Hard-delete owned HDW community plugin.
+  od marketplace resource <skill|mcp|tool> <list|publish|unpublish> [resource-id]
+                                                              Manage your community publications with --workspace and --workspace-member.
   od marketplace search  <query> [--json]                     Search cached marketplace entries.
   od marketplace doctor  [id] [--strict] [--json]             Validate cached marketplace entries.
   od marketplace login   <id|url> [--host github.com]         Authenticate gh for private GitHub catalogs.
@@ -3496,6 +3485,31 @@ Common options:
   }
   const sub = args[0];
   const rest = args.slice(1);
+  if (sub === 'resource') {
+    const [kind, action, ...resourceArgs] = rest;
+    if (!['skill', 'mcp', 'tool'].includes(kind) || !['list', 'publish', 'unpublish'].includes(action)) {
+      console.error('Usage: od marketplace resource <skill|mcp|tool> <list|publish|unpublish> [resource-id]');
+      process.exit(2);
+    }
+    const routeKind = kind === 'skill' ? 'skills' : kind;
+    if (action !== 'list') {
+      return runCloudPublicationAction(routeKind, action === 'publish' ? 'republish' : action, resourceArgs);
+    }
+    const flags = parseFlags(resourceArgs, { string: LIBRARY_STRING_FLAGS, boolean: LIBRARY_BOOLEAN_FLAGS });
+    const headers = workspaceHeadersFromExplicitFlags(flags, true);
+    const params = new URLSearchParams({
+      scope: 'community', include_unpublished: 'true', owner_member_id: headers['x-od-workspace-member-id'],
+    });
+    const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+    const response = await fetch(`${base}/api/workspace/${routeKind}/cloud?${params}`, { headers });
+    if (!response.ok) return structuredHttpFailure(response);
+    const result = await response.json();
+    if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    for (const resource of result.skills ?? result.templates ?? result.tools ?? []) {
+      console.log(`${resource.resourceId}\t${resource.publicationStatus ?? 'published'}\t${resource.title ?? resource.label ?? resource.name}`);
+    }
+    return;
+  }
   const flags = parseFlags(rest, { string: PLUGIN_STRING_FLAGS, boolean: PLUGIN_BOOLEAN_FLAGS });
   const base = (await pluginDaemonUrl(flags)).replace(/\/$/, '');
   switch (sub) {
@@ -6925,6 +6939,7 @@ function printShareUsage() {
   od share open-design [--locale <locale>] [--platform <id>] [--json]
   od share url --url <https-url> [--title <title>] [--text <text>]
                [--copy-text <text>] [--locale <locale>] [--platform <id>] [--json]
+  od share revoke --task <task-id> --workspace <workspace-id> [--json]
 
 Platforms:
   x, linkedin, facebook, reddit, telegram, whatsapp, weibo, line, instagram, xiaohongshu
@@ -6951,6 +6966,23 @@ async function runShare(args) {
     boolean: SHARE_BOOLEAN_FLAGS,
   });
   const base = (await cliDaemonUrl(flags)).replace(/\/$/, '');
+  if (sub === 'revoke') {
+    const taskId = flags.task?.trim();
+    const workspaceId = flags.workspace?.trim();
+    if (!taskId || !workspaceId) {
+      console.error('Usage: od share revoke --task <task-id> --workspace <workspace-id> [--json]');
+      process.exitCode = 2;
+      return;
+    }
+    const response = await fetch(`${base}${hdwTaskShareLinkPath(taskId, workspaceId)}`, { method: 'DELETE' });
+    if (!response.ok) return structuredHttpFailure(response, 'share-link-revoke-failed');
+    const payload: HdwShareLinkRevokeResponse = await response.json();
+    if (payload?.code !== 0 || payload.data?.deleted !== true) {
+      return exitWithStructuredError({ code: 'share-link-revoke-failed', message: payload?.error ?? 'Could not revoke the share link.' });
+    }
+    console.log(flags.json ? JSON.stringify(payload.data) : 'Share link revoked.');
+    return;
+  }
   const positional = positionalArgs(rest, SHARE_STRING_FLAGS);
   const url = flags.url ?? positional[0];
   const body = sub === 'url'
@@ -7009,135 +7041,6 @@ async function runShare(args) {
   }
 }
 
-function printFigmaUsage() {
-  console.log(`Usage:
-  od figma import --project <id> --file <path.fig> [--notes "<text>"]
-                  [--build] [--prompt "<text>" | --prompt-file <path|->] [--json]
-  od figma import --project <id> --figma-url <url> [--notes "<text>"] [--json]
-
-Imports a Figma design into a project. A .fig file is decoded fully offline
-(no Figma account); a Figma URL runs through the od-figma-migration scenario
-(OAuth). Either way it stages a figma/ snapshot the agent reshapes into a
-webpage.
-
-Flags:
-  --project <id>       Target project id (required).
-  --file <path.fig>    Local .fig to decode offline.
-  --figma-url <url>    Figma file URL (https://figma.com/(file|design)/<key>).
-  --notes "<text>"     Design brief folded into the reshape prompt.
-  --build              After import, start a run that builds the webpage.
-  --prompt / --prompt-file   Override the build prompt (file or - for stdin).
-  --daemon-url <url>   HiDesign daemon HTTP base.
-  --workspace <id>     Explicit Workspace id for the bound project.
-  --workspace-member <id>
-                       Explicit Workspace member id for the bound project.
-  --json               Emit raw JSON.`);
-}
-
-async function runFigma(args) {
-  const sub = args.find((a) => !a.startsWith('-'));
-  if (!sub || sub === 'help' || args.includes('--help') || args.includes('-h')) {
-    printFigmaUsage();
-    process.exit(sub ? 0 : 2);
-  }
-  if (sub !== 'import') {
-    console.error(`unknown subcommand: od figma ${sub}`);
-    printFigmaUsage();
-    process.exit(2);
-  }
-  const idx = args.indexOf(sub);
-  const rest = [...args.slice(0, idx), ...args.slice(idx + 1)];
-  const flags = parseFlags(rest, {
-    string: FIGMA_PROJECT_RESOURCE_STRING_FLAGS,
-    boolean: FIGMA_BOOLEAN_FLAGS,
-  });
-  const base = (await cliDaemonUrl(flags)).replace(/\/$/, '');
-  const workspaceHeaders = workspaceHeadersFromExplicitFlags(flags) ?? {};
-
-  if (!flags.project) {
-    console.error('--project <id> is required');
-    process.exit(2);
-  }
-  const file = flags.file;
-  const figmaUrl = flags['figma-url'];
-  if (!file && !figmaUrl) {
-    console.error('one of --file <path.fig> or --figma-url <url> is required');
-    process.exit(2);
-  }
-
-  // Figma URL → the existing migration scenario (OAuth lives in the run
-  // pipeline). Start it through the same /api/runs path `od run start` uses.
-  if (figmaUrl && !file) {
-    const runBody = {
-      projectId: flags.project,
-      pluginId: 'od-figma-migration',
-      pluginInputs: { figmaUrl, ...(flags.notes ? { notes: flags.notes } : {}) },
-    };
-    const runResp = await fetch(`${base}/api/runs`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...workspaceHeaders },
-      body: JSON.stringify(runBody),
-    });
-    const runData = await runResp.json().catch(() => ({}));
-    if (!runResp.ok) {
-      console.error(`POST /api/runs failed: ${runResp.status} ${JSON.stringify(runData)}`);
-      process.exit(1);
-    }
-    if (flags.json) return process.stdout.write(JSON.stringify(runData, null, 2) + '\n');
-    console.log(`[figma] migration run started ${runData.runId}`);
-    return;
-  }
-
-  // Offline .fig path → multipart upload to the import endpoint.
-  let bytes;
-  try {
-    bytes = readFileSync(file);
-  } catch (err) {
-    console.error(`cannot read ${file}: ${err.message}`);
-    process.exit(2);
-  }
-  const form = new FormData();
-  form.append('file', new Blob([bytes]), basename(file));
-  if (flags.notes) form.append('notes', String(flags.notes));
-  const resp = await fetch(`${base}/api/projects/${encodeURIComponent(flags.project)}/figma/import`, {
-    method: 'POST',
-    headers: workspaceHeaders,
-    body: form,
-  });
-  if (!resp.ok) return structuredHttpFailure(resp);
-  const data = await resp.json();
-
-  if (flags.json && !flags.build) {
-    return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
-  }
-  const inv = data.inventory ?? {};
-  if (!flags.json) {
-    console.log(`[figma] imported "${data.label}" → ${data.snapshotDir}/`);
-    console.log(`  ${inv.decoded ? 'decoded' : 'assets-only'}: ${inv.nodeCount} nodes, ${inv.pageCount} pages, ${inv.frameCount} frames, ${inv.componentCount} components`);
-    console.log(`  ${(inv.colors ?? []).length} colors, ${(inv.fonts ?? []).length} fonts, ${inv.assetCount} assets${inv.hasThumbnail ? ', + preview' : ''}`);
-    for (const w of inv.warnings ?? []) console.log(`  ! ${w}`);
-  }
-
-  if (flags.build) {
-    const override = await readPromptFromFlags(flags);
-    const message = override || data.suggestedPrompt;
-    const runResp = await fetch(`${base}/api/runs`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...workspaceHeaders },
-      body: JSON.stringify({ projectId: flags.project, message }),
-    });
-    const runData = await runResp.json().catch(() => ({}));
-    if (!runResp.ok) {
-      console.error(`build run failed: ${runResp.status} ${JSON.stringify(runData)}`);
-      process.exit(1);
-    }
-    if (flags.json) return process.stdout.write(JSON.stringify({ ...data, build: runData }, null, 2) + '\n');
-    console.log(`[figma] build run started ${runData.runId}`);
-  }
-}
-
-// ---------------------------------------------------------------------------
-//
 // Headless surface for the Brands library. This is the dual-track contract:
 // every capability the Brands UI exposes (extract from a URL, list, inspect,
 // delete) is reachable here so an external agent (hermes-agent, openclaw,
@@ -7438,22 +7341,15 @@ async function runProject(args) {
   od project duplicate <id> [--name "<title>"] [--json]
                     Duplicate a project and copy its Design Files.
   od project git pull <id> [--json]
-                    Fetch the task's selected upstream branch.
-  od project git commit <id> --message "<text>" [--json]
-                    Stage and commit task outputs without pushing.
+                    Fetch the linked branch and refresh Git context without
+                    overwriting task files.
+  od project git commit <id> [--message "<text>"] [--all]
+                    [--refresh-context] [--json]
+                    Integrate the linked branch if needed, then commit task
+                    changes without pushing. Without --message, draft the
+                    message from the changes.
   od project git push <id> [--json]
-                    Push the committed task branch without creating a merge request.
-  od project git mr <id> --description "<text>" [--json]
-                    Ensure the task branch is pushed and create a merge request.
-                    Optional: --token-file <path|-> [--save-token].
-  od project git token-status <id> [--json]
-                    Show whether a GitLab token is available without printing it.
-  od project git token-set <id> --token-file <path|-> [--json]
-                    Validate and securely save a GitLab access token.
-  od project git token-clear <id> [--json]
-                    Remove the saved token for this GitLab host.
-  od project git mr-check <id> [--json]
-                    Check whether committed task outputs can be merged.
+                    Push the committed HEAD to the linked branch without force.
   od project git commit-message <id> [--json]
                     Draft a commit message from managed output changes.
   od project import <baseDir> [--name "<title>"]
@@ -7508,17 +7404,15 @@ Common options:
   switch (sub) {
     case 'git': {
       const action = rest[0];
-      const projectId = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS)[0];
+      const projectId = positionalArgs(
+        rest.slice(1),
+        PROJECT_RESOURCE_STRING_FLAGS,
+      )[0];
       const gitActionPaths = {
         pull: 'pull',
         commit: 'commit',
         push: 'push',
-        mr: 'mr',
-        'mr-check': 'mr-check',
         'commit-message': 'commit-message',
-        'token-status': 'mr-token/status',
-        'token-set': 'mr-token',
-        'token-clear': 'mr-token/clear',
       } as const;
       const actionPath = action && Object.hasOwn(gitActionPaths, action)
         ? gitActionPaths[action as keyof typeof gitActionPaths]
@@ -7532,43 +7426,38 @@ Common options:
         || !gitPath
       ) {
         console.error(
-          'Usage: od project git <pull|commit|push|mr|mr-check|commit-message|token-status|token-set|token-clear> <id>'
-          + (action === 'commit' ? ' --message "<text>"' : '')
-          + (action === 'mr' ? ' --description "<text>" [--token-file <path|->] [--save-token]' : '')
-          + (action === 'token-set' ? ' --token-file <path|->' : '')
+          'Usage: od project git <pull|commit|push|commit-message> <id>'
+          + (action === 'commit' ? ' [--message "<text>"] [--all] [--refresh-context]' : '')
           + ' [--json]',
         );
         process.exit(2);
       }
-      if (action === 'commit' && !(typeof flags.message === 'string' && flags.message.trim())) {
-        console.error('Usage: od project git commit <id> --message "<text>" [--json]');
-        process.exit(2);
-      }
-      if (action === 'mr' && !(typeof flags.description === 'string' && flags.description.trim())) {
-        console.error('Usage: od project git mr <id> --description "<text>" [--token-file <path|->] [--json]');
-        process.exit(2);
-      }
-      let token = '';
-      if (action === 'mr' || action === 'token-set') {
-        token = ((await readFileFlagOrStdin(flags['token-file'])) ?? '').trim();
-        if (action === 'token-set' && !token) {
-          console.error('Usage: od project git token-set <id> --token-file <path|-> [--json]');
-          process.exit(2);
+      let commitMessage = typeof flags.message === 'string'
+        ? flags.message.trim()
+        : '';
+      if (action === 'commit' && !commitMessage) {
+        const draft = await postJsonToDaemon(
+          base,
+          `/api/projects/${encodeURIComponent(projectId)}/git/commit-message-draft`,
+          flags.all ? { all: true } : {},
+          workspaceHeaders,
+        );
+        if (typeof draft.content !== 'string' || !draft.content.trim()) {
+          console.error('POST commit-message-draft returned an empty commit message');
+          process.exit(1);
         }
+        commitMessage = draft.content.trim();
       }
       const data = await postJsonToDaemon(
         base,
         gitPath,
         action === 'commit'
-          ? { message: String(flags.message).trim() }
-          : action === 'mr'
-            ? {
-                description: String(flags.description).trim(),
-                ...(token ? { token, saveToken: flags['save-token'] === true } : {}),
-              }
-            : action === 'token-set'
-              ? { token }
-            : {},
+          ? {
+              message: commitMessage,
+              ...(flags.all ? { all: true } : {}),
+              ...(flags['refresh-context'] ? { refreshContext: true } : {}),
+            }
+          : {},
         workspaceHeaders,
       );
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
@@ -7578,26 +7467,8 @@ Common options:
         console.log(`[project] committed ${data.changedFiles} files at ${data.commit}`);
       } else if (action === 'push') {
         console.log(`[project] pushed ${data.branch} at ${data.commit}`);
-      } else if (action === 'mr-check') {
-        console.log(`[project] MR readiness: ${data.state}`);
       } else if (action === 'commit-message') {
         console.log(data.content);
-      } else if (action === 'token-status' || action === 'token-set' || action === 'token-clear') {
-        console.log(
-          data.configured
-            ? `[project] GitLab token configured (${data.source})`
-            : '[project] GitLab token not configured',
-        );
-      } else {
-        const mergeRequestState = data.mergeRequestCreated
-          ? 'created'
-          : data.mergeRequestUrl
-            ? 'already exists'
-            : 'not confirmed';
-        console.log(
-          `[project] MR ${mergeRequestState} `
-          + `${data.branch} -> ${data.selectedBranch}${data.mergeRequestUrl ? `: ${data.mergeRequestUrl}` : ''}`,
-        );
       }
       return;
     }
@@ -8797,8 +8668,10 @@ async function runFiles(args) {
   od files context <taskId> --prompt-file <path|-> [--json]
                                                Acquire, browse or read external Skill knowledge without local paths.
       Acquire JSON: {operation:"acquire",source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",ref:"HEAD"}}
+      Release ZIP and manifest: {operation:"release-pack",id:"<context.id>",path:"releases/latest.json",runId:"<active run>"}
       Browse JSON: {operation:"list",id:"<context.id>",path:"",page:1}
       Read JSON: {operation:"read",id:"<context.id>",path:"manifest.yaml",startLine:1,lineCount:200}
+      Batch JSON: {"operation":"batch","items":[{"operation":"list","path":"examples"},{"operation":"read","path":"README.md","lineCount":20}]}
   od files acquire-dependency <taskId> --prompt-file <path|-> [--json]
                                                Prepare fixed runtime files and return their immutable reference root.
       JSON: {source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",revision:"<40-character commit>"},files:["path/to/runtime.js"]}
@@ -8808,8 +8681,10 @@ async function runFiles(args) {
   od files unbind-dependency <taskId> <id>     Release a binding; keep its staged bytes.
   od files read   <projectId> <relpath>        Stream file bytes to stdout.
   od files preview <taskId> <relpath>          Resolve an authorized preview URL and application transport.
-  od files preview-vue <projectId> <entry.html>
+  od files preview-vue <projectId> <entry.html> [--build]
                                                Compile a Vue preview. Use --json to include source mappings.
+  od files prepare-page <taskId> --prompt-file <path|-> [--json]
+                                               Resolve the source-backed editor for a file or registered preview.
   od files write  <projectId> <relpath> [< stdin]
                                                Write content from stdin.
   od files patch  <projectId> <relpath> --prompt-file <path|->
@@ -8855,6 +8730,9 @@ Common options:
         process.exit(2);
       }
       const request = safeReadJsonFile(flags['prompt-file']);
+      if (request?.operation === 'release-pack' && request.runId === undefined && process.env.OD_DEVTOOLS_CONTEXT) {
+        request.runId = JSON.parse(process.env.OD_DEVTOOLS_CONTEXT).runId;
+      }
       const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/context`, {
         method: 'POST', headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) }, body: JSON.stringify(request),
       });
@@ -8862,7 +8740,7 @@ Common options:
       const result = await response.json();
       // The subcommand dispatcher exits explicitly. Drain long UTF-8 output
       // before it exits, including when this command is piped into a parser.
-      const output = !flags.json && result.operation === 'read' ? result.content + '\n' : JSON.stringify(result, null, 2) + '\n';
+      const output = formatTaskContextOutput(result, Boolean(flags.json));
       await new Promise<void>((resolve, reject) => process.stdout.write(output, error => error ? reject(error) : resolve()));
       return;
     }
@@ -8947,14 +8825,37 @@ Common options:
       for (const f of files) console.log(`${f.size}\t${f.name ?? f.path}`);
       return;
     }
+    case 'prepare-page': {
+      const [taskId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || typeof flags['prompt-file'] !== 'string') {
+        console.error('Usage: od files prepare-page <taskId> --prompt-file <path|-> [--json]');
+        process.exit(2);
+      }
+      const request: import('@open-design/contracts').PagePilotPreparationRequest = safeReadJsonFile(flags['prompt-file']);
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/page-pilot/prepare`, {
+        method: 'POST',
+        headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) },
+        body: JSON.stringify(request),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'page-editor-unavailable');
+      const result: import('@open-design/contracts').PagePilotPreparationResponse = await response.json();
+      const output = flags.json ? JSON.stringify(result, null, 2)
+        : result.kind === 'ready' ? result.document.fileName : result.kind === 'choose-entry' ? result.entries.join('\n') : 'No editable source mapping';
+      await new Promise<void>((resolve, reject) => process.stdout.write(output + '\n', error => error ? reject(error) : resolve()));
+      return;
+    }
     case 'preview-vue': {
       const [id, entry] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
       if (!id || !entry) {
-        console.error('Usage: od files preview-vue <projectId> <entry.html> [--json]');
+        console.error('Usage: od files preview-vue <projectId> <entry.html> [--build] [--json]');
         process.exit(2);
       }
       const query = new URLSearchParams({ file: entry });
-      const resp = await fetch(`${base}/api/projects/${encodeURIComponent(id)}/page-pilot/vue?${query}`, { headers: workspaceHeaders });
+      const url = `${base}/api/projects/${encodeURIComponent(id)}/page-pilot/vue`;
+      const body: import('@open-design/contracts').PagePilotVueBuildRequest = { file: entry };
+      const resp = flags.build
+        ? await fetch(url, { method: 'POST', headers: { ...workspaceHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        : await fetch(`${url}?${query}`, { headers: workspaceHeaders });
       if (!resp.ok) return structuredHttpFailure(resp);
       const data = await resp.json();
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
@@ -10323,31 +10224,6 @@ async function runLibraryList(name, args) {
       console.error(`unknown subcommand: od ${name} ${sub}`);
       process.exit(2);
   }
-}
-
-async function runCommunity(args) {
-  if (args[0] !== 'migrate' || !['plan', 'apply'].includes(args[1]) || args.includes('--help')) {
-    console.log('Usage: od community migrate plan [--json]\n       od community migrate apply --plan-id <id> [--json]\n       od community migrate apply --prompt-file <path|-> [--json]\n       --prompt-file accepts a JSON migration plan containing planId.');
-    process.exit(args.includes('--help') ? 0 : 2);
-  }
-  const flags = parseFlags(args.slice(2), { string: new Set(['daemon-url', 'plan-id', 'prompt-file']), boolean: new Set(['json']) });
-  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
-  let planId = flags['plan-id'];
-  if (args[1] === 'apply') {
-    const input = await readMemoryPromptFile(flags);
-    if (input !== undefined) planId = JSON.parse(input).planId;
-    if (typeof planId !== 'string' || !/^[a-f0-9]{64}$/.test(planId)) {
-      console.error('A valid planId from od community migrate plan is required.');
-      process.exit(2);
-    }
-  }
-  const response = await fetch(`${base}/api/community/resource-migrations`, args[1] === 'plan' ? undefined : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planId }),
-  });
-  if (!response.ok) return structuredHttpFailure(response);
-  const result = await response.json();
-  if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
-  console.log(args[1] === 'plan' ? `${result.readyCount} ready, ${result.blockedCount} blocked\n${JSON.stringify(result.items, null, 2)}\nPlan: ${result.planId}` : `Migrated: ${result.migratedCount}`);
 }
 
 // `od skills` lists; `od skills uninstall <id>` removes a user-installed skill.

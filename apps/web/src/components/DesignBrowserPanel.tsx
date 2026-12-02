@@ -1,5 +1,7 @@
 import { FilterChip, FilterChipCount } from '@open-design/components';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -65,6 +67,7 @@ import {
   type BrowserPageArchiveManifest,
   type BrowserElementSnapshot,
   type BrowserViewportId,
+  type DevelopmentPreviewEditing,
   browserApplyStyleScript,
   browserApplyTextScript,
   browserCommentFilePath,
@@ -84,10 +87,13 @@ import {
 } from './design-browser-storage';
 import { Icon } from './Icon';
 import { BoardComposerPopover } from './BoardComposerPopover';
+import { BrowserAiEditPopover } from './BrowserAiEditPopover';
 import { PreviewDrawOverlay } from './PreviewDrawOverlay';
 import { RemixIcon } from './RemixIcon';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { currentUserDirectoryEntry } from '../collab/useTeamMembers';
+
+const DevelopmentPageEditor = lazy(async () => ({ default: (await import('./DevelopmentPageEditor')).DevelopmentPageEditor }));
 
 export {
   removeDesignBrowserProjectCache,
@@ -198,7 +204,7 @@ type PageBrief = {
   colors?: { value: string; count: number }[];
 };
 
-type BrowserTool = 'comment' | 'inspect' | 'edit';
+type BrowserTool = 'comment' | 'inspect' | 'edit' | 'ai-edit';
 type BrowserSavingAction = 'archive' | 'brief' | 'screenshot';
 type BrowserStatusMessage = string | {
   actionFileName?: string;
@@ -300,6 +306,11 @@ interface DesignBrowserPanelProps {
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onAddImageToChat?: (attachment: ChatAttachment) => void;
   onRequestBrowserUsePrompt?: (prompt: string) => void;
+  developmentPreviewEditing?: DevelopmentPreviewEditing | undefined;
+  projectFilePaths?: ReadonlySet<string> | undefined;
+  browserActive?: boolean;
+  onPageEditExitHandlerChange?: (tabId: string, handler: (() => Promise<boolean>) | null) => void;
+  onPageEditActivityChange?: (tabId: string, active: boolean) => void;
   onPageSnapshotToast?: (event: BrowserPageSnapshotToastEvent) => void;
   sendDisabled?: boolean;
   /** Workspace tab id. When set, this panel registers its live webview in the
@@ -943,6 +954,11 @@ export function DesignBrowserPanel({
   onSendBoardCommentAttachments,
   onAddImageToChat,
   onRequestBrowserUsePrompt,
+  developmentPreviewEditing,
+  projectFilePaths,
+  browserActive = true,
+  onPageEditExitHandlerChange,
+  onPageEditActivityChange,
   onPageSnapshotToast,
   sendDisabled = false,
   browserTabId,
@@ -978,10 +994,23 @@ export function DesignBrowserPanel({
     setViewportState(nextViewport);
   }, [projectId]);
   const [activeTool, setActiveTool] = useState<BrowserTool | null>(null);
+  const [pageEditUrl, setPageEditUrl] = useState<string | null>(null);
+  const pageEditExitRef = useRef<(() => Promise<boolean>) | null>(null);
+  const pageEditing = pageEditUrl !== null;
+  const registerPageEditExit = useCallback((handler: (() => Promise<boolean>) | null) => {
+    pageEditExitRef.current = handler;
+    if (browserTabId) onPageEditExitHandlerChange?.(browserTabId, handler);
+  }, [browserTabId, onPageEditExitHandlerChange]);
+  useEffect(() => {
+    if (!browserTabId || !pageEditing) return;
+    onPageEditActivityChange?.(browserTabId, true);
+    return () => onPageEditActivityChange?.(browserTabId, false);
+  }, [browserTabId, onPageEditActivityChange, pageEditing]);
   const [activeCommentTarget, setActiveCommentTarget] = useState<BrowserElementSnapshot | null>(null);
   const [activePreviewCommentId, setActivePreviewCommentId] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
   const [queuedCommentNotes, setQueuedCommentNotes] = useState<string[]>([]);
+  const [savingComment, setSavingComment] = useState(false);
   const [sendingComment, setSendingComment] = useState(false);
   const [savingDomEdit, setSavingDomEdit] = useState(false);
   const [browserLiveCommentTargets, setBrowserLiveCommentTargets] = useState<Map<string, BrowserElementSnapshot>>(() => new Map());
@@ -1476,6 +1505,9 @@ export function DesignBrowserPanel({
   // URL, so a transient about:blank navigation event can't unmount the webview.
   const isBlank = loadUrl === EMPTY_URL;
   const browserFilePath = isBlank ? browserCommentFilePath(EMPTY_URL) : browserCommentFilePath(currentUrl, resolvedDir);
+  const canUseAiEdit = Boolean(browserActive && !pageEditing && developmentPreviewEditing && !developmentPreviewEditing.disabled && webviewNode && !isBlank && !isLoading);
+  const canOpenPageEditor = Boolean(browserActive && developmentPreviewEditing?.conversationId && !developmentPreviewEditing.disabled && !isBlank && !isLoading && !sendDisabled);
+  const aiEditTargetUrlRef = useRef<string | null>(null);
   const editableProjectHtml = !isBlank && isProjectHtmlBrowserUrl(currentUrl, resolvedDir);
   const browserUseContext = useMemo<BrowserUsePromptContext>(() => ({
     browserFilePath,
@@ -1588,6 +1620,11 @@ export function DesignBrowserPanel({
     void cancelBrowserPicker();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browserFilePath]);
+
+  useEffect(() => {
+    if (activeTool === 'ai-edit' && !canUseAiEdit) clearBrowserTool();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTool, canUseAiEdit]);
 
   async function handleAddressSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -2111,6 +2148,7 @@ export function DesignBrowserPanel({
 
   function clearBrowserTool() {
     void cancelBrowserPicker();
+    aiEditTargetUrlRef.current = null;
     setActiveTool(null);
     setActiveCommentTarget(null);
     setActivePreviewCommentId(null);
@@ -2125,6 +2163,9 @@ export function DesignBrowserPanel({
       return;
     }
     const requestId = pickerRequestIdRef.current + 1;
+    const aiEdit = tool === 'ai-edit';
+    if (aiEdit && !canUseAiEdit) return;
+    aiEditTargetUrlRef.current = null;
     pickerRequestIdRef.current = requestId;
     setActiveTool(tool);
     setActiveCommentTarget(null);
@@ -2134,29 +2175,42 @@ export function DesignBrowserPanel({
     setTextDraft('');
     setDrawOverlayOpen(false);
     setMenuOpen(false);
+    setBrowserUseOpen(false);
     setStatusMessage(
-      tool === 'comment'
+      aiEdit ? null : tool === 'comment'
         ? t('designBrowser.status.clickElementToComment')
         : t('designBrowser.status.clickElementToTune'),
     );
     try {
+      const pageUrl = aiEdit ? safeGetWebviewUrl(webviewNode) : '';
+      if (aiEdit) {
+        const permitted = pageUrl && await developmentPreviewEditing?.canEditPage(pageUrl);
+        if (pickerRequestIdRef.current !== requestId) return;
+        if (!permitted || safeGetWebviewUrl(webviewNode) !== pageUrl) {
+          setActiveTool(null);
+          setStatusMessage(t('designBrowser.aiEdit.unavailable'));
+          return;
+        }
+      }
       await webviewNode.executeJavaScript(BROWSER_CANCEL_PICKER_SCRIPT, true);
+      if (pickerRequestIdRef.current !== requestId) return;
       const result = await webviewNode.executeJavaScript<unknown>(
-        browserElementPickerScript(browserFilePath),
+        browserElementPickerScript(browserFilePath, pageUrl || undefined),
         true,
       );
       if (pickerRequestIdRef.current !== requestId) return;
       const snapshot = browserSnapshotFromUnknown(result, browserFilePath);
       if (!snapshot) {
-        setStatusMessage(t('designBrowser.status.noElementSelected'));
+        if (!aiEdit) setStatusMessage(t('designBrowser.status.noElementSelected'));
         setActiveTool(null);
         return;
       }
+      if (aiEdit) aiEditTargetUrlRef.current = pageUrl;
       setActiveCommentTarget(snapshot);
       setTextDraft(snapshot.text);
       setActiveTool(tool);
       setStatusMessage(
-        tool === 'comment'
+        aiEdit ? null : tool === 'comment'
           ? t('designBrowser.status.addBrowserComment')
           : editableProjectHtml
             ? t('designBrowser.status.tuneElementThenSaveHtml')
@@ -2164,7 +2218,7 @@ export function DesignBrowserPanel({
       );
     } catch (error) {
       if (pickerRequestIdRef.current !== requestId) return;
-      setStatusMessage(error instanceof Error ? error.message : t('designBrowser.status.pickerFailed'));
+      setStatusMessage(aiEdit ? t('designBrowser.aiEdit.unavailable') : error instanceof Error ? error.message : t('designBrowser.status.pickerFailed'));
       setActiveTool(null);
     }
   }
@@ -2175,6 +2229,37 @@ export function DesignBrowserPanel({
       return;
     }
     void pickBrowserElement(tool);
+  }
+
+  async function sendAiEdit(instruction: string) {
+    if (!canUseAiEdit || !developmentPreviewEditing || !webviewNode || !activeCommentTarget) return false;
+    const url = safeGetWebviewUrl(webviewNode);
+    if (!url || url !== aiEditTargetUrlRef.current) return false;
+    const requestId = pickerRequestIdRef.current;
+    const sent = await developmentPreviewEditing.send(url, activeCommentTarget, instruction);
+    if (sent && pickerRequestIdRef.current === requestId) {
+      clearBrowserTool();
+      setStatusMessage(t('designBrowser.aiEdit.sent'));
+    }
+    return sent;
+  }
+
+  function togglePageEditor() {
+    if (pageEditing) {
+      if (pageEditExitRef.current) void pageEditExitRef.current();
+      else setPageEditUrl(null);
+      return;
+    }
+    if (!canOpenPageEditor) return;
+    const url = webviewNode ? safeGetWebviewUrl(webviewNode) : currentUrl;
+    if (!isHttpLikeUrl(url)) return;
+    clearBrowserTool();
+    setDrawOverlayOpen(false);
+    setMenuOpen(false);
+    setBrowserUseOpen(false);
+    setSuggestionsOpen(false);
+    setStatusMessage(null);
+    setPageEditUrl(url);
   }
 
   function requestBrowserUsePrompt(action: BrowserUseAction) {
@@ -2269,7 +2354,7 @@ export function DesignBrowserPanel({
     }
     const note = commentDraft.trim();
     if (!note) return;
-    setSendingComment(true);
+    setSavingComment(true);
     try {
       const saved = await onSavePreviewComment(
         browserTargetFromSnapshot(activeCommentTarget), note, false, activeSavedComment?.id,
@@ -2281,7 +2366,7 @@ export function DesignBrowserPanel({
         setStatusMessage(t('designBrowser.status.commentSaved'));
       }
     } finally {
-      setSendingComment(false);
+      setSavingComment(false);
     }
   }
 
@@ -2389,6 +2474,7 @@ export function DesignBrowserPanel({
         url: projectRawUrl(projectId, attachment.path, workspaceContext),
         name: attachment.name,
       }))}
+      saving={savingComment}
       sending={sendingComment}
       queueOnSend={sendDisabled && Boolean(onSendBoardCommentAttachments)}
       sendDisabled={!onSendBoardCommentAttachments || (Boolean(activeSavedComment) && sendDisabled)}
@@ -2411,19 +2497,24 @@ export function DesignBrowserPanel({
   const showStatusMessage = Boolean(statusMessage) && !(statusIsPageSnapshot && onPageSnapshotToast);
 
   return (
-    <section className="design-browser" aria-label={t('designBrowser.aria')}>
+    <section className="design-browser" aria-label={t('designBrowser.aria')} onKeyDown={event => {
+      if (event.key === 'Escape' && activeTool === 'ai-edit') {
+        event.preventDefault();
+        clearBrowserTool();
+      }
+    }}>
       <div className="db-chrome" ref={chromeRef}>
         <div className="db-nav">
           <IconTooltipButton
             label={t('designBrowser.goBack')}
-            disabled={!canGoBack}
+            disabled={pageEditing || !canGoBack}
             onClick={() => navigateHistoryBy(-1)}
           >
             <Icon name="chevron-left" size={16} />
           </IconTooltipButton>
           <IconTooltipButton
             label={t('designBrowser.goForward')}
-            disabled={!canGoForward}
+            disabled={pageEditing || !canGoForward}
             onClick={() => navigateHistoryBy(1)}
           >
             <Icon name="chevron-right" size={16} />
@@ -2431,10 +2522,10 @@ export function DesignBrowserPanel({
           <IconTooltipButton
             label={isLoading ? t('designBrowser.stopLoading') : t('designBrowser.reload')}
             className={isLoading ? 'is-spinning' : ''}
-            disabled={isBlank}
+            disabled={pageEditing || isBlank}
             onClick={() => (isLoading ? stopLoading() : reload(false))}
           >
-            <Icon name={isLoading ? 'close' : 'reload'} size={isLoading ? 16 : 15} />
+            <Icon name={isLoading ? 'close' : 'reload'} size={isLoading ? 16 : 16} />
           </IconTooltipButton>
         </div>
         <form className="db-address-form" onSubmit={handleAddressSubmit}>
@@ -2446,6 +2537,7 @@ export function DesignBrowserPanel({
           <div className="db-address-field">
             <input
               ref={addressInputRef}
+              disabled={pageEditing}
               value={shownAddressValue}
               onChange={(event) => {
                 setAddressEditing(true);
@@ -2509,52 +2601,57 @@ export function DesignBrowserPanel({
           ) : null}
         </form>
         <div className="db-actions">
+          {developmentPreviewEditing?.conversationId ? (
+            <IconTooltipButton label={t('pagePilot.title')} aria-pressed={pageEditing}
+              className={pageEditing ? 'is-active' : ''} disabled={!pageEditing && !canOpenPageEditor} onClick={togglePageEditor}>
+              <RemixIcon name="layout-line" size={16} />
+            </IconTooltipButton>
+          ) : null}
+          {desktopHostAvailable && developmentPreviewEditing ? (
+            <IconTooltipButton
+              label={t('designBrowser.aiEdit.title')}
+              aria-pressed={activeTool === 'ai-edit'}
+              className={activeTool === 'ai-edit' ? 'is-active' : ''}
+              disabled={!canUseAiEdit}
+              onClick={() => toggleBrowserTool('ai-edit')}
+            >
+              <Icon name="sparkles" size={16} />
+            </IconTooltipButton>
+          ) : null}
           {desktopHostAvailable ? (
             <IconTooltipButton
               label={t('fileViewer.screenshot')}
               wrapperClassName="db-action-item db-action-secondary db-action-screenshot"
-              disabled={isBlank || screenshotSaving}
+              disabled={pageEditing || isBlank || screenshotSaving}
               onClick={takeScreenshot}
             >
-              <RemixIcon name="screenshot-2-line" size={15} />
+              <RemixIcon name="screenshot-2-line" size={16} />
             </IconTooltipButton>
           ) : null}
-          <IconTooltipButton
-            label={t('browserUse.title')}
-            wrapperClassName="db-action-item db-action-browser-use"
-            className={browserUseOpen ? 'is-active' : ''}
-            onClick={() => {
-              setBrowserUseOpen((open) => !open);
-              setMenuOpen(false);
-              setSuggestionsOpen(false);
-            }}
-          >
-            <Icon name="lightbulb" size={15} />
-          </IconTooltipButton>
           {browserUseOpen ? (
             <BrowserUseMenu onPick={requestBrowserUsePrompt} />
           ) : null}
           <IconTooltipButton
-            label={t('designBrowser.savePageBrief')}
-            wrapperClassName="db-action-item db-action-secondary db-action-save"
-            disabled={isBlank || briefSaving}
-            onClick={savePageBrief}
-          >
-            <Icon name="file-code" size={15} />
-          </IconTooltipButton>
-          <IconTooltipButton
             label={t('designBrowser.menu')}
             wrapperClassName="db-action-item db-action-menu"
+            className={menuOpen ? 'is-active' : ''}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            disabled={pageEditing}
             onClick={() => {
               setMenuOpen((open) => !open);
               setBrowserUseOpen(false);
               setSuggestionsOpen(false);
             }}
           >
-            <Icon name="more-horizontal" size={16} />
+            <Icon name="more-circle" size={16} />
           </IconTooltipButton>
           {menuOpen ? (
             <div className="db-menu" role="menu">
+              <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setBrowserUseOpen(true); }}>
+                <Icon name="lightbulb" size={14} />
+                {t('browserUse.title')}
+              </button>
               <button type="button" role="menuitem" onClick={takeScreenshot} disabled={isBlank || screenshotSaving}>
                 <Icon name="image" size={14} />
                 {t('designBrowser.menu.copyScreenshot')}
@@ -2653,7 +2750,7 @@ export function DesignBrowserPanel({
           sendDisabled={sendDisabled}
           sendDisabledReason={t('chat.annotationSendDisabledReason')}
         >
-          <div className="db-viewport-frame">
+          <div className="db-viewport-frame" style={pageEditing ? { visibility: 'hidden' } : undefined}>
             {isBlank ? (
               <DesignBrowserStart
                 onNavigate={navigateTo}
@@ -2677,6 +2774,9 @@ export function DesignBrowserPanel({
               </div>
             )}
             {commentComposer}
+            {activeTool === 'ai-edit' && activeCommentTarget && canUseAiEdit ? (
+              <BrowserAiEditPopover target={activeCommentTarget} onSend={sendAiEdit} onClose={clearBrowserTool} />
+            ) : null}
             {(activeTool === 'inspect' || activeTool === 'edit') && activeCommentTarget ? (
               <BrowserInspectPanel
                 mode={activeTool}
@@ -2693,12 +2793,26 @@ export function DesignBrowserPanel({
           </div>
           {!isBlank && activeTool && !activeCommentTarget ? (
             <div className="db-tool-hint" role="status">
-              {activeTool === 'comment'
+              {activeTool === 'ai-edit' ? t('designBrowser.aiEdit.pick') : activeTool === 'comment'
                 ? t('designBrowser.status.clickElementToComment')
                 : t('designBrowser.status.clickElementToTune')}
             </div>
           ) : null}
         </PreviewDrawOverlay>
+        {pageEditUrl && developmentPreviewEditing?.conversationId ? <Suspense fallback={<div className="db-status" role="status">{t('fileViewer.loading')}</div>}>
+          <DevelopmentPageEditor key={developmentPreviewEditing.conversationId + ':' + pageEditUrl} projectId={projectId} workspaceContext={workspaceContext} pageUrl={pageEditUrl}
+            conversationId={developmentPreviewEditing.conversationId}
+            filePaths={projectFilePaths} disabled={sendDisabled || developmentPreviewEditing.disabled || !browserActive}
+            canEditPage={developmentPreviewEditing.canEditPage} onExitHandlerChange={registerPageEditExit}
+            onClose={(saved, requiresBuild) => {
+              setPageEditUrl(null);
+              if (saved) {
+                void Promise.resolve().then(onRefreshFiles).catch(() => undefined);
+                if (requiresBuild) setStatusMessage(t('designBrowser.pageEdit.rebuildRequired'));
+                else reload(false);
+              }
+            }} />
+        </Suspense> : null}
       </div>
     </section>
   );
@@ -2762,7 +2876,7 @@ function BrowserUseMenu({
         <small>{t('browserUse.summary', { count: BROWSER_USE_ACTION_TOTAL })}</small>
       </div>
       <label className="db-browser-use-search">
-        <Icon name="search" size={13} />
+        <Icon name="search" size={14} />
         <input
           type="search"
           value={query}
@@ -2787,7 +2901,7 @@ function BrowserUseMenu({
                 className="db-browser-use-action"
                 onClick={() => onPick(action)}
               >
-                <Icon name="sparkles" size={13} />
+                <Icon name="sparkles" size={14} />
                 <span className="db-browser-use-action-copy">
                   <span>{action.label}</span>
                   <small>{t(browserUseActionOutputKey(action))}</small>
@@ -3331,7 +3445,7 @@ function DesignBrowserStart({
         </div>
         <div className="db-reference-search">
           <span className="db-reference-search-icon" aria-hidden>
-            <Icon name="search" size={13} />
+            <Icon name="search" size={14} />
           </span>
           <input
             ref={searchRef}
@@ -3416,7 +3530,7 @@ function DesignBrowserStart({
                     <p>{localizedReferenceSiteDetail(site, t)}</p>
                     <div className="db-reference-actions">
                       <button type="button" onClick={() => openSite(site)}>
-                        <Icon name="globe" size={13} />
+                        <Icon name="globe" size={14} />
                         {t('designBrowser.reference.open')}
                       </button>
                     </div>
@@ -3447,7 +3561,7 @@ function BrowserSiteIcon({
       {cleanUrl && !failed ? (
         <img alt="" src={cleanUrl} onError={() => setFailed(true)} />
       ) : (
-        <Icon name={fallback} size={13} />
+        <Icon name={fallback} size={14} />
       )}
     </span>
   );

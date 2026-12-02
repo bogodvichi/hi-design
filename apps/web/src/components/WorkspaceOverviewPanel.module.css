@@ -1,14 +1,14 @@
 .overview { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; color: var(--text); font-size: 13px; }
 .workspace { display: grid; grid-template-columns: 260px minmax(0, 1fr); flex: 1; min-height: 0; overflow: hidden; border-top: 1px solid var(--border-soft); }
-.sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-right: 1px solid var(--border-soft); }
-.directoryHeader { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; height: 54px; padding-right: 12px; }
+.sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; padding-inline: 12px; border-right: 1px solid var(--border-soft); }
+.directoryHeader { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; height: 54px; }
 .directoryHeader > strong { font-size: 13px; font-weight: 550; }
 .directoryHeader > div { display: flex; gap: 2px; }
 .directoryHeader button { width: 28px; height: 28px; }
-.search { position: relative; flex-shrink: 0; margin: 0 12px 12px 0; }
+.search { position: relative; flex-shrink: 0; margin-bottom: 12px; }
 .search > svg { position: absolute; left: 10px; top: 9px; color: var(--text-faint); pointer-events: none; }
 .search > input { width: 100%; height: 34px; min-height: 34px; padding-left: 32px; border-radius: 6px; background: transparent; font-size: 12px; }
-.tree { flex: 1; min-height: 0; overflow-y: auto; padding-right: 8px; }
+.tree { flex: 1; min-height: 0; overflow-y: auto; }
 .tree [data-tree-row] { position: relative; gap: 4px; min-height: 36px; padding-block: 0; cursor: default; }
 .tree [aria-selected='false'] > [data-tree-row]:hover:not([data-drop-target='true']) { background: color-mix(in srgb, var(--bg-subtle) 60%, transparent); }
 .tree [data-tree-row] button { cursor: default; }
@@ -28,7 +28,7 @@
 .updated, .unavailable { display: inline-flex; align-items: center; flex-shrink: 0; padding: 2px 6px; border-radius: 5px; font-size: 10px; line-height: 1.6; white-space: nowrap; }
 .updated { color: #3a8c54; background: color-mix(in srgb, #65bd7e 17%, var(--bg)); }
 .unavailable { color: var(--text-muted); background: var(--bg-subtle); }
-.directoryFooter { position: relative; flex-shrink: 0; padding: 18px 12px 12px 0; color: var(--text-faint); font-size: 11px; }
+.directoryFooter { position: relative; flex-shrink: 0; padding-block: 18px 12px; color: var(--text-faint); font-size: 11px; }
 .preview { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .previewHeader { position: relative; flex-shrink: 0; min-height: 85px; padding: 18px 84px 16px 22px; border-bottom: 1px solid var(--border-soft); }
 .previewHeading { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
@@ -37,7 +37,7 @@
 .metadataEntry { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px; max-width: 100%; overflow-wrap: anywhere; }
 .metadataLabel { color: var(--text-muted); font-weight: 500; }
 .metadata .metadataLink, .metadata .metadataLink:hover:not(:disabled), .metadata .metadataLink:focus-visible, .metadata .metadataLink:active:not(:disabled) { max-width: 100%; height: auto; min-height: 20px; padding: 0; border: 0; outline: none; background: transparent; box-shadow: none; transform: none; color: var(--blue); font-size: 12px; font-weight: 400; text-align: left; white-space: normal; text-decoration: none; cursor: default; }
-.previewActions { position: absolute; right: 0; top: 16px; display: flex; align-items: center; gap: 4px; }
+.previewActions { position: absolute; right: 12px; top: 16px; display: flex; align-items: center; gap: 4px; }
 .stage { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--bg); }
 .livePreview:not([hidden]) { display: contents; }
 .commentViewer { position: absolute; inset: 0; display: flex; }
@@ -90,7 +90,6 @@
 .sourceDetails { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .sourceDetails strong { color: var(--text); font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 .sourceDetails small { color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
-.confirmText { margin: 0; font-size: 13px; line-height: 1.8; }
 .error { margin: 0; color: var(--red, #d74a49); font-size: 12px; }
 @media (hover: none) { .tree .more { opacity: 1; } }
 @media (max-width: 900px) { .workspace { grid-template-columns: 220px minmax(0, 1fr); } .previewHeader { padding-left: 16px; } .document { padding: 26px; } }

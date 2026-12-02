@@ -159,7 +159,17 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.queryByRole('button', { name: 'All files' })).toBeNull();
     expect(screen.queryByText('Runtime resources')).toBeNull();
     clickTab('cat:code');
-    expect(screen.getByText('app/main.js')).toBeTruthy();
+    expect(screen.getByText('app/main')).toBeTruthy();
+  });
+
+  it("groups Vue components in a dedicated Vue category", () => {
+    renderPanel([
+      file({ name: 'src/App.vue', kind: 'vue', mime: 'text/x-vue; charset=utf-8' }),
+    ]);
+
+    expect(tabLabels().join(' ')).toContain('Vue');
+    clickTab('cat:vue');
+    expect(screen.getByText('src/App')).toBeTruthy();
   });
 
   it("does not show grouping, sort, filter, or pagination chrome", () => {
@@ -351,8 +361,8 @@ describe("DesignFilesPanel selection", () => {
     );
 
     expect(
-      container.querySelector('[data-testid="design-files-batch-bar"]'),
-    ).toBeTruthy();
+      screen.getByTestId("design-files-batch-bar").querySelector(".df-batch-count"),
+    ).toHaveTextContent(/^2 selected$/);
 
     fireEvent.click(
       container.querySelector('[data-testid="design-files-batch-delete"]')!,
@@ -558,13 +568,41 @@ describe("DesignFilesPanel selection", () => {
 
   // The card's name button is the inline-rename entry point for editors, and
   // stays a plain open target for read-only viewers (who have no rename path).
-  it("starts an inline rename from the card name for editors", () => {
-    const files = generateFiles(1);
-    const { container, onOpenFile } = renderPanel(files);
+  it("shows and edits the page name without the extension, then saves with the original format", async () => {
+    const onRenameFile = vi.fn(async (_from: string, to: string) => file({ name: to }));
+    const { container, onOpenFile } = renderPanel([file({ name: "corporate-website.html" })], { onRenameFile });
 
-    fireEvent.click(container.querySelector(".df-card-name-btn")!);
-    expect(container.querySelector(".df-rename-input")).toBeTruthy();
+    const name = container.querySelector(".df-card-name")!;
+    expect(name.textContent).toBe("corporate-website");
+    expect(name.getAttribute("title")).toBe("corporate-website.html");
+    fireEvent.click(name);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    expect(input.value).toBe("corporate-website");
     expect(onOpenFile).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "corporate.v2.png" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onRenameFile).toHaveBeenCalledWith("corporate-website.html", "corporate.v2.png.html");
+    await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+  });
+
+  it.each([
+    ["design.v2/cover.sketch.json", "cover", "Cover.v3.SKETCH.JSON", "design.v2/Cover.v3.sketch.json", "sketch"],
+    ["design.v2/README", "README", "NOTES", "design.v2/NOTES", "text"],
+    ["design.v2/.gitignore", ".gitignore", "ignore", "design.v2/ignore", "text"],
+    ["design.v2/cover.png", "cover", "Cover", "design.v2/Cover.png", "image"],
+  ] as const)("renames %s from the file menu without changing its folder or format", async (from, baseName, draft, to, kind) => {
+    const onRenameFile = vi.fn(async (_from: string, name: string) => file({ name, kind }));
+    renderPanel([file({ name: from, kind })], { onRenameFile });
+    clickTab(`cat:${kind}`);
+
+    fireEvent.click(screen.getByTestId(`design-file-menu-${from}`));
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    expect(input.value).toBe(baseName);
+    fireEvent.change(input, { target: { value: draft } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onRenameFile).toHaveBeenCalledWith(from, to);
+    await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
   });
 
   it("opens instead of renaming from the card name for read-only viewers", () => {
@@ -771,7 +809,7 @@ describe("DesignFilesPanel directory navigation", () => {
 
     clickTab("cat:text");
     const fileRow = screen.getByTestId("design-file-row-assets/notes.txt");
-    expect(fileRow.querySelector(".df-row-name")?.textContent).toBe("notes.txt");
+    expect(fileRow.querySelector(".df-row-name")?.textContent).toBe("notes");
     expect(fileRow.querySelector(".df-row-name")?.textContent).not.toContain(
       "assets/",
     );
@@ -1032,7 +1070,7 @@ describe("DesignFilesPanel pending sync (downloadPending)", () => {
 
     const row = screen.getByTestId("design-file-row-notes.txt");
     expect(row.className).not.toContain("df-row-pending");
-    expect(row.querySelector(".df-row-name")?.textContent).toBe("notes.txt");
+    expect(row.querySelector(".df-row-name")?.textContent).toBe("notes");
     expect(row.querySelector(".skeleton-block")).toBeNull();
 
     fireEvent.click(row.querySelector(".df-row-name-btn")!);
@@ -1047,7 +1085,7 @@ describe("DesignFilesPanel pending sync (downloadPending)", () => {
 
     const card = screen.getByTestId("design-file-row-page.html");
     expect(card.className).not.toContain("df-card-pending");
-    expect(card.textContent).toContain("page.html");
+    expect(card.querySelector(".df-card-name")?.textContent).toBe("page");
     const openButton = card.querySelector<HTMLButtonElement>(".df-card-thumb");
     expect(openButton).toBeTruthy();
     fireEvent.click(openButton!);
@@ -1110,7 +1148,7 @@ describe("DesignFilesPanel pending sync (downloadPending)", () => {
         downloadPending
       />,
     );
-    expect(screen.getByText("version-one.txt")).toBeTruthy();
+    expect(screen.getByText("version-one")).toBeTruthy();
     expect(document.querySelector(".skeleton-block")).toBeNull();
 
     rerender(
@@ -1121,7 +1159,7 @@ describe("DesignFilesPanel pending sync (downloadPending)", () => {
       />,
     );
     expect(screen.queryByText("version-one.txt")).toBeNull();
-    expect(screen.getByText("version-two.txt")).toBeTruthy();
+    expect(screen.getByText("version-two")).toBeTruthy();
     expect(document.querySelector(".skeleton-block")).toBeNull();
   });
 });

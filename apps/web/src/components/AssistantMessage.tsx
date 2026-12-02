@@ -1,6 +1,8 @@
 import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Button } from "@open-design/components";
 import { TodoCard, ToolCard, TOOL_CATEGORY_ICON, summarizeToolActivity } from "./ToolCard";
 import { ChatDisclosure } from "./ChatDisclosure";
+import questionFormStyles from "./QuestionForm.module.css";
 import { FileOpsSummary } from "./FileOpsSummary";
 import {
   renderMarkdown,
@@ -54,6 +56,7 @@ import {
   type OdCard,
   type OdCardBrandBrowserAssist,
   type RunContextSelection,
+  type ToolLoopWarning,
   type WorkspaceContextItem,
 } from "@open-design/contracts";
 import { OdCardView, type BrandBrowserAssistConfirm } from "./OdCard";
@@ -81,6 +84,8 @@ import { UserActionCard } from "./UserActionCard";
 import { NextStepActions, type NextStepActionsVariant } from "./NextStepActions";
 import type { DesignToolboxActionId } from "../runtime/design-toolbox";
 import { MessageCopyButton } from "./MessageCopyButton";
+import { FeedbackDialog } from "./feedback/FeedbackDialog";
+import { notifyToast } from "./toast-context";
 import { useI18n, useT } from "../i18n";
 import { completionTime } from "../utils/chatTime";
 import { deriveFileOps, type FileOpEntry } from "../runtime/file-ops";
@@ -124,7 +129,6 @@ export type QuestionFormSubmitHandler = (
   sourceAssistantMessageId?: string,
 ) => boolean | void | Promise<boolean | void>;
 
-const DISCORD_INVITE_URL = "https://discord.gg/mHAjSMV6gz";
 const viewedInlineQuestionForms = new Set<string>();
 const QUESTION_FORM_DRAFT_STORAGE_PREFIX = "open-design:question-form-draft:";
 
@@ -316,7 +320,7 @@ function SkillPluginCandidateCard({
             disabled={disabled}
             onClick={() => void share("contribute-open-design")}
           >
-            <Icon name={busy === "contribute" ? "spinner" : "share"} size={13} />
+            <Icon name={busy === "contribute" ? "spinner" : "share"} size={14} />
             <span>{busy === "contribute" ? "Starting..." : t("skillPluginCandidate.contributeToMain")}</span>
           </button>
         }
@@ -329,7 +333,7 @@ function SkillPluginCandidateCard({
               disabled={disabled}
               onClick={() => void createDraft()}
             >
-              <Icon name={busy === "draft" ? "spinner" : "plus"} size={13} />
+              <Icon name={busy === "draft" ? "spinner" : "plus"} size={14} />
               <span>{busy === "draft" ? "Creating..." : t("skillPluginCandidate.createForMe")}</span>
             </button>
           </div>
@@ -392,6 +396,11 @@ interface Props {
   // top-level error card; that message's per-message error pill is suppressed
   // to avoid duplication. Other messages keep their error pill.
   errorCardOwnerId?: string | null;
+  // Permission-denied turns are not run failures: the CLI settled with
+  // narration but could not perform its tool call. The parent controls whether
+  // the local-CLI project should surface the BYOK OpenCode recovery hint.
+  showPermissionRecoveryHint?: boolean;
+  onUseByokForPermissionRecovery?: (failedAssistant: ChatMessage) => void;
   // The user message that immediately follows this assistant turn, if any.
   // Structured form replies are parsed back into the inline answered summary.
   nextUserContent?: string;
@@ -457,6 +466,7 @@ const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
   'showRole',
   'isLast',
   'errorCardOwnerId',
+  'showPermissionRecoveryHint',
   'nextUserContent',
   'questionFormSubmitDisabled',
   'forking',
@@ -529,6 +539,8 @@ function AssistantMessageImpl({
   showRole = true,
   isLast,
   errorCardOwnerId = null,
+  showPermissionRecoveryHint = false,
+  onUseByokForPermissionRecovery,
   nextUserContent,
   onSubmitQuestionForm,
   questionFormSubmitDisabled = false,
@@ -764,6 +776,8 @@ function AssistantMessageImpl({
       (latestFileWriteFailed(events) || latestToolPermissionDenied(events)),
     [streaming, message.runStatus, message.endedAt, message.strategyTaskDelivered, message.resultDeliveryState, events],
   );
+  const toolPermissionIncomplete =
+    fileWriteIncomplete && latestToolPermissionDenied(events);
   const isBrandBrowserAssistMessage =
     isBrandExtractionNextStepVariant(nextStepVariant) &&
     (message.content.includes('<od-card type="brand-browser-assist"') ||
@@ -886,7 +900,7 @@ function AssistantMessageImpl({
       : message.runStatus === "failed" || (!message.runStatus && events.some((e) => e.kind === "status" && e.label === "error"))
         ? t("critiqueTheater.failedHeading")
         : fileWriteIncomplete
-          ? t(latestToolPermissionDenied(events) ? "assistant.permissionIncompleteLabel" : "assistant.fileWriteIncompleteLabel")
+          ? t(toolPermissionIncomplete ? "assistant.permissionIncompleteLabel" : "assistant.fileWriteIncompleteLabel")
           : hasResultDeliveryFailure
             ? t("critiqueTheater.failedHeading")
             : hasEmptyResponse
@@ -950,12 +964,12 @@ function AssistantMessageImpl({
       <div className="assistant-flow">
         {taskActivity || streaming ? (
           <TaskActivityCard
+            key={message.id}
             entries={taskActivity?.entries ?? []}
             trailingBlockKind={taskActivity?.trailingBlockKind}
             runStreaming={streaming}
             runSucceeded={runSucceeded}
-            terminalRunSucceeded={message.runStatus === "succeeded"}
-            runCanceled={message.runStatus === "canceled"}
+            runStatus={message.runStatus}
             runIncomplete={fileWriteIncomplete}
             runFailed={
               !streaming &&
@@ -972,6 +986,20 @@ function AssistantMessageImpl({
             onThinkingLinkClick={thinkingLinkClick}
             renderNarration={renderProse}
           />
+        ) : null}
+        {toolPermissionIncomplete && showPermissionRecoveryHint ? (
+          <div className={styles.permissionRecoveryNotice} role="status">
+            <span>{t("assistant.permissionIncompleteByokHint")}</span>
+            {onUseByokForPermissionRecovery ? (
+              <button
+                type="button"
+                className={styles.permissionRecoveryAction}
+              onClick={() => onUseByokForPermissionRecovery?.(message)}
+              >
+                {t("assistant.permissionIncompleteUseByok")}
+              </button>
+            ) : null}
+          </div>
         ) : null}
         {contentBlocks.map((b, i) => {
           if (b.kind === "text") return renderProse(b.text, streaming && i === lastTextBlockIndex, i);
@@ -1685,7 +1713,7 @@ function AssistantForkButton({
       aria-label={label}
       title={label}
     >
-      <Icon name={disabled ? "spinner" : "fork"} size={13} />
+      <Icon name={disabled ? "spinner" : "fork"} size={14} />
     </button>
   );
 }
@@ -1726,6 +1754,8 @@ function AssistantFeedback({
   const [burstKey, setBurstKey] = useState(0);
   const [reasonRating, setReasonRating] =
     useState<ChatMessageFeedbackRating | null>(null);
+  const [feedbackDialogOpen, setFeedbackDialogOpen] = useState(false);
+  const hikkeTriggerRef = useRef<HTMLButtonElement>(null);
   const reasonsRef = useRef<HTMLDivElement | null>(null);
   const [draftReasonCodes, setDraftReasonCodes] = useState<
     Set<ChatMessageFeedbackReasonCode>
@@ -1964,6 +1994,13 @@ function AssistantFeedback({
     ? feedbackReasonOptions(reasonRating, t, hasDesignSystemContext)
     : [];
   const reasonEmoji = reasonRating === "positive" ? "😊" : "😔";
+  const [feedbackNoteBefore, feedbackNoteAfter] = reasonRating
+    ? t("assistant.feedbackHikkeNote").split("{hikke}")
+    : [];
+  const closeFeedbackDialog = () => {
+    setFeedbackDialogOpen(false);
+    hikkeTriggerRef.current?.focus();
+  };
   const showOtherInput = draftReasonCodes.has("other");
   const canSubmit =
     draftReasonCodes.size > 0 || (showOtherInput && customReason.trim().length > 0);
@@ -1985,7 +2022,7 @@ function AssistantFeedback({
         title={t("assistant.feedbackPositive")}
         onClick={() => toggleFeedback("positive")}
       >
-        <Icon name="thumbs-up" size={13} />
+        <Icon name="thumbs-up" size={14} />
         {burstKey > 0 ? (
           <span
             key={burstKey}
@@ -2013,7 +2050,7 @@ function AssistantFeedback({
         title={t("assistant.feedbackNegative")}
         onClick={() => toggleFeedback("negative")}
       >
-        <Icon name="thumbs-down" size={13} />
+        <Icon name="thumbs-down" size={14} />
       </button>
     </span>
   );
@@ -2053,29 +2090,20 @@ function AssistantFeedback({
               onChange={(event) => setCustomReason(event.target.value)}
             />
           ) : null}
-          {reasonRating === "positive" ? (
-            <p className="assistant-feedback-discord-note">
-              Share what you made with the{" "}
-              <a
-                href={DISCORD_INVITE_URL}
-                data-testid="assistant-feedback-discord-positive"
-              >
-                Discord
-              </a>{" "}
-              community, or drop a screenshot and tell us what worked well.
-            </p>
-          ) : (
-            <p className="assistant-feedback-discord-note">
-              Share more context in{" "}
-              <a
-                href={DISCORD_INVITE_URL}
-                data-testid="assistant-feedback-discord-negative"
-              >
-                Discord
-              </a>{" "}
-              so the team can understand what went wrong and follow up directly.
-            </p>
-          )}
+          <p className={styles.feedbackNote}>
+            {feedbackNoteBefore}
+            <Button
+              ref={hikkeTriggerRef}
+              variant="link-text"
+              className={styles.feedbackNoteLink}
+              aria-haspopup="dialog"
+              aria-expanded={feedbackDialogOpen}
+              onClick={() => setFeedbackDialogOpen(true)}
+            >
+              {t("assistant.feedbackHikkeName")}
+            </Button>
+            {feedbackNoteAfter}
+          </p>
           <div className="assistant-feedback-actions">
             <button
               type="button"
@@ -2087,6 +2115,16 @@ function AssistantFeedback({
             </button>
           </div>
         </div>
+      ) : null}
+      {feedbackDialogOpen ? (
+        <FeedbackDialog
+          dialogTitle={t("assistant.feedbackIssueTitle")}
+          onClose={closeFeedbackDialog}
+          onSuccess={() => {
+            closeFeedbackDialog();
+            notifyToast({ message: t("assistant.feedbackIssueSubmitted"), tone: "success" });
+          }}
+        />
       ) : null}
     </div>
   );
@@ -2249,7 +2287,7 @@ function PluginActionPanel({
     <div className="plugin-action-panel" aria-label="Plugin next actions">
       <div className="plugin-action-panel__head">
         <span className="plugin-action-panel__icon" aria-hidden>
-          <Icon name="sparkles" size={15} />
+          <Icon name="sparkles" size={16} />
         </span>
         <div>
           <div className="plugin-action-panel__title">{t('feedback.pluginReady')}</div>
@@ -2286,7 +2324,7 @@ function PluginActionPanel({
                 >
                   <Icon
                     name={actionBusy && busyKey === `install:${folder.path}` ? "spinner" : "plus"}
-                    size={13}
+                    size={14}
                   />
                   <span>
                     {actionBusy && busyKey === `install:${folder.path}` ? "Sending..." : "Add to My plugins"}
@@ -2301,7 +2339,7 @@ function PluginActionPanel({
                 >
                   <Icon
                     name={actionBusy && busyKey === `publish:${folder.path}` ? "spinner" : "github"}
-                    size={13}
+                    size={14}
                   />
                   <span>
                     {actionBusy && busyKey === `publish:${folder.path}` ? "Sending..." : "Publish repo"}
@@ -2316,7 +2354,7 @@ function PluginActionPanel({
                 >
                   <Icon
                     name={actionBusy && busyKey === `contribute:${folder.path}` ? "spinner" : "share"}
-                    size={13}
+                    size={14}
                   />
                   <span>
                     {actionBusy && busyKey === `contribute:${folder.path}`
@@ -2331,7 +2369,7 @@ function PluginActionPanel({
                     data-testid={`assistant-plugin-open-manifest-${folder.path}`}
                     onClick={() => onRequestOpenFile(folder.manifestPath)}
                   >
-                    <Icon name="file-code" size={13} />
+                    <Icon name="file-code" size={14} />
                     <span>{t('feedback.openManifest')}</span>
                   </button>
                 ) : null}
@@ -2354,7 +2392,7 @@ function kindIconName(
   if (kind === "html") return "file-code";
   if (kind === "image") return "image";
   if (kind === "sketch") return "pencil";
-  if (kind === "code") return "file-code";
+  if (kind === "code" || kind === "vue") return "file-code";
   return "file";
 }
 
@@ -2995,7 +3033,7 @@ function FormBlock({
   if (submittedFromHistory) {
     return (
       <div
-        className="question-form-summary"
+        className={`question-form-summary ${questionFormStyles.summary}`}
         data-testid="question-form-summary"
         data-form-id={form.id}
         data-message-id={assistantMessageId}
@@ -3024,8 +3062,10 @@ function FormBlock({
                 <div className="question-form-summary-items">
                   {submittedSummary.items.map((item) => (
                     <span key={item.label} className="question-form-summary-item">
-                      <span>{item.label}</span>
-                      <strong>{item.value}</strong>
+                      <span className={questionFormStyles.summaryText} title={`${item.label} ${item.value}`}>
+                        <span className={questionFormStyles.summaryQuestion}>{item.label}</span>{" "}
+                        <strong className={questionFormStyles.summaryAnswer}>{item.value}</strong>
+                      </span>
                     </span>
                   ))}
                 </div>
@@ -3166,7 +3206,7 @@ function clearInlineQuestionFormDraft(formKey: string | null): void {
 
 function QuestionFormLoading() {
   return (
-    <div className="question-form question-form-loading" aria-hidden data-testid="question-form-loading">
+    <div className={`question-form question-form-loading ${questionFormStyles.form}`} aria-hidden data-testid="question-form-loading">
       <div className="question-form-head">
         <span className="question-form-icon">?</span>
         <div className="question-form-loading-lines">
@@ -3236,7 +3276,7 @@ function SystemReminderBlock({
           {!open && trimmed.length > preview.length ? "…" : ""}
         </span>
         <span className="system-reminder-chev">
-          <Icon name={open ? "chevron-down" : "chevron-right"} size={11} />
+          <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
         </span>
       </button>
       {open ? <pre className="system-reminder-body">{trimmed}</pre> : null}
@@ -3289,7 +3329,7 @@ function ThinkingBlock({
           {label}
         </span>
         <span className="thinking-chev">
-          <Icon name={open ? "chevron-down" : "chevron-right"} size={11} />
+          <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
         </span>
       </button>
       <ChatDisclosure open={open}>
@@ -3306,9 +3346,35 @@ function StatusPill({
   label: string;
   detail?: string | undefined;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const variant =
     label === "error" ? "error" : label === "warning" ? "warning" : undefined;
   const displayLabel = label === "context_compaction" ? "compacting context" : label;
+  if (variant === "warning") {
+    const accessibleLabel = detail?.trim() ? `${displayLabel}: ${detail}` : displayLabel;
+    return (
+      <div
+        className={`status-pill is-warning ${styles.warningStatusPill}`}
+        data-status={label}
+        data-expanded={expanded ? "true" : undefined}
+      >
+        <button
+          type="button"
+          className={styles.warningStatusToggle}
+          aria-expanded={expanded}
+          aria-label={accessibleLabel}
+          title={accessibleLabel}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <Icon name="alert-triangle" size={14} />
+          {expanded ? <span className="status-label">{displayLabel}</span> : null}
+        </button>
+        {expanded && detail ? (
+          <span className="status-detail">{renderStatusDetail(detail)}</span>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <div
       className={`status-pill ${styles.framedRegion} ${styles.statusPill}${variant ? ` is-${variant}` : ""}`}
@@ -3671,7 +3737,7 @@ function ToolGroupCard({
           {summary.label}
         </span>
         <span className="chev" aria-hidden>
-          <Icon name={open ? "chevron-down" : "chevron-right"} size={11} />
+          <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
         </span>
       </button>
       <ChatDisclosure open={open}>
@@ -3705,8 +3771,7 @@ function TaskActivityCard({
   trailingBlockKind,
   runStreaming,
   runSucceeded,
-  terminalRunSucceeded,
-  runCanceled,
+  runStatus,
   runIncomplete,
   runFailed,
   startedAt,
@@ -3722,8 +3787,7 @@ function TaskActivityCard({
   trailingBlockKind: Block["kind"] | undefined;
   runStreaming: boolean;
   runSucceeded: boolean;
-  terminalRunSucceeded: boolean;
-  runCanceled: boolean;
+  runStatus: ChatMessage["runStatus"];
   runIncomplete: boolean;
   runFailed: boolean;
   startedAt: number | undefined;
@@ -3752,8 +3816,10 @@ function TaskActivityCard({
   );
   const steps = groupTaskActivity(visibleEntries);
   const currentEntry = visibleEntries.at(-1);
-  const hasActivity = visibleEntries.length > 0;
   const running = runStreaming;
+  const latestUpdate = visibleEntries[lastMatchingIndex(visibleEntries, (entry) => entry.kind === "tool-loop" || entry.kind === "text")];
+  const previewWarning = running && latestUpdate?.kind === "tool-loop" ? latestUpdate.warning : undefined;
+  const hasActivity = visibleEntries.length > 0;
   let previewNarration: Extract<TaskActivityEntry, { kind: "text" }> | undefined;
   let previewActions: TaskActivityAction[] | undefined;
   if (running && !open) {
@@ -3773,10 +3839,11 @@ function TaskActivityCard({
     }
   }
   const showNarrationCursor = running && trailingBlockKind === "text";
+  const runCanceled = runStatus === "canceled";
   const hasError =
     !runStreaming &&
     (runFailed ||
-      (!terminalRunSucceeded &&
+      (runStatus !== "succeeded" &&
         settledItems.some(
           (item) => item.result?.isError || (!item.result && !runSucceeded),
         )));
@@ -3811,6 +3878,9 @@ function TaskActivityCard({
     if (row.kind === "context_compaction") {
       return <ContextCompactionRow key={row.id} entry={row} streaming={runStreaming} onLinkClick={onThinkingLinkClick} />;
     }
+    if (row.kind === "tool-loop") {
+      return <TaskActivityNotice key={`tool-loop-${index}`} warning={row.warning} stopped={!running && runStatus === "failed"} />;
+    }
     return (
       <ThinkingBlock
         key={`thinking-${index}`}
@@ -3841,7 +3911,7 @@ function TaskActivityCard({
           <TaskActivityElapsed streaming={runStreaming} startedAt={startedAt} endedAt={endedAt} durationMs={durationMs} />
           {hasActivity ? (
             <span className="chev" aria-hidden>
-              <Icon name="chevron-down" size={13} />
+              <Icon name="chevron-down" size={14} />
             </span>
           ) : null}
         </button>
@@ -3870,9 +3940,10 @@ function TaskActivityCard({
   return (
     <>
       {activity}
-      {previewNarration || previewActions ? (
+      {running && !open && (previewNarration || previewActions || previewWarning) ? (
         <div className={styles.activityPreview} data-testid="task-activity-preview">
-          {previewNarration ? (
+          {previewWarning ? <TaskActivityNotice warning={previewWarning} stopped={false} /> : null}
+          {previewNarration && !previewWarning ? (
             <div className={styles.activityNarration}>
               {renderNarration(previewNarration.text, showNarrationCursor && previewNarration === currentEntry)}
             </div>
@@ -3881,6 +3952,21 @@ function TaskActivityCard({
         </div>
       ) : null}
     </>
+  );
+}
+
+function TaskActivityNotice({ warning, stopped }: { warning: ToolLoopWarning; stopped: boolean }) {
+  const t = useT();
+  const text = warning.action === "halt" && stopped ? t("chat.execution.toolLoop.stopped")
+    : t(warning.reason === "consecutive-errors" ? "chat.execution.toolLoop.consecutive" : "chat.execution.toolLoop.repeated", {
+      count: warning.count,
+      action: t(summarizeToolActivity(warning.toolName).labels[0]!),
+    });
+  return (
+    <div className={styles.activityNotice} role="status">
+      <Icon name="alert-triangle" size={14} />
+      <span>{text}</span>
+    </div>
   );
 }
 
@@ -4091,13 +4177,14 @@ type Block =
       draftPath?: string | null | undefined;
     }
   | { kind: "status"; label: string; detail?: string | undefined }
+  | { kind: "tool-loop"; warning: ToolLoopWarning }
   | { kind: "size_recovery"; limit: "request" | "context" };
 
 type TaskActivityAction = Extract<Block, { kind: "live-tool" }> | { kind: "tool"; item: ToolItem };
 
 type TaskActivityRow =
   | Extract<Block, { kind: "thinking" }>
-  | Extract<Block, { kind: "size_recovery" }>
+  | Extract<Block, { kind: "size_recovery" | "tool-loop" }>
   | ContextCompactionBlock
   | { kind: "actions"; actions: TaskActivityAction[] };
 
@@ -4119,7 +4206,7 @@ function groupTaskActivity(entries: TaskActivityEntry[]) {
     } else if (entry.kind === "context_compaction") {
       step = { narration: null, rows: [] };
       steps.push({ narration: null, rows: [entry] }, step);
-    } else if (entry.kind === "thinking" || entry.kind === "size_recovery") {
+    } else if (entry.kind === "thinking" || entry.kind === "size_recovery" || entry.kind === "tool-loop") {
       step.rows.push(entry);
     } else {
       const previous = step.rows.at(-1);
@@ -4128,6 +4215,17 @@ function groupTaskActivity(entries: TaskActivityEntry[]) {
     }
   }
   return steps;
+}
+
+function isActivityNarration(block: Block): block is Extract<Block, { kind: "text" }> {
+  return block.kind === "text" && !!block.text.trim() && !/<(?:question-form|od-card|artifact)\b/i.test(block.text);
+}
+
+function lastMatchingIndex<T>(values: readonly T[], predicate: (value: T) => boolean): number {
+  for (let index = values.length - 1; index >= 0; index--) {
+    if (predicate(values[index]!)) return index;
+  }
+  return -1;
 }
 
 function splitTaskActivity(blocks: Block[], streaming: boolean, chatMode: boolean): {
@@ -4147,14 +4245,11 @@ function splitTaskActivity(blocks: Block[], streaming: boolean, chatMode: boolea
   for (const [index, block] of blocks.entries()) {
     // Streaming text can still be followed by a tool. Keep it in the timeline
     // until the run settles and the trailing reply can be identified.
-    if (
-      block.kind === "text" && (showTextInTimeline || index < lastToolIndex) && block.text.trim() &&
-      !/<(?:question-form|od-card|artifact)\b/i.test(block.text)
-    ) {
+    if ((showTextInTimeline || index < lastToolIndex) && isActivityNarration(block)) {
       entries.push(block);
       continue;
     }
-    if (block.kind === "thinking" || block.kind === "context_compaction" || block.kind === "size_recovery") {
+    if (block.kind === "thinking" || block.kind === "context_compaction" || block.kind === "size_recovery" || block.kind === "tool-loop") {
       entries.push(block);
       continue;
     }
@@ -4230,9 +4325,21 @@ function suppressDuplicateQuestionForms(blocks: Block[]): Block[] {
   });
 }
 
+function toolLoopWarningFromEvent(event: Extract<AgentEvent, { kind: "status" }>): ToolLoopWarning | undefined {
+  if (event.label !== "warning") return undefined;
+  if (event.toolLoop) return event.toolLoop;
+  // Older saved messages only have the warning string written by the daemon.
+  const detail = event.detail ?? "";
+  const halted = /^Run stopped: the agent repeated a failing (.+) call (\d+)× without progress\./.exec(detail);
+  const match = halted ?? /^Heads up — the agent has repeated a failing (.+) call (\d+)× and may be stuck\./.exec(detail);
+  if (!match || !match[1] || !match[2]) return undefined;
+  return { action: halted ? "halt" : "warn", reason: "repeated-failure", toolName: match[1], count: Number(match[2]) };
+}
+
 function buildBlocks(events: AgentEvent[]): Block[] {
   const out: Block[] = [];
   const compactionIndices = new Map<string, number>();
+  const loopWarnings = new Set<string>();
   let completedCompaction: ContextCompactionBlock | undefined;
   const resultByToolId = new Map<
     string,
@@ -4299,6 +4406,15 @@ function buildBlocks(events: AgentEvent[]): Block[] {
       continue;
     }
     if (ev.kind === "status") {
+      const warning = toolLoopWarningFromEvent(ev);
+      if (warning) {
+        const key = JSON.stringify([warning.action, warning.reason, warning.toolName, warning.count]);
+        if (!loopWarnings.has(key)) {
+          loopWarnings.add(key);
+          out.push({ kind: "tool-loop", warning });
+        }
+        continue;
+      }
       if (ev.label === "request_size_recovered" || ev.label === "context_size_recovered") {
         out.push({ kind: "size_recovery", limit: ev.label === "request_size_recovered" ? "request" : "context" });
         continue;

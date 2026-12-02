@@ -123,13 +123,13 @@ vi.mock('../../src/components/EntryView', () => ({
     onCreateProject,
     onCreatePluginShareProject,
     onDeleteProject,
-    onImportFolderResponse,
     onOpenProject,
     onRenameProject,
     onOpenSettings,
     onRefreshAgents,
     onExecutionSelectionChange,
     agents,
+    config,
     amrLoggedIn,
     projects,
     projectsLoading,
@@ -141,12 +141,6 @@ vi.mock('../../src/components/EntryView', () => ({
       action: 'publish-github' | 'contribute-open-design',
     ) => Promise<unknown>;
     onDeleteProject: (id: string) => void;
-    onImportFolderResponse?: (response: {
-      conversationId: string;
-      entryFile: string | null;
-      ok: true;
-      projectId: string;
-    }) => Promise<void> | void;
     onOpenProject: (
       id: string,
       fileName?: string,
@@ -169,6 +163,7 @@ vi.mock('../../src/components/EntryView', () => ({
     onRefreshAgents: () => void | Promise<void>;
     onExecutionSelectionChange?: (selection: ConversationExecutionSelection) => void;
     agents: AgentInfo[];
+    config: AppConfig;
     amrLoggedIn?: boolean | null;
     projects: Project[];
     projectsLoading?: boolean;
@@ -271,16 +266,21 @@ vi.mock('../../src/components/EntryView', () => ({
       </button>
       <button
         type="button"
-        onClick={() =>
-          void onImportFolderResponse?.({
-            conversationId: 'conv-import',
-            entryFile: null,
-            ok: true,
-            projectId: 'project-new',
-          })
-        }
+        onClick={() => void onCreateProject({
+          name: 'Inspect the linked folder',
+          skillId: null,
+          designSystemId: null,
+          pendingPrompt: 'Inspect the linked folder',
+          autoSendFirstMessage: true,
+          conversationMode: 'design',
+          metadata: {
+            kind: 'prototype',
+            nameSource: 'prompt',
+            linkedDirs: ['/Users/me/local-code'],
+          },
+        })}
       >
-        Host import folder
+        Create Home task with a linked folder
       </button>
       <button type="button" onClick={() => void onRefreshAgents()}>
         Refresh agents
@@ -419,6 +419,7 @@ vi.mock('../../src/components/EntryView', () => ({
       >
         Open stale own workspace A project
       </button>
+      <div data-testid="entry-default-agent">{config.agentId ?? 'none'}</div>
       <div data-testid="entry-agent-list">
         {agents.map((agent) => (
           <span key={agent.id} data-testid={`entry-agent-${agent.id}`}>
@@ -506,6 +507,7 @@ vi.mock('../../src/components/ProjectView', () => ({
     <main data-testid="project-view">
       {captureProjectModelChange(onNewConversationExecutionSelectionChange)}
       <span data-testid="project-title">{project.name}</span>
+      <span data-testid="project-linked-dirs">{project.metadata?.linkedDirs?.join(',')}</span>
       <span data-testid="project-authoritative-title">{authoritativeProjectName ?? 'none'}</span>
       <span data-testid="project-workspace-id">{project.workspaceId ?? 'unbound'}</span>
       <span data-testid="project-initial-design-files-collapsed">{String(initialDesignFilesCollapsed === true)}</span>
@@ -901,6 +903,7 @@ describe('App project creation routing', () => {
     workspaceInvalidationHarness.onActive.length = 0;
     projectViewRenameFenceHarness.token = null;
     workspaceTabsHarness.projectIds.clear();
+    window.localStorage.removeItem('od:home-folder-context');
     window.history.replaceState(null, '', '/');
     window.dispatchEvent(new PopStateEvent('popstate'));
     mockedDaemonIsLive.mockResolvedValue(true);
@@ -974,6 +977,7 @@ describe('App project creation routing', () => {
     resetTeamProjectsCache();
     resetProjectDisplaySnapshots();
     resetCoalescedGet();
+    window.localStorage.removeItem('od:home-folder-context');
     workspaceInvalidationHarness.handlers.length = 0;
     workspaceInvalidationHarness.onActive.length = 0;
   });
@@ -1053,6 +1057,159 @@ describe('App project creation routing', () => {
         expect(await screen.findByText(/Research\.md/)).toBeInTheDocument();
       }
     }
+  });
+
+  it('activates the selected team workspace for new-task creation', async () => {
+    const personal = {
+      ...workspaceContext('ws-personal', 'wm-personal'),
+      workspaceType: 'personal' as const,
+      isDefaultTeam: true,
+    };
+    const target = workspaceContext('ws-target', 'wm-target');
+    const directory = workspaceDirectoryFixture([personal, target]);
+    directory.items![0] = {
+      ...directory.items![0]!,
+      isDefaultTeam: true,
+    };
+    let activeContext: WorkspaceCollabContext = personal;
+    const activeRequests: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://d.local').pathname;
+      if (pathname === '/api/workspace/active' && init?.method === 'PUT') {
+        activeRequests.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        activeContext = target;
+        return Response.json({ context: target });
+      }
+      if (pathname.endsWith('/auth/valid')) {
+        return Response.json({ ok: true, username: 'test-user', userInfo: {} });
+      }
+      if (pathname.endsWith('/workspace/directory')) {
+        return Response.json({
+          ...directory,
+          activeWorkspaceId: personal.workspaceId,
+        });
+      }
+      if (pathname.endsWith('/workspace/context')) {
+        return Response.json({ context: activeContext });
+      }
+      return Response.json({});
+    }));
+    mockedCreateProject.mockImplementation(async (input) => ({
+      project: {
+        ...freshProject,
+        workspaceId: input.workspaceContext?.workspaceId,
+      },
+      conversationId: 'conv-new',
+    }));
+
+    window.localStorage.setItem(
+      'od:home-folder-context',
+      JSON.stringify({ workspaceId: target.workspaceId }),
+    );
+    const path = '/new-task/' + encodeURIComponent('/personal-all');
+    window.history.replaceState(null, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+
+    render(<App />);
+
+    await waitFor(() => expect(activeRequests).toContainEqual({
+      workspaceId: target.workspaceId,
+      workspaceMemberId: target.workspaceMemberId,
+    }));
+    await waitFor(() => expect(mockedListProjects).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceContext: expect.objectContaining({
+          workspaceId: target.workspaceId,
+          workspaceMemberId: target.workspaceMemberId,
+        }),
+      }),
+    ));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Create project' }));
+
+    await waitFor(() => expect(mockedCreateProject).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceContext: expect.objectContaining({
+          workspaceId: target.workspaceId,
+          workspaceMemberId: target.workspaceMemberId,
+        }),
+      }),
+    ));
+  });
+
+  it('rolls back new-task creation when the team move fails before sending', async () => {
+    const source = {
+      ...workspaceContext('ws-source', 'wm-source'),
+      workspaceType: 'personal' as const,
+    };
+    const target = workspaceContext('ws-target', 'wm-target');
+    let createdId = '';
+    const requestPaths: string[] = [];
+
+    mockedCreateProject.mockImplementation(async (input) => {
+      createdId = input.id ?? 'project-new';
+      return {
+        project: {
+          ...freshProject,
+          id: createdId,
+          workspaceId: source.workspaceId,
+        },
+        conversationId: 'conv-new',
+      };
+    });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const pathname = new URL(String(input), 'http://d.local').pathname;
+      requestPaths.push(pathname);
+      if (pathname.endsWith('/move')) {
+        return Response.json({
+          error: {
+            code: 'UPSTREAM_UNAVAILABLE',
+            message: 'move denied',
+          },
+        }, { status: 503 });
+      }
+      if (pathname.endsWith('/auth/valid')) {
+        return Response.json({ ok: true, username: 'test-user', userInfo: {} });
+      }
+      if (pathname.endsWith('/workspace/directory')) {
+        return Response.json({
+          ...workspaceDirectoryFixture([source, target]),
+          activeWorkspaceId: source.workspaceId,
+        });
+      }
+      if (pathname.endsWith('/workspace/context')) {
+        return Response.json({ context: source });
+      }
+      return Response.json({});
+    }));
+
+    render(<App />);
+    await waitFor(() => expect(mockedListProjects).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceContext: expect.objectContaining({
+          workspaceId: source.workspaceId,
+        }),
+      }),
+    ));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create prompted team project' }));
+
+    await waitFor(() => expect(mockedDeleteProject).toHaveBeenCalledWith(
+      createdId,
+      expect.objectContaining({
+        workspaceId: source.workspaceId,
+        workspaceMemberId: source.workspaceMemberId,
+      }),
+    ));
+    expect(await screen.findByText(/Couldn't move the new task into the selected project/))
+      .toBeInTheDocument();
+    expect(requestPaths.some((pathname) => pathname.endsWith('/library-references'))).toBe(false);
+    expect(mockedUploadProjectFiles).not.toHaveBeenCalled();
+    expect(workspaceTabsHarness.projectIds.has(createdId)).toBe(false);
+    expect(screen.queryByTestId('project-view')).toBeNull();
+    expect(window.sessionStorage.getItem(`od:auto-send-first:${createdId}`)).toBeNull();
+    expect(window.sessionStorage.getItem(`od:auto-send-prompt:${createdId}`)).toBeNull();
   });
 
   it('activates the task draft surface without creating a persisted task', async () => {
@@ -1212,16 +1369,12 @@ describe('App project creation routing', () => {
 
     render(<App />);
 
-    await waitFor(() => {
-      expect(mockedSaveConfig).toHaveBeenCalledWith(
-        expect.objectContaining({ agentId: 'claude' }),
-      );
-    });
-    expect(
-      mockedSaveConfig.mock.calls.some(([saved]) => saved.agentId === 'codex'),
-    ).toBe(false);
-    expect(mockedSyncConfigToDaemon).toHaveBeenCalledWith(
-      expect.objectContaining({ agentId: 'claude' }),
+    await waitFor(() => expect(screen.getByTestId('entry-default-agent')).toHaveTextContent('claude'));
+    expect(mockedSaveConfig).not.toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: expect.any(String) }),
+    );
+    expect(mockedSyncConfigToDaemon).not.toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: expect.any(String) }),
     );
   });
 
@@ -1313,24 +1466,19 @@ describe('App project creation routing', () => {
         'Codex CLI',
       );
     });
+    expect(screen.getByTestId('entry-default-agent')).toHaveTextContent('none');
 
     await act(async () => {
       staleBootstrap.resolve([]);
       await staleBootstrap.promise;
     });
+    expect(screen.getByTestId('entry-default-agent')).toHaveTextContent('none');
     await act(async () => {
       rescan.resolve([codexAgent, claudeAgent]);
       await rescan.promise;
     });
 
-    await waitFor(() => {
-      expect(mockedSaveConfig).toHaveBeenCalledWith(
-        expect.objectContaining({ agentId: 'claude' }),
-      );
-    });
-    expect(
-      mockedSaveConfig.mock.calls.some(([saved]) => saved.agentId === 'codex'),
-    ).toBe(false);
+    expect(screen.getByTestId('entry-default-agent')).toHaveTextContent('claude');
   });
 
   it('keeps auto-pick gated while rescanning from an empty agent state', async () => {
@@ -1378,20 +1526,14 @@ describe('App project creation routing', () => {
         'Codex CLI',
       );
     });
+    expect(screen.getByTestId('entry-default-agent')).toHaveTextContent('none');
 
     await act(async () => {
       rescan.resolve([codexAgent, claudeAgent]);
       await rescan.promise;
     });
 
-    await waitFor(() => {
-      expect(mockedSaveConfig).toHaveBeenCalledWith(
-        expect.objectContaining({ agentId: 'claude' }),
-      );
-    });
-    expect(
-      mockedSaveConfig.mock.calls.some(([saved]) => saved.agentId === 'codex'),
-    ).toBe(false);
+    expect(screen.getByTestId('entry-default-agent')).toHaveTextContent('claude');
   });
 
   it('keeps a newly created project open when the initial project list resolves stale', async () => {
@@ -1975,114 +2117,78 @@ describe('App project creation routing', () => {
     expect(screen.queryByTestId('entry-project-project-new')).toBeNull();
   });
 
-  it('keeps a host-imported project routable when getProject and the list lag behind', async () => {
-    // Desktop import flow (handleImportFolderResponse fallback): the host
-    // bridge has already POSTed the import, but `/api/projects/:id` and
-    // `/api/projects` are both still catching up. Without a placeholder
-    // the stale `[]` list response would drop the just-imported project
-    // from state and the route-guard effect would bounce to Home.
+  it.each([
+    { snapshot: 'empty', rows: () => [] },
+    {
+      snapshot: 'the created task with its catalog title',
+      rows: (created: Project) => [{
+        ...created,
+        name: 'Task title from the project list',
+        updatedAt: created.updatedAt + 1,
+      }],
+    },
+    {
+      snapshot: 'the created task alongside an unrelated task',
+      rows: (created: Project) => [created, existingProject],
+    },
+  ])('keeps the Home task with a linked folder when the startup list returns $snapshot', async ({ rows }) => {
     const bootstrapProjects = deferred<Project[]>();
-    const importListProjects = deferred<Project[]>();
-    mockedListProjects
-      .mockReturnValueOnce(bootstrapProjects.promise)
-      .mockReturnValueOnce(importListProjects.promise)
-      .mockResolvedValue([]);
-    mockedGetProject.mockResolvedValue(null);
+    mockedListProjects.mockReturnValueOnce(bootstrapProjects.promise).mockResolvedValue([]);
+    const creation = deferred<Awaited<ReturnType<typeof createProject>>>();
+    mockedCreateProject.mockReturnValueOnce(creation.promise);
 
     render(<App />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Host import folder' }));
+    await waitFor(() => expect(mockedListProjects).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole('button', { name: 'Create Home task with a linked folder' }));
+    await screen.findByTestId('project-creation-pending-view');
+
+    const request = mockedCreateProject.mock.lastCall?.[0];
+    expect(request).toMatchObject({
+      id: expect.any(String),
+      pendingPrompt: 'Inspect the linked folder',
+      conversationMode: 'design',
+    });
+    expect(request?.metadata).toEqual({
+      kind: 'prototype',
+      nameSource: 'prompt',
+      linkedDirs: ['/Users/me/local-code'],
+    });
+    const created: Project = {
+      ...freshProject,
+      id: request!.id!,
+      name: 'Task created with a linked folder',
+      metadata: request?.metadata,
+    };
+    expect(window.location.pathname).toBe(`/projects/${created.id}`);
 
     await act(async () => {
-      importListProjects.resolve([]);
-      await importListProjects.promise;
+      creation.resolve({ project: created, conversationId: 'conv-new' });
+      await creation.promise;
     });
+    await screen.findByTestId('project-view');
 
-    await waitFor(() => {
-      expect(screen.getByTestId('project-view')).toBeTruthy();
-    });
-    expect(window.location.pathname).toBe('/projects/project-new');
-
+    // Let a newer list refresh settle before the original startup request returns.
     await act(async () => {
-      bootstrapProjects.resolve([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh projects' }));
+    });
+    expect(mockedListProjects).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('project-title')).toHaveTextContent(created.name);
+
+    const startupRows = rows(created);
+    await act(async () => {
+      bootstrapProjects.resolve(startupRows);
       await bootstrapProjects.promise;
     });
 
-    expect(screen.getByTestId('project-view')).toBeTruthy();
-    expect(window.location.pathname).toBe('/projects/project-new');
-  });
-
-  it('hydrates a host-import placeholder from an older project list that contains the import', async () => {
-    const bootstrapProjects = deferred<Project[]>();
-    const importListProjects = deferred<Project[]>();
-    mockedListProjects
-      .mockReturnValueOnce(bootstrapProjects.promise)
-      .mockReturnValueOnce(importListProjects.promise)
-      .mockResolvedValue([]);
-    mockedGetProject.mockResolvedValue(null);
-
-    render(<App />);
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Host import folder' }));
-
-    await act(async () => {
-      importListProjects.resolve([]);
-      await importListProjects.promise;
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('project-view')).toBeTruthy();
-    });
-    expect(screen.getByTestId('project-title').textContent).toBe('');
-    expect(window.location.pathname).toBe('/projects/project-new');
-
-    await act(async () => {
-      bootstrapProjects.resolve([freshProject]);
-      await bootstrapProjects.promise;
-    });
-
-    expect(screen.getByTestId('project-title').textContent).toBe('Fresh project');
-    expect(window.location.pathname).toBe('/projects/project-new');
-  });
-
-  it('does not revive unrelated projects from an older list that hydrates a host import', async () => {
-    const bootstrapProjects = deferred<Project[]>();
-    const importListProjects = deferred<Project[]>();
-    mockedListProjects
-      .mockReturnValueOnce(bootstrapProjects.promise)
-      .mockReturnValueOnce(importListProjects.promise)
-      .mockResolvedValue([]);
-    mockedGetProject.mockResolvedValue(null);
-
-    render(<App />);
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Host import folder' }));
-
-    await act(async () => {
-      importListProjects.resolve([]);
-      await importListProjects.promise;
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('project-view')).toBeTruthy();
-    });
-    expect(screen.getByTestId('project-title').textContent).toBe('');
-    expect(window.location.pathname).toBe('/projects/project-new');
-
-    await act(async () => {
-      bootstrapProjects.resolve([freshProject, existingProject]);
-      await bootstrapProjects.promise;
-    });
-
-    expect(screen.getByTestId('project-title').textContent).toBe('Fresh project');
-    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('entry-project-project-new').textContent).toContain(
-        'Fresh project',
-      );
-    });
-    expect(screen.queryByTestId('entry-project-project-existing')).toBeNull();
+    expect(window.location.pathname).toBe(`/projects/${created.id}`);
+    const listedTask = startupRows.find((project) => project.id === created.id);
+    expect(screen.getByTestId('project-title')).toHaveTextContent(listedTask?.name ?? created.name);
+    expect(screen.getByTestId('project-linked-dirs')).toHaveTextContent('/Users/me/local-code');
+    expect(screen.getAllByTestId(`entry-project-${created.id}`)).toHaveLength(1);
+    expect(screen.queryByTestId(`entry-project-${existingProject.id}`)).toBeNull();
+    expect(mockedCreateProject).toHaveBeenCalledOnce();
+    expect(mockedReplaceProjectWorkingDir).not.toHaveBeenCalled();
   });
 
   it('switches to the picked working dir before uploading staged Home attachments', async () => {

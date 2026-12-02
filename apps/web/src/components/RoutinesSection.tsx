@@ -1,13 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
-import type {
-  CreateRoutineRequest,
-  Routine,
-  RoutineProjectTarget,
-  RoutineRun,
-  RoutineSchedule,
-  Weekday,
-} from '@open-design/contracts';
+import type { Routine, RoutineRun, RoutineSchedule, Weekday } from '@open-design/contracts';
 
 import { Icon } from './Icon';
 import { CenteredLoader } from './Loading';
@@ -57,63 +49,6 @@ type RoutinesSectionProps = {
 
 type ScheduleKind = RoutineSchedule['kind'];
 
-const SCHEDULE_KINDS: ScheduleKind[] = ['hourly', 'daily', 'weekdays', 'weekly'];
-
-// IANA `Date.getDay()` order: 0 = Sunday … 6 = Saturday. Display labels come
-// from the `routines.weekday.*` i18n keys, keyed by this same index.
-const WEEKDAYS: Weekday[] = [0, 1, 2, 3, 4, 5, 6];
-
-// Fallback list used only when the runtime doesn't expose
-// `Intl.supportedValuesOf('timeZone')`. The backend validator accepts any
-// IANA zone, so the picker should match — see `listSupportedTimezones`.
-const FALLBACK_TIMEZONES = [
-  'UTC',
-  'Asia/Shanghai',
-  'Asia/Tokyo',
-  'Asia/Singapore',
-  'Asia/Kolkata',
-  'Europe/London',
-  'Europe/Berlin',
-  'Europe/Paris',
-  'America/New_York',
-  'America/Chicago',
-  'America/Denver',
-  'America/Los_Angeles',
-  'America/Sao_Paulo',
-  'Australia/Sydney',
-];
-
-function detectLocalTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
-    return 'UTC';
-  }
-}
-
-// Returns every IANA zone the platform recognizes, so the picker stays in
-// sync with the backend validator (which accepts any IANA timezone). Falls
-// back to a curated subset on older runtimes that lack `supportedValuesOf`.
-// `UTC` is always prepended because `Intl.supportedValuesOf('timeZone')`
-// returns only canonical region names on current runtimes (e.g. Node 24)
-// and would otherwise drop the most common non-local zone — which the
-// backend validator and contract examples still accept.
-function listSupportedTimezones(): string[] {
-  try {
-    const fn = (Intl as { supportedValuesOf?: (key: string) => string[] })
-      .supportedValuesOf;
-    if (typeof fn === 'function') {
-      const list = fn('timeZone');
-      if (Array.isArray(list) && list.length > 0) {
-        return list.includes('UTC') ? list : ['UTC', ...list];
-      }
-    }
-  } catch {
-    // fall through
-  }
-  return FALLBACK_TIMEZONES;
-}
-
 // "GMT+8", "GMT-5:30", "GMT" — short label that mirrors the screenshot's
 // "Shanghai (GMT+8)" pattern for legibility.
 function gmtLabel(timezone: string, at = new Date()): string {
@@ -133,14 +68,6 @@ function tzCityLabel(timezone: string): string {
   if (timezone === 'UTC') return 'UTC';
   const last = timezone.split('/').pop() ?? timezone;
   return last.replace(/_/g, ' ');
-}
-
-function tzOptionLabel(timezone: string): string {
-  // The GMT offset is intentionally omitted: it would drift seasonally for
-  // DST-observing zones (e.g. `America/New_York` is GMT-5 in winter and
-  // GMT-4 in summer) and a picker label that depends on `new Date()` is
-  // misleading. The IANA city stays stable year-round.
-  return tzCityLabel(timezone);
 }
 
 function formatTime12h(time: string, t: TranslateFn): string {
@@ -215,79 +142,6 @@ function runFailureReason(
   return localizeRunFailureReason(run.error || run.summary || '', t);
 }
 
-type FormState = {
-  name: string;
-  prompt: string;
-  kind: ScheduleKind;
-  minute: number; // hourly
-  time: string; // daily/weekdays/weekly (HH:MM)
-  weekday: Weekday; // weekly
-  timezone: string;
-  mode: 'create_each_run' | 'reuse';
-  projectId: string;
-};
-
-function emptyForm(): FormState {
-  return {
-    name: '',
-    prompt: '',
-    kind: 'daily',
-    minute: 0,
-    time: '09:00',
-    weekday: 1,
-    timezone: detectLocalTimezone(),
-    mode: 'create_each_run',
-    projectId: '',
-  };
-}
-
-function formFromRoutine(routine: Routine): FormState {
-  const base = emptyForm();
-  const schedule = routine.schedule;
-  if (schedule.kind === 'hourly') {
-    base.kind = 'hourly';
-    base.minute = schedule.minute;
-  } else if (schedule.kind === 'weekly') {
-    base.kind = 'weekly';
-    base.weekday = schedule.weekday;
-    base.time = schedule.time;
-    base.timezone = schedule.timezone;
-  } else {
-    base.kind = schedule.kind;
-    base.time = schedule.time;
-    base.timezone = schedule.timezone;
-  }
-  if (routine.target.mode === 'reuse') {
-    base.mode = 'reuse';
-    base.projectId = routine.target.projectId;
-  } else {
-    base.mode = 'create_each_run';
-    base.projectId = '';
-  }
-  base.name = routine.name;
-  base.prompt = routine.prompt;
-  return base;
-}
-
-function buildSchedule(form: FormState): RoutineSchedule {
-  if (form.kind === 'hourly') {
-    return { kind: 'hourly', minute: form.minute };
-  }
-  if (form.kind === 'weekly') {
-    return {
-      kind: 'weekly',
-      weekday: form.weekday,
-      time: form.time,
-      timezone: form.timezone,
-    };
-  }
-  return {
-    kind: form.kind,
-    time: form.time,
-    timezone: form.timezone,
-  };
-}
-
 function StatusPill({
   status,
   t,
@@ -299,105 +153,6 @@ function StatusPill({
     <span className={`routines-status routines-status-${status}`}>
       {t(`routines.status.${status}`)}
     </span>
-  );
-}
-
-function ScheduleEditor({
-  form,
-  setForm,
-  timezones,
-  t,
-}: {
-  form: FormState;
-  setForm: (next: FormState) => void;
-  timezones: string[];
-  t: TranslateFn;
-}) {
-  return (
-    <div className="routines-schedule-editor">
-      <div className="routines-field-label">{t('routines.fieldSchedule')}</div>
-      <div className="subtab-pill routines-kind-pills" role="tablist">
-        {SCHEDULE_KINDS.map((kind) => (
-          <button
-            type="button"
-            key={kind}
-            role="tab"
-            aria-selected={form.kind === kind}
-            className={form.kind === kind ? 'active' : ''}
-            onClick={() => setForm({ ...form, kind })}
-          >
-            {t(`routines.kind.${kind}`)}
-          </button>
-        ))}
-      </div>
-
-      {form.kind === 'hourly' ? (
-        <div className="routines-fieldrow">
-          <label className="routines-field">
-            <span>{t('routines.fieldMinute')}</span>
-            <input
-              type="number"
-              min={0}
-              max={59}
-              step={1}
-              value={form.minute}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  minute: Math.max(0, Math.min(59, Number(e.target.value) || 0)),
-                })
-              }
-            />
-          </label>
-        </div>
-      ) : null}
-
-      {form.kind === 'weekly' ? (
-        <div className="routines-weekday-row">
-          {WEEKDAYS.map((value) => (
-            <button
-              type="button"
-              key={value}
-              className={`routines-weekday${form.weekday === value ? ' active' : ''}`}
-              onClick={() => setForm({ ...form, weekday: value })}
-              aria-pressed={form.weekday === value}
-            >
-              {t(`routines.weekday.short.${value}`)}
-            </button>
-          ))}
-        </div>
-      ) : null}
-
-      {form.kind !== 'hourly' ? (
-        <div className="routines-fieldrow routines-fieldrow-2col">
-          <label className="routines-field">
-            <span>{t('routines.fieldTime')}</span>
-            <input
-              type="time"
-              value={form.time}
-              onChange={(e) => setForm({ ...form, time: e.target.value })}
-            />
-          </label>
-          <label className="routines-field">
-            <span>{t('routines.fieldTimezone')}</span>
-            <select
-              value={form.timezone}
-              onChange={(e) => setForm({ ...form, timezone: e.target.value })}
-            >
-              {timezones.map((tz) => (
-                <option key={tz} value={tz}>
-                  {tzOptionLabel(tz)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      ) : null}
-
-      <p className="routines-schedule-hint">
-        {describeSchedule(buildSchedule(form), t)}
-      </p>
-    </div>
   );
 }
 
@@ -521,22 +276,10 @@ export function RoutinesSection({ onClose }: RoutinesSectionProps) {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState<FormState>(emptyForm);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [historyTick, setHistoryTick] = useState(0);
   const refreshGenerationRef = useRef(0);
-
-  const timezones = useMemo(() => {
-    const local = detectLocalTimezone();
-    // Pin the user's local zone first, then expose every IANA zone the
-    // backend would accept so the picker matches the validator.
-    const set = new Set<string>([local, ...listSupportedTimezones()]);
-    return Array.from(set);
-  }, []);
 
   const refresh = async () => {
     const generation = ++refreshGenerationRef.current;
@@ -580,81 +323,6 @@ export function RoutinesSection({ onClose }: RoutinesSectionProps) {
     for (const p of projects) map.set(p.id, p.name);
     return map;
   }, [projects]);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    fireAutomation(editingId ? 'save' : 'create');
-    setSubmitting(true);
-    setError(null);
-    try {
-      if (form.mode === 'reuse' && !form.projectId) {
-        throw new Error(t('routines.errorPickProject'));
-      }
-      const target: RoutineProjectTarget =
-        form.mode === 'reuse' && form.projectId
-          ? { mode: 'reuse', projectId: form.projectId }
-          : { mode: 'create_each_run' };
-      const body: CreateRoutineRequest = {
-        name: form.name.trim(),
-        prompt: form.prompt,
-        schedule: buildSchedule(form),
-        target,
-        enabled: true,
-      };
-      const isEdit = editingId !== null;
-      const existingRoutine = isEdit
-        ? routines.find((routine) => routine.id === editingId) ?? null
-        : null;
-      if (isEdit && !existingRoutine) {
-        throw new Error('The automation is no longer available.');
-      }
-      const requestScope = isEdit
-        ? routineWorkspaceScope(existingRoutine!)
-        : routinesWorkspaceContext
-          ? {
-              workspaceId: routinesWorkspaceContext.workspaceId,
-              workspaceMemberId: routinesWorkspaceContext.workspaceMemberId,
-            }
-          : null;
-      if (target.mode === 'create_each_run' && requestScope) {
-        body.context = { workspaceScope: requestScope };
-      }
-      const url = isEdit ? `/api/routines/${editingId}` : '/api/routines';
-      const payload = isEdit
-        ? {
-            name: body.name,
-            prompt: body.prompt,
-            schedule: body.schedule,
-            target: body.target,
-            context: body.context,
-          }
-        : body;
-      const res = await fetch(url, {
-        method: isEdit ? 'PATCH' : 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(isEdit
-            ? routineWorkspaceHeaders(requestScope)
-            : routinesWorkspaceContext
-            ? workspaceProjectHeaders(routinesWorkspaceContext)
-            : {}),
-        },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}));
-        throw new Error(j.error || `${isEdit ? 'update' : 'create'} failed: ${res.status}`);
-      }
-      setShowForm(false);
-      setEditingId(null);
-      setForm(emptyForm());
-      void refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSubmitting(false);
-    }
-  };
 
   const runNow = async (routine: Routine) => {
     setBusyId(routine.id);
@@ -701,47 +369,12 @@ export function RoutinesSection({ onClose }: RoutinesSectionProps) {
     }
   };
 
-  const remove = async (routine: Routine) => {
-    if (!window.confirm(t('routines.confirmDelete'))) return;
-    setBusyId(routine.id);
-    try {
-      const res = await fetch(`/api/routines/${routine.id}`, {
-        method: 'DELETE',
-        headers: routineWorkspaceHeaders(routineWorkspaceScope(routine)),
-      });
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}));
-        throw new Error(j.error || `delete failed: ${res.status}`);
-      }
-      if (expandedId === routine.id) setExpandedId(null);
-      void refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   return (
     <section className="settings-section routines-section">
       <div className="section-head">
         <div>
           <h3>{t('routines.title')}</h3>
         </div>
-        {!showForm ? (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              fireAutomation('new_automation');
-              setForm(emptyForm());
-              setShowForm(true);
-            }}
-          >
-            <Icon name="plus" size={14} />
-            <span>{t('routines.newAutomation')}</span>
-          </button>
-        ) : null}
       </div>
 
       {error ? (
@@ -750,100 +383,6 @@ export function RoutinesSection({ onClose }: RoutinesSectionProps) {
         </div>
       ) : null}
 
-      {showForm ? (
-        <form onSubmit={submit} className="routines-card routines-form">
-          <label className="routines-field">
-            <span>{t('routines.fieldName')}</span>
-            <input
-              required
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder={t('routines.fieldNamePlaceholder')}
-              autoFocus
-            />
-          </label>
-          <label className="routines-field">
-            <span>{t('routines.fieldPrompt')}</span>
-            <textarea
-              required
-              rows={4}
-              value={form.prompt}
-              onChange={(e) => setForm({ ...form, prompt: e.target.value })}
-              placeholder={t('routines.fieldPromptPlaceholder')}
-            />
-          </label>
-
-          <ScheduleEditor form={form} setForm={setForm} timezones={timezones} t={t} />
-
-          <fieldset className="routines-fieldset">
-            <legend>{t('routines.fieldsetProject')}</legend>
-
-            <label className="routines-radio">
-              <input
-                type="radio"
-                checked={form.mode === 'create_each_run'}
-                onChange={() => setForm({ ...form, mode: 'create_each_run' })}
-              />
-              <span>
-                <strong>{t('routines.modeCreate')}</strong>
-                <small>{t('routines.modeCreateHint')}</small>
-              </span>
-            </label>
-
-            <label className="routines-radio">
-              <input
-                type="radio"
-                checked={form.mode === 'reuse'}
-                onChange={() => setForm({ ...form, mode: 'reuse' })}
-              />
-              <span>
-                <strong>{t('routines.modeReuse')}</strong>
-                <small>{t('routines.modeReuseHint')}</small>
-              </span>
-            </label>
-
-            {form.mode === 'reuse' && (
-              <select
-                className="routines-project-select"
-                value={form.projectId}
-                onChange={(e) => setForm({ ...form, projectId: e.target.value })}
-                required
-              >
-                <option value="">{t('routines.pickProject')}</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </fieldset>
-
-          <div className="routines-form-actions">
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                fireAutomation('cancel');
-                setShowForm(false);
-                setEditingId(null);
-                setForm(emptyForm());
-              }}
-            >
-              {t('routines.cancel')}
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={submitting}>
-              {editingId
-                ? submitting
-                  ? t('routines.saving')
-                  : t('routines.save')
-                : submitting
-                  ? t('routines.creating')
-                  : t('routines.create')}
-            </button>
-          </div>
-        </form>
-      ) : null}
 
       {loading ? (
         <div className="routines-loading">
@@ -906,19 +445,7 @@ export function RoutinesSection({ onClose }: RoutinesSectionProps) {
                     >
                       {t('routines.runNow')}
                     </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => {
-                        fireAutomation('edit');
-                        setForm(formFromRoutine(r));
-                        setEditingId(r.id);
-                        setShowForm(true);
-                      }}
-                      disabled={isBusy}
-                    >
-                      {t('routines.edit')}
-                    </button>
+
                     <button
                       type="button"
                       className="btn"
@@ -935,15 +462,7 @@ export function RoutinesSection({ onClose }: RoutinesSectionProps) {
                     >
                       {isExpanded ? t('routines.hideHistory') : t('routines.history')}
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-danger"
-                      onClick={() => { fireAutomation('delete'); remove(r); }}
-                      disabled={isBusy}
-                      title={t('routines.deleteTitle')}
-                    >
-                      {t('routines.delete')}
-                    </button>
+
                   </div>
                 </div>
                 {isExpanded ? (

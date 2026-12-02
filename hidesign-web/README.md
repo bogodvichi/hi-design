@@ -28,9 +28,10 @@ $ npm stop
 - 分享页和 HiDesign 客户端通过同一个 HDW 评论 relay 同步，沿用 `project_comments` 及其序列权限。旧链接会在访问时加载当前分享页模板。
 - 分享页的成果物 iframe 使用沙箱禁用成果物脚本，页面内的批注和定位由分享页自身渲染。依赖成果物 JavaScript 的交互在分享预览中会停用。
 - 配置 `HDW_SHARE_REVIEW_SECRET` 启用游客评论。各 HDW 实例使用相同的随机密钥，长度至少 32 字节。更换密钥会让已有游客会话失效。
-- 分享页在开始批注或回复时提供 HiDesign 账号密码登录。确认 HDW 主机可通过有效的 HTTPS 访问 OA 登录及用户信息接口后，设置 `HDW_SHARE_ACCOUNT_LOGIN_ENABLED=true` 启用账号密码登录。登录成功后发放仅当前分享链接有效的短期 Cookie。浏览器已有的有效 OA 会话也可以直接使用。
-- 使用已登录的 HiDesign 需要支持评审交接的桌面版本，以及网关转发 `POST /hdw/share/:token/review/desktop` 并保留现有 HDW OA 鉴权请求头。客户端用操作系统默认浏览器打开回跳链接。请在默认浏览器内验证该路径，浏览器会校验回跳是否属于发起操作的会话。
-- 游客可在评论面板登录 HiDesign。历史评论继续显示原游客昵称。同一浏览器、同一分享链接保留有效的游客 Cookie 时，可以编辑或删除此前发出的游客评论；新评论使用 HiDesign 账号身份。
+- 未登录时可查看评论。在提交批注、回复或更改评论状态时，弹窗默认显示 HiDesign 登录，底部可进入游客用户名步骤。本地开发环境的回环分享地址默认支持账号密码登录。生产环境通过 HTTPS 提供此功能，确认 HDW 主机可以访问 `https://sso.hikvision.com/login` 和同源的 `/serviceValidate` 后，设置 `HDW_SHARE_ACCOUNT_LOGIN_ENABLED=true` 启用。分享服务直接向 OA 校验账号密码登录签发的票据，客户端关闭时也可登录。登录成功后发放仅当前分享链接有效的短期 Cookie。分享页也会沿用浏览器已有的有效 OA 会话。
+- 支持评审交接的桌面客户端运行时，分享页会通过仅绑定本机的接口尝试登录当前客户端账号。Chrome 等浏览器可能会要求为分享站点授予本机网络访问权限。网关需转发 `POST /hdw/share/:token/review/desktop` 并保留现有 HDW OA 鉴权请求头。认证仍以短期票据和发起请求的浏览器会话为准。
+- 持有效分享链接的用户可用 HiDesign 账号或游客身份参加评审。HiDesign 账号通过 OA 验证后即可评论、回复和管理自己的评论，工作区成员资格不作为分享评审条件。会话所有者可管理他人的评论状态。分享评审权限仅限链接中发布的内容。
+- 游客可通过头像菜单切换到 HiDesign 登录，HiDesign 用户可通过头像菜单退出当前分享。历史评论继续显示原游客用户名。同一浏览器、同一分享链接保留有效的游客 Cookie 时，可以编辑或删除此前发出的游客评论。切换成功后的新评论使用 HiDesign 账号身份。
 - 测试网关需转发 `/hdw/share/:token/review` 的 GET 和 POST，保留 Cookie、Set-Cookie、Origin 和 Sec-Fetch-Site。验证时使用测试链接发起批注，在客户端确认后回复，再回分享页确认同步。用同一浏览器打开第二个测试链接检查游客身份隔离，并在非第一页验证 OA 登录回跳。
 
 ### npm scripts

@@ -6,6 +6,8 @@
  * in a real-URL response without importing browser-app private source.
  */
 
+export { createPoweredPreviewScanner, htmlNeedsPoweredPreview } from './powered-preview-scan.js';
+
 export const PREVIEW_REDIRECT_GUARD_MAX_HOPS = 15;
 export const PREVIEW_REDIRECT_GUARD_WINDOW_MS = 4000;
 export const PREVIEW_REDIRECT_GUARD_SELF_REFRESH_MIN_DELAY_MS = 2000;

@@ -301,6 +301,7 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
           lastRunEventId: undefined,
         });
       }
+      return res.json({ conversation: getConversation(db, conv.id) });
     }
     res.json({ conversation: conv });
   });
@@ -310,7 +311,7 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
       req,
       res,
       req.params.id,
-      { mode: 'write', capability: 'writeFiles' },
+      { mode: 'write', capability: 'updateConversation' },
     )) return;
     const conv = getRoutableConversation(req.params.id, req.params.cid);
     if (!conv) {

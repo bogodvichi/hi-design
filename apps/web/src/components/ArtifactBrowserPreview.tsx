@@ -1,209 +1,336 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ChatCommentAttachment, ChatRequest, PreviewCommentStatus, PreviewCommentTarget, WorkspaceCollabContext } from '@open-design/contracts';
+import { CollabProvider } from '../collab/collab-context';
+import { useProjectCollab } from '../collab/useProjectCollab';
 import { resolveBoundProjectWorkspaceContext } from '../collab/useWorkspaceContext';
-import { isPreviewCommentAuthor, previewCommentAuthorId, targetFromSnapshot } from '../comments';
-import {
-  buildNewTabCommentsPreviewDocument,
-  createNewTabCommentSession,
-  NEW_TAB_COMMENT_CHANNEL_PREFIX,
-} from '../runtime/new-tab-comments';
+import { targetFromSnapshot } from '../comments';
 import { useT } from '../i18n';
+import { copyToClipboard } from '../lib/copy-to-clipboard';
+import { useProjectFileEvents } from '../providers/project-events';
 import {
   deletePreviewComment,
   fetchPreviewComments,
   fetchProjectFiles,
-  fetchProjectPreviewDocument,
+  liveArtifactPreviewUrl,
+  patchPreviewCommentSortKey,
   patchPreviewCommentStatus,
   upsertPreviewComment,
 } from '../providers/registry';
-import { buildSrcdoc } from '../runtime/srcdoc';
-import {
-  htmlHasRootRelativeProjectAssetRefs,
-  normalizeRootRelativeProjectAssetRefs,
-} from './file-viewer-preview-assets';
+import { listConversations, workspaceProjectHeaders } from '../state/projects';
+import type { PreviewComment, ProjectFile } from '../types';
+import { FileViewer, type PreviewCommentActivationRequest } from './FileViewer';
+import { PreviewFullscreenButton, PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
+import { PreviewPageSidebar } from './PreviewPageSidebar';
 import styles from './ArtifactBrowserPreview.module.css';
+
+interface PreviewResources {
+  context: WorkspaceCollabContext | null;
+  conversationId: string | null;
+  files: ProjectFile[];
+}
 
 export default function ArtifactBrowserPreview() {
   const t = useT();
-  const [srcDoc, setSrcDoc] = useState<string | null | undefined>(undefined);
-  const params = new URLSearchParams(window.location.search);
+  const [search, setSearch] = useState(() => window.location.search);
+  const params = new URLSearchParams(search);
   const taskId = params.get('task');
-  const file = params.get('file');
-  const slide = params.get('slide');
-  const conversationId = params.get('conversation');
+  const fileName = params.get('file');
+  const liveId = params.get('live');
   const workspaceId = params.get('workspace');
-  const [commentToken] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('comments'));
-  const withComments = Boolean(commentToken || conversationId) && typeof BroadcastChannel === 'function';
-  const [commentDocument, setCommentDocument] = useState<string | null>(null);
+  const requestedConversation = params.get('conversation');
+  const title = params.get('title')?.trim() || fileName || t('fileViewer.preview');
+  const slide = Number(params.get('slide'));
+  const initialSlide = Number.isSafeInteger(slide) && slide > 0 ? slide - 1 : null;
+  const [resources, setResources] = useState<PreviewResources | null | undefined>(undefined);
+  const [activation, setActivation] = useState<PreviewCommentActivationRequest | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<'copied' | 'failed' | null>(null);
+  const [commentActionsTarget, setCommentActionsTarget] = useState<HTMLSpanElement | null>(null);
+  const [pageMenuOpen, setPageMenuOpen] = useState(false);
+  const activationNonce = useRef(0);
+  const liveFrameRef = useRef<HTMLIFrameElement>(null);
+  const [liveNavigationExpanded, setLiveNavigationExpanded] = useState<boolean | null>(null);
 
   useEffect(() => {
-    if (!commentToken) return;
-    // A reloaded or copied URL uses the authenticated API after the one-time handoff.
-    const url = new URL(window.location.href);
-    url.hash = '';
-    window.history.replaceState(window.history.state, '', url);
-  }, [commentToken]);
+    if (!liveId) return;
+    setLiveNavigationExpanded(null);
+    const onMessage = (event: MessageEvent) => {
+      if (!liveFrameRef.current?.contentWindow || event.source !== liveFrameRef.current.contentWindow) return;
+      const data = event.data;
+      if (data?.type === 'od:preview-navigation-state' && typeof data.expanded === 'boolean') {
+        setLiveNavigationExpanded(data.available === false ? null : data.expanded);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [liveId]);
 
   useEffect(() => {
-    if (!taskId || !file || !/\.html?$/i.test(file)) {
-      setSrcDoc(null);
-      return;
-    }
+    const pop = () => setSearch(window.location.search);
+    window.addEventListener('popstate', pop);
+    return () => window.removeEventListener('popstate', pop);
+  }, []);
+
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
+
+  useEffect(() => {
+    if (!shareFeedback) return;
+    const timeout = window.setTimeout(() => setShareFeedback(null), 2500);
+    return () => window.clearTimeout(timeout);
+  }, [shareFeedback]);
+
+  useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    document.title = file;
+    setResources(undefined);
     void (async () => {
-      const scope = await fetchProjectPreviewDocument(taskId, file, signal);
-      if (!scope || signal.aborted) return null;
-      const response = await fetch(scope.documentUrl, { cache: 'no-store', signal });
-      if (!response.ok) return null;
-      let source = await response.text();
-      if (htmlHasRootRelativeProjectAssetRefs(source, null)) {
-        const files = await fetchProjectFiles(taskId, { signal });
-        source = normalizeRootRelativeProjectAssetRefs(
-          source, file, new Set(files.map((entry) => entry.name)),
-        );
-      }
-      const page = Number(slide);
-      const deck = slide !== null && Number.isSafeInteger(page) && page > 0;
-      return buildSrcdoc(source, {
-        baseHref: scope.href,
-        deck,
-        initialSlideIndex: deck ? page - 1 : 0,
-        hideDeckChrome: deck,
-        deckClickNavigation: deck,
-        selectionBridge: withComments,
-      });
-    })().then((html) => {
-      if (!signal.aborted) setSrcDoc(html);
+      if (!taskId) return null;
+      const context = workspaceId ? await resolveBoundProjectWorkspaceContext(workspaceId) : null;
+      if (signal.aborted || (workspaceId && !context)) return null;
+      if (liveId) return { context, conversationId: null, files: [] };
+      const [files, conversations] = await Promise.all([
+        fetchProjectFiles(taskId, { signal, ...(context ? { workspaceContext: context } : {}) }),
+        requestedConversation ? null : listConversations(taskId, { workspaceContext: context }),
+      ]);
+      if (!files) return null;
+      return {
+        context,
+        conversationId: requestedConversation ?? (conversations?.length === 1 ? conversations[0]?.id ?? null : null),
+        files,
+      };
+    })().then(result => {
+      if (!signal.aborted) setResources(result);
     }).catch(() => {
-      if (!signal.aborted) setSrcDoc(null);
+      if (!signal.aborted) setResources(null);
     });
     return () => controller.abort();
-  }, [taskId, file, slide, withComments]);
+  }, [taskId, workspaceId, requestedConversation, liveId]);
+
+  const file = resources?.files.find(candidate => candidate.name === fileName && candidate.type !== 'dir');
+  const pageFiles = resources?.files.filter(entry => entry.type !== 'dir' && /\.html?$/i.test(entry.name)
+    && !entry.name.startsWith('.live-artifacts/')) ?? [];
+  const showPageMenu = Boolean(file && pageFiles.length > 1 && pageFiles.some(page => page.name === file.name));
+  const navigationExpanded = liveId ? liveNavigationExpanded : pageMenuOpen;
+  function openFile(name: string, commentId?: string) {
+    if (commentId) setActivation({ commentId, nonce: ++activationNonce.current });
+    if (name === fileName) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('file', name);
+    url.searchParams.delete('slide');
+    url.hash = '';
+    window.history.pushState(null, '', url);
+    setSearch(url.search);
+  }
+
+  return (
+    <main className={styles.preview}>
+      <PreviewHeader title={title} navigation={(showPageMenu || (liveId && liveNavigationExpanded !== null)) && (
+        <PreviewHeaderButton icon={navigationExpanded ? 'sidebar-fold' : 'panel-left'}
+          label={t(navigationExpanded ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
+          aria-expanded={navigationExpanded ?? false} aria-controls={liveId ? undefined : "browser-preview-page-list"}
+          onClick={() => {
+            if (liveId) liveFrameRef.current?.contentWindow?.postMessage({ type: 'od:preview-navigation-toggle' }, '*');
+            else setPageMenuOpen(open => !open);
+          }} />
+      )}>
+        {file?.kind === 'html' && <span ref={setCommentActionsTarget} />}
+        {taskId && resources && (file || liveId) && <PreviewHeaderButton icon="share"
+          label={t('fileViewer.copyShareLink')}
+          onClick={async () => {
+            const url = new URL(window.location.href);
+            url.hash = '';
+            setShareFeedback(await copyToClipboard(url.href) ? 'copied' : 'failed');
+          }}
+        />}
+        <PreviewFullscreenButton />
+      </PreviewHeader>
+      {shareFeedback && <div className={styles.feedback} role="status">
+        {t(shareFeedback === 'copied' ? 'preview.shareCopied' : 'useEverywhere.copyFailed')}
+      </div>}
+      {taskId && resources && file ? (
+        <StandaloneFileViewer
+          key={JSON.stringify([taskId, workspaceId, resources.conversationId, file.name])}
+          taskId={taskId} file={file} resources={resources} title={title}
+          initialSlide={initialSlide} onOpenFile={openFile}
+          activation={activation} onActivationConsumed={() => setActivation(null)}
+          commentActionsTarget={commentActionsTarget}
+          pageFiles={showPageMenu ? pageFiles : []} pageMenuOpen={pageMenuOpen}
+        />
+      ) : (
+        <>
+          {taskId && liveId && resources ? (
+            <iframe key={liveId} ref={liveFrameRef} data-testid="artifact-browser-frame" className={styles.frame} title={title}
+              src={liveArtifactPreviewUrl(taskId, liveId, 'rendered', resources.context)}
+              sandbox="allow-scripts allow-popups allow-downloads" referrerPolicy="no-referrer"
+              onLoad={() => {
+                setLiveNavigationExpanded(null);
+                liveFrameRef.current?.contentWindow?.postMessage({ type: 'od:preview-navigation-connect' }, '*');
+              }} />
+          ) : (
+            <div className={styles.status} role="status">
+              {t(resources === undefined ? 'common.loading' : 'fileViewer.previewUnavailable')}
+            </div>
+          )}
+        </>
+      )}
+    </main>
+  );
+}
+
+function StandaloneFileViewer({
+  taskId, file, resources, title, initialSlide, onOpenFile, activation, onActivationConsumed,
+  commentActionsTarget, pageFiles, pageMenuOpen,
+}: {
+  taskId: string;
+  file: ProjectFile;
+  resources: PreviewResources;
+  title: string;
+  initialSlide: number | null;
+  onOpenFile: (name: string, commentId?: string) => void;
+  activation: PreviewCommentActivationRequest | null;
+  onActivationConsumed: () => void;
+  commentActionsTarget: HTMLElement | null;
+  pageFiles: ProjectFile[];
+  pageMenuOpen: boolean;
+}) {
+  const { context, conversationId, files } = resources;
+  const [comments, setComments] = useState<PreviewComment[]>([]);
+  const refreshRef = useRef<(() => void) | null>(null);
+  const requestIds = useRef(new Map<string, string>());
+  const projectCollab = useProjectCollab(taskId, {
+    workspaceContext: context,
+    workspaceContextLoading: false,
+    presenceFilePath: file.name,
+  });
+  const viewerOnly = projectCollab.viewerOnly || projectCollab.materializationPending === true;
+  const collab = useMemo(() => ({
+    ...projectCollab,
+    workspaceContext: context,
+    workspaceContextLoading: false,
+    projectResourceAuthority: context ? 'workspace' as const : 'local' as const,
+    viewerOnly,
+  }), [projectCollab, context, viewerOnly]);
+  const pagePaths = useMemo(() => new Set(files.filter(entry => entry.kind === 'html')
+    .map(entry => entry.name)), [files]);
+
+  useProjectFileEvents(taskId, Boolean(conversationId), event => {
+    if (event.type === 'comment-changed') refreshRef.current?.();
+  }, { onReady: () => refreshRef.current?.() }, context);
 
   useEffect(() => {
-    if (!srcDoc || !file || !taskId || !withComments) return;
+    if (!conversationId) return;
     let disposed = false;
-    let session: ReturnType<typeof createNewTabCommentSession> | undefined;
-    let stopRefreshing: (() => void) | undefined;
-    void (async () => {
-      const context = workspaceId ? await resolveBoundProjectWorkspaceContext(workspaceId) : null;
-      if (disposed) return;
-      let token = commentToken;
-      const memberId = previewCommentAuthorId(context);
-      if (!token && conversationId && (!workspaceId || context)) {
-        const writable = context?.role !== 'guest';
-        const isAuthor = (comment: Parameters<typeof isPreviewCommentAuthor>[0]) =>
-          isPreviewCommentAuthor(comment, memberId, context?.workspaceType === 'team');
-        const refresh = async () => {
-          const comments = await fetchPreviewComments(taskId, conversationId, context);
-          if (!disposed) session?.updateSnapshot(comments);
-        };
-        const comments = await fetchPreviewComments(taskId, conversationId, context);
-        if (disposed) return;
-        session = createNewTabCommentSession({
-          filePath: file,
-          comments,
-          ...(writable ? {
-            onSave: (target, note) => upsertPreviewComment(taskId, conversationId, { target, note }, context),
-            onReply: (comment, note) => upsertPreviewComment(taskId, conversationId, {
-              target: targetFromSnapshot(comment), note, parentId: comment.id,
-            }, context),
-            onEdit: (comment, note) => upsertPreviewComment(taskId, conversationId, {
-              target: targetFromSnapshot(comment), note, id: comment.id,
-            }, context),
-            canEditComment: isAuthor,
-            onRemove: (id) => deletePreviewComment(taskId, conversationId, id, context),
-            canDeleteComment: isAuthor,
-            canChangeCommentStatus: isAuthor,
-            onChangeStatus: async (id, status) => {
-              if (!await patchPreviewCommentStatus(taskId, conversationId, id, status, context)) {
-                throw new Error('Could not update comment status');
-              }
-            },
-          } : {}),
-        });
-        token = session.token;
-        window.addEventListener('focus', refresh);
-        stopRefreshing = () => window.removeEventListener('focus', refresh);
+    let running = false;
+    let pending = false;
+    async function refresh() {
+      if (disposed || !conversationId) return;
+      if (running) {
+        pending = true;
+        return;
       }
-      if (!token) return;
-      setCommentDocument(buildNewTabCommentsPreviewDocument(srcDoc, file, {
-        token,
-        channelName: NEW_TAB_COMMENT_CHANNEL_PREFIX + token,
-        filePath: file,
-        currentMemberId: memberId,
-        allowDownloads: true,
-        labels: {
-          comments: t('chat.tabComments'),
-          openComments: t('fileViewer.openComments'),
-          anchorUnavailable: t('chat.comments.anchorUnavailable'),
-          closeComments: t('fileViewer.closeComments'),
-          comment: t('chat.comments.comment'),
-          placeholder: t('chat.comments.placeholder'),
-          empty: t('chat.comments.emptySaved'),
-          showResolved: t('chat.comments.filterResolved'),
-          unresolved: t('chat.comments.scopeSummary', {
-            scope: t('chat.comments.currentPage'),
-            unresolved: t('chat.comments.unresolved', { n: '{n}' }),
-          }),
-          searchPlaceholder: t('chat.comments.searchPlaceholder'),
-          sortAndFilter: t('chat.comments.sortAndFilter'),
-          sortNewest: t('chat.comments.sortNewest'),
-          sortOldest: t('chat.comments.sortOldest'),
-          showCurrentPage: t('chat.comments.showCurrentPage'),
-          filterResolved: t('chat.comments.filterResolved'),
-          filterMentioned: t('chat.comments.filterMentioned'),
-          nComments: t('chat.comments.nComments', { n: '{n}' }),
-          resolved: t('chat.comments.resolved'),
-          markResolved: t('chat.comments.markResolved'),
-          reopen: t('chat.comments.reopen'),
-          deleteComment: t('chat.comments.deleteComment'),
-          deleteReply: t('chat.comments.deleteReply'),
-          edit: t('chat.comments.edit'),
-          save: t('common.save'),
-          reply: t('chat.comments.reply'),
-          nReplies: t('chat.comments.nReplies', { n: '{n}' }),
-          select: t('chat.comments.select'),
-          sendToChat: t('chat.comments.sendToChat'),
-          nSelected: t('chat.comments.nSelected', { n: '{n}' }),
-          saved: t('chat.comments.savedToast'),
-          sending: t('chat.comments.sending'),
-          failed: t('project.previewCommentSaveFailed'),
-          close: t('common.close'),
-          cancel: t('common.cancel'),
-          justNow: t('common.justNow'),
-          minutesAgo: t('common.minutesAgo', { n: '{n}' }),
-          hoursAgo: t('common.hoursAgo', { n: '{n}' }),
-          daysAgo: t('common.daysAgo', { n: '{n}' }),
-        },
-      }));
-    })().catch(() => {
-      if (!disposed) setCommentDocument(null);
-    });
+      running = true;
+      try {
+        const next = await fetchPreviewComments(taskId, conversationId, context, { throwOnError: true });
+        if (!disposed) setComments(next);
+      } catch {
+        // Retain the last successful snapshot during reconnect.
+      } finally {
+        running = false;
+        if (pending) {
+          pending = false;
+          void refresh();
+        }
+      }
+    }
+    refreshRef.current = refresh;
+    void refresh();
+    window.addEventListener('focus', refresh);
+    const timer = window.setInterval(refresh, 5000);
     return () => {
       disposed = true;
-      stopRefreshing?.();
-      session?.close();
+      refreshRef.current = null;
+      window.removeEventListener('focus', refresh);
+      window.clearInterval(timer);
     };
-  }, [srcDoc, taskId, file, withComments, conversationId, workspaceId, commentToken, t]);
+  }, [taskId, conversationId, context]);
 
-  if (srcDoc == null) {
-    return (
-      <main className={styles.status} role="status">
-        {t(srcDoc === undefined ? 'common.loading' : 'fileViewer.previewUnavailable')}
-      </main>
-    );
+  async function save(target: PreviewCommentTarget, note: string, _attach: boolean, id?: string, parentId?: string) {
+    if (!conversationId) return null;
+    const saved = await upsertPreviewComment(taskId, conversationId, { target, note, id, parentId }, context);
+    if (saved) refreshRef.current?.();
+    return saved;
   }
+
+  async function changeStatus(id: string, status: PreviewCommentStatus) {
+    if (!conversationId || !await patchPreviewCommentStatus(taskId, conversationId, id, status, context)) {
+      throw new Error('Could not update comment status');
+    }
+    refreshRef.current?.();
+  }
+
+  async function send(attachments: ChatCommentAttachment[]) {
+    if (!conversationId || !attachments.length) return { status: 'rejected' as const, commentIds: [] };
+    const prompt = attachments.map(attachment => attachment.comment.trim()).filter(Boolean).join('\n\n');
+    const key = JSON.stringify(attachments);
+    const clientRequestId = requestIds.current.get(key) ?? crypto.randomUUID();
+    requestIds.current.set(key, clientRequestId);
+    const request: Omit<ChatRequest, 'agentId'> = {
+      projectId: taskId, conversationId, clientRequestId, message: prompt, currentPrompt: prompt,
+      attachments: [...new Set(attachments.flatMap(attachment =>
+        attachment.imageAttachments?.map(image => image.path) ?? [],
+      ))],
+      commentAttachments: attachments.map(attachment => ({ ...attachment, comment: '', commentContext: 'query' })),
+      analyticsHints: { entryFrom: 'comment' },
+    };
+    try {
+      const response = await fetch('/api/runs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(context ? workspaceProjectHeaders(context) : {}) },
+        body: JSON.stringify(request),
+      });
+      if (response.ok) {
+        requestIds.current.delete(key);
+        return { status: 'queued' as const, commentIds: attachments.map(attachment => attachment.id) };
+      }
+    } catch {
+      // Keep the request ID for a retry when the response was lost.
+    }
+    return { status: 'rejected' as const, commentIds: [] };
+  }
+
   return (
-    <iframe
-      className={styles.frame}
-      title={file ?? t('fileViewer.preview')}
-      srcDoc={commentDocument ?? srcDoc}
-      // The trusted comments wrapper needs its host origin for BroadcastChannel.
-      // The artifact itself remains in the wrapper's separately sandboxed iframe.
-      sandbox={commentDocument ? 'allow-scripts allow-same-origin allow-downloads' : 'allow-scripts allow-downloads'}
-      referrerPolicy="no-referrer"
-    />
+    <CollabProvider value={collab}>
+      <div className={styles.content}>
+      {pageFiles.length > 1 && <PreviewPageSidebar
+        id="browser-preview-page-list" files={pageFiles} activeName={file.name}
+        expanded={pageMenuOpen} comments={comments} onNavigate={onOpenFile} />}
+      <FileViewer
+        projectId={taskId} projectKind="prototype" projectName={title} file={file}
+        previewProjectFiles={files} previewConversationId={conversationId}
+        previewComments={comments} commentPagePaths={pagePaths} viewerOnly={viewerOnly}
+        isDeck={initialSlide !== null}
+        slideNavRequest={initialSlide === null ? undefined : { slideIndex: initialSlide, nonce: 1 }}
+        onOpenFile={onOpenFile} onOpenFileReplacing={onOpenFile}
+        commentActivationRequest={activation} onCommentActivationConsumed={onActivationConsumed}
+        externalCommentToolbar={{ actionsTarget: commentActionsTarget }}
+        onSavePreviewComment={conversationId ? save : undefined}
+        onReplyPreviewComment={conversationId ? (comment, note) => save(targetFromSnapshot(comment), note, false, undefined, comment.id) : undefined}
+        onRemovePreviewComment={conversationId ? async id => {
+          const removed = await deletePreviewComment(taskId, conversationId, id, context);
+          if (removed) refreshRef.current?.();
+          return removed;
+        } : undefined}
+        onChangeCommentStatus={conversationId ? changeStatus : undefined}
+        onReorderPreviewComment={conversationId ? async (id, sortKey) => {
+          if (!await patchPreviewCommentSortKey(taskId, conversationId, id, sortKey, context)) {
+            throw new Error('Could not reorder comments');
+          }
+          refreshRef.current?.();
+        } : undefined}
+        onSendBoardCommentAttachments={conversationId && !viewerOnly ? send : undefined}
+      />
+      </div>
+    </CollabProvider>
   );
 }

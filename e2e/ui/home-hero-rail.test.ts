@@ -730,6 +730,8 @@ test('[P1] home left rail opens by default and responds to the shell controls', 
   await expect(shell).toHaveClass(/entry--rail-open/);
   await expect(page.getByTestId('entry-nav-home')).toBeInViewport();
   await expect(expand).toHaveAttribute('aria-expanded', 'true');
+  await expand.hover();
+  await expect(page.getByRole('tooltip')).toHaveText('Home');
 
   await page.getByTestId('entry-rail-collapse').click();
   await expect(shell).not.toHaveClass(/entry--rail-open/);
@@ -740,6 +742,22 @@ test('[P1] home left rail opens by default and responds to the shell controls', 
   await expect(shell).toHaveClass(/entry--rail-open/);
   await expect(rail).not.toHaveAttribute('aria-hidden', 'true');
   await expect(expand).toHaveAttribute('aria-expanded', 'true');
+
+  const search = page.getByTestId('entry-nav-search');
+  const background = await search.evaluate(el => getComputedStyle(el).backgroundColor);
+  const waitForSearchTransitions = () => search.evaluate(el =>
+    Promise.allSettled(el.getAnimations().map(animation => animation.finished)));
+  await search.hover();
+  await waitForSearchTransitions();
+  await expect(search).toHaveCSS('background-color', background);
+  await page.mouse.down();
+  try {
+    await waitForSearchTransitions();
+    await expect(search).toHaveCSS('background-color', background);
+  } finally {
+    await page.mouse.up();
+  }
+  await expect(page.getByRole('dialog', { name: 'Search', exact: true })).toBeVisible();
 });
 
 test('[P1] home composer plus menu exposes attachment, connector, plugin, and MCP entries', async ({ page }) => {
@@ -844,120 +862,6 @@ test('[P1] home composer plus menu opens project, local code, Figma help, and de
 
   await page.getByTestId('home-hero-design-system-trigger').click();
   await expect(page.getByTestId('project-ds-picker-popover')).toBeVisible();
-});
-
-test('[P1] home Figma import uploads a .fig file into a new project and opens it with the suggested prompt', async ({ page }) => {
-  const projectId = 'home-figma-file-project';
-  const conversationId = 'conv-home-figma-file';
-  const createBodies: Array<Record<string, unknown>> = [];
-  const patchBodies: Array<Record<string, unknown>> = [];
-  const importBodies: string[] = [];
-  const suggestedPrompt = 'Build a responsive page from figma/DESIGN-context.md.';
-
-  await page.route('**/api/projects', async (route) => {
-    const request = route.request();
-    if (request.method() === 'GET') {
-      await route.fulfill({ json: { projects: [] } });
-      return;
-    }
-    if (request.method() === 'POST') {
-      const body = request.postDataJSON() as Record<string, unknown>;
-      createBodies.push(body);
-      await route.fulfill({
-        json: {
-          project: {
-            id: projectId,
-            name: body.name ?? 'Imported from Figma',
-            skillId: null,
-            designSystemId: null,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-            metadata: { kind: 'prototype', nameSource: 'user' },
-          },
-          conversationId,
-        },
-      });
-      return;
-    }
-    await route.fallback();
-  });
-  await routeMinimalProjectWorkspace(page, projectId, conversationId, {
-    name: 'Imported from Figma',
-    metadata: { kind: 'prototype', nameSource: 'user' },
-  });
-  await page.route(`**/api/projects/${projectId}/figma/import`, async (route) => {
-    importBodies.push(route.request().postData() ?? '');
-    await route.fulfill({
-      json: {
-        snapshotDir: 'figma',
-        files: ['figma/tree.json', 'figma/DESIGN-context.md', 'figma/thumbnail.png'],
-        inventory: {
-          decoded: true,
-          source: 'fig-file',
-          nodeCount: 12,
-          pageCount: 1,
-          frameCount: 2,
-          componentCount: 3,
-          colors: ['#FF5500'],
-          fonts: [{ family: 'Inter', styles: ['Regular'] }],
-          assetCount: 1,
-          hasThumbnail: true,
-          warnings: [],
-        },
-        thumbnailPath: 'figma/thumbnail.png',
-        contextPath: 'figma/DESIGN-context.md',
-        suggestedPrompt,
-        label: 'marketing-home.fig',
-      },
-    });
-  });
-  await page.route(`**/api/projects/${projectId}`, async (route) => {
-    const request = route.request();
-    if (request.method() === 'PATCH') {
-      const body = request.postDataJSON() as Record<string, unknown>;
-      patchBodies.push(body);
-      await route.fulfill({
-        json: {
-          project: {
-            id: projectId,
-            name: 'Imported from Figma',
-            skillId: null,
-            designSystemId: null,
-            pendingPrompt: body.pendingPrompt ?? null,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-            metadata: { kind: 'prototype', nameSource: 'user' },
-          },
-        },
-      });
-      return;
-    }
-    await route.fallback();
-  });
-
-  await gotoEntryHome(page);
-  await page.getByTestId('home-hero-plus-trigger').click();
-  await page.getByTestId('composer-plus-figma').click();
-  const figmaImport = page.getByRole('dialog', { name: 'Import from Figma' });
-  await expect(figmaImport).toBeVisible();
-
-  await figmaImport.locator('input[type="file"]').setInputFiles({
-    name: 'marketing-home.fig',
-    mimeType: 'application/octet-stream',
-    buffer: Buffer.from('fake fig payload for home import e2e', 'utf8'),
-  });
-  await expect(figmaImport).toContainText('marketing-home.fig');
-  await figmaImport.getByPlaceholder(/Optional: notes/i).fill('Use bold sections.');
-  await figmaImport.getByRole('button', { name: 'Import & build' }).click();
-
-  await expect.poll(() => importBodies.length, { timeout: 10_000 }).toBe(1);
-  expect(importBodies[0]).toContain('marketing-home.fig');
-  expect(importBodies[0]).toContain('Use bold sections.');
-  await expect.poll(() => patchBodies.length, { timeout: 10_000 }).toBe(1);
-  expect(createBodies[0]?.name).toBe('Imported from Figma');
-  expect(createBodies[0]?.pendingPrompt ?? null).toBeNull();
-  expect(patchBodies[0]?.pendingPrompt).toBe(suggestedPrompt);
-  await expect(page).toHaveURL(new RegExp(`/projects/${projectId}`));
 });
 
 test('[P1] home Figma URL import creates a project with the migration prompt', async ({ page }) => {

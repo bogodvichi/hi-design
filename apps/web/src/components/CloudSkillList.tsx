@@ -1,16 +1,14 @@
+import { Modal } from './Modal';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { PageEmptyState } from './PageEmptyState';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  DialogHeader,
-  DialogBody,
+
   Button,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
+
+
 } from '@open-design/components';
 import { Icon } from './Icon';
 import { CenteredLoader } from './Loading';
@@ -30,6 +28,7 @@ import {
   SKILL_CATEGORIES,
   sortCommunitySkills,
   type CommunitySkillSort,
+  type CommunityPublicationStatus,
   emptySkillCategoryCounts,
   normalizeSkillCategory,
   type SkillCategoryCounts,
@@ -119,6 +118,7 @@ export function CloudSkillList({
  workspaceMemberId,
  workspaceType,
  ownerMemberId,
+  publicationFilter,
  sourceProvider,
  mode = 'personal',
  memberRole,
@@ -133,6 +133,7 @@ export function CloudSkillList({
  workspaceMemberId: string | null;
  workspaceType: string | null;
  ownerMemberId?: string | null;
+  publicationFilter?: 'all' | CommunityPublicationStatus;
  sourceProvider?: string | null;
  mode?: 'personal' | 'shared' | 'square' | 'team';
  memberRole?: 'owner' | 'admin' | 'member' | 'guest';
@@ -143,9 +144,10 @@ export function CloudSkillList({
  picker?: boolean;
  onBusyChange?: (busy: boolean) => void;
 }) {
+  const instanceId = useId();
   const t = useT();
   const { locale } = useI18n();
-  const titleId = useId();
+
   const [skills, setSkills] = useState<CloudSkill[]>([]);
   const [localCloudCopies, setLocalCloudCopies] = useState<Map<string, { versionId?: string; canUpdate: boolean }>>(new Map());
   const [replacement, setReplacement] = useState<{ skill: CloudSkill; identity: string } | null>(null);
@@ -154,7 +156,7 @@ export function CloudSkillList({
   const [error, setError] = useState<string | null>(null);
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [uninstallingId, setUninstallingId] = useState<string | null>(null);
-  const [unpublishingId, setUnpublishingId] = useState<string | null>(null);
+  const [publicationBusyId, setPublicationBusyId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -325,6 +327,7 @@ export function CloudSkillList({
       // still sent in the workspace headers for auth and delete checks.
       const ownerFilter = ownerMemberId ?? null;
       if (ownerFilter) params.set('owner_member_id', ownerFilter);
+      if (ownerMemberId) params.set('include_unpublished', 'true');
       if (scope) params.set('scope', scope);
       if (scope === 'community') params.set('range', communityRange);
       if (sourceProvider) params.set('source', sourceProvider);
@@ -463,7 +466,7 @@ useEffect(() => {
  useEffect(() => {
    const handler = (event: Event) => {
      if (event instanceof CustomEvent && event.detail?.source === 'cloud-skill-list') {
-       if (event.detail.instanceId !== titleId) void loadLocalSkills();
+       if (event.detail.instanceId !== instanceId) void loadLocalSkills();
        return;
      }
      invalidateCommunitySkillCatalog(event);
@@ -472,7 +475,7 @@ useEffect(() => {
    };
     window.addEventListener('personal:skill-refresh', handler);
     return () => window.removeEventListener('personal:skill-refresh', handler);
-  }, [loadSkills, loadLocalSkills, titleId]);
+  }, [loadSkills, loadLocalSkills, instanceId]);
 
   async function handleInstall(skill: CloudSkill, update = false, sourceWasUpdated = false) {
     const issuedIdentity = currentIdentity.current;
@@ -527,7 +530,7 @@ useEffect(() => {
         }
       }
       window.dispatchEvent(new CustomEvent('personal:skill-refresh', {
-        detail: { source: 'cloud-skill-list', instanceId: titleId },
+        detail: { source: 'cloud-skill-list', instanceId },
       }));
       if (currentIdentity.current === issuedIdentity) {
         notifyToast({ message: t(update ? 'feedback.updated' : 'feedback.installed'), tone: 'success' });
@@ -575,7 +578,7 @@ useEffect(() => {
         item.resourceId === skill.resourceId ? { ...item, installed: false } : item
       )));
       window.dispatchEvent(new CustomEvent('personal:skill-refresh', {
-        detail: { source: 'cloud-skill-list', instanceId: titleId },
+        detail: { source: 'cloud-skill-list', instanceId },
       }));
       notifyToast({ message: t('feedback.uninstalled'), tone: 'success' });
     } catch (err: any) {
@@ -637,11 +640,11 @@ useEffect(() => {
     }
   }
 
-  async function handleUnpublish(skill: CloudSkill) {
-    setUnpublishingId(skill.resourceId);
+  async function handlePublication(skill: CloudSkill, action: 'unpublish' | 'republish') {
+    setPublicationBusyId(skill.resourceId);
     try {
       const res = await fetch(
-        '/api/workspace/skills/cloud/' + encodeURIComponent(skill.resourceId) + '/unpublish',
+        '/api/workspace/skills/cloud/' + encodeURIComponent(skill.resourceId) + '/' + action,
         {
           method: 'POST',
           headers: workspaceHeaders(skill.homeWorkspaceId ?? workspaceId, skill.homeWorkspaceMemberId ?? workspaceMemberId, skill.homeWorkspaceType ?? workspaceType),
@@ -652,11 +655,11 @@ useEffect(() => {
       }
       invalidateCommunitySkillCatalog();
       await Promise.all([loadSkills(), loadLocalSkills()]);
-      notifyToast({ message: t('feedback.unpublished'), tone: 'success' });
+      notifyToast({ message: t(action === 'republish' ? 'feedback.published' : 'feedback.unpublished'), tone: 'success' });
     } catch (err: any) {
-      notifyToast({ message: userFacingError(err, t, 'feedback.unpublishFailed', t('feedback.objectSkill')), tone: 'error' });
+      notifyToast({ message: userFacingError(err, t, action === 'republish' ? 'feedback.publishFailed' : 'feedback.unpublishFailed', t('feedback.objectSkill')), tone: 'error' });
     } finally {
-      setUnpublishingId(null);
+      setPublicationBusyId(null);
       setConfirmAction(null);
     }
   }
@@ -667,7 +670,10 @@ useEffect(() => {
   const filteredSkills = useCommunityCatalog && activeCategory !== 'all'
     ? searchedSkills.filter((skill) => normalizeSkillCategory(skill.category) === activeCategory)
     : searchedSkills;
-  const visibleSkills = showCommunityControls && sort ? sortCommunitySkills(filteredSkills, sort) : filteredSkills;
+  const statusFilteredItems = publicationFilter && publicationFilter !== 'all'
+    ? filteredSkills.filter((skill) => (skill.publicationStatus ?? 'published') === publicationFilter)
+    : filteredSkills;
+  const visibleSkills = showCommunityControls && sort ? sortCommunitySkills(statusFilteredItems, sort) : statusFilteredItems;
   const sortOptions = [
     { value: null, label: t('communityScope.defaultSort') },
     { value: 'popular', label: t('communitySkills.sortPopular') },
@@ -677,7 +683,7 @@ useEffect(() => {
 
   const fallbackSearchControl = sourceProvider === 'maas-skillhub' && !showCommunityControls ? (
     <label className={styles.searchBox}>
-      <Icon name="search" size={15} />
+      <Icon name="search" size={16} />
       <input
         type="search"
         value={searchQuery}
@@ -709,7 +715,7 @@ useEffect(() => {
           onClick={() => setOpenMenu((open) => open === 'category' ? null : 'category')}
         >
           <span className={communityStyles.filterLabel} title={`${skillCategoryButtonLabel(locale)}${locale.startsWith('zh') ? '：' : ': '}${skillCategoryLabel(activeCategory, locale)}`}>{skillCategoryButtonLabel(locale)}{locale.startsWith('zh') ? '：' : ': '}{skillCategoryLabel(activeCategory, locale)}</span>
-          <Icon name="chevron-down" size={13} />
+          <Icon name="chevron-down" size={14} />
         </Button>
         {openMenu === 'category' ? (
           <div
@@ -745,7 +751,7 @@ useEffect(() => {
           onClick={() => setOpenMenu((open) => open === 'sort' ? null : 'sort')}
         >
           <span className={communityStyles.filterLabel} title={`${t('communitySkills.sortAria')}${locale.startsWith('zh') ? '：' : ': '}${sortOptions.find((option) => option.value === sort)?.label}`}>{t('communitySkills.sortAria')}{locale.startsWith('zh') ? '：' : ': '}{sortOptions.find((option) => option.value === sort)?.label}</span>
-          <Icon name="chevron-down" size={13} />
+          <Icon name="chevron-down" size={14} />
         </Button>
         {openMenu === 'sort' ? (
           <div
@@ -839,63 +845,31 @@ useEffect(() => {
   }
 
   const dialog = confirmAction ? (
-    <Dialog
-      className="modal-confirm"
-      role="alertdialog"
-      onClose={() => setConfirmAction(null)}
-      closeOnEscape
-      ariaLabelledBy={titleId}
-    >
-      <DialogHeader>
-        <DialogTitle id={titleId}>
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublishConfirmTitle' as any)
-            : mode === 'square'
-              ? t('squareScope.deleteConfirmTitle' as any)
-              : t('personalScope.cloudSkillDeleteConfirmTitle' as any)}
-        </DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription>
-          {confirmAction.type === 'unpublish'
-            ? locale.startsWith('zh')
-              ? `取消发布后，「${confirmAction.item.title}」将从社区和我的发布中移除。${confirmAction.item.publicationSourceType === 'reference' ? '个人或项目中的源资源保留。' : confirmAction.item.publicationSourceType === 'local_import' ? '本地导入的社区资源将被移除。' : '历史资源的源记录将安全保留。'}如需重新发布请从源路径重新选择。`
-              : `Unpublishing removes "${confirmAction.item.title}" from Community and My Publications. The original source, if any, is preserved. To publish again, choose the source again.`
-            : mode === 'square'
-              ? t('squareScope.deleteConfirmDesc' as any, { title: confirmAction.item.title })
-              : mode === 'team'
-                ? locale.startsWith('zh')
-                  ? `确定删除项目 Skill「${confirmAction.item.title}」吗？项目成员已有的连接及任务引用可能受到影响。`
-                  : `Delete project Skill "${confirmAction.item.title}"? Existing connections and task references may stop working.`
-                : t('personalScope.cloudSkillDeleteConfirmDesc' as any)}
-        </DialogDescription>
-      </DialogBody>
-      <DialogFooter className="row">
-        <button
-          type="button"
-          onClick={() => setConfirmAction(null)}
-          disabled={!!uninstallingId || !!unpublishingId || !!deletingId}
-        >
-          {t('common.cancel' as any)}
-        </button>
-        <button
-          type="button"
-          className={confirmAction.type === 'delete' ? undefined : 'primary'}
-          disabled={!!uninstallingId || !!unpublishingId || !!deletingId}
-          onClick={() => {
-            if (confirmAction.type === 'unpublish') void handleUnpublish(confirmAction.item);
-            else void handleDelete(confirmAction.item);
-          }}
-        >
-          {unpublishingId || deletingId ? <Icon name="spinner" size={14} /> : null}
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublish' as any)
-            : mode === 'square'
-              ? t('common.delete' as any)
-              : t('personalScope.cloudSkillDelete' as any)}
-        </button>
-      </DialogFooter>
-    </Dialog>
+    <Modal
+      alert
+      title={confirmAction.type === 'unpublish'
+      ? t('squareScope.unpublishConfirmTitle')
+      : mode === 'square'
+        ? t('squareScope.deleteConfirmTitle')
+        : t('personalScope.cloudSkillDeleteConfirmTitle')}
+      description={confirmAction.type === 'unpublish'
+      ? t('squareScope.unpublishResourceConfirmDesc', { title: confirmAction.item.title })
+      : mode === 'square'
+        ? t('squareScope.deleteConfirmDesc', { title: confirmAction.item.title })
+        : mode === 'team'
+          ? locale.startsWith('zh')
+            ? `确定删除项目 Skill「${confirmAction.item.title}」吗？项目成员已有的连接及任务引用可能受到影响。`
+            : `Delete project Skill "${confirmAction.item.title}"? Existing connections and task references may stop working.`
+          : t('personalScope.cloudSkillDeleteConfirmDesc')}
+      cancelLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmBack' : 'common.cancel')}
+      confirmLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmAction' : 'common.delete')}
+      busy={!!uninstallingId || !!publicationBusyId || !!deletingId}
+      onCancel={() => setConfirmAction(null)}
+      onConfirm={() => {
+        if (confirmAction.type === 'unpublish') void handlePublication(confirmAction.item, 'unpublish');
+        else void handleDelete(confirmAction.item);
+      }}
+    />
   ) : null;
 
   const replacementSkill = replacement?.identity === identityKey ? replacement.skill : null;
@@ -941,7 +915,9 @@ useEffect(() => {
           // In community/personal/team views only the resource owner can
           // grant new shares. Keep the existing shared-with-me forwarding
           // affordance; HDW still validates every attempted share.
-          const canShare = canManageCloudRecord && (isResourceOwner || mode === 'shared' || (mode === 'team' && memberRole != null && memberRole !== 'guest'));
+          const publicationStatus = mode === 'square' && ownerMemberId ? skill.publicationStatus ?? 'published' : undefined;
+          const isUnpublished = publicationStatus === 'unpublished';
+          const canShare = !isUnpublished && canManageCloudRecord && (isResourceOwner || mode === 'shared' || (mode === 'team' && memberRole != null && memberRole !== 'guest'));
           const showOriginalIcon = Boolean(skill.iconUrl) && !failedIconIds.has(skill.resourceId);
           const meta = mode === 'square'
             ? `${skill.publisherName?.trim() || 'HiDesign'}${skill.updatedAt ? ' · ' + formatRelativeDate(skill.updatedAt, t) : ''}`
@@ -978,6 +954,7 @@ useEffect(() => {
           }
           const openReplacement = () => setReplacement({ skill, identity: identityKey });
           return <ResourceCard key={cloudId} kind="skill" title={skill.title}
+            publicationStatus={publicationStatus}
             icon={showOriginalIcon ? (
               <img className={styles.cardCover} src={skill.iconUrl!} alt="" loading="lazy"
                 onError={() => setFailedIconIds((current) => new Set(current).add(skill.resourceId))} />
@@ -988,17 +965,19 @@ useEffect(() => {
             source={source}
             description={skill.description} installed={isInstalled} installing={installingId === skill.resourceId} uninstalling={uninstallingId === skill.resourceId}
             updating={updatingId === skill.resourceId}
-            busy={!!installingId || !!uninstallingId || !!unpublishingId || !!updatingId || !!deletingId}
+            busy={!!installingId || !!uninstallingId || !!publicationBusyId || !!updatingId || !!deletingId}
             onInstall={() => void handleInstall(skill)}
              canConnect={(!useCommunityCatalog || localSkillsReady) && (mode !== 'team' || (memberRole != null && memberRole !== 'guest'))}
             actions={picker ? {} : {
               ...(canShare ? { share: () => setShareItem(skill) } : {}),
               ...(isInstalled ? { uninstall: () => void handleUninstall(skill) } : {}),
-              ...(canDelete && mode === 'square' ? { unpublish: () => setConfirmAction({ type: 'unpublish', item: skill }) } : {}),
+              ...(canDelete && mode === 'square' ? isUnpublished
+                ? { publish: () => void handlePublication(skill, 'republish') }
+                : { unpublish: () => setConfirmAction({ type: 'unpublish', item: skill }) } : {}),
               ...(canDelete && mode === 'personal' && !isReference && !isDirectPublication ? { replaceContent: openReplacement } : {}),
-              ...(canDelete && ((mode === 'square' && (isReference || isDirectPublication)) || (mode === 'personal' && isDirectPublication))
+              ...(canDelete && !isUnpublished && ((mode === 'square' && (isReference || isDirectPublication)) || (mode === 'personal' && isDirectPublication))
                 ? { updatePublication: isReference ? () => void handleUpdatePublication(skill) : openReplacement } : {}),
-              ...(canUpdateInstallation ? { updateInstallation: () => void handleInstall(skill, true) } : {}),
+              ...(canUpdateInstallation && !isUnpublished ? { updateInstallation: () => void handleInstall(skill, true) } : {}),
               ...(canDelete && mode !== 'square' ? { delete: () => setConfirmAction({ type: 'delete', item: skill }) } : {}),
               ...(mode === 'shared' && skill.shareId ? { removeShare: () => setRemoveShareId(skill.shareId!) } : {}),
             }}
@@ -1008,7 +987,7 @@ useEffect(() => {
               secondaryLabel={locale.startsWith('zh') ? '接入次数' : 'Connections'} /> : null}
           />;
         }} />
-      {typeof document !== 'undefined' && dialog ? createPortal(dialog, document.body) : dialog}
+      {dialog}
       {removeShareId ? <RemoveSharedResourceDialog key={removeShareId} shareId={removeShareId} kind="skill"
         resourceName={skills.find((item) => item.shareId === removeShareId)?.title ?? t('feedback.objectSkill')}
         onClose={() => setRemoveShareId(null)}

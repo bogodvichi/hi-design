@@ -110,6 +110,8 @@ export interface ChatRequest {
   assistantMessageId?: string | null;
   clientRequestId?: string | null;
   skillId?: string | null;
+  /** The client echoed this project's default Skill. An unmarked supplied ID is an explicit selection. */
+  skillIdSource?: 'project';
   // Per-turn skill ids picked via the composer's @-mention popover. The
   // daemon concatenates each skill's body into the system prompt for
   // this run only — they are NOT persisted on the project. Use this to
@@ -576,6 +578,8 @@ export interface ChatRunExecutionDiagnostics {
   timing: {
     queueDurationMs: ChatRunDiagnosticValue<number>;
     promptBuildDurationMs: ChatRunDiagnosticValue<number>;
+    gitPreparationDurationMs?: ChatRunDiagnosticValue<number>;
+    skillPreparationDurationMs?: ChatRunDiagnosticValue<number>;
     launchPreflightDurationMs: ChatRunDiagnosticValue<number>;
     processSpawnDurationMs: ChatRunDiagnosticValue<number>;
     stdinWriteDurationMs: ChatRunDiagnosticValue<number>;
@@ -724,6 +728,8 @@ export interface ChatRunStatusResponse {
    *  this run. Unlike a before/after browser snapshot, this includes edits to
    *  existing files and excludes untouched reference inputs. */
   artifactPaths?: string[];
+  /** Tracked Git inputs copied into the task with unchanged contents during this run. */
+  gitInputPaths?: string[];
   /** Filesystem-backed validation of the one canonical artifact entry this
    *  run can deliver. Present for terminal runs when the daemon can inspect
    *  the project; callers must not infer validity from artifactCount alone. */
@@ -823,6 +829,13 @@ export type ContextCompactionUpdate = {
   | { phase: 'completed'; summary: string }
 );
 
+export interface ToolLoopWarning {
+  action: 'warn' | 'halt';
+  reason: 'consecutive-errors' | 'repeated-failure';
+  toolName: string;
+  count: number;
+}
+
 export type PersistedAgentEvent =
   // `code` carries the structured API error code for `label: 'error'`
   // status events (e.g. AGENT_AUTH_REQUIRED, RATE_LIMITED). Clients use it to
@@ -835,6 +848,7 @@ export type PersistedAgentEvent =
       label: string;
       detail?: string;
       code?: string;
+      toolLoop?: ToolLoopWarning;
       failureCategory?: RunFailureCategory;
       failureDetail?: RunFailureDetail;
     }

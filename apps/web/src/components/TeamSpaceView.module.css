@@ -1,7 +1,6 @@
 /* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
 .solidBtn { composes: primary from global; }
 .inviteBtn { composes: primary from global; }
-.confirmOk { composes: primary from global; }
 .pluginCardActionPrimary { composes: primary from global; }
 
 .view {
@@ -11,7 +10,8 @@
   color: var(--text);
 }
 
-.overviewView {
+.overviewView,
+.scrollView {
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -19,7 +19,8 @@
   padding-bottom: 0;
 }
 
-.overviewView > .content {
+.overviewView > .content,
+.scrollView > .content {
   flex: 1;
   min-height: 0;
 }
@@ -27,6 +28,27 @@
 .overviewView .header,
 .overviewView .typeTabsRow {
   flex-shrink: 0;
+}
+
+.scrollHeader {
+  position: relative;
+  z-index: 6;
+  flex-shrink: 0;
+  padding-inline: var(--entry-scroll-content-inset);
+}
+
+.scrollView > .content {
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
+  padding: 4px var(--entry-scroll-content-inset) 24px;
+}
+
+.scrollView > .content > * {
+  flex-shrink: 0;
+}
+
+.scrollView > .content:focus-visible {
+  outline-offset: -2px;
 }
 
 .header {
@@ -175,13 +197,18 @@
   gap: 8px;
 }
 
-.overviewView .typeTabsActions [aria-disabled="true"] { opacity: 0.5; }
+.overviewView .typeTabsActions [aria-disabled="true"],
+.deliverablesSurface [data-preview-header] [aria-disabled="true"] { opacity: 0.5; }
 
 .overviewActionDivider {
   flex-shrink: 0;
   width: 1px;
   height: 16px;
   background: var(--border);
+}
+
+.deliverablesSurface [data-preview-header] .overviewActionDivider {
+  background: rgb(255 255 255 / 20%);
 }
 
 .deliverablesSurface {
@@ -200,7 +227,7 @@
   z-index: 1000;
   width: 100vw;
   height: 100dvh;
-  padding: 24px;
+  padding: 0;
   overflow: hidden;
   background: var(--bg);
 }
@@ -229,7 +256,7 @@
 
 .fullscreenEscHint {
   position: absolute;
-  top: 22px;
+  top: calc(52px + env(safe-area-inset-top, 0px));
   left: 50%;
   z-index: 2;
   display: inline-flex;
@@ -619,114 +646,6 @@
 }
 
 /* --- Remove confirmation dialog --- */
-
-.confirmOverlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.4);
-  animation: confirmFadeIn 120ms var(--ease-out);
-}
-
-@keyframes confirmFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-.confirmDialog {
-  position: relative;
-  width: 100%;
-  max-width: 380px;
-  margin: 0 16px;
-  padding: 24px;
-  border-radius: 12px;
-  background: var(--bg-elevated, #fff);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.16);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.confirmTitle {
-  margin: 0;
-  padding-right: 32px;
-  font-size: 16px;
-  line-height: 28px;
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
-.confirmMsg {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--text-muted);
-}
-
-.confirmActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.confirmCancel {
-  padding: 7px 18px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill, 999px);
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s;
-}
-
-.confirmCancel:hover {
-  background: var(--bg-subtle);
-  color: var(--text);
-}
-
-.confirmOk {
-  border-radius: var(--radius-pill, 999px);
-}
-
-.confirmDanger,
-.confirmDanger:hover:not(:disabled),
-.confirmDanger:active:not(:disabled) {
-  background: var(--red, #dc2626);
-}
-
-.confirmClose {
-  position: absolute;
-  top: 24px;
-  right: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  min-width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-pill, 999px);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.confirmClose svg {
-  width: 16px;
-  height: 16px;
-}
-
-.confirmClose:hover:not(:disabled) {
-  background: var(--bg-subtle);
-  color: var(--text);
-}
 
 .statusWrap {
   display: inline-flex;

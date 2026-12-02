@@ -42,7 +42,6 @@ import { Spinner } from './Loading';
 import { useAnalytics } from '../analytics/provider';
 import {
   trackContextLinkResult,
-  trackFigmaHelpModalSurfaceView,
   trackHomeChatComposerClick,
   trackProjectReferenceModalSurfaceView,
 } from '../analytics/events';
@@ -96,7 +95,6 @@ import { useDeckPreviewScale } from '../lib/use-deck-preview-scale';
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND } from './ComposerPlusMenu';
 import { WorkspaceLibraryAttachmentPicker } from './WorkspaceLibraryAttachmentPicker';
 import type { WorkspaceLibraryItem } from './workspace-library-model';
-import { FigmaHelpModal } from './FigmaHelpModal';
 import { navigate } from '../router';
 import { TemplatePicker } from './home-hero/TemplatePicker';
 import { TypePillRow } from './home-hero/TypePillRow';
@@ -134,6 +132,57 @@ import {
 } from './home-hero/placeholderScenarios';
 
 const HOME_FOLDER_CONTEXT_KEY = 'od:home-folder-context';
+
+interface HomeFolderWorkspaceSelection {
+  workspaceId: string | null;
+  workspaceName: string | null;
+  explicit: boolean;
+}
+
+function readStoredHomeFolderWorkspace(): HomeFolderWorkspaceSelection | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as {
+      workspaceId?: unknown;
+      workspaceName?: unknown;
+    };
+    return {
+      workspaceId: typeof parsed.workspaceId === 'string'
+        ? parsed.workspaceId.trim() || null
+        : null,
+      workspaceName: typeof parsed.workspaceName === 'string'
+        ? parsed.workspaceName.trim() || null
+        : null,
+      explicit: true,
+    };
+  } catch {
+    return { workspaceId: null, workspaceName: null, explicit: true };
+  }
+}
+
+function fallbackHomeFolderWorkspace(
+  defaultSelectedProject: Props['defaultSelectedProject'],
+  workspaceContext: WorkspaceCollabContext | null,
+): HomeFolderWorkspaceSelection {
+  const defaultWorkspaceId = defaultSelectedProject?.workspaceId?.trim() || null;
+  if (defaultWorkspaceId) {
+    return {
+      workspaceId: defaultWorkspaceId,
+      workspaceName: defaultSelectedProject?.workspaceName?.trim() || null,
+      explicit: false,
+    };
+  }
+  const contextWorkspaceId = workspaceContext?.workspaceId?.trim() || null;
+  return {
+    workspaceId: contextWorkspaceId,
+    workspaceName: contextWorkspaceId
+      ? workspaceContext?.workspaceName?.trim() || null
+      : null,
+    explicit: false,
+  };
+}
 
 export interface HomeHeroSubmitHandler {
   (): void;
@@ -218,7 +267,6 @@ interface Props {
   onAddConnector?: () => void;
   onAddMcp?: () => void;
   onOpenPluginDetails?: (record: InstalledPluginRecord) => void;
-  onOpenSkillDetails?: (skill: SkillSummary) => void;
   pluginInputFields?: InputFieldSpec[];
   pluginInputValues?: Record<string, unknown>;
   pluginInputTemplate?: string | null;
@@ -239,7 +287,6 @@ interface Props {
   onAddFiles?: (files: File[]) => void;
   onRemoveFile?: (index: number) => void;
   /** Opens the "Import from Figma" dialog; omit to hide the menu entry. */
-  onImportFigma?: () => void;
   pluginOptions: InstalledPluginRecord[];
   pluginsLoading: boolean;
   skillOptions?: SkillSummary[];
@@ -260,6 +307,11 @@ interface Props {
   // (#4082). Distinct from `submitDisabled`: it swaps the send button into a
   // visible Sending… state instead of leaving it silently idle.
   submitting?: boolean;
+  // Temporarily locks the editor during a host-owned operation that has not
+  // started a run yet, such as initializing a Git branch.
+  inputDisabled?: boolean;
+  // Status shown through the composer placeholder while the editor is locked.
+  statusMessage?: string;
   onPickPlugin: (record: InstalledPluginRecord, nextPrompt: string | null) => void;
   onStagePlugin?: (record: InstalledPluginRecord) => void;
   onPickExamplePlugin?: (record: InstalledPluginRecord, chipId: string, promptText: string) => void;
@@ -289,6 +341,7 @@ interface Props {
     workspaceId: string;
     workspaceName?: string;
   } | null;
+  taskDraftWorkspaceId?: string | null;
   onPickWorkingDir?: () => Promise<string | null> | string | null | void;
   onPickLocalCodeDir?: () => Promise<string | null> | string | null | void;
   onSelectRecentWorkingDir?: (dir: string) => void;
@@ -445,7 +498,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     onAddConnector = () => undefined,
     onAddMcp = () => undefined,
     onOpenPluginDetails = () => undefined,
-    onOpenSkillDetails = () => undefined,
     pluginInputFields = EMPTY_INPUT_FIELDS,
     pluginInputValues = EMPTY_PLUGIN_INPUT_VALUES,
     onPluginInputValuesChange = () => undefined,
@@ -459,7 +511,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     onAddLibraryFiles,
     onRemoveLibraryFile,
     onAddFiles = () => undefined,
-    onImportFigma,
     onRemoveFile = () => undefined,
     pluginOptions,
     pluginsLoading,
@@ -478,6 +529,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     pendingChipId,
     submitDisabled = false,
     submitting = false,
+    inputDisabled = false,
+    statusMessage,
     onPickPlugin,
     onStagePlugin = () => undefined,
     onPickExamplePlugin = () => undefined,
@@ -497,6 +550,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     recentDirs = [],
     defaultGitBranch = null,
     defaultSelectedProject = null,
+    taskDraftWorkspaceId = null,
     onChangeDefaultGitBranch,
     onPullDefaultGitBranch,
     onOpenNewTeam,
@@ -519,15 +573,27 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const [dragActive, setDragActive] = useState(false);
   const [libraryPickerWorkspace, setLibraryPickerWorkspace] = useState<string | null>(null);
   const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
-  const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const homeHeroRef = useRef<HTMLElement | null>(null);
   const [animationsRequested, setAnimationsRequested] = useState(false);
   // The Home project picker writes the chosen team to `od:home-folder-context`;
   // git refs are per-team, so the branch panel reads that id (falling back to
   // the current workspace) the same way the working-dir picker does.
-  const [homeFolderWorkspaceId, setHomeFolderWorkspaceId] = useState<string | null>(null);
-  const [homeFolderWorkspaceName, setHomeFolderWorkspaceName] = useState<string | null>(null);
+  const [initialHomeFolderWorkspace] = useState(() => (
+    readStoredHomeFolderWorkspace()
+    ?? fallbackHomeFolderWorkspace(defaultSelectedProject, workspaceContext)
+  ));
+  const [homeFolderWorkspaceId, setHomeFolderWorkspaceId] = useState<string | null>(
+    initialHomeFolderWorkspace.workspaceId,
+  );
+  const [homeFolderWorkspaceName, setHomeFolderWorkspaceName] = useState<string | null>(
+    initialHomeFolderWorkspace.workspaceName,
+  );
+  const homeFolderSelectionExplicitRef = useRef(initialHomeFolderWorkspace.explicit);
+  const repositoryScopeKey = homeFolderWorkspaceId
+    ? `workspace:${homeFolderWorkspaceId}`
+    : 'shared';
+  const previousRepositoryScopeRef = useRef(repositoryScopeKey);
   const selectedProjectIsTeam = Boolean(
     homeFolderWorkspaceId
     && teamWorkspaceItems.some((item) => item.workspaceId === homeFolderWorkspaceId),
@@ -541,45 +607,39 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       ? workspaceContext
       : null;
   useEffect(() => {
-    function syncHomeFolderWorkspace() {
-      if (taskDraft) {
-        setHomeFolderWorkspaceId(
-          defaultSelectedProject?.workspaceId?.trim() || workspaceContext?.workspaceId || null,
-        );
-        setHomeFolderWorkspaceName(
-          defaultSelectedProject?.workspaceName?.trim()
-          || workspaceContext?.workspaceName?.trim()
-          || null,
-        );
+    function syncHomeFolderWorkspace(forceExplicit = false) {
+      const stored = readStoredHomeFolderWorkspace();
+      if (stored) {
+        homeFolderSelectionExplicitRef.current = true;
+        setHomeFolderWorkspaceId(stored.workspaceId);
+        setHomeFolderWorkspaceName(stored.workspaceName);
         return;
       }
-      try {
-        const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
-        const parsed = raw
-          ? JSON.parse(raw) as { workspaceId?: string; workspaceName?: string }
-          : null;
-        const nextWorkspaceId = parsed?.workspaceId?.trim()
-          || workspaceContext?.workspaceId
-          || null;
-        setHomeFolderWorkspaceId(nextWorkspaceId);
-        setHomeFolderWorkspaceName(
-          parsed?.workspaceName?.trim()
-          || (nextWorkspaceId === workspaceContext?.workspaceId
-            ? workspaceContext?.workspaceName?.trim()
-            : null)
-          || null,
-        );
-      } catch {
-        setHomeFolderWorkspaceId(workspaceContext?.workspaceId || null);
-        setHomeFolderWorkspaceName(workspaceContext?.workspaceName?.trim() || null);
+      if (forceExplicit) {
+        homeFolderSelectionExplicitRef.current = true;
       }
+      if (homeFolderSelectionExplicitRef.current) {
+        setHomeFolderWorkspaceId(null);
+        setHomeFolderWorkspaceName(null);
+        return;
+      }
+      const fallback = fallbackHomeFolderWorkspace(defaultSelectedProject, workspaceContext);
+      setHomeFolderWorkspaceId(fallback.workspaceId);
+      setHomeFolderWorkspaceName(fallback.workspaceName);
+    }
+    function onStorage(event: StorageEvent) {
+      if (event.key !== HOME_FOLDER_CONTEXT_KEY) return;
+      syncHomeFolderWorkspace(true);
+    }
+    function onFolderContextChanged() {
+      syncHomeFolderWorkspace(true);
     }
     syncHomeFolderWorkspace();
-    window.addEventListener('storage', syncHomeFolderWorkspace);
-    window.addEventListener('od:folder-context-changed', syncHomeFolderWorkspace);
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('od:folder-context-changed', onFolderContextChanged);
     return () => {
-      window.removeEventListener('storage', syncHomeFolderWorkspace);
-      window.removeEventListener('od:folder-context-changed', syncHomeFolderWorkspace);
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('od:folder-context-changed', onFolderContextChanged);
     };
   }, [
     taskDraft,
@@ -589,6 +649,11 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     defaultSelectedProject?.workspaceName,
   ]);
   useEffect(() => {
+    if (previousRepositoryScopeRef.current === repositoryScopeKey) return;
+    previousRepositoryScopeRef.current = repositoryScopeKey;
+    onChangeDefaultGitBranch?.(null);
+  }, [onChangeDefaultGitBranch, repositoryScopeKey]);
+  useEffect(() => {
     function onWorkspaceDeleted(event: Event) {
       const deletedId = (event as CustomEvent<{ workspaceId?: string }>).detail?.workspaceId;
       if (!deletedId) return;
@@ -596,6 +661,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
         deletedId !== homeFolderWorkspaceId
         && deletedId !== defaultSelectedProject?.workspaceId
       ) return;
+      homeFolderSelectionExplicitRef.current = true;
       setHomeFolderWorkspaceId(null);
       setHomeFolderWorkspaceName(null);
     }
@@ -664,7 +730,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const canSubmit =
     (prompt.trim().length > 0 || stagedFiles.length > 0 || stagedLibraryFiles.length > 0 || hasContextOnlyPayload)
     && !submitDisabled
-    && !submitting;
+    && !submitting
+    && !inputDisabled;
   const resourceContextItems = composerChipsOutsidePrompt([
     ...visibleSkills.map((skill) => ({
       key: `skill-${skill.id}`,
@@ -673,7 +740,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       icon: 'sparkles' as const,
       label: skill.label,
       mentionLabels: [skill.record?.name ?? skill.label, skill.id],
-      onOpen: skill.record ? () => onOpenSkillDetails(skill.record!) : undefined,
       onRemove: onRemoveSkill ? () => onRemoveSkill(skill.id) : onClearActiveSkill,
       removeLabel: t('chat.removeAria', { name: skill.label }),
       testId: `home-hero-context-skill-${skill.id}`,
@@ -759,6 +825,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const carouselActive =
     active &&
     !submitting &&
+    !inputDisabled &&
+    !statusMessage &&
     !submitDisabled &&
     prompt.trim().length === 0 &&
     !mentionActive &&
@@ -778,7 +846,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     carouselScenarios.some((scenario) => scenario.id === carouselScenario.id);
   const sendEnabled = canSubmit || carouselSubmittable;
   function handleSend() {
-    if (submitting || submitDisabled) return;
+    if (submitting || submitDisabled || inputDisabled) return;
     if (canSubmit) {
       notifyCompletionFeedbackGesture();
       onSubmit();
@@ -1483,7 +1551,10 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
 
       {/* #5517 wraps the input card + workdir row into one visible composer
           card so they read as a single surface. */}
-      <ComposerSurface variant="home">
+      <ComposerSurface
+        variant="home"
+        className={inputDisabled ? 'composer-readonly' : undefined}
+      >
       {/* All plus-menu resources share the gray tray above the editor. */}
       {hasOutsideContext ? (
         <ComposerSurfaceOutside data-testid="home-hero-outside-contexts">
@@ -1618,11 +1689,13 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               ref={editorRef}
               testId="home-hero-input"
               draft={prompt}
+              inputDisabled={inputDisabled}
+              statusMessage={statusMessage}
               // While the carousel animates, blank the editor's own placeholder
               // so it doesn't double under the overlay; keep the base hint as
               // the accessible/tooltip label.
-              placeholder={carouselActive ? '' : placeholder}
-              title={carouselActive ? t(PLACEHOLDER_BASE_HINT_KEY) : placeholder}
+              placeholder={statusMessage ?? (carouselActive ? '' : placeholder)}
+              title={statusMessage ?? (carouselActive ? t(PLACEHOLDER_BASE_HINT_KEY) : placeholder)}
               knownEntities={promptMentionEntities}
               onChange={(plainText, present) => {
                 // A programmatic seed (host setPrompt → draft prop →
@@ -1909,7 +1982,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 fileInputRef.current?.click();
               }}
-              onAttachLibraryFiles={taskDraft && libraryWorkspaceId && onAddLibraryFiles
+              onAttachLibraryFiles={libraryWorkspaceId && onAddLibraryFiles
                 ? () => setLibraryPickerWorkspace(libraryWorkspaceId)
                 : undefined}
               onReferenceProject={() => {
@@ -1936,26 +2009,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 void handleLinkLocalCodeContext();
               } : undefined}
-              onImportFigma={onImportFigma ? () => {
-                trackHomeChatComposerClick(analytics.track, {
-                  page_name: 'home',
-                  area: 'chat_composer',
-                  element: 'figma_import',
-                });
-                onImportFigma();
-              } : undefined}
-              onShowFigmaHelp={() => {
-                trackHomeChatComposerClick(analytics.track, {
-                  page_name: 'home',
-                  area: 'chat_composer',
-                  element: 'figma_help',
-                });
-                trackFigmaHelpModalSurfaceView(analytics.track, {
-                  page_name: 'home',
-                  area: 'figma_help_modal',
-                });
-                setFigmaHelpOpen(true);
-              }}
             />
             {libraryPickerWorkspace && libraryPickerWorkspace === libraryWorkspaceId && onAddLibraryFiles ? (
               <WorkspaceLibraryAttachmentPicker
@@ -1982,9 +2035,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 }}
                 onSelect={handleReferenceProjects}
               />
-            ) : null}
-            {figmaHelpOpen ? (
-              <FigmaHelpModal onClose={() => setFigmaHelpOpen(false)} />
             ) : null}
             {/* <TemplatePicker
               templates={templateChips}
@@ -2033,7 +2083,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               aria-label={submitting ? t('chat.comments.sending') : t('homeHero.run')}
               aria-busy={submitting}
             >
-              <Icon name={submitting ? 'spinner' : 'arrow-up'} size={17} />
+              <Icon name={submitting ? 'spinner' : 'arrow-up'} size={18} />
             </button>
           </div>
         </ComposerSurfaceFooter>
@@ -2051,6 +2101,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               enableProjectSelection
               placement={taskDraft ? 'up' : 'down'}
               onOpenNewTeam={onOpenNewTeam}
+              taskDraftWorkspaceId={taskDraftWorkspaceId}
               defaultSelectedProject={defaultSelectedProject}
               onClearProjectSelection={() => onChangeDefaultGitBranch?.(null)}
               onPickDirectory={() => {
@@ -2902,7 +2953,7 @@ function FooterOptionIcon({
       className={`home-hero__footer-option-icon${compact ? ' home-hero__footer-option-icon--compact' : ''}`}
       aria-hidden
     >
-      <Icon name={name} size={13} />
+      <Icon name={name} size={14} />
     </span>
   );
 }
@@ -3338,7 +3389,7 @@ function SubTypeChip({
       role="tab"
       aria-selected={isActive}
     >
-      <Icon name={sub.icon} size={13} className="home-hero__subtype-chip-icon" />
+      <Icon name={sub.icon} size={14} className="home-hero__subtype-chip-icon" />
       <span className="home-hero__subtype-chip-label">
         {homeHeroSubChipLabel(sub, t)}
       </span>
@@ -3499,11 +3550,11 @@ function SubTypeRow({
                       onPickSubChip(sub);
                     }}
                   >
-                    <Icon name={sub.icon} size={13} className="home-hero__subtype-chip-icon" />
+                    <Icon name={sub.icon} size={14} className="home-hero__subtype-chip-icon" />
                     <span className="home-hero__subtype-chip-label">
                       {homeHeroSubChipLabel(sub, t)}
                     </span>
-                    {isActive ? <Icon name="check" size={13} /> : null}
+                    {isActive ? <Icon name="check" size={14} /> : null}
                   </button>
                 );
               })}
@@ -3519,7 +3570,7 @@ function SubTypeRow({
         </FilterChip>
         {subChips.map((sub) => (
           <FilterChip size="compact" tabIndex={-1} key={sub.slug} data-measure="chip">
-            <Icon name={sub.icon} size={13} className="home-hero__subtype-chip-icon" />
+            <Icon name={sub.icon} size={14} className="home-hero__subtype-chip-icon" />
             <span className="home-hero__subtype-chip-label">
               {homeHeroSubChipLabel(sub, t)}
             </span>

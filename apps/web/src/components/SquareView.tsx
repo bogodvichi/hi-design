@@ -8,28 +8,20 @@ import { ModuleBreadcrumb } from './ModuleBreadcrumb';
 // panel) and reuses TeamSpaceView.module.css so the surface stays
 // visually consistent across scope pages. Tabs: 模板 / Skill / MCP / 工具.
 
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
+import { Modal } from './Modal';
 import { PreviewModal } from './PreviewModal';
 import { PublishDialog, type PublishProjectSelection } from './PublishDialog';
 import type { PublishToolSelection } from './PublishDialog';
 import type { PublishMcpSelection } from './PublishDialog';
 import type { PublishSkillSelection } from './PublishDialog';
 import { CloudSkillList } from './CloudSkillList';
-import { CommunityResourceMigration } from './CommunityResourceMigration';
 import { CloudMcpList } from './CloudMcpList';
 import { CloudToolList } from './CloudToolList';
 import { CommunityResourceStats } from './CommunityResourceStats';
 import { communityOriginProjectId, communityOriginProjectName, projectFallbackVisual } from './project-cover';
-import { sortCommunitySkills as sortCommunityResources, type CommunitySkillSort, type MarketplacePluginEntry, type ProjectPublishCommunityResponse } from '@open-design/contracts';
+import { sortCommunitySkills as sortCommunityResources, type CommunityPublicationStatus, type CommunitySkillSort, type MarketplacePluginEntry, type ProjectPublishCommunityResponse } from '@open-design/contracts';
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
 import { useCommunityWorkspaceContext } from '../collab/useCommunityWorkspaceContext';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
@@ -57,12 +49,13 @@ import {
 } from './home-hero/plugin-authoring';
 import styles from './TeamSpaceView.module.css';
 import publishStyles from './MyPublishes.module.css';
+import { PublicationStatusBadge } from './PublicationStatusBadge';
 import { CommunityRangeFilter } from './community/CommunityRangeFilter';
 import { CommunitySortFilter } from './community/CommunitySortFilter';
 import communityStyles from './community/CommunityScope.module.css';
 import { publicationDepartmentFromUserInfo } from '../utils/community-publication-scope';
 
-export type ProjectPublicationStatus = 'published' | 'unpublished';
+export type ProjectPublicationStatus = CommunityPublicationStatus;
 /** Frontend view model; the owner-list adapter will supply unpublished records. */
 export interface PublishedProjectItem {
   entry: MarketplacePluginEntry;
@@ -253,7 +246,7 @@ function PublicationStatusFilter({ value, onChange }: {
           aria-haspopup="menu" aria-expanded={open}
           onClick={() => setOpen((current) => !current)}>
           {value === 'all' ? t('squareScope.publicationFilter') : options.find((option) => option.value === value)?.label}
-          <Icon name="chevron-down" size={13} aria-hidden />
+          <Icon name="chevron-down" size={14} aria-hidden />
         </button>
         {open ? (
           <div className={`recent-projects__filter-menu ${publishStyles.filterMenu}`} role="menu" aria-label={t('squareScope.publicationFilter')}>
@@ -312,7 +305,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
     name: string;
     title: string;
   } | null>(null);
-  const confirmTitleId = useId();
+
   // Synchronous rapid-click guard: state writes are not synchronous, so a
   // burst of clicks before React re-renders all read the stale
   // `remixingName` and fire N duplicate POST /remix calls. The ref is
@@ -699,7 +692,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
                       void handleRemix(entry);
                     }}
                   >
-                    <Icon name="copy" size={13} aria-hidden />
+                    <Icon name="copy" size={14} aria-hidden />
                     {isRemixing ? t('squareScope.remixing') : t('squareScope.remix')}
                   </button>
                   <button
@@ -710,23 +703,13 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
                       handleReference(entry);
                     }}
                   >
-                    <Icon name="link" size={13} aria-hidden />
+                    <Icon name="link" size={14} aria-hidden />
                     {t('squareScope.reference')}
                   </button>
                 </div>
               </div>
             )}
-            {isMyPublishes ? (
-              <span
-                className={`${publishStyles.publicationBadge} ${
-                  publicationStatus === 'published' ? publishStyles['publicationBadge--published'] : ''
-                }`}
-              >
-                {publicationStatus === 'published'
-                  ? t('squareScope.published')
-                  : t('squareScope.unpublished')}
-              </span>
-            ) : null}
+            {isMyPublishes ? <PublicationStatusBadge status={publicationStatus} /> : null}
             {isMyPublishes || isOwner ? (
               <ProjectCardMenu
                 publicationStatus={publicationStatus}
@@ -768,65 +751,28 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
       </div>
 
       {confirmAction ? (
-        <Dialog
-          className="modal-confirm"
-          role="alertdialog"
-          onClose={() => setConfirmAction(null)}
-          closeOnEscape
-          ariaLabelledBy={confirmTitleId}
-        >
-          <DialogHeader>
-            <DialogTitle id={confirmTitleId}>
-              {confirmAction.type === 'publish'
-                ? t('squareScope.publishConfirmTitle')
-                : confirmAction.type === 'unpublish'
-                  ? t('squareScope.unpublishConfirmTitle')
-                  : t('squareScope.deleteConfirmTitle')}
-            </DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <DialogDescription>
-              {confirmAction.type === 'publish'
-                ? t('squareScope.publishConfirmDesc', { title: confirmAction.title })
-                : confirmAction.type === 'unpublish'
-                  ? t('squareScope.unpublishConfirmDesc', { title: confirmAction.title })
-                  : t('squareScope.deleteConfirmDesc', { title: confirmAction.title })}
-            </DialogDescription>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button
-              type="button"
-              onClick={() => setConfirmAction(null)}
-              disabled={busyName === confirmAction.name}
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={busyName === confirmAction.name}
-              onClick={() => {
-                const action = confirmAction;
-                void (async () => {
-                  try {
-                    if (action.type === 'publish') await publishPlugin(action.name);
-                    else if (action.type === 'unpublish') await unpublishPlugin(action.name);
-                    else await deletePlugin(action.name);
-                  } finally {
-                    setConfirmAction(null);
-                  }
-                })();
-              }}
-            >
-              {busyName === confirmAction.name ? <Icon name="spinner" size={14} /> : null}
-              {confirmAction.type === 'publish'
-                ? t('pluginCard.publish')
-                : confirmAction.type === 'unpublish'
-                  ? t('squareScope.unpublish')
-                  : t('common.delete')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+        <Modal
+          alert
+          title={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmTitle'
+            : confirmAction.type === 'publish' ? 'squareScope.publishConfirmTitle' : 'squareScope.deleteConfirmTitle')}
+          description={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmDesc'
+            : confirmAction.type === 'publish' ? 'squareScope.publishConfirmDesc' : 'squareScope.deleteConfirmDesc',
+          { title: confirmAction.title })}
+          cancelLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmBack' : 'common.cancel')}
+          confirmLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmAction'
+            : confirmAction.type === 'publish' ? 'pluginCard.publish' : 'common.delete')}
+          busy={busyName === confirmAction.name}
+          onCancel={() => setConfirmAction(null)}
+          onConfirm={async () => {
+            try {
+              if (confirmAction.type === 'unpublish') await unpublishPlugin(confirmAction.name);
+              else if (confirmAction.type === 'publish') await publishPlugin(confirmAction.name);
+              else await deletePlugin(confirmAction.name);
+            } finally {
+              setConfirmAction(null);
+            }
+          }}
+        />
       ) : null}
     </>
   );
@@ -1113,7 +1059,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
   }, []);
 
   return (
-    <section className={styles.view} aria-labelledby="square-title" data-testid="square-view">
+    <section className={isMyPublishes ? styles.view : `${styles.view} ${styles.scrollView}`} aria-labelledby="square-title" data-testid="square-view">
       {isMyPublishes ? (
         <ModuleBreadcrumb items={[{
           key: 'square',
@@ -1121,6 +1067,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
           onNavigate: () => navigate({ kind: 'home', view: 'square' }),
         }]} />
       ) : null}
+      <div className={isMyPublishes ? styles.headerGroup : styles.scrollHeader}>
       <header className={`${styles.header} ${isMyPublishes ? styles.secondaryHeader : ''}`}>
         <div className={styles.titleBlock}>
           <h1 id="square-title" className={styles.title}>{title}</h1>
@@ -1293,7 +1240,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
       </div>
           <div className={`recent-projects__controls ${communityStyles.controls}`} data-testid="community-resource-filters">
             <div className={communityStyles.filterChoices}>
-              {isMyPublishes && activeTab === 'projects' ? (
+              {isMyPublishes ? (
                 <PublicationStatusFilter value={publicationFilter} onChange={setPublicationFilter} />
               ) : null}
               {activeTab === 'skill' || activeTab === 'mcp' ? (
@@ -1327,8 +1274,8 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
           </div>
       </div>
 
-      {(activeTab === 'skill' || activeTab === 'mcp') && <CommunityResourceMigration />}
-      <div className={styles.content} role="tabpanel">
+      </div>
+      <div key={isMyPublishes ? undefined : activeTab} className={styles.content} role="tabpanel" data-entry-scroll-content={isMyPublishes ? undefined : ''} tabIndex={isMyPublishes ? undefined : 0}>
       {activeTab === 'projects' ? (
         <ProjectsPanel
           isMyPublishes={isMyPublishes}
@@ -1352,6 +1299,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             workspaceMemberId={workspaceMemberId}
             workspaceType={workspaceType}
             ownerMemberId={isMyPublishes ? workspaceMemberId : null}
+            publicationFilter={isMyPublishes ? publicationFilter : undefined}
             sourceProvider={isMyPublishes ? null : COMMUNITY_SKILL_PROVIDERS}
             mode="square"
             scope="community"
@@ -1360,14 +1308,14 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             externalSearchQuery={communitySearchQuery}
           />
      ) : activeTab === 'mcp' ? (
-         <CloudMcpList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="community" communityRange={isDepartmentRange ? 'department' : 'all'} searchQuery={communitySearchQuery} sort={resourceSort} />
+         <CloudMcpList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="community" publicationFilter={isMyPublishes ? publicationFilter : undefined} communityRange={isDepartmentRange ? 'department' : 'all'} searchQuery={communitySearchQuery} sort={resourceSort} />
      ) : activeTab === 'tool' ? (
        workspaceLoading ? (
          <div className={styles.folderEmpty}>
            <CenteredLoader label={t('personalScope.cloudToolLoading')} />
          </div>
        ) : (
-         <CloudToolList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="public" searchQuery={communitySearchQuery} sort={resourceSort} />
+         <CloudToolList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope={isMyPublishes ? "community" : "public"} publicationFilter={isMyPublishes ? publicationFilter : undefined} searchQuery={communitySearchQuery} sort={resourceSort} />
        )
      ) : (
           <PlaceholderPanel

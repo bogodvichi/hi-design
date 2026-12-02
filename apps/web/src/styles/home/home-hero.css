@@ -487,7 +487,7 @@
    The lift must stay BELOW `.entry-main__topbar` (z-index 10): the sticky
    topbar is opaque chrome and the card scrolling under it must never cover
    the chip cluster. It must also stay below the fixed modal family
-   (`.home-hero-confirm__backdrop` 80, `.plus-menu__popup` 90,
+   (`.plus-menu__popup` 90,
    `.plugins-import-modal__backdrop` 100, `.use-everywhere-modal-backdrop`
    920). Popover z-indexes inside the card (1503/1701/…) are local to the
    card's stacking context and only order its own children. */
@@ -1693,9 +1693,9 @@
   box-shadow: inset 0 1px 0 color-mix(in srgb, white 44%, transparent);
 }
 .home-hero__footer-option-icon--compact {
-  width: 13px;
-  height: 13px;
-  flex-basis: 13px;
+  width: 14px;
+  height: 14px;
+  flex-basis: 14px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1726,9 +1726,9 @@
   object-fit: contain;
 }
 .home-hero__model-option-icon--compact {
-  width: 13px;
-  height: 13px;
-  flex-basis: 13px;
+  width: 14px;
+  height: 14px;
+  flex-basis: 14px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1811,9 +1811,9 @@
   box-shadow: inset 0 1px 0 color-mix(in srgb, white 44%, transparent);
 }
 .home-hero__ratio-option-icon--compact {
-  width: 13px;
-  height: 13px;
-  flex-basis: 13px;
+  width: 14px;
+  height: 14px;
+  flex-basis: 14px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -2016,71 +2016,6 @@ button.home-hero__submit {
   border-radius: var(--radius-sm);
   max-width: 720px;
   width: 100%;
-}
-
-.home-hero-confirm__backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(16, 12, 10, 0.34);
-  -webkit-backdrop-filter: var(--scrim-backdrop);
-  backdrop-filter: var(--scrim-backdrop);
-}
-.home-hero-confirm {
-  width: min(420px, 100%);
-  padding: 18px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-panel);
-  box-shadow: var(--shadow-lg, 0 18px 50px rgba(0, 0, 0, 0.18));
-}
-.home-hero-confirm h2 {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: 16px;
-  letter-spacing: 0;
-}
-.home-hero-confirm p {
-  margin: 8px 0 0;
-  color: var(--text-muted);
-  font-size: 13px;
-  line-height: 1.5;
-}
-.home-hero-confirm__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 16px;
-}
-.home-hero-confirm__secondary,
-.home-hero-confirm__primary {
-  appearance: none;
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.home-hero-confirm__secondary {
-  border: 1px solid var(--border);
-  background: var(--bg-panel);
-  color: var(--text);
-}
-.home-hero-confirm__primary {
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: white;
-}
-.home-hero-confirm__secondary:hover {
-  border-color: var(--border-strong);
-}
-.home-hero-confirm__primary:hover {
-  background: var(--accent-strong);
-  color: white;
 }
 
 .home-hero__prompt-examples {

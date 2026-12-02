@@ -45,6 +45,7 @@ import {
   promoteAuthorizedTeamProjectStage,
   type PromoteAuthorizedTeamProjectStageInput,
 } from '../collab/team-mirror-promotion.js';
+import { hasProjectContent } from '../collab/project-content-probe.js';
 import { isUnmaterializedSharedPlaceholder } from '../collab/shared-project-placeholder.js';
 import {
   isRetractedHubResourceError,
@@ -58,6 +59,13 @@ import {
 } from '../collab/public-file-publication-store.js';
 import { readVelaControlApiContext } from '../integrations/vela.js';
 import { readProjectManifest } from '../project-locations.js';
+import { hasGitWorktreeMetadata } from '../projects.js';
+import { isVueArtifactInspectionRequired } from '../collab/project-share-dir.js';
+import {
+  copyVueArtifactMetadata,
+  isVueArtifactCheckComplete,
+  isConfirmedVueProjectMetadata,
+} from '../projects/vue-artifact.js';
 import { validateTaskRuntimeArchiveDeclaration } from '../artifacts/task-dependency-archive.js';
 import { redactSecrets } from '../redact.js';
 import { getDefaultTeamId, getTeamMemberId } from '../ids.js';
@@ -228,14 +236,12 @@ export interface RegisterCollabSyncRoutesDeps {
    * committed: attach the task repository root as its Git workspace.
    */
   settlePulledProjectGitWorktree?: (projectId: string) => Promise<void>;
-  /**
-   * Best-effort registration of a bound Git branch when local repository
-   * options do not contain it. This runs only after Git-backed pull settlement.
-   */
-  ensurePulledGitRepositoryOption?: (projectId: string) => Promise<void>;
   /** Durable publication metadata used to restore public links after restart. */
   publicFilePublicationStore?: PublicFilePublicationStore;
-  resolvePullDir?: (projectId: string) => string;
+  resolvePullDir?: (
+    projectId: string,
+    metadata?: Record<string, unknown> | null,
+  ) => string | Promise<string>;
   /** Read the durable local materialization cursor for this exact team mirror. */
   readMaterializedVersion?: (
     projectId: string,
@@ -721,6 +727,39 @@ function sendWorkspaceVerificationFailure(
   });
 }
 
+/**
+ * Pull cannot infer the transfer root from disk: an unmaterialized member
+ * copy has no trustworthy task tree yet. Use the daemon's completed local
+ * inspection first, otherwise the authoritative cloud catalog metadata.
+ */
+async function resolvePullTransferMetadata(
+  projectId: string,
+  localMetadata: unknown,
+  remoteMetadata: unknown,
+  resolveRemoteMetadata?: () => Promise<unknown>,
+): Promise<Record<string, unknown> | null> {
+  const canonicalize = (metadata: unknown): Record<string, unknown> | null => {
+    if (!isVueArtifactInspectionRequired(metadata)) return {};
+    return isVueArtifactCheckComplete(metadata)
+      ? copyVueArtifactMetadata(metadata)
+      : null;
+  };
+  const local = canonicalize(localMetadata);
+  if (local) return local;
+
+  const remote = await (
+    resolveRemoteMetadata?.() ?? Promise.resolve(remoteMetadata)
+  );
+  return canonicalize(remote);
+}
+
+function samePullTransferMetadata(
+  first: Record<string, unknown> | null,
+  second: Record<string, unknown> | null,
+): boolean {
+  return JSON.stringify(first) === JSON.stringify(second);
+}
+
 export function registerCollabSyncRoutes(
   app: Express,
   deps: RegisterCollabSyncRoutesDeps,
@@ -1047,6 +1086,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     projectId: string,
     scope: TeamMirrorPullScope | null,
     projectDirOverride?: string,
+    transferMetadata?: Record<string, unknown> | null,
   ): Promise<PreparedPulledProjectRegistration | null> {
     if (!projectStore || !resolvePullDir) {
       if (scope) throw new Error('team mirror project store unavailable');
@@ -1057,7 +1097,8 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       if (!existing && projectStore.has(projectId)) return null;
       if (existing && ![PULLED_PROJECT_PLACEHOLDER_NAME, '共享项目'].includes(cleanPulledProjectName(existing.name) ?? '')) return null;
     }
-    const projectDir = projectDirOverride ?? resolvePullDir(projectId);
+    const projectDir = projectDirOverride
+      ?? await resolvePullDir(projectId, transferMetadata);
     let manifest: PulledProjectManifest | null = null;
     try {
       manifest = await readManifest(projectDir);
@@ -1093,7 +1134,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
   ): ProjectMetadata {
     const previousSelection = pulledGitBranchSelection(previousMetadata);
     if (!previousSelection) return pulledMetadata;
-    // The bound task branch is immutable after Git workspace activation. A
+    // The bound linked branch is immutable after Git workspace activation. A
     // catalog payload can lag that local binding, especially after a fresh
     // daemon has no matching repository option yet.
     return { ...pulledMetadata, defaultGitBranch: previousSelection };
@@ -1105,6 +1146,19 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     const selection = pulledGitBranchSelection(metadata);
     if (!selection) return undefined;
     return { defaultGitBranch: selection } as ProjectMetadata;
+  }
+
+  /**
+   * Only the task owner owns the Git worktree baseline. Other members pull
+   * HDW content as-is; rebuilding their local task directory from Git would
+   * clobber the cloud-authoritative artifacts.
+   */
+  async function settlePulledProjectGitForOwner(
+    projectId: string,
+    scope: TeamMirrorPullScope | null,
+  ): Promise<void> {
+    if (!scope || scope.ownerMemberId !== scope.viewerMemberId) return;
+    await deps.settlePulledProjectGitWorktree?.(projectId);
   }
 
   /**
@@ -1205,15 +1259,6 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     markSharedProjectPlaceholder?.(projectId, true);
   }
 
-  async function settlePulledProjectGit(projectId: string): Promise<void> {
-    await deps.settlePulledProjectGitWorktree?.(projectId);
-    try {
-      await deps.ensurePulledGitRepositoryOption?.(projectId);
-    } catch (error) {
-      console.warn('[od] failed to ensure pulled Git repository option:', error);
-    }
-  }
-
   function ensureTeamBoundSharedProjectPlaceholder(
     projectId: string,
     scope: TeamMirrorPullScope,
@@ -1235,6 +1280,40 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       updatedAt: now,
     }, scope);
     return true;
+  }
+
+  /**
+   * Reopen heal: a local row can survive an interrupted or manually deleted
+   * content pull. Treat a contentless managed mirror as unmaterialized again
+   * so opening it starts the same foreground pull as a fresh placeholder.
+   */
+  async function ensureReopenableSharedProjectPlaceholder(
+    projectId: string,
+  ): Promise<void> {
+    if (!projectStore?.get || !projectStore.has(projectId)) return;
+    const project = projectStore.get(projectId);
+    if (!project || isUnmaterializedSharedPlaceholder(project)) return;
+    // This heal exists for managed Git workspace mirrors whose local content
+    // disappeared. A Project-created empty workspace has no Git association and
+    // must remain an ordinary empty project, not enter first-materialization.
+    if (!hasGitWorktreeMetadata(project.metadata)) return;
+    if (!resolveProjectDir) return;
+
+    let hasContent: boolean;
+    try {
+      hasContent = await hasProjectContent(await resolveProjectDir(projectId));
+    } catch (error) {
+      // Unknown local state must fail closed: do not invent a placeholder or
+      // trigger a pull that could overwrite a directory we cannot inspect.
+      console.warn('[od] failed to inspect project content before reopen pull:', {
+        projectId,
+        ...errorLogFields(error),
+      });
+      return;
+    }
+    if (hasContent) return;
+
+    markSharedProjectPlaceholder?.(projectId, true);
   }
 
   /**
@@ -1751,7 +1830,31 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     ) {
       return complete({ status: 'register_failed' });
     }
-    const useAuthorizedStage = hasAuthorizedStageBrand;
+    let authorizedPullMetadata: Record<string, unknown> | null = null;
+    if (hasAuthorizedStageBrand && scope) {
+      authorizedPullMetadata = await resolvePullTransferMetadata(
+        projectId,
+        projectStore?.get?.(projectId)?.metadata,
+        null,
+        async () => {
+          if (!resolveSharedProject) return null;
+          const sharedProject = await resolveSharedProject(projectId, scope);
+          authoritativeSharedProject = sharedProject ?? authoritativeSharedProject;
+          return sharedProject?.metadata ?? null;
+        },
+      );
+      if (!authorizedPullMetadata) {
+        console.warn('[od] team pull rejected: Vue artifact metadata unavailable:', {
+          projectId,
+        });
+        return complete({ status: 'register_failed' });
+      }
+    }
+    // Authorized staging replaces the task root. That is safe only for a
+    // whole-project transfer; confirmed Vue resources transfer selected
+    // whitelist subtrees, so their ordinary pull/filter path must be used.
+    const useAuthorizedStage = hasAuthorizedStageBrand
+      && !isConfirmedVueProjectMetadata(authorizedPullMetadata);
     if (
       useAuthorizedStage &&
       scope &&
@@ -1823,7 +1926,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         try {
           staged = await (authorizedPull.stage ?? stageAuthorizedTeamProjectPull)({
             projectId,
-            liveDir: resolvePullDir(projectId),
+            liveDir: await resolvePullDir(projectId, authorizedPullMetadata),
             scope,
             expectedVersion,
             signal: authorizedStageInvocation.signal,
@@ -1882,7 +1985,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
               authorizedPull.promote ?? promoteAuthorizedTeamProjectStage
             )({
               receipt: staged.receipt,
-              liveDir: resolvePullDir(projectId),
+              liveDir: await resolvePullDir(projectId, authorizedPullMetadata),
               stageDir: staged.stageDir,
               expectedStageIdentity: staged.identity,
               journalDir: authorizedPull.journalDir,
@@ -1925,7 +2028,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
             });
             reportAuthorizedPullTiming('promotion-done', 'pulled');
             localRecordChanged = result.localRecordChanged;
-            await settlePulledProjectGit(projectId);
+            await settlePulledProjectGitForOwner(projectId, scope);
           } catch (error) {
             if (promotionStarted) {
               reportAuthorizedPullTiming('promotion-done', 'failed');
@@ -1982,6 +2085,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     }
     const reuseInitialAuthorization = Boolean(
       scope &&
+      !isConfirmedVueProjectMetadata(authorizedPullMetadata) &&
       isFreshProactivePullAuthorizationWitness(authorizationWitness, {
         projectId,
         workspaceId: scope.workspaceId,
@@ -2051,9 +2155,20 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       projectId,
       atMs: Date.now(),
     });
+    const pullTransferMetadata = await resolvePullTransferMetadata(
+      projectId,
+      projectStore?.get?.(projectId)?.metadata,
+      authoritativeSharedProject?.metadata,
+    );
+    if (!pullTransferMetadata) {
+      console.warn('[od] team pull rejected: Vue artifact metadata unavailable:', {
+        projectId,
+      });
+      return complete({ status: 'register_failed' });
+    }
     let result: Awaited<ReturnType<typeof pullLatest>>;
     try {
-      result = await pullLatest(projectId, principal);
+      result = await pullLatest(projectId, principal, pullTransferMetadata);
     } catch (error) {
       reportPullTiming({
         phase: 'transport-done',
@@ -2078,7 +2193,12 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     if (materializedVersion !== null) {
       let prepared: PreparedPulledProjectRegistration | null = null;
       try {
-        prepared = await preparePulledProjectRegistration(projectId, scope);
+        prepared = await preparePulledProjectRegistration(
+          projectId,
+          scope,
+          undefined,
+          pullTransferMetadata,
+        );
       } catch (error) {
         console.warn('[od] failed to prepare pulled team project:', error);
         return complete({ status: 'register_failed' });
@@ -2137,6 +2257,20 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         } catch {
           authoritativeSharedProject = null;
         }
+      }
+      const postTransportTransferMetadata = await resolvePullTransferMetadata(
+        projectId,
+        projectStore?.get?.(projectId)?.metadata,
+        authoritativeSharedProject?.metadata,
+      );
+      if (
+        !postTransportTransferMetadata
+        || !samePullTransferMetadata(pullTransferMetadata, postTransportTransferMetadata)
+      ) {
+        console.warn('[od] team pull rejected: Vue artifact metadata changed during transfer:', {
+          projectId,
+        });
+        return complete({ status: 'register_failed' });
       }
 
       let localRecordChanged = false;
@@ -2203,7 +2337,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         }
       }
       try {
-        await settlePulledProjectGit(projectId);
+        await settlePulledProjectGitForOwner(projectId, scope);
       } catch (error) {
         console.warn('[od] failed to settle pulled project git worktree:', error);
         return complete({ status: 'register_failed' });
@@ -2429,6 +2563,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     }
     let awaitingFirstMaterialization: boolean;
     try {
+      await ensureReopenableSharedProjectPlaceholder(projectId);
       awaitingFirstMaterialization = ensureTeamBoundSharedProjectPlaceholder(
         projectId,
         scope,
@@ -2567,6 +2702,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     // polls /collab/status on open, so this fires before the conversations/events
     // retry storm builds up.
     if (ownerMemberId) {
+      await ensureReopenableSharedProjectPlaceholder(projectId);
       ensureSharedProjectPlaceholder(projectId);
     }
     // Whether this daemon's only local record for the project is still an

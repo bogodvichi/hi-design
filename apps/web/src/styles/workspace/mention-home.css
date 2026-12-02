@@ -911,7 +911,7 @@
   align-items: center;
   justify-content: center;
   font-weight: 700;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1;
   margin-top: 2px;
   flex-shrink: 0;
@@ -1144,8 +1144,8 @@
 .settings-sidebar-toggle svg {
   position: relative;
   z-index: 1;
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   opacity: 0.84;
   stroke-width: 1.8;
 }

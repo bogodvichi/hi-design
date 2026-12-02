@@ -123,7 +123,7 @@ export function MemoryProfilePanel({ enabled }: { enabled: boolean }) {
     <div className={styles.panel} data-testid="memory-profile-panel">
       <div className={styles.head}>
         <span className={styles.headIcon} aria-hidden>
-          <Icon name="home" size={15} />
+          <Icon name="home" size={16} />
         </span>
         <div>
           <h4 className={styles.title}>{t('settings.memoryProfileTitle')}</h4>

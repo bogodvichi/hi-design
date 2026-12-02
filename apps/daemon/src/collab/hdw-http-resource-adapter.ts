@@ -27,6 +27,12 @@ import type { PrepareProjectPublicationFiles, ResourcePublishAdapter } from './p
 import type { ResourceHubPrincipal } from './resource-principal.js';
 import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
 import { IGNORED_PROJECT_DIR_NAMES } from '../project-ignored-dirs.js';
+import {
+  isConfirmedVueProjectMetadata,
+  isVueArtifactCheckComplete,
+} from '../projects/vue-artifact.js';
+import { isVueArtifactInspectionRequired } from './project-share-dir.js';
+import { isAllowedTransferPath } from './vue-project-transfer.js';
 import { ConcurrencyGate } from './concurrency-gate.js';
 
 const PUBLISHED_REF = 'published';
@@ -86,7 +92,7 @@ async function collectManifestEntries(
     throw err;
   }
   for (const entry of entries) {
-    if (entry.name.startsWith('.') && !(prepared && relDir === '' && entry.name === '.open-design')) continue;
+    if (entry.name.startsWith('.') && !prepared) continue;
     if (entry.name.endsWith('.artifact.json')) continue;
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
     const full = join(dir, entry.name);
@@ -118,7 +124,10 @@ export interface HdwHttpResourceAdapterOptions {
   resolveProjectDir: (projectId: string) => string | Promise<string>;
   prepareProjectFiles?: PrepareProjectPublicationFiles;
   /** Where a member materializes pulled content. Defaults to the project dir. */
-  resolvePullDir?: (projectId: string) => string | Promise<string>;
+  resolvePullDir?: (
+    projectId: string,
+    metadata?: Record<string, unknown> | null,
+  ) => string | Promise<string>;
   /** Resource-index metadata for team project discovery/cards. */
   describeProject?: (
     projectId: string,
@@ -166,6 +175,20 @@ export function createHdwHttpResourceAdapter(
        const describedMetadata = await options.describeProject?.(projectId);
        const moves = kind === PROJECT_KIND ? (describedMetadata?.metadata as ProjectMetadata | undefined)?.overviewFileMoves : undefined;
        const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
+       if (
+         kind === PROJECT_KIND
+         && isVueArtifactInspectionRequired(describedMetadata?.metadata)
+         && !isVueArtifactCheckComplete(describedMetadata?.metadata)
+       ) {
+         throw new Error('Vue project inspection metadata is missing or incomplete');
+       }
+       if (
+         kind === PROJECT_KIND
+         && !prepared
+         && isConfirmedVueProjectMetadata(describedMetadata?.metadata)
+       ) {
+         throw new Error('Vue artifact publication staging is unavailable');
+       }
        try {
        const dir = prepared?.dir ?? await options.resolveProjectDir(projectId);
        const resourceId = await resolveResourceId(projectId, principal);
@@ -242,9 +265,16 @@ export function createHdwHttpResourceAdapter(
       }, null);
     },
 
-    async pull({ projectId, principal }) {
+    async pull({ projectId, principal, metadata }) {
       return gated(principal, async () => {
-        const dir = await resolvePullDir(projectId);
+        if (
+          kind === PROJECT_KIND
+          && isVueArtifactInspectionRequired(metadata)
+          && !isVueArtifactCheckComplete(metadata)
+        ) {
+          throw new Error('Vue project inspection metadata is missing or incomplete');
+        }
+        const dir = await resolvePullDir(projectId, metadata);
         const resourceId = await resolveResourceId(projectId, principal);
         const workspaceId = principal!.teamId;
 
@@ -256,13 +286,15 @@ export function createHdwHttpResourceAdapter(
         if (!result) return null;
 
         // Download all blobs and write files.
-        const entries = result.manifest.entries.map(entry => {
+        const entries = result.manifest.entries
+          .map(entry => {
           const path = entry.path.replaceAll('\\', '/');
           if (/^(?:\/|[a-zA-Z]:)/u.test(path) || path.split('/').some(segment => !segment || segment === '.' || segment === '..')) {
             throw new Error('resource manifest contains an unsafe path');
           }
           return { ...entry, path };
-        });
+          })
+          .filter(entry => isAllowedTransferPath(entry.path, metadata));
         const blobCache = new Map<string, Buffer>();
         for (const entry of entries) {
           let data = blobCache.get(entry.digest);

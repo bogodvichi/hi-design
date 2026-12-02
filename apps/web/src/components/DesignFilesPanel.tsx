@@ -1,4 +1,5 @@
-import { FilterChip, FilterChipCount } from '@open-design/components';
+import { Button, FilterChip, FilterChipCount } from '@open-design/components';
+import batchStyles from './DesignFilesBatchActions.module.css';
 import { FileViewerActionBar } from './FileViewerActionBar';
 import toolbarStyles from './FileViewerToolbar.module.css';
 import { notifyToast } from './toast-context';
@@ -7,7 +8,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useAnalytics } from '../analytics/provider';
 import { trackFileManagerClick } from '../analytics/events';
 import { useT } from '../i18n';
-import { LIBRARY_UI_VISIBLE } from '../features/libraryUi';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
@@ -26,6 +26,7 @@ import {
   isFileSystemReadError,
 } from '../utils/fileSystemErrors';
 import { isVisualStabilityMode } from '../utils/visualStability';
+import { designFileNameParts } from './design-files/fileName';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { getPluginFolderCandidates } from './design-files/pluginFolders';
 import { FileSyncBadge } from '../collab/FileSyncBadge';
@@ -97,7 +98,6 @@ interface Props {
   onDuplicateProject?: () => void;
   duplicateProjectBusy?: boolean;
   /** Opens the "Select from library" picker to pull registry assets in. */
-  onSelectFromLibrary?: () => void;
   // Reports the folder the panel is currently viewing so the parent can create
   // new files (upload / paste / new sketch / dropped files) under it instead
   // of the project root. Fires whenever the user navigates folders.
@@ -119,10 +119,10 @@ interface ActionNotice {
   url?: string;
 }
 
-// Display-only refinement of ProjectFileKind. The contract `kind` lumps all
-// source under `code`; the Design Files surface splits CSS/SCSS/etc. into a
-// dedicated "Stylesheets" section to mirror Claude Design. Everything else
-// maps 1:1 to its kind.
+// Display-only refinement of ProjectFileKind. The Design Files surface splits
+// stylesheets and Vue components into dedicated sections; the latter gives the
+// df-body preview enough context to open a Vue SFC as source text. Everything
+// else maps 1:1 to its kind.
 type FileCategory = ProjectFileKind | 'stylesheet';
 
 // Section render order. Empty categories are skipped; the FOLDERS section is
@@ -131,6 +131,7 @@ const SECTION_ORDER: FileCategory[] = [
   'html',
   'stylesheet',
   'code',
+  'vue',
   'document',
   'text',
   'image',
@@ -474,7 +475,6 @@ export function DesignFilesPanel({
   createDesignSystemFromProjectBusy = false,
   onDuplicateProject,
   duplicateProjectBusy = false,
-  onSelectFromLibrary,
   uploadError = null,
   onClearUploadError,
   onCurrentDirChange,
@@ -803,8 +803,7 @@ export function DesignFilesPanel({
   function startRename(name: string) {
     if (mutationBlocked) return;
     setMenuPos(null);
-    const draft = currentDir === '' ? name : name.slice(currentDir.length + 1);
-    setRenaming({ name, draft, saving: false });
+    setRenaming({ name, draft: designFileNameParts(name).baseName, saving: false });
   }
 
   async function commitRename(name: string, draft: string) {
@@ -812,16 +811,16 @@ export function DesignFilesPanel({
       setRenaming(null);
       return;
     }
-    const nextBasename = draft.trim();
-    if (!nextBasename) {
+    const { directory, baseName, extension } = designFileNameParts(name);
+    const value = draft.trim();
+    const nextBasename = extension && value !== baseName && value.toLowerCase().endsWith(extension.toLowerCase())
+      ? value.slice(0, -extension.length).trimEnd()
+      : value;
+    if (!nextBasename || nextBasename === baseName) {
       setRenaming(null);
       return;
     }
-    const nextName = currentDir === '' ? nextBasename : `${currentDir}/${nextBasename}`;
-    if (nextName === name) {
-      setRenaming(null);
-      return;
-    }
+    const nextName = `${directory}${nextBasename}${extension}`;
     setRenaming({ name, draft, saving: true });
     try {
       const renamed = await onRenameFile(name, nextName);
@@ -839,6 +838,36 @@ export function DesignFilesPanel({
       notifyToast({ message: userFacingError(err, t, 'feedback.renameFailed', t('feedback.objectFile')), tone: 'error' });
       setRenaming({ name, draft, saving: false });
     }
+  }
+
+  function renderRenameInput(state: NonNullable<typeof renaming>) {
+    return (
+      <input
+        autoFocus
+        aria-label={t('common.rename')}
+        className="df-rename-input"
+        value={state.draft}
+        disabled={state.saving}
+        onChange={(e) => setRenaming({ ...state, draft: e.target.value })}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        onBlur={(e) => {
+          if (e.currentTarget.dataset.skipRenameCommit === '1') return;
+          void commitRename(state.name, state.draft);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.currentTarget.dataset.skipRenameCommit = '1';
+            void commitRename(state.name, state.draft);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.currentTarget.dataset.skipRenameCommit = '1';
+            setRenaming(null);
+          }
+        }}
+      />
+    );
   }
 
   async function handleBatchDelete() {
@@ -862,6 +891,8 @@ export function DesignFilesPanel({
     const isSelected = selected.has(f.name);
     const isHovered = hover === f.name;
     const renameState = renaming?.name === f.name ? renaming : null;
+    const { directory, baseName } = designFileNameParts(f.name);
+    const displayName = currentDir ? baseName : `${directory}${baseName}`;
     return (
       <div
         key={f.name}
@@ -903,32 +934,7 @@ export function DesignFilesPanel({
           {categoryGlyph(category)}
         </span>
         <div className="df-row-name-wrap">
-          {renameState ? (
-            <input
-              autoFocus
-              className="df-rename-input"
-              value={renameState.draft}
-              disabled={renameState.saving}
-              onChange={(e) => setRenaming({ ...renameState, draft: e.target.value })}
-              onClick={(e) => e.stopPropagation()}
-              onDoubleClick={(e) => e.stopPropagation()}
-              onBlur={(e) => {
-                if (e.currentTarget.dataset.skipRenameCommit === '1') return;
-                void commitRename(f.name, renameState.draft);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  e.currentTarget.dataset.skipRenameCommit = '1';
-                  void commitRename(f.name, renameState.draft);
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  e.currentTarget.dataset.skipRenameCommit = '1';
-                  setRenaming(null);
-                }
-              }}
-            />
-          ) : (
+          {renameState ? renderRenameInput(renameState) : (
             <button
               type="button"
               className="df-row-name-btn"
@@ -945,7 +951,7 @@ export function DesignFilesPanel({
                   className="df-row-name"
                   title={currentDir === '' ? f.name : f.name.slice(currentDir.length + 1)}
                 >
-                  {currentDir === '' ? f.name : f.name.slice(currentDir.length + 1)}
+                  {displayName}
                 </span>
                 <span className="df-row-sub">{categoryLabel(category, t)}</span>
               </span>
@@ -1004,7 +1010,8 @@ export function DesignFilesPanel({
   function renderPageCard(f: ProjectFile, category: FileCategory) {
     const isSelected = selected.has(f.name);
     const renameState = renaming?.name === f.name ? renaming : null;
-    const displayName = currentDir === '' ? f.name : f.name.slice(currentDir.length + 1);
+    const { directory, baseName } = designFileNameParts(f.name);
+    const displayName = currentDir ? baseName : `${directory}${baseName}`;
     const openLabel = `${t('designFiles.previewOpen')} ${f.name}`;
     return (
       <div
@@ -1051,32 +1058,7 @@ export function DesignFilesPanel({
         </button>
         <div className="df-card-meta">
           <div className="df-card-meta-text">
-            {renameState ? (
-              <input
-                autoFocus
-                className="df-rename-input"
-                value={renameState.draft}
-                disabled={renameState.saving}
-                onChange={(e) => setRenaming({ ...renameState, draft: e.target.value })}
-                onClick={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-                onBlur={(e) => {
-                  if (e.currentTarget.dataset.skipRenameCommit === '1') return;
-                  void commitRename(f.name, renameState.draft);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    e.currentTarget.dataset.skipRenameCommit = '1';
-                    void commitRename(f.name, renameState.draft);
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    e.currentTarget.dataset.skipRenameCommit = '1';
-                    setRenaming(null);
-                  }
-                }}
-              />
-            ) : (
+            {renameState ? renderRenameInput(renameState) : (
               <button
                 type="button"
                 className={`df-card-name-btn ${viewerOnly ? '' : 'is-renamable'}`}
@@ -1092,7 +1074,7 @@ export function DesignFilesPanel({
                   startRename(f.name);
                 }}
               >
-                <span className="df-card-name" title={displayName}>{displayName}</span>
+                <span className="df-card-name" title={currentDir ? f.name.slice(currentDir.length + 1) : f.name}>{displayName}</span>
               </button>
             )}
             <span className="df-card-sub">
@@ -1136,6 +1118,7 @@ export function DesignFilesPanel({
   // click on the picture opens the image in a workspace tab.
   function renderImageCard(f: ProjectFile, _category: FileCategory) {
     const isSelected = selected.has(f.name);
+    const renameState = renaming?.name === f.name ? renaming : null;
     const openLabel = `${t('designFiles.previewOpen')} ${f.name}`;
     const src = appendResourceQuery(
       projectRawUrl(projectId, f.name, workspaceContext),
@@ -1176,6 +1159,7 @@ export function DesignFilesPanel({
           title={openLabel}
           onOpen={() => onOpenFile(f.name)}
         />
+        {renameState ? <div className="df-card-meta">{renderRenameInput(renameState)}</div> : null}
         {/* Positioned overlay — rendered after the thumb so the card's first
             button stays the primary open target (mirrors list rows, where
             controls never precede the openable name). */}
@@ -1318,17 +1302,6 @@ export function DesignFilesPanel({
 
   const fileActions = viewerOnly ? null : (
     <div className="df-actions">
-      {LIBRARY_UI_VISIBLE && onSelectFromLibrary ? (
-        <button
-          type="button"
-          data-testid="design-files-library-trigger"
-          onClick={onSelectFromLibrary}
-          title={t('designFiles.library.title')}
-        >
-          <Icon name="layers-filled" size={13} />
-          <span>{t('designFiles.library.label')}</span>
-        </button>
-      ) : null}
       {onCreateDesignSystemFromProject || onDuplicateProject ? (
         <div className={`${toolbarStyles.toolbar} ${toolbarStyles.inlineActions}`}>
           <FileViewerActionBar moreLabel={t('designFiles.projectMenu')} groups={[[
@@ -1336,7 +1309,7 @@ export function DesignFilesPanel({
               id: 'create-design-system',
               label: t('designFiles.createDesignSystemFromProject'),
               disabled: createDesignSystemFromProjectBusy,
-              icon: <Icon name={createDesignSystemFromProjectBusy ? 'spinner' : 'blocks'} size={15} />,
+              icon: <Icon name={createDesignSystemFromProjectBusy ? 'spinner' : 'blocks'} size={16} />,
               onSelect: () => {
                 trackFileManagerClick(analytics.track, {
                   page_name: 'file_manager',
@@ -1350,7 +1323,7 @@ export function DesignFilesPanel({
               id: 'duplicate-project',
               label: t('designFiles.duplicateProject'),
               disabled: duplicateProjectBusy,
-              icon: <Icon name={duplicateProjectBusy ? 'spinner' : 'copy'} size={15} />,
+              icon: <Icon name={duplicateProjectBusy ? 'spinner' : 'copy'} size={16} />,
               onSelect: () => {
                 trackFileManagerClick(analytics.track, {
                   page_name: 'file_manager',
@@ -1465,17 +1438,17 @@ export function DesignFilesPanel({
           {hasSelection ? (
             <div className="df-batch-bar" data-testid="design-files-batch-bar">
               <span className="df-batch-count">
-                {t('designFiles.downloadSelected', { n: selected.size })}
+                {t('designFiles.selectedCount', { n: selected.size })}
               </span>
-              <div className="df-batch-actions">
+              <div className={batchStyles.actions}>
                 {libraryCapture.available ? (
-                  <button type="button" disabled={libraryCapture.importing} onClick={() => void libraryCapture.importTaskFiles(projectId, [...selected])}>
-                    <Icon name="import" size={13} />
+                  <Button variant="ghost" disabled={libraryCapture.importing} onClick={() => void libraryCapture.importTaskFiles(projectId, [...selected])}>
+                    <Icon name="link" size={16} />
                     <span>{t('workspaceLibrary.saveToLibrary')}</span>
-                  </button>
+                  </Button>
                 ) : null}
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
                   onClick={() => {
                     trackFileManagerClick(analytics.track, {
                       page_name: 'file_manager',
@@ -1486,24 +1459,25 @@ export function DesignFilesPanel({
                   }}
                   title={t('designFiles.downloadSelected', { n: selected.size })}
                 >
-                  <Icon name="download" size={13} />
+                  <Icon name="download" size={16} />
                   <span>{t('designFiles.download')}</span>
-                </button>
+                </Button>
                 {viewerOnly ? null : (
-                  <button
-                    type="button"
-                    className="danger"
+                  <Button
+                    variant="ghost"
                     data-testid="design-files-batch-delete"
                     disabled={deleting}
                     onClick={() => void handleBatchDelete()}
                     title={t('designFiles.deleteSelected', { n: selected.size })}
                   >
+                    <Icon name="trash" size={16} />
                     <span>{t('designFiles.delete')}</span>
-                  </button>
+                  </Button>
                 )}
-                <button type="button" className="df-batch-clear" onClick={clearSelection}>
-                  {t('designFiles.clearSelection')}
-                </button>
+                <Button variant="ghost" onClick={clearSelection}>
+                  <Icon name="close" size={16} />
+                  <span>{t('designFiles.clearSelection')}</span>
+                </Button>
               </div>
             </div>
           ) : null}
@@ -1543,7 +1517,7 @@ export function DesignFilesPanel({
                         ? t('fileViewer.readonlySharedNoExport')
                         : t('designFiles.newSketch')}
                     >
-                      <Icon name="pencil" size={13} />
+                      <Icon name="pencil" size={14} />
                       <span>{t('designFiles.newSketch')}</span>
                     </button>
                     {/* `onPaste` is a historical prop name — the action creates
@@ -1558,7 +1532,7 @@ export function DesignFilesPanel({
                         ? t('fileViewer.readonlySharedNoExport')
                         : t('designFiles.newDocumentTitle')}
                     >
-                      <Icon name="file" size={13} />
+                      <Icon name="file" size={14} />
                       <span>{t('designFiles.newDocument')}</span>
                     </button>
                     <button
@@ -1571,7 +1545,7 @@ export function DesignFilesPanel({
                         ? t('fileViewer.readonlySharedNoExport')
                         : t('designFiles.upload.title')}
                     >
-                      <Icon name="upload" size={13} />
+                      <Icon name="upload" size={14} />
                       <span>{t('designFiles.upload.label')}</span>
                     </button>
                     {onOpenBrowser ? (
@@ -1583,7 +1557,7 @@ export function DesignFilesPanel({
                         aria-label={t('workspace.newBrowserDescription')}
                         title={t('workspace.newBrowserDescription')}
                       >
-                        <Icon name="globe" size={13} />
+                        <Icon name="globe" size={14} />
                         <span>{t('workspace.newBrowser')}</span>
                       </button>
                     ) : null}
@@ -2134,6 +2108,8 @@ function sectionLabel(category: FileCategory, t: TranslateFn): string {
       return t('designFiles.sectionStylesheets');
     case 'code':
       return t('designFiles.sectionScripts');
+    case 'vue':
+      return t('designFiles.sectionVue');
     case 'document':
       return t('designFiles.sectionDocuments');
     case 'image':
@@ -2261,6 +2237,7 @@ function kindGlyph(kind: ProjectFileKind): string {
   if (kind === 'sketch') return '✎';
   if (kind === 'text') return '¶';
   if (kind === 'code') return '{}';
+  if (kind === 'vue') return 'V';
   if (kind === 'pdf') return 'PDF';
   if (kind === 'document') return 'DOC';
   if (kind === 'presentation') return 'PPT';
@@ -2274,6 +2251,7 @@ function kindLabel(kind: ProjectFileKind, t: TranslateFn): string {
   if (kind === 'sketch') return t('designFiles.kindSketch');
   if (kind === 'text') return t('designFiles.kindText');
   if (kind === 'code') return t('designFiles.kindCode');
+  if (kind === 'vue') return t('designFiles.kindVue');
   if (kind === 'pdf') return t('designFiles.kindPdf');
   if (kind === 'document') return t('designFiles.kindDocument');
   if (kind === 'presentation') return t('designFiles.kindPresentation');

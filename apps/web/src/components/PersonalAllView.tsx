@@ -5,21 +5,14 @@ import { notifyToast } from './toast-context';
 // reuses its CSS module so the surface stays visually consistent across
 // scope pages. Folder CRUD operates on the local SQLite `folders` table
 // via `/api/folders` instead of the HDW proxy.
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { navigate } from '../router';
 import { AddSkillDialog } from './AddSkillDialog';
 import { AddMcpDialog } from './AddMcpDialog';
 import { CloudSkillList } from './CloudSkillList';
 import { CloudMcpList } from './CloudMcpList';
-import { createPortal } from 'react-dom';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
+import { Modal } from './Modal';
 import { Icon } from './Icon';
 import { CenteredLoader } from './Loading';
 import { FolderCardMenu } from './FolderCardMenu';
@@ -37,7 +30,7 @@ import type { DesignSystemSummary, Project } from '../types';
 import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
 import { projectCollectionTitleHint } from './project-collection-context';
 import { useT } from '../i18n';
-import { localProjectCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
+import { projectCardCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
 import styles from './TeamSpaceView.module.css';
 
 interface PersonalFolderItem {
@@ -45,7 +38,7 @@ interface PersonalFolderItem {
   folderName: string;
   projectCount: number;
   subfolderCount: number;
-  subfolderPreview: Array<{ name: string; kind: 'folder' | 'project'; projectId?: string | null }>;
+  subfolderPreview: Array<{ name: string; kind: 'folder' | 'project'; projectId?: string | null; coverDigest?: string | null }>;
   createdAt: string;
 }
 
@@ -123,7 +116,7 @@ const {
   const [renameFolderTarget, setRenameFolderTarget] = useState<PersonalFolderItem | null>(null);
   const [renameFolderInput, setRenameFolderInput] = useState('');
   const [renamingFolder, setRenamingFolder] = useState(false);
-  const renameFolderTitleId = useId();
+
 
  // Fetch root-level folders from the local SQLite folders table, and
  // refresh when a create/delete dispatches the `personal:folders-updated`
@@ -156,7 +149,7 @@ const {
             ? f.subfolder_preview.map((p: any) =>
                 typeof p === 'string'
                   ? { name: p, kind: 'folder' as const }
-                  : { name: p.name || '', kind: (p.kind === 'project' ? 'project' : 'folder') as 'folder' | 'project', projectId: p.projectId || null })
+                  : { name: p.name || '', kind: (p.kind === 'project' ? 'project' : 'folder') as 'folder' | 'project', projectId: p.projectId || null, coverDigest: p.coverDigest || null })
             : [],
           createdAt: f.created_at || '',
         })))
@@ -455,12 +448,13 @@ function handleFolderClick(folder: PersonalFolderItem) {
                   return <div key={i} className={styles.gridCellEmpty} />;
                 }
                 if (item.kind === 'project') {
-                  if (item.projectId) {
+                  const coverSrc = item.projectId ? projectCardCoverUrl(item.projectId, item.coverDigest, true) : null;
+                  if (coverSrc) {
                     return (
                       <div
                         key={i}
                         className={`${styles.gridCell} ${styles.gridCellCover}`}
-                        style={{ backgroundImage: `url(${localProjectCoverUrl(item.projectId)})` }}
+                        style={{ backgroundImage: `url(${coverSrc})` }}
                         title={item.name}
                       />
                     );
@@ -572,104 +566,60 @@ function handleFolderClick(folder: PersonalFolderItem) {
        />
       </div>
       {showCreateGroup ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => onShowCreateGroupChange(false)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.newSubFolder')}</h3>
-              <label className={styles.createLabel}>
-                {t('teamSpace.newFolderNameLabel')}
-                <input
-                  className={styles.createInput}
-                  value={newGroupName}
-                  disabled={creating}
-                  placeholder={t('teamSpace.newFolderNamePlaceholder')}
-                  onChange={(e) => { setNewGroupName(e.target.value); setCreateError(null); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleCreateGroup(); } }}
-                  autoFocus
-                />
-              </label>
-              {createError ? <p className={styles.roleError}>{createError}</p> : null}
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => onShowCreateGroupChange(false)} disabled={creating}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={styles.confirmOk} onClick={handleCreateGroup} disabled={creating}>
-                  {t('teamSpace.createFolderBtn')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          title={t('teamSpace.newSubFolder')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.createFolderBtn')}
+          busy={creating}
+          confirmDisabled={!newGroupName.trim()}
+          onCancel={() => onShowCreateGroupChange(false)}
+          onConfirm={handleCreateGroup}
+        >
+          <label className={styles.createLabel}>
+            {t('teamSpace.newFolderNameLabel')}
+            <input
+              className={styles.createInput}
+              value={newGroupName}
+              disabled={creating}
+              placeholder={t('teamSpace.newFolderNamePlaceholder')}
+              onChange={(event) => { setNewGroupName(event.target.value); setCreateError(null); }}
+            />
+          </label>
+          {createError ? <p className={styles.roleError}>{createError}</p> : null}
+        </Modal>
       ) : null}
       {removeTarget ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => setRemoveTarget(null)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.deleteFolderConfirmTitle')}</h3>
-              <p className={styles.confirmMsg}>{t('personalFolders.deleteRootConfirmMsg', { name: removeTarget.folderName })}</p>
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={`${styles.confirmOk} ${styles.confirmDanger}`} onClick={confirmRemoveGroup} disabled={removing}>
-                  {t('teamSpace.deleteFolder')}
-                </button>
-              </div>
-            </div>
-         </div>,
-         document.body,
-       )
-     ) : null}
+        <Modal
+          alert
+          title={t('teamSpace.deleteFolderConfirmTitle')}
+          description={t('personalFolders.deleteRootConfirmMsg', { name: removeTarget.folderName })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.deleteFolder')}
+          busy={removing}
+          onCancel={() => setRemoveTarget(null)}
+          onConfirm={confirmRemoveGroup}
+        />
+      ) : null}
       {renameFolderTarget ? (
-        <Dialog
-          as="form"
-          className="modal-rename"
-          onClose={cancelFolderRename}
-          closeOnEscape
-          ariaLabelledBy={renameFolderTitleId}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void commitFolderRename();
-          }}
+        <Modal
+          title={t('teamSpace.renameFolderTitle')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.save')}
+          busy={renamingFolder}
+          confirmDisabled={!renameFolderInput.trim() || renameFolderInput.trim() === renameFolderTarget.folderName}
+          onCancel={cancelFolderRename}
+          onConfirm={commitFolderRename}
         >
-          <DialogHeader>
-            <DialogTitle id={renameFolderTitleId}>{t('designs.renameTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <label data-dialog-field="">
-              {t('designs.renamePrompt', { name: renameFolderTarget.folderName })}
-              <input
-                type="text"
-                value={renameFolderInput}
-                autoFocus
-                onChange={(e) => setRenameFolderInput(e.target.value)}
-              />
-            </label>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button type="button" onClick={cancelFolderRename}>
-              {t('designs.renameCancel')}
-            </button>
-            <button
-              type="submit"
-              className="primary"
-              disabled={
-                !renameFolderInput.trim() ||
-                renameFolderInput.trim() === renameFolderTarget.folderName ||
-                renamingFolder
-              }
-            >
-              {t('designs.renameSave')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+          <label data-dialog-field="">
+            {t('teamSpace.newFolderNameLabel')}
+            <input
+              type="text"
+              value={renameFolderInput}
+              disabled={renamingFolder}
+              onChange={(event) => setRenameFolderInput(event.target.value)}
+            />
+          </label>
+        </Modal>
       ) : null}
       {moveFeedback}
       {projectDropFeedback}
@@ -778,7 +728,8 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
  const subtitle = t('personalScope.subtitlePersonal');
 
  return (
-   <section className={styles.view} aria-labelledby="personal-all-title">
+   <section className={`${styles.view} ${styles.scrollView}`} aria-labelledby="personal-all-title">
+     <div className={styles.scrollHeader}>
      <header className={styles.header}>
        <div className={styles.titleBlock}>
          <h1 id="personal-all-title" className={styles.title}>{title}</h1>
@@ -860,7 +811,8 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
      </div>
      </div>
 
-     <div className={styles.content} role="tabpanel">
+     </div>
+     <div key={activeTab} className={styles.content} role="tabpanel" data-entry-scroll-content="" tabIndex={0}>
        {activeTab === 'projects' ? (
          <PersonalProjectsPanel
            controlsPortalTarget={typeTabsEl}

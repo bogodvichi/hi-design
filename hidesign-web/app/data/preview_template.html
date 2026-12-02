@@ -9,70 +9,86 @@
     body {
       width: 100vw; height: 100vh; overflow: hidden;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-      display: flex;
+      display: flex; flex-direction: column;
     }
-    /* PREVIEW_NAV_CSS_START */
-    .sidebar {
-      width: 0; height: 100vh; background: #000;
-      border-right: 1px solid transparent; overflow: hidden;
-      flex-shrink: 0; display: flex; flex-direction: column;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-      transition: width 0.3s ease, border-color 0.3s ease;
+    .preview-content { position: relative; display: flex; flex: 1; min-height: 0; }
+    .preview-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      flex: none; height: calc(40px + env(safe-area-inset-top, 0px));
+      padding: env(safe-area-inset-top, 0px) 16px 0;
+      border-block: 1px solid transparent;
+      border-block-end-color: rgb(255 255 255 / 12%); background: #202020; color: #f5f5f5;
     }
-    .sidebar * { box-sizing: border-box; }
-    .sidebar.expanded { width: 260px; border-right-color: rgba(255,255,255,0.08); }
-    .sidebar > * { min-width: 260px; }
-    .sidebar-header {
-      padding: 16px; border-bottom: 1px solid rgba(255,255,255,0.08);
-      flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+    .preview-header[hidden], .preview-header button[hidden], .preview-header .fab-btn.hidden { display: none; }
+    .preview-header-start, .preview-header-actions { display: flex; align-items: center; gap: 8px; }
+    .preview-header-start { min-width: 0; }
+    .preview-header-actions { flex-shrink: 0; }
+    .preview-header-brand {
+      width: 18px; height: 18px; flex: none;
+      background: url('../../public/preview-brand-icon.svg') center / contain no-repeat;
     }
-    .sidebar-header h3 { margin: 0; font-size: 16px; font-weight: 600; color: #e8e8e8; }
-    .icon-btn {
-      width: 32px; height: 32px; background: rgba(255,255,255,0.06);
-      border: 1px solid rgba(255,255,255,0.1); border-radius: 6px;
-      cursor: pointer; display: flex; align-items: center; justify-content: center;
-      color: #aaa; transition: all 0.2s ease; flex-shrink: 0; padding: 0;
+    .preview-header-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; }
+    .preview-header button {
+      position: static; display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+      width: auto; min-width: 32px; height: 32px; padding: 0 6px;
+      border: 0; border-radius: 6px; background: transparent; box-shadow: none;
+      color: inherit; cursor: pointer; transform: none; transition: none;
     }
-    .icon-btn:hover { background: rgba(255,255,255,0.12); color: #fff; border-color: rgba(255,255,255,0.2); }
-    .icon-btn svg { width: 16px; height: 16px; }
-    .sidebar-list { flex: 1; overflow-y: auto; padding: 8px; list-style: none; }
-    .sidebar-list::-webkit-scrollbar { width: 4px; }
-    .sidebar-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 2px; }
-    .sidebar-item {
-      display: flex; align-items: center; padding: 10px 12px; margin-bottom: 4px;
-      border-radius: 6px; cursor: pointer; transition: all 0.2s ease;
-      font-size: 14px; color: #c0c0c0; user-select: none;
+    .preview-header button[aria-pressed="true"]:not(:hover) { background: #2c2c2c; }
+    .preview-header button:not(:disabled):hover { background: #3c3c3c; }
+    .preview-header button:disabled { cursor: default; }
+    .preview-header button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+    .preview-header button svg { width: 18px; height: 18px; flex: none; }
+    .preview-header-divider { width: 1px; height: 16px; background: rgb(255 255 255 / 20%); }
+    /*PREVIEW_TOOLTIP_STYLES*/
+    .preview-header-actions > [data-od-tooltip] { position: relative; }
+    .preview-header-actions > [data-od-tooltip]:is(:hover, :focus-visible):not([hidden])::after {
+      content: attr(aria-label);
+      position: absolute; z-index: 1003; top: calc(100% + 7px); left: 50%; transform: translateX(-50%);
+      width: max-content; box-sizing: border-box;
     }
-    .sidebar-item:hover { background: rgba(255,255,255,0.06); color: #fff; }
-    .sidebar-item.active { background: rgba(255,255,255,0.12); color: #fff; font-weight: 500; }
-    .sidebar-item .file-icon { width: 16px; height: 16px; margin-right: 8px; flex-shrink: 0; opacity: 0.7; }
-    .sidebar-item.active .file-icon { opacity: 1; }
-    .sidebar-item .file-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .sidebar-item .comment-count-badge {
-      font-size: 11px; padding: 1px 6px; background: #ef4444; color: #fff;
-      border-radius: 10px; flex-shrink: 0; margin-left: 4px; min-width: 18px; text-align: center; line-height: 1.4;
+    .preview-header-actions > [data-od-tooltip]::after,
+    .preview-copy-status {
+      font-family: "Albert Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
-    .overview-folder { color: #c0c0c0; margin: 4px 0; }
-    .overview-folder summary { padding: 8px 12px; cursor: pointer; overflow-wrap: anywhere; }
-    .overview-folder ul { list-style: none; padding-left: 12px; }
-    .overview-file-status { font-size: 11px; margin-left: 6px; flex-shrink: 0; }
-    .sidebar-item[aria-disabled="true"] { opacity: .55; cursor: default; }
-    .fab-btn {
-      position: absolute; bottom: 16px; left: 16px; z-index: 1001;
-      width: 40px; height: 40px; background: #000;
-      border: 1px solid rgba(255,255,255,0.1); border-radius: 8px;
-      cursor: pointer; display: flex; align-items: center; justify-content: center;
-      box-shadow: 0 2px 12px rgba(0,0,0,0.4); transition: all 0.3s ease;
+    .preview-header-actions > button#previewFullscreen::after { left: auto; right: 0; transform: none; }
+    body:has(.preview-copy-status:not([hidden])) #previewShare::after { display: none; }
+    /*PREVIEW_TOAST_STYLES*/
+    /*PREVIEW_DIALOG_STYLES*/
+    #reviewIdentity {
+      --color-text: #252525; --color-text-secondary: #5c5c5c; --color-border: #e5e5e5;
+      position: fixed; inset: 0; width: min(400px, calc(100% - 48px)); margin: auto;
+      border: 0; color: var(--color-text); background: #fff; box-shadow: 0 16px 48px rgb(0 0 0 / 20%);
     }
-    .fab-btn:hover { box-shadow: 0 4px 20px rgba(0,0,0,0.5); transform: scale(1.05); }
-    .fab-btn.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
-    .fab-btn .icon-bar { display: block; width: 20px; height: 2px; background: #c0c0c0; border-radius: 1px; position: relative; }
-    .fab-btn .icon-bar::before, .fab-btn .icon-bar::after {
-      content: ''; position: absolute; left: 0; width: 20px; height: 2px; background: #c0c0c0; border-radius: 1px;
+    #reviewIdentity:not([open]), #reviewIdentity [hidden] { display: none; }
+    #reviewIdentity::backdrop { background: rgb(0 0 0 / 38%); }
+    .review-identity-fields { display: grid; gap: 14px; }
+    .review-identity-fields label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; }
+    .review-identity-fields input {
+      width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid #d6d6d6;
+      border-radius: 6px; background: #fff; color: inherit; font: inherit; font-size: 14px;
     }
-    .fab-btn .icon-bar::before { top: -6px; }
-    .fab-btn .icon-bar::after { top: 6px; }
-    /* PREVIEW_NAV_CSS_END */
+    #reviewIdentity button { cursor: pointer; }
+    #reviewIdentity button:disabled { cursor: default; opacity: .56; }
+    #reviewDesktop:not([hidden]) { display: block; margin: 12px auto 0; }
+    #reviewIdentity .review-identity-primary {
+      min-height: 36px; padding: 0 18px; border: 0; border-radius: 6px;
+      background: #222; color: #fff; font: inherit; font-size: 13px; font-weight: 500;
+    }
+    #reviewIdentity .review-identity-link {
+      padding: 0; border: 0; background: transparent; color: #333; font: inherit;
+      font-size: 13px; text-decoration: underline; text-underline-offset: 3px;
+    }
+    #reviewIdentity [data-dialog-part="footer"] { justify-content: center; }
+    #reviewIdentityStatus { margin-block-start: 12px; color: #5c5c5c; font-size: 13px; }
+    #reviewIdentityStatus[data-error] { color: #b42318; }
+    #reviewIdentityStatus:empty { display: none; }
+    .preview-header .fab-btn[aria-expanded="true"] .nav-open,
+    .preview-header .fab-btn[aria-expanded="false"] .nav-close,
+    html:fullscreen .fullscreen-enter,
+    html:not(:fullscreen) .fullscreen-exit { display: none; }
+    /* PREVIEW_NAV_CSS */
     .main-content { flex: 1; display: flex; flex-direction: column; position: relative; overflow: hidden; background: #fff; }
     .iframe-container { width: 100%; height: 100%; position: relative; }
     .iframe-container iframe { width: 100%; height: 100%; border: none; }
@@ -99,33 +115,37 @@
     }
     .loading-overlay p { margin-top: 14px; font-size: 13px; color: #999; }
     @keyframes loading-spin { to { transform: rotate(360deg); } }
-    .comment-fab {
-      position: absolute; top: 40px; right: 30px; z-index: 1001;
-      min-width: 40px; height: 40px; padding: 0 8px; background: rgb(53 53 53 / 70%);
-      border: 0; border-radius: 20px; cursor: pointer; display: inline-flex; align-items: center;
-      justify-content: center; gap: 6px; color: #fff; font-family: inherit; font-size: 12px; line-height: 1;
-      transition: background-color 200ms ease;
-    }
-    .comment-fab:is(:hover, :active, [aria-pressed="true"]) { background: #353535; }
-    .comment-fab:is(:active, [aria-pressed="true"]) { transition: none; }
-    .comment-fab svg { width: 20px; height: 20px; }
+    .preview-header .fab-btn[aria-expanded="false"] .nav-open,
+    .preview-header .fab-btn[aria-expanded="true"] .nav-close { display: block; }
+    .preview-header .fab-btn .icon-bar { display: none; }
+    .comment-fab { font: inherit; font-size: 12px; }
     .comment-fab-badge { font-variant-numeric: tabular-nums; }
-    .comment-fab-badge:empty { display: none; }
-    .comment-popup {
-      position: absolute; top: 88px; right: min(30px, 5vw); width: min(360px, 90%); max-height: min(70%, 540px); z-index: 1002;
-      background: #fff; border: 1px solid #e5e5e5; border-radius: 10px;
-      box-shadow: 0 8px 32px rgba(0,0,0,0.12); display: flex; flex-direction: column;
-      opacity: 0; visibility: hidden; transform: translateY(-8px);
-      transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s;
+    .comment-fab-badge:empty, .comment-fab[hidden], .comment-popup[hidden] { display: none; }
+    .preview-copy-status {
+      position: fixed; top: calc(max(56px, env(safe-area-inset-top, 0px)) + 8px); left: 50%;
+      transform: translateX(-50%); z-index: 11000; width: max-content; max-width: min(464px, calc(100vw - 48px));
+      padding: 10px 14px; overflow-wrap: anywhere; pointer-events: none;
     }
-    .comment-popup.visible { opacity: 1; visibility: visible; transform: translateY(0); }
+    .preview-copy-status[hidden],
+    .preview-copy-status:not(.tone-success) .preview-copy-success-icon,
+    .preview-copy-status:not(.tone-error) .preview-copy-error-icon { display: none; }
+    .preview-review-status {
+      background: #f5f5f5; color: #454545; padding: 8px 16px;
+      font-size: 13px; line-height: 1.5; border-bottom: 1px solid #e5e5e5;
+    }
+    .comment-popup {
+      z-index: 1002; flex: 0 0 min(320px, 34vw); min-width: 0;
+      background: #fff; border-inline-start: 1px solid #e5e5e5;
+      display: none; flex-direction: column; overflow: hidden;
+    }
+    .comment-popup.visible { display: flex; }
     .comment-popup-header {
       display: flex; align-items: center; justify-content: space-between;
-      padding: 10px 12px; border-bottom: 1px solid #eee; flex-shrink: 0;
-      cursor: grab; touch-action: none; user-select: none;
+      padding: 10px 12px; border-bottom: 1px solid var(--content-divider, rgb(219 219 219 / 45%)); flex-shrink: 0;
     }
-    .comment-popup-header h3 { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; color: #494949; }
+    .comment-popup-header h3 { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 600; color: #494949; }
     .comment-popup-header h3 svg { width: 15px; height: 15px; }
+    .comment-popup-summary { margin: 2px 0 0 22px; color: #5c5c5c; font-size: 11px; }
     .comment-popup-header [data-comment-action] {
       width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center;
       justify-content: center; border: 1px solid transparent; border-radius: 8px;
@@ -134,12 +154,19 @@
     .comment-popup-header [data-comment-action]:is(:hover, :active) { background: #ededed; color: #494949; }
     .comment-popup-header [data-comment-action] svg { width: 16px; height: 16px; }
     .comment-popup-header [data-comment-action]:focus-visible, .comment-fab:focus-visible { outline: 2px solid #666; outline-offset: 2px; }
-    .comment-popup-list { flex: 1; overflow-y: auto; padding: 8px; }
-    #reviewControls { padding: 12px; border-top: 1px solid #eee; color: #252525; }
-    #reviewIdentity { margin: 0 0 10px; padding: 0; border: 0; }
-    #reviewIdentity legend { margin-bottom: 8px; font-size: 13px; font-weight: 600; }
-    #reviewIdentity label { display: block; margin-bottom: 8px; font-size: 13px; }
-    #reviewIdentity input, #reviewNote {
+    .comment-popup-controls { display: flex; gap: 6px; padding: 7px 12px; border-bottom: 1px solid #eee; }
+    .comment-popup-controls input, .comment-popup-controls select {
+      min-width: 0; min-height: 30px; padding: 0 6px; border: 1px solid #e5e5e5; border-radius: 4px;
+      background: #fff; color: #494949; font: inherit; font-size: 12px;
+    }
+    .comment-popup-controls input { flex: 1; }
+    .comment-popup-list { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
+    @media (max-width: 720px) {
+      .comment-popup { position: absolute; inset: 0 0 0 auto; width: min(320px, calc(100vw - 24px)); }
+    }
+    .comment-popup-list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; }
+    #reviewControls { flex: 0 1 auto; overflow: auto; max-height: 55%; padding: 12px; border-top: 1px solid var(--content-divider, rgb(219 219 219 / 45%)); color: #252525; }
+    #reviewNote {
       box-sizing: border-box; width: 100%; margin-top: 4px; padding: 7px 9px;
       border: 1px solid #d6d6d6; border-radius: 6px; background: #fff; font: inherit;
     }
@@ -147,11 +174,9 @@
       margin: 3px 4px 3px 0; padding: 5px 9px; border: 1px solid #dedede;
       border-radius: 6px; background: #fff; color: #252525; font: inherit; cursor: pointer;
     }
-    #reviewControls #reviewLogin, #reviewControls #reviewSave { background: #222; color: #fff; border-color: #222; }
-    #reviewGuestFields { margin-top: 8px; }
+    #reviewControls #reviewSave { background: #222; color: #fff; border-color: #222; }
     #reviewStatus { font-size: 12px; }
-    .comment-popup-list::-webkit-scrollbar { width: 4px; }
-    .comment-popup-list::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.15); border-radius: 2px; }
+    .comment-popup-list { scrollbar-width: thin; scrollbar-color: rgb(0 0 0 / 8%) transparent; }
     .comment-empty {
       display: flex; flex-direction: column; align-items: center; justify-content: center;
       padding: 40px 20px; color: #999; font-size: 14px; text-align: center;
@@ -186,23 +211,56 @@
     [data-comment-card] > .comment-card-text + .comment-card-footer { margin-block-start: -4px; }
     .comment-card-location { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: #5c5c5c; white-space: nowrap; }
   </style>
+  <style id="previewAccountStyles">
+    .preview-account { position: relative; min-width: 0; margin-inline-start: auto; }
+    .preview-account button {
+      border: 0; border-radius: 6px; padding: 0 8px; min-height: 30px;
+      background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer;
+    }
+    .preview-account button:not(:disabled):hover { background: #f2f2f2; }
+    .preview-account button:disabled { color: #666; cursor: default; }
+    #previewAccount { display: block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .preview-account-panel {
+      position: absolute; z-index: 30; top: calc(100% + 6px); inset-inline-end: 0;
+      padding: 4px; white-space: nowrap;
+      border: 1px solid #e5e5e5; border-radius: 8px; background: #fff; color: #252525;
+      box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+    }
+  </style>
 </head>
 <body>
-  <!-- PREVIEW_NAV_SIDEBAR_START -->
-  <div class="sidebar" id="sidebar">
-    <div class="sidebar-header">
-      <h3>页面列表</h3>
-      <button class="icon-btn" id="collapseBtn" title="收起菜单">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+  <header class="preview-header" id="previewHeader" data-preview-header>
+    <div class="preview-header-start">
+      <span class="preview-header-brand" role="img" aria-label="HiDesign"></span>
+      <!-- PREVIEW_NAV_OPEN -->
+      <span class="preview-header-title" id="previewTitle">预览</span>
+    </div>
+    <div class="preview-header-actions">
+      <button class="comment-fab" id="commentFab" type="button" data-od-tooltip aria-label="打开评论" aria-expanded="false" aria-pressed="false" aria-controls="commentPopup">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg>
+        <span class="comment-fab-badge" id="commentBadge"></span>
+      </button>
+      <button id="previewShare" type="button" data-od-tooltip aria-label="分享">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 14H11C7.54202 14 4.53953 15.9502 3.03239 18.8107C3.01093 18.5433 3 18.2729 3 18C3 12.4772 7.47715 8 13 8V2.5L23.5 11L13 19.5V14ZM11 12H15V15.3078L20.3214 11L15 6.69224V10H13C10.5795 10 8.41011 11.0749 6.94312 12.7735C8.20873 12.2714 9.58041 12 11 12Z"/></svg>
+      </button>
+      <span id="previewFullscreenDivider" class="preview-header-divider" role="separator" aria-orientation="vertical" hidden></span>
+      <button id="previewFullscreen" type="button" data-od-tooltip aria-label="全屏" hidden>
+        <svg class="fullscreen-enter" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 3V5H4V9H2V3H8ZM2 21V15H4V19H8V21H2ZM22 21H16V19H20V15H22V21ZM22 9H20V5H16V3H22V9Z"/></svg>
+        <svg class="fullscreen-exit" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 7H22V9H16V3H18V7ZM8 9H2V7H6V3H8V9ZM18 17V21H16V15H22V17H18ZM8 15V21H6V17H2V15H8Z"/></svg>
       </button>
     </div>
-    <ul class="sidebar-list" id="sidebarList"></ul>
+  </header>
+  <div class="preview-copy-status od-toast od-toast-body" id="previewCopyStatus" role="status" hidden>
+    <span class="od-toast-icon" aria-hidden="true">
+      <svg class="preview-copy-success-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+      <svg class="preview-copy-error-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4m0 4h.01"/></svg>
+    </span>
+    <span class="od-toast-message" id="previewCopyMessage"></span>
   </div>
-  <!-- PREVIEW_NAV_SIDEBAR_END -->
+  <p class="preview-review-status" id="previewReviewStatus" role="status" hidden>此分享链接仅供查看。请使用当前项目生成的分享链接参与评论。</p>
+  <div class="preview-content">
+  <!-- PREVIEW_NAV_SIDEBAR -->
   <div class="main-content" id="mainContent">
-    <!-- PREVIEW_NAV_OPEN_START -->
-    <button class="fab-btn" id="fabBtn" type="button" title="展开菜单" aria-label="展开菜单"><span class="icon-bar"></span></button>
-    <!-- PREVIEW_NAV_OPEN_END -->
     <div class="iframe-container" id="iframeContainer">
       <div class="overview-comment-layer" id="overviewCommentLayer" hidden></div>
       <div class="loading-overlay" id="loadingOverlay"><div class="loading-spinner"></div><p>加载中…</p></div>
@@ -211,48 +269,77 @@
         <p>暂无页面数据</p>
       </div>
     </div>
-    <button class="comment-fab" id="commentFab" type="button" title="打开评论" aria-label="打开评论" aria-expanded="false" aria-pressed="false" aria-controls="commentPopup">
-      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg>
-      <span class="comment-fab-badge" id="commentBadge"></span>
-    </button>
-    <div class="comment-popup" id="commentPopup">
+  </div>
+    <aside class="comment-popup" id="commentPopup" aria-label="评论">
       <div class="comment-popup-header">
-        <h3><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg>评论</h3>
+        <div><h3><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg>评论</h3>
+        <div class="comment-popup-summary" id="reviewCommentSummary"></div></div>
+        <div class="preview-account" id="previewAccountArea" hidden>
+          <button id="previewAccount" type="button" disabled>未登录</button>
+          <div class="preview-account-panel" id="previewAccountPanel" hidden>
+            <button id="previewAccountAction" type="button"></button>
+          </div>
+        </div>
         <button data-comment-action="" id="closeCommentPopup" type="button" title="关闭评论" aria-label="关闭评论">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
+      <div class="comment-popup-controls">
+        <input id="reviewCommentSearch" type="search" aria-label="搜索评论" placeholder="搜索评论">
+        <select id="reviewCommentFilter" aria-label="筛选评论">
+          <option value="all">全部</option><option value="open">未解决</option><option value="resolved">已解决</option>
+        </select>
+        <select id="reviewCommentSort" aria-label="评论排序">
+          <option value="newest">最新</option><option value="oldest">最早</option>
+        </select>
+      </div>
       <div class="comment-popup-list" id="commentList"></div>
       <form id="reviewControls" hidden>
-        <fieldset id="reviewIdentity" hidden>
-          <legend>登录后评论，或以游客身份继续</legend>
-          <div id="reviewAccountFields" hidden>
-            <label>HiDesign 账号 <input id="reviewUsername" autocomplete="username" maxlength="100"></label>
-            <label>密码 <input id="reviewPassword" type="password" autocomplete="current-password" maxlength="117"></label>
-            <button id="reviewLogin" type="button">登录</button>
-          </div>
-          <button id="reviewDesktop" type="button" hidden>使用已登录的 HiDesign</button>
-          <div id="reviewGuestFields" hidden>
-            <label>游客昵称 <input id="reviewNickname" maxlength="60"></label>
-            <button id="reviewGuest" type="button">以游客身份继续</button>
-          </div>
-        </fieldset>
         <button id="reviewAnchor" type="button" hidden>添加批注</button>
-        <button id="reviewUpgrade" type="button" hidden>登录 HiDesign</button>
         <textarea id="reviewNote" aria-label="评论内容" maxlength="4000" required hidden></textarea>
         <button id="reviewSave" type="submit" hidden>发送</button>
         <button id="reviewCancel" type="button" hidden>取消</button>
         <div id="reviewStatus" role="status"></div>
       </form>
+    </aside>
+  </div>
+  <dialog id="reviewIdentity" data-dialog-surface="standard" aria-labelledby="reviewIdentityTitle">
+    <header data-dialog-part="header">
+      <h2 id="reviewIdentityTitle" data-dialog-part="title">HiDesign 登录</h2>
+      <button id="reviewIdentityClose" type="button" data-dialog-part="close" aria-label="关闭登录弹窗">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div data-dialog-part="body">
+      <form id="reviewAccountFields" class="review-identity-fields">
+        <label>HiDesign 账号 <input id="reviewUsername" autocomplete="username" maxlength="100"></label>
+        <label>密码 <input id="reviewPassword" type="password" autocomplete="current-password" maxlength="117"></label>
+        <button class="review-identity-primary" id="reviewLogin" type="submit">登录</button>
+      </form>
+      <button class="review-identity-link" id="reviewDesktop" type="button" hidden>使用已登录的 HiDesign 客户端</button>
+      <form id="reviewGuestFields" class="review-identity-fields" hidden>
+        <label>用户名 <input id="reviewNickname" autocomplete="nickname" maxlength="60"></label>
+        <button class="review-identity-primary" id="reviewGuest" type="submit">登录</button>
+      </form>
+      <p id="reviewIdentityStatus" role="status"></p>
     </div>
-  </div>  <script>
+    <footer id="reviewIdentityFooter" data-dialog-part="footer">
+      <button class="review-identity-link" id="reviewGuestOption" type="button">游客登录</button>
+      <button class="review-identity-link" id="reviewAccountOption" type="button" hidden>返回 HiDesign 登录</button>
+    </footer>
+  </dialog>
+  <script>
     var HTML_FILES = /*HTML_FILES_DATA*/[];
     var PROJECT_ID = /*PROJECT_ID*/'';
     var TEAM_ID = /*TEAM_ID*/'';
     var COMMENTS_DATA = /*COMMENTS_DATA*/[];
     var MEMBER_AVATARS = /*MEMBER_AVATARS_DATA*/{};
     var LIVE_REVIEW = /*LIVE_REVIEW*/false;
+    var DESKTOP_REVIEW_BRIDGE = /*DESKTOP_REVIEW_BRIDGE*/'';
     var OVERVIEW = /*OVERVIEW_DATA*/null;
+    var SHARED_COMMENTS = /*SHARED_COMMENTS*/null;
+    var createShareCommentPointer = /*SHARE_COMMENT_POINTER*/null;
+    var PREVIEW_TITLE = /*PREVIEW_TITLE*/'';
     (function() {
       var allComments = [];
       var currentFilePath = '';
@@ -277,30 +364,58 @@
       var commentPopup = document.getElementById('commentPopup');
       var closeCommentPopup = document.getElementById('closeCommentPopup');
      var commentList = document.getElementById('commentList');
+      var previewReviewStatus = document.getElementById('previewReviewStatus');
       var reviewControls = document.getElementById('reviewControls');
       var reviewLogin = document.getElementById('reviewLogin');
       var reviewIdentity = document.getElementById('reviewIdentity');
+      var reviewIdentityTitle = document.getElementById('reviewIdentityTitle');
+      var reviewIdentityStatus = document.getElementById('reviewIdentityStatus');
+      var reviewIdentityClose = document.getElementById('reviewIdentityClose');
+      var reviewIdentityFooter = document.getElementById('reviewIdentityFooter');
       var reviewAccountFields = document.getElementById('reviewAccountFields');
       var reviewGuestFields = document.getElementById('reviewGuestFields');
+      var reviewGuestOption = document.getElementById('reviewGuestOption');
+      var reviewAccountOption = document.getElementById('reviewAccountOption');
       var reviewUsername = document.getElementById('reviewUsername');
       var reviewPassword = document.getElementById('reviewPassword');
       var reviewDesktop = document.getElementById('reviewDesktop');
       var reviewNickname = document.getElementById('reviewNickname');
       var reviewGuest = document.getElementById('reviewGuest');
       var reviewAnchor = document.getElementById('reviewAnchor');
-      var reviewUpgrade = document.getElementById('reviewUpgrade');
       var reviewNote = document.getElementById('reviewNote');
       var reviewSave = document.getElementById('reviewSave');
       var reviewCancel = document.getElementById('reviewCancel');
       var reviewStatus = document.getElementById('reviewStatus');
       var reviewUrl = location.pathname.replace(/\/$/, '') + '/review';
-      var reviewIntentKey = 'hdw-review-intent:' + location.pathname;
+      var desktopTicket;
+      function captureDesktopTicket() {
+        var ticket = new URLSearchParams(location.hash.slice(1)).get('review_ticket');
+        if (!ticket) return;
+        desktopTicket = ticket;
+        var cleanReviewUrl = new URL(location.href);
+        cleanReviewUrl.hash = '';
+        history.replaceState(null, '', cleanReviewUrl);
+      }
+      if (LIVE_REVIEW) captureDesktopTicket();
       var reviewActor, reviewDraft, reviewPicking, reviewPending, reviewIntent, reviewRevision;
       var reviewUpgrading = false;
-      var reviewGuestAvailable = false;
+      var reviewIdentityFocus = null;
+      var automaticReviewEndpoint = null;
       var reviewRequest = 0;
       var currentOverviewFile = null;
       var overviewScroll = null;
+      var sharedFrame = null;
+      var sharedPreview = null;
+      var sharedFocus = null;
+      var sharedAnchorBridge = false;
+      var fallbackCommentPointer = null;
+      var previewLoadId = 0;
+      var sharedPickReady = false;
+      var sharedRevision = '';
+      var openSharedOnReady = false;
+      var sharedReviewSettings = null;
+      var sharedReviewOperation = null;
+      var sharedReady = false;
       var overviewCommentLayer = document.getElementById('overviewCommentLayer');
 
      // Keep this display-name algorithm identical to
@@ -347,18 +462,28 @@
       // comment-count:end
 
      // avatar-resolution:start
+     function shareAvatarUrl(value) {
+       if (typeof value !== 'string') return '';
+       var url = value.trim();
+       var digest = url.match(/(?:^|\/)api\/community\/avatar\/([a-f0-9]{64})$/i)?.[1];
+       if (!digest) return url;
+       // Keep the share's HTTPS origin and gateway prefix when serving stored avatars.
+       var sharePage = location.origin + location.pathname.replace(/\/+$/, '');
+       return new URL('../api/community/avatar/' + digest, sharePage).href;
+     }
+
      function commentAvatarUrl(comment) {
        if (!comment) return '';
-       var directUrl = comment.authorAvatarUrl || comment.avatarUrl;
+       var directUrl = (comment.live && comment.avatarUrl) || comment.authorAvatarUrl || comment.avatarUrl;
        if (typeof directUrl === 'string' && directUrl.trim()) {
-         return directUrl.trim();
+         return shareAvatarUrl(directUrl);
        }
        var memberId = comment.authorMemberId || comment.memberId;
        var memberAvatars = typeof MEMBER_AVATARS === 'object' && MEMBER_AVATARS
          ? MEMBER_AVATARS
          : {};
        var mappedUrl = memberId ? memberAvatars[String(memberId)] : '';
-       return typeof mappedUrl === 'string' ? mappedUrl.trim() : '';
+       return shareAvatarUrl(mappedUrl);
      }
      // avatar-resolution:end
 
@@ -585,6 +710,10 @@
       }
 
       function syncCurrentCommentPinPositions() {
+        if (sharedPreview) {
+          postSharedPositions();
+          return;
+        }
         if (!currentIframe) return;
         try {
           var doc = currentIframe.contentDocument;
@@ -624,7 +753,7 @@
      }
 
      function normalizePath(p) {
-        if (!p) return '';
+        if (typeof p !== 'string') return '';
         return p.replace(/^\.\//, '').replace(/^\//, '').replace(/\/$/, '');
       }
 
@@ -641,107 +770,15 @@
         return (d.getMonth() + 1) + '月' + d.getDate() + '日';
       }
 
-      /* PREVIEW_NAV_SCRIPT_START */
-      function mountPreviewNavigation(files, overview, select, liveReview) {
-        var sidebar = document.getElementById('sidebar');
-        var fabBtn = document.getElementById('fabBtn');
-        var collapseBtn = document.getElementById('collapseBtn');
-        var sidebarList = document.getElementById('sidebarList');
-        function setExpanded(expanded) {
-          sidebar.classList.toggle('expanded', expanded);
-          fabBtn.classList.toggle('hidden', expanded);
-        }
-        fabBtn.addEventListener('click', function() { setExpanded(true); });
-        collapseBtn.addEventListener('click', function() { setExpanded(false); });
-        setExpanded(Boolean(overview));
-        document.addEventListener('keydown', function(event) {
-          if (event.defaultPrevented || (event.target instanceof Element
-            && event.target.closest('input, textarea, select, [contenteditable="true"]'))) return;
-          var items = Array.from(sidebarList.querySelectorAll('.sidebar-item:not([aria-disabled="true"])'));
-          var current = items.findIndex(function(item) { return item.classList.contains('active'); });
-          if (current < 0) return;
-          var previous = event.key === 'ArrowLeft' || event.key === 'ArrowUp';
-          var next = event.key === 'ArrowRight' || event.key === 'ArrowDown';
-          if (!previous && !next) return;
-          event.preventDefault();
-          var target = items[current + (previous ? -1 : 1)];
-          if (target) target.click();
-        });
-        if (!overview && (!files || files.length === 0)) {
-          sidebarList.innerHTML = '<li style="padding:20px;text-align:center;color:#888;font-size:13px;">暂无页面</li>';
-          return;
-        }
-        sidebarList.innerHTML = '';
-        var homeFile = null;
-        var firstItem = null;
-        var fileItems = new Map();
-        var pages = [];
-        files.forEach(function(file, index) {
-          var li = document.createElement('li');
-          li.className = 'sidebar-item';
-          li.setAttribute('data-filepath', file.filePath || '');
-          li.setAttribute('title', file.name);
-          li.innerHTML = '<svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span class="file-name"></span>';
-          li.querySelector('.file-name').textContent = file.name;
-          if (overview) {
-            fileItems.set(file.referenceId, li);
-            if (file.unavailable || file.updated) {
-              var status = document.createElement('span');
-              status.className = 'overview-file-status';
-              status.textContent = file.unavailable || '已更新';
-              li.appendChild(status);
-            }
-            if (!file.url) { li.setAttribute('aria-disabled', 'true'); return; }
-            li.setAttribute('role', 'button');
-            li.tabIndex = 0;
-          } else sidebarList.appendChild(li);
-          li.addEventListener('click', function() { select(file, li); });
-          if (overview) li.addEventListener('keydown', function(event) {
-            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); li.click(); }
-          });
-          var selection = { file: file, item: li };
-          pages[index] = selection;
-          if (file.home && !homeFile) homeFile = selection;
-          if (!firstItem) firstItem = selection;
-        });
-        if (overview) {
-          document.title = overview.title ? overview.title + ' · 成果总览' : '成果总览';
-          sidebar.querySelector('h3').textContent = '成果目录';
-          var folders = new Map();
-          overview.directory.forEach(function(node) {
-            if (node.kind !== 'folder') return;
-            var item = document.createElement('li');
-            var details = document.createElement('details');
-            details.open = true;
-            details.className = 'overview-folder';
-            var summary = document.createElement('summary');
-            summary.textContent = node.name;
-            var list = document.createElement('ul');
-            details.append(summary, list);
-            item.appendChild(details);
-            folders.set(node.id, { item: item, list: list });
-          });
-          overview.directory.forEach(function(node) {
-            var parent = folders.get(node.parentId);
-            var item = node.kind === 'folder' ? folders.get(node.id).item : fileItems.get(node.id);
-            if (item) (parent ? parent.list : sidebarList).appendChild(item);
-          });
-        }
-        var defaultSelection = homeFile || firstItem;
-        var params = new URL(location.href).searchParams;
-        var page = Number(params.get('page'));
-        if (overview) {
-          defaultSelection = pages.find(function(selection) {
-            return selection && selection.file.referenceId === params.get('reference');
-          }) || defaultSelection;
-        } else if (liveReview && Number.isInteger(page) && page > 0 && pages[page - 1]) defaultSelection = pages[page - 1];
-        return { pages: pages.filter(Boolean), initial: defaultSelection };
-      }
-      /* PREVIEW_NAV_SCRIPT_END */
+      /* PREVIEW_NAV_SCRIPT */
 
-      function loadPage(file, item) {
-        var switchingOverviewFile = OVERVIEW && currentOverviewFile;
+      async function loadPage(file, item) {
+        var loadId = ++previewLoadId;
+        fallbackCommentPointer?.setEnabled(false);
+        fallbackCommentPointer = null;
         if (LIVE_REVIEW) {
+          cancelReviewIdentity();
+          setPreviewAccountPanel(false);
           setReviewDraft(null);
           var url = new URL(location.href);
           if (OVERVIEW) url.searchParams.set('reference', file.referenceId);
@@ -755,6 +792,8 @@
           reviewRequest += 1;
           reviewRevision = '';
           reviewActor = null;
+          sharedReviewSettings = null;
+          updatePreviewAccount();
           allComments = [];
           overviewCommentLayer.hidden = true;
           overviewCommentLayer.replaceChildren();
@@ -768,26 +807,73 @@
         focusRequest += 1;
         setSelectedComment(null);
         if (commentStateObserver) commentStateObserver.disconnect();
-        if (currentIframe) { currentIframe.remove(); currentIframe = null; }
+        if (currentIframe && !sharedPreview) { currentIframe.remove(); currentIframe = null; }
         if (emptyState) { emptyState.style.display = 'none'; }
-        var iframe = document.createElement('iframe');
+        var iframe = sharedPreview || document.createElement('iframe');
         if (OVERVIEW) {
           iframe.setAttribute('sandbox', 'allow-scripts');
           iframe.referrerPolicy = 'no-referrer';
           iframe.title = file.name;
-        } else if (LIVE_REVIEW) {
-          // A same-origin preview must not run artifact scripts beside the login form.
+        }
+        currentIframe = iframe;
+        currentFilePath = file.filePath || '';
+        sharedPickReady = false;
+        sharedAnchorBridge = false;
+        if (activeItem) { activeItem.classList.remove('active'); }
+        if (item) { item.classList.add('active'); activeItem = item; }
+        if (sharedPreview) {
+          postShared('share-hover', {});
+          postSharedCommentState(true);
+          postSharedPositions();
+        }
+        var taskDocument = null;
+        if (sharedPreview && !OVERVIEW && SHARED_COMMENTS.selectionBridge) {
+          try {
+            var source = file.content || file.path || '';
+            if (file.url) {
+              var assetUrl = new URL(file.url, document.baseURI);
+              if (assetUrl.origin !== location.origin) throw new Error('Cross-origin preview');
+              var response = await fetch(assetUrl, { mode: 'same-origin' });
+              if (!response.ok) throw new Error('Preview load failed');
+              source = await response.text();
+              if (!/<base\b/i.test(source)) {
+                var base = document.createElement('base');
+                base.href = response.url;
+                source = /<head(?:\s[^>]*)?>/i.test(source)
+                  ? source.replace(/<head(?:\s[^>]*)?>/i, function(head) { return head + base.outerHTML; })
+                  : source.replace(/^(\s*<!doctype[^>]*>)?/i, function(start) { return start + base.outerHTML; });
+              }
+            }
+            taskDocument = source + SHARED_COMMENTS.selectionBridge;
+          } catch (error) {
+            // The URL preview can still render if its HTML could not be fetched.
+          }
+          if (loadId !== previewLoadId) return;
+        }
+        if (taskDocument === null && LIVE_REVIEW && !OVERVIEW) {
+          // URL fallback uses DOM access for comments and keeps scripts disabled.
           iframe.setAttribute('sandbox', 'allow-same-origin');
         }
         iframe.addEventListener('load', function() {
-          if (iframe !== currentIframe) return;
+          if (iframe !== currentIframe || loadId !== previewLoadId) return;
           if (commentStateObserver) commentStateObserver.disconnect();
           hideLoading();
+          if (taskDocument !== null) {
+            sharedAnchorBridge = true;
+            sharedPickReady = true;
+            postSharedCommentState();
+            continueSharedFocus();
+            return;
+          }
           if (OVERVIEW) {
             overviewScroll = null;
             overviewCommentLayer.hidden = true;
             reviewAnchor.hidden = true;
-            if (file.interactive) iframe.contentWindow.postMessage({ type: 'overview-review-measure' }, '*');
+            if (file.interactive) {
+              var command = { type: 'overview-review-measure' };
+              if (sharedPreview) postShared('share-overview-command', { command: command });
+              else iframe.contentWindow.postMessage(command, '*');
+            }
             renderPageComments(iframe);
             return;
           }
@@ -809,36 +895,65 @@
               doc.addEventListener('toggle', scheduleCommentPinSync, true);
               doc.addEventListener('close', scheduleCommentPinSync, true);
               doc.addEventListener('transitionend', scheduleCommentPinSync, true);
+              doc.addEventListener('scroll', scheduleCommentPinSync, true);
+              if (sharedPreview && createShareCommentPointer) {
+                fallbackCommentPointer = createShareCommentPointer(doc, function(event, control) {
+                  var node = event && (control || event.target);
+                  if (!sharedPickReady || !node?.getBoundingClientRect || node === doc.body || node === doc.documentElement) {
+                    postShared('share-hover', {});
+                    return;
+                  }
+                  var rect = node.getBoundingClientRect();
+                  postShared('share-hover', { target: {
+                    selector: 'body', elementId: 'hover', label: node.getAttribute('aria-label') || node.localName,
+                    position: { x: rect.left, y: rect.top, width: rect.width, height: rect.height }
+                  } });
+                });
+                doc.addEventListener('click', function(event) {
+                  if (sharedFrame.contentDocument.getElementById('app').dataset.commentsOpen !== 'true'
+                    || !sharedPickReady || !event.target?.getBoundingClientRect) return;
+                  var control = fallbackCommentPointer?.controlAt(event.target);
+                  if (!event.altKey && (control || event.shiftKey)) return;
+                  event.preventDefault();
+                  event.stopImmediatePropagation();
+                  pickSharedComment(event.clientX, event.clientY, control || event.target);
+                }, true);
+              }
             }
             if (iframe.contentWindow) {
               iframe.contentWindow.addEventListener('resize', scheduleCommentPinSync);
             }
-            if (LIVE_REVIEW && doc) doc.addEventListener('click', function(event) {
+            if (LIVE_REVIEW && doc && !sharedPreview) doc.addEventListener('click', function(event) {
               if (!reviewPicking) return;
               event.preventDefault();
               event.stopImmediatePropagation();
               var view = doc.defaultView;
               setReviewDraft({ action: 'create', filePath: file.filePath,
                 position: { x: event.clientX + view.scrollX, y: event.clientY + view.scrollY } });
-              commentPopup.classList.add('visible');
+              setCommentPanelOpen(true);
               reviewNote.focus();
             }, true);
           } catch (e) {}
           observeCommentIframeResize(iframe);
-          currentFilePath = file.filePath || '';
+          sharedPickReady = true;
           renderPageComments(iframe);
           scheduleCommentPinSync();
-        });
-        if (OVERVIEW || file.url) {
+          continueSharedFocus();
+        }, { once: true });
+        if (taskDocument !== null) {
+          // Artifact scripts need to run for prototype navigation. Keep the
+          // document opaque to the share shell and its review session.
+          iframe.setAttribute('sandbox', 'allow-scripts');
+          iframe.referrerPolicy = 'no-referrer';
+          iframe.srcdoc = taskDocument;
+        } else if (OVERVIEW || file.url) {
+          iframe.removeAttribute('srcdoc');
           iframe.src = file.url;
         } else {
           iframe.srcdoc = file.content || file.path || '';
         }
-        iframeContainer.appendChild(iframe);
-        currentIframe = iframe;
-        if (activeItem) { activeItem.classList.remove('active'); }
-        if (item) { item.classList.add('active'); activeItem = item; }
-        if (switchingOverviewFile && file.interactive) refreshReview().catch(function() {});
+        if (!sharedPreview) iframeContainer.appendChild(iframe);
+        if (LIVE_REVIEW) void syncReview();
       }
 
       function showLoading() {
@@ -896,12 +1011,19 @@
       }
 
       function setCommentPanelOpen(open) {
-        commentPopup.classList.toggle('visible', open);
+        if (SHARED_COMMENTS) {
+          if (sharedReady) postShared('share-comments-toggle', { open: open });
+          else openSharedOnReady = open;
+        } else commentPopup.classList.toggle('visible', open);
+        updateCommentToggle(open);
+      }
+
+      function updateCommentToggle(open) {
         commentFab.setAttribute('aria-expanded', String(open));
         commentFab.setAttribute('aria-pressed', String(open));
         var action = open ? '关闭评论' : '打开评论';
         commentFab.setAttribute('aria-label', action);
-        commentFab.title = action;
+        scheduleCommentPinSync();
       }
 
       function loadComments() {
@@ -913,47 +1035,112 @@
         if (currentIframe) { renderPageComments(currentIframe); }
       }
 
-      function reviewEndpoint() {
+      function reviewEndpoint(forIdentity) {
         if (!OVERVIEW) return reviewUrl;
-        if (!currentOverviewFile || !currentOverviewFile.interactive) return null;
-        return reviewUrl + '?reference=' + encodeURIComponent(currentOverviewFile.referenceId);
+        if (!currentOverviewFile) return null;
+        var file = currentOverviewFile;
+        if (forIdentity && !file.interactive) {
+          file = HTML_FILES.find(function(candidate) { return candidate.interactive && candidate.url; });
+        }
+        return file?.interactive ? reviewUrl + '?reference=' + encodeURIComponent(file.referenceId) : null;
       }
 
       async function refreshReview() {
-        var endpoint = reviewEndpoint();
+        var endpoint = reviewEndpoint(true);
         if (!endpoint) return;
         var request = ++reviewRequest;
         var response = await fetch(endpoint, { cache: 'no-store' });
         if (!response.ok) throw new Error('无法同步评论');
         var data = await response.json();
-        if (request !== reviewRequest || reviewEndpoint() !== endpoint) return;
-        reviewActor = data.actor;
-        reviewAccountFields.hidden = !data.accountLoginAvailable;
-        reviewDesktop.hidden = !data.desktopLoginAvailable;
-        reviewGuestAvailable = data.guestAvailable;
-        reviewGuestFields.hidden = reviewUpgrading || !reviewGuestAvailable;
-        reviewUpgrade.hidden = !reviewActor?.isGuest || (!data.accountLoginAvailable && !data.desktopLoginAvailable);
-        if (reviewUpgrading && reviewActor && !reviewActor.isGuest) dismissReviewUpgrade();
-        reviewAnchor.hidden = Boolean(OVERVIEW && !overviewScroll);
-        var revision = JSON.stringify([data.actor, data.comments]);
+        if (request !== reviewRequest || reviewEndpoint(true) !== endpoint) return;
+        reviewActor = data.actor && { ...data.actor, avatarUrl: shareAvatarUrl(data.actor.avatarUrl) };
+        sharedReviewSettings = data;
+        previewReviewStatus.hidden = !data.reviewReadOnly;
+        if (data.reviewReadOnly) cancelReviewIdentity();
+        updatePreviewAccount();
+        if (data.autoDesktopLoginAvailable) void useCurrentDesktopAccount(endpoint);
+        reviewAnchor.hidden = Boolean(data.reviewReadOnly || (OVERVIEW && !overviewScroll));
+        if (!reviewPending && reviewIdentity.open && reviewActor && (!reviewUpgrading || !reviewActor.isGuest)) {
+          resumeReview();
+        }
+        var comments = reviewEndpoint() ? data.comments : [];
+        var revision = JSON.stringify([data.actor, comments]);
         if (revision === reviewRevision) return;
         reviewRevision = revision;
         var merged = new Map(COMMENTS_DATA.map(function(comment) { return [comment.id, comment]; }));
-        data.comments.forEach(function(comment) {
+        comments.forEach(function(comment) {
           merged.set(comment.id, Object.assign(comment, { live: true }));
         });
         allComments = Array.from(merged.values()).filter(function(comment) { return !comment.deleted; });
-        if (OVERVIEW) taskPinNumbers = buildTaskPinNumbers(allComments);
+        taskPinNumbers = buildTaskPinNumbers(allComments);
         updateSidebarBadges();
         if (currentIframe) renderPageComments(currentIframe);
+      }
+
+      async function exchangeDesktopReview(endpoint, automatic, stillCurrent) {
+        if (!DESKTOP_REVIEW_BRIDGE || !window.isSecureContext || window.top !== window) {
+          throw new Error('无法连接本机 HiDesign 客户端');
+        }
+        var token = location.pathname.split('/').filter(Boolean).pop();
+        var page = Number(new URL(location.href).searchParams.get('page') || 1);
+        var reference = new URL(endpoint, location.origin).searchParams.get('reference') || undefined;
+        var challengeResponse = await fetch(endpoint, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'desktopStart', automatic: automatic }),
+          signal: AbortSignal.timeout(5000)
+        });
+        if (!stillCurrent()) return false;
+        if (!challengeResponse.ok) {
+          if (challengeResponse.status === 403 && (await challengeResponse.json().catch(function() {}))?.error === 'SHARE_REVIEW_READ_ONLY') {
+            await refreshReview();
+            return false;
+          }
+          throw new Error('分享服务暂时无法开始客户端登录，请重试');
+        }
+        var challenge = (await challengeResponse.json()).challenge;
+        var handoff;
+        try {
+          handoff = await fetch(DESKTOP_REVIEW_BRIDGE, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: token, challenge: challenge, page: page, reference: reference }),
+            credentials: 'omit', redirect: 'error', targetAddressSpace: 'loopback', signal: AbortSignal.timeout(15000)
+          });
+        } catch (_) {
+          throw new Error('无法连接本机 HiDesign，请确认客户端已打开，并允许浏览器访问本机');
+        }
+        if (!stillCurrent()) return false;
+        if (handoff.status === 401) throw new Error('请先在 HiDesign 客户端登录');
+        if (handoff.status === 403) throw new Error('当前客户端账号无权评审此分享');
+        if (!handoff.ok) throw new Error('客户端登录暂不可用，请重试');
+        var ticket = (await handoff.json()).ticket;
+        if (!stillCurrent()) return false;
+        if (typeof ticket !== 'string') throw new Error('未收到客户端登录票据，请重试');
+        var finished = await fetch(endpoint, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'desktopFinish', automatic: automatic, ticket: ticket }),
+          signal: AbortSignal.timeout(5000)
+        });
+        if (!finished.ok) throw new Error('未能验证客户端登录，请重试');
+        return stillCurrent();
+      }
+
+      async function useCurrentDesktopAccount(endpoint) {
+        if (reviewPending || reviewIdentity.open || automaticReviewEndpoint === endpoint) return;
+        automaticReviewEndpoint = endpoint;
+        try {
+          var signedIn = await exchangeDesktopReview(endpoint, true, function() {
+            return reviewEndpoint(true) === endpoint && !reviewIdentity.open && !reviewPending
+              && sharedReviewSettings?.autoDesktopLoginAvailable;
+          });
+          if (signedIn) await refreshReview();
+        } catch (_) {
+          // Visitors can still review the share when automatic login is unavailable.
+        }
       }
 
       function setReviewDraft(draft, note) {
         reviewPicking = false;
         reviewIntent = null;
-        reviewUpgrading = false;
-        reviewIdentity.hidden = true;
-        reviewPassword.value = '';
         overviewCommentLayer.classList.remove('picking');
         reviewDraft = draft;
         reviewNote.hidden = reviewSave.hidden = reviewCancel.hidden = !draft;
@@ -961,22 +1148,79 @@
         reviewStatus.textContent = '';
       }
 
-      function showReviewIdentity() {
-        reviewIdentity.hidden = false;
-        reviewGuestFields.hidden = reviewUpgrading || !reviewGuestAvailable;
-        reviewCancel.hidden = false;
-        if (!reviewAccountFields.hidden) reviewUsername.focus();
-        else if (!reviewDesktop.hidden) reviewDesktop.focus();
-        else if (!reviewGuestFields.hidden) reviewNickname.focus();
+      function setReviewIdentityStatus(message, isError) {
+        reviewIdentityStatus.textContent = message;
+        reviewIdentityStatus.toggleAttribute('data-error', Boolean(isError));
       }
 
-      function dismissReviewUpgrade() {
-        reviewUpgrading = false;
-        reviewIdentity.hidden = true;
+      function setReviewIdentityStep(guest) {
+        var account = sharedReviewSettings;
+        reviewIdentityTitle.textContent = guest ? '游客登录' : 'HiDesign 登录';
+        reviewAccountFields.hidden = guest || !account?.accountLoginAvailable;
+        reviewDesktop.hidden = guest || !account?.desktopLoginAvailable;
+        reviewGuestFields.hidden = !guest;
+        reviewGuestOption.hidden = guest || reviewUpgrading || !account?.guestAvailable;
+        reviewAccountOption.hidden = !guest;
+        reviewIdentityFooter.hidden = reviewGuestOption.hidden && reviewAccountOption.hidden;
         reviewPassword.value = '';
-        reviewCancel.hidden = !reviewDraft && !reviewPicking;
-        reviewStatus.textContent = '';
-        if (reviewDraft) reviewNote.focus();
+        var unavailable = !guest && !account?.accountLoginAvailable && !account?.desktopLoginAvailable;
+        setReviewIdentityStatus(unavailable ? 'HiDesign 登录暂不可用' : '', unavailable);
+        (guest ? reviewNickname : !reviewAccountFields.hidden ? reviewUsername
+          : !reviewDesktop.hidden ? reviewDesktop : reviewIdentityClose).focus();
+      }
+
+      function showReviewIdentity(upgrading) {
+        if (reviewIdentity.open) return;
+        reviewUpgrading = Boolean(upgrading);
+        reviewIdentityFocus = document.activeElement === sharedFrame
+          ? sharedFrame.contentDocument.activeElement : document.activeElement;
+        reviewNickname.value = '';
+        reviewIdentity.showModal();
+        setReviewIdentityStep(false);
+      }
+
+      function closeReviewIdentity() {
+        if (!reviewIdentity.open) return;
+        reviewUpgrading = false;
+        reviewIdentity.close();
+        reviewPassword.value = '';
+        if (reviewIdentityFocus?.isConnected && reviewIdentityFocus !== reviewIdentityFocus.ownerDocument.body) {
+          reviewIdentityFocus.focus();
+        }
+        reviewIdentityFocus = null;
+      }
+
+      function cancelReviewIdentity() {
+        if (sharedReviewOperation) {
+          postShared('operation-result', { requestId: sharedReviewOperation.requestId, ok: false, cancelled: true });
+          sharedReviewOperation = null;
+        }
+        reviewIntent = null;
+        closeReviewIdentity();
+      }
+
+      function resumeReview() {
+        var intent = reviewIntent;
+        var operation = sharedReviewOperation;
+        reviewIntent = null;
+        closeReviewIdentity();
+        if (operation) {
+          void submitSharedReview(operation);
+        } else if (intent?.resumeDraft) {
+          setReviewDraft(intent.body, intent.note);
+          reviewNote.focus();
+        } else if (intent && ['resolve', 'reopen'].includes(intent.body.action)) {
+          void sendReview(intent.body);
+        } else if (intent) {
+          beginReview(intent.body, intent.note);
+        }
+      }
+
+      function setReviewIdentityBusy(busy) {
+        [reviewIdentityClose, reviewGuestOption, reviewAccountOption, reviewUsername, reviewPassword,
+          reviewLogin, reviewDesktop, reviewNickname, reviewGuest].forEach(function(control) {
+          control.disabled = busy;
+        });
       }
 
       function beginReview(body, note) {
@@ -999,14 +1243,17 @@
 
       async function sendReview(body) {
         if (reviewPending) return;
-        var endpoint = reviewEndpoint();
+        var identityAction = ['login', 'guest', 'desktopFinish', 'logout'].includes(body.action);
+        var endpoint = reviewEndpoint(identityAction);
         if (!endpoint) return;
+        var signedIn = false;
         reviewPending = true;
+        if (identityAction) setReviewIdentityBusy(true);
         try {
           var response = await fetch(endpoint, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
           });
-          if (reviewEndpoint() !== endpoint) return;
+          if (reviewEndpoint(identityAction) !== endpoint) return;
           if (body.action === 'login' && !response.ok) {
             if (response.status === 401 || response.status === 400) throw new Error('请检查 HiDesign 账号和密码');
             if (response.status === 403) throw new Error('当前账号无权评审此分享');
@@ -1014,41 +1261,46 @@
             throw new Error('账号登录暂不可用，可稍后重试或以游客身份继续');
           }
           if (body.action === 'desktopFinish' && !response.ok) {
-            reviewIdentity.hidden = false;
-            reviewCancel.hidden = false;
-            throw new Error('HiDesign 登录未能在当前浏览器验证，请在此登录或使用游客模式');
+            await refreshReview().catch(function() {});
+            showReviewIdentity();
+            throw new Error('无法验证客户端登录，请在当前页登录');
           }
-          if (response.status === 401 && ['create', 'reply', 'edit'].includes(body.action)) {
+          if (body.action === 'guest' && !response.ok) throw new Error('暂时无法以游客身份登录，请稍后重试');
+          if (body.action === 'logout' && !response.ok) throw new Error('退出登录失败，请重试');
+          if (!identityAction && response.status === 401) {
             reviewActor = null;
-            beginReview(body, body.note);
-            reviewIntent.resumeDraft = true;
-            reviewStatus.textContent = '登录已失效，登录后可继续编辑';
+            updatePreviewAccount();
+            reviewIntent = { body: body, note: body.note, resumeDraft: ['create', 'reply', 'edit'].includes(body.action) };
+            showReviewIdentity();
             return;
           }
           if (!response.ok) throw new Error('评论操作未完成');
-          if (reviewUpgrading && body.action === 'login') {
-            await refreshReview();
-            return;
+          if (!identityAction) setReviewDraft(null);
+          if (body.action === 'logout') {
+            reviewActor = null;
+            updatePreviewAccount();
+            postSharedCommentState();
           }
-          var intent = reviewIntent;
-          setReviewDraft(null);
           await refreshReview();
-          if (reviewEndpoint() !== endpoint) return;
-          if (intent && intent.resumeDraft && reviewActor) {
-            setReviewDraft(intent.body, intent.note);
-            reviewNote.focus();
-          } else if (intent) {
-            beginReview(intent.body, intent.note);
+          if (identityAction && body.action !== 'logout' && reviewEndpoint(true) === endpoint && !reviewActor) {
+            throw new Error('浏览器未能保存登录状态，请重试');
           }
+          signedIn = identityAction && body.action !== 'logout' && reviewEndpoint(true) === endpoint
+            && reviewActor && (!reviewUpgrading || !reviewActor.isGuest);
         } catch (error) {
-          if (reviewEndpoint() === endpoint) reviewStatus.textContent = error.message;
+          if (reviewEndpoint(identityAction) === endpoint) {
+            if (reviewIdentity.open) setReviewIdentityStatus(error.message, true);
+            else (identityAction ? copyStatus : reviewStatus).textContent = error.message;
+          }
         } finally {
           reviewPending = false;
+          if (identityAction) setReviewIdentityBusy(false);
+          if (signedIn) resumeReview();
         }
       }
 
       function reviewActions(container, comment) {
-        if (!comment.live) return;
+        if (!comment.live || !canReviewHere()) return;
         var actions = document.createElement('div');
         actions.className = 'review-comment-actions';
         function action(label, name, draft) {
@@ -1060,6 +1312,8 @@
             var body = { action: name, id: comment.id };
             if (draft) {
               beginReview(body, name === 'edit' ? comment.note : '');
+            } else if (!reviewActor) {
+              beginReview(body);
             } else if (name !== 'delete' || window.confirm('删除这条评论？')) {
               sendReview(body);
             }
@@ -1070,10 +1324,10 @@
         if (comment.authoredByViewer) action('编辑', 'edit', true);
         if (reviewActor && (comment.authoredByViewer || reviewActor.canModerate)) {
           action('删除', 'delete');
-          if (isTopLevelComment(comment) && (comment.canChangeStatus ?? comment.authoredByViewer)) {
-            if (comment.status === 'resolved') action('重新打开', 'reopen');
-            else action('解决', 'resolve');
-          }
+        }
+        if (isTopLevelComment(comment) && (reviewActor ? comment.canChangeStatus : canReviewHere())) {
+          if (comment.status === 'resolved') action('重新打开', 'reopen');
+          else action('解决', 'resolve');
         }
         container.appendChild(actions);
       }
@@ -1084,11 +1338,321 @@
         return allComments.filter(function(c) { return normalizePath(c.filePath) === norm; });
       }
 
+      function postShared(type, payload) {
+        if (!sharedReady) return;
+        sharedFrame.contentWindow.postMessage(Object.assign({
+          type: type, token: SHARED_COMMENTS.token, channel: 'share-preview-comments', origin: location.origin
+        }, payload), location.origin);
+      }
+
+      function sharedComment(comment) {
+        return Object.assign({}, comment, {
+          filePath: normalizePath(comment.filePath),
+          targetType: commentTargetType(comment),
+          authorMemberId: comment.authorMemberId || comment.memberId,
+          authorDisplayName: commentDisplayName(comment),
+          authorAvatarUrl: commentAvatarUrl(comment),
+          taskPinNumber: taskPinNumbers.get(comment.id),
+          canEdit: Boolean(comment.live && comment.authoredByViewer),
+          canDelete: Boolean(comment.live && reviewActor && (comment.authoredByViewer || reviewActor.canModerate)),
+          canChangeStatus: Boolean(comment.live && isTopLevelComment(comment)
+            && (!reviewActor || comment.canChangeStatus))
+        });
+      }
+
+      function canReviewHere() {
+        var account = sharedReviewSettings;
+        return Boolean(reviewEndpoint() && account
+          && (reviewActor || account.guestAvailable || account.accountLoginAvailable || account.desktopLoginAvailable));
+      }
+
+      function postSharedCommentState(reset) {
+        if (!sharedReady) return;
+        var canReview = canReviewHere();
+        var canCreate = canReview && sharedPickReady;
+        postShared('share-preview', {
+          filePath: normalizePath(currentFilePath), reset: reset, keepFocus: Boolean(sharedFocus),
+          open: openSharedOnReady, multipleFiles: !OVERVIEW && navigation.pages.length > 1,
+          memberId: reviewActor?.id, author: {
+            authorDisplayName: reviewActor?.displayName, authorAvatarUrl: reviewActor?.avatarUrl
+          },
+          overlayPicking: Boolean(OVERVIEW && !sharedAnchorBridge), anchorBridge: sharedAnchorBridge
+        });
+        openSharedOnReady = false;
+        var snapshot = {
+          comments: (OVERVIEW ? getCommentsForPage(currentFilePath) : allComments).map(sharedComment),
+          capabilities: {
+            canCreate: canCreate,
+            canReply: canReview,
+            canDelete: Boolean(reviewActor),
+            canChangeStatus: canReview,
+            canSend: false
+          }
+        };
+        var revision = JSON.stringify(snapshot);
+        if (reset || revision !== sharedRevision) {
+          sharedRevision = revision;
+          postShared('comments-snapshot', snapshot);
+        }
+        updateSidebarBadges();
+      }
+
+      function sharedScroll() {
+        if (OVERVIEW) return overviewScroll;
+        var view = currentIframe?.contentDocument?.defaultView;
+        return view ? { x: view.scrollX, y: view.scrollY } : null;
+      }
+
+      function postSharedPositions() {
+        if (sharedAnchorBridge) return;
+        var scroll = sharedScroll();
+        var doc = OVERVIEW ? null : currentIframe?.contentDocument;
+        var positions = [];
+        if (scroll && sharedPickReady) {
+          getCommentsForPage(currentFilePath).filter(isTopLevelComment).forEach(function(comment) {
+            if (doc && !commentAnchorIsVisible(comment, doc)) return;
+            var point = commentPinPoint(comment, doc);
+            if (point) positions.push([comment.id, { x: point.x - scroll.x, y: point.y - scroll.y }]);
+          });
+        }
+        postShared('share-positions', { positions: positions, scroll: scroll });
+      }
+
+      function continueSharedFocus() {
+        if (!sharedFocus) return;
+        var focus = sharedFocus;
+        var comment = focus.comment;
+        var doc = OVERVIEW ? null : currentIframe?.contentDocument;
+        if (!sharedPickReady) return;
+        if (sharedAnchorBridge) {
+          postShared('share-anchor-focus', { payload: focus.payload });
+          sharedFocus = null;
+          return;
+        }
+        if (doc && !focus.revealed) {
+          var hidden = commentStateSteps(comment, doc).find(function(step) { return !stateIsVisible(step); });
+          if (hidden) {
+            if (hidden.node && !focus.attempted.has(hidden.node)) {
+              focus.attempted.add(hidden.node);
+              openCommentState(hidden, doc);
+            }
+            if (Date.now() < focus.deadline) {
+              setTimeout(function() { if (sharedFocus === focus) continueSharedFocus(); }, 50);
+              return;
+            }
+          }
+          focus.revealed = commentAnchorIsVisible(comment, doc);
+          if (focus.revealed) {
+            var point = commentPinPoint(comment, doc);
+            if (point) doc.defaultView.scrollTo({
+              left: point.x - doc.defaultView.innerWidth / 2,
+              top: point.y - doc.defaultView.innerHeight / 2
+            });
+          }
+        } else if (OVERVIEW && overviewScroll && !focus.revealed) {
+          focus.revealed = true;
+          postShared('share-overview-command', { command: {
+            type: 'overview-review-goto', x: comment.position.x, y: comment.position.y
+          } });
+        } else if (OVERVIEW && !overviewScroll) return;
+        postSharedPositions();
+        postShared('share-focus', { requestId: focus.requestId, ok: Boolean(focus.revealed) });
+        sharedFocus = null;
+      }
+
+      function pickSharedComment(x, y, node) {
+        var scroll = sharedScroll();
+        if (!scroll || !sharedPickReady || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        var selector = '';
+        var label = '';
+        var position = { x: x + scroll.x, y: y + scroll.y, width: 0, height: 0 };
+        var rect = node?.getBoundingClientRect();
+        if (node && rect && rect.left + scroll.x >= 0 && rect.top + scroll.y >= 0
+          && node !== node.ownerDocument.body && node !== node.ownerDocument.documentElement) {
+          var parts = [];
+          for (var current = node; current?.parentElement; current = current.parentElement) {
+            if (current.id && current.ownerDocument.getElementById(current.id) === current) {
+              parts.unshift('#' + CSS.escape(current.id));
+              break;
+            }
+            var siblings = Array.from(current.parentElement.children).filter(function(sibling) {
+              return sibling.localName === current.localName;
+            });
+            parts.unshift(CSS.escape(current.localName) + ':nth-of-type(' + (siblings.indexOf(current) + 1) + ')');
+          }
+          selector = parts.join(' > ');
+          if (selector.length <= 1024) {
+            label = (node.getAttribute('aria-label') || node.textContent || node.localName).trim().slice(0, 120);
+            position = {
+              x: rect.left + scroll.x, y: rect.top + scroll.y,
+              width: rect.width, height: rect.height, mx: x - rect.left, my: y - rect.top
+            };
+          } else selector = '';
+        }
+        // The saved anchor uses document coordinates; the open composer uses viewport coordinates.
+        postShared('share-target', {
+          target: {
+            elementId: 'share-' + crypto.randomUUID(), selector: selector || 'body', label: label,
+            position: Object.assign({}, position, { x: position.x - scroll.x, y: position.y - scroll.y }),
+            hoverPoint: { x: x, y: y }, savedPosition: position, savedSelector: selector
+          }
+        });
+      }
+
+      async function submitSharedReview(operation) {
+        if (operation.endpoint !== reviewEndpoint()) {
+          postShared('operation-result', { requestId: operation.requestId, ok: false });
+          return;
+        }
+        var body = operation.body;
+        if (!reviewActor) {
+          queueSharedReview(operation);
+          return;
+        }
+        sharedReviewOperation = null;
+        try {
+          var response = await fetch(operation.endpoint, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+          });
+          if (response.status === 401) {
+            reviewActor = null;
+            updatePreviewAccount();
+            postSharedCommentState();
+            if (operation.endpoint === reviewEndpoint()) {
+              queueSharedReview(operation);
+              return;
+            }
+          }
+          if (response.status === 403 && ['resolve', 'reopen'].includes(body.action)) {
+            postShared('operation-result', { requestId: operation.requestId, ok: false, message: '当前身份无权更改这条评论的状态' });
+            return;
+          }
+          if (!response.ok) throw new Error('评论操作未完成');
+          var result = await response.json();
+          if (operation.endpoint === reviewEndpoint()) {
+            await refreshReview().catch(function() {});
+          }
+          var saved = operation.endpoint === reviewEndpoint()
+            ? allComments.find(function(comment) { return comment.id === (result.id || body.id); })
+            : null;
+          postShared('operation-result', {
+            requestId: operation.requestId, ok: true, comment: saved ? sharedComment(saved) : null
+          });
+        } catch (_) {
+          postShared('operation-result', { requestId: operation.requestId, ok: false });
+        }
+      }
+
+      function queueSharedReview(operation) {
+        if (sharedReviewOperation) {
+          postShared('operation-result', { requestId: operation.requestId, ok: false, cancelled: true });
+          return;
+        }
+        sharedReviewOperation = operation;
+        showReviewIdentity();
+      }
+
+      function mountSharedComments() {
+        sharedFrame = document.createElement('iframe');
+        sharedFrame.title = '分享预览';
+        sharedFrame.style.cssText = 'display:block;width:100%;height:100%;border:0';
+        // This document is application UI. Its separate artifact iframe retains the original sandbox.
+        sharedFrame.srcdoc = SHARED_COMMENTS.html;
+        window.addEventListener('message', function(event) {
+          var message = event.data;
+          if (event.source !== sharedFrame.contentWindow || event.origin !== location.origin
+            || !message || message.token !== SHARED_COMMENTS.token || message.channel !== 'share-preview-comments') return;
+          if (message.type === 'ready') {
+            if (!sharedReady) {
+              var sharedDocument = sharedFrame.contentDocument;
+              sharedPreview = sharedDocument.getElementById('preview');
+              if (LIVE_REVIEW) {
+                sharedDocument.head.appendChild(document.getElementById('previewAccountStyles').cloneNode(true));
+                sharedDocument.getElementById('panel-close').before(previewAccountArea);
+                sharedDocument.addEventListener('pointerdown', closePreviewAccountOnOutsidePointer);
+              }
+              commentFab.removeAttribute('aria-controls');
+              commentPopup.hidden = true;
+              sharedReady = true;
+              loadPage(navigation.initial.file, navigation.initial.item);
+            } else postSharedCommentState();
+            postShared('ready-ack', {});
+            return;
+          }
+          if (message.type === 'share-comments-state') {
+            updateCommentToggle(message.open === true);
+            updateCommentFabBadge(message.count);
+          }
+          if (message.type === 'share-pick' && OVERVIEW) pickSharedComment(message.x, message.y);
+          if (message.type === 'share-overview-scroll' && OVERVIEW) updateOverviewScroll(message);
+          if (message.type === 'share-overview-wheel' && OVERVIEW && overviewScroll
+            && Number.isFinite(message.x) && Number.isFinite(message.y)) {
+            postShared('share-overview-command', { command: {
+              type: 'overview-review-goto',
+              x: Math.max(0, overviewScroll.x + currentIframe.clientWidth / 2 + message.x),
+              y: Math.max(0, overviewScroll.y + currentIframe.clientHeight / 2 + message.y)
+            } });
+          }
+          if (message.type === 'share-frame' && message.command === 'od:comment-focus-cancel') {
+            sharedFocus = null;
+            if (sharedAnchorBridge) postShared('share-anchor-focus-cancel', { requestId: message.payload.requestId });
+          }
+          if (message.type === 'share-frame' && message.command === 'od:comment-mode') {
+            fallbackCommentPointer?.setEnabled(message.payload.enabled === true, message.payload.altHint);
+          }
+          if (message.type === 'share-frame' && message.command === 'od:comment-modifiers') {
+            fallbackCommentPointer?.setAlt(message.payload.altKey === true);
+          }
+          if (message.type === 'share-frame' && message.command === 'od:comment-focus') {
+            var payload = message.payload;
+            var target = allComments.find(function(comment) { return comment.id === payload.commentId; });
+            if (!target) return postShared('share-focus', { requestId: payload.requestId, ok: false });
+            sharedFocus = { comment: target, requestId: payload.requestId, payload: payload,
+              attempted: new Set(), deadline: Date.now() + 1600 };
+            if (normalizePath(target.filePath) !== normalizePath(currentFilePath)) {
+              var destination = !OVERVIEW && navigation.pages.find(function(page) {
+                return normalizePath(page.file.filePath) === normalizePath(target.filePath);
+              });
+              if (destination) return loadPage(destination.file, destination.item);
+            }
+            continueSharedFocus();
+          }
+          var action = {
+            'save-comment': 'create', 'reply-comment': 'reply', 'edit-comment': 'edit',
+            'remove-comment': 'delete', 'change-comment-status': message.status === 'resolved' ? 'resolve' : 'reopen'
+          }[message.type];
+          if (!action || typeof message.requestId !== 'string') return;
+          var endpoint = reviewEndpoint();
+          if (!endpoint) return postShared('operation-result', { requestId: message.requestId, ok: false });
+          var selected = message.target;
+          var body = { action: action, id: message.commentId, note: message.note };
+          if (action === 'create') {
+            if (!selected || selected.filePath !== normalizePath(currentFilePath)) {
+              return postShared('operation-result', { requestId: message.requestId, ok: false });
+            }
+            body.filePath = currentFilePath;
+            body.position = selected.savedPosition;
+            body.selector = selected.savedSelector;
+            body.elementId = selected.elementId;
+            body.label = selected.label;
+            body.htmlHint = selected.htmlHint;
+          }
+          submitSharedReview({ endpoint: endpoint, body: body, requestId: message.requestId });
+        });
+        emptyState.style.display = 'none';
+        iframeContainer.prepend(sharedFrame);
+      }
+
       function renderPageComments(iframe) {
         var comments = currentFilePath ? getCommentsForPage(currentFilePath) : [];
         comments.forEach(function(c) {
           c._hasPin = isTopLevelComment(c) && Boolean(c.position && typeof c.position === 'object');
         });
+        if (sharedPreview) {
+          postSharedCommentState();
+          postSharedPositions();
+          return;
+        }
         if (OVERVIEW) renderOverviewPins(comments);
         else renderCommentPins(iframe, comments);
         renderCommentList(comments);
@@ -1384,10 +1948,27 @@
 
       function renderCommentList(comments) {
         if (!commentList) return;
-        // Replies stay grouped under their top-level comment.
+        var search = document.getElementById('reviewCommentSearch').value.trim().toLowerCase();
+        var filter = document.getElementById('reviewCommentFilter').value;
+        var newest = document.getElementById('reviewCommentSort').value === 'newest';
         var topLevel = comments.filter(isTopLevelComment);
+        var openCount = topLevel.filter(function(comment) { return comment.status !== 'resolved'; }).length;
+        document.getElementById('reviewCommentSummary').textContent = '当前页面 · ' + openCount + ' 条未解决';
+        topLevel = topLevel.filter(function(comment) {
+          if (filter === 'resolved' && comment.status !== 'resolved') return false;
+          if (filter === 'open' && comment.status === 'resolved') return false;
+          return !search || [comment].concat(getRepliesForComment(comment.id, comments)).some(function(item) {
+            return (commentDisplayName(item) + ' ' + commentBodyText(item)).toLowerCase().includes(search);
+          });
+        }).sort(function(a, b) {
+          var difference = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+          return newest ? -difference : difference;
+        });
         if (topLevel.length === 0) {
-          commentList.innerHTML = '<div class="comment-empty"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg><p>当前页面暂无评论</p></div>';
+          var empty = document.createElement('div');
+          empty.className = 'comment-empty';
+          empty.textContent = search || filter !== 'all' ? '没有符合条件的评论' : '当前页面暂无评论';
+          commentList.replaceChildren(empty);
           return;
         }
         commentList.innerHTML = '';
@@ -1490,53 +2071,130 @@
         });
       }
 
-      var panelHeader = commentPopup.querySelector('.comment-popup-header');
-      var panelDrag = null;
-      var panelOffset = { x: 0, y: 0 };
-      function placeCommentPanel(x, y) {
-        var bounds = commentPopup.parentElement.getBoundingClientRect();
-        var rect = commentPopup.getBoundingClientRect();
-        var left = rect.left - panelOffset.x;
-        var top = rect.top - panelOffset.y;
-        panelOffset.x = Math.max(bounds.left - left, Math.min(bounds.right - rect.width - left, x));
-        panelOffset.y = Math.max(bounds.top - top, Math.min(bounds.bottom - rect.height - top, y));
-        commentPopup.style.translate = panelOffset.x + 'px ' + panelOffset.y + 'px';
-      }
-      panelHeader.addEventListener('pointerdown', function(event) {
-        if (event.button !== 0 || event.target.closest('button')) return;
-        panelHeader.setPointerCapture(event.pointerId);
-        panelDrag = { id: event.pointerId, x: event.clientX - panelOffset.x, y: event.clientY - panelOffset.y };
-      });
-      panelHeader.addEventListener('pointermove', function(event) {
-        if (panelDrag && event.pointerId === panelDrag.id) placeCommentPanel(event.clientX - panelDrag.x, event.clientY - panelDrag.y);
-      });
-      panelHeader.addEventListener('lostpointercapture', function() { panelDrag = null; });
-
-      window.addEventListener('resize', function() {
-        scheduleCommentPinSync();
-        if (commentPopup.classList.contains('visible')) placeCommentPanel(panelOffset.x, panelOffset.y);
-      });
-      commentFab.addEventListener('click', function() { setCommentPanelOpen(!commentPopup.classList.contains('visible')); });
-      closeCommentPopup.addEventListener('click', function() { setCommentPanelOpen(false); commentFab.focus(); });
-      document.addEventListener('click', function(e) {
-        if (!commentPopup.classList.contains('visible')) return;
-        if (commentPopup.contains(e.target) || commentFab.contains(e.target)) return;
-        setCommentPanelOpen(false);
-      });
-      var navigation = mountPreviewNavigation(HTML_FILES, OVERVIEW, loadPage, LIVE_REVIEW);
-      if (navigation && navigation.initial) loadPage(navigation.initial.file, navigation.initial.item);
-      loadComments();
-      if (OVERVIEW) {
-        window.addEventListener('message', function(event) {
-          var data = event.data;
-          if (!currentIframe || event.source !== currentIframe.contentWindow || event.origin !== 'null'
-            || !data || data.type !== 'overview-review-scroll' || ![data.x, data.y].every(function(value) {
-              return Number.isFinite(value) && value >= 0 && value <= 10000000;
-            })) return;
-          overviewScroll = { x: data.x, y: data.y };
+      function updateOverviewScroll(data) {
+        if (![data.x, data.y].every(function(value) {
+          return Number.isFinite(value) && value >= 0 && value <= 10000000;
+        })) return;
+        overviewScroll = { x: data.x, y: data.y };
+        if (sharedPreview) {
+          sharedAnchorBridge = data.anchorBridge === true;
+          sharedPickReady = true;
+          postSharedCommentState();
+          postSharedPositions();
+          continueSharedFocus();
+        } else {
           overviewCommentLayer.hidden = false;
           reviewAnchor.hidden = false;
           renderOverviewPins(getCommentsForPage(currentFilePath));
+        }
+      }
+
+      window.addEventListener('resize', scheduleCommentPinSync);
+      commentFab.addEventListener('click', function() {
+        setCommentPanelOpen(commentFab.getAttribute('aria-expanded') !== 'true');
+      });
+      closeCommentPopup.addEventListener('click', function() { setCommentPanelOpen(false); commentFab.focus(); });
+      ['reviewCommentSearch', 'reviewCommentFilter', 'reviewCommentSort'].forEach(function(id) {
+        document.getElementById(id).addEventListener('input', function() {
+          renderCommentList(getCommentsForPage(currentFilePath));
+        });
+      });
+      var previewAccount = document.getElementById('previewAccount');
+      var previewAccountArea = document.getElementById('previewAccountArea');
+      var previewAccountPanel = document.getElementById('previewAccountPanel');
+      var previewAccountAction = document.getElementById('previewAccountAction');
+      previewAccountArea.hidden = !LIVE_REVIEW;
+      previewAccount.addEventListener('click', function() {
+        if (!reviewActor) showReviewIdentity();
+        else setPreviewAccountPanel(previewAccountPanel.hidden);
+      });
+      previewAccountAction.addEventListener('click', function() {
+        setPreviewAccountPanel(false);
+        previewAccount.focus();
+        if (reviewActor?.isGuest) showReviewIdentity(true);
+        else if (reviewActor) void sendReview({ action: 'logout' });
+      });
+      document.addEventListener('pointerdown', closePreviewAccountOnOutsidePointer);
+      function closePreviewAccountOnOutsidePointer(event) {
+        if (!previewAccountArea.contains(event.target)) setPreviewAccountPanel(false);
+      }
+      previewAccountArea.addEventListener('focusout', function(event) {
+        if (!previewAccountArea.contains(event.relatedTarget)) setPreviewAccountPanel(false);
+      });
+      previewAccountArea.addEventListener('keydown', function(event) {
+        if (event.key === 'Escape' && !previewAccountPanel.hidden) {
+          event.stopPropagation();
+          setPreviewAccountPanel(false);
+          previewAccount.focus();
+        }
+      });
+      function setPreviewAccountPanel(open) {
+        previewAccountPanel.hidden = !open;
+        if (reviewActor) previewAccount.setAttribute('aria-expanded', String(open));
+        else previewAccount.removeAttribute('aria-expanded');
+        if (open) previewAccountAction.focus();
+      }
+      function updatePreviewAccount() {
+        var name = reviewActor && reviewActor.displayName;
+        var canLogin = sharedReviewSettings?.accountLoginAvailable || sharedReviewSettings?.desktopLoginAvailable;
+        previewAccount.disabled = reviewActor ? reviewActor.isGuest && !canLogin : !canLogin && !sharedReviewSettings?.guestAvailable;
+        previewAccountAction.textContent = reviewActor?.isGuest ? '切换为 HiDesign 登录' : '退出登录';
+        if (reviewActor) previewAccount.setAttribute('aria-controls', 'previewAccountPanel');
+        else previewAccount.removeAttribute('aria-controls');
+        if (reviewActor) previewAccount.removeAttribute('aria-haspopup');
+        else previewAccount.setAttribute('aria-haspopup', 'dialog');
+        if (!reviewActor || previewAccount.disabled) setPreviewAccountPanel(false);
+        else previewAccount.setAttribute('aria-expanded', String(!previewAccountPanel.hidden));
+        var label = name || (previewAccount.disabled ? '未登录' : '登录');
+        previewAccount.textContent = label;
+        previewAccount.title = label;
+        previewAccountArea.hidden = Boolean(sharedReviewSettings?.reviewReadOnly);
+      }
+      var previewTitle = (OVERVIEW && OVERVIEW.title) || PREVIEW_TITLE || (HTML_FILES[0] && HTML_FILES[0].name) || '预览';
+      document.getElementById('previewTitle').textContent = previewTitle;
+      document.title = previewTitle;
+      var fullscreenButton = document.getElementById('previewFullscreen');
+      fullscreenButton.hidden = !document.fullscreenEnabled;
+      document.getElementById('previewFullscreenDivider').hidden = fullscreenButton.hidden;
+      fullscreenButton.addEventListener('click', function() {
+        var action = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+        action.catch(function() {});
+      });
+      document.addEventListener('fullscreenchange', function() {
+        var label = document.fullscreenElement ? '退出全屏' : '全屏';
+        fullscreenButton.setAttribute('aria-label', label);
+      });
+      var copyStatus = document.getElementById('previewCopyStatus');
+      var copyMessage = document.getElementById('previewCopyMessage');
+      var copyTimeout;
+      function showPreviewToast(message, tone) {
+        copyStatus.classList.remove('tone-success', 'tone-error');
+        copyStatus.classList.add('tone-' + tone);
+        copyStatus.hidden = false;
+        copyMessage.textContent = message;
+      }
+      document.getElementById('previewShare').addEventListener('click', async function() {
+        try {
+          await navigator.clipboard.writeText(location.href);
+          showPreviewToast('已复制分享链接', 'success');
+        } catch (_) {
+          showPreviewToast('复制失败', 'error');
+        }
+        clearTimeout(copyTimeout);
+        copyTimeout = setTimeout(function() {
+          copyStatus.hidden = true;
+          copyMessage.textContent = '';
+        }, 2500);
+      });
+      var navigation = mountPreviewNavigation(HTML_FILES, OVERVIEW, loadPage, LIVE_REVIEW);
+      if (SHARED_COMMENTS && navigation?.initial) mountSharedComments();
+      else if (navigation && navigation.initial) loadPage(navigation.initial.file, navigation.initial.item);
+      loadComments();
+      if (OVERVIEW) {
+        window.addEventListener('message', function(event) {
+          if (!currentIframe || event.source !== currentIframe.contentWindow || event.origin !== 'null'
+            || event.data?.type !== 'overview-review-scroll') return;
+          updateOverviewScroll(event.data);
         });
         overviewCommentLayer.addEventListener('click', function(event) {
           if (!reviewPicking || !overviewScroll || !currentOverviewFile) return;
@@ -1550,99 +2208,93 @@
           reviewNote.focus();
         });
       }
+      async function syncReview() {
+        if (reviewPending || !reviewEndpoint(true)) return;
+        if (desktopTicket) {
+          var ticket = desktopTicket;
+          desktopTicket = null;
+          await sendReview({ action: 'desktopFinish', ticket: ticket });
+          return;
+        }
+        try {
+          if (!document.hidden) await refreshReview();
+        } catch (error) {
+          if (!reviewRevision) showPreviewToast(error.message, 'error');
+        }
+      }
+
       if (LIVE_REVIEW) {
-        if (!OVERVIEW) reviewControls.hidden = false;
-        function submitReviewLogin() {
+        if (!OVERVIEW && !SHARED_COMMENTS) reviewControls.hidden = false;
+        reviewAccountFields.addEventListener('submit', function(event) {
+          event.preventDefault();
           var password = reviewPassword.value;
           reviewPassword.value = '';
           if (reviewUsername.value.trim() && password) {
-            sendReview({ action: 'login', username: reviewUsername.value, password: password });
+            void sendReview({ action: 'login', username: reviewUsername.value, password: password });
           } else {
-            reviewStatus.textContent = '请输入 HiDesign 账号和密码';
+            setReviewIdentityStatus('请输入 HiDesign 账号和密码', true);
+            (reviewUsername.value.trim() ? reviewPassword : reviewUsername).focus();
           }
-        }
-        reviewLogin.addEventListener('click', submitReviewLogin);
+        });
         reviewDesktop.addEventListener('click', async function() {
-          if (reviewPending) return;
+          var endpoint = reviewEndpoint(true);
+          if (reviewPending || !endpoint) return;
+          var signedIn = false;
           reviewPending = true;
+          setReviewIdentityBusy(true);
+          setReviewIdentityStatus('正在验证 HiDesign 客户端账号');
           try {
-            var response = await fetch(reviewUrl, {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'desktopStart' })
-            });
-            if (!response.ok) throw new Error();
-            var data = await response.json();
-            var token = location.pathname.split('/').filter(Boolean).pop();
-            var page = new URL(location.href).searchParams.get('page') || '1';
-            try {
-              var intentBody = reviewIntent && reviewIntent.body;
-              localStorage.setItem(reviewIntentKey, JSON.stringify({
-                body: intentBody && { action: intentBody.action, id: intentBody.id },
-                expires: Date.now() + 180000
-              }));
-            } catch (_) {}
-            reviewStatus.textContent = '正在通过 HiDesign 验证登录。也可以在这里输入账号或使用游客模式。';
-            location.href = 'opendesign://share/review?' + new URLSearchParams({
-              token: token, challenge: data.challenge, page: page
-            });
-          } catch (_) {
-            reviewStatus.textContent = '暂时无法打开 HiDesign，请在当前页登录或使用游客模式';
+            if (!await exchangeDesktopReview(endpoint, false, function() {
+              return reviewEndpoint(true) === endpoint && reviewIdentity.open;
+            })) return;
+            await refreshReview();
+            signedIn = reviewEndpoint(true) === endpoint && Boolean(reviewActor && !reviewActor.isGuest);
+            if (!signedIn) throw new Error('浏览器未能保存登录状态，请重试');
+          } catch (error) {
+            if (reviewIdentity.open && reviewEndpoint(true) === endpoint) setReviewIdentityStatus(error.message, true);
           } finally {
             reviewPending = false;
+            setReviewIdentityBusy(false);
+            if (signedIn) resumeReview();
           }
         });
-        reviewPassword.addEventListener('keydown', function(event) {
-          if (event.key !== 'Enter') return;
+        reviewGuestOption.addEventListener('click', function() { setReviewIdentityStep(true); });
+        reviewAccountOption.addEventListener('click', function() { setReviewIdentityStep(false); });
+        reviewGuestFields.addEventListener('submit', function(event) {
           event.preventDefault();
-          submitReviewLogin();
-        });
-        reviewGuest.addEventListener('click', function() {
-          if (reviewNickname.value.trim()) sendReview({ action: 'guest', nickname: reviewNickname.value });
-          else reviewNickname.focus();
-        });
-        reviewAnchor.addEventListener('click', function() {
-          beginReview({ action: 'create' });
-        });
-        reviewUpgrade.addEventListener('click', function() {
-          reviewUpgrading = true;
-          showReviewIdentity();
-        });
-        reviewCancel.addEventListener('click', function() {
-          if (!reviewUpgrading) {
-            setReviewDraft(null);
+          var nickname = reviewNickname.value.trim();
+          if (!nickname) {
+            setReviewIdentityStatus('请输入用户名', true);
+            reviewNickname.focus();
             return;
           }
-          dismissReviewUpgrade();
+          void sendReview({ action: 'guest', nickname: nickname });
         });
+        reviewIdentityClose.addEventListener('click', cancelReviewIdentity);
+        reviewIdentity.addEventListener('cancel', function(event) {
+          event.preventDefault();
+          if (!reviewPending) cancelReviewIdentity();
+        });
+        reviewAnchor.addEventListener('click', function() { beginReview({ action: 'create' }); });
+        reviewCancel.addEventListener('click', function() { setReviewDraft(null); });
         reviewControls.addEventListener('submit', function(event) {
           event.preventDefault();
           if (reviewDraft && reviewNote.value.trim()) {
-            sendReview(Object.assign({}, reviewDraft, { note: reviewNote.value }));
+            void sendReview(Object.assign({}, reviewDraft, { note: reviewNote.value }));
           }
         });
         async function pollReview() {
-          try {
-            if (!reviewPending && !document.hidden) await refreshReview();
-          } catch (error) {
-            if (!reviewRevision) reviewStatus.textContent = error.message;
-          }
+          await syncReview();
           setTimeout(pollReview, 5000);
         }
-        var desktopTicket = new URLSearchParams(location.hash.slice(1)).get('review_ticket');
-        if (desktopTicket) {
-          var cleanUrl = new URL(location.href);
-          cleanUrl.hash = '';
-          history.replaceState(null, '', cleanUrl);
-          commentPopup.classList.add('visible');
-          try {
-            var saved = JSON.parse(localStorage.getItem(reviewIntentKey) || 'null');
-            localStorage.removeItem(reviewIntentKey);
-            if (saved && saved.body && saved.expires > Date.now()) reviewIntent = saved;
-          } catch (_) {}
-          sendReview({ action: 'desktopFinish', ticket: desktopTicket }).then(pollReview);
-        } else {
-          pollReview();
-        }
+        document.addEventListener('visibilitychange', function() {
+          if (!document.hidden) void syncReview();
+        });
+        window.addEventListener('hashchange', function() {
+          captureDesktopTicket();
+          if (desktopTicket) void syncReview();
+        });
+        setTimeout(pollReview, 5000);
       }
     })();
   </script>

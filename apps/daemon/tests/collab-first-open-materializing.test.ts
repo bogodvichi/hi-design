@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import http from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {
   buildWorkspacePermissions,
   buildWorkspaceSeatSummary,
@@ -118,6 +121,10 @@ async function startFirstOpenDaemon(options: {
     scope: TeamMirrorPullScope,
     version?: number,
   ) => { id: string };
+  seedProject?: string;
+  seedProjectMetadata?: unknown;
+  resolveSharedProjectOwner?: string;
+  resolveProjectDir?: (projectId: string) => Promise<string>;
 }) {
   const { rows, bindings, store, markSharedProjectPlaceholder } = freshInstallProjectStore();
   const workspaceContext = memberContextProvider('viewer-member');
@@ -126,6 +133,12 @@ async function startFirstOpenDaemon(options: {
   const runtime = createCollabRuntime({
     workspaceContext,
   });
+  if (options.seedProject) {
+    rows.set(options.seedProject, {
+      name: 'Real project',
+      metadata: options.seedProjectMetadata ?? {},
+    });
+  }
   const app = express();
   app.use(express.json());
   registerCollabSyncRoutes(app, {
@@ -143,8 +156,14 @@ async function startFirstOpenDaemon(options: {
     // The hub catalog lists the project and names SOMEONE ELSE as its owner —
     // the member case QA reported.
     resolveSharedProjectOwner: async () => 'owner-1',
+    ...(options.resolveSharedProjectOwner
+      ? { resolveSharedProjectOwner: async () => options.resolveSharedProjectOwner! }
+      : {}),
     projectStore: store,
     markSharedProjectPlaceholder,
+    ...(options.resolveProjectDir
+      ? { resolveProjectDir: options.resolveProjectDir as never }
+      : {}),
     ...(options.beginContentTransfer
       ? { beginContentTransfer: options.beginContentTransfer as never }
       : {}),
@@ -165,6 +184,75 @@ async function startFirstOpenDaemon(options: {
 }
 
 describe('first open of an unmaterialized shared project (QA P0: no loading state, nothing downloads)', () => {
+  it('heals an existing Git-backed record whose content directory was lost', async () => {
+    const emptyProjectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'od-empty-project-'));
+    try {
+      const beginContentTransfer = vi.fn(() => ({ id: 'transfer-1' }));
+      const { base, rows, headers } = await startFirstOpenDaemon({
+        seedProject: 'shared-from-owner',
+        seedProjectMetadata: {
+          defaultGitBranch: {
+            repositoryUrl: 'https://example.com/team/project.git',
+            branch: 'main',
+          },
+        },
+        resolveSharedProjectOwner: 'viewer-member',
+        resolveProjectDir: async () => emptyProjectDir,
+        beginContentTransfer,
+      });
+
+      const res = await fetch(`${base}/api/projects/shared-from-owner/collab/status`, {
+        headers,
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body.ownerMemberId).toBe('viewer-member');
+      expect(body.awaitingFirstMaterialization).toBe(true);
+      expect(isUnmaterializedSharedPlaceholder(rows.get('shared-from-owner'))).toBe(true);
+      await vi.waitFor(() => {
+        expect(beginContentTransfer).toHaveBeenCalled();
+      });
+    } finally {
+      await fs.rm(emptyProjectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not treat a new non-Git empty project as an unmaterialized shared mirror', async () => {
+    const emptyProjectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'od-empty-project-'));
+    try {
+      const beginContentTransfer = vi.fn(() => ({ id: 'transfer-1' }));
+      const { base, rows, headers } = await startFirstOpenDaemon({
+        seedProject: 'local-team-project',
+        seedProjectMetadata: {},
+        resolveSharedProjectOwner: 'viewer-member',
+        resolveProjectDir: async () => emptyProjectDir,
+        beginContentTransfer,
+      });
+
+      const bootstrap = await fetch(`${base}/api/projects/local-team-project/collab/bootstrap`, {
+        method: 'PUT',
+        headers,
+      });
+      expect(bootstrap.status).toBe(200);
+      expect(await bootstrap.json()).toMatchObject({
+        ok: true,
+        awaitingFirstMaterialization: false,
+      });
+
+      const status = await fetch(`${base}/api/projects/local-team-project/collab/status`, {
+        headers,
+      });
+      expect(status.status).toBe(200);
+      expect(await status.json()).toMatchObject({
+        awaitingFirstMaterialization: false,
+      });
+      expect(isUnmaterializedSharedPlaceholder(rows.get('local-team-project'))).toBe(false);
+      expect(beginContentTransfer).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(emptyProjectDir, { recursive: true, force: true });
+    }
+  });
+
   it('atomically exposes an exact Team-bound placeholder before the background pull finishes', async () => {
     const { base, rows, bindings, headers } = await startFirstOpenDaemon({});
 

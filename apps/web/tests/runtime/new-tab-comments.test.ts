@@ -16,7 +16,6 @@ import {
 } from '../../src/runtime/new-tab-comments';
 import { buildNewTabCommentsPreviewDocumentV2 } from '../../src/runtime/new-tab-comments-wrapper';
 import { avatarColorForDisplayName } from '../../src/utils/avatarColor';
-import { PREVIEW_OVERLAY_BUTTON_CSS } from '@open-design/components';
 
 const FILE_PATH = 'pages/review.html';
 const OTHER_FILE_PATH = 'pages/other.html';
@@ -669,6 +668,10 @@ describe('new-tab comments wrapper', () => {
 
       const frame = document.querySelector<HTMLIFrameElement>('#preview')!;
       const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
+      window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Alt', altKey: true }));
+      window.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Alt' }));
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od:comment-modifiers', altKey: true }, '*');
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od:comment-modifiers', altKey: false }, '*');
       document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="thread"]')!.click();
       expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
         type: 'od:comment-focus',
@@ -749,8 +752,8 @@ describe('new-tab comments wrapper', () => {
     );
 
     expect(wrapper).toContain('sandbox="allow-scripts"');
-    expect(wrapper).toContain(PREVIEW_OVERLAY_BUTTON_CSS);
-    expect(wrapper).toContain('id="comments-toggle" data-preview-overlay-button=""');
+    expect(wrapper).toContain('<header data-preview-header>');
+    expect(wrapper).toContain('id="comments-toggle" type="button"');
     expect(wrapper).not.toContain('allow-same-origin');
     expect(wrapper).toContain('data-od-new-tab-comments');
     expect(wrapper).toContain('"token":"token-1"');
@@ -791,9 +794,9 @@ describe('new-tab comments wrapper', () => {
       scriptEnd,
     ))).not.toThrow();
 
-    const toolbarStart = wrapper.indexOf('<div class="toolbar" data-preview-overlay-toolbar="">');
+    const toolbarStart = wrapper.indexOf('<header data-preview-header>');
     expect(toolbarStart).toBeGreaterThan(-1);
-    const toolbar = wrapper.slice(toolbarStart, wrapper.indexOf('</div>', toolbarStart) + 6);
+    const toolbar = wrapper.slice(toolbarStart, wrapper.indexOf('</header>', toolbarStart) + 9);
     expect(toolbar).toContain('id="comments-toggle"');
     expect(toolbar).toContain('aria-controls="panel"');
     expect(toolbar).not.toContain('resolved-toggle');
@@ -813,7 +816,7 @@ describe('new-tab comments wrapper', () => {
     expect(wrapper).toContain('function visibleComments()');
     expect(wrapper).toContain('function commentActivityAt(comment)');
     expect(wrapper).toContain('function commentMatchesSearch(comment, query)');
-    expect(wrapper).toContain('if (comment.filePath !== CONFIG.filePath) return false;');
+    expect(wrapper).toContain('if (onlyCurrentPage && comment.filePath !== CONFIG.filePath) return false;');
     expect(wrapper).toContain('function renderSortMenu()');
     expect(wrapper).toContain('"menuitemradio"');
     expect(wrapper).toContain('"menuitemcheckbox"');
@@ -821,7 +824,7 @@ describe('new-tab comments wrapper', () => {
       wrapper.indexOf('function unresolvedCount()'),
       wrapper.indexOf('function findComment(id)'),
     );
-    expect(unresolvedCounter).toContain('&& comment.filePath === CONFIG.filePath');
+    expect(unresolvedCounter).toContain('&& (!onlyCurrentPage || comment.filePath === CONFIG.filePath)');
     expect(wrapper).toContain('button.disabled = true;');
     expect(wrapper).toContain('button.setAttribute("aria-disabled", "true");');
     expect(wrapper).toContain('searchInput.addEventListener("input"');

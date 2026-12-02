@@ -1050,7 +1050,10 @@ export function buildManualEditBridge(enabled: boolean): string {
       return;
     }
     if (ev.data.type === 'od-edit-text-finish') {
-      finishActiveTextEdit(ev.data.commit !== false);
+      if (!finishActiveTextEdit(ev.data.commit !== false) && typeof ev.data.id === 'string' && ev.data.id) {
+        // A refreshed preview can be idle while the host still tracks the old session.
+        window.parent.postMessage({ type: 'od-edit-text-session', id: ev.data.id, active: false }, '*');
+      }
       return;
     }
   });

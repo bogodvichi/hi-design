@@ -1,19 +1,20 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { Modal } from './Modal';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Dialog,
   DialogBody,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogToolbar,
   Select,
 } from '@open-design/components';
-import type { GitRemoteBranchesResponse, WorkspaceCollabContext } from '@open-design/contracts';
+import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { useT } from '../i18n';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { parseGitRepository } from '../lib/git-repository';
+import { fetchGitRemoteBranches, type GitBranchesState } from '../lib/git-remote-branches';
 import { userFacingError } from '../utils/userFacingError';
 import { openIrdmsProject } from './irdmsLaunch';
 import { notifyToast } from './toast-context';
@@ -68,13 +69,6 @@ interface GitRefMutationPayload {
 
 interface GitRefCheckPayload {
   available?: unknown;
-}
-
-type GitBranchesStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'error';
-
-interface GitBranchesState {
-  status: GitBranchesStatus;
-  options: string[];
 }
 
 type GitRefCheckStatus = 'idle' | 'loading' | 'available' | 'unavailable' | 'error';
@@ -133,26 +127,6 @@ async function readHdwResponse<TData>(response: Response, fallbackMessage: strin
     throw new Error(message);
   }
   return body.data as TData;
-}
-
-async function readRemoteBranches(
-  response: Response,
-  fallbackMessage: string,
-): Promise<GitRemoteBranchesResponse> {
-  const body = await response.json().catch(() => null) as Partial<GitRemoteBranchesResponse> | null;
-  if (!response.ok || !body?.ok || !Array.isArray(body.branches)) {
-    throw new Error(fallbackMessage);
-  }
-  return {
-    ok: true,
-    url: typeof body.url === 'string' ? body.url : '',
-    branches: parseGitBranches(body.branches),
-  };
-}
-
-function parseGitBranches(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((branch): branch is string => typeof branch === 'string' && branch.trim().length > 0);
 }
 
 function toGitRefCheck(payload: unknown): GitRefCheckState {
@@ -293,7 +267,7 @@ export function ProjectConfigDialog({
       return { text: t('projectConfig.gitBranchEmptyManual'), tone: 'status' };
     }
     if (branches.status === 'error') {
-      return { text: t('projectConfig.gitBranchFetchFailed'), tone: 'error' };
+      return { text: t(branches.messageKey), tone: 'error' };
     }
 
     switch (refCheck.status) {
@@ -677,44 +651,18 @@ export function ProjectConfigDialog({
       return;
     }
 
-    let controller: AbortController | null = null;
-    controller = new AbortController();
+    const controller = new AbortController();
     setNewBranches({ status: 'loading', options: [] });
-
-    async function loadBranches() {
-      try {
-        const res = await fetch(
-          `/api/git/remote-branches?url=${encodeURIComponent(repositoryUrl)}`,
-          { signal: controller?.signal },
-        );
-        const body = await readRemoteBranches(
-          res,
-          t('projectConfig.gitBranchFetchFailed'),
-        );
-        if (controller?.signal.aborted) return;
-        const options = parseGitBranches(body.branches);
-        setNewBranches({
-          status: options.length > 0 ? 'ready' : 'empty',
-          options,
-        });
-      } catch {
-        if (controller?.signal.aborted) return;
-        setNewBranches({
-          status: 'error',
-          options: [],
-        });
-      }
-    }
-
-    void loadBranches();
-    return () => controller?.abort();
+    void fetchGitRemoteBranches(repositoryUrl, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setNewBranches(result);
+    });
+    return () => controller.abort();
   }, [
     activeTab,
     isAddingGitRepository,
     newBranchesRequest,
     isNewRepositoryUrlValid,
     newGitRepository.repositoryUrl,
-    t,
   ]);
 
   useEffect(() => {
@@ -742,44 +690,18 @@ export function ProjectConfigDialog({
       return;
     }
 
-    let controller: AbortController | null = null;
-    controller = new AbortController();
+    const controller = new AbortController();
     setEditingBranches({ status: 'loading', options: [] });
-
-    async function loadBranches() {
-      try {
-        const res = await fetch(
-          `/api/git/remote-branches?url=${encodeURIComponent(repositoryUrl)}`,
-          { signal: controller?.signal },
-        );
-        const body = await readRemoteBranches(
-          res,
-          t('projectConfig.gitBranchFetchFailed'),
-        );
-        if (controller?.signal.aborted) return;
-        const options = parseGitBranches(body.branches);
-        setEditingBranches({
-          status: options.length > 0 ? 'ready' : 'empty',
-          options,
-        });
-      } catch {
-        if (controller?.signal.aborted) return;
-        setEditingBranches({
-          status: 'error',
-          options: [],
-        });
-      }
-    }
-
-    void loadBranches();
-    return () => controller?.abort();
+    void fetchGitRemoteBranches(repositoryUrl, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setEditingBranches(result);
+    });
+    return () => controller.abort();
   }, [
     activeTab,
     editingGitRepositoryId,
     editingBranchesRequest,
     editingGitRepository.repositoryUrl,
     isEditingRepositoryUrlValid,
-    t,
   ]);
 
   useEffect(() => {
@@ -1454,7 +1376,7 @@ export function ProjectConfigDialog({
               const isEditing = repository.id === editingGitRepositoryId;
               const draft = isEditing ? editingGitRepository : repository;
               const parsedDraft = parseGitRepository(draft.repositoryUrl);
-              const branches = isEditing ? editingBranches : { status: 'idle' as GitBranchesStatus, options: [] };
+              const branches: GitBranchesState = isEditing ? editingBranches : { status: 'idle', options: [] };
               const branchOptions = branches.status === 'ready' ? branches.options : [];
               const branchStatus = isEditing
                 ? getGitBranchStatus(branches, editingRefCheck)
@@ -1669,37 +1591,21 @@ function UnlinkIrdmsConfirmDialog({
   onConfirm: () => void;
 }) {
   const t = useT();
-  const titleId = useId();
-  const descriptionId = useId();
   return (
-    <Dialog
-      className="modal-confirm"
-      backdropClassName={styles.confirmBackdrop}
-      role="alertdialog"
-      onClose={onCancel}
-      closeOnEscape
-      ariaLabelledBy={titleId}
-      ariaDescribedBy={descriptionId}
-      data-testid="unlink-irdms-confirm-dialog"
+    <Modal
+      alert
+      title={t('projectConfig.unlinkConfirmTitle')}
+      description={t('projectConfig.unlinkConfirmMessage')}
+      cancelLabel={t('common.back')}
+      confirmLabel={t('projectConfig.unlinkConfirmAction')}
+      busy={busy}
+      busyLabel={t('projectConfig.unlinking')}
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+      testId="unlink-irdms-confirm-dialog"
     >
-      <DialogHeader>
-        <DialogTitle id={titleId}>{t('projectConfig.unlinkConfirmTitle')}</DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription id={descriptionId}>
-          {t('projectConfig.unlinkConfirmMessage')}
-        </DialogDescription>
-        {error ? <p className={styles.fieldError} role="alert">{error}</p> : null}
-      </DialogBody>
-      <DialogFooter className="row">
-        <button type="button" onClick={onCancel} disabled={busy}>
-          {t('newTeam.cancel')}
-        </button>
-        <button type="button" className="primary" onClick={onConfirm} disabled={busy}>
-          {busy ? t('projectConfig.unlinking') : t('projectConfig.unlinkConfirmAction')}
-        </button>
-      </DialogFooter>
-    </Dialog>
+      {error ? <p className={styles.fieldError} role="alert">{error}</p> : null}
+    </Modal>
   );
 }
 
@@ -1711,35 +1617,16 @@ function ChangeIrdmsConfirmDialog({
   onConfirm: () => void;
 }) {
   const t = useT();
-  const titleId = useId();
-  const descriptionId = useId();
   return (
-    <Dialog
-      className="modal-confirm"
-      backdropClassName={styles.confirmBackdrop}
-      role="alertdialog"
-      onClose={onCancel}
-      closeOnEscape
-      ariaLabelledBy={titleId}
-      ariaDescribedBy={descriptionId}
-      data-testid="change-irdms-confirm-dialog"
-    >
-      <DialogHeader>
-        <DialogTitle id={titleId}>{t('projectConfig.changeConfirmTitle')}</DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription id={descriptionId}>
-          {t('projectConfig.changeConfirmMessage')}
-        </DialogDescription>
-      </DialogBody>
-      <DialogFooter className="row">
-        <button type="button" onClick={onCancel}>
-          {t('newTeam.cancel')}
-        </button>
-        <button type="button" className="primary" onClick={onConfirm}>
-          {t('projectConfig.changeConfirmAction')}
-        </button>
-      </DialogFooter>
-    </Dialog>
+    <Modal
+      alert
+      title={t('projectConfig.changeConfirmTitle')}
+      description={t('projectConfig.changeConfirmMessage')}
+      cancelLabel={t('common.cancel')}
+      confirmLabel={t('projectConfig.changeConfirmAction')}
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+      testId="change-irdms-confirm-dialog"
+    />
   );
 }

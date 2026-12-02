@@ -440,6 +440,7 @@ export function BoardComposerPopover({
   onHoverMember,
   onDeleteComment,
   existingImages = [],
+  saving = false,
   sending,
   queueOnSend = false,
   sendDisabled = false,
@@ -491,6 +492,7 @@ export function BoardComposerPopover({
   onViewAllComments?: (returnFocusTarget?: HTMLElement | null) => void;
   /** Already-saved attachment thumbnails (read-only) for a re-opened comment. */
   existingImages?: { url: string; name: string }[];
+  saving?: boolean;
   sending: boolean;
   queueOnSend?: boolean;
   sendDisabled?: boolean;
@@ -697,7 +699,7 @@ export function BoardComposerPopover({
   const isPodSelection = target.selectionKind === 'pod';
   const hasSaveContent = Boolean(trimmedDraft);
   const existingChanged = !existing || trimmedDraft !== existingNote;
-  const saveDisabled = !hasSaveContent || !existingChanged || sending;
+  const saveDisabled = !hasSaveContent || !existingChanged || saving || sending;
   const sendActionDisabled = sending || sendDisabled;
   const existingImageThumbnails = existingImages.length > 0 ? (
     <div className="comment-popover-images">

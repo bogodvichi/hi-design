@@ -40,20 +40,12 @@ export interface UiScenario {
     | 'deck-pagination-per-file-isolated'
     | 'uploaded-image-renders-in-preview'
     | 'python-source-preview'
-    | 'hyperframes-project-routing'
-    | 'image-project-routing'
-    | 'video-project-routing'
-    | 'audio-project-routing'
-    | 'live-artifact-project-routing'
     | 'plugin-create-import';
   automated: boolean;
   description: string;
   create: {
     projectName: string;
     tab?: 'prototype' | 'live-artifact' | 'deck' | 'template' | 'media' | 'other';
-    mediaSurface?: 'image' | 'video' | 'audio';
-    videoModel?: string;
-    audioKind?: 'speech' | 'sfx';
   };
   prompt: string;
   secondaryPrompt?: string;

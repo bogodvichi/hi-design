@@ -118,15 +118,8 @@
      close button's 8–34px inset range and gets visually covered by it,
      regardless of message length (recvqaZAbIdfz1). */
   padding: 10px 48px 10px 14px;
-  /* Pill toast (dogfood 2026-07-27): single-line confirmations read as fully
-     rounded capsules; multi-block toasts opt back out below. */
-  border-radius: var(--radius-pill, 999px);
   background: color-mix(in srgb, var(--text-strong, #1f2328) 78%, transparent);
-  -webkit-backdrop-filter: var(--glass-backdrop);
-  backdrop-filter: var(--glass-backdrop);
   color: var(--bg, white);
-  font-size: 13px;
-  line-height: 1.4;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
   z-index: 1000;
   pointer-events: auto;
@@ -297,39 +290,6 @@
 .design-systems-toast-anchor .od-toast.leaving {
   animation: none;
 }
-.od-toast.tone-success {
-  border: 1px solid color-mix(in srgb, var(--success, #2da44e) 42%, var(--border));
-  background: color-mix(in srgb, var(--success, #2da44e) 14%, var(--bg));
-  color: var(--text);
-  box-shadow:
-    0 4px 14px rgba(0, 0, 0, 0.14),
-    0 0 0 1px color-mix(in srgb, var(--success, #2da44e) 12%, transparent);
-}
-.od-toast.tone-error {
-  border: 1px solid color-mix(in srgb, var(--danger, #cf222e) 42%, var(--border));
-  background: color-mix(in srgb, var(--danger, #cf222e) 13%, var(--bg));
-  color: var(--text);
-  box-shadow:
-    0 4px 14px rgba(0, 0, 0, 0.14),
-    0 0 0 1px color-mix(in srgb, var(--danger, #cf222e) 12%, transparent);
-}
-.od-toast-body {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.od-toast-icon {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-}
-.od-toast.tone-success .od-toast-icon {
-  color: var(--success, #2da44e);
-}
-.od-toast.tone-error .od-toast-icon {
-  color: var(--danger, #cf222e);
-}
 .od-toast.tone-loading .od-toast-icon {
   color: var(--text-muted, #6e7781);
 }
@@ -367,9 +327,6 @@
   .od-toast.leaving {
     animation: none;
   }
-}
-.od-toast-message {
-  font-weight: 500;
 }
 .od-toast.od-toast-browser-snapshot .od-toast-message {
   font-size: 13.5px;
@@ -440,8 +397,8 @@
   /* flex-shrink:0 so the glyph can never be crushed to 0 width by the
      flex button even if the content box gets tight again. */
   flex: 0 0 auto;
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   stroke-width: 2.4;
 }
 .od-toast-close:hover {
@@ -886,8 +843,8 @@
   opacity: 0.85;
 }
 .newproj-aspect-icon-1-1   { width: 12px;  height: 12px;   }
-.newproj-aspect-icon-16-9  { width: 16px;  height: 9px;    }
-.newproj-aspect-icon-9-16  { width: 9px;   height: 16px;   }
+.newproj-aspect-icon-16-9  { width: 16px;  height: 10px;   }
+.newproj-aspect-icon-9-16  { width: 10px;  height: 16px;   }
 .newproj-aspect-icon-4-3   { width: 14px;  height: 10.5px; }
 .newproj-aspect-icon-3-4   { width: 10.5px; height: 14px;  }
 .newproj-aspect-ratio {
@@ -1861,7 +1818,7 @@
   justify-content: center;
   border-radius: 0;
   background: none;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-muted);
 }
 .app .produced-file-name {
@@ -3700,8 +3657,8 @@
 }
 .project-ds-picker-preview-expand svg {
   display: block;
-  width: 13px !important;
-  height: 13px !important;
+  width: 14px !important;
+  height: 14px !important;
 }
 .project-ds-picker-preview-expand:hover {
   color: var(--accent);
@@ -3854,110 +3811,6 @@
     height: calc(100vh - 24px);
     border-radius: var(--radius-md);
   }
-}
-
-
-/* quick-switcher composer isolation — restored from feat/workspace-team (functional rules the demo redesign dropped) */
-/* QuickSwitcher owns the modal input while open. The fixed composer normally
-   restores pointer-events on its child .composer, so suspend that child too. */
-body.od-quick-switcher-open .chat-composer-fixed-layer {
-  pointer-events: none;
-  opacity: 0.58;
-}
-
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer {
-  pointer-events: none;
-}
-
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-shell,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-shell:hover,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-shell:focus-within,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer.drag-active .composer-shell {
-  border-color: transparent;
-  box-shadow: none;
-}
-
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-input-wrap,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-input-wrap:focus-within {
-  background: var(--bg-fill-tertiary);
-  border-color: transparent;
-  box-shadow: none;
-}
-
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-input-editor [contenteditable='true'],
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-input-editor .composer-editable,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer textarea,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer input {
-  color: var(--text-muted);
-  caret-color: transparent;
-}
-
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-input-placeholder {
-  color: color-mix(in srgb, var(--text-muted) 72%, transparent);
-}
-
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-design-system-row,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context-row {
-  border-color: transparent;
-}
-
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context-picker--design-system .project-ds-picker-trigger,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context-picker--design-system .project-ds-picker-trigger:hover,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context-picker--design-system .project-ds-picker-trigger.picked,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-chip,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-chip:hover,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context--plugin,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context--workspace,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-order,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-preview-trigger,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-preview-trigger:hover,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context-open,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-comment button,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-comment button:hover,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-shell .context-chip-strip__chip {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-  color: var(--text-muted);
-}
-
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-name,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context-kind,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-comment .staged-name strong,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-comment .staged-name span {
-  color: var(--text-muted);
-}
-
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context .staged-icon,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context .staged-remove,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-chip .staged-icon,
-body.od-quick-switcher-open .chat-composer-fixed-layer .staged-chip .staged-remove,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-shell .context-chip-strip__icon,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-shell .context-chip-strip__remove {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-  color: var(--text-muted);
-}
-
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-row .icon-btn,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-row .icon-btn:hover,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-import,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-research,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-row .inline-switcher__chip,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-row .inline-switcher__chip:hover,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-send,
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-send:disabled,
-body.od-quick-switcher-open .chat-composer-fixed-layer .working-dir-pill-trigger {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-  color: var(--text-muted);
-}
-
-body.od-quick-switcher-open .chat-composer-fixed-layer .composer-send:disabled {
-  color: var(--text-faint);
 }
 
 

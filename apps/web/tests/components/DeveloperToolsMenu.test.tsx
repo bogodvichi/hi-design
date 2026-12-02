@@ -21,7 +21,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
-const view = () => render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false}
+const view = (aiDisabled = false) => render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} aiDisabled={aiDisabled}
   onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
 function menu() { fireEvent.click(screen.getByRole('button', { name: 'Developer tools' })); }
 
@@ -58,6 +58,30 @@ it('sends the build prompt and opens the registered HTML after completion', asyn
     sourceDigest: 'source', outputDigest: 'output', startedAt: Date.now(), completedAt: Date.now() + 1, error: null };
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
   expect(onOpenBuild).toHaveBeenCalledExactlyOnceWith('preview-dist/index.html');
+});
+
+it.each([true, false])('opens a ready preview from Start without a chat turn, prior launch = %s', async priorLaunch => {
+  state.preview.canRestart = priorLaunch;
+  view(true); await settle(); menu();
+  vi.mocked(requestDeveloperTools).mockResolvedValueOnce({ status: { ...state,
+    preview: { ...state.preview, state: 'running', url: 'http://127.0.0.1:5555/', generation: 1 } } });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
+  expect(onOpenPreview).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:5555/');
+  expect(onPrompt).not.toHaveBeenCalled();
+});
+
+it('explains why a missing configuration needs an agent when chat is unavailable', async () => {
+  view(true); await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
+  expect(onPrompt).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledWith(expect.stringContaining('available agent'));
+});
+
+it('shows the sampled representative page state alongside a running preview', async () => {
+  Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5123/', generation: 1,
+    representativePage: { runId: 'run', state: 'empty', checkedAt: 1, nextCheck: 'Check the page' } });
+  view(); await settle(); menu();
+  expect(screen.getByRole('status').textContent).toBe('Representative page appeared empty');
 });
 
 it('cancels pending polling on unmount so another conversation cannot receive the result', async () => {

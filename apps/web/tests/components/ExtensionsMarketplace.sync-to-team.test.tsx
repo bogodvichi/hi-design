@@ -165,7 +165,7 @@ afterEach(() => {
 function renderMarketplace() {
   return render(
     <I18nProvider initial="en">
-      <ExtensionsMarketplace onCreatePlugin={vi.fn()} />
+      <ExtensionsMarketplace />
     </I18nProvider>,
   );
 }

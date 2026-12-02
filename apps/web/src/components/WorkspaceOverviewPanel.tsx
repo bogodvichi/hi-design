@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView, installNativeScrollbars } from '@open-design/components';
@@ -29,6 +30,7 @@ const FILE_TYPES: Record<OverviewFileKind, { label: keyof Dict; icon: IconName }
   html: { label: 'designFiles.sectionPages', icon: 'layout' },
   stylesheet: { label: 'designFiles.sectionStylesheets', icon: 'file-code' },
   code: { label: 'designFiles.sectionScripts', icon: 'file-code' },
+  vue: { label: 'designFiles.sectionVue', icon: 'file-code' },
   text: { label: 'designFiles.kindText', icon: 'file-text' },
   image: { label: 'designFiles.sectionImages', icon: 'image' },
   sketch: { label: 'designFiles.sectionSketches', icon: 'draw' },
@@ -48,7 +50,8 @@ interface OverviewPanelProps {
   workspaceContext?: WorkspaceCollabContext | null;
   active?: boolean;
   commentActionsTarget?: HTMLElement | null;
-  onOpenSource?: (taskId: string, name: string, file?: string) => void;
+  fullscreen?: boolean;
+  onOpenSource?: (taskId: string, name: string, file?: string) => void | boolean | Promise<void | boolean>;
   onRole?: (role: CollabMemberRole) => void;
 }
 
@@ -57,7 +60,7 @@ export function WorkspaceOverviewPanel(props: OverviewPanelProps) {
   return <ConnectedOverview key={scope} {...props} />;
 }
 
-function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspaceContext, active, commentActionsTarget, onOpenSource, onRole }: OverviewPanelProps) {
+function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspaceContext, active, commentActionsTarget, fullscreen, onOpenSource, onRole }: OverviewPanelProps) {
   const t = useT();
   const [state, setState] = useState<WorkspaceOverviewResponse | null>(null);
   const [error, setError] = useState(false);
@@ -116,7 +119,7 @@ function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspac
 
   return <OverviewContent
     workspaceId={workspaceId} workspaceName={workspaceName} workspaceKind={workspaceKind}
-    commentActionsTarget={commentActionsTarget}
+    commentActionsTarget={commentActionsTarget} fullscreen={fullscreen}
     active={active} workspaceContext={workspaceContext?.workspaceId === workspaceId && workspaceContext.role === state.role ? workspaceContext : null}
     data={{ items: state.items, folderSequence: state.folderSequence, sources: state.sources.map(overviewSourceToView), sourceNodes: [] }}
     canEdit={state.canEdit} canOpenSource={state.role !== 'guest'} onOpenSource={onOpenSource}
@@ -124,7 +127,7 @@ function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspac
   />;
 }
 
-export function OverviewContent({ workspaceId, workspaceName, workspaceKind, workspaceContext, active = true, commentActionsTarget, data, canEdit, canOpenSource, onOpenSource, onCommit, loadCatalog }: OverviewPanelProps & {
+export function OverviewContent({ workspaceId, workspaceName, workspaceKind, workspaceContext, active = true, commentActionsTarget, fullscreen, data, canEdit, canOpenSource, onOpenSource, onCommit, loadCatalog }: OverviewPanelProps & {
   data: OverviewSession;
   canEdit: boolean;
   canOpenSource?: boolean;
@@ -362,7 +365,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
           <Button variant="ghost" size="icon" className="od-tooltip" data-tooltip={t('workspaceOverview.newFolder')} data-tooltip-placement="bottom" title={t('workspaceOverview.newFolder')} aria-label={t('workspaceOverview.newFolder')} aria-disabled={!canEdit} onClick={() => createFolder(selectedId || null)}><Icon name="folder" size={16} /></Button>
           <Button variant="ghost" size="icon" className="od-tooltip" data-tooltip={t('workspaceOverview.newReference')} data-tooltip-placement="bottom" title={t('workspaceOverview.newReference')} aria-label={t('workspaceOverview.newReference')} aria-disabled={!canEdit} onClick={() => begin({ kind: 'reference', parentId })}><Icon name="plus" size={16} /></Button>
         </div></div>
-        <div className={styles.search}><Icon name="search" size={15} /><Input type="search" aria-label={t('workspaceOverview.search')} placeholder={t('workspaceOverview.search')} value={query} onChange={event => setQuery(event.target.value)} /></div>
+        <div className={styles.search}><Icon name="search" size={16} /><Input type="search" aria-label={t('workspaceOverview.search')} placeholder={t('workspaceOverview.search')} value={query} onChange={event => setQuery(event.target.value)} /></div>
         <div className={styles.tree}>
           <TreeView label={t('workspaceOverview.directory')} items={filtered.map(item => ({ ...item, label: item.name }))} value={selectedId} expanded={treeExpanded} onExpandedChange={setExpanded} onSelect={setSelectedId}
             expandLabel={name => t('workspaceOverview.expand', { name })} collapseLabel={name => t('workspaceOverview.collapse', { name })}
@@ -399,7 +402,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
                 else delete label.dataset.tooltip;
               }}>{node.label}</span>}
             renderIcon={node => { const item = items.find(candidate => candidate.id === node.id)!; return <Icon name={item.kind === 'folder' ? 'folder' : 'file'} size={16} />; }}
-            renderActions={node => { const item = items.find(candidate => candidate.id === node.id)!; return <>{status(item)}<Button variant="ghost" size="icon" className={styles.more} aria-haspopup="menu" aria-expanded={menu?.item.id === item.id} aria-label={t('workspaceOverview.more', { name: item.name })} onClick={event => openMenu(item, event.currentTarget)}><Icon name="more-horizontal" size={15} /></Button></>; }} />
+            renderActions={node => { const item = items.find(candidate => candidate.id === node.id)!; return <>{status(item)}<Button variant="ghost" size="icon" className={styles.more} aria-haspopup="menu" aria-expanded={menu?.item.id === item.id} aria-label={t('workspaceOverview.more', { name: item.name })} onClick={event => openMenu(item, event.currentTarget)}><Icon name="more-horizontal" size={16} /></Button></>; }} />
           {filtered.length === 0 && <p className={styles.noResults}>{t(items.length === 0 ? 'workspaceOverview.directoryEmpty' : 'workspaceOverview.directoryNoMatches')}</p>}
         </div>
         {editing?.error && <p id="overview-rename-error" className={styles.error} role="alert">{editing.error}</p>}
@@ -433,6 +436,9 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
                 && workspaceContext.lifecycleState === 'active' && workspaceContext.role !== 'guest'
                 ? <OverviewFileComments key={workspaceIdentityCacheKey(workspaceContext)} taskId={taskId} path={preview.path}
                     version={preview.source.publishedVersion} context={workspaceContext} actionsTarget={commentTarget}
+                    fullscreen={fullscreen} onOpenTask={onOpenSource
+                      ? () => onOpenSource(taskId, preview.source.conversation, preview.path)
+                      : undefined}
                     active={active && previewActive}>{content}</OverviewFileComments>
                 : content}
             </div>;
@@ -452,11 +458,11 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
       if (event.key === 'Escape' || event.key === 'Tab') { setMenu(null); if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); const trigger = menuTrigger.current; (trigger?.matches('button') ? trigger : trigger?.closest<HTMLElement>('[role="treeitem"]'))?.focus(); } }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus(); }
     }}>
-      {menu.item.kind === 'reference' ? <button role="menuitem" aria-disabled={!canEdit} onClick={() => begin({ kind: 'associate', item: menu.item })}><Icon name="link" size={15} />{t('workspaceOverview.replace')}</button>
-        : <button role="menuitem" aria-disabled={!canEdit} onClick={() => createFolder(menu.item.id)}><Icon name="folder" size={15} />{t('workspaceOverview.newFolder')}</button>}
-      <button role="menuitem" aria-disabled={!canEdit} onClick={() => startRename(menu.item)}><Icon name="pencil" size={15} />{t('workspaceOverview.rename')}</button>
-      {menu.item.kind === 'folder' && <button role="menuitem" aria-disabled={!canEdit} onClick={() => ungroupFolder(menu.item)}><Icon name="minus-circle" size={15} />{t('workspaceOverview.ungroupFolder')}</button>}
-      <button role="menuitem" aria-disabled={!canEdit} onClick={() => begin({ kind: 'remove', item: menu.item })}><Icon name="trash" size={15} />{t(menu.item.kind === 'folder' ? 'workspaceOverview.removeFolder' : 'workspaceOverview.removeReference')}</button>
+      {menu.item.kind === 'reference' ? <button role="menuitem" aria-disabled={!canEdit} onClick={() => begin({ kind: 'associate', item: menu.item })}><Icon name="link" size={16} />{t('workspaceOverview.replace')}</button>
+        : <button role="menuitem" aria-disabled={!canEdit} onClick={() => createFolder(menu.item.id)}><Icon name="folder" size={16} />{t('workspaceOverview.newFolder')}</button>}
+      <button role="menuitem" aria-disabled={!canEdit} onClick={() => startRename(menu.item)}><Icon name="pencil" size={16} />{t('workspaceOverview.rename')}</button>
+      {menu.item.kind === 'folder' && <button role="menuitem" aria-disabled={!canEdit} onClick={() => ungroupFolder(menu.item)}><Icon name="minus-circle" size={16} />{t('workspaceOverview.ungroupFolder')}</button>}
+      <button role="menuitem" aria-disabled={!canEdit} onClick={() => begin({ kind: 'remove', item: menu.item })}><Icon name="trash" size={16} />{t(menu.item.kind === 'folder' ? 'workspaceOverview.removeFolder' : 'workspaceOverview.removeReference')}</button>
     </div>, portalTarget)}
     {action && portalTarget && createPortal(<OverviewActionDialog key={JSON.stringify(action)} action={action} session={session} loadCatalog={loadCatalog} workspaceId={workspaceId} workspaceName={workspaceName} workspaceKind={workspaceKind} onClose={() => setAction(null)} onSave={(next, id) => {
       if (!allowEdit()) return;
@@ -644,6 +650,19 @@ function OverviewActionDialog({ action, session, loadCatalog, workspaceId, works
     }
     onSave({ ...session, items, sources: pickedSources }, action.kind === 'remove' ? undefined : item?.id);
   }
+  if (action.kind === 'remove') {
+    return (
+      <Modal
+        alert
+        title={title}
+        description={t(item?.kind === 'folder' ? 'workspaceOverview.removeFolderHint' : 'workspaceOverview.removeReferenceHint', { name: item?.name ?? '', n: excluded.size - 1 })}
+        cancelLabel={t('common.cancel')}
+        confirmLabel={t('common.delete')}
+        onCancel={onClose}
+        onConfirm={save}
+      />
+    );
+  }
   return <div ref={root} onKeyDown={event => {
     if (event.key !== 'Tab') return;
     const nodes = Array.from(root.current?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input, select, [role="treeitem"][tabindex="0"]') ?? []);
@@ -656,19 +675,23 @@ function OverviewActionDialog({ action, session, loadCatalog, workspaceId, works
       {sourceSelection && (catalog === null ? <p role={catalogError ? 'alert' : 'status'}>{t(catalogError ? 'workspaceOverview.loadFailed' : 'common.loading')}</p> : <OverviewSourcePicker session={{ ...session, sources: pickedSources, sourceNodes: catalog }} loadCatalog={loadCatalog} onFiles={files => setPickedSources(current => [...new Map([...current, ...files].map(file => [file.id, file])).values()])} workspaceId={workspaceId} workspaceName={workspaceName} workspaceKind={workspaceKind} sourceIds={sourceIds} multiple={multiple} onChange={values => {
         setSourceIds(values); setError('');
       }} />)}
-      {action.kind === 'remove' && <p className={styles.confirmText}>{t(item?.kind === 'folder' ? 'workspaceOverview.removeFolderHint' : 'workspaceOverview.removeReferenceHint', { name: item?.name ?? '', n: excluded.size - 1 })}</p>}
+
       {error && <p className={styles.error} role="alert">{error}</p>}
     </div></DialogBody>
-    <DialogFooter><Button onClick={onClose}>{t('common.cancel')}</Button><Button type="submit" variant="primary" disabled={sourceSelection && (!sourceIds.length || catalog === null)}>{t(action.kind === 'remove' ? 'common.delete' : 'common.save')}</Button></DialogFooter>
+    <DialogFooter><Button onClick={onClose}>{t('common.cancel')}</Button><Button type="submit" variant="primary" disabled={sourceSelection && (!sourceIds.length || catalog === null)}>{t('common.save')}</Button></DialogFooter>
   </Dialog></div>;
 }
 
 function OverviewSourceIcon({ node }: { node: OverviewSourceNode }) {
+  const [failedCoverUrl, setFailedCoverUrl] = useState<string>();
   if (node.kind === 'folder') return <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
     <path d="M1.5 1L7.11362 1C7.75952 1 8.36567 1.31193 8.74109 1.83752L11 5L0 5L0 2.5C0 1.67157 0.671573 1 1.5 1Z" fill="rgb(253,153,52)" fillRule="evenodd" />
     <path d="M0 3L14 3C15.1046 3 16 3.89543 16 5L16 13C16 14.1046 15.1046 15 14 15L2 15C0.89543 15 0 14.1046 0 13L0 3Z" fill="rgb(255,197,15)" fillRule="evenodd" />
   </svg>;
-  return node.coverUrl ? <img className={styles.sourceTaskCover} src={node.coverUrl} alt="" /> : <Icon name="image" size={16} />;
+  const coverUrl = node.coverUrl;
+  return coverUrl && coverUrl !== failedCoverUrl
+    ? <img className={styles.sourceTaskCover} src={coverUrl} alt="" loading="lazy" onError={() => setFailedCoverUrl(coverUrl)} />
+    : <Icon name="image" size={16} />;
 }
 
 function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKind, sourceIds, multiple, onChange, loadCatalog, onFiles }: { session: OverviewSession; workspaceId: string; workspaceName?: string; workspaceKind?: WorkspaceKind; sourceIds: string[]; multiple: boolean; onChange: (ids: string[]) => void; loadCatalog?: boolean; onFiles: (files: OverviewSource[]) => void }) {
@@ -750,7 +773,7 @@ function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKi
       </div>
       <div className={pickerStyles.projectBrowserMain}>
         <div className={`${pickerStyles.projectSearchBox} ${styles.sourceSearchBox}`}><Icon name="search" size={16} aria-hidden /><Input ref={search} type="search" aria-label={t(task ? 'workspaceOverview.searchSource' : 'workspaceOverview.searchTasks')} value={query} onChange={event => setQuery(event.target.value)} placeholder={t(task ? 'workspaceOverview.searchSource' : 'workspaceOverview.searchTasks')} />
-          {query && <button type="button" aria-label={t('workspaceOverview.clearSearch')} onClick={() => { setQuery(''); search.current?.focus(); }}><Icon name="close" size={13} /></button>}
+          {query && <button type="button" aria-label={t('workspaceOverview.clearSearch')} onClick={() => { setQuery(''); search.current?.focus(); }}><Icon name="close" size={14} /></button>}
         </div>
         {task ? <><div className={styles.sourceFilters} role="group" aria-label={t('workspaceOverview.fileCategories')}>
           <FilterChip size="compact" selected={category === 'all'} aria-pressed={category === 'all'} onClick={() => setCategory('all')}>{t('workspaceOverview.allTypes')}{' '}<FilterChipCount>{matching.length}</FilterChipCount></FilterChip>

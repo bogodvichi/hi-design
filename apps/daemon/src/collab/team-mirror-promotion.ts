@@ -137,7 +137,19 @@ async function removeOwnedDirectory(
 async function defaultSyncDirectory(directory: string): Promise<void> {
   const handle = await open(directory, 'r');
   try {
-    await handle.sync();
+    try {
+      await handle.sync();
+    } catch (error) {
+      // Windows does not expose a directory fsync and reports EPERM. The
+      // journal itself remains fsynced, so do not turn platform support into
+      // a failed task pull.
+      if (
+        process.platform !== 'win32' ||
+        (error as NodeJS.ErrnoException).code !== 'EPERM'
+      ) {
+        throw error;
+      }
+    }
   } finally {
     await handle.close();
   }
@@ -152,7 +164,18 @@ function directorySync(
 async function syncFile(filePath: string): Promise<void> {
   const handle = await open(filePath, 'r');
   try {
-    await handle.sync();
+    try {
+      await handle.sync();
+    } catch (error) {
+      // Windows may report EPERM for file fsync on some volumes. The
+      // subsequent rename and directory fsync still persist the entry.
+      if (
+        process.platform !== 'win32' ||
+        (error as NodeJS.ErrnoException).code !== 'EPERM'
+      ) {
+        throw error;
+      }
+    }
   } finally {
     await handle.close();
   }

@@ -542,11 +542,6 @@ async function deleteExtraction(id: string): Promise<boolean> {
   return resp.ok;
 }
 
-async function clearExtractionHistory(): Promise<boolean> {
-  const resp = await fetch('/api/memory/extractions', { method: 'DELETE' });
-  return resp.ok;
-}
-
 // Map a record back to a single human label for the small badge that
 // appears next to the row's preview text. Centralised so phase + skip
 // reason render consistently across the empty banner and the list.
@@ -1494,15 +1489,6 @@ export function MemorySection({
     }
   }, [reloadExtractions]);
 
-  const onClearExtractions = useCallback(async () => {
-    if (!window.confirm(t('settings.memoryExtractionsClearConfirm'))) return;
-    setExtractions([]);
-    const ok = await clearExtractionHistory();
-    if (!ok) {
-      void reloadExtractions();
-    }
-  }, [reloadExtractions, t]);
-
 	  const memoryTabs: ReadonlyArray<{
 	    id: MemoryTab;
 	    label: string;
@@ -1743,7 +1729,7 @@ export function MemorySection({
             title={t('settings.memoryAddDisclosure')}
             aria-label={t('settings.memoryAddDisclosure')}
           >
-            <Icon name="plus" size={15} />
+            <Icon name="plus" size={16} />
           </button>
           <button
             type="button"
@@ -1755,7 +1741,7 @@ export function MemorySection({
             title={t('settings.advanced')}
             aria-label={t('settings.advanced')}
           >
-            <Icon name="settings" size={15} />
+            <Icon name="settings" size={16} />
           </button>
           <label
             className="toggle-switch"
@@ -1872,7 +1858,7 @@ export function MemorySection({
                 <div className="memory-tab-panel memory-manual-panel">
                   <div className="memory-source-summary">
                     <span className="memory-block-icon">
-                      <Icon name="edit" size={15} />
+                      <Icon name="edit" size={16} />
                     </span>
                     <div>
                       <h4>{t('memory.tabManual')}</h4>
@@ -2062,7 +2048,7 @@ export function MemorySection({
                 <div className="memory-tab-panel memory-connected-panel">
                   <div className="memory-source-summary memory-connected-summary">
                     <span className="memory-block-icon">
-                      <Icon name="link" size={15} />
+                      <Icon name="link" size={16} />
                     </span>
                     <div>
                       <h4>{t('memory.tabConnected')}</h4>
@@ -2422,17 +2408,6 @@ export function MemorySection({
               })}
             </div>
             <div className="memory-management-actions">
-              {visibleExtractions.length > 0 ? (
-                <button
-                  type="button"
-                  className="ghost memory-clear-extractions"
-                  onClick={() => void onClearExtractions()}
-                  title={t('settings.memoryExtractionsClearTitle')}
-                >
-                  <Icon name="close" size={14} />
-                  <span>{t('settings.memoryExtractionsClear')}</span>
-                </button>
-              ) : null}
               {visibleExtractions.length > 0 ? (
                 <button
                   type="button"

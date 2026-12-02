@@ -1462,7 +1462,6 @@
   flex-wrap: wrap;
 }
 
-.memory-clear-extractions,
 .memory-refresh-extractions {
   display: inline-flex;
   align-items: center;

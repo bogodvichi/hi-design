@@ -12,6 +12,17 @@ function collectEvents(kind: string) {
   return { events, handler };
 }
 
+test('reports the running root shell once before the later CLI result', () => {
+  const { events, handler } = collectEvents('opencode');
+  const feed = (event: JsonStreamEvent) => handler.feed(JSON.stringify(event) + '\n');
+  feed({ type: 'step_start', sessionID: 'root' });
+  const part = { tool: 'bash', callID: '1', state: { input: { command: 'pwd' } } };
+  feed({ type: 'od_tool_running', sessionID: 'child', part });
+  feed({ type: 'od_tool_running', sessionID: 'root', part });
+  feed({ type: 'tool_use', sessionID: 'root', part: { ...part, state: { ...part.state, status: 'completed', output: '/task' } } });
+  assert.deepEqual(events.map(e => e.type), ['status', 'tool_use', 'tool_result']);
+});
+
 test('opencode json stream emits text and usage events', () => {
   const { events, handler } = collectEvents('opencode');
 
@@ -36,6 +47,14 @@ test('opencode json stream emits text and usage events', () => {
       costUsd: 0,
     },
   ]);
+});
+
+test('nested OpenCode steps keep the root session as the native resume handle', () => {
+  const { events, handler } = collectEvents('opencode');
+  for (const sessionID of ['root', 'child']) {
+    handler.feed(JSON.stringify({ type: 'step_start', sessionID }) + '\n');
+  }
+  assert.deepEqual(events.map(event => event.sessionId), ['root', 'root']);
 });
 
 test('opencode step_start surfaces the session id as the status sessionId (capture-style resume handle)', () => {

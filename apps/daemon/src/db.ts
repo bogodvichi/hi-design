@@ -16,7 +16,7 @@ import type {
   PreviewCommentPosition,
   SharedGitRepositoryOption,
 } from '@open-design/contracts';
-import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor } from '@open-design/contracts';
+import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, parseFormAnswers } from '@open-design/contracts';
 import { migrateCollabSyncSnapshots } from './collab/sync-snapshot-store.js';
 import { migrateCommentRelayOutbox } from './collab/comment-relay-outbox.js';
 import { migratePublicFilePublications } from './collab/public-file-publication-store.js';
@@ -184,6 +184,12 @@ function migrate(db: SqliteDb): void {
 
     CREATE INDEX IF NOT EXISTS idx_conv_project
       ON conversations(project_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS managed_preview_launches (
+      conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+      task_root TEXT NOT NULL,
+      config_json TEXT NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS agent_sessions (
       conversation_id TEXT NOT NULL,
@@ -3097,7 +3103,8 @@ export function listConversations(db: SqliteDb, projectId: string) {
         ),
         message_counts AS (
           SELECT m.conversation_id AS conversationId,
-                 COUNT(*) AS messageCount
+                 COUNT(*) AS messageCount,
+                 COUNT(CASE WHEN m.role = 'user' THEN 1 END) AS userMessageCount
             FROM messages m
             JOIN project_conversations c ON c.id = m.conversation_id
            GROUP BY m.conversation_id
@@ -3113,6 +3120,7 @@ export function listConversations(db: SqliteDb, projectId: string) {
         )
         SELECT c.id, c.projectId, c.title, c.sessionMode, c.executionSelectionJson, c.createdAt, c.updatedAt,
                COALESCE(mc.messageCount, 0) AS messageCount,
+               COALESCE(mc.userMessageCount, 0) AS userMessageCount,
                lr.latestRunStatus, lr.latestRunStartedAt,
                lr.latestRunEndedAt, lr.latestRunMessageId,
                trd.totalDurationMs
@@ -3197,7 +3205,8 @@ export function getConversation(db: SqliteDb, id: string) {
     .prepare(
       `SELECT id, project_id AS projectId, title, session_mode AS sessionMode, execution_selection_json AS executionSelectionJson,
               created_at AS createdAt, updated_at AS updatedAt,
-              (SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id) AS messageCount
+              (SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id) AS messageCount,
+              (SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id AND role = 'user') AS userMessageCount
          FROM conversations WHERE id = ?`,
     )
     .get(id) as DbRow | undefined;
@@ -3223,6 +3232,7 @@ function normalizeConversation(r: DbRow) {
     sessionMode: normalizeConversationSessionMode(r.sessionMode),
     executionSelection: r.executionSelectionJson ? JSON.parse(r.executionSelectionJson) : null,
     messageCount: Number(r.messageCount ?? 0),
+    userMessageCount: Number(r.userMessageCount ?? 0),
     createdAt: Number(r.createdAt),
     updatedAt: Number(r.updatedAt),
     ...numberProperty('totalDurationMs', r.totalDurationMs),
@@ -3666,6 +3676,46 @@ export function countMessages(db: SqliteDb, conversationId: string): number {
     .prepare(`SELECT COUNT(*) AS count FROM messages WHERE conversation_id = ?`)
     .get(conversationId) as DbRow | undefined;
   return Number(row?.count ?? 0);
+}
+
+// Read only the immediately preceding turn. Tool transcripts can be megabytes.
+export function previousTurnReference(db: SqliteDb, conversationId: string, boundaryMessageId: string) {
+  const prior = db.prepare(`SELECT prior.run_id AS runId, prior.position
+    FROM messages boundary JOIN messages prior ON prior.conversation_id = boundary.conversation_id
+    WHERE boundary.conversation_id = ? AND boundary.id = ?
+      AND prior.position < (SELECT MAX(u.position) FROM messages u
+        WHERE u.conversation_id = boundary.conversation_id AND u.role = 'user' AND u.position <= boundary.position)
+      AND prior.role = 'assistant' AND prior.run_id IS NOT NULL AND prior.run_id != ''
+    ORDER BY prior.position DESC LIMIT 1`).get(conversationId, boundaryMessageId) as DbRow | undefined;
+  if (typeof prior?.runId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(prior.runId)) return null;
+  const user = db.prepare(`SELECT attachments_json AS attachmentsJson, content, position FROM messages
+    WHERE conversation_id = ? AND role = 'user' AND position < ?
+    ORDER BY position DESC LIMIT 1`).get(conversationId, prior.position) as DbRow | undefined;
+  const attachments = parseJsonOrUndef(user?.attachmentsJson);
+  const paths = Array.isArray(attachments)
+    ? attachments.map(item => typeof item === 'string' ? item : item?.path)
+      .filter((value): value is string => typeof value === 'string')
+    : [];
+  const prompt = typeof user?.content === 'string' ? user.content : '';
+  const previousAnswers = parseFormAnswers(prompt);
+  let clarificationBrief: string | undefined;
+  if (user && previousAnswers) {
+    // A second form may ask about a different choice. Keep the original scope
+    // and all consecutive choices, stopping at the first ordinary user turn.
+    const choices = [previousAnswers.pairs.map(pair => pair.value).join(' ')];
+    const earlier = db.prepare(`SELECT content FROM messages
+      WHERE conversation_id = ? AND role = 'user' AND position < ? ORDER BY position DESC`);
+    for (const content of earlier.pluck().iterate(conversationId, user.position)) {
+      if (typeof content !== 'string') break;
+      const answers = parseFormAnswers(content);
+      if (!answers) {
+        clarificationBrief = [content, ...choices.reverse()].join('\n');
+        break;
+      }
+      choices.push(answers.pairs.map(pair => pair.value).join(' '));
+    }
+  }
+  return { runId: prior.runId, prompt, attachments: paths, ...(clarificationBrief ? { clarificationBrief } : {}) };
 }
 
 export function listMessages(db: SqliteDb, conversationId: string) {

@@ -289,10 +289,10 @@ describe('CloudToolList', () => {
     fireEvent.click(screen.getByText('squareScope.unpublish'));
 
     expect(screen.getByText('squareScope.unpublishConfirmTitle')).toBeTruthy();
-    expect(screen.getByText('squareScope.unpublishConfirmDesc')).toBeTruthy();
+    expect(screen.getByText('squareScope.unpublishResourceConfirmDesc')).toBeTruthy();
     expect(screen.queryByText('personalScope.cloudToolDelete')).toBeNull();
 
-    fireEvent.click(screen.getByText('common.cancel'));
+    fireEvent.click(screen.getByText('squareScope.unpublishConfirmBack'));
     fireEvent.click(menuButtons[0]!);
     fireEvent.click(screen.getByText('common.delete'));
 

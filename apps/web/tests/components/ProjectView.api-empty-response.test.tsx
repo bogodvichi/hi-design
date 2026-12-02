@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -178,6 +178,7 @@ vi.mock('../../src/components/ChatPane', () => ({
     messages,
     onSend,
     onRetry,
+    sendDisabled,
     error,
     projectHeader,
     designFilesControl,
@@ -189,6 +190,7 @@ vi.mock('../../src/components/ChatPane', () => ({
       commentAttachments: ChatCommentAttachment[],
     ) => void;
     onRetry?: (assistantMessage: ChatMessage) => void;
+    sendDisabled?: boolean;
     error?: string | null;
     projectHeader?: ReactNode;
     designFilesControl?: ReactNode;
@@ -214,6 +216,7 @@ vi.mock('../../src/components/ChatPane', () => ({
         ) : null}
       <button
         type="button"
+        disabled={sendDisabled}
         onClick={() => onSend('Create a login page', chatPaneMockState.attachments, chatPaneMockState.commentAttachments)}
       >
         send
@@ -273,26 +276,36 @@ const project: Project = {
   updatedAt: 1,
 };
 
+const byokOpenCodeAgent: AgentInfo = {
+  id: 'byok-opencode',
+  name: 'BYOK OpenCode',
+  bin: 'opencode',
+  available: true,
+  models: [],
+};
+
 function renderProjectView(
   renderProject: Project = project,
-  agents: AgentInfo[] = [
-    {
-      id: 'byok-opencode',
-      name: 'BYOK OpenCode',
-      bin: 'opencode',
-      available: true,
-      models: [],
-    } as AgentInfo,
-  ],
+  agents: AgentInfo[] = [byokOpenCodeAgent],
   initialDesignFilesCollapsed = false,
 ) {
-  return render(
+  return render(projectViewElement(renderProject, agents, initialDesignFilesCollapsed));
+}
+
+function projectViewElement(
+  renderProject: Project,
+  agents: AgentInfo[],
+  initialDesignFilesCollapsed = false,
+  agentsLoading = false,
+) {
+  return (
     <ProjectView
       initialDesignFilesCollapsed={initialDesignFilesCollapsed}
       project={renderProject}
       routeFileName={null}
       config={config}
       agents={agents}
+      agentsLoading={agentsLoading}
       skills={[] as SkillSummary[]}
       designTemplates={[] as SkillSummary[]}
       designSystems={[] as DesignSystemSummary[]}
@@ -307,7 +320,7 @@ function renderProjectView(
       onTouchProject={vi.fn()}
       onProjectChange={vi.fn()}
       onProjectsRefresh={vi.fn()}
-    />,
+    />
   );
 }
 
@@ -626,24 +639,66 @@ describe('ProjectView API empty response handling', () => {
     expect(userMessage?.content).toContain('Second line');
   });
 
-  it('fails BYOK API sends before daemon routing when OpenCode is unavailable', async () => {
+  it('keeps the Home BYOK first message pending until OpenCode is detected, then sends it once', async () => {
+    const autoSendKey = `od:auto-send-first:${project.id}`;
+    const pendingProject = { ...project, pendingPrompt: 'Create a login page' };
+    window.sessionStorage.setItem(autoSendKey, '1');
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
+    mockedStreamViaDaemon.mockImplementation(async ({ handlers }) => {
+      handlers.onDelta('Ready');
+      handlers.onDone('Ready');
+    });
+
+    let resolveInitialMessages!: (messages: ChatMessage[]) => void;
+    mockedListMessages.mockReturnValueOnce(new Promise<ChatMessage[]>((resolve) => {
+      resolveInitialMessages = resolve;
+    }));
+    try {
+      const view = render(projectViewElement(pendingProject, [], false, true));
+      await waitFor(() => {
+        expect(mockedListMessages).toHaveBeenCalledWith(project.id, 'conv-project-1', null);
+      });
+      await act(async () => resolveInitialMessages([]));
+      expect(screen.queryByTestId('message-assistant')).toBeNull();
+      expect(screen.getByRole('button', { name: 'send' })).toBeDisabled();
+      expect(window.sessionStorage.getItem(autoSendKey)).toBe('1');
+      expect(mockedSaveMessage).not.toHaveBeenCalled();
+      expect(mockedStreamViaDaemon).not.toHaveBeenCalled();
+
+      // BYOK can start as soon as its result arrives, even while other agents are still scanning.
+      view.rerender(projectViewElement(pendingProject, [byokOpenCodeAgent], false, true));
+      await waitFor(() => expect(mockedStreamViaDaemon).toHaveBeenCalledTimes(1));
+      expect(mockedStreamViaDaemon).toHaveBeenCalledWith(expect.objectContaining({
+        agentId: 'byok-opencode',
+        currentPrompt: pendingProject.pendingPrompt,
+      }));
+      expect(window.sessionStorage.getItem(autoSendKey)).toBeNull();
+      await act(async () => {
+        view.rerender(projectViewElement(pendingProject, [byokOpenCodeAgent]));
+      });
+      expect(mockedStreamViaDaemon).toHaveBeenCalledTimes(1);
+    } finally {
+      window.sessionStorage.removeItem(autoSendKey);
+    }
+  });
+
+  it.each([
+    {
+      agents: [{ ...byokOpenCodeAgent, available: false }],
+      message: 'The local OpenCode runtime is unavailable for API mode.',
+    },
+    {
+      agents: [],
+      message: 'HiDesign could not verify the local OpenCode runtime.',
+    },
+  ])('blocks the BYOK send and reports "$message"', async ({ agents, message }) => {
     const fetchMock = vi.fn(async () => Response.json({}));
     vi.stubGlobal('fetch', fetchMock);
-    renderProjectView(project, [
-      {
-        id: 'byok-opencode',
-        name: 'BYOK OpenCode',
-        bin: 'opencode',
-        available: false,
-        models: [],
-      } as AgentInfo,
-    ]);
+    renderProjectView(project, agents);
 
     await sendTestPrompt();
 
-    await waitFor(() =>
-      expect(screen.getAllByText(/BYOK API runs require OpenCode/i).length).toBeGreaterThan(0),
-    );
+    expect(await screen.findAllByText((text) => text.includes(message))).not.toHaveLength(0);
     expect(mockedStreamViaDaemon).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalledWith(
       '/api/memory/extract',

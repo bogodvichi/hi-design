@@ -564,23 +564,6 @@
   justify-content: flex-end;
   margin-top: 8px;
 }
-.assistant-feedback-discord-note {
-  margin: 7px 0 0;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.35;
-}
-.assistant-feedback-discord-note a {
-  color: #5865f2;
-  font-weight: 600;
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 2px;
-}
-.assistant-feedback-discord-note a:hover {
-  color: color-mix(in srgb, #5865f2 78%, var(--text-strong));
-}
-
 .unfinished-todos {
   margin-top: 10px;
   width: min(520px, 100%);
@@ -1475,36 +1458,9 @@
   overflow: hidden;
   box-shadow: 0 32px 80px rgba(0, 0, 0, 0.25);
 }
-.prompt-template-modal-head {
+.prompt-template-modal-summary {
   flex: 0 0 auto;
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  min-height: 56px;
-  padding: 18px 66px 0 18px;
-  background: var(--bg-panel);
-}
-.prompt-template-modal-titles { flex: 1; min-width: 0; }
-.prompt-template-modal-close {
-  position: absolute;
-  top: 20px;
-  right: 20px;
-  z-index: 20;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: auto;
-}
-.prompt-template-modal-titles h2 {
-  font-size: 18px;
-  margin: 0 0 6px 0;
-  color: var(--text);
-}
-.prompt-template-modal-titles p {
-  margin: 0;
+  padding: 12px 18px 0;
   font-size: 13px;
   color: var(--text-muted);
   line-height: 1.45;
@@ -1558,34 +1514,6 @@
 .prompt-template-modal-asset-image-trigger:focus-visible img {
   transform: scale(1.02);
 }
-.prompt-template-modal-asset-expand {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  cursor: pointer;
-  -webkit-backdrop-filter: blur(var(--material-thin-blur));
-  backdrop-filter: blur(var(--material-thin-blur));
-  opacity: 0.78;
-  transition: opacity 120ms var(--ease-out), background 120ms var(--ease-out);
-}
-.prompt-template-modal-asset:hover .prompt-template-modal-asset-expand,
-.prompt-template-modal-asset-expand:hover,
-.prompt-template-modal-asset-expand:focus-visible {
-  opacity: 1;
-  background: rgba(0, 0, 0, 0.72);
-}
 .prompt-template-lightbox-backdrop {
   position: fixed;
   inset: 0;
@@ -1595,6 +1523,7 @@
   align-items: center;
   justify-content: center;
   padding: 48px;
+  padding-top: calc(64px + env(safe-area-inset-top, 0px));
   cursor: zoom-out;
   animation: prompt-template-lightbox-fade 140ms ease-out;
 }
@@ -1613,33 +1542,13 @@
   cursor: default;
   background: #000;
 }
-.prompt-template-lightbox-close {
-  padding: 0;
-  position: fixed;
-  top: 18px;
-  right: 18px;
-  width: 40px;
-  height: 40px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
-  cursor: pointer;
-  -webkit-backdrop-filter: blur(var(--material-thin-blur));
-  backdrop-filter: blur(var(--material-thin-blur));
-  transition: background 120ms var(--ease-out), transform 120ms var(--ease-out);
-}
-.prompt-template-lightbox-close:hover,
-.prompt-template-lightbox-close:focus-visible {
-  background: rgba(255, 255, 255, 0.26);
-  transform: scale(1.05);
+.prompt-template-lightbox-header {
+  position: absolute;
+  inset: 0 0 auto;
+  cursor: default;
 }
 @media (max-width: 640px) {
-  .prompt-template-lightbox-backdrop { padding: 16px; }
-  .prompt-template-lightbox-close { top: 12px; right: 12px; }
+  .prompt-template-lightbox-backdrop { padding: calc(56px + env(safe-area-inset-top, 0px)) 16px 16px; }
 }
 .prompt-template-modal-prompt {
   border: 1px solid var(--border);

@@ -670,16 +670,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 11px;
-  height: 11px;
-  flex: 0 0 11px;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
   border-radius: 3px;
   background: color-mix(in srgb, var(--text-muted) 10%, var(--bg-subtle));
   color: var(--text-muted);
 }
 .msg-plugin-chip__icon svg {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
 }
 .msg-plugin-chip--workspace {
   gap: 3px;
@@ -751,8 +751,8 @@
   line-height: 12px;
 }
 .msg-plugin-context .context-chip-strip__icon svg {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
 }
 .msg-plugin-context .context-chip-strip__icon::before {
   width: 3px;
@@ -1235,19 +1235,19 @@
     0 1px 2px color-mix(in srgb, var(--text) 6%, transparent),
     0 0 0 1px color-mix(in srgb, var(--accent) 6%, transparent);
 }
-.composer.composer-readonly .composer-shell,
-.composer.composer-readonly .composer-input-wrap {
+:is(.composer, .home-hero__composer-card).composer-readonly .composer-shell,
+:is(.composer, .home-hero__composer-card).composer-readonly .composer-input-wrap {
   background: color-mix(in srgb, var(--bg-fill-tertiary) 86%, var(--bg-subtle));
 }
-.composer.composer-readonly .composer-input-wrap:focus-within {
+:is(.composer, .home-hero__composer-card).composer-readonly .composer-input-wrap:focus-within {
   border-color: transparent;
 }
-.composer.composer-readonly .composer-editable {
+:is(.composer, .home-hero__composer-card).composer-readonly .composer-editable {
   cursor: not-allowed;
   color: var(--text-muted);
   caret-color: transparent;
 }
-.composer.composer-readonly .composer-input-placeholder {
+:is(.composer, .home-hero__composer-card).composer-readonly .composer-input-placeholder {
   right: 9px;
   max-width: none;
   overflow: visible;

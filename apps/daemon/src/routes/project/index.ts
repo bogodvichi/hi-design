@@ -1,4 +1,4 @@
-import { validOverviewPath, type ProjectPreviewUrlResponse, type WorkspaceOverviewFileMove } from '@open-design/contracts';
+import { validOverviewPath, type GetUedroReviewResponse, type ProjectPreviewUrlResponse, type SetUedroReviewResponse, type WorkspaceOverviewFileMove } from '@open-design/contracts';
 import { HdwCloudError } from '../../integrations/hdw-cloud.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
@@ -13,6 +13,7 @@ import {
   buildPreviewObservabilityBridge,
 } from '@open-design/contracts/runtime/preview-observability';
 import {
+  createPoweredPreviewScanner,
   buildPreviewFocusGuard,
   buildPreviewRedirectGuard,
   buildPreviewSandboxShim,
@@ -29,7 +30,11 @@ import { prepareApplicationExport, type ApplicationExport } from '../../artifact
 import type { ApplicationPreviews } from '../../artifacts/application-preview.js';
 import { findBufferedPreviewRuntimeFile, findPreviewModulePreloadDependencies, readPinnedPreviewRuntimeFile } from '../../artifacts/preview-module-dependencies.js';
 import { assertDependencyWritable, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, TaskDependencyError, type beginTaskDependencyAccess } from '../../artifacts/task-dependencies.js';
-import { copyPreparedApplicationBuilds, mimeFor } from '../../projects.js';
+import {
+  copyPreparedApplicationBuilds,
+  hasGitWorktreeMetadata,
+  mimeFor,
+} from '../../projects.js';
 import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
 import { renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
 import { createProjectCoverQueue } from '../../artifacts/project-cover-queue.js';
@@ -68,6 +73,12 @@ import { listSkills } from '../../skills.js';
 import { isSafeId } from '../../projects.js';
 import { recoverManagedProjects } from '../../services/managed-project-recovery.js';
 import {
+  copyVueArtifactMetadata,
+  isVueArtifactCheckComplete,
+  inspectProjectVueArtifacts,
+  withoutVueArtifactMetadata,
+} from '../../projects/vue-artifact.js';
+import {
   getDefaultTeamId,
   getSharedSpaceMemberId,
   getSharedSpaceTeamId,
@@ -92,6 +103,7 @@ import {
 import { parseOrchestratorWorkspace } from '../../workspace-contract.js';
 import {
   removeProjectGitWorktree,
+  prepareProjectGitWorktree,
 } from '../../git-workspace.js';
 import { registerProjectConversationRoutes } from './conversations.js';
 import { registerProjectDependencyRoutes, sendDependencyAccessFailure } from './dependencies.js';
@@ -276,6 +288,11 @@ export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | '
     ) => Promise<Parameters<typeof resolvePluginSnapshot>[0]['plugin'] | null>;
   };
   teamProjectCatalog?: VelaTeamProjectCatalogClient;
+  /**
+   * Injectable so route harnesses can assert the pre-team-move inspection
+   * seam without preparing a real Git worktree.
+   */
+  inspectProjectVueArtifacts?: typeof inspectProjectVueArtifacts;
   /** Bounded authoritative verifier for idempotent Workspace project reads. */
   verifyWorkspaceReadAuthority?: VerifyWorkspaceRequestAuthority;
   /** Authoritative verifier for every Workspace-bound project mutation. */
@@ -2053,7 +2070,7 @@ function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, un
   delete sourceMetadata.projectLocationId;
   delete sourceMetadata.fromTrustedPicker;
   delete sourceMetadata.orchestratorWorkspace;
-  // A managed Git task owns its partial clone and task branch. A copy is a
+  // A managed Git task owns its partial clone and detached task worktree. A copy is a
   // plain task: it receives files only and must not attach `.git` or reuse
   // the source branch.
   delete sourceMetadata.defaultGitBranch;
@@ -3867,6 +3884,44 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
         && ctx.memberStatus === 'active'
       );
   }
+
+  /**
+   * A Git-backed task may have selected its repository before its first run.
+   * Team publication needs a completed Vue classification, so repair a new
+   * task synchronously instead of letting the move fail at the adapter gate.
+   * Non-Git task directories are their own publication roots and skip this.
+   */
+  async function ensureGitProjectInspectionForTeamShare(projectId: string) {
+    const project = getProject(db, projectId);
+    if (!project || !hasGitWorktreeMetadata(project.metadata)) return;
+
+    const projectRoot = await ensureProject(
+      PROJECTS_DIR,
+      projectId,
+      project.metadata,
+    );
+    const preparedGitWorktree = await prepareProjectGitWorktree({
+      metadata: project.metadata,
+      projectId,
+      projectsRoot: PROJECTS_DIR,
+      dataDir: RUNTIME_DATA_DIR,
+      preferLocalReference: true,
+    });
+    const inspect = ctx.inspectProjectVueArtifacts ?? inspectProjectVueArtifacts;
+    const inspected = await inspect({
+      db,
+      projectId,
+      projectRoot,
+      ...(preparedGitWorktree?.contextCheckoutPath
+        ? { contextRoot: preparedGitWorktree.contextCheckoutPath }
+        : {}),
+      gitBacked: true,
+    });
+    if (!isVueArtifactCheckComplete(inspected.project.metadata)) {
+      throw new Error('Vue project inspection did not complete before team sharing');
+    }
+  }
+
 type WorkspaceProjectTransferMeta = { targetOwnerMemberId?: string; resourceId?: string; folderId?: string | null };
 async function requestTeamVisibility(projectIds: string[], ctx: WorkspaceProjectContext, visibility: 'personal' | 'team', targetWorkspaceId?: string | null, targetMemberId?: string | null, coverDigest?: string | null, targetFolderId?: string | null) {
   let transferMeta: WorkspaceProjectTransferMeta | undefined;
@@ -3877,6 +3932,9 @@ async function requestTeamVisibility(projectIds: string[], ctx: WorkspaceProject
     // HDW in sync with the locally captured cover screenshot without
     // requiring every web/CLI caller to thread the digest through.
     const effectiveCoverDigest = coverDigest ?? getProject(db, projectId)?.coverDigest ?? null;
+    if (visibility === 'team') {
+      await ensureGitProjectInspectionForTeamShare(projectId);
+    }
     // Ensure the cover blob actually exists on HDW before syncing the digest.
     // generateProjectCover only uploads blobs for projects that are already
     // team-visible; a cover captured while the project was personal has a
@@ -4935,14 +4993,14 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // the typed top-level fields, but cannot smuggle a different partition
       // inside the otherwise extensible project metadata object.
       const clientMetadata = metadata && typeof metadata === 'object'
-        ? Object.fromEntries(
+        ? withoutVueArtifactMetadata(Object.fromEntries(
             Object.entries(metadata).filter(([key]) => (
               key !== 'localCatalogScopes'
               && key !== 'scenarioBinding'
               && key !== 'strategyBinding'
               && key !== 'exampleBinding'
             )),
-          )
+          ))
         : null;
       const baseProjectMetadata =
         clientMetadata
@@ -6184,36 +6242,19 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
     }
     if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
-    const binding = getWorkspaceProjectByProjectId(db, project.id);
-    let uedroReviewId = binding?.uedroReviewId ?? null;
-    // A team project may carry the binding on the HDW catalog row (written by
-    // another device or teammate). Prefer the local value; when the remote
-    // has one the local row does not, read it and write it back so the next
-    // read is daemon-local.
-    const bindingWorkspaceId =
-      typeof binding?.workspaceId === 'string' ? binding.workspaceId.trim() : '';
-    if (
-      binding?.visibility === 'team'
-      && bindingWorkspaceId
-      && hdwCloudClient?.getTeamProject
-    ) {
-      try {
-        const remote = await hdwCloudClient.getTeamProject(bindingWorkspaceId, project.id);
-        const remoteValue =
-          remote?.uedroReviewId ?? remote?.uedro_review_id ?? null;
-        if (remoteValue && remoteValue !== uedroReviewId) {
-          updateWorkspaceProject(db, binding.workspaceId, project.id, {
-            uedroReviewId: remoteValue,
-          });
-          uedroReviewId = remoteValue;
-        }
-      } catch {
-        // Transient HDW outage must not fail the read; the local value stands.
-      }
+    const workspaceId = getWorkspaceProjectByProjectId(db, project.id)?.workspaceId;
+    if (!workspaceId || !hdwCloudClient?.getTeamProject) {
+      return sendApiError(res, 503, 'SERVICE_UNAVAILABLE', '云端任务服务不可用，请重试');
     }
-    /** @type {import('@open-design/contracts').GetUedroReviewResponse} */
-    const body = { projectId: project.id, uedroReviewId };
-    res.json(body);
+    try {
+      const remote = await hdwCloudClient.getTeamProject(workspaceId, project.id);
+      if (!remote?.resourceId) return sendApiError(res, 409, 'PROJECT_NOT_SYNCED', '请将当前任务同步到云端后再发起评审');
+      res.set('Cache-Control', 'no-store');
+      const body: GetUedroReviewResponse = { projectId: project.id, uedroReviewId: remote.uedroReviewId ?? remote.uedro_review_id ?? null };
+      return res.json(body);
+    } catch {
+      return sendApiError(res, 502, 'BAD_GATEWAY', '读取任务评审关联失败，请重试');
+    }
   });
 
   app.put('/api/projects/:id/uedro-review', async (req, res) => {
@@ -6241,53 +6282,22 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         'uedroReviewId must be a string or null',
       );
     }
-    const binding = getWorkspaceProjectByProjectId(db, project.id);
-    let localSaved = false;
-    if (binding) {
-      updateWorkspaceProject(db, binding.workspaceId, project.id, {
-        uedroReviewId: value,
-      });
-      localSaved = true;
+    const workspaceId = getWorkspaceProjectByProjectId(db, project.id)?.workspaceId;
+    if (!workspaceId || !hdwCloudClient?.getTeamProject || !hdwCloudClient.upsertTeamProject) {
+      return sendApiError(res, 503, 'SERVICE_UNAVAILABLE', '云端任务服务不可用，请重试');
     }
-    // A team project mirrors the binding to the HDW catalog so teammates and
-    // other devices see it. No HDW client (personal workspace, dev stub) means
-    // there is no remote capability at all — report that explicitly as null.
-    const bindingWorkspaceId =
-      typeof binding?.workspaceId === 'string' ? binding.workspaceId.trim() : '';
-    let remoteSaved: boolean | null = null;
-    if (
-      binding?.visibility === 'team'
-      && bindingWorkspaceId
-      && hdwCloudClient?.upsertTeamProject
-    ) {
-      try {
-        const existing = hdwCloudClient.getTeamProject
-          ? await hdwCloudClient.getTeamProject(bindingWorkspaceId, project.id)
-          : null;
-        await hdwCloudClient.upsertTeamProject(bindingWorkspaceId, project.id, {
-          resourceId:
-            existing?.resourceId
-            ?? projectResourceIdFor(project.id, {
-              memberId: binding.createdByWorkspaceMemberId ?? '',
-              teamId: bindingWorkspaceId,
-              role: 'owner',
-              lifecycleState: 'active',
-            }),
-          uedroReviewId: value,
-        });
-        remoteSaved = true;
-      } catch {
-        remoteSaved = false;
-      }
+    try {
+      const remote = await hdwCloudClient.getTeamProject(workspaceId, project.id);
+      if (!remote?.resourceId) return sendApiError(res, 409, 'PROJECT_NOT_SYNCED', '请将当前任务同步到云端后再发起评审');
+      const saved = await hdwCloudClient.upsertTeamProject(workspaceId, project.id, { resourceId: remote.resourceId, uedroReviewId: value }) as
+        { uedroReviewId?: string | null; uedro_review_id?: string | null } | null;
+      const savedValue = saved?.uedroReviewId !== undefined ? saved.uedroReviewId : saved?.uedro_review_id;
+      if (savedValue !== value) return sendApiError(res, 502, 'BAD_GATEWAY', '云端未确认任务评审关联，请重试');
+      const body: SetUedroReviewResponse = { projectId: project.id, uedroReviewId: value, remoteSaved: true };
+      return res.json(body);
+    } catch {
+      return sendApiError(res, 502, 'BAD_GATEWAY', '保存任务评审关联失败，请重试');
     }
-    /** @type {import('@open-design/contracts').SetUedroReviewResponse} */
-    const body = {
-      projectId: project.id,
-      uedroReviewId: value,
-      localSaved,
-      remoteSaved,
-    };
-    res.json(body);
   });
 
   app.patch('/api/projects/:id', async (req, res) => {
@@ -6378,6 +6388,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // patching other metadata without ever losing their import root.
       if (patch.metadata === null) {
         const existing = getProject(db, req.params.id);
+        const preservedVueMetadata = copyVueArtifactMetadata(existing?.metadata);
         const lockedBranch = existing?.metadata?.defaultGitBranch;
         const lockedBranchState = lockedBranch?.worktreeState
           ?? (lockedBranch ? 'active' : undefined);
@@ -6417,12 +6428,38 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           );
         }
         if (existing?.metadata?.applicationPreviewVersion === 1) {
-          patch.metadata = { kind: existing.metadata.kind, applicationPreviewVersion: 1 };
+          patch.metadata = {
+            kind: existing.metadata.kind,
+            applicationPreviewVersion: 1,
+            ...preservedVueMetadata,
+          };
+        } else if (Object.keys(preservedVueMetadata).length > 0) {
+          patch.metadata = preservedVueMetadata;
         }
       }
       if (patch.metadata && typeof patch.metadata === 'object') {
         const existing = getProject(db, req.params.id);
         const existingMeta = existing?.metadata;
+        const preservedVueMetadata = copyVueArtifactMetadata(existingMeta);
+        for (const key of [
+          'framework',
+          'vueArtifactCheck',
+          'vueArtifactDir',
+          'vueArtifactDirCheck',
+        ] as const) {
+          if (
+            Object.prototype.hasOwnProperty.call(patch.metadata, key)
+            && JSON.stringify(patch.metadata[key])
+              !== JSON.stringify(existingMeta?.[key])
+          ) {
+            return sendApiError(
+              res,
+              400,
+              'BAD_REQUEST',
+              `${key} is daemon-owned`,
+            );
+          }
+        }
         if ('contextSources' in patch.metadata
           && JSON.stringify(patch.metadata.contextSources) !== JSON.stringify(existingMeta?.contextSources)) {
           return sendApiError(res, 400, 'BAD_REQUEST', 'contextSources is daemon-owned');
@@ -6492,6 +6529,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             'fromTrustedPicker can only be set via POST /api/import/folder',
           );
         }
+        patch.metadata = {
+          ...patch.metadata,
+          ...preservedVueMetadata,
+        };
         if ('orchestratorWorkspace' in patch.metadata) {
           const parsedOrchestratorWorkspace = parseOrchestratorWorkspace(
             patch.metadata.orchestratorWorkspace,
@@ -7267,6 +7308,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
           sendApiError(res, 403, 'FORBIDDEN', 'tool token belongs to a different task');
           return false;
         }
+        if (operation === 'project:context' && req.body?.operation === 'release-pack' && req.body.runId !== grant.runId) {
+          sendApiError(res, 403, 'DEPENDENCY_ACCESS_DENIED', 'Release packs must be staged in the calling run');
+          return false;
+        }
         const allowed = Boolean(await ctx.authorizeProjectToolRequest?.(res, taskId, { mode: 'write', capability: 'writeFiles' }));
         if (allowed && grant.actorIdentity !== ctx.dependencyActorIdentity?.()) {
           sendApiError(res, 403, 'DEPENDENCY_ACCESS_DENIED', 'The generation account changed');
@@ -7699,18 +7744,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     return Number.isFinite(since) && Math.floor(mtimeMs / 1000) * 1000 <= since;
   }
 
-  function htmlHasPoweredPreviewSignal(source: string): boolean {
-    if (/\bSharedArrayBuffer\b/.test(source)) return true;
-    if (/\bnew\s+(?:Worker|SharedWorker)\s*\(/.test(source)) return true;
-    if (/\bimportScripts\s*\(/.test(source)) return true;
-    if (/\bWebAssembly\s*\.\s*(?:instantiateStreaming|compileStreaming)\b/.test(source)) return true;
-    if (/\.wasm\b/.test(source)) return true;
-    if (/getContext\s*\(\s*["'`]webgl2["'`]/.test(source)) return true;
-    if (/\bOffscreenCanvas\b/.test(source)) return true;
-    if (/\bnavigator\s*\.\s*gpu\b/.test(source)) return true;
-    return false;
-  }
-
   async function detectPoweredPreviewHint(meta: {
     filePath: string;
     mime: string;
@@ -7725,7 +7758,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
 
     let scannedBytes = 0;
-    let tail = '';
+    const scanner = createPoweredPreviewScanner();
+    const decoder = new TextDecoder();
     for await (const chunk of fs.createReadStream(meta.filePath, {
       start: 0,
       end: scanLimit - 1,
@@ -7733,19 +7767,17 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     })) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       scannedBytes += buffer.byteLength;
-      const sample = tail + buffer.toString('utf8');
-      if (htmlHasPoweredPreviewSignal(sample)) {
+      if (scanner.write(decoder.decode(buffer, { stream: true }))) {
         return {
           required: true,
           scannedBytes,
           complete: scannedBytes >= meta.size,
         };
       }
-      tail = sample.slice(-512);
     }
 
     return {
-      required: false,
+      required: scannedBytes >= meta.size && scanner.end(decoder.decode()),
       scannedBytes,
       complete: scannedBytes >= meta.size,
     };
@@ -9251,9 +9283,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         project.id,
         'writeFiles',
       )) return;
-      await deleteProjectFile(PROJECTS_DIR, projectId, rawSplat, project?.metadata);
-      recordOverviewFileMove(projectId, rawSplat, null);
-      await markProjectFileVersionStoreDeleted(PROJECTS_DIR, projectId, rawSplat, project?.metadata);
+      await deleteProjectFileWithHistory(projectId, rawSplat, project.metadata);
       /** @type {import('@open-design/contracts').DeleteProjectFileResponse} */
       const body = { ok: true };
       res.json(body);
@@ -9336,6 +9366,27 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       res.json(body);
     } catch (error) {
       sendApiError(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Vue preview unavailable');
+    }
+  });
+
+  app.post('/api/projects/:id/page-pilot/vue', async (req, res) => {
+    const project = getProject(db, req.params.id);
+    if (!project || project.metadata?.teamMirrorRevokedAt) return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
+    if (!await authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles' })) return;
+    const { file } = (req.body ?? {}) as Partial<import('@open-design/contracts').PagePilotVueBuildRequest>;
+    if (typeof file !== 'string' || !/\.html?$/i.test(file)) return sendApiError(res, 400, 'BAD_REQUEST', 'An HTML entry is required');
+    const controller = new AbortController();
+    const abort = () => { if (!res.writableEnded) controller.abort(); };
+    res.once('close', abort);
+    try {
+      const { prepareCompiledPagePilotVue } = await import('./page-pilot-vite.js');
+      const root = resolveProjectDir(PROJECTS_DIR, project.id, project.metadata);
+      const preview = await prepareCompiledPagePilotVue(root, file, controller.signal);
+      if (!controller.signal.aborted) res.set('Cache-Control', 'no-store').json(preview);
+    } catch (error) {
+      if (!controller.signal.aborted) sendApiError(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Vue preview unavailable');
+    } finally {
+      res.off('close', abort);
     }
   });
 
@@ -9963,6 +10014,12 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     updateProject(db, taskId, { metadata: { ...metadata, overviewFileMoves: [...(metadata.overviewFileMoves ?? []).slice(-255), move] } });
   }
 
+  async function deleteProjectFileWithHistory(taskId: string, file: string, metadata?: ProjectMetadata | null) {
+    await deleteProjectFile(PROJECTS_DIR, taskId, file, metadata);
+    recordOverviewFileMove(taskId, file, null);
+    await markProjectFileVersionStoreDeleted(PROJECTS_DIR, taskId, file, metadata);
+  }
+
   app.post('/api/projects/:id/files/rename', async (req, res) => {
     try {
       const { from, to } = req.body || {};
@@ -10031,9 +10088,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         delProject.id,
         'writeFiles',
       )) return;
-      await deleteProjectFile(PROJECTS_DIR, req.params.id, req.params.name, delProject?.metadata);
-      recordOverviewFileMove(delProject.id, req.params.name, null);
-      await markProjectFileVersionStoreDeleted(PROJECTS_DIR, req.params.id, req.params.name, delProject?.metadata);
+      await deleteProjectFileWithHistory(delProject.id, req.params.name, delProject.metadata);
       /** @type {import('@open-design/contracts').DeleteProjectFileResponse} */
       const body = { ok: true };
       res.json(body);
@@ -10048,6 +10103,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
   });
 
+  return { deleteProjectFileWithHistory };
 }
 
 export interface RegisterProjectUploadRoutesDeps extends RouteDeps<'db' | 'http' | 'uploads' | 'node' | 'paths' | 'projectStore' | 'projectFiles' | 'collabSync'> {

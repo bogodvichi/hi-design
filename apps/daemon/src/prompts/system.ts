@@ -29,6 +29,7 @@
  * The composed string is what the daemon sees as `systemPrompt` and what
  * the Anthropic path sends as `system`.
  */
+import { skillCwdAliasSegment } from '../cwd-aliases.js';
 import { renderOfficialDesignerPrompt } from './official-system.js';
 import { renderDiscoveryAndPhilosophy, renderSharedFramesBlock } from './discovery.js';
 import {
@@ -48,6 +49,7 @@ import { defaultCritiqueConfig, type CritiqueConfig } from '@open-design/contrac
 import {
   composeOdNextStrategyRequestPromptV2,
   HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE,
+  STRUCTURED_CLARIFICATION_PROMPT,
   executionProfileFromStreamFormat,
   SETTINGS_MEDIA_PROVIDERS_PATH,
   type ByokMediaDefaults,
@@ -153,6 +155,13 @@ function formatElevenLabsVoiceOptionsErrorForPrompt(
 }
 
 type ProjectMetadata = {
+  framework?: 'vue' | 'other';
+  vueArtifactCheck?: {
+    status?: 'pending' | 'confirmed' | 'not-applicable' | 'unresolved';
+    checkedAt?: number;
+    source?: 'daemon';
+    message?: string;
+  };
   kind?: string;
   intent?: string | null;
   fidelity?: string | null;
@@ -672,6 +681,28 @@ function renderDesignSystemImportModeGuidance(
 
 export type PromptCoreVariant = 'classic' | 'slim' | 'native';
 
+/** Only a proven project default may defer its body. An explicit selection can use the same ID. */
+export function selectNativeSkillContext(input: {
+  skillBody?: string | undefined;
+  skillDir?: string | null | undefined;
+  sessionMode?: ChatSessionMode | undefined;
+  projectSkillId?: string | null | undefined;
+  requestedSkillId?: string | null | undefined;
+  skillIdSource?: 'project' | undefined;
+  mentionedSkillIds?: readonly string[] | null | undefined;
+  canStage: boolean;
+  hasSnapshot: boolean;
+}): Pick<ComposeInput, 'skillBody' | 'inheritedSkillEntry'> {
+  const inherited = input.requestedSkillId == null
+    || (input.skillIdSource === 'project' && input.projectSkillId === input.requestedSkillId);
+  if (inherited && input.canStage && !input.hasSnapshot && input.projectSkillId && input.skillDir
+    && !input.mentionedSkillIds?.length
+    && (input.sessionMode === 'chat' || input.sessionMode === 'plan')) {
+    return { inheritedSkillEntry: `.od-skills/${skillCwdAliasSegment(input.skillDir)}/SKILL.md` };
+  }
+  return { skillBody: input.skillBody };
+}
+
 export function resolvePromptCoreVariant(value: string | undefined): PromptCoreVariant {
   if (value === 'classic' || value === 'slim') return value;
   return 'native';
@@ -688,6 +719,7 @@ export interface ComposeInput {
   agentId?: string | null | undefined;
   streamFormat?: string | undefined;
   skillBody?: string | undefined;
+  inheritedSkillEntry?: string | undefined;
   skillName?: string | undefined;
   skillMode?:
     | 'prototype'
@@ -801,8 +833,7 @@ export interface ComposeInput {
   // UI locale selected by the client. User-visible generated form copy
   // must follow this locale even when the user's initial prompt is brief.
   locale?: string | undefined;
-  // Retained only for wire compatibility with older clients and persisted
-  // conversations. Prompt composition deliberately ignores this field.
+  // Native HTML authoring guidance applies in design sessions.
   sessionMode?: ChatSessionMode | undefined;
   // Run-scoped media policy. Defaults to enabled when omitted so existing
   // local OD behavior keeps the same media prompt contract.
@@ -838,6 +869,8 @@ export interface ComposeInput {
 export function composeSystemPrompt({
   odNextStrategyRecipe,
   htmlPrototypePages,
+  sessionMode,
+  inheritedSkillEntry,
   agentId,
   skillBody,
   skillName,
@@ -900,7 +933,7 @@ export function composeSystemPrompt({
   if (promptCoreVariant === 'native') {
     const activeSkillBody = skillBody?.trim();
     const skillPrompt = activeSkillBody
-      ? `## Active skill${skillName ? ` — ${skillName}` : ''}\n\nFollow this skill for the current request.\n\n${activeSkillBody}`
+      ? `## Active skill${skillName ? ` — ${skillName}` : ''}\n\nUse this skill for the requested outcome. On follow-ups, resume from the existing artifact and completed steps. Follow the requirements and checks that apply to the change, including mandatory Skill decisions.\n\n${activeSkillBody}`
       : '';
     const uiLocale = locale?.trim();
     const interfaceLanguage = uiLocale?.toLowerCase() === 'zh-cn'
@@ -912,7 +945,15 @@ export function composeSystemPrompt({
     const runGuidance = streamFormat && streamFormat !== 'plain'
       ? NATIVE_RUN_GUIDANCE
       : '';
-    return [replyLanguage, runGuidance, skillPrompt, htmlPrototypePages ? HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE : '']
+    return [
+      replyLanguage,
+      'Answer questions and analysis requests directly, using focused read-only inspection when needed. For a requested deliverable, reuse confirmed choices and existing work. If a decision is required, read only what informs it before asking, then wait before dependent work. Verify the requested outcome and finish when its acceptance checks pass.',
+      runGuidance,
+      STRUCTURED_CLARIFICATION_PROMPT,
+      inheritedSkillEntry ? `## Project skill${skillName ? ` — ${skillName}` : ''}\n\nRead ${JSON.stringify(inheritedSkillEntry)} if the answer or plan depends on this skill. For a requested deliverable that uses it, read the entry before acting and follow its requirements.` : skillPrompt,
+      htmlPrototypePages && (sessionMode === undefined || sessionMode === 'design')
+        ? HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE : '',
+    ]
       .filter(Boolean).join('\n\n');
   }
 
@@ -1324,7 +1365,7 @@ export function composeSystemPrompt({
   // originating assistant message, and answers return as the next user message.
   // Applies to every agent — question-form is UI-parsed markup, not a tool.
   if (!isSlimCharterHead) parts.push(
-    "\n\n---\n\n## Structured clarification on any turn\n\nWhen clarification is materially necessary and the answer benefits from structured input, emit a `<question-form>` block instead of writing a bulleted list of options in markdown. The host renders it inline in the originating assistant message; a markdown list renders as plain text and forces the user to type a reply. Use the richest appropriate web form controls (`radio`, `checkbox`, `select`, `text`, `textarea`, `number`, `range`, `date`, `time`, `datetime-local`, `color`, `url`, `email`, `tel`, `file`, `switch`, or `direction-cards`). When the clarification needs reference images, source docs, screenshots, or other user files, combine a `type: \"file\"` question with the text/options in the same form; selected files are uploaded into Design Files and submitted as attached/context files on the answer turn. For every finite-choice question, keep user control by leaving `allowCustom` unset or setting it to `true`, and add localized `customLabel` / `customPlaceholder` when useful. Use free-form prose questions only when a form would add no structure. Do NOT also duplicate the form's questions as markdown text alongside it.\n\n`<question-form>` is assistant text for the HiDesign UI, not a native tool call. If you need to clarify direction, emit the complete `<question-form>...</question-form>` block directly in the assistant message before any TodoWrite, file write/edit, Bash, or other native tool call. Do not stop after an introductory sentence such as \"先确认一下方向：\"; the same message must include the full form.",
+    '\n\n---\n\n', STRUCTURED_CLARIFICATION_PROMPT,
   );
 
   // Pinned LAST so recency bias reinforces the role-marker prohibition.
@@ -1352,7 +1393,7 @@ export function composeSystemPrompt({
 
 const NATIVE_RUN_GUIDANCE = `## User-facing updates
 
-Share a brief progress update only for a decision, milestone, or blocker that matters to the user. Do not narrate routine reads, edits, commands, or checks step by step. Keep the final reply focused on the result, relevant verification, and any remaining issues.
+For substantial multi-step work, send one short user-facing update before starting tools that states the goal and your first step. If you need clarification first, ask directly. When you change phases, verify a meaningful milestone, or hit a blocker that can affect delivery, send another short update with the new information. Simple requests can go straight to the answer. Do not narrate routine reads, edits, commands, or checks step by step. Keep the final reply focused on the result, relevant verification, and any remaining issues.
 
 ## Task list state
 
@@ -1473,6 +1514,16 @@ function renderMetadataBlock(
     lines.push(
       '- **responsive web contract**: `responsive` means one web product experience that adapts across modern browser/device ranges, not only legacy desktop/tablet/mobile buckets. It is not an iOS app, Android app, or native tablet app target. Show responsive behavior through real product layout changes; do not render viewport labels as user-facing product content. Cover 2025–2026 breakpoints: mobile compact 360px, mobile standard 390–430px, foldable/small tablet 600–744px, tablet portrait 768–834px, tablet landscape/large tablet 1024–1180px, laptop 1280–1366px, desktop 1440–1536px, and wide 1920px. Use fluid `clamp()` scales, container queries where useful, and explicit layout changes at semantic thresholds. Verify no horizontal scroll at 360px, 390px, 430px, 600px, 768px, 820px, 1024px, 1366px, 1440px, and 1920px unless the brief explicitly asks for a pan/board canvas.',
     );
+  }
+  if (metadata.framework === 'vue' && metadata.vueArtifactCheck?.status === 'confirmed') {
+    lines.push(`- **framework**: vue`);
+    lines.push(
+      '- **Vue artifact boundary**: build outputs and cloud-syncable deliverables belong inside directories named `dist`, `build`, `output`, or `.output`, at any depth below the task directory. HDW/Vela transfer uses only those subtrees and preserves their task-relative paths; never place required deliverables outside them.',
+    );
+  } else if (metadata.vueArtifactCheck?.status === 'not-applicable') {
+    lines.push('- **framework**: not Vue');
+  } else if (metadata.vueArtifactCheck?.status) {
+    lines.push(`- **vueArtifactCheck**: ${metadata.vueArtifactCheck.status}`);
   }
   if (!factsOnly && (metadata.platformTargets?.length ?? 0) > 1) {
     lines.push(

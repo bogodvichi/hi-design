@@ -109,6 +109,7 @@ import { isDeepSeekV4FlashCampaignModel } from '../campaigns/deepseek-v4-flash';
 import { useDeepSeekV4FlashCampaignVisibility } from '../campaigns/use-deepseek-v4-flash-campaign';
 
 interface Props {
+  agentsLoading?: boolean;
   onExecutionSelectionChange?: (value: ConversationExecutionSelection) => void;
   config: AppConfig;
   agents: AgentInfo[];
@@ -1811,7 +1812,7 @@ function LegacyInlineModelSwitcher({
                       }}
                     >
                       {amrStatusIconName ? (
-                        <Icon name={amrStatusIconName} size={13} />
+                        <Icon name={amrStatusIconName} size={14} />
                       ) : null}
                       {amrActionLabel}
                     </button>
@@ -1907,7 +1908,7 @@ function LegacyInlineModelSwitcher({
               onOpenSettings?.('execution');
             }}
           >
-            <Icon name="settings" size={13} />
+            <Icon name="settings" size={14} />
             <span>{t('inlineSwitcher.openFullSettings')}</span>
           </button>
         </div>
@@ -1918,6 +1919,6 @@ function LegacyInlineModelSwitcher({
 
 export function InlineModelSwitcher(props: Props) {
   return props.onExecutionSelectionChange
-    ? <UnifiedModelPicker config={props.config} agents={props.agents} onChange={props.onExecutionSelectionChange} onOpenSettings={() => props.onOpenSettings('execution')} />
+    ? <UnifiedModelPicker config={props.config} agents={props.agents} agentsLoading={props.agentsLoading} onChange={props.onExecutionSelectionChange} onOpenSettings={() => props.onOpenSettings('execution')} />
     : <LegacyInlineModelSwitcher {...props} />;
 }

@@ -44,10 +44,11 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
-  padding: 9px 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  background: var(--bg-panel);
-  box-shadow: 0 1px 0 color-mix(in srgb, var(--border) 45%, transparent);
+  flex-shrink: 0;
+  padding-block: 8px;
+  padding-inline: var(--workspace-toolbar-start-inset, 14px) var(--workspace-toolbar-end-inset, 12px);
+  border-bottom: 1px solid var(--content-divider);
+  background: var(--bg);
   z-index: 500;
 }
 .db-nav,
@@ -100,12 +101,15 @@
   opacity: 1;
   transform: translate(-50%, 0);
 }
-.db-icon-btn {
+.db-chrome .db-icon-btn {
+  box-sizing: border-box;
   width: 32px;
   height: 32px;
+  min-width: 32px;
+  min-height: 32px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-muted);
   display: inline-flex;
@@ -114,27 +118,30 @@
   cursor: pointer;
   transition:
     background 130ms cubic-bezier(0.23, 1, 0.32, 1),
-    color 130ms cubic-bezier(0.23, 1, 0.32, 1),
-    transform 130ms cubic-bezier(0.23, 1, 0.32, 1);
+    color 130ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.db-icon-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--bg-subtle) 72%, transparent);
+.db-chrome .db-icon-btn > svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.db-chrome .db-icon-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--bg-subtle);
   color: var(--text);
 }
-.db-icon-btn.is-active {
-  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+.db-chrome .db-icon-btn.is-active:not(:disabled) {
   background: var(--accent-tint);
-  color: var(--accent-strong);
+  color: var(--text-strong);
 }
-.db-icon-btn:active:not(:disabled) {
-  transform: scale(0.93);
-}
-.db-icon-btn:disabled {
+.db-chrome .db-icon-btn:disabled {
+  border-color: transparent;
+  background: transparent;
   cursor: default;
   opacity: 0.34;
 }
-.db-icon-btn:focus-visible {
-  outline: 2px solid var(--accent);
+.db-chrome .db-icon-btn:focus-visible {
+  outline: 2px solid var(--text-soft);
   outline-offset: 2px;
 }
 .db-icon-btn.is-spinning svg {
@@ -146,7 +153,8 @@
 /* ---- Address omnibox ----------------------------------------------------- */
 .db-address-form {
   position: relative;
-  height: 38px;
+  box-sizing: border-box;
+  height: 30px;
   /* Flex child of .db-chrome: grow to the cap, then let the auto margins
      split the leftover equally so the form stays centered between the two
      icon clusters with identical spacing on both sides. */
@@ -161,8 +169,8 @@
   color: var(--text-muted);
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 0 12px;
+  gap: 7px;
+  padding: 0 10px 0 6px;
   overflow: visible;
   transition:
     background 150ms cubic-bezier(0.23, 1, 0.32, 1),
@@ -196,8 +204,8 @@
   object-fit: contain;
 }
 .db-address-site-icon {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
 }
 .db-address-field {
   flex: 1 1 auto;
@@ -747,9 +755,6 @@
     min-width: 150px;
     max-width: 560px;
   }
-  .db-action-save {
-    display: none;
-  }
   .db-address-title {
     display: none;
   }
@@ -775,7 +780,7 @@
     gap: 4px;
   }
   .db-address-form {
-    min-width: 88px;
+    min-width: 0;
     max-width: none;
   }
   .db-nav {
@@ -790,14 +795,6 @@
   .db-action-comment,
   .db-action-tune {
     display: none;
-  }
-  .db-icon-btn {
-    width: 30px;
-    height: 30px;
-  }
-  .db-address-form {
-    height: 34px;
-    padding-inline: 9px;
   }
 }
 /* ---- Reference-board start page ------------------------------------------ */
@@ -1165,18 +1162,8 @@
 }
 
 @media (max-width: 720px) {
-  .db-chrome {
-    flex-direction: column;
-    align-items: stretch;
-  }
   .db-address-form {
     min-width: 0;
-    max-width: none;
-    margin-inline: 0;
-  }
-  .db-nav,
-  .db-actions {
-    justify-content: flex-start;
   }
   .db-start-hero {
     grid-template-columns: minmax(0, 1fr);

@@ -24,6 +24,8 @@ export { VisualChoiceGroup } from './visual-choice-group';
 export type { VisualChoiceGroupProps, VisualChoiceOption } from './visual-choice-group';
 export { NativeScrollbars, OverlayScrollbars } from './overlay-scrollbars';
 export { PreviewOverlayStyles, PREVIEW_OVERLAY_BUTTON_CSS } from './preview-overlay-styles';
+export { renderPreviewArchive } from './preview-navigation';
+export type { PreviewArchiveNavigation } from './preview-navigation';
 export { installNativeScrollbars, buildNativeScrollbarsScript, installOverlayScrollbars, buildOverlayScrollbarsScript } from './overlay-scrollbars-runtime';
 export { Input, Select, Textarea } from './form-controls';
 export type { InputProps, SelectProps, TextareaProps } from './form-controls';

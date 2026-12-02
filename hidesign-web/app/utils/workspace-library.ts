@@ -1,20 +1,27 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { posix } from 'node:path';
 import type { Knex } from 'knex';
 import type { Application, Context } from 'egg';
-import { extractWorkspaceLibraryText } from './workspace-library-text.ts';
+import { extractWorkspaceLibraryText, workspaceLibraryCanIndex } from './workspace-library-text.ts';
+import { WorkspaceTaskFileUnavailableError, workspaceTaskFileCatalog, type ResolvedWorkspaceTaskFile, type TaskRow, type WorkspaceTaskFileBinding } from './workspace-task-files.ts';
+import { validOverviewPath } from '../../../packages/contracts/src/api/workspace-overview.ts';
 import {
   WORKSPACE_LIBRARY_MAX_BYTES, WORKSPACE_LIBRARY_REVISION_MAX_CHARS, formatWorkspaceLibraryRevisionTime, validWorkspaceLibraryName, workspaceLibraryKind, workspaceLibraryRenameName,
   type WorkspaceLibraryBatchResponse, type WorkspaceLibraryMaterial, type WorkspaceLibraryOperation,
-  type WorkspaceLibraryErrorCode, type WorkspaceLibraryRevisionResponse,
+  type WorkspaceLibraryErrorCode, type WorkspaceLibraryRevisionResponse, type WorkspaceLibraryTaskFile,
 } from '../../../packages/contracts/src/api/workspace-library.ts';
 
 const require = createRequire(import.meta.url);
 const { createKnex } = require('./knex.js');
+const { getSharedSpaceTeamId } = require('./ids.js');
 const blobStore = require('./blob-store.js');
 export const WORKSPACE_LIBRARY_RESOURCE_KIND = 'workspace_library';
 export interface LibraryActor { workspace_member_id: string; role: string; username: string; displayname?: string }
-interface StoredMaterial extends Omit<WorkspaceLibraryMaterial, 'permissions'> { text?: string }
+interface StoredMaterial extends Omit<WorkspaceLibraryMaterial, 'permissions' | 'taskFile'> {
+  text?: string;
+  taskFile?: WorkspaceLibraryTaskFile & WorkspaceTaskFileBinding;
+}
 interface ResourceRow { id: string; metadata: StoredMaterial | string }
 export interface LibraryUpload { bytes: Buffer; mime: string }
 export class WorkspaceLibraryError extends Error {
@@ -33,9 +40,17 @@ function permissions(item: StoredMaterial, actor: LibraryActor) {
   const edit = writable(actor) && !item.pinned && (item.ownerId === actor.workspace_member_id || ['owner', 'admin'].includes(actor.role));
   return { download: writable(actor), reference: writable(actor), rename: edit, delete: edit, move: writable(actor) && !item.pinned };
 }
-function publicMaterial(item: StoredMaterial, actor: LibraryActor, query = ''): WorkspaceLibraryMaterial {
-  const { text, ...details } = item;
-  return { ...details, matchesQuery: !query || [item.name, text, item.url].some(value => value?.toLocaleLowerCase().includes(query)), permissions: permissions(item, actor) };
+function publicMaterial(item: StoredMaterial, actor: LibraryActor, query = '', source?: ResolvedWorkspaceTaskFile): WorkspaceLibraryMaterial {
+  const { text, taskFile, ...details } = item;
+  const allowed = permissions(item, actor);
+  return {
+    ...details,
+    ...(taskFile && { taskFile: { taskId: taskFile.taskId, path: source?.file.path ?? taskFile.path,
+      ...(source ? { updatedAt: source.updated ? source.updatedAt : undefined } : { unavailable: true as const }) } }),
+    ...(source && { digest: (source.preparedHtml ?? source.file).digest, size: (source.preparedHtml ?? source.file).size }),
+    matchesQuery: !query || [item.name, text, item.url].some(value => value?.toLocaleLowerCase().includes(query)),
+    permissions: taskFile && !source ? { ...allowed, download: false, reference: false } : allowed,
+  };
 }
 export async function initializeWorkspaceLibrary(k: Knex, workspaceId: string, actor: LibraryActor, now = new Date()) {
   const id = revisionId(workspaceId);
@@ -48,23 +63,86 @@ export async function initializeWorkspaceLibrary(k: Knex, workspaceId: string, a
 export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
   const rows = (db: Knex, workspaceId: string) => db('resources').where({ workspace_id: workspaceId, kind: WORKSPACE_LIBRARY_RESOURCE_KIND }).whereNull('deleted_at');
   async function stored(db: Knex, workspaceId: string): Promise<StoredMaterial[]> { return (await rows(db, workspaceId).select('id', 'metadata')).map(metadata); }
-  async function list(workspaceId: string, actor: LibraryActor, query = '') { return (await stored(k, workspaceId)).map(item => publicMaterial(item, actor, query.trim().toLocaleLowerCase())); }
+  function sourceCatalog(workspaceId: string, sources: WorkspaceLibraryTaskFile[]) {
+    const catalog = workspaceTaskFileCatalog(k, workspaceId, blobs.readBlob);
+    const taskIds = [...new Set(sources.map(source => source.taskId))];
+    const heads = new Map<string, ReturnType<typeof catalog.head>>();
+    let tasks: Promise<TaskRow[]> | undefined;
+    async function publishedTask(taskId: string) {
+      tasks ??= Promise.resolve(catalog.tasks.whereIn('t.project_id', taskIds));
+      const task = (await tasks).find(candidate => candidate.project_id === taskId);
+      if (!task) return;
+      let published = heads.get(taskId);
+      if (!published) { published = catalog.head(task); heads.set(taskId, published); }
+      const head = await published;
+      if (head) return { task, head };
+    }
+    return {
+      async bind(source: WorkspaceLibraryTaskFile) {
+        const entry = await publishedTask(source.taskId);
+        if (!entry) return;
+        const file = (await catalog.entries(entry.head)).find(file => file.path === source.path);
+        if (!file) return;
+        return { binding: { taskId: source.taskId, path: file.path, resourceId: entry.task.resource_id, version: entry.head.version }, size: file.size };
+      },
+      async resolve(source: StoredMaterial['taskFile']) {
+        if (!source) return;
+        const entry = await publishedTask(source.taskId);
+        if (entry?.task.resource_id !== source.resourceId) return;
+        try { return await catalog.resolve(entry.task, source, entry.head); }
+        catch (error) {
+          if (!(error instanceof WorkspaceTaskFileUnavailableError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      },
+    };
+  }
+  async function list(workspaceId: string, actor: LibraryActor, query = '') {
+    const items = await stored(k, workspaceId);
+    const term = query.trim().toLocaleLowerCase();
+    const sources = items.flatMap(item => item.taskFile ? [item.taskFile] : []);
+    const catalog = sources.length ? sourceCatalog(workspaceId, sources) : null;
+    const resolved = await Promise.all(items.map(item => catalog?.resolve(item.taskFile)));
+    const materials: WorkspaceLibraryMaterial[] = [];
+    for (const [index, item] of items.entries()) {
+      const source = resolved[index];
+      const material = publicMaterial(item, actor, term, source);
+      if (term && source && !material.matchesQuery && source.file.size <= WORKSPACE_LIBRARY_MAX_BYTES && workspaceLibraryCanIndex(source.file.path)) {
+        try {
+          const indexed = await extractWorkspaceLibraryText(source.file.path, await blobs.readBlob(source.file.digest));
+          material.matchesQuery = Boolean(indexed.text?.toLocaleLowerCase().includes(term));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+      materials.push(material);
+    }
+    return materials;
+  }
   async function content(workspaceId: string, id: string, actor: LibraryActor, download: boolean) {
     const row = await rows(k, workspaceId).where({ id }).first();
     if (!row) issue('NOT_FOUND', 404);
     const item = metadata(row);
     if (download && !permissions(item, actor).download) issue('FORBIDDEN', 403);
     if (item.kind === 'folder') issue('INVALID_REQUEST');
+    if (item.taskFile) {
+      const source = await sourceCatalog(workspaceId, [item.taskFile]).resolve(item.taskFile);
+      if (!source) issue('SOURCE_UNAVAILABLE', 404);
+      const bytes = await blobs.readBlob((source.preparedHtml ?? source.file).digest);
+      return { item: publicMaterial(item, actor, '', source), bytes };
+    }
     const bytes = item.digest ? await blobs.readBlob(item.digest) : Buffer.from(item.pinned ? revisionDisplayText(item.text ?? '') : item.text ?? item.url ?? '');
     return { item: publicMaterial(item, actor), bytes };
   }
-  async function batch(workspaceId: string, actor: LibraryActor, operations: WorkspaceLibraryOperation[], files: Map<string, LibraryUpload> = new Map()): Promise<WorkspaceLibraryBatchResponse> {
+  async function batch(workspaceId: string, actor: LibraryActor, operations: WorkspaceLibraryOperation[], files: Map<string, LibraryUpload> = new Map(), query = ''): Promise<WorkspaceLibraryBatchResponse> {
     if (!writable(actor)) issue('FORBIDDEN', 403);
     if (!Array.isArray(operations) || operations.some(operation => !operation || !['create', 'rename', 'move', 'delete'].includes(operation.action))) issue('INVALID_REQUEST');
     const total = [...files.values()].reduce((sum, file) => sum + file.bytes.length, 0)
       + operations.reduce((sum, operation) => sum + (operation.action === 'create' && !operation.fileKey && typeof operation.text === 'string' ? Buffer.byteLength(operation.text) : 0), 0);
     if (total > WORKSPACE_LIBRARY_MAX_BYTES) issue('SIZE_LIMIT', 413);
     const results: WorkspaceLibraryBatchResponse['results'] = [];
+    const sources = operations.flatMap(operation => operation.action === 'create' && operation.kind === 'reference' && validTaskFile(operation.taskFile) ? [operation.taskFile] : []);
+    const team = workspaceId !== getSharedSpaceTeamId();
+    const catalog = team && sources.length ? sourceCatalog(workspaceId, sources) : null;
     for (const operation of operations) {
       const id = typeof operation?.id === 'string' ? operation.id : '';
       try {
@@ -74,6 +152,13 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
         const bytes = file?.bytes ?? Buffer.from(operation.action === 'create' ? operation.text ?? '' : '');
         // Parsing Office/PDF content must not hold the project's database lock.
         const index = operation.action === 'create' && operation.kind === 'file' && validWorkspaceLibraryName(operation.name) ? await extractWorkspaceLibraryText(operation.name, bytes) : {};
+        const taskFile = operation.action === 'create' && operation.kind === 'reference' ? operation.taskFile : undefined;
+        if (operation.action === 'create' && operation.kind === 'reference') {
+          if (!team) issue('FORBIDDEN', 403);
+          if (!validTaskFile(taskFile) || operation.text !== undefined || operation.url !== undefined || operation.fileKey !== undefined
+            || operation.name !== posix.basename(taskFile.path)) issue('INVALID_REQUEST');
+        }
+        const source = taskFile ? await catalog!.bind(taskFile) : undefined;
         await k.transaction(async trx => {
           // Serialize sibling-name and tree validation across workers, not only browser tabs.
           await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`workspace-library:${workspaceId}`]);
@@ -88,7 +173,7 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
           };
           let item: StoredMaterial;
           if (operation.action === 'create') {
-            if (!['folder', 'file', 'link'].includes(operation.kind)) issue('INVALID_REQUEST');
+            if (!['folder', 'file', 'link', 'reference'].includes(operation.kind)) issue('INVALID_REQUEST');
             parent(operation.parentId);
             name(operation.name, operation.parentId, existing?.id);
             let url: string | undefined;
@@ -99,11 +184,13 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
             const digest = operation.kind === 'file' ? createHash('sha256').update(bytes).digest('hex') : undefined;
             if (existing) {
               if (existing.pinned) issue('FORBIDDEN', 403);
-              if (existing.ownerId !== actor.workspace_member_id || existing.name !== operation.name.trim() || existing.parentId !== operation.parentId || existing.digest !== digest || existing.url !== url) issue('DUPLICATE_NAME', 409);
+              if (existing.ownerId !== actor.workspace_member_id || existing.name !== operation.name.trim() || existing.parentId !== operation.parentId || existing.digest !== digest || existing.url !== url
+                || existing.taskFile?.taskId !== taskFile?.taskId || existing.taskFile?.path !== taskFile?.path) issue('DUPLICATE_NAME', 409);
               return; // Retry of the same successful create never overwrites content.
             }
+            if (taskFile && !source) issue('SOURCE_UNAVAILABLE', 409);
             if (await trx('resources').where({ id }).first()) issue('DUPLICATE_NAME', 409);
-            item = { id, workspaceId, parentId: operation.parentId, name: operation.name.trim(), kind: operation.kind === 'folder' ? 'folder' : operation.kind === 'link' ? 'website' : workspaceLibraryKind(operation.name), ownerId: actor.workspace_member_id, updatedBy: actor.displayname || actor.username, updatedAt: Date.now(), size: operation.kind === 'file' ? bytes.length : 0, mime: file?.mime || 'text/plain', digest, url, ...index };
+            item = { id, workspaceId, parentId: operation.parentId, name: operation.name.trim(), kind: operation.kind === 'folder' ? 'folder' : operation.kind === 'link' ? 'website' : workspaceLibraryKind(operation.name), ownerId: actor.workspace_member_id, updatedBy: actor.displayname || actor.username, updatedAt: Date.now(), size: source?.size ?? (operation.kind === 'file' ? bytes.length : 0), mime: source ? undefined : file?.mime || 'text/plain', digest, url, taskFile: source?.binding, ...index };
             if (digest) {
               await blobs.writeBlob(digest, bytes);
               await trx('blobs').insert({ digest, size: bytes.length, storage_path: `blob/${digest}` }).onConflict('digest').ignore();
@@ -142,7 +229,7 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
         results.push({ id, ok: true });
       } catch (error) { results.push({ id, ok: false, error: error instanceof WorkspaceLibraryError ? error.code : 'UNAVAILABLE' }); }
     }
-    return { results, items: await list(workspaceId, actor) };
+    return { results, items: await list(workspaceId, actor, query) };
   }
   async function appendRevision(workspaceId: string, actor: LibraryActor, content: unknown): Promise<WorkspaceLibraryRevisionResponse> {
     if (!writable(actor)) issue('FORBIDDEN', 403);
@@ -166,7 +253,19 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
       return { item: publicMaterial(item, actor) };
     });
   }
-  return { list, batch, content, appendRevision };
+  async function preview(workspaceId: string, id: string, actor: LibraryActor) {
+    const row = await rows(k, workspaceId).where({ id }).first();
+    if (!row) issue('NOT_FOUND', 404);
+    const item = metadata(row);
+    if (!item.taskFile) return { text: item.text, indexStatus: item.indexStatus };
+    const latest = await content(workspaceId, id, actor, false);
+    return extractWorkspaceLibraryText(latest.item.taskFile!.path, latest.bytes);
+  }
+  return { list, batch, content, appendRevision, preview };
+}
+
+function validTaskFile(value: WorkspaceLibraryTaskFile | undefined): value is WorkspaceLibraryTaskFile {
+  return Boolean(value && typeof value.taskId === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(value.taskId) && validOverviewPath(value.path));
 }
 
 export async function readWorkspaceLibraryBatch(ctx: Context) {
@@ -208,12 +307,12 @@ export function registerWorkspaceLibraryRoutes(app: Application, access: (domain
     }
   };
   app.router.get(prefix, access('workspaceLibrary', 'list'), handle(async (ctx, actor) => {
+    ctx.set('Cache-Control', 'no-store');
     ctx.body = { items: await service().list(ctx.params.workspaceId, actor, String(ctx.query.q || '')) };
   }));
   app.router.post(`${prefix}/batch`, access('workspaceLibrary', 'write'), handle(async (ctx, actor) => {
     const { operations, files } = await readWorkspaceLibraryBatch(ctx);
-    const result = await service().batch(ctx.params.workspaceId, actor, operations, files);
-    ctx.body = { ...result, items: await service().list(ctx.params.workspaceId, actor, String(ctx.query.q || '')) };
+    ctx.body = await service().batch(ctx.params.workspaceId, actor, operations, files, String(ctx.query.q || ''));
   }));
   app.router.post(`${prefix}/revisions`, access('workspaceLibrary', 'write'), handle(async (ctx, actor) => {
     ctx.body = await service().appendRevision(ctx.params.workspaceId, actor, ctx.request.body?.content);
@@ -224,18 +323,18 @@ export function registerWorkspaceLibraryRoutes(app: Application, access: (domain
     ctx.set('Cache-Control', 'no-store');
     ctx.set('X-Content-Type-Options', 'nosniff');
     ctx.set('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:");
-    ctx.set('Content-Type', item.mime || 'application/octet-stream');
+    if (item.taskFile) ctx.type = posix.extname(item.taskFile.path).toLowerCase() || 'application/octet-stream';
+    else ctx.set('Content-Type', item.mime || 'application/octet-stream');
     ctx.set('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(item.name)}`);
     ctx.body = bytes;
   }));
   app.router.get(`${prefix}/:itemId/reference`, access('workspaceLibrary', 'preview'), handle(async (ctx, actor) => {
     const { item, bytes } = await service().content(ctx.params.workspaceId, ctx.params.itemId, actor, true);
+    ctx.set('Cache-Control', 'no-store');
     ctx.body = { item, contentBase64: bytes.toString('base64') };
   }));
   app.router.get(`${prefix}/:itemId/preview`, access('workspaceLibrary', 'preview'), handle(async (ctx, actor) => {
-    const row = await createKnex(app.config.db)('resources').where({ id: ctx.params.itemId, workspace_id: ctx.params.workspaceId, kind: WORKSPACE_LIBRARY_RESOURCE_KIND }).whereNull('deleted_at').first();
-    if (!row) issue('NOT_FOUND', 404);
-    const item = metadata(row);
+    const item = await service().preview(ctx.params.workspaceId, ctx.params.itemId, actor);
     if (item.text === undefined) { ctx.status = 415; ctx.body = { error: 'PREVIEW_UNAVAILABLE', indexStatus: item.indexStatus }; return; }
     ctx.set('Cache-Control', 'no-store');
     ctx.body = { text: item.text };

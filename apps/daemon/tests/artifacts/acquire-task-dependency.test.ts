@@ -318,7 +318,8 @@ it('prevents reads, streams and writes to uncommitted runtime files, including f
   const f = await fixture();
   await mkdir(path.join(f.cwd, '.od-resources/pending'), { recursive: true });
   await writeFile(path.join(f.cwd, '.od-resources/pending/runtime.js'), 'Not committed');
-  await symlink(path.join(f.cwd, '.od-resources/pending'), path.join(f.cwd, 'alias'));
+  await symlink(path.join(f.cwd, '.od-resources/pending'), path.join(f.cwd, 'alias'),
+    process.platform === 'win32' ? 'junction' : 'dir');
   for (const filename of ['.od-resources/pending/runtime.js', 'alias/runtime.js']) {
     await expect(readProjectFile(f.root, 'task', filename)).rejects.toMatchObject({ code: 'DEPENDENCY_NOT_BOUND' });
     await expect(resolveProjectFilePath(f.root, 'task', filename)).rejects.toMatchObject({ code: 'DEPENDENCY_NOT_BOUND' });

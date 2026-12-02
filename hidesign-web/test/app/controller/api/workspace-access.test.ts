@@ -94,11 +94,33 @@ test('share review binds the task to the link and checks the browser OA member',
   assert.equal(missing.ctx.status, 404);
 });
 
-function reviewController(verifyReviewPassword = async (_username: string, _password: string) => false) {
+test('a share for a moved task remains readable with review disabled', async () => {
+  const f = fixture({
+    share_links: [{ token: 'previous', id: 'link', workspace_id: 'from', project_id: 'task',
+      resource_id: 'previous-resource', html_digest: 'snapshot' }],
+    team_projects: [{ workspace_id: 'to', project_id: 'task', resource_id: 'current-resource' }],
+    resources: [{ id: 'previous-resource', workspace_id: 'from', deleted_at: '2026-11-30' },
+      { id: 'current-resource', workspace_id: 'to' }],
+  });
+  const params = { token: 'previous' };
+  const responseMethods = { get: () => 'same-origin', is: () => true, set() {} };
+  const read = await f.call('shareReview', 'read', { ...responseMethods, params });
+  assert.equal(read.invoked, true);
+  assert.equal(read.ctx.state.reviewReadOnly, true);
+  const write = await f.call('shareReview', 'write', { ...responseMethods, params, method: 'POST' });
+  assert.equal(write.invoked, false);
+  assert.equal(write.ctx.status, 403);
+  assert.equal(write.ctx.body.error, 'SHARE_REVIEW_READ_ONLY');
+});
+
+function reviewController(
+  verifyReviewPassword = async (_username: string, _password: string) => false,
+  accountLoginFlag: string | null = 'true',
+) {
   const controllerModule = { exports: {} as any };
   runInNewContext(readFileSync(new URL('app/controller/api/comment.js', root), 'utf8'), {
     module: controllerModule, Buffer,
-    process: { env: { HDW_SHARE_REVIEW_SECRET: 'test-secret'.repeat(4), HDW_SHARE_ACCOUNT_LOGIN_ENABLED: 'true' } },
+    process: { env: { HDW_SHARE_REVIEW_SECRET: 'test-secret'.repeat(4), HDW_SHARE_ACCOUNT_LOGIN_ENABLED: accountLoginFlag } },
     require(id: string) {
       if (id === 'egg') return { Controller: class {} };
       if (id === 'node:crypto') return require(id);
@@ -108,46 +130,167 @@ function reviewController(verifyReviewPassword = async (_username: string, _pass
       if (id === './share_link') return { readPreviewData: () => ({
         files: [{ filePath: 'index.html' }], comments: [{ id: 'removed' }],
       }) };
+      if (id === '../../../../packages/contracts/src/api/comments.ts') {
+        return require(fileURLToPath(new URL('../packages/contracts/src/api/comments.ts', root)));
+      }
       throw new Error(id);
     },
   });
-  return new controllerModule.exports();
+  const controller = new controllerModule.exports();
+  controller.reviewAvatar = async (username?: string) => username === 'alice' ? '/hdw/api/community/avatar/alice' : null;
+  return controller;
 }
 
-test('in-page account login exchanges verified credentials for a scoped review cookie', async () => {
+test('an account outside the workspace can sign in and comment through a scoped share', async () => {
   const controller = reviewController(async (username, password) => {
     assert.equal(username, 'alice');
     assert.equal(password, 'test-password');
     return true;
   });
-  const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
-  let cookie = '';
-  controller.ctx = {
-    method: 'POST', params: {}, ip: '127.0.0.1',
-    state: { reviewLink: link, findReviewActor: async (username: string) => username === 'alice' },
+  const link = { token: 'share', id: 'link-1', workspace_id: 'team', project_id: 'task',
+    resource_id: 'resource', html_digest: 'digest' };
+  const f = fixture({
+    share_links: [link],
+    team_projects: [{ workspace_id: 'team', project_id: 'task', resource_id: 'resource' }],
+    resources: [{ id: 'resource', workspace_id: 'team', owner_member_id: 'owner', kind: 'project' }],
+    workspace_members: [{ workspace_id: 'team', username: 'bob', workspace_member_id: 'owner', role: 'owner' }],
+  });
+  const { invoked, ctx } = await f.call('shareReview', 'write', {
+    method: 'POST', headers: {}, params: { token: link.token }, is: () => true, set() {},
+    get: (header: string) => header === 'sec-fetch-site' ? 'same-origin' : 'https://share.test',
     request: { body: { action: 'login', username: ' Alice ', password: 'test-password' } },
-    get: () => 'https://share.test',
-    cookies: { get: (name: string) => cookie.startsWith(name + '=') ? cookie.split(';')[0].slice(name.length + 1) : undefined },
-    append: (_name: string, value: string) => { cookie = value; },
-  };
+  });
+  assert.equal(invoked, true);
+  assert.equal(ctx.state.reviewActor, undefined);
+  const cookies = new Map<string, string>();
+  let accountCookie = '';
+  controller.ctx = Object.assign(ctx, {
+    ip: '127.0.0.1',
+    cookies: { get: (name: string) => cookies.get(name) },
+    append: (_name: string, value: string) => {
+      const [name, data] = value.split(';')[0].split('=');
+      if (name === 'hdw_review_account') accountCookie = value;
+      if (data) cookies.set(name, data);
+      else cookies.delete(name);
+    },
+    throw(status: number, message: string) { throw Object.assign(new Error(message), { status }); },
+  });
   await controller.review();
   assert.equal(controller.ctx.body.ok, true);
   assert.equal(controller.ctx.request.body.password, undefined);
-  assert.match(cookie, /HttpOnly; SameSite=Strict; Secure/);
+  assert.match(accountCookie, /HttpOnly; SameSite=Strict; Secure/);
   assert.equal(controller.reviewAccount(link), 'alice');
   assert.equal(controller.reviewAccount({ id: 'link-2' }), null);
+
+  const reviewerId = ids.getCollaboratorMemberId('alice');
+  ctx.request.body = { action: 'create', filePath: 'index.html', note: 'A review', position: { x: 10, y: 20 } };
+  controller.pushComment = async () => {
+    assert.equal(ctx.request.body.comment.memberId, reviewerId);
+    assert.equal(ctx.request.body.comment.username, 'alice');
+    ctx.body = { seq: 1 };
+  };
+  await controller.review();
+  assert.equal(ctx.body.seq, 1);
+
+  const desktop = await f.call('shareReview', 'desktop', { method: 'POST', params: { token: link.token }, set() {} });
+  assert.equal(desktop.invoked, true);
+  assert.equal(desktop.ctx.state.reviewActor.id, reviewerId);
+  assert.equal(desktop.ctx.state.reviewActor.canModerate, false);
+  const browser = await f.call('shareReview', 'read', { params: { token: link.token }, set() {} });
+  assert.equal(browser.ctx.state.reviewActor.id, reviewerId);
+  const owner = await ctx.state.findReviewActor('bob');
+  assert.equal(owner.id, 'owner');
+  assert.equal(owner.canModerate, true);
+
+  const privateTask = await f.call('teamProject', 'get', { params: { workspaceId: 'team', projectId: 'task' } });
+  assert.equal(privateTask.invoked, false);
+  assert.equal(privateTask.ctx.status, 403);
 });
 
-test('desktop handoff must return to the browser that requested it', async () => {
-  const controller = reviewController();
+test('local password login defaults to enabled only for the loopback development origin', async () => {
+  let validated = 0;
+  const controller = reviewController(async () => { validated++; return true; }, null);
+  controller.app = { config: { env: 'local' } };
+  const origin = 'http://127.0.0.1:7002';
+  const ctx = {
+    method: 'POST', params: {}, ip: '127.0.0.1', origin,
+    req: { socket: { remoteAddress: '127.0.0.1' } },
+    state: { reviewLink: { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' },
+      findReviewActor: async () => true },
+    request: { body: { action: 'login', username: 'alice', password: 'test-password' } },
+    get: () => origin,
+    append() {},
+    throw(status: number) { throw new Error(String(status)); },
+    body: { ok: false },
+  };
+  controller.ctx = ctx;
+  ctx.req.socket.remoteAddress = '192.0.2.10';
+  await assert.rejects(controller.review(), /503/);
+  assert.equal(validated, 0);
+  ctx.req.socket.remoteAddress = '127.0.0.1';
+  ctx.request.body.password = 'test-password';
+  await controller.review();
+  assert.equal(ctx.body.ok, true);
+  assert.equal(validated, 1);
+});
+
+for (const automatic of [false, true]) {
+  test(`desktop handoff binds the browser and overview reference (automatic=${automatic})`, async () => {
+    const controller = reviewController();
+    const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
+    const cookies = new Map<string, string>();
+    const ctx = {
+      method: 'POST', params: {}, query: { reference: 'original' }, request: { body: {} as Record<string, unknown> },
+      state: {
+        reviewLink: link, reviewActor: { username: 'alice' },
+        overviewReview: { projectId: 'task', filePath: 'index.html' },
+        findReviewActor: async (username: string) => username === 'alice',
+      },
+      get: () => 'https://share.test',
+      cookies: { get: (name: string) => cookies.get(name) },
+      append: (_name: string, value: string) => {
+        const [name, data] = value.split(';')[0].split('=');
+        if (data) cookies.set(name, data);
+        else cookies.delete(name);
+      },
+      throw(status: number) { throw new Error(String(status)); },
+      body: {} as Record<string, string>,
+    };
+    controller.ctx = ctx;
+    ctx.request.body = { action: 'desktopStart', automatic };
+    await controller.review();
+    const challengeCookie = automatic ? 'hdw_review_challenge_' + ctx.body.challenge : 'hdw_review_challenge';
+    ctx.request.body = { challenge: ctx.body.challenge };
+    await controller.reviewDesktop();
+    ctx.request.body = { action: 'desktopFinish', ticket: ctx.body.ticket, automatic };
+    const verifier = cookies.get(challengeCookie)!;
+    cookies.delete(challengeCookie);
+    await assert.rejects(controller.review(), /401/);
+    cookies.set(challengeCookie, verifier);
+    ctx.query.reference = 'different';
+    await assert.rejects(controller.review(), /401/);
+    ctx.query.reference = 'original';
+    if (automatic) {
+      cookies.set('hdw_review_preference', 'signed-out');
+      await assert.rejects(controller.review(), /409/);
+      cookies.delete('hdw_review_preference');
+    }
+    await controller.review();
+    assert.equal(controller.reviewAccount(link), 'alice');
+    assert.equal(cookies.has(challengeCookie), false);
+    await assert.rejects(controller.review(), /401/);
+  });
+}
+
+test('share logout suppresses the browser account and guest fallback until explicit login', async () => {
+  const controller = reviewController(async () => true);
   const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
   const cookies = new Map<string, string>();
+  const browserActor = { id: 'alice', username: 'alice', displayName: 'Alice' };
+  const account = { id: 'bob', username: 'bob', displayName: 'Bob' };
   const ctx = {
-    method: 'POST', params: {}, request: { body: {} as Record<string, string> },
-    state: {
-      reviewLink: link, reviewActor: { username: 'alice' },
-      findReviewActor: async (username: string) => username === 'alice',
-    },
+    method: 'GET', params: {}, ip: '127.0.0.1', request: { body: {} as Record<string, string> },
+    state: { reviewLink: link, reviewActor: browserActor, findReviewActor: async () => account },
     get: () => 'https://share.test',
     cookies: { get: (name: string) => cookies.get(name) },
     append: (_name: string, value: string) => {
@@ -155,23 +298,32 @@ test('desktop handoff must return to the browser that requested it', async () =>
       if (data) cookies.set(name, data);
       else cookies.delete(name);
     },
-    throw(status: number) { throw new Error(String(status)); },
-    body: {} as Record<string, string>,
+    remove() {},
+    body: {} as any,
   };
   controller.ctx = ctx;
-  ctx.request.body = { action: 'desktopStart' };
-  await controller.review();
-  ctx.request.body = { challenge: ctx.body.challenge };
-  await controller.reviewDesktop();
-  ctx.request.body = { action: 'desktopFinish', ticket: ctx.body.ticket };
-  const verifier = cookies.get('hdw_review_challenge')!;
-  cookies.delete('hdw_review_challenge');
-  await assert.rejects(controller.review(), /401/);
-  cookies.set('hdw_review_challenge', verifier);
-  await controller.review();
-  assert.equal(controller.reviewAccount(link), 'alice');
-  assert.equal(cookies.has('hdw_review_challenge'), false);
-  await assert.rejects(controller.review(), /401/);
+  controller.pullComments = async () => { ctx.body = { comments: [] }; };
+  const existingGuest = controller.reviewGuest(link, 'Guest');
+  async function read() {
+    ctx.method = 'GET';
+    await controller.review();
+    return ctx.body.actor;
+  }
+  async function write(body: Record<string, string>) {
+    ctx.method = 'POST';
+    ctx.request.body = body;
+    await controller.review();
+  }
+  assert.equal((await read()).id, browserActor.id);
+  await write({ action: 'logout' });
+  assert.equal(await read(), null);
+  await write({ action: 'guest', nickname: 'Guest' });
+  assert.equal((await read()).id, existingGuest.id);
+  await write({ action: 'login', username: 'bob', password: 'test-password' });
+  assert.equal((await read()).id, account.id);
+  await write({ action: 'logout' });
+  assert.equal(cookies.has('hdw_review_account'), false);
+  assert.equal(await read(), null);
 });
 
 test('signing in preserves same-browser guest edit rights and the original author', async () => {
@@ -199,6 +351,7 @@ test('signing in preserves same-browser guest edit rights and the original autho
   await controller.review();
   assert.equal(ctx.body.actor.id, 'alice');
   assert.equal(ctx.body.actor.isGuest, false);
+  assert.equal(ctx.body.actor.avatarUrl, '/hdw/api/community/avatar/alice');
   assert.equal(ctx.body.comments[0].authoredByViewer, true);
   assert.equal(ctx.body.comments[0].canChangeStatus, false);
   assert.equal(ctx.body.comments[0].displayName, 'Original guest');
@@ -369,6 +522,24 @@ test('legacy public resource reads authorize the persisted scope and published r
     const f = fixture({ resources: [{ id: 'public', workspace_id: personal, kind: 'skill', ...extra }] });
     assert.equal((await f.call('resource', 'show', { params: { workspaceId: personal, resourceId: 'public' }, headers: {} })).ctx.status, 401);
   }
+});
+test('a withdrawn community snapshot is only readable by its author', async () => {
+  const params = { workspaceId: 'team', resourceId: 'withdrawn', ref: 'published' };
+  const row = { id: 'withdrawn', workspace_id: 'team', owner_member_id: 'bob', kind: 'skill', scope: 'community-unpublished' };
+  const f = fixture({
+    resources: [row],
+    workspace_members: [{ workspace_id: 'team', username: 'alice', workspace_member_id: 'alice', role: 'admin' }],
+  });
+  assert.equal((await f.call('resource', 'show', { params, headers: {} })).ctx.status, 401);
+  assert.equal((await f.call('resource', 'show', { params })).ctx.status, 403);
+  assert.equal((await f.call('resource', 'materialize', { params, method: 'POST' })).ctx.status, 403);
+  assert.equal((await f.call('resource', 'list', { params, query: { scope: row.scope } })).ctx.status, 403);
+  assert.equal((await f.call('resource', 'setCommunityPublication', { params, method: 'PUT' })).ctx.status, 403);
+  const owner = fixture({
+    resources: [row],
+    workspace_members: [{ workspace_id: 'team', username: 'alice', workspace_member_id: 'bob', role: 'member' }],
+  });
+  assert.equal((await owner.call('resource', 'show', { params })).invoked, true);
 });
 test('anonymous blob reads are limited to live published public Skill or MCP bytes', async () => {
   const row = { 'vb.digest': 'allowed', 'rr.ref': 'published', 'r.workspace_id': personal, 'r.scope': 'public', 'r.kind': 'skill', 'r.deleted_at': null };
@@ -717,6 +888,22 @@ test('guests may inspect existing links and add comments, but only formal member
     });
     assert.equal(comment.invoked, true, role);
     assert.equal(comment.ctx.request.body.comment.memberId, 'alice');
+  }
+});
+
+test('task link revocation requires task ownership and resolves the workspace for legacy requests', async () => {
+  const workspaceId = 'team-sharing';
+  for (const [memberId, role, allowed] of [ ['creator', 'member', true], ['admin', 'admin', false], ['creator', 'guest', false] ] as const) {
+    const f = fixture({
+      resources: [{ id: 'resource', workspace_id: workspaceId, kind: 'project', owner_member_id: 'creator' }],
+      team_projects: [{ project_id: 'task', workspace_id: workspaceId, resource_id: 'resource' }],
+      share_links: [{ project_id: 'task', workspace_id: workspaceId }],
+      workspace_members: [{ workspace_id: workspaceId, username: 'alice', workspace_member_id: memberId, role }],
+    });
+    const result = await f.call('shareLink', 'revoke', { method: 'DELETE', params: {}, query: { project_id: 'task' } });
+    assert.equal(result.invoked, allowed, role);
+    if (allowed) assert.equal(result.ctx.query.workspace_id, workspaceId);
+    else assert.equal(result.ctx.status, 403);
   }
 });
 

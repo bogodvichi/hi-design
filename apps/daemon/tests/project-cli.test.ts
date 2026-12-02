@@ -63,6 +63,28 @@ async function startProjectStubServer(): Promise<StubServer> {
         res.end(JSON.stringify({ project: { id: 'project-1', ...JSON.parse(raw) } }));
         return;
       }
+      if (
+        captured.method === 'POST'
+        && captured.url === '/api/projects/project-1/git/commit-message-draft'
+      ) {
+        res.statusCode = 200;
+        res.end(JSON.stringify({ content: 'Generated commit message' }));
+        return;
+      }
+      if (
+        captured.method === 'POST'
+        && captured.url === '/api/projects/project-1/git/commit'
+      ) {
+        res.statusCode = 200;
+        res.end(JSON.stringify({
+          projectId: 'project-1',
+          branch: 'main',
+          selectedBranch: 'main',
+          commit: 'abc123',
+          changedFiles: 2,
+        }));
+        return;
+      }
       if (captured.method === 'POST' && captured.url === '/api/projects/project-1/conversations/conv-1/compact') {
         res.end(JSON.stringify({ compacted: true, message: { content: 'Context compacted' } }));
         return;
@@ -243,7 +265,7 @@ describe('od project CLI', () => {
       '--workspace', 'project-workspace', '--workspace-member', 'project-member',
       '--skill-workspace', 'skill-workspace', '--skill-member', 'uploader',
       '--daemon-url', stub.baseUrl, '--json']);
-    expect(result.code).toBe(0);
+    expect(result.code, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).project.skillId).toBe('design-review');
     expect(stub.requests).toHaveLength(1);
     expect(stub.requests[0]).toMatchObject({ method: 'PATCH', url: '/api/projects/project-1',
@@ -272,6 +294,56 @@ describe('od project CLI', () => {
     expect(filesHelp.stdout).toContain('--workspace-member <id>');
   });
 
+  it('drafts a missing commit message and forwards workspace-wide cache refresh options', async () => {
+    stub = await startProjectStubServer();
+
+    const result = await runCli([
+      'project',
+      'git',
+      'commit',
+      'project-1',
+      '--all',
+      '--refresh-context',
+      '--workspace',
+      'ws-1',
+      '--workspace-member',
+      'member-1',
+      '--json',
+      '--daemon-url',
+      stub.baseUrl,
+    ]);
+
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      commit: 'abc123',
+      changedFiles: 2,
+    });
+    expect(stub.requests).toHaveLength(2);
+    expect(stub.requests[0]).toMatchObject({
+      method: 'POST',
+      url: '/api/projects/project-1/git/commit-message-draft',
+      headers: {
+        'x-od-workspace-id': 'ws-1',
+        'x-od-workspace-member-id': 'member-1',
+      },
+    });
+    expect(JSON.parse(stub.requests[0]!.body)).toEqual({ all: true });
+    expect(stub.requests[1]).toMatchObject({
+      method: 'POST',
+      url: '/api/projects/project-1/git/commit',
+      headers: {
+        'x-od-workspace-id': 'ws-1',
+        'x-od-workspace-member-id': 'member-1',
+      },
+    });
+    expect(JSON.parse(stub.requests[1]!.body)).toEqual({
+      message: 'Generated commit message',
+      all: true,
+      refreshContext: true,
+    });
+  });
+
   it.each([
     ['project detail', ['project', 'info', 'project-1', '--json']],
     ['project files', ['files', 'list', 'project-1', '--json']],
@@ -288,7 +360,7 @@ describe('od project CLI', () => {
       stub.baseUrl,
     ]);
 
-    expect(result.code).toBe(0);
+    expect(result.code, result.stderr).toBe(0);
     expect(result.stderr).toBe('');
     expect(stub.requests).toHaveLength(1);
     expect(stub.requests[0]!.headers).toMatchObject({

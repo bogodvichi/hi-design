@@ -1,6 +1,7 @@
 import { APP_KEYS, OPEN_DESIGN_SIDECAR_CONTRACT } from "@open-design/sidecar-proto";
 import { bootstrapSidecarRuntime } from "@open-design/sidecar";
 import { readProcessStamp } from "@open-design/platform";
+import { writeSync } from "node:fs";
 
 import { startWebSidecar } from "./server.js";
 
@@ -12,6 +13,11 @@ async function main(): Promise<void> {
     app: APP_KEYS.WEB,
     contract: OPEN_DESIGN_SIDECAR_CONTRACT,
   });
+  if (runtime.mode === "dev") {
+    process.once("exit", (code) => {
+      writeSync(2, `[web] ${new Date().toISOString()} pid=${process.pid} exited code=${code}\n`);
+    });
+  }
   const server = await startWebSidecar(runtime);
 
   process.stdout.write(`${JSON.stringify(await server.status(), null, 2)}\n`);

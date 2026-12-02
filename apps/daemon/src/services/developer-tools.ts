@@ -1,15 +1,20 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { collectProcessTreePids, createCommandInvocation, listProcessSnapshots, stopProcesses } from '@open-design/platform';
-import type { DeveloperToolsStatus, PreviewLaunchConfig } from '@open-design/contracts';
+import type { BuildRecipe, DevelopmentResult, DeveloperToolsStatus, PreviewLaunchConfig, RepresentativePageObservation } from '@open-design/contracts';
+import type { SqliteDb } from '../db.js';
+import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
 import { beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, failCompiledArtifact, readCompiledArtifact } from '../artifacts/compiled-artifact.js';
 
 type Entry = {
-  root: string; config?: PreviewLaunchConfig; child?: ChildProcess; controller?: AbortController;
+  key: string; root: string; config?: PreviewLaunchConfig; lastLaunch?: PreviewLaunchConfig;
+  child?: ChildProcess; controller?: AbortController;
   childClosed?: Promise<void>;
+  representativeRun?: string;
   status: DeveloperToolsStatus; queue: Promise<unknown>;
 };
 const emptyStatus = (): DeveloperToolsStatus => ({
@@ -18,6 +23,42 @@ const emptyStatus = (): DeveloperToolsStatus => ({
 
 /** Realpath containment also rejects task-relative symlinks escaping an imported workspace. */
 export const developerToolsFile = compiledArtifactPath;
+
+/** Discover only the documented local Vite recipe. Custom commands stay on the explicit start path. */
+async function projectVitePreview(root: string): Promise<PreviewLaunchConfig | undefined> {
+  let file: string;
+  try { file = await developerToolsFile(root, 'preview.config.json'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  const info = await stat(file);
+  if (!info.isFile() || info.size > 64 * 1024) throw new Error('Expected a small preview.config.json file');
+  const raw = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+  if (!raw || !['node', process.execPath].includes(raw.command) || !Array.isArray(raw.args)) return undefined;
+  const [bin, ...flags] = raw.args;
+  if (typeof bin !== 'string' || bin.replaceAll('\\', '/').replace(/^\.\//, '') !== viteEntry) return undefined;
+  const expected = new Map([['--host', '127.0.0.1'], ['--port', '{port}']]);
+  let strict = false;
+  for (let index = 0; index < flags.length; index++) {
+    const flag = flags[index];
+    if (flag === '--strictPort' && !strict) { strict = true; continue; }
+    if (!expected.has(flag) || flags[++index] !== expected.get(flag)) return undefined;
+    expected.delete(flag);
+  }
+  if (expected.size) return undefined;
+  const config = launchConfig({ ...raw, command: 'node',
+    args: [viteEntry, '--host', '127.0.0.1', '--port', '{port}', '--strictPort'] });
+  await developerToolsFile(root, config.cwd!);
+  try {
+    const entry = await developerToolsFile(root, path.join(config.cwd!, viteEntry));
+    if (!(await stat(entry)).isFile()) throw new Error('Vite entry is not a file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('Vite is not installed in the preview project. Install its dependencies and retry.');
+    throw error;
+  }
+  return config;
+}
 
 function launchConfig(value: PreviewLaunchConfig): PreviewLaunchConfig {
   if (!value || typeof value.command !== 'string' || !value.command.trim() || value.command.includes('\0')
@@ -40,16 +81,29 @@ async function allocatePort(): Promise<number> {
   return address.port;
 }
 
-export function createDeveloperToolsService() {
+export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: string) => Promise<RepresentativePageObservation>) {
   const entries = new Map<string, Entry>();
   let closed = false;
   const entryFor = (key: string, root: string) => {
     let entry = entries.get(key);
-    if (!entry) { entry = { root, status: emptyStatus(), queue: Promise.resolve() }; entries.set(key, entry); }
+    if (!entry) {
+      entry = { key, root, status: emptyStatus(), queue: Promise.resolve() };
+      const row = db?.prepare('SELECT config_json FROM managed_preview_launches WHERE conversation_id = ? AND task_root = ?')
+        .get(key, root) as { config_json: string } | undefined;
+      if (row) {
+        entry.config = entry.lastLaunch = launchConfig(JSON.parse(row.config_json));
+        entry.status.preview.canRestart = true;
+      }
+      entries.set(key, entry);
+    }
     if (entry.root !== root) throw new Error('Task directory changed; stop its previous preview before starting another');
     return entry;
   };
-  const snapshot = (entry?: Entry): DeveloperToolsStatus => structuredClone(entry?.status ?? emptyStatus());
+  const snapshot = (entry?: Entry): DeveloperToolsStatus => {
+    const status = structuredClone(entry?.status ?? emptyStatus());
+    if (status.preview.state !== 'running') delete status.preview.representativePage;
+    return status;
+  };
   const serial = <T>(entry: Entry, operation: () => Promise<T>): Promise<T> => {
     const next = entry.queue.catch(() => {}).then(operation);
     entry.queue = next;
@@ -57,6 +111,7 @@ export function createDeveloperToolsService() {
   };
   async function stopOwned(entry: Entry) {
     entry.status.preview.state = 'stopping';
+    delete entry.status.preview.representativePage;
     entry.controller?.abort();
     const child = entry.child;
     if (child?.pid) {
@@ -79,6 +134,7 @@ export function createDeveloperToolsService() {
     const config = launchConfig(raw), cwd = await developerToolsFile(entry.root, config.cwd!);
     if (!(await stat(cwd)).isDirectory()) throw new Error('Preview cwd must be a directory');
     if (entry.child) await stopOwned(entry);
+    delete entry.status.preview.representativePage;
     const port = await allocatePort(), origin = `http://127.0.0.1:${port}`;
     const url = new URL(config.path!, origin);
     if (url.origin !== origin) throw new Error('Preview path must stay on its allocated local origin');
@@ -120,29 +176,106 @@ export function createDeveloperToolsService() {
     });
     try {
       const deadline = Date.now() + 60_000;
+      const readinessSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
+      const isVite = config.command === 'node' && config.args[0] === viteEntry;
       while (Date.now() < deadline) {
         controller.signal.throwIfAborted();
+        let response: Response | undefined;
         try {
-          const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]) });
-          await response.body?.cancel();
-          // Redirects stay the browser's responsibility; 4xx/5xx do not mean ready.
-          if (response.status >= 200 && response.status < 400) {
-            controller.signal.throwIfAborted();
-            Object.assign(entry.status.preview, { state: 'running', url: url.href });
-            return snapshot(entry);
-          }
+          const signal = isVite ? readinessSignal : AbortSignal.any([readinessSignal, AbortSignal.timeout(1500)]);
+          response = await fetch(url, { redirect: 'manual', signal });
         } catch { controller.signal.throwIfAborted(); }
+        if (response?.ok && isVite && response.headers.get('content-type')?.includes('text/html')) {
+          await verifyViteEntryModules(response, readinessSignal);
+        } else await response?.body?.cancel();
+        // Redirects stay the browser's responsibility; 4xx/5xx do not mean ready.
+        if (response && response.status >= 200 && response.status < 400) {
+          controller.signal.throwIfAborted();
+          db?.prepare('INSERT OR REPLACE INTO managed_preview_launches (conversation_id, task_root, config_json) VALUES (?, ?, ?)')
+            .run(entry.key, entry.root, JSON.stringify(config));
+          entry.lastLaunch = config;
+          Object.assign(entry.status.preview, { state: 'running', url: url.href });
+          return snapshot(entry);
+        }
         await delay(250, undefined, { signal: controller.signal });
       }
       throw new Error('Preview did not become HTTP-ready within 60 seconds');
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const failure = controller.signal.aborted ? controller.signal.reason : error;
+      const message = failure instanceof Error ? failure.message : String(failure);
       await stopOwned(entry);
       Object.assign(entry.status.preview, { state: 'failed', error: message });
       return snapshot(entry);
     }
   }
   return {
+    expectRepresentativePage(key: string, root: string, runId: string) {
+      const entry = entryFor(key, root);
+      if (entry.representativeRun !== runId) delete entry.status.preview.representativePage;
+      entry.representativeRun = runId;
+    },
+    async observeExpectedPage(key: string, root: string, runId: string, launched: DeveloperToolsStatus, retryUnverified = false) {
+      const entry = entryFor(key, root);
+      if (entry.representativeRun !== runId || !observePage) {
+        delete launched.preview.representativePage;
+        return launched;
+      }
+      const previous = entry.status.preview.representativePage;
+      return serial(entry, async () => {
+        const live = entry.status.preview;
+        const matches = () => entry.representativeRun === runId && live.state === 'running' && !!live.url
+          && live.url === launched.preview.url && live.instanceId === launched.preview.instanceId && live.generation === launched.preview.generation;
+        if (matches() && live.url && (!live.representativePage || (retryUnverified && previous === live.representativePage && previous.state !== 'observed'))) {
+          const result = await observePage(live.url);
+          if (matches()) live.representativePage = { ...result, runId };
+        }
+        const status = snapshot(entry);
+        if (!matches()) {
+          delete status.preview.representativePage;
+          Object.assign(status.preview, { state: 'stopped', url: null, canRestart: false });
+        }
+        return status;
+      });
+    },
+    preparePreview(key: string, root: string) {
+      const entry = entryFor(key, root);
+      return serial(entry, async () => {
+        let attemptedProjectConfig = false;
+        const state = entry.status.preview.state;
+        if (state === 'stopped' || (state === 'failed' && !entry.lastLaunch && entry.status.preview.ownership !== 'external')) {
+          try {
+            attemptedProjectConfig = !entry.lastLaunch;
+            const config = entry.lastLaunch ?? await projectVitePreview(root);
+            if (config) await startOwned(entry, config);
+            else attemptedProjectConfig = false;
+          }
+          catch (error) {
+            Object.assign(entry.status.preview, { state: 'failed', error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+        return { status: snapshot(entry), config: entry.config, attemptedProjectConfig };
+      });
+    },
+    async isCurrentPreviewReady(key: string, root: string, expected: Extract<DevelopmentResult, { kind: 'preview' }>) {
+      const entry = entryFor(key, root);
+      const matches = () => {
+        const preview = entry.status.preview;
+        return preview.state === 'running' && preview.url === expected.url
+          && preview.generation === expected.generation && preview.instanceId === expected.instanceId;
+      };
+      if (!matches()) return false;
+      try {
+        const response = await fetch(expected.url, { redirect: 'manual', signal: AbortSignal.timeout(1500) });
+        await response.body?.cancel();
+        return response.status >= 200 && response.status < 400 && matches();
+      } catch {
+        return false;
+      }
+    },
+    pageEditingPreview(key: string, root: string) {
+      const entry = entryFor(key, root);
+      return { preview: { ...entry.status.preview }, cwd: entry.config?.cwd };
+    },
     async status(key: string, root: string) {
       const entry = entryFor(key, root);
       entry.status.build = await readCompiledArtifact(root, key);
@@ -176,6 +309,9 @@ export function createDeveloperToolsService() {
         if (response.status < 200 || response.status >= 400) throw new Error(`Preview is not HTTP-ready (${response.status})`);
         if (entry.status.preview.ownership === 'external' && entry.status.preview.state === 'running' && entry.status.preview.url === url.href) return snapshot(entry);
         delete entry.config;
+        delete entry.lastLaunch;
+        delete entry.status.preview.representativePage;
+        db?.prepare('DELETE FROM managed_preview_launches WHERE conversation_id = ?').run(key);
         Object.assign(entry.status.preview, { state: 'running', url: url.href, pid: null, error: null, output: '',
           ownership: 'external', canRestart: false, generation: entry.status.preview.generation + 1, instanceId: randomUUID() });
         return snapshot(entry);
@@ -204,9 +340,9 @@ export function createDeveloperToolsService() {
         await stopOwned(entry); return startOwned(entry, entry.config);
       });
     },
-    async completeBuild(key: string, root: string, file: string, buildId: string, sourceFile?: string) {
+    async completeBuild(key: string, root: string, file: string, buildId: string, sourceFile?: string, recipe?: BuildRecipe) {
       const entry = entryFor(key, root);
-      entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile);
+      entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile, recipe);
       return snapshot(entry);
     },
     async failBuild(key: string, root: string, buildId: string, error: string) {

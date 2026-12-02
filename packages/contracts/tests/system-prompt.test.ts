@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import { composeSystemPrompt } from '../src/prompts/system.js';
 import { DISCOVERY_AND_PHILOSOPHY } from '../src/prompts/discovery.js';
+import { STRUCTURED_CLARIFICATION_PROMPT } from '../src/prompts/clarification.js';
+
+it('preserves mid-skill clarification and next-turn answers in API prompts', () => {
+  const prompt = composeSystemPrompt({});
+  expect(prompt.split(STRUCTURED_CLARIFICATION_PROMPT)).toHaveLength(2);
+  expect(prompt).toContain('including when a Skill requires a decision after exploration or tool use');
+  expect(prompt).toContain('answers return as the next user message');
+});
 
 // Guard: the contracts copy of DISCOVERY_AND_PHILOSOPHY must have the same
 // cap removal as apps/daemon/src/prompts/discovery.ts. The web app imports

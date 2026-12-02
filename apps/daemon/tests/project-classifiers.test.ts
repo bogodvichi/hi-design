@@ -66,6 +66,11 @@ describe('kindFor', () => {
     }
   });
 
+  it('classifies Vue single-file components as vue', () => {
+    expect(kindFor('App.vue')).toBe('vue');
+    expect(kindFor('src/components/VisitDetails.vue')).toBe('vue');
+  });
+
   it('classifies office document extensions to their respective buckets', () => {
     expect(kindFor('report.pdf')).toBe('pdf');
     expect(kindFor('memo.docx')).toBe('document');
@@ -83,6 +88,7 @@ describe('kindFor', () => {
   it('is case-insensitive on the extension', () => {
     expect(kindFor('IMG.PNG')).toBe('image');
     expect(kindFor('SCRIPT.PY')).toBe('code');
+    expect(kindFor('APP.VUE')).toBe('vue');
     expect(kindFor('PAGE.HTML')).toBe('html');
     expect(kindFor('REPORT.PDF')).toBe('pdf');
   });
@@ -106,6 +112,7 @@ describe('mimeFor', () => {
     expect(mimeFor('a.tsx')).toBe('text/javascript; charset=utf-8');
     expect(mimeFor('a.ts')).toBe('text/typescript; charset=utf-8');
     expect(mimeFor('a.py')).toBe('text/x-python; charset=utf-8');
+    expect(mimeFor('a.vue')).toBe('text/x-vue; charset=utf-8');
     expect(mimeFor('a.json')).toBe('application/json; charset=utf-8');
     expect(mimeFor('a.md')).toBe('text/markdown; charset=utf-8');
     expect(mimeFor('a.txt')).toBe('text/plain; charset=utf-8');

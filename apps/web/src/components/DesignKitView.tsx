@@ -25,7 +25,6 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { Button, Textarea } from '@open-design/components';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import type { DesignSystemEditClickProps } from '@open-design/contracts/analytics';
@@ -63,10 +62,6 @@ interface DesignMdModuleSpec {
   keywords: string[];
   includePreamble?: boolean;
 }
-
-type DesignMdEditTarget =
-  | { kind: 'all' }
-  | { kind: 'module'; module: DesignMdModuleSpec };
 export type DesignKitEditFocusModule = 'logo';
 export interface DesignKitEditFocusRequest {
   module: DesignKitEditFocusModule;
@@ -282,17 +277,8 @@ export interface DesignKitViewProps {
    * read-only Design Systems manager hides it as redundant.
    */
   showCover?: boolean;
-  /**
-   * Opens a full, scrollable preview when the user clicks the hover button
-   * over the showcase cover. When omitted, the cover falls back to a built-in
-   * scrollable modal of the same showcase HTML. Lets the Design Systems list
-   * route the hover button to its richer "Preview full system" modal.
-   */
-  onPreviewCover?: () => void;
   designMd?: KitDesignMdActions;
   onUploadModule?: (module: KitUploadModule, file: File) => void;
-  onColorChange?: (index: number, hex: string) => void | Promise<void>;
-  onColorReset?: (index: number) => void | Promise<void>;
   onDeleteLogo?: (index: number) => void | Promise<void>;
   onDeleteImage?: (index: number) => void | Promise<void>;
   onRefresh?: () => void;
@@ -322,11 +308,8 @@ function DesignKitViewInner({
   topSlot,
   stickyHeader = false,
   showCover = true,
-  onPreviewCover,
   designMd,
   onUploadModule,
-  onColorChange,
-  onColorReset,
   onDeleteLogo,
   onDeleteImage,
   onRefresh,
@@ -342,7 +325,6 @@ function DesignKitViewInner({
 }: DesignKitViewProps) {
   const t = useT();
   const compact = variant === 'compact';
-  const [coverPreviewOpen, setCoverPreviewOpen] = useState(false);
   const [tokens, setTokens] = useState<BrandTokenSubset | null>(null);
   const [dsTheme, setDsTheme] = useState<'light' | 'dark'>('light');
   const [activeLogo, setActiveLogo] = useState(0);
@@ -360,23 +342,11 @@ function DesignKitViewInner({
       return next;
     });
   }, []);
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const [logoLightbox, setLogoLightbox] = useState<{ src: string; caption: string } | null>(null);
-  const [assetPreview, setAssetPreview] = useState<{ url: string; label: string } | null>(null);
-  const [designMdOpen, setDesignMdOpen] = useState(false);
-  const [designMdDraft, setDesignMdDraft] = useState('');
-  const [designMdTarget, setDesignMdTarget] = useState<DesignMdEditTarget>({ kind: 'all' });
   const [stickyHeaderStuck, setStickyHeaderStuck] = useState(false);
-  const [colorEditor, setColorEditor] = useState<{ index: number; label: string } | null>(null);
-  const [colorDraft, setColorDraft] = useState('#000000');
-  const [colorError, setColorError] = useState<string | null>(null);
-  const [colorSaving, setColorSaving] = useState(false);
-  const [colorOverrides, setColorOverrides] = useState<Record<number, string>>({});
   const [editFocusModule, setEditFocusModule] = useState<DesignKitEditFocusModule | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fontInputRef = useRef<HTMLInputElement | null>(null);
-  const designMdInputRef = useRef<HTMLInputElement | null>(null);
   const stickyHeaderRef = useRef<HTMLElement | null>(null);
   const logoSectionRef = useRef<HTMLElement | null>(null);
 
@@ -395,17 +365,7 @@ function DesignKitViewInner({
     setActiveLogo(0);
     setBrokenSrc(new Set());
     setImagesExpanded(false);
-    setLightboxIndex(null);
-    setLogoLightbox(null);
-    setAssetPreview(null);
-    setCoverPreviewOpen(false);
-    setColorEditor(null);
-    setColorError(null);
   }, [kit.designSystemId, kit.brandId, workspaceReadGeneration]);
-
-  useEffect(() => {
-    setColorOverrides({});
-  }, [kit.designSystemId, kit.brandId, kit.projectId]);
 
   useEffect(() => {
     if (!stickyHeader) {
@@ -491,13 +451,7 @@ function DesignKitViewInner({
     };
   }, [kit.system?.tokensUrl]);
 
-  const colors = useMemo(
-    () => kit.colors.map((color, index) => ({
-      ...color,
-      hex: colorOverrides[index] ?? color.hex,
-    })),
-    [colorOverrides, kit.colors],
-  );
+  const colors = kit.colors;
   const fonts = useMemo<{ font: KitFont; label: string }[]>(() => {
     const out: { font: KitFont; label: string }[] = [];
     if (kit.typography.display) out.push({ font: kit.typography.display, label: 'Display' });
@@ -526,83 +480,8 @@ function DesignKitViewInner({
     () => (imagesExpanded ? lightboxItems : lightboxItems.filter((item) => item.sampleIndex < IMAGE_CAP)),
     [imagesExpanded, lightboxItems],
   );
-  const lightboxItem = lightboxIndex === null ? null : lightboxItems[lightboxIndex] ?? null;
-  const activeLightboxItem = logoLightbox ?? lightboxItem;
-  const activeLightboxIsGallery = !logoLightbox && lightboxItem !== null && lightboxIndex !== null;
-  const hasLightboxNavigation = lightboxItems.length > 1;
-  const showPreviousLightboxImage = useCallback(() => {
-    setLightboxIndex((current) => {
-      if (current === null || lightboxItems.length === 0) return current;
-      return (current - 1 + lightboxItems.length) % lightboxItems.length;
-    });
-  }, [lightboxItems.length]);
-  const showNextLightboxImage = useCallback(() => {
-    setLightboxIndex((current) => {
-      if (current === null || lightboxItems.length === 0) return current;
-      return (current + 1) % lightboxItems.length;
-    });
-  }, [lightboxItems.length]);
-
-  useEffect(() => {
-    if (lightboxIndex === null) return;
-    if (lightboxItems.length === 0) {
-      setLightboxIndex(null);
-    } else if (lightboxIndex >= lightboxItems.length) {
-      setLightboxIndex(lightboxItems.length - 1);
-    }
-  }, [lightboxIndex, lightboxItems.length]);
-
-  useEffect(() => {
-    if (
-      lightboxIndex === null &&
-      !logoLightbox &&
-      !assetPreview &&
-      !coverPreviewOpen &&
-      !designMdOpen &&
-      !colorEditor
-    ) {
-      return undefined;
-    }
-    function onKeyDown(event: globalThis.KeyboardEvent) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        setLightboxIndex(null);
-        setLogoLightbox(null);
-        setAssetPreview(null);
-        setCoverPreviewOpen(false);
-        setDesignMdOpen(false);
-        setColorEditor(null);
-        setColorError(null);
-        return;
-      }
-      if (logoLightbox || lightboxIndex === null || lightboxItems.length <= 1) return;
-      if (event.key === 'ArrowLeft') {
-        event.preventDefault();
-        showPreviousLightboxImage();
-      } else if (event.key === 'ArrowRight') {
-        event.preventDefault();
-        showNextLightboxImage();
-      }
-    }
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [
-    assetPreview,
-    colorEditor,
-    coverPreviewOpen,
-    designMdOpen,
-    lightboxIndex,
-    lightboxItems.length,
-    logoLightbox,
-    showNextLightboxImage,
-    showPreviousLightboxImage,
-  ]);
-
   const dsKitUrl = dsTheme === 'dark' ? kit.system?.kitDarkUrl ?? kit.system?.kitUrl : kit.system?.kitUrl;
   const canUpload = Boolean(kit.canUpload && onUploadModule);
-  const canEditDesignMd = Boolean(designMd?.canEdit !== false && designMd?.onSave);
   const anyActionBusy = Boolean(actionBusy);
   const designMdModules = useMemo<Record<DesignMdModuleId, DesignMdModuleSpec>>(
     () => ({
@@ -677,10 +556,6 @@ function DesignKitViewInner({
     void openExternalUrl(url);
   }
 
-  function openUrlInNewTab(url: string) {
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }
-
   function handleModuleDragOver(event: DragEvent<HTMLElement>) {
     if (!canUpload) return;
     event.preventDefault();
@@ -720,23 +595,6 @@ function DesignKitViewInner({
     }
   }
 
-  function openDesignMdEditor() {
-    if (!designMd) return;
-    onEditClick?.('design_md_edit', 'design_md');
-    setDesignMdTarget({ kind: 'all' });
-    setDesignMdDraft(designMd.body);
-    setDesignMdOpen(true);
-  }
-
-  function openDesignMdModuleEditor(module: DesignMdModuleSpec) {
-    if (!designMd) return;
-    onEditClick?.('design_md_edit', designMdTrackingModule(module));
-    const slice = designMdModuleSlice(designMd.body, module);
-    setDesignMdTarget({ kind: 'module', module });
-    setDesignMdDraft(slice.text);
-    setDesignMdOpen(true);
-  }
-
   async function copyDesignMdText(value: string) {
     if (!value.trim() || !navigator.clipboard?.writeText) {
       onActionFeedback?.('error', t('ds.actionFailed'));
@@ -773,12 +631,8 @@ function DesignKitViewInner({
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target as HTMLElement;
     if (target.closest('input, textarea, select, [contenteditable="true"]')) return;
-    if (designMdOpen || colorEditor || lightboxIndex !== null || logoLightbox || assetPreview) return;
     const key = event.key.toLowerCase();
-    if (key === 'e' && canEditDesignMd) {
-      event.preventDefault();
-      openDesignMdEditor();
-    } else if (key === 'c' && designMd?.body) {
+    if (key === 'c' && designMd?.body) {
       event.preventDefault();
       void copyDesignMd();
     } else if (key === 'u' && canUpload) {
@@ -799,81 +653,6 @@ function DesignKitViewInner({
       onEditClick?.('logo_delete', 'logo');
       void onDeleteLogo(activeLogo);
     }
-  }
-
-  async function saveDesignMdDraft() {
-    if (!designMd?.onSave) return;
-    const nextBody = designMdTarget.kind === 'module'
-      ? replaceDesignMdModule(designMd.body, designMdTarget.module, designMdDraft)
-      : designMdDraft;
-    await designMd.onSave(nextBody);
-    setDesignMdOpen(false);
-  }
-
-  function openColorEditor(index: number) {
-    const color = colors[index];
-    if (!color) return;
-    onEditClick?.('color_edit', 'palette');
-    setColorEditor({
-      index,
-      label: color.name || color.role || `Color ${index + 1}`,
-    });
-    setColorDraft(normalizeColorInput(color.hex).toUpperCase());
-    setColorError(null);
-  }
-
-  async function saveColorDraft() {
-    if (!colorEditor || !onColorChange) return;
-    const nextHex = normalizeEditableHex(colorDraft);
-    if (!nextHex) {
-      setColorError(t('ds.invalidHexColor'));
-      return;
-    }
-    const previousHex = colors[colorEditor.index]?.hex;
-    setColorSaving(true);
-    setColorError(null);
-    setColorOverrides((current) => ({ ...current, [colorEditor.index]: nextHex }));
-    try {
-      await onColorChange(colorEditor.index, nextHex);
-      setColorEditor(null);
-    } catch (err) {
-      setColorError(err instanceof Error ? err.message : t('ds.colorSaveFailed'));
-      if (previousHex) {
-        setColorOverrides((current) => ({ ...current, [colorEditor.index]: previousHex }));
-      }
-    } finally {
-      setColorSaving(false);
-    }
-  }
-
-  async function resetColorDraft() {
-    if (!colorEditor || !onColorReset) return;
-    setColorSaving(true);
-    setColorError(null);
-    try {
-      await onColorReset(colorEditor.index);
-      setColorOverrides((current) => {
-        const next = { ...current };
-        delete next[colorEditor.index];
-        return next;
-      });
-      setColorEditor(null);
-    } catch (err) {
-      setColorError(err instanceof Error ? err.message : t('ds.colorResetFailed'));
-    } finally {
-      setColorSaving(false);
-    }
-  }
-
-  async function handleDesignMdUpload(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    onEditClick?.('design_md_upload', 'design_md');
-    const text = await file.text();
-    setDesignMdTarget({ kind: 'all' });
-    setDesignMdDraft(text);
-    setDesignMdOpen(true);
   }
 
   function moduleActions(actions: ReactNode) {
@@ -908,14 +687,7 @@ function DesignKitViewInner({
     return (
       <>
         {moduleActionButton(t('ds.copyDesignMd'), 'copy', () => void copyDesignMd(), !designMd.body)}
-        {canEditDesignMd
-          ? moduleActionButton(t('ds.editDesignMd'), 'edit', openDesignMdEditor, Boolean(designMd.saving || anyActionBusy))
-          : designMd.onOpenFile
-            ? moduleActionButton(t('ds.openDesignMd'), 'file-text', designMd.onOpenFile)
-            : null}
-        {canEditDesignMd
-          ? moduleActionButton(t('ds.uploadMd'), 'upload', () => designMdInputRef.current?.click(), Boolean(designMd.saving || anyActionBusy))
-          : null}
+        {designMd.onOpenFile ? moduleActionButton(t('ds.openDesignMd'), 'file-text', designMd.onOpenFile) : null}
       </>
     );
   }
@@ -927,11 +699,7 @@ function DesignKitViewInner({
     return (
       <>
         {moduleActionButton(t('ds.copyDesignMdModule', moduleVars), 'copy', () => void copyDesignMdModule(module), !slice.text.trim())}
-        {canEditDesignMd
-          ? moduleActionButton(t('ds.editDesignMdModule', moduleVars), 'edit', () => openDesignMdModuleEditor(module), Boolean(designMd.saving || anyActionBusy))
-          : designMd.onOpenFile
-            ? moduleActionButton(t('ds.openDesignMdModule', moduleVars), 'file-text', designMd.onOpenFile)
-            : null}
+        {designMd.onOpenFile ? moduleActionButton(t('ds.openDesignMdModule', moduleVars), 'file-text', designMd.onOpenFile) : null}
       </>
     );
   }
@@ -992,23 +760,12 @@ function DesignKitViewInner({
   // of this compact menu so it only contains routine project operations.
   const designMdMenuActions: HeaderMenuAction[] = designMd
     ? [
-        ...(canEditDesignMd
-          ? [{
-              id: 'design-md-edit',
-              label: t('ds.editDesignMd'),
-              icon: 'edit' as IconName,
-              onClick: openDesignMdEditor,
-              disabled: Boolean(designMd.saving || anyActionBusy),
-              loading: actionBusy === 'design-md-save',
-            }]
-          : designMd.onOpenFile
-            ? [{
-                id: 'design-md-open',
-                label: t('ds.openDesignMd'),
-                icon: 'file-text' as IconName,
-                onClick: designMd.onOpenFile,
-              }]
-            : []),
+        ...(designMd.onOpenFile ? [{
+          id: 'design-md-open',
+          label: t('ds.openDesignMd'),
+          icon: 'file-text' as IconName,
+          onClick: designMd.onOpenFile,
+        }] : []),
         {
           id: 'design-md-copy',
           label: t('ds.copyDesignMd'),
@@ -1023,10 +780,6 @@ function DesignKitViewInner({
     headerMenuActions ?? [],
   ];
   const hasHeaderMenu = headerMenuGroups.some((group) => group.length > 0);
-  const designMdDialogLabel = designMdTarget.kind === 'module'
-    ? t('ds.designMdSectionLabel', { module: designMdTarget.module.label })
-    : 'DESIGN.md';
-
   return (
     <div
       className={[
@@ -1059,14 +812,6 @@ function DesignKitViewInner({
         hidden
         onChange={(e) => handleFile('font', e)}
       />
-      <input
-        ref={designMdInputRef}
-        type="file"
-        accept=".md,.markdown,text/markdown,text/plain"
-        hidden
-        onChange={(e) => void handleDesignMdUpload(e)}
-      />
-
       {showCover ? (
       <div className={styles.cover}>
         {kit.showcaseHtml ? (
@@ -1080,33 +825,9 @@ function DesignKitViewInner({
                 tabIndex={-1}
               />
             </span>
-            {!compact ? (
-              <button
-                type="button"
-                className={styles.coverPreviewBtn}
-                onClick={() =>
-                  onPreviewCover ? onPreviewCover() : setCoverPreviewOpen(true)
-                }
-                data-testid="design-kit-cover-preview"
-                aria-label={t('common.openPreview')}
-              >
-                <span className={styles.coverPreviewPill}>
-                  <ExpandGlyph />
-                  {t('common.openPreview')}
-                </span>
-              </button>
-            ) : null}
           </>
         ) : activeLogoSrc ? (
-          <button
-            type="button"
-            className={styles.coverImageButton}
-            onClick={() => {
-              setLightboxIndex(null);
-              setLogoLightbox({ src: activeLogoSrc, caption: kit.name });
-            }}
-            aria-label={`${t('common.openPreview')}: ${kit.name}`}
-          >
+          <span className={styles.coverImageButton}>
             <BrandLogo
               brandId={kit.brandId}
               logoSrc={kit.logoSrc}
@@ -1118,7 +839,7 @@ function DesignKitViewInner({
               workspaceContext={workspaceContext}
               readGeneration={workspaceReadGeneration}
             />
-          </button>
+          </span>
         ) : (
           <BrandLogo
             brandId={kit.brandId}
@@ -1249,23 +970,14 @@ function DesignKitViewInner({
               </div>
               {activeLogoSrc ? (
                 <>
-                  <button
-                    type="button"
-                    className={`${styles.logoStage} ${styles.logoStageButton}`}
-                    data-kit-logo-stage
-                    onClick={() => {
-                      setLightboxIndex(null);
-                      setLogoLightbox({ src: activeLogoSrc, caption: kit.name });
-                    }}
-                    aria-label={`${t('common.openPreview')}: ${kit.name}`}
-                  >
+                  <div className={styles.logoStage} data-kit-logo-stage>
                     <img
                       className={styles.logoStageImg}
                       src={activeLogoSrc}
                       alt={kit.name}
                       onError={() => markBroken(activeLogoSrc)}
                     />
-                  </button>
+                  </div>
                   {logoCandidates.length > 1 ? (
                     <div className={styles.logoThumbs}>
                       {logoCandidates.map((cand, i) => (
@@ -1364,17 +1076,6 @@ function DesignKitViewInner({
                 {colors.map((c, i) => (
                   <div key={`${c.role}-${c.hex}-${i}`} className={styles.swatch}>
                     <span className={styles.swatchChip} style={{ background: c.hex }}>
-                      {onColorChange ? (
-                        <button
-                          className={styles.swatchPicker}
-                          type="button"
-                          aria-label={t('ds.editColor', { name: c.name || c.role || t('ds.colorLabel') })}
-                          title={t('ds.editColor', { name: c.name || c.role || t('ds.colorLabel') })}
-                          onClick={() => openColorEditor(i)}
-                        >
-                          <Icon name="edit" size={14} />
-                        </button>
-                      ) : null}
                       <span
                         className={styles.swatchHex}
                         style={{ color: isLightHex(c.hex) ? 'rgba(0,0,0,.65)' : 'rgba(255,255,255,.9)' }}
@@ -1508,20 +1209,9 @@ function DesignKitViewInner({
                     const cap = item.caption;
                     return (
                       <figure key={`${s.url}-${sampleIndex}`} className={styles.shot}>
-                        <button
-                          type="button"
-                          className={styles.shotFrame}
-                          onClick={() => {
-                            setLogoLightbox(null);
-                            const nextLightboxIndex = lightboxItems.findIndex(
-                              (candidate) => candidate.sampleIndex === item.sampleIndex,
-                            );
-                            setLightboxIndex(nextLightboxIndex >= 0 ? nextLightboxIndex : null);
-                          }}
-                          aria-label={cap}
-                        >
+                        <div className={styles.shotFrame}>
                           <img src={s.url} alt={cap} loading="lazy" onError={() => markBroken(s.url)} />
-                        </button>
+                        </div>
                         {onDeleteImage ? (
                           <button
                             type="button"
@@ -1648,17 +1338,8 @@ function DesignKitViewInner({
               <div className={styles.assets}>
                 {kit.assets.map((a) => (
                   <div
-                    role="button"
-                    tabIndex={0}
                     key={a.kind}
                     className={styles.asset}
-                    onClick={() => setAssetPreview({ url: a.url, label: a.label })}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        setAssetPreview({ url: a.url, label: a.label });
-                      }
-                    }}
                   >
                     <div className={styles.assetFrame}>
                       <iframe
@@ -1680,310 +1361,6 @@ function DesignKitViewInner({
           ) : null}
         </>
 
-      {/* Overlays portal to <body> so their z-index resolves in the ROOT
-          stacking context. Rendered inline, the DesignKitView host pane traps
-          them in a lower stacking context and the chat composer (a root-level
-          position:fixed layer) paints over them despite their higher z-index. */}
-      {typeof document !== 'undefined'
-        ? createPortal(
-            <>
-              {activeLightboxItem ? (
-                <div
-                  className={styles.lightbox}
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label={activeLightboxItem.caption}
-                >
-                  <button
-                    type="button"
-                    className={styles.lightboxClose}
-                    onClick={() => {
-                      setLightboxIndex(null);
-                      setLogoLightbox(null);
-                    }}
-                    aria-label={t('newBrand.close')}
-                  >
-                    <CloseGlyph />
-                  </button>
-                  {activeLightboxIsGallery && hasLightboxNavigation ? (
-                    <button
-                      type="button"
-                      className={`${styles.lightboxNav} ${styles.lightboxNavPrev}`}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        showPreviousLightboxImage();
-                      }}
-                      aria-label={t('designFiles.prev')}
-                      title={t('designFiles.prev')}
-                    >
-                      <Icon name="chevron-left" size={28} />
-                    </button>
-                  ) : null}
-                  <div className={styles.lightboxStage} onClick={(event) => event.stopPropagation()}>
-                    <img
-                      key={activeLightboxItem.src}
-                      className={styles.lightboxImg}
-                      src={activeLightboxItem.src}
-                      alt={activeLightboxItem.caption}
-                      onError={() => markBroken(activeLightboxItem.src)}
-                    />
-                    <div className={styles.lightboxInfo}>
-                      <span className={styles.lightboxCaption}>{activeLightboxItem.caption}</span>
-                      {activeLightboxIsGallery ? (
-                        <span className={styles.lightboxCount}>
-                          {(lightboxIndex ?? 0) + 1} / {lightboxItems.length}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                  {activeLightboxIsGallery && hasLightboxNavigation ? (
-                    <button
-                      type="button"
-                      className={`${styles.lightboxNav} ${styles.lightboxNavNext}`}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        showNextLightboxImage();
-                      }}
-                      aria-label={t('designFiles.next')}
-                      title={t('designFiles.next')}
-                    >
-                      <Icon name="chevron-right" size={28} />
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {assetPreview ? (
-                <div data-dialog-backdrop=""
-                  className={styles.assetModal}
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label={assetPreview.label}
-                >
-                  <div
-                    data-dialog-surface="standard"
-                    className={styles.assetModalPanel}
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    <div data-dialog-part="header" className={styles.assetModalHeader}>
-                      <h3 data-dialog-part="title">{assetPreview.label}</h3>
-                      <div className={styles.assetModalHeaderActions}>
-                        <button
-                          type="button"
-                          className={styles.moduleAction}
-                          onClick={() => openUrlInNewTab(assetPreview.url)}
-                        >
-                          <Icon name="external-link" size={14} />
-                          <span>{t('preview.openInNewTab')}</span>
-                        </button>
-                        <button
-                          data-dialog-part="close"
-                          type="button"
-                          className={styles.assetModalClose}
-                          onClick={() => setAssetPreview(null)}
-                          aria-label={t('newBrand.close')}
-                        >
-                          <CloseGlyph />
-                        </button>
-                      </div>
-                    </div>
-                    <iframe
-                      data-dialog-part="body"
-                      className={styles.assetModalFrame}
-                      src={assetPreview.url}
-                      title={assetPreview.label}
-                      sandbox={DESIGN_KIT_PREVIEW_SANDBOX}
-                    />
-                  </div>
-                </div>
-              ) : null}
-
-              {coverPreviewOpen && kit.showcaseHtml ? (
-                <div data-dialog-backdrop=""
-                  className={styles.assetModal}
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label={`${kit.name} preview`}
-                >
-                  <div
-                    data-dialog-surface="standard"
-                    className={styles.assetModalPanel}
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    <div data-dialog-part="header" className={styles.assetModalHeader}>
-                      <h3 data-dialog-part="title">{kit.name}</h3>
-                      <button
-                        data-dialog-part="close"
-                        type="button"
-                        className={styles.assetModalClose}
-                        onClick={() => setCoverPreviewOpen(false)}
-                        aria-label={t('newBrand.close')}
-                      >
-                        <CloseGlyph />
-                      </button>
-                    </div>
-                    <iframe
-                      data-dialog-part="body"
-                      className={styles.assetModalFrame}
-                      data-testid="design-kit-cover-preview-frame"
-                      title={`${kit.name} preview`}
-                      sandbox={DESIGN_KIT_PREVIEW_SANDBOX}
-                      srcDoc={buildSrcdoc(kit.showcaseHtml)}
-                    />
-                  </div>
-                </div>
-              ) : null}
-
-              {designMdOpen && designMd ? (
-                <div data-dialog-backdrop=""
-                  className={styles.assetModal}
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label={designMdDialogLabel}
-                >
-                  <div
-                    data-dialog-surface="standard"
-                    className={`${styles.assetModalPanel} ${styles.designMdModalPanel}`}
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    <div data-dialog-part="header" className={styles.assetModalHeader}>
-                      <h3 data-dialog-part="title">
-                        {designMdTarget.kind === 'module' ? designMdTarget.module.label : 'DESIGN.md'}
-                      </h3>
-                      <button
-                        data-dialog-part="close"
-                        type="button"
-                        className={styles.assetModalClose}
-                        onClick={() => setDesignMdOpen(false)}
-                        aria-label={t('newBrand.close')}
-                      >
-                        <CloseGlyph />
-                      </button>
-                    </div>
-                    <Textarea
-                      data-dialog-part="body"
-                      className={styles.designMdTextarea}
-                      value={designMdDraft}
-                      onChange={(event) => setDesignMdDraft(event.target.value)}
-                      rows={20}
-                      spellCheck={false}
-                      aria-label={designMdDialogLabel}
-                    />
-                    <div data-dialog-part="footer" className={styles.designMdModalBar}>
-                      <span>
-                        {designMdTarget.kind === 'module'
-                          ? t('ds.editingModuleHint', { module: designMdTarget.module.label })
-                          : t('ds.editingDesignMdHint')}
-                      </span>
-                      <Button
-                        variant="primary"
-                        disabled={Boolean(designMd.saving)}
-                        onClick={() => void saveDesignMdDraft()}
-                      >
-                        {designMd.saving
-                          ? t('ds.saving')
-                          : designMdTarget.kind === 'module'
-                            ? t('ds.saveModule')
-                            : t('ds.saveDesignMd')}
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-
-              {colorEditor ? (
-                <div data-dialog-backdrop=""
-                  className={styles.assetModal}
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label={t('ds.editColor', { name: colorEditor.label })}
-                  data-testid="design-kit-color-editor"
-                >
-                  <div
-                    data-dialog-surface="standard"
-                    className={`${styles.assetModalPanel} ${styles.colorModalPanel}`}
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    <div data-dialog-part="header" className={styles.assetModalHeader}>
-                      <h3 data-dialog-part="title">{t('ds.editColor', { name: colorEditor.label })}</h3>
-                      <button
-                        data-dialog-part="close"
-                        type="button"
-                        className={styles.assetModalClose}
-                        onClick={() => {
-                          if (colorSaving) return;
-                          setColorEditor(null);
-                          setColorError(null);
-                        }}
-                        aria-label={t('newBrand.close')}
-                      >
-                        <CloseGlyph />
-                      </button>
-                    </div>
-                    <div data-dialog-part="body" className={styles.colorModalBody}>
-                      <div
-                        className={styles.colorModalPreview}
-                        style={{ background: normalizeColorInput(colorDraft) }}
-                      >
-                        <span
-                          style={{
-                            color: isLightHex(normalizeColorInput(colorDraft))
-                              ? 'rgba(0,0,0,.72)'
-                              : 'rgba(255,255,255,.9)',
-                          }}
-                        >
-                          {normalizeColorInput(colorDraft).toUpperCase()}
-                        </span>
-                      </div>
-                      <label data-dialog-field="" className={styles.colorModalField}>
-                        <span>{t('ds.colorLabel')}</span>
-                        <input
-                          type="color"
-                          value={normalizeColorInput(colorDraft)}
-                          onChange={(event) => {
-                            setColorDraft(event.target.value.toUpperCase());
-                            setColorError(null);
-                          }}
-                        />
-                      </label>
-                      <label data-dialog-field="" className={styles.colorModalField}>
-                        <span>{t('ds.hexLabel')}</span>
-                        <input
-                          type="text"
-                          value={colorDraft}
-                          inputMode="text"
-                          autoCapitalize="characters"
-                          spellCheck={false}
-                          aria-label={t('ds.hexValueLabel')}
-                          onChange={(event) => {
-                            setColorDraft(event.target.value.toUpperCase());
-                            setColorError(null);
-                          }}
-                        />
-                      </label>
-                      {colorError ? <p className={styles.colorModalError}>{colorError}</p> : null}
-                    </div>
-                    <div data-dialog-part="footer" className={styles.designMdModalBar}>
-                      <button
-                        type="button"
-                        className={styles.moduleAction}
-                        disabled={colorSaving || !onColorReset}
-                        onClick={() => void resetColorDraft()}
-                      >
-                        <Icon name={colorSaving ? 'spinner' : 'reload'} size={14} />
-                        <span>{colorSaving ? t('ds.saving') : t('ds.reset')}</span>
-                      </button>
-                      <Button variant="primary" disabled={colorSaving} onClick={() => void saveColorDraft()}>
-                        {colorSaving ? t('ds.saving') : t('ds.saveColor')}
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-            </>,
-            document.body,
-          )
-        : null}
     </div>
   );
 }
@@ -2070,7 +1447,7 @@ export function HeaderActionsMenu({
                   }}
                 >
                   <span className={styles.headerMenuItemIcon} aria-hidden>
-                    <Icon name={item.loading ? 'spinner' : item.icon} size={15} />
+                    <Icon name={item.loading ? 'spinner' : item.icon} size={16} />
                   </span>
                   <span className={styles.headerMenuItemLabel}>{item.label}</span>
                   {item.active ? (
@@ -2086,24 +1463,6 @@ export function HeaderActionsMenu({
       ) : null}
     </div>
   );
-}
-
-function normalizeColorInput(hex: string): string {
-  if (/^#[0-9a-fA-F]{6}$/.test(hex)) return hex;
-  if (/^#[0-9a-fA-F]{3}$/.test(hex)) {
-    return `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`;
-  }
-  return '#000000';
-}
-
-function normalizeEditableHex(value: string): string | null {
-  const trimmed = value.trim();
-  const withHash = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
-  if (/^#[0-9a-fA-F]{6}$/.test(withHash)) return withHash.toUpperCase();
-  if (/^#[0-9a-fA-F]{3}$/.test(withHash)) {
-    return `#${withHash[1]}${withHash[1]}${withHash[2]}${withHash[2]}${withHash[3]}${withHash[3]}`.toUpperCase();
-  }
-  return null;
 }
 
 interface DesignMdHeadingMatch {
@@ -2168,19 +1527,6 @@ function designMdModuleSlice(body: string, module: DesignMdModuleSpec): DesignMd
   };
 }
 
-function replaceDesignMdModule(body: string, module: DesignMdModuleSpec, draft: string): string {
-  const safe = body ?? '';
-  const slice = designMdModuleSlice(safe, module);
-  const nextText = normalizeDesignMdModuleDraft(module, draft);
-  const before = safe.slice(0, slice.start).trimEnd();
-  const after = safe.slice(slice.end).trimStart();
-  return [before, nextText, after]
-    .filter((part) => part.trim().length > 0)
-    .join('\n\n')
-    .trimEnd()
-    .concat('\n');
-}
-
 function designMdHeadings(body: string, startOffset: number): DesignMdHeadingMatch[] {
   return [...body.slice(startOffset).matchAll(/^##\s+(.+?)\s*$/gm)].map((match) => {
     const start = startOffset + (match.index ?? 0);
@@ -2199,13 +1545,6 @@ function designMdHeadingMatches(title: string, module: DesignMdModuleSpec): bool
 function designMdDefaultModuleText(module: DesignMdModuleSpec, preamble = ''): string {
   if (module.includePreamble) return preamble || `# ${module.heading}\n`;
   return `## ${module.heading}\n\n`;
-}
-
-function normalizeDesignMdModuleDraft(module: DesignMdModuleSpec, draft: string): string {
-  const trimmed = draft.trim();
-  if (module.includePreamble) return trimmed;
-  if (!trimmed) return `## ${module.heading}`;
-  return /^##\s+/m.test(trimmed) ? trimmed : `## ${module.heading}\n\n${trimmed}`;
 }
 
 function TokenChip({ label, hex }: { label: string; hex: string }) {
@@ -2231,31 +1570,9 @@ function ValueChip({ label, value }: { label: string; value: string }) {
 
 function ExternalGlyph() {
   return (
-    <svg viewBox="0 0 16 16" width="11" height="11" fill="none" aria-hidden>
+    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden>
       <path
         d="M6 3.5h6.5V10M12.5 3.5L6.5 9.5M9 3.5H4.5a1 1 0 0 0-1 1V12a1 1 0 0 0 1 1h7.5a1 1 0 0 0 1-1V8"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function CloseGlyph() {
-  return (
-    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden>
-      <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function ExpandGlyph() {
-  return (
-    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden>
-      <path
-        d="M9.5 2.5H13.5V6.5M6.5 13.5H2.5V9.5M13.5 2.5L9 7M2.5 13.5L7 9"
         stroke="currentColor"
         strokeWidth="1.4"
         strokeLinecap="round"

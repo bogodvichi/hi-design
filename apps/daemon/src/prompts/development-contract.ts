@@ -1,14 +1,35 @@
-/** Per-run platform contract: keep it outside cacheable Skill bodies and inject on native resumes too. */
+import { parseFormAnswers } from '@open-design/contracts';
+import { developerToolsCliEntry } from './developer-tools.js';
+
+// Opt in only on an explicit request to create and preview a multi-page application.
+// Other tasks still use the ordinary preview action and its normal acceptance criteria.
+export function needsRepresentativePreview(currentRequest: string, previousRequest?: string): boolean {
+  const form = parseFormAnswers(currentRequest);
+  const brief = form ? previousRequest : currentRequest;
+  if (!brief) return false;
+  const choices = form?.pairs.map(pair => pair.value).join(' ') ?? '';
+  const scope = brief + ' ' + choices;
+  const declinesPreview = /(?:无需|不用|不要|不必|不需要|跳过|暂不)(?:启动|运行|打开)?(?:应用)?预览|\b(?:without|skip|no) (?:a |the )?(?:live )?preview\b/i;
+  const onlyOneScreen = /单页独立|独立单页|[只仅](?:做|实现|设计|有)?(?:一|单)(?:个)?(?:页面|页|界面)|only (?:one|a single) (?:page|screen)\b|single.screen (?:app|dashboard)/i;
+  if (declinesPreview.test(scope) || onlyOneScreen.test(scope)) return false;
+  if (/^(?:请|帮我)?(?:分析|排查|评审|检查|修复|修改|调整)|^(?:please\s+)?(?:analy[sz]e|audit|review|fix|edit|adjust)\b/i.test(brief.trim())) return false;
+  return /设计|生成|搭建|实现|开发|创建|\b(?:create|build|design|implement|develop|generate)\b/i.test(brief)
+    && /(?:启动|运行|打开|提供)(?:可交互)?(?:的)?(?:应用|工程)?预览|\b(?:live preview|(?:start|run|launch|open|serve|provide) (?:a |the )?(?:app(?:lication)? )?preview)\b/i.test(scope)
+    && /多(?:个)?(?:页面|模块|界面)|(?:两|二|三|四|五|六|七|八|九|十|[2-9]|\d{2,})\s*个?\s*(?:模块|页面|界面)|完整产品.{0,12}导航|multi[- ](?:page|screen|module)|\b(?:multiple|several|two|three|four|five|[2-9]|\d{2,}) (?:pages|screens|modules)\b/i.test(scope);
+}
+
+export const REPRESENTATIVE_PREVIEW_STAGE = `Current implementation stage — first runnable page
+Once any requested clarification is answered, implement the chosen navigation shell and one working page that exercises the shared layout, data and a primary action. Use the actual component implementation required by the selected Skill. Reserve the other navigation destinations, and defer their page bodies, including branches in a shared file.
+Start the managed preview at that entry. Read its representativePage observation, then exercise the primary action and compare the rendered layout with the pinned requirements. If the observer is unavailable, use the existing project or browser check. Once the shared foundation works, continue directly with the remaining requested pages in this run and complete all applicable Skill checks.`;
+
+/** Discoverable on resumed turns and in frozen strategy prompts. Action prompts own preparation and acceptance. */
 export function renderDevelopmentContract(input: { taskId: string; conversationId: string; daemonUrl: string }): string {
-  const cli = `od dev-tools --task ${JSON.stringify(input.taskId)} --conversation ${JSON.stringify(input.conversationId)} --daemon-url ${JSON.stringify(input.daemonUrl)} --json`;
-  return `## Platform preview and compiled delivery contract
+  const cli = `${developerToolsCliEntry()} --task ${JSON.stringify(input.taskId)} --conversation ${JSON.stringify(input.conversationId)} --daemon-url ${JSON.stringify(input.daemonUrl)} --json`;
+  return `## Managed application preview and compiled HTML
 
-Applies when this request creates/changes a build-based frontend project (such as Vue + Vite) or explicitly requests preview/compilation, including workflows inside any selected or dynamically loaded Skill. Plain static HTML, decks and media keep their existing delivery flow unless the user requests this capability. Keep the Skill's generation workflow and native build tools; adapt its preview startup, validation and delivery registration steps to this platform contract. Do not start services or compile for unrelated requests, and do not compile after every edit unless delivery requires it.
+Use the evidence the requested outcome needs. For analysis, inspect the relevant evidence. For a local edit, check its affected behavior and shared callers. An explicit audit covers its requested scope. Follow the user's acceptance criteria and applicable mandatory Skill checks throughout.
 
-1. Inspect existing project scripts, mock/offline modes, preview services and compiled results first. Reuse valid capabilities. CLI for this conversation: ${cli}. Use the runtime's OD_NODE_BIN + OD_BIN wrapper to invoke this daemon's CLI if od is unavailable or resolves another installation; adapt environment-variable quoting/invocation to the actual shell. Workspace and current physical Run identity are supplied automatically through OD_DEVTOOLS_CONTEXT; preserve it in subprocesses. Use status first. Do not edit platform receipt JSON manually.
-2. Preview: prepare a launch JSON {command,args,cwd?,path?}; args include {port}, cwd is task-relative. Use start --config-file <path|-> so the daemon owns the foreground process tree. If a Skill already started a local service, use attach-preview --url <http://127.0.0.1:port/path> after checking it; external services support opening/disconnecting, not killing/restarting an unowned process. Do not start a duplicate. HTTP readiness is necessary; also inspect the page and a meaningful interaction.
-3. Delivery: a normal Vite dist/application build can be reused for service preview but does not establish standalone/offline HTML capability. For offline review/sharing, produce an interactive single HTML with required JS/CSS/assets inlined, no module scripts or required HTTP/API/mock service. Reuse an already suitable HTML at its existing path after verifying it. Otherwise use a separate export config/entry, preserve production logic, and verify the final file through file:// including routes/interactions and required network requests.
-4. Reuse existing mocks first. Only add missing simulation in isolated files/configuration or replaceable API adapters, explicitly enabled for preview/export. Keep production defaults and business logic intact. Record activation and removal instructions before final registration.
-5. After preparing all source/config/mock documentation, call begin-build --file <output.html> --source-file <source-entry> immediately before compilation or verification of an existing HTML. It returns the current build id and captures input versions. After validation, call build-complete --build-id <id> --file <output.html> --source-file <source-entry>. On failure call build-failed --build-id <id> --error <reason>. No source/config/output changes after registration; changes require a new begin-build and verification. An old untracked file's filename/mtime alone does not prove it matches current source. Validate compatibility or rebuild. If status already has a ready matching build, use use-build to associate it with this Run without rebuilding.
-6. Registration stores the actual URL/file on this Run for the conversation's result actions. Do not report success from prose alone. Leave full diagnostics in tools and keep the final response brief: result, actual location, verification and any mock limitations. If registration or verification fails, say so; never mark an unverified build ready.`;
+When the request or active Skill needs a running application preview or compiled HTML delivery, follow the platform action for that outcome. If this turn already supplies action instructions, use them directly and preserve any supplied build ID. Otherwise invoke \`${cli}\` with \`prompt-preview\` or \`prompt-build\` once, adapting quoting to your shell. For Vite, keep the standard loopback recipe in preview.config.json at the task root. Use prompt-preview to start it and reuse the returned URL. Launch custom services with dev-tools start --config-file, or attach an existing service.
+
+For a new multi-page application with a requested preview, start it as soon as the entry and one representative page using the shared template are runnable, before building sibling pages. Navigate from the entry, observe the expected data and a primary action's resulting state, and check the shared layout against the applicable design rules. Fix shared defects before reusing the template. For a single page check its main flow directly. Reuse passing evidence while the implementation and inputs are unchanged. Extend checks to distinct flows, affected variants, failures and explicitly required coverage. For standalone HTML verify the final file in the client sandbox as directed by the build action.`;
 }

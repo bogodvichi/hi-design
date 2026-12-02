@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SharedFolderView, SharedWithMeView } from '../../src/components/SharedWithMeView';
@@ -44,6 +44,7 @@ vi.mock('../../src/collab/shared-space-catalog', () => ({
 
 vi.mock('../../src/collab/useWorkspaceContext', () => ({
   useWorkspaceContext: () => ({ context: null, loading: false, failure: null }),
+  readWorkspaceDirectoryForCurrentGeneration: async () => ({ items: state.directoryItems }),
 }));
 
 vi.mock('../../src/components/RecentProjectsStrip', () => ({
@@ -82,9 +83,6 @@ beforeEach(() => {
   state.unshareFolder.mockClear();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.includes('/api/workspace/directory')) {
-      return new Response(JSON.stringify({ items: state.directoryItems }), { status: 200 });
-    }
     if (url.includes('/api/workspace/folders/shared-with-me')) {
       return new Response(JSON.stringify({ folders: state.folders }), { status: 200 });
     }
@@ -138,11 +136,11 @@ describe.each([false, true])('shared project actions (folder=%s)', (nested) => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'trigger remove' }));
 
-    expect(screen.getByRole('dialog').textContent).toContain('移除后，你将无法访问');
-    expect(screen.getByRole('dialog').querySelector('strong')?.textContent).toBeTruthy();
+    expect(screen.getByRole('alertdialog').textContent).toContain('移除后，你将无法访问');
+    expect(screen.getByRole('alertdialog').querySelector('strong')?.textContent).toBeTruthy();
     expect(state.unshare).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '移除' }));
 
     await waitFor(() => {
       expect(state.unshare).toHaveBeenCalledExactlyOnceWith('share-1');
@@ -188,11 +186,11 @@ describe('SharedWithMeView folder actions', () => {
     fireEvent.click(await screen.findByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByRole('menuitem', { name: '移除分享' }));
 
-    expect(screen.getByRole('dialog').textContent).toContain('移除后，你将无法访问');
-    expect(screen.getByRole('dialog').querySelector('strong')?.textContent).toBeTruthy();
+    expect(screen.getByRole('alertdialog').textContent).toContain('移除后，你将无法访问');
+    expect(screen.getByRole('alertdialog').querySelector('strong')?.textContent).toBeTruthy();
     expect(state.unshareFolder).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '移除' }));
 
     await waitFor(() => {
       expect(state.unshareFolder).toHaveBeenCalledExactlyOnceWith({

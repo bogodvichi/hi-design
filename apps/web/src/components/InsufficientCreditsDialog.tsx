@@ -236,7 +236,7 @@ export function InsufficientCreditsDialog({
               })}
               {!usesRealTeamCatalog ? (
                 <p className="credit-upgrade__prorate">
-                  <Icon name="info" size={13} />
+                  <Icon name="info" size={14} />
                   {cycle === 'annual'
                     ? t('entry.upgradeProrateAnnualPrefix')
                     : t('entry.upgradeProrateMonthlyPrefix')}

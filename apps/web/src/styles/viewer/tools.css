@@ -128,8 +128,8 @@
   margin-bottom: 10px;
 }
 .plugin-action-panel__icon {
-  width: 25px;
-  height: 25px;
+  width: 26px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -177,8 +177,8 @@
   min-width: 0;
 }
 .plugin-action-card__folder-icon {
-  width: 23px;
-  height: 23px;
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -801,7 +801,7 @@
   align-items: center;
   justify-content: center;
   text-align: center;
-  font-size: 13px;
+  font-size: 14px;
 }
 .share-menu-text {
   display: flex;
@@ -1027,12 +1027,6 @@
   margin: 0;
   padding: 0;
   border: 0;
-}
-.image-export-format-field legend {
-  margin-bottom: 10px;
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
 }
 .image-export-format-options {
   display: grid;

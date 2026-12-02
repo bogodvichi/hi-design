@@ -14,12 +14,9 @@ vi.mock('../../src/http/hdw.js', () => ({
 import {
   closeDatabase,
   openDatabase,
-  insertProject,
-  listSharedGitRepositories,
 } from '../../src/db.js';
-import { getSharedSpaceMemberId, getSharedSpaceTeamId } from '../../src/ids.js';
+import { getSharedSpaceTeamId } from '../../src/ids.js';
 import {
-  ensurePulledProjectGitRepositoryOption,
   registerSharedGitRepositoryRoutes,
 } from '../../src/routes/git-repository-options.js';
 
@@ -161,108 +158,5 @@ describe('shared git repository routes', () => {
     expect(loadedBody.ok).toBe(true);
     expect(loadedBody.options).toHaveLength(1);
     expect(loadedBody.options?.[0]).toMatchObject({ workspaceId, branch: 'feature/one' });
-  });
-});
-
-describe('ensurePulledProjectGitRepositoryOption', () => {
-  const workspaceId = getSharedSpaceTeamId();
-  const workspaceMemberId = getSharedSpaceMemberId('test-user');
-
-  function startPlainFixture(): { dataDir: string; db: ReturnType<typeof openDatabase> } {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'od-pulled-git-option-'));
-    onTestFinished(async () => {
-      closeDatabase();
-      rmSync(dataDir, { recursive: true, force: true });
-    });
-    writeFileSync(
-      path.join(dataDir, 'config.sso.json'),
-      JSON.stringify({ username: 'test-user' }),
-      'utf8',
-    );
-    return { dataDir, db: openDatabase(dataDir, { dataDir }) };
-  }
-
-  it('adds the bound branch once and ignores managed task branches', async () => {
-    const { dataDir, db } = startPlainFixture();
-    const repositoryUrl = 'https://gitlab.example.com/team/server.git';
-    insertProject(db, {
-      id: 'pulled-project',
-      name: 'Pulled project',
-      createdAt: 1,
-      updatedAt: 1,
-      metadata: {
-        kind: 'prototype',
-        defaultGitBranch: {
-          repositoryUrl,
-          branch: 'feature/one',
-          worktreeState: 'active',
-        },
-      },
-    });
-
-    await ensurePulledProjectGitRepositoryOption({
-      db,
-      paths: { RUNTIME_DATA_DIR: dataDir },
-      projectId: 'pulled-project',
-    });
-    await ensurePulledProjectGitRepositoryOption({
-      db,
-      paths: { RUNTIME_DATA_DIR: dataDir },
-      projectId: 'pulled-project',
-    });
-
-    const options = listSharedGitRepositories(db, workspaceId, workspaceMemberId);
-    expect(options).toHaveLength(1);
-    expect(options[0]).toMatchObject({ repositoryUrl, branch: 'feature/one' });
-
-    insertProject(db, {
-      id: 'managed-task-project',
-      name: 'Managed task project',
-      createdAt: 2,
-      updatedAt: 2,
-      metadata: {
-        kind: 'prototype',
-        defaultGitBranch: {
-          repositoryUrl: 'https://gitlab.example.com/team/server.git',
-          branch: 'feature/hd_managed-task-project',
-          worktreeState: 'active',
-        },
-      },
-    });
-    await ensurePulledProjectGitRepositoryOption({
-      db,
-      paths: { RUNTIME_DATA_DIR: dataDir },
-      projectId: 'managed-task-project',
-    });
-    expect(listSharedGitRepositories(db, workspaceId, workspaceMemberId)).toHaveLength(1);
-  });
-
-  it('adds the bound branch for a still-pending worktree selection', async () => {
-    const { dataDir, db } = startPlainFixture();
-    const repositoryUrl = 'https://gitlab.example.com/team/server.git';
-    insertProject(db, {
-      id: 'pending-pulled-project',
-      name: 'Pending pulled project',
-      createdAt: 1,
-      updatedAt: 1,
-      metadata: {
-        kind: 'prototype',
-        defaultGitBranch: {
-          repositoryUrl,
-          branch: 'feature/pending-pull',
-          worktreeState: 'pending',
-        },
-      },
-    });
-
-    await ensurePulledProjectGitRepositoryOption({
-      db,
-      paths: { RUNTIME_DATA_DIR: dataDir },
-      projectId: 'pending-pulled-project',
-    });
-
-    const options = listSharedGitRepositories(db, workspaceId, workspaceMemberId);
-    expect(options).toHaveLength(1);
-    expect(options[0]).toMatchObject({ repositoryUrl, branch: 'feature/pending-pull' });
   });
 });

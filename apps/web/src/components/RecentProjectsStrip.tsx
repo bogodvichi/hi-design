@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { notifyToast } from './toast-context';
 import { PageEmptyState } from './PageEmptyState';
 // Horizontal "Recent projects" rail for the Home view.
@@ -19,14 +20,6 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
 
 import { useT } from '../i18n';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
@@ -943,9 +936,7 @@ const isShared = isSharedProject ?? NOTHING_SHARED;
     return () => window.cancelAnimationFrame(frame);
   }, [isActive, visibleProjectIdsKey]);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const renameTitleId = useId();
-  const confirmTitleId = useId();
-  const bulkDeleteTitleId = useId();
+
  // When set, the tree selector is open for a single-project move to team.
 const [moveToTeamTarget, setMoveToTeamTarget] = useState<Project | null>(null);
 // Tree dialog mode for the current move: 'tabbed' in team space, 'personal-folders'
@@ -1141,7 +1132,7 @@ const disabledKeys = useMemo(() => {
 
     const measureMenuPlacement = () => {
       const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 720;
-      const scrollBoundary = anchor.closest<HTMLElement>('.entry-main--scroll');
+      const scrollBoundary = anchor.closest<HTMLElement>('[data-entry-scroll-content], .entry-main--scroll');
       const scrollRect = scrollBoundary?.getBoundingClientRect();
       const visibleTop = Math.max(0, scrollRect?.top ?? 0);
       const visibleBottom = Math.min(viewportHeight, scrollRect?.bottom ?? viewportHeight);
@@ -2102,7 +2093,7 @@ function requestDelete(project: Project) {
                   onClick={() => setOpenHeaderMenu((current) => current === 'owner' ? null : 'owner')}
                 >
                   {t(OWNER_FILTER_OPTIONS.find((option) => option.id === ownerFilter)?.labelKey ?? 'recentProjects.ownerAll')}
-                  <Icon name="chevron-down" size={13} />
+                  <Icon name="chevron-down" size={14} />
                 </button>
                 {openHeaderMenu === 'owner' ? (
                   <div
@@ -2139,7 +2130,7 @@ function requestDelete(project: Project) {
                 aria-expanded={openHeaderMenu === 'sort'}
                 onClick={() => setOpenHeaderMenu((current) => current === 'sort' ? null : 'sort')}
               >
-                <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
                   <path d="M3 7h6M3 12h10M3 17h14M17 4v8m0 0 3-3m-3 3-3-3" />
                 </svg>
               </button>
@@ -2188,7 +2179,7 @@ function requestDelete(project: Project) {
                   }
                 }}
               >
-                <Icon name="grid" size={15} />
+                <Icon name="grid" size={16} />
               </button>
               <button
                 type="button"
@@ -2202,7 +2193,7 @@ function requestDelete(project: Project) {
                   }
                 }}
               >
-                <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
+                <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
                   <path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" />
                 </svg>
              </button>
@@ -2444,7 +2435,7 @@ function requestDelete(project: Project) {
                  : 'team' as const;
          const badge = projectType === 'team' ? null : (
            <span className={`recent-projects__card-badge recent-projects__card-badge--${projectType}${view === 'list' ? ' recent-projects__card-badge--inline' : ''}`}>
-             <Icon name={projectType === 'personal' ? 'lock' : 'share'} size={11} />
+             <Icon name={projectType === 'personal' ? 'lock' : 'share'} size={12} />
              {t(projectType === 'personal' ? 'recentProjects.personalBadge' : 'recentProjects.sharedBadge')}
            </span>
          );
@@ -2901,6 +2892,7 @@ function requestDelete(project: Project) {
                : true}
           publishBeforeGenerate={resolveCreator(sharedSpaceTarget).ownedBySelf}
           canGenerateLink={!isGuest && !isSharedWithMeCollection && !sharedWithMeHomeWorkspaceId?.(sharedSpaceTarget.id)}
+          canRevokeLink={resolveCreator(sharedSpaceTarget).ownedBySelf}
           onClose={() => setSharedSpaceTarget(null)}
           onShared={() => {
             notifyTeamProjectsChanged();
@@ -2914,83 +2906,31 @@ function requestDelete(project: Project) {
         />
       ) : null}
       {renameTarget ? (
-        <Dialog
-          as="form"
-          className="modal-rename"
-          onClose={cancelRename}
-          closeOnEscape
-          ariaLabelledBy={renameTitleId}
-          onSubmit={(event) => {
-            event.preventDefault();
-            commitRename();
-          }}
+        <Modal
+          title={t('designs.renameTitle')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.save')}
+          confirmDisabled={!renameInput.trim() || renameInput.trim() === renameTarget.original}
+          onCancel={cancelRename}
+          onConfirm={commitRename}
         >
-          <DialogHeader>
-            <DialogTitle id={renameTitleId}>{t('designs.renameTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <label data-dialog-field="">
-              {t('designs.renamePrompt', { name: renameTarget.original })}
-              <input
-                type="text"
-                value={renameInput}
-                autoFocus
-                onChange={(event) => setRenameInput(event.target.value)}
-              />
-            </label>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button type="button" onClick={cancelRename}>
-              {t('designs.renameCancel')}
-            </button>
-            <button
-              type="submit"
-              className="primary"
-              disabled={!renameInput.trim() || renameInput.trim() === renameTarget.original}
-            >
-              {t('designs.renameSave')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+          <label data-dialog-field="">
+            {t('newproj.namePlaceholder')}
+            <input type="text" value={renameInput} onChange={(event) => setRenameInput(event.target.value)} />
+          </label>
+        </Modal>
       ) : null}
       {confirmTarget ? (
-        <Dialog
-          className="modal-confirm"
-          role="alertdialog"
-          onClose={() => {
-            if (deletePending) return;
-            setConfirmTarget(null);
-          }}
-          ariaLabelledBy={confirmTitleId}
-        >
-          <DialogHeader>
-            <DialogTitle id={confirmTitleId}>{t('designs.deleteTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <DialogDescription>
-              {t('designs.deleteConfirm', { name: confirmTarget.name })}
-            </DialogDescription>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button
-              type="button"
-              disabled={deletePending}
-              onClick={() => {
-                setConfirmTarget(null);
-              }}
-            >
-              {t('designs.renameCancel')}
-            </button>
-            <button
-              type="button"
-              className="primary danger"
-              disabled={deletePending}
-              onClick={() => void commitDelete()}
-            >
-              {t('designs.menuDelete')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+        <Modal
+          alert
+          title={t('designs.deleteTitle')}
+          description={t('designs.deleteConfirm', { name: confirmTarget.name })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.delete')}
+          busy={deletePending}
+          onCancel={() => setConfirmTarget(null)}
+          onConfirm={commitDelete}
+        />
       ) : null}
    {moveToTeamTarget ? (
      <MoveToTeamTreeDialog
@@ -3035,31 +2975,15 @@ function requestDelete(project: Project) {
      />
    ) : null}
      {bulkDeleteOpen ? (
-        <Dialog
-          className="modal-confirm"
-          role="alertdialog"
-          onClose={() => setBulkDeleteOpen(false)}
-          closeOnEscape
-          ariaLabelledBy={bulkDeleteTitleId}
-        >
-          <DialogHeader>
-            <DialogTitle id={bulkDeleteTitleId}>{t('designs.deleteTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <DialogDescription>
-              {selectionExtension?.deleteConfirmDescription ??
-                t('designs.deleteSelectedConfirm', { n: selectedCount })}
-            </DialogDescription>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button type="button" onClick={() => setBulkDeleteOpen(false)}>
-              {t('designs.renameCancel')}
-            </button>
-            <button type="button" className="primary danger" onClick={() => void commitBulkDelete()}>
-              {t('designs.deleteSelected')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+        <Modal
+          alert
+          title={t('designs.deleteTitle')}
+          description={selectionExtension?.deleteConfirmDescription ?? t('designs.deleteSelectedConfirm', { n: selectedCount })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.delete')}
+          onCancel={() => setBulkDeleteOpen(false)}
+          onConfirm={commitBulkDelete}
+        />
       ) : null}
       <InviteDialog
         open={inviteOpen}

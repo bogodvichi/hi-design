@@ -95,7 +95,7 @@ export function CustomSelect({
     () => new Map(flatOptions.map((option, index) => [option.value, `${idBase}-option-${index}`])),
     [flatOptions, idBase],
   );
-  const activeOptionId = open && activeValue ? optionIdByValue.get(activeValue) : undefined;
+  const activeOptionId = open ? optionIdByValue.get(activeValue) : undefined;
 
   const updatePosition = useCallback(() => {
     if (!buttonRef.current) return;
@@ -190,7 +190,7 @@ export function CustomSelect({
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       if (open) {
-        choose(activeValue || value);
+        choose(activeValue);
       } else {
         setOpen(true);
       }

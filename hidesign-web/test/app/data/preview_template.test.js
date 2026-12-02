@@ -4,8 +4,76 @@ const assert = require('assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { previewNavigation } = require('../../../../packages/components/src/preview-navigation.ts');
 
 describe('test/app/data/preview_template.test.js', () => {
+  function createNavigationFixture(files, overview) {
+    const script = previewNavigation.script;
+    const messages = [];
+    const handlers = new Map();
+    const parent = { postMessage: message => messages.push(message) };
+    function createElement() {
+      const classes = new Set();
+      return {
+        classes,
+        classList: { toggle: (name, active) => active ? classes.add(name) : classes.delete(name) },
+        addEventListener() {},
+        appendChild() {},
+        querySelector: () => ({}),
+        setAttribute() {},
+      };
+    }
+    const elements = Object.fromEntries(['sidebar', 'fabBtn', 'collapseBtn', 'sidebarList', 'previewHeader']
+      .map(id => [id, createElement()]));
+    const context = {
+      URL,
+      location: { href: 'https://example.test/preview' },
+      document: { createElement, getElementById: id => elements[id], addEventListener() {} },
+      window: { parent, addEventListener: (type, handler) => handlers.set(type, handler) },
+    };
+    vm.runInNewContext(script, context);
+    const navigation = context.mountPreviewNavigation(files, overview, () => {}, false);
+    const send = (type, source = parent) => handlers.get('message')({ source, data: { type } });
+    return { elements, messages, navigation, send };
+  }
+
+  const home = { name: 'Home', url: '/home.html', referenceId: 'home' };
+
+  it('hides the page list when the share has only one switchable page', () => {
+    const { elements, messages, navigation, send } = createNavigationFixture([home, { name: 'Unavailable' }]);
+    assert(elements.fabBtn.classes.has('hidden'));
+    assert.strictEqual(navigation.initial.file, home);
+    send('od:preview-navigation-connect');
+    send('od:preview-navigation-toggle');
+    assert.strictEqual(messages.at(-1).available, false);
+    assert.strictEqual(messages.at(-1).expanded, false);
+    assert(!elements.sidebar.classes.has('expanded'));
+  });
+
+  it('shows the page list when the share has more than one switchable page', () => {
+    const { elements } = createNavigationFixture([home, { name: 'Settings', url: '/settings.html' }]);
+    assert(!elements.fabBtn.classes.has('hidden'));
+    assert(!elements.sidebar.classes.has('expanded'));
+  });
+
+  it('hands a single-result directory to the embedding presentation toolbar', () => {
+    const overview = { directory: [{ kind: 'reference', id: 'home' }] };
+    const { elements, messages, send } = createNavigationFixture([home], overview);
+    assert(elements.sidebar.classes.has('expanded'));
+    assert(!elements.fabBtn.classes.has('hidden'));
+
+    send('od:preview-navigation-connect', {});
+    assert.strictEqual(messages.length, 0);
+    send('od:preview-navigation-connect');
+    assert.strictEqual(messages.at(-1).available, true);
+    assert.strictEqual(messages.at(-1).expanded, true);
+    assert.strictEqual(elements.collapseBtn.hidden, true);
+    send('od:preview-navigation-toggle');
+    assert.strictEqual(messages.at(-1).expanded, false);
+    assert(!elements.sidebar.classes.has('expanded'));
+    assert(elements.fabBtn.classes.has('hidden'));
+  });
+
   it('uses the same normalized display-name avatar color as the web app', () => {
     const templatePath = path.join(__dirname, '../../../app/data/preview_template.html');
     const template = fs.readFileSync(templatePath, 'utf8');
@@ -56,6 +124,11 @@ describe('test/app/data/preview_template.test.js', () => {
     assert(end > start, 'avatar resolution block should have a stable end marker');
 
     const context = {
+      URL,
+      location: {
+        origin: 'https://share.example',
+        pathname: '/gateway/hdw/share/token/',
+      },
       MEMBER_AVATARS: {
         'member-map': '/avatars/member-map.png',
         'member-author-map': '/avatars/member-author-map.png',
@@ -91,6 +164,14 @@ describe('test/app/data/preview_template.test.js', () => {
       '/avatars/member-author-preferred.png'
     );
     assert.strictEqual(context.commentAvatarUrl({}), '');
+    const digest = 'a'.repeat(64);
+    const expected = 'https://share.example/gateway/hdw/api/community/avatar/' + digest;
+    assert.strictEqual(context.shareAvatarUrl('../api/community/avatar/' + digest), expected);
+    assert.strictEqual(context.commentAvatarUrl({
+      live: true,
+      authorAvatarUrl: '/avatars/from-snapshot.png',
+      avatarUrl: 'http://share.example/hdw/api/community/avatar/' + digest,
+    }), expected);
   });
 
   it('counts top-level comments without including replies', () => {
@@ -180,7 +261,7 @@ describe('test/app/data/preview_template.test.js', () => {
     const templatePath = path.join(__dirname, '../../../app/data/preview_template.html');
     const template = fs.readFileSync(templatePath, 'utf8');
 
-    assert.match(template, /window.addEventListener\('resize', function\(\) \{\s+scheduleCommentPinSync\(\)/);
+    assert.match(template, /window.addEventListener\('resize', scheduleCommentPinSync\)/);
     assert(template.includes("iframe.contentWindow.addEventListener('resize', scheduleCommentPinSync);"));
     assert(template.includes('new ResizeObserver(scheduleCommentPinSync)'));
     assert(template.includes('syncCommentPinPositions(doc, currentFilePath ? getCommentsForPage(currentFilePath) : []);'));

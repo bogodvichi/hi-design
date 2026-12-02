@@ -1,8 +1,8 @@
 import { expect, test } from '@/playwright/suite';
-import { ensureRailOpen, openNewProjectModal } from '@/playwright/rail';
+import { ensureRailOpen } from '@/playwright/rail';
 import { openAllProjectFiles } from '@/playwright/workspace';
 import { T } from '@/timeouts';
-import type { Locator, Page, Request } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { routeAgents, routeSuccessfulRuns } from '../lib/playwright/mock-factory.js';
 import {
   AMR_PERSONAL_WORKSPACE_CONTEXT,
@@ -90,57 +90,14 @@ const DESIGN_SYSTEMS = [
   },
 ];
 
-async function stubEmptyProjectsNewProjectData(page: Page): Promise<void> {
-  await page.route('**/api/skills', async (route) => {
-    await route.fulfill({ json: { skills: TAB_SKILLS } });
-  });
-  await page.route('**/api/connectors', async (route) => {
-    await route.fulfill({ json: { connectors: [] } });
-  });
-  await page.route('**/api/connectors/status', async (route) => {
-    await route.fulfill({ json: { statuses: {} } });
-  });
-  await page.route('**/api/projects', async (route) => {
-    if (route.request().method() === 'GET') {
-      await route.fulfill({ json: { projects: [] } });
-      return;
-    }
-    await route.fallback();
-  });
-  await page.route('**/api/design-systems', async (route) => {
-    await route.fulfill({ json: { designSystems: DESIGN_SYSTEMS } });
-  });
-}
-
 async function openNewProjectFromEmptyProjects(page: Page): Promise<void> {
   await page.goto('/projects', { waitUntil: 'domcontentloaded' });
   await expect(page.getByText('Loading HiDesign…')).toHaveCount(0, { timeout: 15_000 });
   await expect(page.locator('.designs-empty-state')).toBeVisible();
   await page.getByTestId('designs-empty-new-project').click();
 
-  await expect(page.getByTestId('new-project-modal')).toBeVisible();
-  await expect(page.getByTestId('new-project-panel')).toBeVisible();
-}
-
-// #5517's rail has no "+ New project" button any more, so the Projects view's
-// own CTA is the entry this flow starts from.
-async function openNewProjectFromProjectsView(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('od.entry.railOpen', 'true');
-  });
-  await page.goto('/projects', { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('.entry')).toHaveClass(/entry--rail-open/);
-  const projectsView = page.getByTestId('entry-view-projects');
-  await expect(projectsView).toBeVisible();
-  const createButton = projectsView
-    .getByTestId('designs-new-project')
-    .or(projectsView.getByTestId('designs-empty-new-project'))
-    .first();
-  await expect(createButton).toBeVisible();
-  await createButton.click();
-
-  await expect(page.getByTestId('new-project-modal')).toBeVisible();
-  await expect(page.getByTestId('new-project-panel')).toBeVisible();
+  await expect(page).toHaveURL(/\/new-task\//);
+  await expect(page.getByTestId('home-hero-input')).toBeVisible();
 }
 
 const TAB_SKILLS = [
@@ -236,66 +193,6 @@ function artifactPreviewFrame(page: Page) {
   return page.frameLocator(ACTIVE_ARTIFACT_PREVIEW_SELECTOR);
 }
 
-test.describe('new project modal from left rail', () => {
-  // Timeout-only configure: both tests open the modal themselves against
-  // stubbed data; serial would make the pair atomic within one CI shard.
-  test.describe.configure({ timeout: 60_000 });
-
-  test('[P1] new project tabs switch visible form sections and preserve drafts', async ({ page }) => {
-    await stubEmptyProjectsNewProjectData(page);
-    await openNewProjectFromProjectsView(page);
-    await expect(page.getByTestId('new-project-tab-prototype')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('.newproj-title')).toContainText('New prototype');
-    await expect(page.getByTestId('design-system-trigger')).toBeVisible();
-    await expect(page.getByText('Fidelity', { exact: true })).toBeVisible();
-    await page.getByTestId('new-project-name').fill('Prototype draft survives');
-
-    await page.getByTestId('new-project-tab-live-artifact').click();
-    await expect(page.getByTestId('new-project-tab-live-artifact')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('.newproj-title')).toContainText('New live artifact');
-    await expect(page.locator('.newproj-title')).toContainText('Beta');
-    await expect(page.getByTestId('design-system-picker')).toHaveCount(0);
-    await expect(page.getByTestId('new-project-connectors')).toBeVisible();
-    await expect(page.getByTestId('create-project')).toContainText('Create live artifact');
-
-    await page.getByTestId('new-project-tab-deck').click();
-    await expect(page.getByTestId('new-project-tab-deck')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('.newproj-title')).toContainText('New slide deck');
-    await expect(page.getByTestId('design-system-trigger')).toBeVisible();
-    await expect(page.getByText('Use speaker notes')).toBeVisible();
-    await expect(page.getByTestId('new-project-connectors')).toHaveCount(0);
-
-    await page.getByTestId('new-project-tab-prototype').click();
-    await expect(page.getByTestId('new-project-tab-prototype')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('.newproj-title')).toContainText('New prototype');
-    await expect(page.getByTestId('new-project-name')).toHaveValue('Prototype draft survives');
-  });
-
-  test('[P1] new project media tab switches inner media surfaces', async ({ page }) => {
-    await stubEmptyProjectsNewProjectData(page);
-    await openNewProjectFromProjectsView(page);
-
-    // Playwright auto-scrolls the tab into view; the consolidated media flow
-    // keeps image/video/audio as inner segmented surfaces.
-    await page.getByTestId('new-project-tab-media').click();
-    await expect(page.getByTestId('new-project-tab-media')).toHaveAttribute('aria-selected', 'true');
-    await page.getByTestId('new-project-media-surface-image').click();
-    await expect(page.getByTestId('new-project-media-surface-image')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('.newproj-title')).toContainText('New image');
-    await expect(page.getByTestId('design-system-picker')).toHaveCount(0);
-    await expect(page.getByText('Model', { exact: true })).toBeVisible();
-    await expect(page.getByText('Aspect', { exact: true })).toBeVisible();
-
-    await page.getByTestId('new-project-media-surface-video').click();
-    await expect(page.getByTestId('new-project-media-surface-video')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('.newproj-title')).toContainText('New video');
-
-    await page.getByTestId('new-project-media-surface-audio').click();
-    await expect(page.getByTestId('new-project-media-surface-audio')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('.newproj-title')).toContainText('New audio');
-  });
-});
-
 test('[P0] projects empty state create action opens the new project flow', async ({ page }) => {
   await page.route('**/api/skills', async (route) => {
     await route.fulfill({ json: { skills: TAB_SKILLS } });
@@ -317,10 +214,8 @@ test('[P0] projects empty state create action opens the new project flow', async
   await stubCatalogsEmpty(page);
   await openNewProjectFromEmptyProjects(page);
 
-  await expect(page.getByTestId('new-project-modal')).toBeVisible();
-  await expect(page.getByTestId('new-project-panel')).toBeVisible();
-  await expect(page.getByTestId('new-project-tab-prototype')).toHaveAttribute('aria-selected', 'true');
-  await expect(page.locator('.newproj-title')).toContainText('New prototype');
+  await expect(page).toHaveURL(/\/new-task\//);
+  await expect(page.getByTestId('home-hero-input')).toBeVisible();
 });
 
 test('[P0] UI-created Personal project recovers preview and write authority after reload', async ({ page }) => {
@@ -330,11 +225,9 @@ test('[P0] UI-created Personal project recovers preview and write authority afte
   await mockWritablePersonalProjectScope(page);
   await stubCatalogsEmpty(page);
   await page.goto('/');
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill('Reloaded Personal authority');
-  await expect(page.getByTestId('create-project')).toBeEnabled();
-  await page.getByTestId('create-project').click();
+  const input = page.getByTestId('home-hero-input');
+  await input.fill('Reloaded Personal authority');
+  await input.press('Enter');
   await expectWorkspaceReady(page);
 
   const uploadedName = await uploadTinyHtml(
@@ -434,156 +327,6 @@ test('[P0] UI-created Personal project recovers preview and write authority afte
     releaseScope();
     releaseStatus();
   }
-});
-
-test('[P1] design system multi-select stores primary and inspiration metadata', async ({ page }) => {
-  await stubEmptyProjectsNewProjectData(page);
-  await openNewProjectFromProjectsView(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill('Design system multi select metadata');
-  await expect(page.getByTestId('design-system-trigger')).toContainText('Nexu Soft Tech');
-
-  await page.getByTestId('design-system-trigger').click();
-  const multiTab = page.getByRole('tab', { name: /multi/i });
-  await multiTab.click();
-  await expect(multiTab).toHaveAttribute('aria-selected', 'true');
-  await page.getByRole('option', { name: /Editorial Noir/i }).click();
-  await page.getByRole('option', { name: /Data Mist/i }).click();
-
-  await expect(page.getByTestId('design-system-trigger')).toContainText('Nexu Soft Tech');
-  await expect(page.getByTestId('design-system-trigger')).toContainText('+2');
-  await page.getByTestId('design-system-trigger').click();
-  await expect(page.locator('.ds-picker-popover')).toHaveCount(0);
-  const createProjectRequest = page.waitForRequest(isCreateProjectRequest);
-  await expect(page.getByTestId('create-project')).toBeEnabled();
-  await page.getByTestId('create-project').click({ force: true });
-  const request = await createProjectRequest;
-  const body = request.postDataJSON() as {
-    designSystemId?: string | null;
-    metadata?: {
-      inspirationDesignSystemIds?: string[];
-    };
-  };
-  expect(body.designSystemId).toBe('nexu-soft-tech');
-  expect(body.metadata?.inspirationDesignSystemIds).toEqual([
-    'editorial-noir',
-    'data-mist',
-  ]);
-});
-
-test('[P1] design system picker searches and switches the single selected system', async ({ page }) => {
-  await stubEmptyProjectsNewProjectData(page);
-  await openNewProjectFromProjectsView(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill('Design system single switch flow');
-  await expect(page.getByTestId('design-system-trigger')).toBeVisible();
-
-  await page.getByTestId('design-system-trigger').click();
-  await page.getByTestId('design-system-search').fill('mist');
-  await expect(page.getByRole('option', { name: /Data Mist/i })).toBeVisible();
-  await expect(page.getByRole('option', { name: /Nexu Soft Tech/i })).toHaveCount(0);
-  await page.getByRole('option', { name: /Data Mist/i }).click();
-
-  await expect(page.getByTestId('design-system-trigger')).toContainText('Data Mist');
-  await expect(page.getByTestId('design-system-trigger')).toContainText('Analytics');
-  const createProjectRequest = page.waitForRequest(isCreateProjectRequest);
-  await expect(page.getByTestId('create-project')).toBeEnabled();
-  await page.getByTestId('create-project').click({ force: true });
-  const request = await createProjectRequest;
-  const body = request.postDataJSON() as {
-    designSystemId?: string | null;
-    metadata?: {
-      inspirationDesignSystemIds?: string[];
-    };
-  };
-  expect(body.designSystemId).toBe('data-mist');
-  expect(body.metadata?.inspirationDesignSystemIds).toBeUndefined();
-});
-
-test('[P1] design system picker can clear the default system before creating a project', async ({ page }) => {
-  await stubEmptyProjectsNewProjectData(page);
-  await openNewProjectFromProjectsView(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill('Design system clear create flow');
-  await expect(page.getByTestId('design-system-trigger')).toContainText('Nexu Soft Tech');
-
-  await page.getByTestId('design-system-trigger').click();
-  await page.getByRole('option', { name: /None.*freeform/i }).click();
-
-  await expect(page.getByTestId('design-system-trigger')).toContainText('None');
-  await expect(page.getByTestId('design-system-trigger')).not.toContainText('Nexu Soft Tech');
-
-  const createProjectRequest = page.waitForRequest(isCreateProjectRequest);
-  await expect(page.getByTestId('create-project')).toBeEnabled();
-  await page.getByTestId('create-project').click({ force: true });
-  const request = await createProjectRequest;
-  const body = request.postDataJSON() as {
-    designSystemId?: string | null;
-    metadata?: {
-      inspirationDesignSystemIds?: string[];
-    };
-  };
-  expect(body.designSystemId).toBeNull();
-  expect(body.metadata?.inspirationDesignSystemIds).toBeUndefined();
-});
-
-test('[P1] stale daemon default design system is not posted when creating a project', async ({ page }) => {
-  await page.route('**/api/app-config', async (route) => {
-    if (route.request().method() === 'PUT') {
-      await route.fulfill({
-        json: {
-          config: {
-            onboardingCompleted: true,
-            privacyDecisionAt: 1,
-            telemetry: { metrics: false, content: false, artifactManifest: false },
-            mode: 'daemon',
-            agentId: 'codex',
-            skillId: null,
-            designSystemId: 'stale-design-system',
-            agentModels: { codex: { model: 'default' } },
-            agentCliEnv: {},
-          },
-        },
-      });
-      return;
-    }
-    await route.fulfill({
-      json: {
-        config: {
-          onboardingCompleted: true,
-          privacyDecisionAt: 1,
-          telemetry: { metrics: false, content: false, artifactManifest: false },
-          mode: 'daemon',
-          agentId: 'codex',
-          skillId: null,
-          designSystemId: 'stale-design-system',
-          agentModels: { codex: { model: 'default' } },
-          agentCliEnv: {},
-        },
-      },
-    });
-  });
-  await stubEmptyProjectsNewProjectData(page);
-  await openNewProjectFromProjectsView(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill('Stale design system default flow');
-
-  await expect(page.getByTestId('design-system-trigger')).toContainText('None');
-  await expect(page.getByTestId('design-system-trigger')).not.toContainText('stale-design-system');
-
-  const createProjectRequest = page.waitForRequest(isCreateProjectRequest);
-  await expect(page.getByTestId('create-project')).toBeEnabled();
-  await page.getByTestId('create-project').click({ force: true });
-  const request = await createProjectRequest;
-  const body = request.postDataJSON() as {
-    designSystemId?: string | null;
-    metadata?: {
-      inspirationDesignSystemIds?: string[];
-    };
-  };
-  expect(body.designSystemId).toBeNull();
-  expect(body.designSystemId).not.toBe('stale-design-system');
-  expect(body.metadata?.inspirationDesignSystemIds).toBeUndefined();
 });
 
 test('[P1] project detail composer design system picker switches the active project design system', async ({ page }) => {
@@ -710,7 +453,7 @@ test('[P1] project detail composer plus menu exposes attachment, connector, plug
   await expect(page.getByRole('menuitem', { name: /Design Docs MCP/i })).toBeVisible();
 });
 
-test('[P1] project detail composer plus menu opens project, local code, Figma help, and design system context actions', async ({ page }) => {
+test('[P1] project detail composer plus menu opens project, local code, and design system context actions', async ({ page }) => {
   const referenceProject = {
     id: 'ref-project-context',
     name: 'Reference Project Context',
@@ -796,111 +539,6 @@ test('[P1] project detail composer plus menu opens project, local code, Figma he
   await page.keyboard.press('Escape');
   await composer.getByTestId('composer-design-system-trigger').click();
   await expect(page.getByTestId('project-ds-picker-popover')).toBeVisible();
-});
-
-test('[P1] project detail Figma import uploads a .fig file and stages the suggested prompt', async ({ page }) => {
-  test.setTimeout(60_000);
-  const importBodies: string[] = [];
-  const runRequestBodies: Array<Record<string, unknown>> = [];
-  const suggestedPrompt = 'Build the current project from figma/DESIGN-context.md.';
-
-  await routeComposerPlusFixtures(page);
-  await routeSuccessfulRuns(page, { bodies: runRequestBodies, runIdPrefix: 'figma-import-build-run' });
-  await page.route('**/api/projects/*/figma/import', async (route) => {
-    importBodies.push(route.request().postData() ?? '');
-    await route.fulfill({
-      json: {
-        snapshotDir: 'figma',
-        files: ['figma/tree.json', 'figma/DESIGN-context.md', 'figma/thumbnail.png'],
-        inventory: {
-          decoded: true,
-          source: 'fig-file',
-          nodeCount: 10,
-          pageCount: 1,
-          frameCount: 2,
-          componentCount: 2,
-          colors: ['#0B5FFF'],
-          fonts: [{ family: 'Inter', styles: ['Regular'] }],
-          assetCount: 1,
-          hasThumbnail: true,
-          warnings: [],
-        },
-        thumbnailPath: 'figma/thumbnail.png',
-        contextPath: 'figma/DESIGN-context.md',
-        suggestedPrompt,
-        label: 'project-flow.fig',
-      },
-    });
-  });
-
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await createProject(page, 'Project Figma import success');
-  await expectWorkspaceReady(page);
-  const composer = page.getByTestId('chat-composer');
-  const input = page.getByTestId('chat-composer-input');
-
-  await composer.getByTestId('chat-plus-trigger').click();
-  await page.getByTestId('composer-plus-figma').click();
-  const figmaImport = page.getByRole('dialog', { name: 'Import from Figma' });
-  await expect(figmaImport).toBeVisible();
-  await figmaImport.locator('input[type="file"]').setInputFiles({
-    name: 'project-flow.fig',
-    mimeType: 'application/octet-stream',
-    buffer: Buffer.from('fake project fig payload', 'utf8'),
-  });
-  await expect(figmaImport).toContainText('project-flow.fig');
-  await figmaImport.getByPlaceholder(/Optional: notes/i).fill('Keep the original hierarchy.');
-  await figmaImport.getByRole('button', { name: 'Import & build' }).click();
-
-  await expect.poll(() => importBodies.length, { timeout: 10_000 }).toBe(1);
-  expect(importBodies[0]).toContain('project-flow.fig');
-  expect(importBodies[0]).toContain('Keep the original hierarchy.');
-  await expect(figmaImport).toBeVisible();
-  await expect(input).toContainText(suggestedPrompt);
-  await figmaImport.getByRole('button', { name: 'Close' }).click();
-  await expect(figmaImport).toHaveCount(0);
-
-  await Promise.all([
-    page.waitForRequest((request) => request.url().includes('/api/runs') && request.method() === 'POST'),
-    page.getByTestId('chat-send').click(),
-  ]);
-  await expect.poll(() => runRequestBodies.length).toBe(1);
-  expect(runRequestBodies[0]?.message).toContain(suggestedPrompt);
-});
-
-test('[P1] project detail Figma import keeps the dialog open and retryable on decode failure', async ({ page }) => {
-  const importBodies: string[] = [];
-
-  await routeComposerPlusFixtures(page);
-  await page.route('**/api/projects/*/figma/import', async (route) => {
-    importBodies.push(route.request().postData() ?? '');
-    await route.fulfill({
-      status: 500,
-      json: { error: { message: 'Could not decode the Figma archive.' } },
-    });
-  });
-
-  await page.goto('/');
-  await createProject(page, 'Project Figma import failure');
-  await expectWorkspaceReady(page);
-  const composer = page.getByTestId('chat-composer');
-  const input = page.getByTestId('chat-composer-input');
-
-  await composer.getByTestId('chat-plus-trigger').click();
-  await page.getByTestId('composer-plus-figma').click();
-  const figmaImport = page.getByRole('dialog', { name: 'Import from Figma' });
-  await figmaImport.locator('input[type="file"]').setInputFiles({
-    name: 'broken-project-flow.fig',
-    mimeType: 'application/octet-stream',
-    buffer: Buffer.from('broken fig payload', 'utf8'),
-  });
-  await figmaImport.getByRole('button', { name: 'Import & build' }).click();
-
-  await expect.poll(() => importBodies.length, { timeout: 10_000 }).toBe(1);
-  await expect(figmaImport).toBeVisible();
-  await expect(figmaImport).toContainText('Could not decode the Figma archive.');
-  await expect(figmaImport.getByRole('button', { name: 'Import & build' })).toBeEnabled();
-  await expect(input).not.toContainText('figma/DESIGN-context.md');
 });
 
 test('[P1] project detail composer sends referenced workspace contexts into the run request', async ({ page }) => {
@@ -2138,7 +1776,7 @@ test('[P1] project handoff CLI prompt copies the project path, framework, id, an
   expect(prompt).toContain(`Project ID: ${projectId}`);
 });
 
-test('[P1] canceling design file deletion keeps the file and open tab', async ({ page }) => {
+test('[P1] design file deletion requires confirmation and removes the file and tab after approval', async ({ page }) => {
   await page.goto('/');
   await createProject(page, 'Design file delete cancel flow');
   await expectWorkspaceReady(page);
@@ -2147,14 +1785,13 @@ test('[P1] canceling design file deletion keeps the file and open tab', async ({
   const fileTab = tabBySuffix(page, uploadedName);
   await expect(fileTab).toHaveAttribute('aria-selected', 'true');
 
-  page.once('dialog', async (dialog) => {
-    expect(dialog.message()).toContain('delete-cancel.png');
-    await dialog.dismiss();
-  });
   await openAllProjectFiles(page);
   await rowByFileName(page, uploadedName).hover();
   await menuByFileName(page, uploadedName).click();
   await page.getByTestId(`design-file-delete-${uploadedName}`).click();
+  const confirmation = page.getByRole('alertdialog');
+  await expect(confirmation).toContainText('delete-cancel.png');
+  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
 
   await expect(rowByFileName(page, uploadedName)).toBeVisible();
   await expect(fileTab).toBeVisible();
@@ -2162,6 +1799,14 @@ test('[P1] canceling design file deletion keeps the file and open tab', async ({
   const { projectId } = getProjectContextFromUrl(page);
   const files = await listProjectFiles(page, projectId);
   expect(files.map((file) => file.name)).toContain(uploadedName);
+
+  await rowByFileName(page, uploadedName).hover();
+  await menuByFileName(page, uploadedName).click();
+  await page.getByTestId(`design-file-delete-${uploadedName}`).click();
+  await confirmation.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect.poll(async () => (await listProjectFiles(page, projectId)).map(file => file.name)).not.toContain(uploadedName);
+  await expect(rowByFileName(page, uploadedName)).toHaveCount(0);
+  await expect(fileTab).toHaveCount(0);
 });
 
 test('[P1] project detail workspace keeps design file tabs and preview controls visible for uploaded html artifacts', async ({ page }) => {
@@ -2442,7 +2087,7 @@ test('[P1] BYOK OpenCode unavailable blocks the project run before daemon routin
   await page.getByTestId('chat-send').click();
 
   await expect(page.locator('.run-error__description')).toContainText(
-    /BYOK API runs require OpenCode/i,
+    /The local OpenCode runtime is unavailable for API mode/i,
   );
   await runRequests.expectNone({
     message: 'unavailable BYOK OpenCode should fail preflight before POST /api/runs',
@@ -2895,10 +2540,14 @@ test('[P1] read-only project viewers do not see conversation fork actions', asyn
 });
 
 test('[P1] project detail conversations menu supports new chat, search, counts, and run duration metadata', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('open-design:locale', 'zh-CN');
+    localStorage.setItem('open-design:locale-source', 'manual');
+  });
   const { projectId, conversations } = await seedProjectConversationHistory(page);
   await routeConversationHistoryFixtures(page, projectId, conversations);
 
-  await page.goto(`/projects/${projectId}/conversations/${conversations[0]!.id}`);
+  await page.goto(`/projects/${projectId}/conversations/${conversations[0]!.id}`, { waitUntil: 'domcontentloaded' });
   await expectWorkspaceReady(page);
 
   await page.getByTestId('conversation-history-trigger').click();
@@ -2907,16 +2556,27 @@ test('[P1] project detail conversations menu supports new chat, search, counts, 
   await expect(page.getByTestId('conversation-history-count')).toHaveText('3');
 
   await expect(page.getByTestId(`conversation-select-${conversations[0]!.id}`)).toContainText('Runway final polish');
-  await expect(page.getByTestId(`conversation-meta-${conversations[0]!.id}`)).toHaveText('8 msg · 5m 42s');
-  await expect(page.getByTestId(`conversation-meta-${conversations[1]!.id}`)).toHaveText('6 msg · 19m 00s');
-  await expect(page.getByTestId(`conversation-meta-${conversations[2]!.id}`)).toContainText('6 msg ·');
+  await expect(page.getByTestId(`conversation-meta-${conversations[0]!.id}`)).toHaveText('2次聊天 · 5m 42s');
+  await expect(page.getByTestId(`conversation-meta-${conversations[1]!.id}`)).toHaveText('1次聊天 · 19m 00s');
+  await expect(page.getByTestId(`conversation-meta-${conversations[2]!.id}`)).toContainText('3次聊天 ·');
 
-  await page.getByTestId('conversation-history-search').fill('font audit');
+  const search = menu.getByRole('searchbox', { name: '搜索对话' });
+  await expect(search).toHaveAttribute('placeholder', '搜索对话');
+  await search.fill('font audit');
   await expect(page.getByTestId('conversation-history-count')).toHaveText('1 / 3');
   await expect(page.getByTestId(`conversation-item-${conversations[1]!.id}`)).toBeVisible();
   await expect(page.getByTestId(`conversation-item-${conversations[0]!.id}`)).toHaveCount(0);
 
-  await page.getByTestId('conversation-history-search').fill('');
+  await search.fill('找不到的对话');
+  await expect(menu.getByText('未找到匹配的对话。', { exact: true })).toBeVisible();
+  const clearSearch = menu.getByRole('button', { name: '清空搜索' });
+  await expect(clearSearch).toHaveCount(1);
+  await clearSearch.click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await expect(clearSearch).toHaveCount(0);
+  await expect(page.getByTestId('conversation-history-count')).toHaveText('3');
+
   const newConversationRequestPromise = page.waitForRequest((request) => {
     return request.method() === 'POST'
       && request.url().endsWith(`/api/projects/${projectId}/conversations`);
@@ -2927,8 +2587,56 @@ test('[P1] project detail conversations menu supports new chat, search, counts, 
 
   await page.getByTestId('conversation-history-trigger').click();
   await expect(page.getByTestId('conversation-history-count')).toHaveText('4');
-  await expect(page.getByTestId('conversation-select-conv-new-history')).toContainText('Untitled');
-  await expect(page.getByTestId('conversation-meta-conv-new-history')).toHaveText('0 msg · now');
+  await expect(page.getByTestId('conversation-select-conv-new-history')).toHaveText('未命名对话');
+  await expect(page.getByTestId('conversation-meta-conv-new-history')).toHaveText('0次聊天 · 刚刚');
+});
+
+test('[P1] task owner can revoke a public link from the artifact preview', async ({ page }) => {
+  await mockWritablePersonalProjectScope(page);
+  const { workspaceId, workspaceMemberId } = AMR_PERSONAL_WORKSPACE_CONTEXT;
+  const response = await createProjectViaApi(page, 'Task share revocation', { headers: AMR_PERSONAL_WORKSPACE_HEADERS });
+  const { project: { id: projectId } } = await response.json() as { project: { id: string } };
+  const file = await page.request.post(`/api/projects/${projectId}/files`, {
+    headers: AMR_PERSONAL_WORKSPACE_HEADERS,
+    data: { name: 'index.html', content: '<!doctype html><h1>Share preview</h1>' },
+  });
+  expect(file.ok()).toBe(true);
+  await page.route(`**/api/projects/${projectId}/collab/status`, route => route.fulfill({
+    json: { syncState: 'synced', ownerMemberId: workspaceMemberId, publishedVersion: 1, materializedVersion: 1 },
+  }));
+  const publicBase = 'https://share.example.test';
+  const link = `${publicBase}/hdw/share/task-link`;
+  let currentLink: { url: string } | null = { url: link };
+  await page.route('**/api/hdw/runtime-config', route => route.fulfill({ json: { sharePublicBase: publicBase } }));
+  await page.route('**/api/hdw/api/share-link?**', route => {
+    const request = route.request();
+    const target = new URL(request.url()).searchParams;
+    expect(target.get('project_id')).toBe(projectId);
+    expect(target.get('workspace_id')).toBe(workspaceId);
+    if (request.method() === 'DELETE') {
+      currentLink = null;
+      return route.fulfill({ json: { code: 0, data: { deleted: true } } });
+    }
+    return route.fulfill({ json: { code: 0, data: currentLink } });
+  });
+
+  await page.goto(`/projects/${projectId}/files/index.html`);
+  await expect(artifactPreviewFrame(page).getByRole('heading', { name: 'Share preview' })).toBeVisible();
+  const share = page.locator('.viewer-toolbar-actions').getByRole('button', { name: 'Share', exact: true });
+  await share.click();
+  const dialog = page.getByRole('dialog', { name: 'Share “Task share revocation”' });
+  await dialog.getByRole('tab', { name: 'Share Link' }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Share link' })).toHaveValue(link);
+  await page.screenshot({ path: test.info().outputPath('task-share-link.png') });
+  await dialog.getByRole('button', { name: 'Revoke link' }).click();
+  const confirmation = page.getByRole('alertdialog', { name: 'Revoke link' });
+  await expect(confirmation).toBeVisible();
+  const deleted = page.waitForResponse(result => result.request().method() === 'DELETE'
+    && new URL(result.url()).pathname === '/api/hdw/api/share-link');
+  await confirmation.getByRole('button', { name: 'Disable' }).click();
+  expect((await deleted).ok()).toBe(true);
+  await expect(dialog.getByRole('button', { name: 'Generate Link' })).toBeEnabled();
+  await expect(dialog.getByRole('textbox', { name: 'Share link' })).toHaveCount(0);
 });
 
 test('[P0] project detail share menu copies the current share link for uploaded html artifacts', async ({ page }) => {
@@ -3121,7 +2829,7 @@ test('[P1] home design card deletion supports cancel and confirm flows', async (
   await designCard.hover();
   await designCard.getByRole('button', { name: /more actions/i }).click();
   await page.getByRole('menuitem', { name: /^delete$/i }).click();
-  const confirmDialog = page.locator('.modal-confirm');
+  const confirmDialog = page.getByRole('alertdialog');
   await expect(confirmDialog).toBeVisible();
   await expect(confirmDialog).toContainText(projectName);
   await confirmDialog.getByRole('button', { name: /^cancel$/i }).click();
@@ -3132,7 +2840,7 @@ test('[P1] home design card deletion supports cancel and confirm flows', async (
   await designCard.hover();
   await designCard.getByRole('button', { name: /more actions/i }).click();
   await page.getByRole('menuitem', { name: /^delete$/i }).click();
-  const confirmDialog2 = page.locator('.modal-confirm');
+  const confirmDialog2 = page.getByRole('alertdialog');
   await expect(confirmDialog2).toBeVisible();
   await expect(confirmDialog2).toContainText(projectName);
   await confirmDialog2.getByRole('button', { name: /^delete$/i }).click();
@@ -3295,12 +3003,12 @@ test('[P1] projects grid card rename updates the card title and persists after r
   await card.getByRole('button', { name: /more actions/i }).click();
   await page.getByRole('menuitem', { name: /^rename$/i }).click();
 
-  const renameModal = page.locator('.modal-rename');
+  const renameModal = page.getByRole('dialog', { name: /rename/i });
   await expect(renameModal).toBeVisible();
   const renameInput = renameModal.getByRole('textbox');
   await expect(renameInput).toHaveValue(originalName);
   await renameInput.fill(renamedName);
-  await renameModal.locator('button.primary').click();
+  await renameModal.getByRole('button', { name: /^save$/i }).click();
 
   await expect(homeDesignCard(page, renamedName)).toBeVisible();
   await expect(homeDesignCard(page, originalName)).toHaveCount(0);
@@ -3349,8 +3057,8 @@ test('[P1] personal collection rename preserves the saved name on denial and sup
     await card.hover();
     await card.getByRole('button', { name: /more actions/i }).click();
     await page.getByRole('menuitem', { name: /^rename$/i }).click();
-    await page.locator('.modal-rename').getByRole('textbox').fill(renamedName);
-    await page.locator('.modal-rename button.primary').click();
+    await page.getByRole('dialog', { name: /rename/i }).getByRole('textbox').fill(renamedName);
+    await page.getByRole('dialog', { name: /rename/i }).getByRole('button', { name: /^save$/i }).click();
   }
   await rename();
   await expect(page.getByRole('alert').filter({ hasText: /access|permission/i })).toBeVisible();
@@ -3391,7 +3099,7 @@ test('[P1] projects select mode supports multi-select delete with cancel and con
   await expect(page.locator('.design-card.is-selected')).toHaveCount(2);
 
   await page.getByRole('button', { name: /Delete selected/i }).click();
-  const confirmDialog = page.locator('.modal-confirm');
+  const confirmDialog = page.getByRole('alertdialog');
   await expect(confirmDialog).toBeVisible();
   await confirmDialog.getByRole('button', { name: /^cancel$/i }).click();
   await expect(confirmDialog).toHaveCount(0);
@@ -3399,7 +3107,7 @@ test('[P1] projects select mode supports multi-select delete with cancel and con
   await expect(homeDesignCard(page, secondName)).toBeVisible();
 
   await page.getByRole('button', { name: /Delete selected/i }).click();
-  const confirmDialog2 = page.locator('.modal-confirm');
+  const confirmDialog2 = page.getByRole('alertdialog');
   await expect(confirmDialog2).toBeVisible();
   await confirmDialog2.getByRole('button', { name: /^delete/i }).click();
   await expect(homeDesignCard(page, firstName)).toHaveCount(0);
@@ -3440,13 +3148,13 @@ test('[P1] projects kanban cards open projects and support delete cancel and con
 
   const kanbanCardAgain = page.locator('.design-kanban-card', { hasText: projectName });
   await kanbanCardAgain.locator('.design-card-close').click();
-  const confirmDialog = page.locator('.modal-confirm');
+  const confirmDialog = page.getByRole('alertdialog');
   await expect(confirmDialog).toBeVisible();
   await confirmDialog.getByRole('button', { name: /^cancel$/i }).click();
   await expect(kanbanCardAgain).toBeVisible();
 
   await kanbanCardAgain.locator('.design-card-close').click();
-  const confirmDialog2 = page.locator('.modal-confirm');
+  const confirmDialog2 = page.getByRole('alertdialog');
   await expect(confirmDialog2).toBeVisible();
   await confirmDialog2.getByRole('button', { name: /^delete/i }).click();
   await expect(page.locator('.design-kanban-card', { hasText: projectName })).toHaveCount(0);
@@ -3933,6 +3641,7 @@ type ConversationHistoryFixture = {
   title: string | null;
   sessionMode: 'design' | 'ask' | 'plan';
   messageCount: number;
+  userMessageCount: number;
   createdAt: number;
   updatedAt: number;
   totalDurationMs?: number;
@@ -3974,6 +3683,7 @@ async function seedProjectConversationHistory(
         title: 'Runway final polish',
         sessionMode: 'design',
         messageCount: 8,
+        userMessageCount: 2,
         createdAt: now - 90 * 60_000,
         updatedAt: now - 30_000,
         totalDurationMs: 342_000,
@@ -3988,6 +3698,7 @@ async function seedProjectConversationHistory(
         title: 'Font audit and brand pass',
         sessionMode: 'design',
         messageCount: 6,
+        userMessageCount: 1,
         createdAt: now - 80 * 60_000,
         updatedAt: now - 2 * 60_000,
         latestRun: {
@@ -4001,6 +3712,7 @@ async function seedProjectConversationHistory(
         title: 'Slide review baseline',
         sessionMode: 'ask',
         messageCount: 6,
+        userMessageCount: 3,
         createdAt: now - 70 * 60_000,
         updatedAt: now - 7 * 60_000,
       },
@@ -4027,6 +3739,7 @@ async function routeConversationHistoryFixtures(
         title: null,
         sessionMode: 'design',
         messageCount: 0,
+        userMessageCount: 0,
         createdAt: now,
         updatedAt: now,
       };
@@ -4045,7 +3758,7 @@ async function routeConversationHistoryFixtures(
         json: {
           messages: Array.from({ length: count }, (_, index) => ({
             id: `${conversationId}-m-${index}`,
-            role: index % 2 === 0 ? 'user' : 'assistant',
+            role: index < (conversation?.userMessageCount ?? 0) ? 'user' : 'assistant',
             content: `Conversation ${conversationId} message ${index + 1}`,
             createdAt: (conversation?.createdAt ?? Date.now()) + index,
           })),
@@ -4061,10 +3774,6 @@ function conversationIdFromMessagesApiPath(url: string): string {
   const pathname = new URL(url).pathname;
   const match = pathname.match(/\/conversations\/([^/]+)\/messages$/);
   return match ? decodeURIComponent(match[1]!) : '';
-}
-
-async function openNewProjectPanel(page: Page) {
-  await openNewProjectModal(page);
 }
 
 async function expectDesignsView(page: Page) {
@@ -4427,11 +4136,6 @@ async function mockWritablePersonalProjectScope(page: Page) {
       },
     });
   });
-}
-
-function isCreateProjectRequest(request: Request): boolean {
-  const url = new URL(request.url());
-  return url.pathname === '/api/projects' && request.method() === 'POST';
 }
 
 function getProjectContextFromUrl(page: Page) {

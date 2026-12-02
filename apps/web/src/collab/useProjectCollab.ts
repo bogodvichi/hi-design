@@ -104,6 +104,12 @@ export interface UseProjectCollabOptions {
    * first paint until this hook completes its own status check.
    */
   initialMaterializationPending?: boolean;
+  /**
+   * The mounted project row already proves this task is bound to a managed
+   * Git branch. Owner HDW pulls must stay Git-scoped, not run for ordinary
+   * shared projects.
+   */
+  repositoryProject?: boolean;
   /** Injectable for tests. */
   fetch?: typeof fetch;
   baseUrl?: string;
@@ -495,6 +501,14 @@ export function useProjectCollab(
   if (pullFailureRef.current.scopeKey !== projectKey) {
     pullFailureRef.current = { scopeKey: projectKey, attempts: 0, retryAt: 0 };
   }
+  // A repository-backed owner still needs one on-open HDW sync after the first
+  // status answer: materialize takes HDW precedence, then daemon settlement can
+  // align the managed detached task worktree baseline. It is not the member
+  // version loop.
+  const ownerOpenSyncRef = useRef({ scopeKey: null as string | null, completed: false });
+  if (ownerOpenSyncRef.current.scopeKey !== projectKey) {
+    ownerOpenSyncRef.current = { scopeKey: projectKey, completed: false };
+  }
   const retryDownload = useCallback(() => {
     pullFailureRef.current = { scopeKey: projectKey, attempts: 0, retryAt: 0 };
     setPullTick((n) => n + 1);
@@ -532,6 +546,43 @@ export function useProjectCollab(
   const pull = collab.pull;
   const checkStatusNow = collab.checkStatusNow;
   const shouldAutoPull = decision.enabled && shared && !isOwner;
+  const shouldOwnerOpenSync =
+    decision.enabled
+    && shared
+    && isOwner
+    && !workspaceReadOnly
+    && options.repositoryProject === true
+    && collab.materializedVersion != null
+    && collab.materializedVersion > 0;
+  useEffect(() => {
+    if (!shouldOwnerOpenSync) return;
+    if (ownerOpenSyncRef.current.completed || pullInFlightRef.current) return;
+    const epoch = projectEpochRef.current;
+    pullInFlightRef.current = true;
+    void (async () => {
+      try {
+        const pulledVersion = await pull();
+        if (projectEpochRef.current !== epoch) return;
+        if (pulledVersion == null) throw new Error('Owner open sync did not materialize a version');
+        ownerOpenSyncRef.current.completed = true;
+      } catch {
+        if (projectEpochRef.current !== epoch) return;
+        ownerOpenSyncRef.current.completed = false;
+      } finally {
+        if (projectEpochRef.current === epoch) {
+          pullInFlightRef.current = false;
+        }
+      }
+      if (projectEpochRef.current === epoch) {
+        checkStatusNow();
+      }
+    })();
+  }, [
+    shouldOwnerOpenSync,
+    collab.statusPollGeneration,
+    pull,
+    checkStatusNow,
+  ]);
   useEffect(() => {
     if (!shouldAutoPull) return;
     if (publishedVersion == null) return;

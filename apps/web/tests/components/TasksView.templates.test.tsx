@@ -55,7 +55,7 @@ describe('TasksView automation templates', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows daemon automation templates and seeds the create modal', async () => {
+  it('shows daemon automation templates without a create action', async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input.toString();
       if (url === '/api/routines' && (!init || init.method === undefined)) {
@@ -93,17 +93,8 @@ describe('TasksView automation templates', () => {
 
     render(<TasksView />);
 
-    const templateCard = await screen.findByRole('button', { name: /Extract design system/i });
-    fireEvent.click(templateCard);
-
-    await waitFor(() => {
-      expect((screen.getByTestId('automation-modal-title') as HTMLInputElement).value).toBe(
-        'Extract design system',
-      );
-    });
-    const prompt = screen.getByTestId('automation-modal-prompt') as HTMLTextAreaElement;
-    expect(prompt.value).toContain('Use Automation template "extract-design-system".');
-    expect(prompt.value).toContain('Outputs: design-system, memory.');
+    expect(await screen.findByText('Extract design system')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Extract design system/i })).toBeNull();
   });
 
   it('shows pending evolution proposals and applies them through the review gate', async () => {

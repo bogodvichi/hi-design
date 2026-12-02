@@ -207,9 +207,9 @@ function baseFile(overrides: Partial<ProjectFile>): ProjectFile {
   };
 }
 
-function deferredResponse() {
-  let resolve!: (value: Response) => void;
-  const promise = new Promise<Response>((next) => {
+function deferredResponse<T = Response>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((next) => {
     resolve = next;
   });
   return { promise, resolve };
@@ -672,12 +672,13 @@ describe('FileViewer preview scale', () => {
     expect(css).toContain('.viewer-action');
   });
 
-  it('uses the shared circular loader for the initial preview loading state', () => {
+  it('keeps the initial preview background opaque while delaying the shared circular loader', () => {
     const css = readExpandedIndexCss();
+    const loadingSurface = css.match(/\.viewer-loading\s*\{[^}]+\}/)?.[0];
 
-    expect(css).toContain('.viewer-loading');
-    expect(css).toContain('.centered-loader');
-    expect(css).not.toContain('.viewer-loading-stage');
+    expect(loadingSurface).toContain('background: var(--bg)');
+    expect(loadingSurface).not.toContain('animation:');
+    expect(css).toMatch(/\.viewer-loading > \.centered-loader\s*\{[^}]*animation: od-fade-in/);
   });
 
   it('waits for exact Team authority before loading initial raw source', async () => {
@@ -1396,14 +1397,23 @@ describe('FileViewer toolbar layout', () => {
 
   it.each([
     ['carousel', '<main><div class="carousel"><div class="slide">A</div><div class="slide">B</div></div></main>', null],
+    ['static capability mentions', '<!-- <script>new Worker("demo.js")</script> --><main>OffscreenCanvas and demo.wasm</main><script type="application/json">{"note":"SharedArrayBuffer"}</script>', null],
     ['inferred deck', '<deck-stage><section data-screen-label="Intro">A</section></deck-stage>', 'In-place editing is unavailable for slides'],
     ['powered preview', '<main>Demo</main><script>new Worker("./worker.js")</script>', 'In-place editing is unavailable for powered previews'],
   ])('keeps the in-place editing icon visible for a workspace %s', async (_name, markup, disabledReason) => {
     const file = baseFile({ name: 'editing-toolbar.html', path: 'editing-toolbar.html', kind: 'html', mime: 'text/html' });
     const source = `<!doctype html><html><body>${markup}</body></html>`;
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).includes(`/raw/${file.name}`)
-      ? new Response(source, { headers: { 'Content-Type': 'text/html' } })
-      : Response.json({ files: [], deployments: [] })));
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/page-pilot/prepare')) {
+        return Response.json({ kind: 'ready', document: {
+          fileName: file.name, assetFile: file.name, source, requiresBuild: false, writableFiles: [file.name],
+        } });
+      }
+      return String(input).includes(`/raw/${file.name}`)
+        ? new Response(source, { headers: { 'Content-Type': 'text/html' } })
+        : Response.json({ files: [], deployments: [] });
+    }));
     render(<FileViewer projectId="editing-toolbar" projectKind="prototype" file={file}
       liveHtml={source} onManualEditExitHandlerChange={() => {}} />);
 
@@ -1419,6 +1429,55 @@ describe('FileViewer toolbar layout', () => {
       fireEvent.click(button);
       await waitFor(() => expect(button).toHaveAttribute('aria-pressed', 'true'));
     }
+  });
+
+  it('opens a registered compiled Vue page through the source editor', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    const fileName = 'preview-dist/index.html';
+    const file = baseFile({ name: fileName, path: fileName, kind: 'html', mime: 'text/html' });
+    const html = '<!doctype html><html><body><div id="app"></div><script>boot()</script></body></html>';
+    const source = '<!doctype html><div id="app"></div>';
+    const build = vi.fn((_method?: string, _body?: RequestInit['body']) => Response.json({
+      kind: 'ready', document: {
+        fileName: 'source/index.html', assetFile: 'source/index.html', source, requiresBuild: true,
+        writableFiles: ['source/index.html', 'source/App.vue'],
+        vue: { html: html.replace('<div id="app"></div>', '<main data-od-page-pilot="vabc-0">Edit me</main>'),
+          entrySource: source, instrumentedHtml: true, components: [], stylesheets: [] },
+      },
+    }));
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/page-pilot/prepare')) return build(init?.method, init?.body);
+      if (String(input).includes(`/raw/${fileName}`)) return new Response(html, { headers: { 'Content-Type': 'text/html' } });
+      return Response.json({ files: [], deployments: [] });
+    }));
+    render(<FileViewer projectId="compiled-toolbar" projectKind="prototype" file={file} liveHtml={html} />);
+
+    const editor = screen.getByRole('button', { name: 'In-place editing' });
+    fireEvent.click(editor);
+    const frame = await screen.findByTestId('page-pilot-runtime-frame');
+    expect(frame.getAttribute('srcdoc')).toContain('data-od-page-pilot="vabc-0"');
+    expect(editor).toHaveAttribute('aria-pressed', 'true');
+    expect(build).toHaveBeenCalledWith('POST', JSON.stringify({ kind: 'file', file: fileName }));
+  });
+
+  it('explains an unmapped compiled shell without opening a root-only editor', async () => {
+    const fileName = 'preview-dist/no-source.html';
+    const html = '<!doctype html><html><body><div id="other-root"></div><script>boot()</script></body></html>';
+    const file = baseFile({ name: fileName, path: fileName, kind: 'html', mime: 'text/html' });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/page-pilot/prepare')) return Response.json({ kind: 'unmapped' });
+      if (String(input).includes(`/raw/${fileName}`)) return new Response(html, { headers: { 'Content-Type': 'text/html' } });
+      return Response.json({ files: [], deployments: [] });
+    }));
+    render(<FileViewer projectId="unmapped-compiled-toolbar" projectKind="prototype" file={file} liveHtml={html} />);
+    const editor = screen.getByRole('button', { name: 'In-place editing' });
+    fireEvent.click(editor);
+    await screen.findByText(/could not be matched to its source template/i);
+    expect(editor).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('page-pilot-runtime-frame')).toBeNull();
   });
 
   it('keeps workspace HTML actions in place while the file and its comment count arrive', async () => {
@@ -3701,7 +3760,7 @@ describe('FileViewer SVG artifacts', () => {
     // session is acknowledged (the prior fix tore down here and lost the edit).
     fireEvent.click(toggle);
     await waitFor(() => {
-      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', commit: true }, '*');
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', id: 'copy', commit: true }, '*');
     });
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
 
@@ -3837,7 +3896,7 @@ describe('FileViewer SVG artifacts', () => {
 
     fireEvent.click(toggle);
     await waitFor(() => {
-      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', commit: true }, '*');
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', id: 'copy', commit: true }, '*');
     });
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
@@ -7598,6 +7657,8 @@ describe('FileViewer tweaks toolbar', () => {
       'chat.comments.emptySaved': 'No saved comments.',
       'chat.comments.targetText': 'Text',
       'chat.comments.targetLink': 'Link',
+      'chat.comments.batchActions': 'Multi-select',
+      'chat.comments.exitBatch': 'Exit multi-select',
       'chat.comments.selectAll': 'Select all',
       'common.close': 'Close',
       'common.delete': 'Delete',
@@ -11308,7 +11369,9 @@ describe('FileViewer tweaks toolbar', () => {
     expect(screen.queryByTestId('annotation-style-summary')).toBeNull();
   });
 
-  it('keeps the comment panel open and shows the saved annotation', async () => {
+  it.each(['click', 'Enter'])('saves a comment with %s without changing the send button while saving', async (submit) => {
+    const saveResponse = deferredResponse<void>();
+    const sendToChat = vi.fn();
     function Harness() {
       const [comments, setComments] = useState<PreviewComment[]>([]);
       return (
@@ -11318,7 +11381,9 @@ describe('FileViewer tweaks toolbar', () => {
           file={htmlPreviewFile()}
           liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
           previewComments={comments}
+          onSendBoardCommentAttachments={sendToChat}
           onSavePreviewComment={async (target, note) => {
+            await saveResponse.promise;
             const saved: PreviewComment = {
               id: 'comment-saved',
               projectId: 'project-1',
@@ -11348,28 +11413,39 @@ describe('FileViewer tweaks toolbar', () => {
 
     render(<Harness />);
 
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
 
-    window.dispatchEvent(new MessageEvent('message', {
-      source: frame.contentWindow,
-      data: {
-        type: 'od:comment-target',
-        elementId: 'hero',
-        selector: '[data-od-id="hero"]',
-        label: 'Hero',
-        text: 'Hero',
-        position: { x: 8, y: 12, width: 120, height: 48 },
-        htmlHint: '<main data-od-id="hero">Hero</main>',
-      },
-    }));
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: {
+          type: 'od:comment-target',
+          elementId: 'hero',
+          selector: '[data-od-id="hero"]',
+          label: 'Hero',
+          text: 'Hero',
+          position: { x: 8, y: 12, width: 120, height: 48 },
+          htmlHint: '<main data-od-id="hero">Hero</main>',
+        },
+      }));
+    });
 
     const input = await screen.findByTestId('comment-popover-input');
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     fireEvent.change(input, { target: { value: '加大字号' } });
-    fireEvent.click(screen.getByTestId('comment-popover-save'));
+    const save = screen.getByTestId('comment-popover-save');
+    const send = screen.getByTestId('comment-add-send');
+    if (submit === 'Enter') fireEvent.keyDown(input, { key: 'Enter' });
+    else fireEvent.click(save);
 
+    expect(save).toBeDisabled();
+    expect(send).toBeEnabled();
+    expect(send).toHaveTextContent('Send to chat');
+
+    await act(async () => saveResponse.resolve(undefined));
     await waitFor(() => expect(screen.queryByTestId('comment-popover')).toBeNull());
+    expect(sendToChat).not.toHaveBeenCalled();
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     expect(within(screen.getByTestId('comment-side-panel')).getByText('加大字号')).toBeTruthy();
     expect(screen.getByText('Comment saved')).toBeTruthy();
@@ -11935,6 +12011,9 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'chat.comments.sortAndFilter' }));
     fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'chat.comments.filterResolved' }));
     expect(screen.getByTestId('comment-side-item')).toHaveTextContent(resolved.note);
+    expect(screen.queryByRole('checkbox', { name: 'Select' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Multi-select' }));
+    expect(screen.queryByRole('button', { name: 'Send to chat' })).toBeNull();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select all' }));
     expect(selectAll).toHaveBeenCalledWith([resolved.id]);
     fireEvent.click(screen.getByTestId('comment-side-send-claude'));
@@ -12147,6 +12226,7 @@ describe('FileViewer tweaks toolbar', () => {
 
     render(<Harness />);
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    fireEvent.click(screen.getByRole('button', { name: 'Multi-select' }));
     const selectButtons = screen.getAllByRole('checkbox', { name: 'Select' });
     expect(selectButtons).toHaveLength(2);
     for (const button of selectButtons) fireEvent.click(button);
@@ -12215,6 +12295,7 @@ describe('FileViewer tweaks toolbar', () => {
 
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     expect(screen.getByText('不要github，换成微信')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Multi-select' }));
     expect(screen.getByRole('checkbox', { name: 'Select all' })).toBeChecked();
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
     fireEvent.click(screen.getByText('不要github，换成微信').closest('[data-testid="comment-side-item"]')!);
@@ -12578,8 +12659,12 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     const card = screen.getByTestId('comment-side-item');
-    expect(within(card).getByText('· Text')).toBeTruthy();
-    expect(within(card).queryByText('· Link')).toBeNull();
+    expect(within(card).queryByText('· Text')).toBeNull();
+    const search = screen.getByRole('textbox');
+    fireEvent.change(search, { target: { value: 'preview.html · Text' } });
+    expect(screen.getByTestId('comment-side-item')).toHaveTextContent(comment.note);
+    fireEvent.change(search, { target: { value: 'preview.html · Link' } });
+    expect(screen.queryByTestId('comment-side-item')).toBeNull();
   });
 
   it('deselects comments without deleting them', async () => {
@@ -12628,6 +12713,7 @@ describe('FileViewer tweaks toolbar', () => {
           file={htmlPreviewFile()}
           liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
           previewComments={comments}
+          onSendBoardCommentAttachments={async () => ({ status: 'rejected', commentIds: [] })}
           onRemovePreviewComment={async (commentId) => {
             removed.push(commentId);
             setComments((current) => current.filter((comment) => comment.id !== commentId));
@@ -12639,6 +12725,7 @@ describe('FileViewer tweaks toolbar', () => {
 
     render(<Harness />);
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    fireEvent.click(screen.getByRole('button', { name: 'Multi-select' }));
     const [firstSelectButton] = screen.getAllByRole('checkbox', { name: 'Select' });
     fireEvent.click(firstSelectButton!);
     fireEvent.click(screen.getByRole('button', { name: 'Deselect' }));
@@ -13434,7 +13521,7 @@ describe('LiveArtifactViewer', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /new tab/i }));
 
     expect(openMock).toHaveBeenCalledWith(
-      '/api/live-artifacts/la_1/preview?projectId=proj_1',
+      expect.stringMatching(/^\/artifact-preview\?task=proj_1&live=la_1&title=/),
       '_blank',
       'noopener,noreferrer',
     );
@@ -13462,7 +13549,7 @@ describe('LiveArtifactViewer', () => {
     );
 
     const openLink = await screen.findByRole('link', { name: /^open$/i });
-    expect(openLink.getAttribute('href')).toBe('/api/live-artifacts/la_1/preview?projectId=proj_1');
+    expect(openLink.getAttribute('href')).toMatch(/^\/artifact-preview\?task=proj_1&live=la_1&title=/);
     expect(openLink.getAttribute('target')).toBe('_blank');
     expect(openLink.getAttribute('rel')).toContain('noreferrer');
     expect(openLink.getAttribute('rel')).toContain('noopener');

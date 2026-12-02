@@ -1,4 +1,4 @@
-import { parse, type DefaultTreeAdapterTypes as Html } from 'parse5';
+import { parse, parseFragment, type DefaultTreeAdapterTypes as Html } from 'parse5';
 import { parse as parseCss, generate as generateCss } from 'css-tree';
 import type { PagePilotVuePreview } from '@open-design/contracts';
 import {
@@ -99,7 +99,7 @@ export type PilotDraft = {
 };
 export const emptyDraft: PilotDraft = { elements: {}, tokens: {}, orders: {} };
 
-const disabledStateTags = new Set(['button', 'input', 'select', 'textarea', 'el-button']);
+const disabledStateTags = new Set(['button', 'input', 'select', 'textarea', 'el-button', 'h-button']);
 const interactiveRoles = new Set('button link tab menuitem checkbox radio switch option combobox textbox slider'.split(' '));
 
 export function editableInteractionStates(node: PilotNode): readonly PilotInteractionState[] | undefined {
@@ -336,11 +336,26 @@ export function createPilotSource(source: string, stylesheets: readonly PilotSty
   const linkedStylesheets = new Map(stylesheets.flatMap(sheet => (sheet.hrefs ?? []).map(href => [href, sheet] as const)));
   const linkedTokens = new Map<string, PilotToken[]>();
   const stylesheetRefs = new Set<string>();
-  function visit(node: Html.Node, parentId: string | null, conditional: boolean, repeated: boolean) {
+  function shifted(range: Range, offset: number): Range {
+    return { startOffset: range.startOffset + offset, endOffset: range.endOffset + offset };
+  }
+  function visit(node: Html.Node, parentId: string | null, conditional: boolean, repeated: boolean, offset = 0) {
     if (!('childNodes' in node)) return;
     if ('tagName' in node) {
-      const loc = node.sourceCodeLocation;
+      const parsed = node.sourceCodeLocation;
+      const loc: ElementLocation | null | undefined = parsed && offset ? {
+        ...shifted(parsed, offset),
+        ...(parsed.startTag ? { startTag: shifted(parsed.startTag, offset) } : {}),
+        ...(parsed.endTag ? { endTag: shifted(parsed.endTag, offset) } : {}),
+        ...(parsed.attrs ? { attrs: Object.fromEntries(Object.entries(parsed.attrs).map(([name, range]) => [name, shifted(range, offset)])) } : {}),
+      } : parsed;
       const attrs = new Map(node.attrs.map(({ name, value }) => [name, value]));
+      if (node.tagName === 'script' && offset === 0 && attrs.get('type')?.toLowerCase() === 'text/x-template' && loc?.startTag && loc.endTag) {
+        const start = loc.startTag.endOffset;
+        const template = parseFragment(source.slice(start, loc.endTag.startOffset), { sourceCodeLocationInfo: true, scriptingEnabled: false });
+        for (const child of template.childNodes) visit(child, parentId, true, repeated, start);
+        return;
+      }
       const anchor = attrs.get(pilotTableMarker);
       if (anchor) reservedAnchors.add(anchor);
       if (node.tagName === 'head') headEnd = loc?.endTag?.startOffset;
@@ -387,7 +402,7 @@ export function createPilotSource(source: string, stylesheets: readonly PilotSty
       repeated ||= attrs.has('v-for') || attrs.has('slot-scope') || attrs.has('scope') || [...attrs.keys()].some(key => key.startsWith('v-slot') || key.startsWith('#'));
       if (node.tagName === 'template') {
         if (conditional || repeated || attrs.has('slot')) {
-          for (const child of (node as Html.Template).content.childNodes) visit(child, parentId, true, repeated);
+          for (const child of (node as Html.Template).content.childNodes) visit(child, parentId, true, repeated, offset);
         }
         return;
       }
@@ -396,14 +411,15 @@ export function createPilotSource(source: string, stylesheets: readonly PilotSty
         const id = `p${loc.startOffset}`;
         const texts = attrs.has('v-html') || attrs.has('v-text') || ['textarea', 'select'].includes(node.tagName) ? [] : node.childNodes.flatMap((child, key) => {
           if (!('value' in child) || !child.sourceCodeLocation || !child.value.trim() || /{{|}}/.test(child.value)) return [];
-          if (source.slice(child.sourceCodeLocation.startOffset, child.sourceCodeLocation.endOffset).includes('<')) return [];
-          return [{ key, value: child.value, range: child.sourceCodeLocation }];
+          const range = shifted(child.sourceCodeLocation, offset);
+          if (source.slice(range.startOffset, range.endOffset).includes('<')) return [];
+          return [{ key, value: child.value, range }];
         });
         nodes.set(id, { id, tag: node.tagName, parentId, location: loc, attrs, texts, conditional, repeated, boundStyle });
         parentId = id;
       }
     }
-    for (const child of node.childNodes) visit(child, parentId, conditional, repeated);
+    for (const child of node.childNodes) visit(child, parentId, conditional, repeated, offset);
   }
   visit(doc, null, false, false);
   function allocate(candidate: string, reserved: Set<string>) {
@@ -583,8 +599,9 @@ export function renderPilotSource(model: PilotSource, draft: PilotDraft, annotat
       }
     }
     if (change) {
-      if (change.stateStyles) for (const state of editableInteractionStates(node) ?? []) {
-        const styles = change.stateStyles[state];
+      const interactionStates = editableInteractionStates(node);
+      if (interactionStates && (change.styles || change.stateStyles)) for (const state of ['normal', ...interactionStates] as const) {
+        const styles = state === 'normal' ? change.styles : change.stateStyles?.[state];
         if (!styles) continue;
         const updates = styleKeys.flatMap(key => {
           const input = styles[key];
@@ -609,11 +626,12 @@ export function renderPilotSource(model: PilotSource, draft: PilotDraft, annotat
         for (const [key, value] of updates) declarations.set(key, value);
         controlRules.set(selector, [...declarations.values()].join(';'));
       }
-      if (!node.projection && !node.boundStyle && (change.styles || (change.hidden && !node.conditional))) {
+      const inlineEdits = interactionStates ? undefined : change.styles;
+      if (!node.projection && !node.boundStyle && (inlineEdits || (change.hidden && !node.conditional))) {
         const style = document.createElement('div').style;
         style.cssText = node.attrs.get('style') ?? '';
         for (const key of styleKeys) {
-          const requested = change.styles?.[key];
+          const requested = inlineEdits?.[key];
           const value = requested === undefined ? undefined : normalizeStyleValue(key, requested);
           if (value !== undefined) style.setProperty(key, value, style.getPropertyPriority(key));
         }
@@ -645,7 +663,8 @@ export function renderPilotSource(model: PilotSource, draft: PilotDraft, annotat
   }
   edits.push(...tokenReplacements(tokens, draft.tokens));
   if (controlRules) {
-    const order = (selector: string) => pilotInteractionStates.findIndex(state => selector.endsWith(controlStateSelector('', state)));
+    const states = ['normal', ...pilotInteractionStates] as const;
+    const order = (selector: string) => states.findIndex(state => selector.endsWith(controlStateSelector('', state)));
     const code = [...controlRules].sort(([a], [b]) => order(a) - order(b))
       .map(([selector, declarations]) => `${selector} {${declarations}}`).join('\n');
     const at = model.headEnd ?? source.length;

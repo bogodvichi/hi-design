@@ -4,17 +4,10 @@ import { ModuleBreadcrumb } from './ModuleBreadcrumb';
 // Folder view for the "/personal/folder/:folderId" route. Mirrors
 // TeamSpaceView's FolderView + FoldersPanel but operates on the local
 // SQLite folders table via `/api/folders` instead of the HDW proxy.
-import { useEffect, useId, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useState } from 'react';
 import type { WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
 import { navigate } from '../router';
+import { Modal } from './Modal';
 import { Icon } from './Icon';
 import { CenteredLoader } from './Loading';
 import { FolderCardMenu } from './FolderCardMenu';
@@ -32,6 +25,7 @@ import type { DesignSystemSummary, Project } from '../types';
 import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
 import { projectCollectionTitleHint } from './project-collection-context';
 import { useT } from '../i18n';
+import { projectCardCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
 import styles from './TeamSpaceView.module.css';
 
 interface BreadcrumbItem {
@@ -44,7 +38,7 @@ interface PersonalFolderItem {
   folderName: string;
   projectCount: number;
   subfolderCount: number;
-  subfolderPreview: Array<{ name: string; kind: 'folder' | 'project'; projectId?: string | null }>;
+  subfolderPreview: Array<{ name: string; kind: 'folder' | 'project'; projectId?: string | null; coverDigest?: string | null }>;
   createdAt: string;
 }
 
@@ -242,6 +236,7 @@ function PersonalFoldersPanel({
  ) => Promise<void> | void;
 }) {
  const t = useT();
+ useProjectCoverRefresh();
  const [folders, setFolders] = useState<PersonalFolderItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
@@ -276,7 +271,7 @@ const {
 const [renameFolderTarget, setRenameFolderTarget] = useState<PersonalFolderItem | null>(null);
 const [renameFolderInput, setRenameFolderInput] = useState('');
 const [renamingFolder, setRenamingFolder] = useState(false);
-const renameFolderTitleId = useId();
+
 
  const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
 
@@ -309,7 +304,7 @@ const renameFolderTitleId = useId();
             ? f.subfolder_preview.map((p: any) =>
                 typeof p === 'string'
                   ? { name: p, kind: 'folder' as const }
-                  : { name: p.name || '', kind: (p.kind === 'project' ? 'project' : 'folder') as 'folder' | 'project', projectId: p.projectId || null })
+                  : { name: p.name || '', kind: (p.kind === 'project' ? 'project' : 'folder') as 'folder' | 'project', projectId: p.projectId || null, coverDigest: p.coverDigest || null })
             : [],
           createdAt: f.created_at || '',
         })))
@@ -598,12 +593,13 @@ const renameFolderTitleId = useId();
                  return <div key={i} className={styles.gridCellEmpty} />;
                }
                 if (item.kind === 'project') {
-                 if (item.projectId) {
+                  const coverSrc = item.projectId ? projectCardCoverUrl(item.projectId, item.coverDigest, true) : null;
+                  if (coverSrc) {
                     return (
                       <div
                         key={i}
                         className={`${styles.gridCell} ${styles.gridCellCover}`}
-                        style={{ backgroundImage: `url(/api/projects/${encodeURIComponent(item.projectId)}/cover)` }}
+                        style={{ backgroundImage: `url(${coverSrc})` }}
                         title={item.name}
                       />
                     );
@@ -716,104 +712,60 @@ const renameFolderTitleId = useId();
       />
      </div>
      {showCreateFolder ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => onShowCreateFolderChange(false)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.newSubFolder')}</h3>
-              <label className={styles.createLabel}>
-                {t('teamSpace.newFolderNameLabel')}
-                <input
-                  className={styles.createInput}
-                  value={newFolderName}
-                  disabled={creating}
-                  placeholder={t('teamSpace.newFolderNamePlaceholder')}
-                  onChange={(e) => { setNewFolderName(e.target.value); setCreateError(null); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleCreateFolder(); } }}
-                  autoFocus
-                />
-              </label>
-              {createError ? <p className={styles.roleError}>{createError}</p> : null}
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => onShowCreateFolderChange(false)} disabled={creating}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={styles.confirmOk} onClick={handleCreateFolder} disabled={creating}>
-                  {t('teamSpace.createFolderBtn')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          title={t('teamSpace.newSubFolder')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.createFolderBtn')}
+          busy={creating}
+          confirmDisabled={!newFolderName.trim()}
+          onCancel={() => onShowCreateFolderChange(false)}
+          onConfirm={handleCreateFolder}
+        >
+          <label className={styles.createLabel}>
+            {t('teamSpace.newFolderNameLabel')}
+            <input
+              className={styles.createInput}
+              value={newFolderName}
+              disabled={creating}
+              placeholder={t('teamSpace.newFolderNamePlaceholder')}
+              onChange={(event) => { setNewFolderName(event.target.value); setCreateError(null); }}
+            />
+          </label>
+          {createError ? <p className={styles.roleError}>{createError}</p> : null}
+        </Modal>
       ) : null}
       {removeTarget ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => setRemoveTarget(null)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.deleteFolderConfirmTitle')}</h3>
-              <p className={styles.confirmMsg}>{t('personalFolders.deleteNestedConfirmMsg', { name: removeTarget.folderName })}</p>
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)} disabled={removing}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={`${styles.confirmOk} ${styles.confirmDanger}`} onClick={confirmRemoveFolder} disabled={removing}>
-                  {t('teamSpace.deleteFolder')}
-                </button>
-              </div>
-            </div>
-          </div>,
-         document.body,
-       )
-     ) : null}
+        <Modal
+          alert
+          title={t('teamSpace.deleteFolderConfirmTitle')}
+          description={t('personalFolders.deleteNestedConfirmMsg', { name: removeTarget.folderName })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.deleteFolder')}
+          busy={removing}
+          onCancel={() => setRemoveTarget(null)}
+          onConfirm={confirmRemoveFolder}
+        />
+      ) : null}
       {renameFolderTarget ? (
-        <Dialog
-          as="form"
-          className="modal-rename"
-          onClose={cancelFolderRename}
-          closeOnEscape
-          ariaLabelledBy={renameFolderTitleId}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void commitFolderRename();
-          }}
+        <Modal
+          title={t('teamSpace.renameFolderTitle')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.save')}
+          busy={renamingFolder}
+          confirmDisabled={!renameFolderInput.trim() || renameFolderInput.trim() === renameFolderTarget.folderName}
+          onCancel={cancelFolderRename}
+          onConfirm={commitFolderRename}
         >
-          <DialogHeader>
-            <DialogTitle id={renameFolderTitleId}>{t('designs.renameTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <label data-dialog-field="">
-              {t('designs.renamePrompt', { name: renameFolderTarget.folderName })}
-              <input
-                type="text"
-                value={renameFolderInput}
-                autoFocus
-                onChange={(e) => setRenameFolderInput(e.target.value)}
-              />
-            </label>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button type="button" onClick={cancelFolderRename}>
-              {t('designs.renameCancel')}
-            </button>
-            <button
-              type="submit"
-              className="primary"
-              disabled={
-                !renameFolderInput.trim() ||
-                renameFolderInput.trim() === renameFolderTarget.folderName ||
-                renamingFolder
-              }
-            >
-              {t('designs.renameSave')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+          <label data-dialog-field="">
+            {t('teamSpace.newFolderNameLabel')}
+            <input
+              type="text"
+              value={renameFolderInput}
+              disabled={renamingFolder}
+              onChange={(event) => setRenameFolderInput(event.target.value)}
+            />
+          </label>
+        </Modal>
       ) : null}
       {moveFeedback}
       {projectDropFeedback}

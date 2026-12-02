@@ -1,5 +1,5 @@
 import { expect, test } from '@/playwright/suite';
-import { openNewProjectModal } from '@/playwright/rail';
+import { openProjectFixture } from '@/playwright/workspace';
 import type { Locator, Page } from '@playwright/test';
 import { applyStandardMocks } from '@/playwright/mock-factory';
 import { openSettingsDialog } from '../lib/playwright/amr.js';
@@ -189,10 +189,7 @@ async function gotoEntryHome(page: Page) {
 }
 
 async function createProject(page: Page, projectName: string) {
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-tab-prototype').click();
-  await page.getByTestId('new-project-name').fill(projectName);
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, projectName);
 }
 
 async function expectWorkspaceReady(page: Page) {

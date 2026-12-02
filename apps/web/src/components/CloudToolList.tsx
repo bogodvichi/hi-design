@@ -1,18 +1,11 @@
-import { sortCommunitySkills as sortCommunityResources, type CommunitySkillSort } from '@open-design/contracts';
+import { sortCommunitySkills as sortCommunityResources, type CloudResourceWorkspaceContext, type CommunitySkillSort, type CommunityPublicationStatus } from '@open-design/contracts';
+import { Modal } from './Modal';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { PageEmptyState } from './PageEmptyState';
-import { useCallback, useEffect, useId, useState } from 'react';
-import { createPortal } from 'react-dom';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
+import { useCallback, useEffect, useState } from 'react';
 import { Icon } from './Icon';
+import { PublicationStatusBadge } from './PublicationStatusBadge';
 import { CardActionMenu } from './CardActionMenu';
 import { CenteredLoader } from './Loading';
 import { useI18n, useT } from '../i18n';
@@ -23,7 +16,7 @@ import { CommunityResourceStats } from './CommunityResourceStats';
 import { communityTextMatchesQuery } from '../utils/community-search';
 import { recordCommunityStat } from '../utils/community-stats';
 
-interface CloudToolItem {
+interface CloudToolItem extends Partial<CloudResourceWorkspaceContext> {
   resourceId: string;
   ownerMemberId: string;
   url: string;
@@ -68,14 +61,14 @@ const AI_RESEARCH_COMMUNITY_TOOL: CloudToolItem = {
 };
 
 function isHiMindTool(tool: CloudToolItem): boolean {
-  const title = (tool.name || tool.label).trim().toLowerCase();
+  const title = (tool.name || tool.label || '').trim().toLowerCase();
   return tool.resourceId === 'himind-tool' || title === 'himind';
 }
 
 function isAiResearchTool(tool: CloudToolItem): boolean {
   if (tool.resourceId === 'ai-research-workbench-tool') return true;
   return [tool.name, tool.label]
-    .map((title) => title.trim())
+    .map((title) => title?.trim())
     .some((title) => title === '海康威视' || title === AI_RESEARCH_TITLE);
 }
 
@@ -115,6 +108,7 @@ export function CloudToolList({
   workspaceMemberId,
   workspaceType,
   ownerMemberId,
+  publicationFilter,
   mode = 'personal',
   scope,
   searchQuery = '',
@@ -124,6 +118,7 @@ export function CloudToolList({
   workspaceMemberId: string | null;
   workspaceType: string | null;
   ownerMemberId?: string | null;
+  publicationFilter?: 'all' | CommunityPublicationStatus;
   mode?: 'personal' | 'shared' | 'square';
   scope?: string;
   searchQuery?: string;
@@ -131,17 +126,17 @@ export function CloudToolList({
 }) {
   const t = useT();
   const { locale } = useI18n();
-  const titleId = useId();
+
   const [tools, setTools] = useState<CloudToolItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [unpublishingId, setUnpublishingId] = useState<string | null>(null);
+  const [publicationBusyId, setPublicationBusyId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
     type: 'unpublish' | 'delete';
     item: CloudToolItem;
   } | null>(null);
-  const includesOfficialCommunityTools = mode === 'square' && scope === 'public';
+  const includesOfficialCommunityTools = mode === 'square' && scope === 'public' && !ownerMemberId;
 
   const loadTools = useCallback(async () => {
     if (!workspaceId) {
@@ -156,6 +151,7 @@ export function CloudToolList({
       const ownerFilter =
         ownerMemberId ?? (mode === 'personal' ? workspaceMemberId : null);
       if (ownerFilter) params.set('owner_member_id', ownerFilter);
+      if (mode === 'square' && ownerMemberId) params.set('include_unpublished', 'true');
       if (scope) params.set('scope', scope);
       const headers = workspaceHeaders(workspaceId, workspaceMemberId, workspaceType);
       const res = await fetch('/api/workspace/tool/cloud?' + params, {
@@ -186,25 +182,25 @@ export function CloudToolList({
     return () => window.removeEventListener('personal:tool-refresh', handler);
   }, [loadTools]);
 
-  async function handleUnpublish(tool: CloudToolItem) {
-    setUnpublishingId(tool.resourceId);
+  async function handlePublication(tool: CloudToolItem, action: 'unpublish' | 'republish') {
+    setPublicationBusyId(tool.resourceId);
     try {
       const res = await fetch(
-        '/api/workspace/tool/cloud/' + encodeURIComponent(tool.resourceId) + '/unpublish',
+        '/api/workspace/tool/cloud/' + encodeURIComponent(tool.resourceId) + '/' + action,
         {
           method: 'POST',
-          headers: workspaceHeaders(workspaceId, workspaceMemberId, workspaceType),
+          headers: workspaceHeaders(tool.homeWorkspaceId ?? workspaceId, tool.homeWorkspaceMemberId ?? workspaceMemberId, tool.homeWorkspaceType ?? workspaceType),
         },
       );
       if (!res.ok) {
         throw await responseError(res);
       }
       await loadTools();
-      notifyToast({ message: t('feedback.unpublished'), tone: 'success' });
+      notifyToast({ message: t(action === 'republish' ? 'feedback.published' : 'feedback.unpublished'), tone: 'success' });
     } catch (err: any) {
-      notifyToast({ message: userFacingError(err, t, 'feedback.unpublishFailed', t('feedback.objectContent')), tone: 'error' });
+      notifyToast({ message: userFacingError(err, t, action === 'republish' ? 'feedback.publishFailed' : 'feedback.unpublishFailed', t('feedback.objectContent')), tone: 'error' });
     } finally {
-      setUnpublishingId(null);
+      setPublicationBusyId(null);
       setConfirmAction(null);
     }
   }
@@ -216,7 +212,7 @@ export function CloudToolList({
         '/api/workspace/tool/cloud/' + encodeURIComponent(tool.resourceId),
         {
           method: 'DELETE',
-          headers: workspaceHeaders(workspaceId, workspaceMemberId, workspaceType),
+          headers: workspaceHeaders(tool.homeWorkspaceId ?? workspaceId, tool.homeWorkspaceMemberId ?? workspaceMemberId, tool.homeWorkspaceType ?? workspaceType),
         },
       );
       if (!res.ok) {
@@ -295,7 +291,10 @@ export function CloudToolList({
         ], searchQuery);
       })
     : tools;
-  const visibleTools = sort ? sortCommunityResources(searchedTools, sort) : searchedTools;
+  const statusFilteredItems = publicationFilter && publicationFilter !== 'all'
+    ? searchedTools.filter((tool) => (tool.publicationStatus ?? 'published') === publicationFilter)
+    : searchedTools;
+  const visibleTools = sort ? sortCommunityResources(statusFilteredItems, sort) : statusFilteredItems;
 
   if (loading) {
     return (
@@ -318,62 +317,32 @@ export function CloudToolList({
   }
 
   const dialog = confirmAction ? (
-    <Dialog
-      className="modal-confirm"
-      role="alertdialog"
-      onClose={() => setConfirmAction(null)}
-      closeOnEscape
-      ariaLabelledBy={titleId}
-    >
-      <DialogHeader>
-        <DialogTitle id={titleId}>
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublishConfirmTitle' as any)
-            : mode === 'square'
-              ? t('squareScope.deleteConfirmTitle' as any)
-              : t('personalScope.cloudToolDeleteConfirmTitle' as any)}
-        </DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription>
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublishConfirmDesc' as any, {
-                title: confirmAction.item.name || confirmAction.item.label || confirmAction.item.url,
-              })
-            : mode === 'square'
-              ? t('squareScope.deleteConfirmDesc' as any, {
-                  title:
-                    confirmAction.item.name || confirmAction.item.label || confirmAction.item.url,
-                })
-              : t('personalScope.cloudToolDeleteConfirmDesc' as any)}
-        </DialogDescription>
-      </DialogBody>
-      <DialogFooter className="row">
-        <button
-          type="button"
-          onClick={() => setConfirmAction(null)}
-          disabled={!!unpublishingId || !!deletingId}
-        >
-          {t('common.cancel' as any)}
-        </button>
-        <button
-          type="button"
-          className={confirmAction.type === 'delete' ? undefined : 'primary'}
-          disabled={!!unpublishingId || !!deletingId}
-          onClick={() => {
-            if (confirmAction.type === 'unpublish') void handleUnpublish(confirmAction.item);
-            else void handleDelete(confirmAction.item);
-          }}
-        >
-          {unpublishingId || deletingId ? <Icon name="spinner" size={14} /> : null}
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublish' as any)
-            : mode === 'square'
-              ? t('common.delete' as any)
-              : t('personalScope.cloudToolDelete' as any)}
-        </button>
-      </DialogFooter>
-    </Dialog>
+    <Modal
+      alert
+      title={confirmAction.type === 'unpublish'
+      ? t('squareScope.unpublishConfirmTitle')
+      : mode === 'square'
+        ? t('squareScope.deleteConfirmTitle')
+        : t('personalScope.cloudToolDeleteConfirmTitle')}
+      description={confirmAction.type === 'unpublish'
+      ? t('squareScope.unpublishResourceConfirmDesc', {
+          title: confirmAction.item.name || confirmAction.item.label || confirmAction.item.url,
+        })
+      : mode === 'square'
+        ? t('squareScope.deleteConfirmDesc', {
+            title:
+              confirmAction.item.name || confirmAction.item.label || confirmAction.item.url,
+          })
+        : t('personalScope.cloudToolDeleteConfirmDesc')}
+      cancelLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmBack' : 'common.cancel')}
+      confirmLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmAction' : 'common.delete')}
+      busy={!!publicationBusyId || !!deletingId}
+      onCancel={() => setConfirmAction(null)}
+      onConfirm={() => {
+        if (confirmAction.type === 'unpublish') void handlePublication(confirmAction.item, 'unpublish');
+        else void handleDelete(confirmAction.item);
+      }}
+    />
   ) : null;
 
   return (
@@ -385,8 +354,9 @@ export function CloudToolList({
       ) : null}
       <div className={styles.cloudSkillGrid}>
         {visibleTools.map((tool) => {
+          const publicationStatus = mode === 'square' && ownerMemberId ? tool.publicationStatus ?? 'published' : undefined;
           const canManage = mode === 'personal'
-            || (mode === 'square' && tool.ownerMemberId === workspaceMemberId);
+            || (mode === 'square' && (tool.canManage ?? tool.ownerMemberId === workspaceMemberId));
           const isHiMind = isHiMindTool(tool);
           const isAiResearch = isAiResearchTool(tool);
           const title = isAiResearch ? AI_RESEARCH_TITLE : tool.name || tool.label || tool.url;
@@ -398,7 +368,7 @@ export function CloudToolList({
           return (
             <article
               key={tool.resourceId}
-              className={`${styles.teamAssetCard}${isHiMind ? ` ${styles.himindCard}` : ''}${isAiResearch ? ` ${styles.aiResearchCard}` : ''}`}
+              className={`${styles.teamAssetCard}${publicationStatus ? ` ${styles.withPublicationStatus}` : ''}${isHiMind ? ` ${styles.himindCard}` : ''}${isAiResearch ? ` ${styles.aiResearchCard}` : ''}`}
               role="button"
               tabIndex={0}
               onClick={() => void handleOpenTool(tool)}
@@ -446,10 +416,17 @@ export function CloudToolList({
                   )}
                 </div>
                 {canManage ? <CardActionMenu className={styles.resourceCardMenuAnchor} items={[
-                  ...(mode === 'square' ? [{ id: 'unpublish' as const, label: t('squareScope.unpublish'),
-                    disabled: !!unpublishingId || !!deletingId, onClick: () => setConfirmAction({ type: 'unpublish', item: tool }) }] : []),
+                  ...(mode === 'square' ? [{
+                    id: publicationStatus === 'unpublished' ? 'publish' as const : 'unpublish' as const,
+                    label: t(publicationStatus === 'unpublished' ? 'pluginCard.publish' : 'squareScope.unpublish'),
+                    disabled: !!publicationBusyId || !!deletingId,
+                    onClick: () => {
+                      if (publicationStatus === 'unpublished') void handlePublication(tool, 'republish');
+                      else setConfirmAction({ type: 'unpublish', item: tool });
+                    },
+                  }] : []),
                   { id: 'delete', label: mode === 'square' ? t('common.delete') : t('personalScope.cloudToolDelete'),
-                    disabled: !!unpublishingId || !!deletingId, onClick: () => setConfirmAction({ type: 'delete', item: tool }) },
+                    disabled: !!publicationBusyId || !!deletingId, onClick: () => setConfirmAction({ type: 'delete', item: tool }) },
                 ]} /> : null}
               </div>
               {description
@@ -478,11 +455,12 @@ export function CloudToolList({
                 {t('personalScope.cloudToolOpen' as any)}
               </button>
               </footer>
+              {publicationStatus ? <PublicationStatusBadge status={publicationStatus} /> : null}
             </article>
           );
         })}
       </div>
-      {typeof document !== 'undefined' && dialog ? createPortal(dialog, document.body) : dialog}
+      {dialog}
     </>
   );
 }

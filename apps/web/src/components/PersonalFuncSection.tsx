@@ -44,7 +44,7 @@ export function PersonalFuncSection({
             <span className="entry-nav-rail__btn-icon" aria-hidden>
               <RemixIcon
                 name={item.icon}
-                size={18}
+                size={16}
                 className="od-icon"
                 style={item.id === 'personal-all' ? { transform: 'translateX(1.2px)' } : undefined}
               />

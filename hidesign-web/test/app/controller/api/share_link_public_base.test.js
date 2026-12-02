@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const ShareLinkController = require('../../../../app/controller/api/share_link');
+const blobStore = require('../../../../app/utils/blob-store.js');
 
 describe('test/app/controller/api/share_link_public_base.test.js', () => {
   function controller() {
@@ -80,4 +81,74 @@ describe('test/app/controller/api/share_link_public_base.test.js', () => {
       '../api/community/avatar/avatar-digest'
     );
   });
+
+  it('revokes the task link in the requested workspace and invalidates its public token', async () => {
+    const instance = controller();
+    const rows = [
+      { token: 'old-token', project_id: 'task', workspace_id: 'workspace' },
+      { token: 'other-token', project_id: 'task', workspace_id: 'other-workspace' },
+      { token: 'overview-token', project_id: null, workspace_id: 'workspace' },
+    ];
+    instance.getKnex = () => table => {
+      assert.strictEqual(table, 'share_links');
+      return { where: fields => {
+        const matches = row => Object.entries(fields).every(([key, value]) => row[key] === value);
+        return {
+          async first() { return rows.find(matches); },
+          async del() {
+            const remaining = rows.filter(row => !matches(row));
+            return rows.splice(0, rows.length, ...remaining).length - remaining.length;
+          },
+        };
+      } };
+    };
+    instance.ctx.query = { project_id: 'task', workspace_id: 'workspace' };
+    await instance.revoke();
+    assert.deepStrictEqual(instance.ctx.body.data, { deleted: true });
+    assert.deepStrictEqual(rows.map(row => row.token), [ 'other-token', 'overview-token' ]);
+    await instance.get();
+    assert.strictEqual(instance.ctx.body.data, null);
+    instance.ctx.params = { token: 'old-token' };
+    instance.ctx.set = () => {};
+    await instance.view();
+    assert.strictEqual(instance.ctx.status, 404);
+  });
+
+  for (const [env, upstreamStatus, redirects] of [
+    [ 'local', 200, true ],
+    [ 'local', 404, false ],
+    [ 'prod', 200, false ],
+  ]) {
+    it(`handles a missing local preview in ${env} when the published viewer returns ${upstreamStatus}`, async () => {
+      const instance = controller();
+      instance.app.config.env = env;
+      instance.app.config.community.sharePreviewFallbackBase = 'https://published.test/gateway';
+      instance.ctx.params = { token: 'existing-token' };
+      instance.ctx.query = { page: '2', ticket: 'local-only' };
+      const headers = new Map();
+      instance.ctx.set = (name, value) => headers.set(name, value);
+      instance.getKnex = () => () => ({
+        where() { return this; },
+        async first() { return { project_id: 'project-1', html_digest: 'missing' }; },
+      });
+      const originalExists = blobStore.exists;
+      const originalFetch = global.fetch;
+      const requests = [];
+      blobStore.exists = async () => false;
+      global.fetch = async (url, options) => {
+        requests.push({ url: String(url), method: options.method, redirect: options.redirect });
+        return new Response(null, { status: upstreamStatus, headers: { 'Content-Type': 'text/html' } });
+      };
+      try {
+        await instance.view();
+        const url = 'https://published.test/gateway/hdw/share/existing-token?page=2';
+        assert.deepStrictEqual(requests, env === 'local' ? [{ url, method: 'HEAD', redirect: 'manual' }] : []);
+        assert.strictEqual(instance.ctx.status, redirects ? 302 : 404);
+        assert.strictEqual(headers.get('Location'), redirects ? url : undefined);
+      } finally {
+        blobStore.exists = originalExists;
+        global.fetch = originalFetch;
+      }
+    });
+  }
 });

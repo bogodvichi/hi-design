@@ -30,16 +30,14 @@ interface Props {
   gitWorkspaceReady?: boolean;
   /** Whether Git actions should not start another prompt yet. */
   actionsBusy?: boolean;
-  /** Fetch the immutable selected upstream ref without touching outputs. */
+  /** Refresh the linked branch reference without touching task outputs. */
   onPull?: () => void;
   /** Submit a task initialization prompt for the selected repository branch. */
   onPullBranch?: () => void;
   /** Open the commit-only dialog. */
   onOpenCommit?: () => void;
-  /** Push the already-committed task branch without creating an MR. */
+  /** Push the committed HEAD to the linked branch. */
   onPush?: () => void;
-  /** Open the merge-request dialog. */
-  onOpenMergeRequest?: () => void;
   /**
    * Panel direction. `'down'` (default) suits the Home composer; `'up'`
    * suits the in-project composer whose trigger sits at the bottom of the
@@ -160,6 +158,24 @@ function mergeRepositoryGroups(
     merged.set(group.key, target);
   }
   return Array.from(merged.values());
+}
+
+/** Keep the task's bound branch selectable without persisting a user option. */
+function withSelectedBranchOption(
+  value: ProjectDefaultGitBranch | null,
+  groups: GitBranchRepositoryGroup[] | null,
+): GitBranchRepositoryGroup[] | null {
+  if (!value) return groups;
+  const repositoryUrl = value.repositoryUrl.trim();
+  const branch = value.branch.trim();
+  if (!repositoryUrl || !branch) return groups;
+  return mergeRepositoryGroups([{
+    repositoryUrl,
+    key: repositoryUrlKey(repositoryUrl),
+    ownerIds: [value.gitRefId ?? ''],
+    configuredBranches: [branch],
+    branchSources: [value.gitRefId ? 'team' : 'shared'],
+  }, ...(groups ?? [])]);
 }
 
 async function fetchSharedOptions(signal: AbortSignal): Promise<GitBranchRepositoryGroup[]> {
@@ -313,7 +329,6 @@ export function GitBranchPicker({
   onPullBranch,
   onOpenCommit,
   onPush,
-  onOpenMergeRequest,
   placement = 'down',
   className,
 }: Props) {
@@ -321,10 +336,11 @@ export function GitBranchPicker({
   const [open, setOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [repos, setRepos] = useState<GitBranchRepositoryGroup[] | null>(null);
-  const [reposLoading, setReposLoading] = useState(false);
+  const [reposScopeKey, setReposScopeKey] = useState<string | null>(null);
   const [repositoryRequest, setRepositoryRequest] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const repositoryScopeKey = isTeamProject && teamId ? `team:${teamId}` : 'shared';
 
   useEffect(() => {
     if (!open && !actionsOpen) return;
@@ -351,7 +367,6 @@ export function GitBranchPicker({
   // visible while loading or when no options exist so users can create one.
   useEffect(() => {
     const controller = new AbortController();
-    setReposLoading(true);
 
     async function loadRepositories() {
       try {
@@ -369,17 +384,17 @@ export function GitBranchPicker({
         // A missing source is still "no options" in the selection panel;
         // configuration surfaces report load errors separately.
         setRepos(mergeRepositoryGroups(results));
+        setReposScopeKey(repositoryScopeKey);
       } catch {
         if (controller.signal.aborted) return;
         setRepos([]);
-      } finally {
-        if (!controller.signal.aborted) setReposLoading(false);
+        setReposScopeKey(repositoryScopeKey);
       }
     }
 
     void loadRepositories();
     return () => controller.abort();
-  }, [isTeamProject, repositoryRequest, teamId]);
+  }, [isTeamProject, repositoryRequest, repositoryScopeKey, teamId]);
 
   function selectBranch(repo: GitBranchRepositoryGroup, branch: string) {
     const configuredIndex = repo.configuredBranches.indexOf(branch);
@@ -396,6 +411,13 @@ export function GitBranchPicker({
 
   const triggerLabel = value?.branch ?? t('homeGitBranch.trigger');
   const selectedRepositoryKey = value ? repositoryUrlKey(value.repositoryUrl) : null;
+  // Never let a result from the previous project leak into the current scope,
+  // and do not inject the previous project's bound branch while the new refs
+  // are still loading.
+  const visibleRepos = reposScopeKey === repositoryScopeKey ? repos : null;
+  const reposWithOptions = visibleRepos === null
+    ? null
+    : withSelectedBranchOption(value, visibleRepos);
   const panelOpen = open && !createOpen && !readOnly;
   const actionsPanelOpen = actionsOpen && showGitActions && Boolean(value);
   const triggerControlsActions = readOnly && gitWorkspaceReady
@@ -446,7 +468,7 @@ export function GitBranchPicker({
         />
       </button>
 
-      {showGitActions && value && !triggerControlsActions ? (
+      {showGitActions && value && !gitWorkspaceReady ? (
         <button
           type="button"
           className={styles.more}
@@ -549,24 +571,6 @@ export function GitBranchPicker({
                     testId="git-branch-push-hint"
                   />
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.item}
-                  data-testid="git-branch-merge-request"
-                  disabled={gitActionsBusy}
-                  onClick={() => {
-                    setActionsOpen(false);
-                    onOpenMergeRequest?.();
-                  }}
-                >
-                  <Icon name="upload" size={14} className={styles.itemIcon} />
-                  <span className={styles.itemLabel}>{t('homeGitBranch.mergeRequest')}</span>
-                  <GitActionHint
-                    hint={t('homeGitBranch.mergeRequestHint')}
-                    testId="git-branch-merge-request-hint"
-                  />
-                </button>
               </>
             )}
           </div>
@@ -583,12 +587,12 @@ export function GitBranchPicker({
         >
           {!readOnly ? (
             <div className={styles.repoList}>
-              {reposLoading && repos === null ? (
+              {visibleRepos === null ? (
                 <div className={styles.empty}>{t('homeGitBranch.reposLoading')}</div>
-              ) : repos?.length === 0 ? (
+              ) : reposWithOptions?.length === 0 ? (
                 <div className={styles.empty}>{t('homeGitBranch.reposEmpty')}</div>
               ) : (
-                repos?.map((repo) => {
+                reposWithOptions?.map((repo) => {
                   const options = repo.configuredBranches;
                   const host = repositoryHost(repo.repositoryUrl);
                   return (
@@ -632,7 +636,7 @@ export function GitBranchPicker({
                               <Icon name="fork" size={14} className={styles.itemIcon} />
                               <span className={styles.itemLabel}>{branch}</span>
                               {isSelected ? (
-                                <Icon name="check" size={13} className={styles.itemActiveIcon} />
+                                <Icon name="check" size={14} className={styles.itemActiveIcon} />
                               ) : null}
                             </button>
                           );

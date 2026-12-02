@@ -8,7 +8,3 @@
   inset-inline-start: auto;
   inset-inline-end: -5px;
 }
-
-:global(.comment-side-dock[data-comment-panel-moved]) > .handle {
-  display: none;
-}

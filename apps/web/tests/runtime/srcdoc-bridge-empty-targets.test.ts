@@ -294,7 +294,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     }
   });
 
-  it('waits for prototype navigation and hides unscoped legacy pins on a known page', async () => {
+  it('keeps a shared comment on its own prototype page and retains its canvas marker', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
       '<main data-od-page-id="home" data-od-page-active><h1 data-od-id="hero">Home</h1></main>'
       + '<main data-od-page-id="detail"><h1 data-od-id="hero">Detail</h1></main>',
@@ -319,23 +319,121 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         new win.MessageEvent('message', { data, source: win.parent }),
       );
       const detailAnchor = { id: 'detail-comment', elementId: 'hero', selector: '[data-od-id="hero"]', pageId: 'detail' };
+      const shareAnchor = { ...detailAnchor, id: 'share-comment', elementId: 'share-11111111-1111-4111-8111-111111111111' };
       const homeAnchor = { ...detailAnchor, id: 'home-comment', pageId: 'home' };
       const legacy = { id: 'legacy-comment', elementId: 'pin-legacy', selector: '[data-od-pin="pin-legacy"]' };
-      fromHost({ type: 'od:comment-watch-anchors', comments: [homeAnchor, detailAnchor, legacy] });
+      fromHost({ type: 'od:comment-watch-anchors', comments: [homeAnchor, detailAnchor, shareAnchor, legacy] });
       win.document.dispatchEvent(new win.Event('od:preview-page-change'));
       expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)).toMatchObject({
-        pageId: 'home', hiddenCommentIds: ['detail-comment', 'legacy-comment'],
+        pageId: 'home', hiddenCommentIds: ['detail-comment', 'share-comment', 'legacy-comment'],
       });
-      fromHost({ type: 'od:comment-focus', requestId: 'focus-detail', ...detailAnchor });
+      fromHost({ type: 'od:comment-focus', requestId: 'focus-detail', ...shareAnchor });
       await Promise.resolve();
       expect(navigate).toHaveBeenCalledWith('detail');
       expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(0);
       completeNavigation(true);
       const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(focused).toMatchObject({ requestId: 'focus-detail', text: 'Detail', position: { pageId: 'detail' } });
+      expect(focused).toMatchObject({
+        requestId: 'focus-detail', elementId: shareAnchor.elementId, text: 'Detail', position: { pageId: 'detail' },
+      });
       expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)).toMatchObject({
         pageId: 'detail', hiddenCommentIds: ['home-comment', 'legacy-comment'],
+        targets: expect.arrayContaining([
+          expect.objectContaining({ elementId: detailAnchor.elementId, position: expect.objectContaining({ pageId: 'detail' }) }),
+          expect.objectContaining({ elementId: shareAnchor.elementId, position: expect.objectContaining({ pageId: 'detail' }) }),
+        ]),
       });
+    } finally {
+      win.close();
+    }
+  });
+
+  it('hides comments in an unmounted tab panel and restores that panel from its tab', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<main data-od-page-id="detail" data-od-page-active><div role="tablist">'
+      + '<button type="button" role="tab" id="guide-tab" aria-controls="guide-panel">Guide</button>'
+      + '<button type="button" role="tab" id="api-tab" aria-controls="api-panel">API</button>'
+      + '</div></main>',
+      'comment',
+    );
+    try {
+      const page = win.document.querySelector('main')!;
+      const bridgeMessages = (type: string) => postedMessages(parentPostMessage, type);
+      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { data, source: win.parent }));
+      function renderPanel(id: string, heading: string) {
+        page.querySelector('[role="tabpanel"]')?.remove();
+        const panel = win.document.createElement('section');
+        panel.id = id;
+        panel.setAttribute('role', 'tabpanel');
+        panel.innerHTML = '<h2 data-od-id="section-heading"></h2>';
+        const title = panel.querySelector('h2')!;
+        title.textContent = heading;
+        page.append(panel);
+        markVisible(win, '#' + id + ' h2');
+        panel.getClientRects = () => title.getClientRects();
+        title.getClientRects = () => Object.assign([title.getBoundingClientRect()], { item: (index: number) => index === 0 ? title.getBoundingClientRect() : null });
+      }
+      const guide = win.document.querySelector<HTMLButtonElement>('#guide-tab')!;
+      const api = win.document.querySelector<HTMLButtonElement>('#api-tab')!;
+      guide.addEventListener('click', () => renderPanel('guide-panel', 'Guide content'));
+      const openApi = vi.fn(() => win.queueMicrotask(() => renderPanel('api-panel', 'API content')));
+      api.addEventListener('click', openApi);
+      renderPanel('api-panel', 'API content');
+      win.document.querySelector('h2')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      const [picked] = bridgeMessages('od:comment-target');
+      const steps = (picked?.position as { interactionSteps?: unknown[] } | undefined)?.interactionSteps;
+      expect(steps).toEqual([{ kind: 'tab', selector: '#api-panel', trigger: '#api-tab' }]);
+      const comment = {
+        id: 'api-comment', pageId: 'detail', elementId: picked!.elementId,
+        selector: picked!.selector, interactionSteps: steps,
+      };
+      fromHost({ type: 'od:comment-watch-anchors', comments: [comment] });
+
+      guide.click();
+      await vi.waitFor(() => expect(bridgeMessages('od:comment-targets').at(-1)).toMatchObject({
+        pageId: 'detail', hiddenCommentIds: ['api-comment'],
+      }));
+      expect(win.document.getElementById('api-panel')).toBeNull();
+
+      fromHost({ type: 'od:comment-focus', requestId: 'restore-api', ...comment });
+      await vi.waitFor(() => expect(bridgeMessages('od:comment-focus-result').at(-1)).toMatchObject({
+        requestId: 'restore-api', hidden: false, text: 'API content', position: { pageId: 'detail' },
+      }));
+      expect(openApi).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(bridgeMessages('od:comment-targets').at(-1)).toMatchObject({
+        pageId: 'detail', hiddenCommentIds: [],
+      }));
+    } finally {
+      win.close();
+    }
+  });
+
+  it('reopens a prototype screen through its page link when there is no navigation hook', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<button type="button" data-od-page-link data-page="detail">Detail</button>'
+      + '<main data-od-page-id="home" data-od-page-active><h1 data-od-id="hero">Home</h1></main>'
+      + '<main data-od-page-id="detail" hidden><h1 data-od-id="hero">Detail</h1></main>',
+      'comment', ['[data-od-page-id="detail"] h1'],
+    );
+    try {
+      const [home, detail] = win.document.querySelectorAll('main');
+      win.document.querySelector('button')!.addEventListener('click', () => {
+        home!.hidden = true;
+        home!.removeAttribute('data-od-page-active');
+        detail!.hidden = false;
+        detail!.setAttribute('data-od-page-active', '');
+        win.document.dispatchEvent(new win.Event('od:preview-page-change'));
+      });
+      win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent,
+        data: {
+          type: 'od:comment-focus', requestId: 'focus-link', pageId: 'detail',
+          elementId: 'hero', selector: '[data-od-id="hero"]',
+        },
+      }));
+      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
+      expect(focused).toMatchObject({ requestId: 'focus-link', text: 'Detail', position: { pageId: 'detail' } });
+      await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets');
     } finally {
       win.close();
     }
@@ -517,7 +615,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     expect(clickMessages).toEqual([]);
   });
 
-  it('uses a DOM selector fallback for Picker mode when elements are unannotated', async () => {
+  it('operates an unannotated button normally and uses the DOM selector for an Alt-click comment', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
       '<main><button id="cta">Launch</button></main>',
       'comment',
@@ -527,9 +625,15 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     await new Promise<void>((resolve) => win.setTimeout(resolve, 10));
     parentPostMessage.mockClear();
 
-    win.document.getElementById('cta')!.dispatchEvent(
-      new win.MouseEvent('click', { bubbles: true, cancelable: true }),
-    );
+    const button = win.document.getElementById('cta')!;
+    const action = vi.fn();
+    button.addEventListener('click', action);
+    button.dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(action).toHaveBeenCalledOnce();
+    expect(postedMessages(parentPostMessage, 'od:comment-target')).toHaveLength(0);
+
+    button.dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }));
+    expect(action).toHaveBeenCalledOnce();
 
     const clickMessages = parentPostMessage.mock.calls
       .map((call) => call[0])
@@ -551,7 +655,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     parentPostMessage.mockClear();
 
     win.document.getElementById('cta')!.dispatchEvent(
-      new win.MouseEvent('click', { bubbles: true, cancelable: true }),
+      new win.MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }),
     );
 
     const clickMessages = parentPostMessage.mock.calls

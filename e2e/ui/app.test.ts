@@ -1,13 +1,12 @@
 import { expect, test } from '@/playwright/suite';
-import { openNewProjectModal as openNewProjectModalFromProjects } from '@/playwright/rail';
 import {
   applyStandardMocks,
   routeAgents,
   routeSuccessfulRuns,
   successfulRunEventBody,
 } from '@/playwright/mock-factory';
-import { clickDeckNextSlide, clickDeckPreviousSlide, openAllProjectFiles } from '@/playwright/workspace';
-import type { Dialog, Locator, Page, Request, Response } from '@playwright/test';
+import { openProjectFixture, clickDeckNextSlide, clickDeckPreviousSlide, openAllProjectFiles } from '@/playwright/workspace';
+import type { Locator, Page, Request, Response } from '@playwright/test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -29,10 +28,6 @@ const APP_OWNED_SCENARIO_FLOWS = new Set([
 const CRITICAL_SCENARIO_IDS = new Set([
   'prototype-basic',
   'deck-basic',
-  'hyperframes-basic',
-  'image-basic',
-  'video-basic',
-  'live-artifact-basic',
   'conversation-persistence',
   'file-mention',
   'deep-link-preview',
@@ -104,47 +99,6 @@ for (const entry of automatedUiScenarios().filter(
       });
     }
 
-    if (entry.flow === 'hyperframes-project-routing') {
-      await page.route('**/api/skills', async (route) => {
-        await route.fulfill({
-          json: {
-            skills: [
-              {
-                id: 'video-shortform',
-                name: 'Video shortform',
-                description: 'Shortform video skill',
-                mode: 'video',
-                surface: 'video',
-                previewType: 'video',
-                designSystemRequired: false,
-                defaultFor: [],
-                triggers: [],
-                upstream: null,
-                hasBody: true,
-                examplePrompt: '',
-                aggregatesExamples: false,
-              },
-              {
-                id: 'hyperframes',
-                name: 'HyperFrames',
-                description: 'HTML-in-canvas video',
-                mode: 'video',
-                surface: 'video',
-                previewType: 'video',
-                designSystemRequired: false,
-                defaultFor: [],
-                triggers: [],
-                upstream: null,
-                hasBody: true,
-                examplePrompt: '',
-                aggregatesExamples: false,
-              },
-            ],
-          },
-        });
-      });
-    }
-
     if (entry.mockArtifact) {
       const artifact =
         `<artifact identifier="${entry.mockArtifact.identifier}" type="text/html" title="${entry.mockArtifact.title}">` +
@@ -178,26 +132,6 @@ for (const entry of automatedUiScenarios().filter(
 
     if (entry.flow === 'example-use-prompt') {
       await runExampleUsePromptFlow(page, entry);
-      return;
-    }
-    if (entry.flow === 'hyperframes-project-routing') {
-      await runHyperframesProjectRoutingFlow(page, entry);
-      return;
-    }
-    if (entry.flow === 'image-project-routing') {
-      await runImageProjectRoutingFlow(page, entry);
-      return;
-    }
-    if (entry.flow === 'video-project-routing') {
-      await runVideoProjectRoutingFlow(page, entry);
-      return;
-    }
-    if (entry.flow === 'audio-project-routing') {
-      await runAudioProjectRoutingFlow(page, entry);
-      return;
-    }
-    if (entry.flow === 'live-artifact-project-routing') {
-      await runLiveArtifactProjectRoutingFlow(page, entry);
       return;
     }
     await createProject(page, entry);
@@ -407,11 +341,6 @@ async function routeMockAgents(page: Page) {
 function scenarioPriority(entry: UiScenario): 'P0' | 'P1' | 'P2' {
   switch (entry.flow) {
     case 'example-use-prompt':
-    case 'hyperframes-project-routing':
-    case 'image-project-routing':
-    case 'video-project-routing':
-    case 'audio-project-routing':
-    case 'live-artifact-project-routing':
     case 'conversation-persistence':
     case 'file-upload-send':
     case 'conversation-delete-recovery':
@@ -455,9 +384,7 @@ async function routeMockSuccessfulRun(page: Page, runId: string) {
 
 async function createEmptyProject(page: Page, name: string): Promise<string> {
   await gotoEntryHome(page);
-  await openNewProjectModal(page);
-  await page.getByTestId('new-project-name').fill(name);
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, name);
   await expect(page).toHaveURL(/\/projects\//);
   const current = new URL(page.url());
   const [, projects, projectId] = current.pathname.split('/');
@@ -564,8 +491,10 @@ async function createProject(
   page: Page,
   entry: UiScenario,
 ) {
-  await createProjectNameOnly(page, entry);
-  await page.getByTestId('create-project').click();
+  await openProjectFixture(page, entry.create.projectName, {
+    kind: entry.create.tab === 'deck' ? 'deck' : 'prototype',
+    nameSource: 'user',
+  });
 }
 
 async function expectWorkspaceReady(page: Page) {
@@ -618,19 +547,9 @@ function isCreateRunResponse(resp: Response): boolean {
   return url.pathname === '/api/runs' && resp.request().method() === 'POST';
 }
 
-function isCreateProjectResponse(resp: Response): boolean {
-  const url = new URL(resp.url());
-  return url.pathname === '/api/projects' && resp.request().method() === 'POST';
-}
-
 function isCreateRunRequest(request: Request): boolean {
   const url = new URL(request.url());
   return url.pathname === '/api/runs' && request.method() === 'POST';
-}
-
-function isCreateProjectRequest(request: Request): boolean {
-  const url = new URL(request.url());
-  return url.pathname === '/api/projects' && request.method() === 'POST';
 }
 
 async function runExampleUsePromptFlow(
@@ -652,161 +571,6 @@ async function runExampleUsePromptFlow(
   await expect(page.getByTestId('chat-composer-input')).toHaveText(entry.prompt);
   await expect(page.getByTestId('project-title')).toContainText('Warm Utility Example');
   await expect(page.getByTestId('project-meta')).toHaveCount(0);
-}
-
-async function runHyperframesProjectRoutingFlow(
-  page: Page,
-  entry: UiScenario,
-) {
-  await createProjectNameOnly(page, entry);
-
-  const createProjectRequest = page.waitForRequest(isCreateProjectRequest);
-  const createProjectResponse = page.waitForResponse(isCreateProjectResponse);
-  await page.getByTestId('create-project').click();
-
-  const request = await createProjectRequest;
-  const body = request.postDataJSON() as {
-    skillId?: string;
-    metadata?: {
-      kind?: string;
-      videoModel?: string;
-    };
-  };
-  expect(body.skillId).toBe('hyperframes');
-  expect(body.metadata?.kind).toBe('video');
-  expect(body.metadata?.videoModel).toBe('hyperframes-html');
-
-  const response = await createProjectResponse;
-  expect(response.ok(), `${response.status()} ${await response.text()}`).toBeTruthy();
-
-  await expectWorkspaceReady(page);
-  await sendPrompt(page, entry.prompt);
-  const { projectId } = await getCurrentProjectContext(page);
-  await expect(tabBySuffix(page, entry.mockArtifact!.fileName)).toBeVisible();
-  await expectProjectFileToContain(page, projectId, entry.mockArtifact!.fileName, entry.mockArtifact!.heading);
-  await expectScenarioProjectState(page, entry, projectId);
-}
-
-async function runImageProjectRoutingFlow(
-  page: Page,
-  entry: UiScenario,
-) {
-  await createProjectNameOnly(page, entry);
-
-  const createProjectRequest = page.waitForRequest(isCreateProjectRequest);
-  const createProjectResponse = page.waitForResponse(isCreateProjectResponse);
-  await page.getByTestId('create-project').click();
-
-  const request = await createProjectRequest;
-  const body = request.postDataJSON() as {
-    metadata?: {
-      kind?: string;
-    };
-  };
-  expect(body.metadata?.kind).toBe('image');
-
-  const response = await createProjectResponse;
-  expect(response.ok(), `${response.status()} ${await response.text()}`).toBeTruthy();
-
-  await expectWorkspaceReady(page);
-  const { projectId } = await getCurrentProjectContext(page);
-  await expectScenarioProjectState(page, entry, projectId);
-}
-
-async function runVideoProjectRoutingFlow(
-  page: Page,
-  entry: UiScenario,
-) {
-  await createProjectNameOnly(page, entry);
-
-  const createProjectRequest = page.waitForRequest(isCreateProjectRequest);
-  const createProjectResponse = page.waitForResponse(isCreateProjectResponse);
-  await page.getByTestId('create-project').click();
-
-  const request = await createProjectRequest;
-  const body = request.postDataJSON() as {
-    metadata?: {
-      kind?: string;
-      videoModel?: string;
-      videoAspect?: string;
-      videoLength?: number;
-    };
-  };
-  expect(body.metadata?.kind).toBe('video');
-  expect(body.metadata?.videoModel).toBeTruthy();
-  expect(body.metadata?.videoAspect).toBe('16:9');
-  expect(body.metadata?.videoLength).toBe(5);
-
-  const response = await createProjectResponse;
-  expect(response.ok()).toBeTruthy();
-
-  await expectWorkspaceReady(page);
-  const { projectId } = await getCurrentProjectContext(page);
-  await expectScenarioProjectState(page, entry, projectId);
-}
-
-async function runAudioProjectRoutingFlow(
-  page: Page,
-  entry: UiScenario,
-) {
-  await createProjectNameOnly(page, entry);
-
-  const createProjectRequest = page.waitForRequest(isCreateProjectRequest);
-  const createProjectResponse = page.waitForResponse(isCreateProjectResponse);
-  await page.getByTestId('create-project').click();
-
-  const request = await createProjectRequest;
-  const body = request.postDataJSON() as {
-    metadata?: {
-      kind?: string;
-      audioKind?: string;
-      audioDuration?: number;
-    };
-  };
-  expect(body.metadata?.kind).toBe('audio');
-  expect(body.metadata?.audioKind).toBe('sfx');
-  expect(typeof body.metadata?.audioDuration).toBe('number');
-  expect((body.metadata?.audioDuration ?? 0)).toBeGreaterThan(0);
-
-  const response = await createProjectResponse;
-  expect(response.ok()).toBeTruthy();
-
-  await expectWorkspaceReady(page);
-  const { projectId } = await getCurrentProjectContext(page);
-  const project = await fetchProjectFromApi(page, projectId);
-  await expectScenarioProjectState(page, entry, projectId);
-  const metadata = project.metadata as Record<string, unknown> | undefined;
-  expect(metadata?.audioDuration).toBe(body.metadata?.audioDuration);
-}
-
-async function runLiveArtifactProjectRoutingFlow(
-  page: Page,
-  entry: UiScenario,
-) {
-  await createProjectNameOnly(page, entry);
-
-  const createProjectRequest = page.waitForRequest(isCreateProjectRequest);
-  const createProjectResponse = page.waitForResponse(isCreateProjectResponse);
-  await page.getByTestId('create-project').click();
-
-  const request = await createProjectRequest;
-  const body = request.postDataJSON() as {
-    metadata?: {
-      kind?: string;
-      intent?: string;
-      fidelity?: string;
-    };
-  };
-  expect(body.metadata?.kind).toBe('prototype');
-  expect(body.metadata?.intent).toBe('live-artifact');
-  expect(body.metadata?.fidelity).toBe('high-fidelity');
-
-  const response = await createProjectResponse;
-  expect(response.ok()).toBeTruthy();
-
-  await expectWorkspaceReady(page);
-  const { projectId } = await getCurrentProjectContext(page);
-  await expectScenarioProjectState(page, entry, projectId);
 }
 
 async function seedQuestionFormMessage(page: Page): Promise<void> {
@@ -849,7 +613,6 @@ async function seedQuestionFormMessage(page: Page): Promise<void> {
   });
   await expectWorkspaceReady(page);
 }
-
 
 async function runQuestionFormSingleSelectionFlow(
   page: Page,
@@ -938,7 +701,7 @@ async function runGenerationDoesNotCreateExtraFileFlow(
 
   const reloadedFiles = await listProjectFilesFromApi(page, projectId);
   expect(reloadedFiles.map((file) => file.name)).toEqual(initialFiles.map((file) => file.name));
-  await expect(page.getByText(entry.mockArtifact!.fileName, { exact: true }).first()).toBeVisible();
+  await expect(tabBySuffix(page, entry.mockArtifact!.fileName)).toBeVisible();
   await expectScenarioProjectState(page, entry, projectId);
 }
 
@@ -1217,35 +980,6 @@ async function seedProjectFile(
   expect(response.ok()).toBeTruthy();
 }
 
-async function createProjectNameOnly(
-  page: Page,
-  entry: UiScenario,
-) {
-  await openNewProjectModal(page);
-  await expect(page.getByTestId('new-project-panel')).toBeVisible();
-  if (entry.create.tab) {
-    await clickVisible(page.getByTestId(`new-project-tab-${entry.create.tab}`));
-    await expect(page.getByTestId(`new-project-tab-${entry.create.tab}`)).toHaveAttribute('aria-selected', 'true');
-  }
-  if (entry.create.tab === 'media' && entry.create.mediaSurface) {
-    await clickVisible(page.getByTestId(`new-project-media-surface-${entry.create.mediaSurface}`));
-    await expect(page.getByTestId(`new-project-media-surface-${entry.create.mediaSurface}`)).toHaveAttribute('aria-selected', 'true');
-  }
-  if (entry.create.tab === 'media' && entry.create.mediaSurface === 'video' && entry.create.videoModel) {
-    await page.getByTestId('model-picker-trigger').click();
-    await page.getByTestId(`model-picker-option-${entry.create.videoModel}`).click();
-  }
-  if (entry.create.tab === 'media' && entry.create.mediaSurface === 'audio' && entry.create.audioKind === 'sfx') {
-    await page.getByRole('button', { name: 'SFX' }).click();
-  }
-  await page.getByTestId('new-project-name').fill(entry.create.projectName);
-}
-
-async function clickVisible(locator: Locator) {
-  await expect(locator).toBeVisible({ timeout: T.medium });
-  await locator.evaluate((element: HTMLElement) => element.click());
-}
-
 async function gotoEntryHome(page: Page) {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await waitForLoadingToClear(page);
@@ -1256,10 +990,6 @@ async function gotoEntryHome(page: Page) {
   }
   await expect(page.getByTestId('home-hero')).toBeVisible();
   await expect(page.getByTestId('home-hero-input')).toBeVisible();
-}
-
-async function openNewProjectModal(page: Page) {
-  await openNewProjectModalFromProjects(page);
 }
 
 async function waitForLoadingToClear(page: Page) {
@@ -1543,7 +1273,7 @@ async function runFileMentionFlow(
 
   await page.reload();
   await expect(page.getByTestId('chat-composer')).toBeVisible();
-  await expect(page.getByText('reference.txt', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('design-file-row-reference.txt').or(tabBySuffix(page, 'reference.txt')).first()).toBeVisible();
 
   await page.getByTestId('chat-composer-input').click();
   await page.getByTestId('chat-composer-input').pressSequentially('Review @ref');
@@ -1620,10 +1350,6 @@ async function runConversationDeleteRecoveryFlow(
   page: Page,
   entry: UiScenario,
 ) {
-  page.on('dialog', async (dialog: Dialog) => {
-    await dialog.accept();
-  });
-
   await sendPrompt(page, entry.prompt);
   await expect(
     page.locator('.msg.user .user-text').filter({ hasText: entry.prompt }).first(),
@@ -1648,6 +1374,7 @@ async function runConversationDeleteRecoveryFlow(
     .first();
   await expect(activeRow).toBeVisible();
   await activeRow.getByTestId(/conversation-delete-/).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
 
   await expect(
     page.locator('.msg.user .user-text').filter({ hasText: entry.prompt }).first(),

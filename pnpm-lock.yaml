@@ -396,6 +396,9 @@ importers:
       '@open-design/platform':
         specifier: workspace:*
         version: link:../../packages/platform
+      '@open-design/preview-comments':
+        specifier: workspace:*
+        version: link:../../packages/preview-comments
       '@open-design/sidecar':
         specifier: workspace:*
         version: link:../../packages/sidecar
@@ -605,6 +608,9 @@ importers:
       '@open-design/release':
         specifier: workspace:*
         version: link:../release
+      htmlparser2:
+        specifier: 10.1.0
+        version: 10.1.0
       zod:
         specifier: 3.25.76
         version: 3.25.76
@@ -799,6 +805,12 @@ importers:
       vitest:
         specifier: 4.1.6
         version: 4.1.6(@opentelemetry/api@1.9.1)(@types/node@20.19.39)(jsdom@29.1.1)(vite@7.3.3(@types/node@20.19.39)(jiti@2.6.1)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.0))
+
+  packages/preview-comments:
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
 
   packages/registry-protocol:
     dependencies:

@@ -198,7 +198,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   border: 1px solid var(--accent-soft);
   border-radius: var(--radius-sm);
   background: var(--accent-tint);
@@ -214,34 +215,6 @@
   font-weight: 500;
   color: var(--text-strong);
 }
-.df-batch-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-.df-batch-actions button {
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--text-muted);
-  padding: 5px 10px;
-  font-size: 12.5px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-}
-.df-batch-actions button:hover:not(:disabled) {
-  background: var(--bg-subtle);
-  color: var(--text);
-}
-.df-batch-actions button.danger { color: var(--red); }
-.df-batch-actions button.danger:hover:not(:disabled) {
-  background: var(--red-bg);
-  color: var(--red);
-}
-.df-batch-clear { color: var(--text-faint); }
 /* Category tab bar — one group visible at a time; a tab only exists when
    its group has content, so empty categories disappear entirely. The bar
    scrolls with the content and paints no background of its own: the panel's

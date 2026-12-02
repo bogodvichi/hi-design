@@ -9,10 +9,7 @@
 //     title/category + close, footer category + Remix.
 //
 // Product mapping: the Community gallery card opens the FULL modal, and the
-// creation page's active template chip opens the LIGHTWEIGHT preview. This
-// suite locks that mapping plus the two adjacent interactions that must NOT
-// regress while swapping: the example prompt card keeps filling the composer
-// directly (no hover Use/Remix buttons, no modal).
+// creation page's active template chip opens the LIGHTWEIGHT preview.
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +20,6 @@ vi.mock('../../src/components/home-hero/PlaceholderCarousel', () => ({
 
 import { CommunityView } from '../../src/components/CommunityView';
 import { HomeView } from '../../src/components/HomeView';
-import { HomeHero } from '../../src/components/HomeHero';
 import { createPluginUseHandoff } from '../../src/components/home-hero/plugin-authoring';
 
 const DECK_PLUGIN = {
@@ -227,50 +223,5 @@ describe('creation page lightweight preview escapes the home stacking context', 
 
     // The contract: direct child of <body>, exactly like PluginDetailsModal.
     expect(overlay.parentElement).toBe(document.body);
-  });
-});
-
-const HERO_PROPS = {
-  prompt: '',
-  onPromptChange: () => undefined,
-  onSubmit: () => undefined,
-  activePluginTitle: null,
-  activeChipId: 'prototype',
-  onClearActivePlugin: () => undefined,
-  pluginOptions: [],
-  pluginsLoading: false,
-  pendingPluginId: null,
-  pendingChipId: null,
-  onPickPlugin: () => undefined,
-  onPickChip: () => undefined,
-  contextItemCount: 0,
-  error: null,
-};
-
-describe('example prompt cards keep their confirmed interactions', () => {
-  it('does not resurrect hover Use/Remix buttons on the example card', async () => {
-    render(<HomeHero {...(HERO_PROPS as any)} />);
-    const cards = screen.queryAllByTestId('home-hero-prompt-example');
-    expect(cards.length).toBeGreaterThan(0);
-    for (const card of cards) {
-      fireEvent.mouseEnter(card);
-      // The card is itself the button; it must contain no nested action
-      // buttons (the removed hover Use/Remix pair) and no overlay icon.
-      expect(card.querySelector('button')).toBeNull();
-      expect(card.querySelector('svg')).toBeNull();
-    }
-  });
-
-  it('clicking an example prompt card fills the composer directly without opening any modal', async () => {
-    const onPromptChange = vi.fn();
-    render(<HomeHero {...(HERO_PROPS as any)} onPromptChange={onPromptChange} />);
-    const card = screen.queryAllByTestId('home-hero-prompt-example')[0]!;
-    const text = card.textContent ?? '';
-
-    fireEvent.click(card);
-
-    expect(onPromptChange).toHaveBeenCalledWith(text);
-    expect(document.querySelector('.community-template-preview')).toBeNull();
-    expect(document.querySelector('.ds-modal-backdrop')).toBeNull();
   });
 });

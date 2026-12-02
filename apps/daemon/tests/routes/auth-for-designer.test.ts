@@ -27,10 +27,12 @@ describe('ForDesigner startup integration through authenticated routes', () => {
   let server: Server;
   let dataDir: string;
   let url: string;
+  const configureGitIdentity = vi.fn(async (_username: string) => {});
   const bundleDir = '/synthetic/packaged/for-designer';
 
   beforeEach(async () => {
     vi.mocked(ensureForDesignerInstalled).mockClear();
+    configureGitIdentity.mockClear();
     vi.mocked(hicooLogin).mockReset().mockResolvedValue({
       ok: true,
       username: 'user01',
@@ -52,6 +54,7 @@ describe('ForDesigner startup integration through authenticated routes', () => {
       FOR_DESIGNER_DIR: bundleDir,
       sendApiError: (res, status, code, message) => res.status(status).json({ error: { code, message } }),
       fetchUplusAvatar: async () => ({ ok: false, reason: 'request_error' }),
+      configureGitIdentity,
     });
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve, reject) => {

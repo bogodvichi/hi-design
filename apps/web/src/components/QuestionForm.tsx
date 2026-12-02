@@ -8,26 +8,19 @@ import {
   type CSSProperties,
 } from 'react';
 import type { ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Button,
-  Dialog,
-  DialogBody,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
 } from '@open-design/components';
 import { tForLanguageTag, useT } from '../i18n';
 import type { DirectionCard, FormOption, QuestionForm } from '../artifacts/question-form';
 import { formatFormAnswers, formOptionValueForLabel } from '../artifacts/question-form';
 import {
   visualStyleCardsForContext,
-  type VisualStyleCard,
-  type VisualStyleCategory,
   type VisualStyleContext,
   type VisualStyleVariant,
 } from '../runtime/visual-style-catalog';
 import { Icon } from './Icon';
+import styles from './QuestionForm.module.css';
 
 export type QuestionFormInteraction =
   | {
@@ -118,7 +111,6 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
     onInteraction,
     onSubmit,
     submitDisabled = false,
-    visualStyleContext,
     autoContinueAfterTimeout = false,
   },
   ref,
@@ -130,8 +122,8 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
   // tag they follow the app UI locale as before.
   const t = useMemo(() => tForLanguageTag(form.lang) ?? uiT, [form.lang, uiT]);
   const initial = useMemo(
-    () => buildInitialState(form, submittedAnswers, draftAnswers, visualStyleContext),
-    [form, submittedAnswers, draftAnswers, visualStyleContext],
+    () => buildInitialState(form, submittedAnswers, draftAnswers),
+    [form, submittedAnswers, draftAnswers],
   );
   const [answers, setAnswers] = useState<Record<string, string | string[]>>(initial);
   const [fileAnswers, setFileAnswers] = useState<Record<string, File[]>>({});
@@ -261,31 +253,23 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
       for (const q of form.questions) {
         if (next[q.id] !== undefined) {
           if (shouldAdoptStreamedDefault(q, next[q.id]!, touched)) {
-            next[q.id] = canonicalizeQuestionValue(
-              q,
-              q.defaultValue!,
-              visualStyleContext,
-            );
+            next[q.id] = q.defaultValue!;
             changed = true;
           }
           continue;
         }
         changed = true;
         if (submittedAnswers && submittedAnswers[q.id] !== undefined) {
-          next[q.id] = canonicalizeQuestionValue(
-            q,
-            submittedAnswers[q.id]!,
-            visualStyleContext,
-          );
+          next[q.id] = submittedAnswers[q.id]!;
         } else if (q.defaultValue !== undefined) {
-          next[q.id] = canonicalizeQuestionValue(q, q.defaultValue, visualStyleContext);
+          next[q.id] = q.defaultValue;
         } else {
           next[q.id] = emptyQuestionValue(q);
         }
       }
       return changed ? next : prev;
     });
-  }, [form, submittedAnswers, touched, visualStyleContext]);
+  }, [form, submittedAnswers, touched]);
 
   function update(id: string, value: string | string[]) {
     if (locked) return;
@@ -334,12 +318,11 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
   ) {
     if (!onSubmit) return;
     const submittedAnswers = answersWithSkippedQuestions(form, answers, skippedIds);
-    const submissionForm = formWithVisualStyleOptions(form, visualStyleContext);
     const files = collectFileSubmissions(form, fileAnswers, skippedIds);
     if (files.length > 0) {
-      onSubmit(formatFormAnswers(submissionForm, submittedAnswers), submittedAnswers, source, files);
+      onSubmit(formatFormAnswers(form, submittedAnswers), submittedAnswers, source, files);
     } else {
-      onSubmit(formatFormAnswers(submissionForm, submittedAnswers), submittedAnswers, source);
+      onSubmit(formatFormAnswers(form, submittedAnswers), submittedAnswers, source);
     }
   }
 
@@ -353,7 +336,7 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
   function handleSkipAll() {
     if (locked || !onSubmit) return;
     const empty: Record<string, string | string[]> = {};
-    onSubmit(formatFormAnswers(formWithVisualStyleOptions(form, visualStyleContext), empty), empty, 'skip');
+    onSubmit(formatFormAnswers(form, empty), empty, 'skip');
   }
 
   function handleSkipCurrent() {
@@ -461,7 +444,7 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
   }, [answers, autoContinueEnabled, autoContinueRemaining, fileAnswers, form, onSubmit]);
 
   return (
-    <div className={`question-form${locked ? ' question-form-locked' : ''}`} data-form-id={form.id}>
+    <div className={`question-form ${styles.form}${locked ? ' question-form-locked' : ''}`} data-form-id={form.id}>
       <div className="question-form-head">
         <span className="question-form-icon" aria-hidden>?</span>
         <div className="question-form-titles">
@@ -483,30 +466,23 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
       <div className="question-form-body">
         {questionsToRender.map((q) => {
           const value = currentAnswers[q.id];
-          const visualStyleCards =
-            visualStyleContext &&
-            q.id === 'tone' &&
-            (q.type === 'checkbox' || q.type === 'radio') &&
-            q.options
-              ? visualStyleCardsForContext(visualStyleContext)
-              : null;
           return (
             <div
               key={q.id}
-              className={`qf-field${visualStyleCards ? ' qf-field-visual' : ''}`}
+              className="qf-field"
             >
               <label className="qf-label">
                 <span>{q.label}</span>
                 {q.required ? <span className="qf-required">{t('qf.required')}</span> : null}
               </label>
               {q.help ? <div className="qf-help">{q.help}</div> : null}
-              {q.type === 'radio' && q.options && !visualStyleCards ? (
+              {q.type === 'radio' && q.options ? (
                 <div className="qf-options">
                   {q.options.map((opt) => (
                     <label
                       key={opt.value}
                       className={`qf-chip${value === opt.value ? ' qf-chip-on' : ''}`}
-                      title={opt.description}
+                      title={[opt.label, opt.description].filter(Boolean).join(' · ')}
                     >
                       <input
                         type="radio"
@@ -525,7 +501,6 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
               ) : null}
               {q.type === 'radio' &&
               q.options &&
-              !visualStyleCards &&
               shouldRenderCustomChoice(q) ? (
                 <CollapsibleCustomChoice open={customChoiceExpanded(q)}>
                   <CustomChoiceInput
@@ -537,7 +512,7 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
                   />
                 </CollapsibleCustomChoice>
               ) : null}
-              {q.type === 'checkbox' && q.options && !visualStyleCards ? (
+              {q.type === 'checkbox' && q.options ? (
                 <div className="qf-options">
                   {q.options.map((opt) => {
                     const arr = Array.isArray(value) ? value : [];
@@ -547,7 +522,7 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
                     return (
                       <label
                         key={opt.value}
-                        title={opt.description}
+                        title={[opt.label, opt.description].filter(Boolean).join(' · ')}
                         className={`qf-chip${on ? ' qf-chip-on' : ''}${maxed ? ' qf-chip-disabled' : ''}`}
                       >
                         <input
@@ -565,35 +540,8 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
                   {shouldRenderCustomChoice(q) ? renderOtherChip(q) : null}
                 </div>
               ) : null}
-              {visualStyleCards && visualStyleContext ? (
-                <VisualStylePicker
-                  cards={visualStyleCards}
-                  context={visualStyleContext}
-                  formId={form.id}
-                  questionId={q.id}
-                  title={q.label}
-                  allowCustom={shouldRenderCustomChoice(q)}
-                  customLabel={q.customLabel ?? t('qf.customLabel')}
-                  customPlaceholder={q.customPlaceholder ?? t('qf.customPlaceholder')}
-                  value={
-                    Array.isArray(value)
-                      ? value
-                      : typeof value === 'string' && value
-                        ? [value]
-                        : []
-                  }
-                  disabled={locked}
-                  selectionMode={q.type === 'radio' ? 'single' : 'multiple'}
-                  maxSelections={q.type === 'checkbox' ? q.maxSelections : 1}
-                  onChange={(next) =>
-                    update(q.id, q.type === 'radio' ? (next[0] ?? '') : next)
-                  }
-                  onInteraction={onInteraction}
-                />
-              ) : null}
               {q.type === 'checkbox' &&
               q.options &&
-              !visualStyleCards &&
               shouldRenderCustomChoice(q) ? (
                 <CollapsibleCustomChoice open={customChoiceExpanded(q)}>
                   <CustomChoiceInput
@@ -947,424 +895,6 @@ function CustomChoiceInput({
   );
 }
 
-const VISUAL_STYLE_PAGE_SIZE = 4;
-type VisualStyleGalleryCategory = 'all' | VisualStyleCategory;
-const VISUAL_STYLE_GALLERY_CATEGORIES: Array<{
-  value: VisualStyleGalleryCategory;
-  label: string;
-}> = [
-  { value: 'all', label: 'All' },
-  { value: 'business', label: 'Business' },
-  { value: 'editorial', label: 'Editorial' },
-  { value: 'creative', label: 'Creative' },
-  { value: 'minimal', label: 'Minimal' },
-];
-
-function VisualStylePicker({
-  cards,
-  context,
-  formId,
-  questionId,
-  title,
-  allowCustom,
-  customLabel,
-  customPlaceholder,
-  value,
-  disabled,
-  selectionMode,
-  maxSelections,
-  onChange,
-  onInteraction,
-}: {
-  cards: VisualStyleCard[];
-  context: VisualStyleContext;
-  formId: string;
-  questionId: string;
-  title: string;
-  allowCustom: boolean;
-  customLabel: string;
-  customPlaceholder: string;
-  value: string[];
-  disabled: boolean;
-  selectionMode: 'single' | 'multiple';
-  maxSelections?: number;
-  onChange: (value: string[]) => void;
-  onInteraction?: (interaction: QuestionFormInteraction) => void;
-}) {
-  const t = useT();
-  const [offset, setOffset] = useState(0);
-  const [galleryOpen, setGalleryOpen] = useState(false);
-  const [galleryCategory, setGalleryCategory] =
-    useState<VisualStyleGalleryCategory>('all');
-  const selectedCards = cards.filter((card) => value.includes(card.value));
-  const customValue =
-    value.find((candidate) => !cards.some((card) => card.value === candidate)) ?? '';
-  const page = Array.from(
-    { length: Math.min(VISUAL_STYLE_PAGE_SIZE, cards.length) },
-    (_, index) => {
-      const cardIndex = (offset + index) % cards.length;
-      return cards[cardIndex]!;
-    },
-  );
-  const compactSelectedCards = selectedCards.slice(
-    0,
-    Math.max(VISUAL_STYLE_PAGE_SIZE, selectedCards.length),
-  );
-  const compactCards =
-    compactSelectedCards.length > 0
-      ? [
-          ...compactSelectedCards,
-          ...page.filter((card) => !value.includes(card.value)),
-        ].slice(0, Math.max(VISUAL_STYLE_PAGE_SIZE, compactSelectedCards.length))
-      : page;
-  const remaining = Math.max(0, cards.length - compactCards.length);
-  const galleryCards =
-    galleryCategory === 'all'
-      ? cards
-      : cards.filter((card) => card.category === galleryCategory);
-
-  function shuffle() {
-    if (cards.length <= VISUAL_STYLE_PAGE_SIZE) return;
-    onInteraction?.({
-      element: 'visual_style_refresh',
-      questionId,
-      styleContext: context,
-    });
-    setOffset((current) => (current + VISUAL_STYLE_PAGE_SIZE) % cards.length);
-  }
-
-  function selectStyle(card: VisualStyleCard, source: 'inline' | 'gallery') {
-    onInteraction?.({
-      element: 'visual_style_card',
-      questionId,
-      styleId: card.value,
-      styleContext: context,
-      source,
-    });
-    if (selectionMode === 'single') {
-      onChange([card.value]);
-      return;
-    }
-    if (value.includes(card.value)) {
-      onChange(value.filter((candidate) => candidate !== card.value));
-      return;
-    }
-    if (maxSelections !== undefined && value.length >= maxSelections) return;
-    onChange([...value, card.value]);
-  }
-
-  return (
-    <>
-      <div className="qf-visual-picker" data-artifact-type={context}>
-        <div className="qf-visual-toolbar">
-          <Button
-            type="button"
-            variant="ghost"
-            className="qf-visual-toolbar-button"
-            disabled={disabled || cards.length <= VISUAL_STYLE_PAGE_SIZE}
-            onClick={shuffle}
-            title={t('designFiles.refresh')}
-            aria-label={t('designFiles.refresh')}
-          >
-            <Icon name="refresh" size={13} />
-          </Button>
-        </div>
-        <div
-          className="qf-visual-strip"
-          style={{
-            gridTemplateColumns: `repeat(${compactCards.length + (remaining > 0 ? 1 : 0)}, minmax(0, 1fr))`,
-          }}
-        >
-          {compactCards.map((card) => (
-            <VisualStyleCardView
-              key={card.value}
-              card={card}
-              context={context}
-              formId={formId}
-              questionId={questionId}
-              selected={value.includes(card.value)}
-              disabled={
-                disabled ||
-                (selectionMode === 'multiple' &&
-                  !value.includes(card.value) &&
-                  maxSelections !== undefined &&
-                  value.length >= maxSelections)
-              }
-              inputType={selectionMode === 'single' ? 'radio' : 'checkbox'}
-              onSelect={() => selectStyle(card, 'inline')}
-            />
-          ))}
-          {remaining > 0 ? (
-            <Button
-              type="button"
-              variant="ghost"
-              className="qf-visual-more"
-              disabled={disabled}
-              aria-label={t('recentProjects.viewAll')}
-              onClick={() => {
-                onInteraction?.({
-                  element: 'visual_style_gallery_open',
-                  questionId,
-                  styleContext: context,
-                });
-                setGalleryOpen(true);
-              }}
-            >
-              +{remaining}
-            </Button>
-          ) : null}
-        </div>
-        {customValue ? (
-          <Button
-            type="button"
-            variant="ghost"
-            className="qf-visual-custom-summary"
-            disabled={disabled}
-            onClick={() => setGalleryOpen(true)}
-          >
-            <Icon name="check" size={12} />
-            <span>{customValue}</span>
-          </Button>
-        ) : null}
-      </div>
-      {galleryOpen
-        ? createPortal(
-            <Dialog
-              className="qf-visual-dialog"
-              backdropClassName="qf-visual-dialog-backdrop"
-              layout="sectioned"
-              ariaLabel={title}
-              onClose={() => setGalleryOpen(false)}
-              closeOnEscape
-            >
-              <DialogHeader className="qf-visual-dialog-head">
-                <DialogTitle className="qf-visual-dialog-title">{title}</DialogTitle>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="qf-visual-dialog-close"
-                  aria-label={t('common.close')}
-                  title={t('common.close')}
-                  onClick={() => setGalleryOpen(false)}
-                >
-                  <Icon name="close" size={16} />
-                </Button>
-              </DialogHeader>
-              <DialogBody className="qf-visual-dialog-body">
-                <div className="qf-visual-dialog-tabs" role="tablist" aria-label={`${title} categories`}>
-                  {VISUAL_STYLE_GALLERY_CATEGORIES.map((category) => {
-                    const active = galleryCategory === category.value;
-                    return (
-                      <Button
-                        key={category.value}
-                        type="button"
-                        variant="ghost"
-                        role="tab"
-                        aria-selected={active}
-                        tabIndex={active ? 0 : -1}
-                        className={`qf-visual-dialog-tab${active ? ' qf-visual-dialog-tab-active' : ''}`}
-                        onClick={() => {
-                          onInteraction?.({
-                            element: 'visual_style_category_tab',
-                            questionId,
-                            styleContext: context,
-                            categoryId: category.value,
-                          });
-                          setGalleryCategory(category.value);
-                        }}
-                      >
-                        {category.label}
-                      </Button>
-                    );
-                  })}
-                </div>
-                <div className="qf-visual-dialog-grid">
-                  {galleryCards.map((card) => (
-                    <VisualStyleCardView
-                      key={card.value}
-                      card={card}
-                      context={context}
-                      formId={`${formId}-gallery`}
-                      questionId={questionId}
-                      selected={value.includes(card.value)}
-                      disabled={
-                        disabled ||
-                        (selectionMode === 'multiple' &&
-                          !value.includes(card.value) &&
-                          maxSelections !== undefined &&
-                          value.length >= maxSelections)
-                      }
-                      inputType={selectionMode === 'single' ? 'radio' : 'checkbox'}
-                      onSelect={() => selectStyle(card, 'gallery')}
-                    />
-                  ))}
-                </div>
-                {allowCustom ? (
-                  <label data-dialog-field="" className="qf-visual-custom">
-                    <span className="qf-visual-custom-label">{customLabel}</span>
-                    <input
-                      type="text"
-                      className="qf-input"
-                      value={customValue}
-                      placeholder={customPlaceholder}
-                      disabled={
-                        disabled ||
-                        (selectionMode === 'multiple' &&
-                          !customValue &&
-                          maxSelections !== undefined &&
-                          value.length >= maxSelections)
-                      }
-                      onChange={(event) => {
-                        const presets = value.filter((candidate) =>
-                          cards.some((card) => card.value === candidate),
-                        );
-                        const nextCustom = event.target.value;
-                        onChange(
-                          nextCustom
-                            ? selectionMode === 'single'
-                              ? [nextCustom]
-                              : [...presets, nextCustom]
-                            : presets,
-                        );
-                      }}
-                    />
-                  </label>
-                ) : null}
-              </DialogBody>
-              <DialogFooter className="qf-visual-dialog-foot">
-                <Button type="button" variant="primary" onClick={() => setGalleryOpen(false)}>
-                  {t('tool.done')}
-                </Button>
-              </DialogFooter>
-            </Dialog>,
-            document.body,
-          )
-        : null}
-    </>
-  );
-}
-
-function VisualStyleCardView({
-  card,
-  context,
-  formId,
-  questionId,
-  selected,
-  disabled,
-  inputType,
-  onSelect,
-}: {
-  card: VisualStyleCard;
-  context: VisualStyleContext;
-  formId: string;
-  questionId: string;
-  selected: boolean;
-  disabled: boolean;
-  inputType: 'radio' | 'checkbox';
-  onSelect: () => void;
-}) {
-  return (
-    <label
-      className={`qf-visual-card${selected ? ' qf-visual-card-on' : ''}${card.recommended ? ' qf-visual-card-recommended' : ''}${disabled ? ' qf-visual-card-disabled' : ''}`}
-      data-recommended={card.recommended ? 'true' : undefined}
-      title={card.title}
-    >
-      <input
-        type={inputType}
-        name={`${formId}-${questionId}`}
-        value={card.value}
-        checked={selected}
-        disabled={disabled}
-        aria-label={card.title}
-        onChange={onSelect}
-      />
-      <VisualStylePreview context={context} variant={card.variant} preview={card.preview} />
-      {selected ? (
-        <span className="qf-visual-card-check" aria-hidden>
-          <Icon name="check" size={12} />
-        </span>
-      ) : null}
-      <span className="qf-visual-card-name">{card.title}</span>
-    </label>
-  );
-}
-
-function VisualStylePreview({
-  context,
-  variant,
-  preview,
-}: {
-  context: VisualStyleContext;
-  variant: VisualStyleCard['variant'];
-  preview?: VisualStyleCard['preview'];
-}) {
-  if (preview) {
-    return (
-      <span className="qf-visual-preview" data-style={variant}>
-        <img className="qf-visual-preview-image" src={preview.src} alt={preview.alt} loading="lazy" />
-      </span>
-    );
-  }
-  if (context === 'deck') {
-    return (
-      <span className="qf-visual-preview qf-visual-preview-deck" data-style={variant} aria-hidden>
-        <span className="qf-preview-slide qf-preview-slide-hero">
-          <span className="qf-preview-kicker" />
-          <span className="qf-preview-title" />
-          <span className="qf-preview-title qf-preview-title-short" />
-          <span className="qf-preview-accent" />
-        </span>
-        <span className="qf-preview-slide qf-preview-slide-copy">
-          <span className="qf-preview-copy-lines">
-            <i />
-            <i />
-            <i />
-          </span>
-          <span className="qf-preview-figure" />
-        </span>
-        <span className="qf-preview-slide qf-preview-slide-data">
-          <span className="qf-preview-chart">
-            <i />
-            <i />
-            <i />
-            <i />
-          </span>
-        </span>
-      </span>
-    );
-  }
-  return (
-    <span className="qf-visual-preview qf-visual-preview-prototype" data-style={variant} aria-hidden>
-      <span className="qf-preview-app">
-        <span className="qf-preview-appbar">
-          <i />
-          <i />
-          <i />
-        </span>
-        <span className="qf-preview-app-body">
-          <span className="qf-preview-sidebar">
-            <i />
-            <i />
-            <i />
-          </span>
-          <span className="qf-preview-content">
-            <span className="qf-preview-content-head" />
-            <span className="qf-preview-content-grid">
-              <i />
-              <i />
-              <i />
-            </span>
-            <span className="qf-preview-content-list">
-              <i />
-              <i />
-            </span>
-          </span>
-        </span>
-      </span>
-    </span>
-  );
-}
-
 function DirectionCardView({
   card,
   formId,
@@ -1434,20 +964,19 @@ function buildInitialState(
   form: QuestionForm,
   submitted: Record<string, string | string[]> | undefined,
   draft: Record<string, string | string[]> | undefined,
-  visualStyleContext: VisualStyleContext | undefined,
 ): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
   for (const q of form.questions) {
     if (submitted && submitted[q.id] !== undefined) {
-      out[q.id] = canonicalizeQuestionValue(q, submitted[q.id]!, visualStyleContext);
+      out[q.id] = submitted[q.id]!;
       continue;
     }
     if (draft && draft[q.id] !== undefined && q.type !== 'file') {
-      out[q.id] = canonicalizeQuestionValue(q, draft[q.id]!, visualStyleContext);
+      out[q.id] = draft[q.id]!;
       continue;
     }
     if (q.defaultValue !== undefined) {
-      out[q.id] = canonicalizeQuestionValue(q, q.defaultValue, visualStyleContext);
+      out[q.id] = q.defaultValue;
       continue;
     }
     out[q.id] = emptyQuestionValue(q);
@@ -1530,49 +1059,9 @@ function emptyQuestionValue(q: QuestionForm['questions'][number]): string | stri
   return '';
 }
 
-function formWithVisualStyleOptions(
-  form: QuestionForm,
-  visualStyleContext: VisualStyleContext | undefined,
-): QuestionForm {
-  if (!visualStyleContext) return form;
-  let expanded = false;
-  const questions = form.questions.map((question) => {
-    if (
-      question.id !== 'tone' ||
-      (question.type !== 'checkbox' && question.type !== 'radio') ||
-      !question.options
-    ) {
-      return question;
-    }
-    expanded = true;
-    return {
-      ...question,
-      options: visualStyleCardsForContext(visualStyleContext).map((card) => ({
-        label: card.title,
-        value: card.value,
-        description: card.description,
-      })),
-    };
-  });
-  return expanded ? { ...form, questions } : form;
-}
-
 function questionAnswerIsPresent(value: string | string[] | undefined): boolean {
   if (Array.isArray(value)) return value.length > 0;
   return typeof value === 'string' && value.trim().length > 0;
-}
-
-function canonicalizeQuestionValue(
-  q: QuestionForm['questions'][number],
-  value: string | string[],
-  visualStyleContext: VisualStyleContext | undefined,
-): string | string[] {
-  if (Array.isArray(value)) {
-    return value.map((entry) =>
-      normalizeVisualStyleQuestionValue(q, entry, visualStyleContext),
-    );
-  }
-  return normalizeVisualStyleQuestionValue(q, value, visualStyleContext);
 }
 
 const LEGACY_VISUAL_STYLE_VARIANTS: Readonly<Record<string, VisualStyleVariant>> = {

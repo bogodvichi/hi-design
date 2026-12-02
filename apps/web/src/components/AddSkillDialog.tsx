@@ -376,9 +376,9 @@ export function AddSkillDialog({ open, onClose, onAdded, replacement, onReplaced
             <h2 data-dialog-part="title" className={styles.dialogTitle}>
               {dialogTitle}
             </h2>
-            <p data-dialog-part="description" className={styles.dialogSubtitle}>
-              {replacement ? t('personalScope.skillReplaceSubtitle', { name: replacement.title }) : t('personalScope.addSkillSubtitle')}
-            </p>
+            {replacement ? <p data-dialog-part="description" className={styles.dialogSubtitle}>
+              {t('personalScope.skillReplaceSubtitle', { name: replacement.title })}
+            </p> : null}
           </div>
           <button
             data-dialog-part="close"
@@ -388,17 +388,14 @@ export function AddSkillDialog({ open, onClose, onAdded, replacement, onReplaced
             onClick={closeDialog}
             disabled={isBusy}
           >
-            <Icon name="close" size={17} aria-hidden />
+            <Icon name="close" size={18} aria-hidden />
           </button>
         </header>
-        {!replacement && <div data-dialog-part="toolbar" data-dialog-tabs="" className={styles.tabBar} role="tablist">
+        {!replacement && <div data-dialog-part="toolbar" data-dialog-tabs="" className={uploadStyles.sourceTabs} role="tablist">
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'upload'}
-            className={
-              activeTab === 'upload' ? `${styles.tabBtn} ${styles.tabBtnActive}` : styles.tabBtn
-            }
             onClick={() => setActiveTab('upload')}
             disabled={isBusy}
           >
@@ -408,7 +405,6 @@ export function AddSkillDialog({ open, onClose, onAdded, replacement, onReplaced
             type="button"
             role="tab"
             aria-selected={activeTab === 'url'}
-            className={activeTab === 'url' ? `${styles.tabBtn} ${styles.tabBtnActive}` : styles.tabBtn}
             onClick={() => setActiveTab('url')}
             disabled={isBusy}
           >
@@ -417,7 +413,7 @@ export function AddSkillDialog({ open, onClose, onAdded, replacement, onReplaced
         </div>}
         <div data-dialog-part="body" className={styles.dialogBody} ref={bodyRef}>
           {activeTab === 'upload' ? (
-            <div className={styles.section}>
+            <div className={uploadStyles.content}>
               <input
                 ref={folderInputRef}
                 type="file"
@@ -463,9 +459,7 @@ export function AddSkillDialog({ open, onClose, onAdded, replacement, onReplaced
               ) : (
                 <button
                   type="button"
-                  className={
-                    dragOver ? `${styles.uploadZone} ${styles.uploadZoneDragOver}` : styles.uploadZone
-                  }
+                  className={`${styles.uploadZone} ${uploadStyles.dropZone}${dragOver ? ` ${styles.uploadZoneDragOver}` : ''}`}
                   disabled={busy !== null}
                   onDragOver={handleDragOver}
                   onDragLeave={handleDragLeave}
@@ -476,7 +470,7 @@ export function AddSkillDialog({ open, onClose, onAdded, replacement, onReplaced
                   }}
                 >
                   <span className={styles.uploadZoneIcon} aria-hidden>
-                    <Icon name="upload" size={23} />
+                    <Icon name="upload" size={24} />
                   </span>
                   <strong className={styles.uploadZoneStrong}>
                     {canPickFilesAndFolders
@@ -508,7 +502,7 @@ export function AddSkillDialog({ open, onClose, onAdded, replacement, onReplaced
               )}
             </div>
           ) : (
-            <div className={styles.section}>
+            <div className={uploadStyles.content}>
               <div className={styles.urlRow}>
                 <input
                   data-dialog-control=""

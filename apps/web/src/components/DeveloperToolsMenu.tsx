@@ -80,11 +80,15 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       if (controller.signal.aborted) return;
       acceptStatus.current(result.status);
       if (result.prompt) {
+        if (props.aiDisabled && action.action === 'prompt-preview') {
+          props.onError(result.status.preview.error || t('developerTools.previewNeedsAgent'));
+          return;
+        }
         pending.current = { action: action.action === 'prompt-build' ? 'build' : 'preview', since: Date.now(),
           generation: result.status.preview.generation, buildId: result.status.build?.id };
         const outcome = await props.onPrompt(result.prompt, action.action === 'prompt-build' ? 'build' : 'preview');
         if (outcome === 'restore-draft') pending.current = null;
-      } else if (action.action === 'restart') {
+      } else if (action.action === 'restart' || action.action === 'prompt-preview') {
         if (result.status.preview.state === 'running' && result.status.preview.url) props.onOpenPreview(result.status.preview.url);
         else props.onError(result.status.preview.error || t('developerTools.failed'));
       }
@@ -97,20 +101,23 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   }
 
   const preview = status?.preview;
+  const observation = preview?.state === 'running' ? preview.representativePage : undefined;
   const active = preview?.state === 'running' || preview?.state === 'starting';
   const writesDisabled = Boolean(props.disabled || busy || !status || unavailable);
   const buildLabel = status?.build ? t(`developerTools.build.${status.build.status}`) : t('developerTools.build.none');
   const previewEntries: ActionMenuEntry[] = active ? [
-    { id: 'open', label: t('developerTools.open'), icon: <Icon name="eye" size={15} />,
+    { id: 'open', label: t('developerTools.open'), icon: <Icon name="eye" size={16} />,
       disabled: !preview?.url, onSelect: () => { if (preview?.url) props.onOpenPreview(preview.url); } },
-    { id: 'stop', label: t(preview?.ownership === 'external' ? 'developerTools.disconnect' : 'developerTools.stop'), icon: <Icon name="stop" size={15} />,
+    ...(observation ? [{ id: 'page-observation', label: t(`developerTools.pageObservation.${observation.state}`),
+      content: <span role="status" className={styles.record}>{t(`developerTools.pageObservation.${observation.state}`)}</span> }] : []),
+    { id: 'stop', label: t(preview?.ownership === 'external' ? 'developerTools.disconnect' : 'developerTools.stop'), icon: <Icon name="stop" size={16} />,
       disabled: writesDisabled, onSelect: () => { pending.current = null; void run({ action: 'stop' }); } },
-    ...(preview?.canRestart ? [{ id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={15} />,
+    ...(preview?.canRestart ? [{ id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={16} />,
       disabled: writesDisabled, onSelect: () => void run({ action: 'restart' }) }] : []),
   ] : [
-    { id: 'start', label: t('developerTools.start'), icon: <Icon name="play" size={15} />,
-      disabled: writesDisabled || props.streaming || props.aiDisabled, onSelect: () => void run({ action: 'prompt-preview' }) },
-    ...(preview?.canRestart ? [{ id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={15} />,
+    { id: 'start', label: t('developerTools.start'), icon: <Icon name="play" size={16} />,
+      disabled: writesDisabled || props.streaming, onSelect: () => void run({ action: 'prompt-preview' }) },
+    ...(preview?.canRestart ? [{ id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={16} />,
       disabled: writesDisabled, onSelect: () => void run({ action: 'restart' }) }] : []),
   ];
   return <span className={styles.root}>
@@ -121,10 +128,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     </Button>
     {createPortal(<ActionMenu label={t('developerTools.label')} anchorRef={anchor} open={open} onClose={() => setOpen(false)}
       submenuId={null} onSubmenuChange={() => {}} groups={[previewEntries, [{
-        id: 'build', label: t('developerTools.build'), icon: <Icon name="hammer" size={15} />,
+        id: 'build', label: t('developerTools.build'), icon: <Icon name="hammer" size={16} />,
         value: buildLabel, disabled: writesDisabled || props.streaming || props.aiDisabled,
         onSelect: () => void run({ action: 'prompt-build' }),
-      }, ...(status?.build ? [{ id: 'open-build', label: t('developerTools.openBuild'), icon: <Icon name="file-code" size={15} />,
+      }, ...(status?.build ? [{ id: 'open-build', label: t('developerTools.openBuild'), icon: <Icon name="file-code" size={16} />,
         disabled: status.build.status !== 'ready', onSelect: () => {
           if (status.build) void Promise.resolve(props.onOpenBuild(status.build.outputFile)).catch(error => props.onError(String(error)));
         },

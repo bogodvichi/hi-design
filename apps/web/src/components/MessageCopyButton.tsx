@@ -40,7 +40,7 @@ export function MessageCopyButton({ text, labelKey, testId }: {
       aria-label={label}
       title={label}
     >
-      <Icon name={copied ? 'check' : 'copy'} size={13} />
+      <Icon name={copied ? 'check' : 'copy'} size={14} />
     </button>
   );
 }

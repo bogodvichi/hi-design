@@ -1,3 +1,5 @@
+import type { NewTabCommentAuthor } from '@open-design/preview-comments';
+export type { NewTabCommentAuthor, NewTabCommentLabels, NewTabCommentWrapperOptions } from '@open-design/preview-comments';
 import type {
   PreviewAnnotationStyle,
   PreviewComment,
@@ -37,47 +39,6 @@ const STYLE_KEYS: Array<keyof PreviewAnnotationStyle> = [
   'borderRadius',
 ];
 
-export interface NewTabCommentLabels {
-  comments: string;
-  openComments: string;
-  anchorUnavailable?: string;
-  closeComments: string;
-  comment: string;
-  placeholder: string;
-  empty: string;
-  showResolved: string;
-  unresolved: string;
-  searchPlaceholder: string;
-  sortAndFilter: string;
-  sortNewest: string;
-  sortOldest: string;
-  showCurrentPage: string;
-  filterResolved: string;
-  filterMentioned: string;
-  nComments: string;
-  resolved: string;
-  markResolved: string;
-  reopen: string;
-  deleteComment: string;
-  deleteReply: string;
-  edit?: string;
-  save?: string;
-  reply: string;
-  nReplies: string;
-  select?: string;
-  sendToChat?: string;
-  nSelected?: string;
-  saved: string;
-  sending: string;
-  failed: string;
-  close: string;
-  cancel: string;
-  justNow: string;
-  minutesAgo: string;
-  hoursAgo: string;
-  daysAgo: string;
-}
-
 export interface NewTabCommentSnapshot {
   id: string;
   filePath: string;
@@ -107,11 +68,6 @@ export interface NewTabCommentSnapshot {
   authorAvatarUrl?: string;
   authorAvatarColor?: string;
   canDelete: boolean;
-}
-
-export interface NewTabCommentAuthor {
-  displayName?: string | null;
-  avatarUrl?: string | null;
 }
 
 export interface NewTabCommentSession {
@@ -153,17 +109,6 @@ export interface NewTabCommentSessionOptions {
   channelFactory?: (name: string) => BroadcastChannel;
   expectedOrigin?: string;
   readyTimeoutMs?: number;
-}
-
-export interface NewTabCommentWrapperOptions {
-  token: string;
-  channelName: string;
-  filePath: string;
-  labels: NewTabCommentLabels;
-  currentMemberId?: string | null;
-  currentAuthor?: NewTabCommentAuthor;
-  allowModals?: boolean;
-  allowDownloads?: boolean;
 }
 
 interface ChannelMessage {

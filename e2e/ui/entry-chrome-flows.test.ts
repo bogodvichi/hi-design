@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from '@/playwright/suite';
-import { ensureRailOpen, openNewProjectModal } from '@/playwright/rail';
+import { ensureRailOpen } from '@/playwright/rail';
 import { AMR_PERSONAL_WORKSPACE_CONTEXT, AMR_PERSONAL_WORKSPACE_HEADERS, mockAmrPersonalWorkspace, settingsSurface } from '@/playwright/amr';
 import { expectStableCount } from '@/playwright/assertions';
 import { openHomeTemplateMenu } from '@/playwright/home-hero';
@@ -705,19 +705,6 @@ test('[P1] disabled design systems are filtered from entry creation surfaces', a
   await expect(homePicker.getByTestId('project-ds-picker-option-airbnb')).toHaveCount(0);
   await page.keyboard.press('Escape');
 
-  // The rail's "+ New project" button is gone (#5517); the shared helper opens
-  // the modal from the Projects view's own CTA instead.
-  await openNewProjectModal(page);
-  const modal = page.getByTestId('new-project-modal');
-  await expect(modal).toBeVisible();
-  await modal.getByTestId('design-system-trigger').click();
-  // The picker listbox is portaled to document.body, not nested under the modal.
-  await expect(page.getByRole('option', { name: /Agentic/i })).toBeVisible();
-  await expect(page.getByRole('option', { name: /Airbnb/i })).toHaveCount(0);
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('Escape');
-  await expect(modal).toHaveCount(0);
-
   await ensureRailOpen(page);
   await page.getByTestId('entry-nav-design-systems').click();
   await page.getByRole('tab', { name: 'Official presets' }).click();
@@ -1362,7 +1349,7 @@ test('[P0] @critical clearing the home working directory removes linked dirs fro
 
   await page.getByTestId('working-dir-trigger').click();
   await page.getByTestId('working-dir-clear').click();
-  await expect(page.getByTestId('working-dir-trigger')).toContainText('Working directory');
+  await expect(page.getByTestId('working-dir-trigger')).toContainText('Local read folder');
 
   await page.getByTestId('home-hero-input').fill('Create a premium dashboard without local folder context.');
 

@@ -8,6 +8,7 @@ import { createEnterpriseGitResources } from './integrations/enterprise-git-reso
 import { createStaticWebResources, STATIC_WEB_RESOURCE_ORIGINS } from './integrations/static-web-resources.js';
 import { acquireTaskDependency } from './artifacts/acquire-task-dependency.js';
 import { useTaskContext, taskContextPrompt } from './artifacts/task-context.js';
+import { buildTurnReuseContext, FORM_ANSWERS_HEADER_RE, needsPreviousTurnReference } from './runtimes/turn-reuse-context.js';
 import { prepareTaskProcessDirectory, taskProcessPrompt, taskProcessRelativeRoot, taskProcessRuntimeFact } from './runtimes/task-process-context.js';
 import { shouldUseVelaCliResourceTransport } from './collab/vela-cli-resource-adapter.js';
 import { shouldUseHdwHttpResourceTransport } from './collab/hdw-http-team-projects.js';
@@ -17,7 +18,12 @@ import { activeClaudeCompactions } from './runtimes/claude-compact.js';
 import { configureOpenCodeCompactionPlugin, formatOpenCodeVisionBatchingHint, openCodeVisionResultDraftName } from './runtimes/opencode-compaction.js';
 import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
 import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
-import { renderDevelopmentContract } from './prompts/development-contract.js';
+import { STRUCTURED_CLARIFICATION_PROMPT } from '@open-design/contracts';
+import { needsRepresentativePreview, renderDevelopmentContract, REPRESENTATIVE_PREVIEW_STAGE } from './prompts/development-contract.js';
+import { codexRejectedPreviewStart, developmentDependencyFailure, developmentRunIsReady } from './services/development-run.js';
+import { developmentResultMessage } from './storage/development-results.js';
+import { listGitReferenceFiles } from './git-workspace.js';
+import { unchangedGitInputs } from './run-artifact-fs.js';
 import {
   SIDECAR_ENV,
 } from '@open-design/sidecar-proto';
@@ -68,16 +74,17 @@ import {
   renderConnectedExternalMcpDirective,
   resolveExclusiveSurface,
   resolvePromptCoreVariant,
+  selectNativeSkillContext,
 } from './prompts/system.js';
 import {
   computeStableSectionHashes,
   serializeStableSections,
   type StableSectionHashes,
 } from './prompts/stable-sections.js';
-import { emittedRenderableQuestionForm } from './question-form-detect.js';
+import { emittedRenderableQuestionForm, recoverExplicitChoiceForm } from './question-form-detect.js';
 import { resolveProjectRoot } from './project-root.js';
 import { setRuntimeDataDir, getDefaultTeamId, getSharedSpaceMemberId, getTeamMemberId, stripPrefixAndValidateId } from './ids.js';
-import { fetchHdwTeams, hdwPut, fetchAiResearchMcpToken, fetchHiMindMcpToken, fetchSharedSpaceInfo } from './http/hdw.js';
+import { fetchHdwTeams, fetchAiResearchMcpToken, fetchHiMindMcpToken, fetchSharedSpaceInfo } from './http/hdw.js';
 import { getSsoUser } from './sso-user.js';
 import { accountResourceScope, accountOwnsLegacyResource } from './services/account-resources.js';
 import { OPEN_DESIGN_PLUGIN_ID } from './mcp-observability.js';
@@ -107,6 +114,7 @@ import {
   activateProjectGitWorktreeSelection,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
+  projectGitRunnerPath,
   removeProjectGitWorktree,
 } from './git-workspace.js';
 import {
@@ -262,9 +270,8 @@ import {
   resolveSkillId,
 } from './skills.js';
 import { resolveSkillCatalogScope } from './skill-catalog-scope.js';
-import { registerCommunityResourceMigrationRoutes } from './routes/community-resource-migration.js';
 import { listCloudResourceRecords } from './collab/cloud-resource-catalog.js';
-import { canInstallCloudResource, unpublishCommunityResource, updateCommunityPublication, SourceSkillSnapshotUnavailableError } from './collab/community-resource-copy.js';
+import { canInstallCloudResource, communityPublicationSourceType, setCommunityPublication, updateCommunityPublication, SourceSkillSnapshotUnavailableError } from './collab/community-resource-copy.js';
 import {
   prepareSkillFromZip,
   prepareSkillFromFiles,
@@ -426,7 +433,6 @@ import { readOpenCodeServiceFailure } from './runtimes/opencode-log.js';
 import { createAgentStderrVisibilityFilter } from './amr-stderr-filter.js';
 import { createQoderStreamHandler } from './runtimes/qoder-stream.js';
 import { subscribe as subscribeFileEvents } from './project-watchers.js';
-import { importFigmaFromBytes } from './figma/figma-import.js';
 import { createChatRunService } from './runtimes/runs.js';
 import { createInternalRunCreationService } from './services/internal-run-service.js';
 import {
@@ -631,6 +637,9 @@ import {
   reconcileHtmlArtifactManifest,
 } from './projects.js';
 import {
+  inspectProjectVueArtifacts,
+} from './projects/vue-artifact.js';
+import {
   settlePulledProjectGitWorktree,
 } from './git-workspace.js';
 import { validateArtifactManifestInput } from './artifacts/manifest.js';
@@ -677,6 +686,7 @@ import {
   listDeployments,
   listLatestProjectRunStatuses,
   listMessages,
+  previousTurnReference,
   listPreviewComments,
   listProjectPreviewComments,
   listProjects,
@@ -756,10 +766,7 @@ import { registerHikHikkeRoutes } from './routes/hik/_routes/hikke.js';
 import { registerHikIrdmsRoutes } from './routes/hik/_routes/irdms.js';
 import { registerHdwRoutes } from './routes/hik/_routes/hdw.js';
 import { registerGitRemoteBranchRoutes } from './routes/git-remote-branches.js';
-import {
-  ensurePulledProjectGitRepositoryOption,
-  registerSharedGitRepositoryRoutes,
-} from './routes/git-repository-options.js';
+import { registerSharedGitRepositoryRoutes } from './routes/git-repository-options.js';
 import { registerGenuiRoutes } from './routes/genui.js';
 import { registerHostToolsRoutes } from './routes/host-tools.js';
 import { registerPluginAssetRoutes } from './routes/plugins/assets.js';
@@ -768,6 +775,7 @@ import { registerPluginEventRoutes, registerPluginRoutes, registerProjectPluginR
 import { registerMcpRoutes } from './mcp-routes.js';
 import { registerXaiRoutes } from './routes/xai.js';
 import { registerLiveArtifactRoutes } from './routes/live-artifact.js';
+import { registerTaskProcessRoutes } from './routes/task-process.js';
 import { registerAiResearchMcpRoutes, registerHiMindMcpRoutes } from './routes/himind-mcp.js';
 import { registerDeployRoutes, registerDeploymentCheckRoutes } from './routes/deploy.js';
 import { registerMediaRoutes } from './routes/media.js';
@@ -790,6 +798,7 @@ import { registerBrowserSessionRoutes } from './routes/browser-sessions.js';
 import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
 import { createBrowserSessionService } from './browser-sessions.js';
+import { observeRepresentativePage } from './browser/representative-page.js';
 import { registerSocialShareRoutes } from './routes/social-share.js';
 import { registerOpenDesignPublicMetadataRoutes } from './routes/open-design-public-metadata.js';
 import { registerWhatsNewRoutes } from './routes/whats-new.js';
@@ -919,7 +928,13 @@ import {
   SHARED_PROJECT_PLACEHOLDER_METADATA_KEY,
 } from './collab/shared-project-placeholder.js';
 import { recoverPersistedTeamShareOwnership } from './collab/persisted-team-share.js';
-import { resolveProjectShareDir } from './collab/project-share-dir.js';
+import {
+  resolveProjectPullTransferDir,
+  resolveProjectShareDir,
+} from './collab/project-share-dir.js';
+import { prepareVueProjectPublicationFiles } from './collab/vue-project-transfer.js';
+import { isConfirmedVueProjectMetadata } from './projects/vue-artifact.js';
+import { hasProjectContent } from './collab/project-content-probe.js';
 import { createTeamProjectsLister } from './collab/team-projects.js';
 import {
   createTeamResourceShareService,
@@ -1930,10 +1945,6 @@ export function telemetryPromptFromRunRequest(message, currentPrompt) {
   return typeof currentPrompt === 'string' ? currentPrompt : message;
 }
 
-// Keep this header grammar aligned with parseFormAnswers in @open-design/contracts.
-const FORM_ANSWERS_HEADER_RE =
-  /^\s*\[form answers(?:\s*[\u2014\-:]\s*([^\]\r\n]+))?\]\s*(?:\r?\n|$)/i;
-
 // Aggressive OVERRIDE for weak / medium-strength plain agents (e.g.
 // GPT-OSS-120B Medium, Gemini 3.5 Flash) that otherwise echo RULE 1's
 // fenced form example back after the user has answered it. Strong models
@@ -2553,14 +2564,6 @@ const pluginUpload = multer({
     files: 500,
     fieldSize: 2 * 1024 * 1024,
   },
-});
-
-// Figma `.fig` import — memory storage so the offline decoder gets the raw
-// bytes without a temp-file round-trip. The decoder unzips + kiwi-decodes
-// in-process and writes the snapshot under the project cwd.
-const figmaUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 200 * 1024 * 1024 },  // community kits run large
 });
 
 const pluginShareTaskStore = createPluginShareTaskStore({
@@ -3934,10 +3937,36 @@ export async function startServer({
       if (project) await ensureProject(PROJECTS_DIR, projectId, project.metadata);
       return resolveProjectShareDir(PROJECTS_DIR, projectId, project, resolveProjectDir);
     },
-    resolvePullDir: (projectId) => resolveProjectDir(PROJECTS_DIR, projectId),
+    resolvePullDir: async (projectId, metadata) => {
+      const project = getProject(db, projectId);
+      const transferMetadata = metadata ?? project?.metadata ?? null;
+      if (!transferMetadata) throw new Error(`Project ${projectId} Vue inspection metadata is missing`);
+      const projectRoot = await ensureProject(
+        PROJECTS_DIR,
+        projectId,
+        transferMetadata ?? undefined,
+      );
+      return resolveProjectPullTransferDir(projectRoot, transferMetadata);
+    },
     prepareProjectFiles: async projectId => {
       const project = getProject(db, projectId);
       const metadata = project?.metadata;
+      if (isConfirmedVueProjectMetadata(metadata)) {
+        const projectRoot = await ensureProject(
+          PROJECTS_DIR,
+          projectId,
+          metadata,
+        );
+        const prepared = await prepareVueProjectPublicationFiles({
+          projectRoot,
+          metadata,
+          getMetadata: () => getProject(db, projectId)?.metadata,
+        });
+        if (!prepared) {
+          throw new Error('Vue artifact publication staging is unavailable');
+        }
+        return prepared;
+      }
       if (metadata?.baseDir || (metadata?.applicationPreviewVersion !== 1 && !metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime'))) return null;
       if (!prepareRuntimePublication) throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'Task publication preparation is not ready');
       try {
@@ -3948,12 +3977,6 @@ export async function startServer({
       }
     },
    describeProject: describeCollabProject,
-   // The uedro (羽点) review binding lives on the local `workspace_projects`
-   // row. Team catalog upserts carry it, so publishing a personal project into
-   // an HDW workspace (shared space / another team) keeps `uedro_review_id` in
-   // the remote team_projects row instead of dropping it on the way out.
-   getProjectUedroReviewId: (projectId: string) =>
-     getWorkspaceProjectByProjectId(db, projectId)?.uedroReviewId ?? null,
    ...((hdwTeamProjectCatalog ?? velaCliTeamProjectCatalog)
      ? { teamProjectCatalog: (hdwTeamProjectCatalog ?? velaCliTeamProjectCatalog)! }
      : {}),
@@ -5055,7 +5078,17 @@ export async function startServer({
       if (project) await ensureProject(PROJECTS_DIR, projectId, project.metadata);
       return resolveProjectShareDir(PROJECTS_DIR, projectId, project, resolveProjectDir);
     },
-    resolvePullDir: (projectId) => resolveProjectDir(PROJECTS_DIR, projectId),
+    resolvePullDir: async (projectId, metadata) => {
+      const project = getProject(db, projectId);
+      const transferMetadata = metadata ?? project?.metadata ?? null;
+      if (!transferMetadata) throw new Error(`Project ${projectId} Vue inspection metadata is missing`);
+      const projectRoot = await ensureProject(
+        PROJECTS_DIR,
+        projectId,
+        transferMetadata ?? undefined,
+      );
+      return resolveProjectPullTransferDir(projectRoot, transferMetadata);
+    },
     settlePulledProjectGitWorktree: async (projectId) => {
       const project = getProject(db, projectId);
       if (!project || !hasGitWorktreeMetadata(project.metadata)) return;
@@ -5078,13 +5111,6 @@ export async function startServer({
           updatedAt: SYNC_KEEPS_UPDATED_AT,
         });
       }
-    },
-    ensurePulledGitRepositoryOption: async (projectId) => {
-      await ensurePulledProjectGitRepositoryOption({
-        db,
-        paths: { RUNTIME_DATA_DIR },
-        projectId,
-      });
     },
     readMaterializedVersion: (projectId, scope) => {
       const authorized = getTeamProjectMaterialization(
@@ -5387,12 +5413,7 @@ export async function startServer({
         project,
         resolveProjectDir,
       );
-      const entry = await fs.promises.lstat(projectDir).catch(() => null);
-      return Boolean(
-        entry &&
-        entry.isDirectory() &&
-        !entry.isSymbolicLink(),
-      );
+      return await hasProjectContent(projectDir).catch(() => false);
     },
     materializedVersion: proactiveTeamProjectMaterializedVersion,
     // The resource is owner-scoped; the same captured team/owner principal is
@@ -7343,6 +7364,7 @@ export async function startServer({
        ownerMemberId,
        scope: resourceScope || undefined,
        range: req.query.range === 'department' ? 'department' : 'all',
+       includeUnpublished: req.query.include_unpublished === 'true',
        readDirectory: fetchWorkspaceDirectoryForAccountSurface,
      });
        const skills = resources.map((r) => ({
@@ -7352,6 +7374,7 @@ export async function startServer({
         homeWorkspaceType: r.homeWorkspaceType,
         canManage: r.canManage,
         communityPublicationResourceId: r.communityPublicationResourceId,
+        publicationStatus: r.publicationStatus,
         localId: (r.metadata as any)?.localId ?? r.id,
         title: (r.metadata as any)?.title ?? r.id,
         description: (r.metadata as any)?.description ?? null,
@@ -7659,7 +7682,8 @@ export async function startServer({
    }
  });
 
- app.post('/api/workspace/skills/cloud/:resourceId/unpublish', async (req: any, res: any) => {
+ app.post(['/api/workspace/skills/cloud/:resourceId/unpublish', '/api/workspace/skills/cloud/:resourceId/republish'], async (req: any, res: any) => {
+   if (!isLocalSameOrigin(req, resolvedPort)) return res.status(403).json({ error: 'cross-origin request rejected' });
    const resourceId = typeof req.params.resourceId === 'string' ? decodeURIComponent(req.params.resourceId) : '';
    if (!resourceId) return res.status(400).json({ error: 'invalid resource id' });
    const resolution = await resolveTeamResourceScope(req);
@@ -7679,17 +7703,12 @@ export async function startServer({
      if (cloudResource.ownerMemberId !== scope.principal.memberId) {
        return res.status(403).json({ error: 'NOT_RESOURCE_OWNER', message: 'you can only unpublish resources you own' });
      }
-     const type = await unpublishCommunityResource(hdwCloudClient, cloudResource, workspaceId, async (metadata) => {
-       const { readSsoConfigFile } = await import('./http/hik_logins/hicoo.js');
-       const data = await hdwPut(
-         `/workspaces/${encodeURIComponent(workspaceId)}/resources/${encodeURIComponent(resourceId)}`,
-         { metadata, scope: null }, readSsoConfigFile(RUNTIME_DATA_DIR)?.cookies ?? [],
-       );
-       if (!data) throw new Error('HDW cloud unpublish failed');
-     });
+     const result = await setCommunityPublication(hdwCloudClient, workspaceId, resourceId, 'skill',
+       req.path.endsWith('/republish') ? 'published' : 'unpublished');
      skillsTeamList.invalidate(scope);
-     res.json({ ok: true, sourceType: type });
+     res.json({ ...result, sourceType: communityPublicationSourceType(cloudResource.metadata, cloudResource.scope) });
    } catch (err: any) {
+     if (err instanceof HdwCloudError) return res.status(err.status).json({ error: err.code, message: err.message });
      res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill unpublish failed' });
    }
  });
@@ -7725,16 +7744,9 @@ export async function startServer({
      // Compatibility for stale Community clients: DELETE means unpublish;
      // never uninstall or remove the personal/team source in this branch.
      if (req.query.community === '1') {
-       const type = await unpublishCommunityResource(hdwCloudClient, cloudResource, workspaceId, async (metadata) => {
-         const { readSsoConfigFile } = await import('./http/hik_logins/hicoo.js');
-         const restored = await hdwPut(
-           `/workspaces/${encodeURIComponent(workspaceId)}/resources/${encodeURIComponent(resourceId)}`,
-           { metadata, scope: null }, readSsoConfigFile(RUNTIME_DATA_DIR)?.cookies ?? [],
-         );
-         if (!restored) throw new Error('HDW cloud community removal failed');
-       });
+       const result = await setCommunityPublication(hdwCloudClient, workspaceId, resourceId, 'skill', 'unpublished');
        skillsTeamList.invalidate(scope);
-       return res.json({ ok: true, sourceType: type });
+       return res.json({ ...result, sourceType: communityPublicationSourceType(cloudResource.metadata, cloudResource.scope) });
      }
      await hdwCloudClient.removeResource(workspaceId, resourceId);
     skillsTeamList.invalidate(scope);
@@ -8852,6 +8864,17 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     },
     useTaskContext: (task, request, signal, authorizeTask) => useTaskContext({
       dataDir: RUNTIME_DATA_DIR, request, signal, authorizeTask,
+      releasePack: {
+        cwd: resolveProjectDir(PROJECTS_DIR, task.id, task.metadata),
+        readArchive: enterpriseGitResources.readReleaseArchive,
+        prepareDirectory: async runId => {
+          const owner = design.runs.get(runId);
+          if (!owner || owner.projectId !== task.id || design.runs.isTerminal(owner.status) || task.metadata?.baseDir) {
+            throw new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Release packs require an active run of this managed task');
+          }
+          return prepareTaskProcessDirectory(resolveProjectDir(PROJECTS_DIR, task.id, task.metadata), runId);
+        },
+      },
       access: taskDependencyAccess, git: enterpriseGitResources,
       readBindings: () => {
         const current = getProject(db, task.id);
@@ -9073,7 +9096,6 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
   };
 
  // External services
- registerCommunityResourceMigrationRoutes(app, { http: httpDeps, hdwClient: hdwCloudClient });
  registerMcpRoutes(app, {
    http: httpDeps,
    paths: pathDeps,
@@ -9122,57 +9144,28 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
   });
   registerProjectGitRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
-    validation: validationDeps, authorizeProjectRequest,
-  });
-  app.post('/api/projects/:id/figma/import', (req, res) => {
-    figmaUpload.single('file')(req, res, async (err) => {
-      if (err) return sendMulterError(res, err);
-      try {
-        const project = getProject(db, req.params.id);
-        if (!project) return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
-        if (!await enforceAuthoritativeProjectMutation(
-          req,
-          res,
-          sendApiError,
-          getWorkspaceProject,
-          getWorkspaceProjectByProjectId,
-          db,
-          project.id,
-          'writeFiles',
-        )) return;
+    validation: validationDeps,
+    authorizeProjectRequest,
+    syncProjectAfterWorktreeInit: async (projectId, req) => {
+      // Only the first successful worktree activation reaches this seam. Verify
+      // the caller's explicit workspace again before publishing: the request's
+      // team/member pair is the authoritative share scope, never an ambient or
+      // cached workspace selection.
+      const verification = await verifyWorkspaceRequestAuthority(req);
+      if (!verification.ok) return;
+      const principal = contextToResourceHubPrincipal(verification.context);
+      if (!principal || !verification.context.permissions.canShareProjects) return;
+      const binding = getWorkspaceProjectByProjectId(db, projectId);
+      if (binding && binding.workspaceId !== principal.teamId) return;
 
-        const body = req.body && typeof req.body === 'object' ? req.body : {};
-        const figmaUrl = typeof body.figmaUrl === 'string' ? body.figmaUrl.trim() : '';
-        if (!req.file) {
-          if (figmaUrl) {
-            return sendApiError(
-              res,
-              409,
-              'FIGMA_URL_NEEDS_MIGRATION',
-              'Figma URL imports must run through the Figma migration flow.',
-              { details: { figmaUrl } },
-            );
-          }
-          return sendApiError(res, 400, 'BAD_REQUEST', 'file is required');
-        }
-
-        const projectRoot = resolveProjectDir(PROJECTS_DIR, req.params.id, project.metadata);
-        const notes = typeof body.notes === 'string' ? body.notes : undefined;
-        const result = await importFigmaFromBytes(req.file.buffer, {
-          cwd: projectRoot,
-          label: decodeMultipartFilename(req.file.originalname || 'figma-import.fig'),
-          notes,
-        });
-        return res.json(result);
-      } catch (caught) {
-        return sendApiError(
-          res,
-          400,
-          'FIGMA_IMPORT_FAILED',
-          caught instanceof Error ? caught.message : String(caught),
-        );
-      }
-    });
+      const coverDigest = getProject(db, projectId)?.coverDigest ?? null;
+      await collab.requestTeamShare(projectId, principal, coverDigest);
+      invalidatePresenceReadCache(projectId);
+      emitTeamProjectsChanged(principal.teamId, {
+        projectId,
+        kind: 'metadata',
+      });
+    },
   });
  registerSocialShareRoutes(app, { http: httpDeps });
  // Share-access resolver: checks the HDW shared-space backend for a share
@@ -9451,7 +9444,7 @@ const projectRouteResult = registerProjectRoutes(app, {
         }
       : {}),
   });
-  const developerTools = createDeveloperToolsService();
+  const developerTools = createDeveloperToolsService(db, url => observeRepresentativePage(browserSessionService, url));
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
@@ -9589,7 +9582,7 @@ const projectRouteResult = registerProjectRoutes(app, {
     isApiTokenAuthorization,
     projectPreviewScopes,
   });
-  registerProjectFileRoutes(app, {
+  const { deleteProjectFileWithHistory } = registerProjectFileRoutes(app, {
     applicationPreviews,
     dependencyToolAuth: authDeps,
     dependencyActorIdentity: taskDependencyAccess.identity,
@@ -9618,6 +9611,25 @@ const projectRouteResult = registerProjectRoutes(app, {
   notifyProjectFileChange: (projectId) =>
     collab.scheduler.notifyChanged(projectId, 'file-change'),
 });
+  registerTaskProcessRoutes(app, {
+    auth: authDeps,
+    http: httpDeps,
+    authorizeProjectRequest,
+    actorIdentity: taskDependencyAccess.identity,
+    deleteFile: async (scope, file) => {
+      const project = getProject(db, scope.projectId);
+      if (!project || !scope.isActive()
+        || scope.actorIdentity !== taskDependencyAccess.identity()
+        || resolveProjectDir(PROJECTS_DIR, project.id, project.metadata) !== scope.cwd) {
+        throw new Error('Task directory has changed');
+      }
+      await deleteProjectFileWithHistory(project.id, file, project.metadata);
+    },
+    findActiveScope: (runId, projectId) => {
+      const scope = activeChatRunHandles.get(runId)?.processScope;
+      return scope?.projectId === projectId && scope.isActive() ? scope : undefined;
+    },
+  });
 
 // Drain suspended cover tasks from auto-imported projects now that the
 // project routes (and their cover helpers) are registered. The desktop
@@ -10303,6 +10315,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     streamFormat,
     locale,
     sessionMode,
+    canStageInheritedSkill = false,
+    skillIdSource,
     appliedPluginSnapshotId,
     mediaExecution,
     byokMediaDefaults,
@@ -10581,14 +10595,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
    }
 
     if (promptCoreVariant === 'native') {
+      const nativeSkill = selectNativeSkillContext({
+        skillBody, skillDir: activeSkillDir, sessionMode,
+        projectSkillId: project?.skillId, requestedSkillId: skillId, skillIdSource, mentionedSkillIds: skillIds,
+        canStage: canStageInheritedSkill, hasSnapshot: Boolean(appliedPluginSnapshotId || frozenSkillPackage),
+      });
       const systemPromptInputs = {
-        skillBody,
+        ...nativeSkill,
         skillName,
+        metadata,
         streamFormat,
         locale: typeof locale === 'string' ? locale : undefined,
         promptCoreVariant,
-        htmlPrototypePages: sessionMode !== 'ask'
-          && (metadata?.kind === 'prototype' || effectiveCanonicalSkillId === 'od-default'),
+        sessionMode,
+        htmlPrototypePages: metadata?.kind === 'prototype' || effectiveCanonicalSkillId === 'od-default',
       };
       return {
         prompt: composeSystemPrompt(systemPromptInputs),
@@ -10602,7 +10622,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           digest: null,
         },
         promptTelemetryParts: {
-          skillPrompt: skillBody ?? '',
+          skillPrompt: nativeSkill.skillBody ?? nativeSkill.inheritedSkillEntry ?? '',
           designSystemPrompt: '',
           pluginStagePrompt: '',
         },
@@ -11374,6 +11394,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ? buildOpenCodeByokProviderConfig(
           byokProvider,
           typeof model === 'string' ? model : null,
+          chatBody.executionSelection?.kind === 'api' ? chatBody.executionSelection.connectionId : undefined,
         )
       : null;
     if (def.id === 'byok-opencode' && !byokOpenCodeProvider) {
@@ -11627,25 +11648,57 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // systemPrompt. We also stitch in the cwd hint so the agent knows
     // where its file tools should write, and the attachment list so it
     // doesn't have to guess what the user just dropped in.
-    const projectRecord =
+    let projectRecord =
       typeof projectId === 'string' && projectId
         ? getProject(db, projectId)
         : null;
     let projectGitContextCheckoutPath: string | null = null;
     if (projectRecord && usesProjectGitWorktree(projectRecord.metadata)) {
-      const preparedGitWorktree = await prepareProjectGitWorktree({
+      const preparedGitWorktree = await lifecycle.measurePreparation('gitPreparationDurationMs', () => prepareProjectGitWorktree({
+        preferLocalReference: true,
         metadata: projectRecord.metadata,
         projectId: projectRecord.id,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
-      });
+      }));
       projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
     }
+    projectRecord = projectRecord
+      ? getProject(db, projectRecord.id) ?? projectRecord
+      : null;
+    const inspectProjectVue = async (force = false) => {
+      if (!projectRecord) return;
+      try {
+        const inspected = await inspectProjectVueArtifacts({
+          db,
+          projectId: projectRecord.id,
+          projectRoot: cwd ?? resolveProjectDir(
+            PROJECTS_DIR,
+            projectRecord.id,
+            projectRecord.metadata,
+          ),
+          ...(projectGitContextCheckoutPath
+            ? { contextRoot: projectGitContextCheckoutPath }
+            : {}),
+          gitBacked: usesProjectGitWorktree(projectRecord.metadata),
+          force,
+        });
+        projectRecord = inspected.project;
+        run.projectMetadata = projectRecord.metadata;
+      } catch (error) {
+        console.warn(
+          '[vue-artifact] project inspection failed:',
+          error instanceof Error ? error.message : error,
+        );
+      }
+    };
+    await inspectProjectVue();
     const projectGitWorktreeHint = projectRecord
       ? renderProjectGitWorktreeHint(
           projectRecord.metadata,
           projectRecord.id,
           projectGitContextCheckoutPath,
+          projectGitRunnerPath(RUNTIME_DATA_DIR, projectRecord.id),
         )
       : '';
     const effectiveRunSkillId = resolveSkillId(
@@ -11811,12 +11864,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }
     }
     const acquiredProjectMcp = resolveProjectMcpReferences(projectRecord?.metadata, enabledExternalMcp);
+    const developmentContract = projectId && run.conversationId
+      ? renderDevelopmentContract({ taskId: projectId, conversationId: run.conversationId, daemonUrl }) : '';
     runContextPrompt = [
       nativePromptCore
         ? renderSelectedMcpRunContextPrompt(context, acquiredProjectMcp.metadata)
         : renderRunContextPrompt(context, acquiredProjectMcp.metadata),
       projectGitWorktreeHint,
-      projectId && run.conversationId ? renderDevelopmentContract({ taskId: projectId, conversationId: run.conversationId, daemonUrl }) : '',
+      developmentContract,
     ].filter(Boolean).join('\n\n');
     if (acquiredProjectMcp.missing.length > 0) runContextPrompt += `\nProject MCP references unavailable for this account: ${acquiredProjectMcp.missing.join(', ')}. Ask the user to connect them from Community; do not recreate connections or credentials from project history.`;
     const projectMetadataMcpServerIds = new Set(
@@ -11993,6 +12048,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         streamFormat: def?.streamFormat ?? 'plain',
         locale,
         sessionMode: runSessionMode,
+        canStageInheritedSkill: Boolean(cwd) && !chatBody.developmentAction,
+        skillIdSource: chatBody.skillIdSource,
         mediaExecution: run?.mediaExecution,
         byokMediaDefaults,
         // Plan §3.M2 / §3.V1 — forward the run's snapshot id so the
@@ -12115,8 +12172,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       for (const skillDir of activeSkillDirs) {
         const folderName = skillCwdAliasSegment(skillDir);
         const stage = (dependencies: import('@open-design/contracts').TaskDependencyBinding[]) => stageTaskSkillDependency({ cwd, folderName, sourceDir: skillDir, dependencies });
-        const binding = typeof projectId === 'string' && projectId
-          ? await pinTaskResource(stage) : await stage([]);
+        const binding = await lifecycle.measurePreparation('skillPreparationDurationMs', () =>
+          typeof projectId === 'string' && projectId ? pinTaskResource(stage) : stage([]));
         daemonSystemPrompt = daemonSystemPrompt.replaceAll(`.od-skills/${folderName}/`, `${binding.root}/`);
       }
     }
@@ -12144,6 +12201,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // no-project runs (packaged daemons / service launches do not start
     // their working directory from the workspace root).
     const effectiveCwd = cwd ?? PROJECT_ROOT;
+    const managedOpenCode = (def.id === 'opencode' || def.id === 'byok-opencode') && isManagedProjectCwd(effectiveCwd, PROJECTS_DIR);
+    const developmentAction = chatBody.developmentAction === 'preview' || chatBody.developmentAction === 'build'
+      ? chatBody.developmentAction : null;
+    let dependencyFailure: string | undefined;
+    let previewStartBlocked = false;
+    const initialPreviewGeneration = developmentAction === 'preview' && cwd && run.conversationId
+      ? (await developerTools.status(run.conversationId, cwd).catch(() => null))?.preview.generation : undefined;
+    const gitReferenceFiles = projectGitContextCheckoutPath && cwd
+      ? await listGitReferenceFiles(projectGitContextCheckoutPath).catch(() => null)
+      : null;
     const projectOutputContainmentRoot = cwd && projectRecord
       ? await resolveProjectOutputContainmentRoot({
           projectsRoot: PROJECTS_DIR,
@@ -12152,7 +12219,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           cwd,
         })
       : null;
-    const agentContextVersion = chatBody.executionSelection ? JSON.stringify([def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null, chatBody.executionSelection.kind, chatBody.executionSelection.connectionId ?? null, byokProvider?.baseUrl ?? null]) : def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null;
+    const agentContextVersion = byokOpenCodeProvider?.sessionContextVersion ?? (
+      chatBody.executionSelection
+        ? JSON.stringify([def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null, chatBody.executionSelection.kind, chatBody.executionSelection.connectionId ?? null, byokProvider?.baseUrl ?? null])
+        : def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null
+    );
     // Start the project-artifact baseline immediately, but do not block the
     // prompt/session/MCP/runtime preparation that follows. We join this promise
     // immediately before the agent can execute, preserving the exact "before"
@@ -12221,10 +12292,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         outcome = fallbackOutcome();
       } else {
         try {
-          const diff = diffRunArtifacts(
-            artifactBaseline.before,
-            afterSnapshot ?? snapshotProjectArtifacts(artifactBaseline.cwd),
-          );
+          const after = afterSnapshot ?? snapshotProjectArtifacts(artifactBaseline.cwd);
+          const gitInputs = gitReferenceFiles && projectGitContextCheckoutPath
+            ? unchangedGitInputs(artifactBaseline.cwd, projectGitContextCheckoutPath, gitReferenceFiles, artifactBaseline.before, after)
+            : undefined;
+          if (gitInputs?.size) run.gitInputPaths = [...gitInputs.values()];
+          const diff = diffRunArtifacts(artifactBaseline.before, after, gitInputs);
           outcome = {
             artifactCount: diff.touched,
             artifactsCreated: diff.created,
@@ -12318,18 +12391,32 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // direct cancellation, shutdown, and every explicit finish path all consume
     // their filesystem baseline before the terminal SSE frame is published.
     const previousOnFinalize = run.onFinalize;
-    run.onFinalize = () => {
+    run.onFinalize = null;
+    run.onPreFinish = async () => {
       try {
-        previousOnFinalize?.();
-      } finally {
-        if (projectOutputContainmentRoot && projectRecord) {
-          void stageProjectGitWorktreeOutput(
+        await previousOnFinalize?.();
+      } catch (error) {
+        console.warn('[runs] previous finalize hook failed:', error);
+      }
+      if (projectOutputContainmentRoot && projectRecord) {
+        try {
+          await stageProjectGitWorktreeOutput(
             PROJECTS_DIR,
             projectRecord.id,
             projectRecord.metadata,
           );
+        } catch (error) {
+          console.warn(
+            '[project-git-worktree] output staging failed:',
+            error instanceof Error ? error.message : error,
+          );
         }
+      }
+      await inspectProjectVue(true);
+      try {
         resolveRunArtifactOutcomeBeforeFinish();
+      } catch (error) {
+        console.warn('[runs] artifact outcome resolution failed:', error);
       }
     };
    const extraAllowedDirs = [
@@ -12703,9 +12790,31 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           odNextTaskInputSnapshot?.requestInputText ?? '',
         ].filter(Boolean).join('\n\n---\n\n')
       : '';
-    const requestWithProcessContext = taskProcessEnabled
-      ? `${userRequestPrompt}\n\n${taskProcessRuntimeFact(cwd, run.id)}`
-      : userRequestPrompt;
+    const taskBrief = typeof currentPrompt === 'string' ? currentPrompt : String(message ?? '');
+    const previousTurn = !strategyTaskAtStart && run.conversationId && run.assistantMessageId
+      && needsPreviousTurnReference(taskBrief)
+      ? previousTurnReference(db, run.conversationId, chatBody.userMessageId ?? run.assistantMessageId)
+      : null;
+    const reuseContext = !strategyTaskAtStart && (taskProcessEnabled || previousTurn)
+      ? await buildTurnReuseContext({
+        cwd: taskProcessEnabled ? cwd : null, runId: run.id, prompt: currentPrompt,
+        attachments: safeAttachments, previous: previousTurn,
+        diagnosticsFor: (id) => {
+          const prior = design.runs.get(id);
+          if (!prior || prior.projectId !== run.projectId || prior.conversationId !== run.conversationId) return;
+          return design.runs.statusBody(prior).executionDiagnostics;
+        },
+      })
+      : '';
+    const representativePreview = !strategyTaskAtStart && runSessionMode === 'design' && !developmentAction
+      && cwd && run.conversationId && needsRepresentativePreview(taskBrief, previousTurn?.clarificationBrief ?? previousTurn?.prompt);
+    if (representativePreview) {
+      developerTools.expectRepresentativePage(run.conversationId, cwd, run.id);
+    }
+    const requestWithProcessContext = [
+      userRequestPrompt, taskProcessEnabled ? taskProcessRuntimeFact(cwd, run.id) : '', reuseContext,
+      representativePreview ? REPRESENTATIVE_PREVIEW_STAGE : '',
+    ].filter(Boolean).join('\n\n');
     const composedResult = strategyTaskAtStart
       ? {
           composedPrompt: persistedStrategyFinalText!,
@@ -12869,7 +12978,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // by the artifact finalizer (see the emit handler below). 8 MiB comfortably
     // covers realistic artifact-bearing runs while bounding per-run memory.
     const PLAIN_ARTIFACT_STDOUT_CAP = 8 * 1024 * 1024;
+    let projectOutputAbortErrorCode: string | null = null;
     const send = (event, data) => {
+      // Shutdown diagnostics must not replace the guard that terminated this
+      // attempt, either in the live stream or in persisted message/run state.
+      if (event === 'error' && projectOutputAbortErrorCode
+        && data?.error?.code !== projectOutputAbortErrorCode) return;
+      if (developmentAction && event === 'agent' && data?.type === 'tool_result'
+        && data.isError && typeof data.content === 'string') {
+        dependencyFailure = developmentDependencyFailure(data.content) ?? dependencyFailure;
+      }
       if (strategyProtocol && event === 'agent' && data?.type === 'tool_use') {
         strategyToolUseCount += 1;
       }
@@ -12967,6 +13085,41 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       persistRunEventToAssistantMessage(db, run, event, data);
       design.runs.emit(run, event, data);
     };
+    const validateDevelopmentCompletion = async (): Promise<'succeeded' | 'failed'> => {
+      if (!developmentAction) return 'succeeded';
+      let reason: string | undefined;
+      try {
+        if (cwd && run.conversationId) {
+          const { results } = developmentResultMessage(db, run.conversationId, run.id);
+          if (await developmentRunIsReady({
+            action: developmentAction, results, tools: developerTools, conversationId: run.conversationId, root: cwd,
+          })) return 'succeeded';
+          const build = results.find((result) => result.kind === 'build');
+          if (developmentAction === 'build' && build?.build.status === 'failed') reason = build.build.error ?? undefined;
+          if (developmentAction === 'preview' && initialPreviewGeneration !== undefined) {
+            const { preview } = await developerTools.status(run.conversationId, cwd);
+            if (preview.state === 'failed' && preview.generation > initialPreviewGeneration) reason = preview.error ?? undefined;
+          }
+        }
+      } catch {
+        // The run cannot claim a result if its receipt or current state could not be verified.
+      }
+      const chinese = typeof locale === 'string' && locale.startsWith('zh');
+      if (previewStartBlocked && !reason) {
+        send('error', createSseErrorPayload('DEVELOPER_TOOLS_FAILED', chinese
+          ? 'Codex 执行策略拒绝了预览启动命令。请在开发工具中点击“启动预览服务”使用项目的标准 Vite 配置。'
+          : 'Codex execution policy blocked the preview launch. Use Start preview service in Developer tools for a standard Vite configuration.'));
+        return 'failed';
+      }
+      const missing = developmentAction === 'preview'
+        ? chinese ? '预览启动未完成。本轮没有可访问的预览地址。' : 'Preview startup did not complete. This run has no reachable preview URL.'
+        : chinese ? '编译未完成。本轮没有通过校验的 HTML 成果物。' : 'Compilation did not complete. This run has no verified HTML output.';
+      const detail = dependencyFailure
+        ? chinese ? `依赖安装失败（${dependencyFailure}）。` : `Dependency installation failed (${dependencyFailure}).`
+        : reason;
+      send('error', createSseErrorPayload('DEVELOPER_TOOLS_FAILED', detail ? `${missing} ${detail}` : missing));
+      return 'failed';
+    };
     if (byokOpenCodeProvider?.supportsImageInput
       && byokProvider.protocol === 'openai'
       && byokProvider.baseUrl?.trim().replace(/\/+$/, '') === LANZ_OPENAI_BASE_URL
@@ -13034,7 +13187,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             send('error', createSseErrorPayload(code, warning, { retryable: false }));
             return finishRun('failed', 1, null);
           }
-          return finishRun('succeeded', 0, null);
+          return finishRun(await validateDevelopmentCompletion(), 0, null);
         }
       } catch {
         if (abort.signal.aborted) return;
@@ -14475,12 +14628,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       firstOutputSeen = true;
       clearFirstOutputWatchdog();
     };
-    const activeInactivityTimeoutMs = () =>
-      resolveActiveInactivityTimeoutMs({
+    let pendingFileApprovalExpiresAt: number | null = null;
+    const activeInactivityTimeoutMs = () => {
+      const timeout = resolveActiveInactivityTimeoutMs({
         inactivityTimeoutMs,
         artifactQuietPeriodMs,
         artifactRegistered,
       });
+      if (timeout <= 0 || pendingFileApprovalExpiresAt === null) return timeout;
+      return Math.max(timeout, pendingFileApprovalExpiresAt - Date.now() + 1000);
+    };
     /**
      * The progress clock (`run.lastAgentActivityAt` → `last_progress_age_ms`)
      * stops at the moment the daemon gives up on this attempt.
@@ -14573,6 +14730,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       activeChatAgentEventSinks.delete(sinkRunId);
       activeChatRunHandles.delete(sinkRunId);
     };
+    const processScopeIsActive = () => !run.cancelRequested && !design.runs.isTerminal(run.status)
+      && activeChatRunHandles.get(toolTokenGrant?.runId)?.processScope?.isActive === processScopeIsActive;
     if (toolTokenGrant?.runId) {
       activeChatAgentEventSinks.set(toolTokenGrant.runId, (payload) => {
         lastAgentEventPhase = summarizeAgentEventForInactivity(payload);
@@ -14580,7 +14739,22 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         noteFirstOutputEvent(payload);
         send('agent', payload);
       });
-      activeChatRunHandles.set(toolTokenGrant.runId, { noteArtifactRegistered });
+      activeChatRunHandles.set(toolTokenGrant.runId, {
+        noteArtifactRegistered,
+        ...(taskProcessEnabled && cwd ? {
+          processScope: {
+            projectId, conversationId: run.conversationId ?? conversationId, cwd, actorIdentity: toolActorIdentity,
+            protectedOutputs: Boolean(projectOutputContainmentRoot),
+            isActive: processScopeIsActive,
+            onApprovalWait: (expiresAt: number | null) => {
+              if (!processScopeIsActive()) return;
+              pendingFileApprovalExpiresAt = expiresAt;
+              if (expiresAt !== null) noteFirstOutputEvent({ type: 'tool_use' });
+              noteAgentActivity();
+            },
+          },
+        } : {}),
+      });
     }
     // If detection can't find the binary, surface a friendly SSE error
     // pointing at /api/agents instead of silently falling back to
@@ -14674,18 +14848,17 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     let agentStdoutTail = '';
     let agentStderrTail = '';
     const agentStderrFilter = createAgentStderrVisibilityFilter(agentId);
-    const emitVisibleAgentStderr = (chunk: unknown) => {
-      const visibleChunk = agentStderrFilter.write(chunk);
+    const recordVisibleAgentStderr = (visibleChunk: string) => {
       if (!visibleChunk) return;
-      agentStderrTail = `${agentStderrTail}${visibleChunk}`.slice(-2000);
+      const recentStderr = agentStderrTail + visibleChunk;
+      if (developmentAction === 'preview' && def.id === 'codex' && !previewStartBlocked) {
+        previewStartBlocked = codexRejectedPreviewStart(recentStderr);
+      }
+      agentStderrTail = recentStderr.slice(-2000);
       send('stderr', { chunk: visibleChunk });
     };
-    const flushVisibleAgentStderr = () => {
-      const visibleChunk = agentStderrFilter.flush();
-      if (!visibleChunk) return;
-      agentStderrTail = `${agentStderrTail}${visibleChunk}`.slice(-2000);
-      send('stderr', { chunk: visibleChunk });
-    };
+    const emitVisibleAgentStderr = (chunk: unknown) => recordVisibleAgentStderr(agentStderrFilter.write(chunk));
+    const flushVisibleAgentStderr = () => recordVisibleAgentStderr(agentStderrFilter.flush());
     try {
       // Prompt delivery via stdin is now the universal default. This bypasses
       // both the cmd.exe 8KB limit and the CreateProcess 32KB limit.
@@ -14782,16 +14955,28 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           ? { OD_TASK_INPUT_DIR: odNextTaskInputSnapshot.projectionDir }
           : {}),
       }, agentLaunch);
-      if (def.id === 'codex') {
-        env.GIT_CEILING_DIRECTORIES = path.dirname(effectiveCwd);
+      if (def.id === 'codex' || managedOpenCode) {
+        env.GIT_CEILING_DIRECTORIES = [path.dirname(effectiveCwd), env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(path.delimiter);
       }
       if ((def.id === 'opencode' || def.id === 'byok-opencode') &&
         !run.cancelRequested && !design.runs.isTerminal(run.status)) {
         try {
-          const dispose = configureOpenCodeCompactionPlugin(RUNTIME_DATA_DIR, env, visionCheckpoint, visionOriginalRequest, taskProcessEnabled
-            ? { taskDirectory: effectiveCwd, currentUserRequest: message,
-              processContext: `${taskProcessPrompt()}\n${taskProcessRuntimeFact(effectiveCwd, run.id)}`,
-              ...(activeSkillDirs.length > 0 ? { staticOrigins: STATIC_WEB_RESOURCE_ORIGINS } : {}) } : undefined);
+          const dispose = configureOpenCodeCompactionPlugin(
+            RUNTIME_DATA_DIR, env, visionCheckpoint, visionOriginalRequest,
+            taskProcessEnabled
+              ? { taskDirectory: effectiveCwd, currentUserRequest: message,
+                ...(representativePreview ? { representativePageRequired: true } : {}),
+                ...(managedOpenCode ? { projectsDirectory: PROJECTS_DIR, linkedDirectories: linkedDirs } : {}),
+                hostInstructions: [
+                  'For interactive requests requiring user input, follow the host form protocol. Preserve any explicit unattended workflow.',
+                  STRUCTURED_CLARIFICATION_PROMPT, developmentContract, taskContextPrompt(),
+                  'Use only current task inputs and explicitly linked references. Derive design conformance expectations from the pinned rules.',
+                ].join('\n\n'),
+                processContext: `${taskProcessPrompt()}\n${taskProcessRuntimeFact(effectiveCwd, run.id)}`,
+                ...(activeSkillDirs.length > 0 ? { staticOrigins: STATIC_WEB_RESOURCE_ORIGINS } : {}) }
+              : undefined,
+            def.id === 'byok-opencode',
+          );
           const finalize = run.onFinalize;
           run.onFinalize = () => {
             try {
@@ -15207,7 +15392,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           if (run.cancelRequested) {
             finishStrategyAwarePhysicalRun('canceled', 1, null);
           } else if (succeeded) {
-            finishRun('succeeded', 0, null);
+            finishRun(await validateDevelopmentCompletion(), 0, null);
           } else {
             finishStrategyAwarePhysicalRun('failed', 1, null);
           }
@@ -15456,6 +15641,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     }) {
       if (outputContainmentAbortFired) return;
       outputContainmentAbortFired = true;
+      projectOutputAbortErrorCode = PROJECT_OUTPUT_CONTAINMENT_VIOLATION;
+      freezeProgressClock();
+      clearInactivityWatchdog();
+      clearFirstOutputWatchdog();
       send(
         'error',
         createSseErrorPayload(
@@ -15484,12 +15673,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     }) {
       if (destructiveProjectCommandAbortFired) return;
       destructiveProjectCommandAbortFired = true;
+      projectOutputAbortErrorCode = PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED;
+      freezeProgressClock();
+      clearInactivityWatchdog();
+      clearFirstOutputWatchdog();
+      const recovery = violation.matchedOperation === 'shell output truncation inside the managed output directory'
+        ? 'Use the platform dev-tools run-logged command to save diagnostics, or keep them in the tool response with 2>&1.'
+        : violation.matchedOperation === 'shell deletion inside the managed output directory'
+          ? 'Use dev-tools scratch-release for a platform-allocated temporary directory, or dev-tools request-file-delete to ask permission to delete a task file.'
+          : 'Use git add, git commit, and git push only; do not clean, discard, or reset task output.';
       send(
         'error',
         createSseErrorPayload(
           PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
-          `Run terminated: ${violation.matchedOperation} can delete managed deliverables. ` +
-            'Use git add, git commit, and git push only; do not clean, discard, or reset task output.',
+          `Run terminated: ${violation.matchedOperation} can delete managed deliverables. ${recovery}`,
           {
             details: { command: violation.requestedCommand },
             retryable: true,
@@ -15538,6 +15735,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // follows the result that triggered it in the stream. (PR #3375 review:
     // Copilot and ACP bypassed the guard by calling send('agent', …) directly.)
     function emitAgentEvent(ev: any) {
+      if (projectOutputAbortErrorCode) return;
       const destructiveCommandViolation = projectOutputContainmentRoot
         ? findProjectOutputDestructiveCommandViolation(ev)
         : null;
@@ -15629,7 +15827,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         agentCapturesSessionId &&
         ev?.type === 'status' &&
         typeof ev.sessionId === 'string' &&
-        ev.sessionId.length > 0
+        ev.sessionId.length > 0 &&
+        ev.sessionId !== capturedSessionId
       ) {
         capturedSessionId = ev.sessionId;
         run.nativeSessionRecovery = markNativeSessionCaptured({
@@ -16274,6 +16473,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }
       revokeToolToken('child_exit');
       unregisterChatAgentEventSink();
+      if (projectOutputAbortErrorCode) {
+        return finishWithRetryDecision('failed', code, signal);
+      }
       if (
         def.id === 'codex' &&
         strategyTaskAtStart &&
@@ -16485,6 +16687,18 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           return finishWithRetryDecision('failed', code ?? 1, signal ?? null);
         }
       }
+      if (code === 0 && !run.cancelRequested && managedOpenCode && taskProcessEnabled && !developmentAction) {
+        const recovered = recoverExplicitChoiceForm(visibleAssistantText);
+        if (recovered) send('agent', { type: 'text_delta', delta: recovered });
+      }
+      if (code === 0 && !run.cancelRequested && managedOpenCode && run.latestToolPermissionDenied &&
+        /permission requested:\s*external_directory\b[^\r\n]*auto-rejecting/i.test(agentStderrTail) &&
+        !emittedRenderableQuestionForm(clarifyingQuestionText)) {
+        send('error', createSseErrorPayload('AGENT_EXECUTION_FAILED',
+          'OpenCode automatically declined an external directory request. For Skill knowledge, use the platform files context tool. For a local reference, link the intended directory to this task before retrying.',
+          { retryable: true }));
+        return finishWithRetryDecision('failed', code, signal);
+      }
       // Empty-output guard: a clean `code === 0` exit with no visible
       // output means the run silently finished without producing anything.
       // Surface an explicit failure so the chat shows a clear reason.
@@ -16624,7 +16838,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         typeof acpSession?.completedSuccessfully === 'function' &&
         acpSession.completedSuccessfully();
       const runArtifactSideEffects = runSideEffectsForRun(run);
-      const status = classifyChatRunCloseStatus({
+      let status = classifyChatRunCloseStatus({
         cancelRequested: !!run.cancelRequested,
         code,
         signal,
@@ -16635,6 +16849,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           runArtifactSideEffects.artifactWriteSeen ||
           runArtifactSideEffects.liveArtifactSeen,
       });
+      if (status === 'succeeded' && developmentAction) {
+        status = await validateDevelopmentCompletion();
+        if (!attemptStillOwnsRun() || finishCanceledIfRequested(code, signal)) return;
+        if (status === 'failed') return finishWithRetryDecision('failed', code, signal);
+      }
       // Skip the close-handler failure emit when the run is already
       // terminal: the inactivity watchdog (failForInactivity) finishes the
       // run — sending its error and clearing run.clients/eventsLogStream —
@@ -17499,6 +17718,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
 
   registerRunRoutes(app, {
     db,
+    onConversationMessagesChanged: (projectId, conversationId) => {
+      emitProjectEvent(projectId, { type: 'conversation-messages-changed', projectId, conversationId });
+    },
     design,
     resources: { listAllSkillLikeEntries },
     http: httpDeps,

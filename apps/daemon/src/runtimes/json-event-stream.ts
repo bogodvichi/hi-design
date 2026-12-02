@@ -263,7 +263,8 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
       typeof obj.sessionID === 'string' && obj.sessionID.length > 0
         ? obj.sessionID
         : null;
-    onEvent({ type: 'status', label: 'running', sessionId });
+    // A nested agent's step must never replace the conversation's resume handle.
+    onEvent({ type: 'status', label: 'running', sessionId: state.openCodeRootSessionId ?? sessionId });
     if (sessionId && (!state.openCodeRootSessionId || sessionId === state.openCodeRootSessionId)) {
       state.openCodeRootSessionId ??= sessionId;
       delete state.openCodeActiveMessageId;
@@ -293,7 +294,8 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
     return true;
   }
 
-  if (obj.type === 'tool_use' && typeof part.tool === 'string' && typeof part.callID === 'string') {
+  if (obj.type === 'od_tool_running' && (!state.openCodeRootSessionId || obj.sessionID !== state.openCodeRootSessionId)) return true;
+  if ((obj.type === 'tool_use' || obj.type === 'od_tool_running') && typeof part.tool === 'string' && typeof part.callID === 'string') {
     const statePart = isRecord(part.state) ? part.state : null;
     const key = `${obj.sessionID || 'session'}:${part.callID}`;
     if (!state.openCodeToolUses.has(key)) {

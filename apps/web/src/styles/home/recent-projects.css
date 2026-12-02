@@ -3,23 +3,17 @@
    on the Home view, with a "View all" anchor that switches to the
    Projects view.
    ============================================================ */
-/* Scoped under .modal to out-specify `.modal label { flex-direction: column }`,
-   which would otherwise stack the checkbox above the "不再提示" text. */
-.modal .recent-projects__move-remind {
+.recent-projects__move-remind {
   display: inline-flex;
   flex-direction: row;
   align-items: center;
   flex: 0 0 auto;
   gap: 8px;
+  margin-top: 10px;
   font-size: 13px;
   white-space: nowrap;
   color: var(--text-muted);
   cursor: pointer;
-}
-.modal-confirm .recent-projects__move-remind {
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
 }
 /* Move-to-team / move-out confirmations: dim the page but keep it sharp — no
    frosted blur behind the dialog (the shared Dialog backdrop blurs by
@@ -460,11 +454,6 @@
    `.modal-confirm .row button.primary` ink-pill restyle (color: #fafafa,
    including :hover/:active) with one extra class so the green label wins in
    every interaction state. */
-.modal-confirm .row button.recent-projects__move-confirm.primary,
-.modal-confirm .row button.recent-projects__move-confirm.primary:hover,
-.modal-confirm .row button.recent-projects__move-confirm.primary:active {
-  color: var(--brand);
-}
 .recent-projects__card-status {
   display: inline-flex;
   align-items: center;

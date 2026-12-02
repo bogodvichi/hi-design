@@ -6,10 +6,20 @@ import { PersonalAllView } from '../../src/components/PersonalAllView';
 import { PersonalFolderView } from '../../src/components/PersonalFolderView';
 import type { RecentProjectsStrip } from '../../src/components/RecentProjectsStrip';
 import type { MoveToTeamTreeDialog } from '../../src/components/MoveToTeamTreeDialog';
+import { publishProjectCoverDigest, resetProjectCoverOverrides } from '../../src/lib/project-cover-refresh';
 
 const mocks = vi.hoisted(() => ({ move: vi.fn() }));
 vi.mock('../../src/components/personal-folder-move', () => ({ movePersonalFolderRoots: mocks.move }));
-vi.mock('../../src/collab/useWorkspaceContext', () => ({ currentWorkspaceAccountGeneration: () => 1, notifyTeamProjectsChanged: vi.fn() }));
+vi.mock('../../src/collab/useWorkspaceContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/collab/useWorkspaceContext')>(),
+  currentWorkspaceAccountGeneration: () => 1,
+  notifyTeamProjectsChanged: vi.fn(),
+  readWorkspaceDirectoryForCurrentGeneration: async () => ({ items: [{
+    workspaceId: 'personal', workspaceMemberId: 'me', workspaceName: 'Personal',
+    workspaceType: 'team', isDefaultTeam: true, role: 'owner',
+    memberStatus: 'active', lifecycleState: 'active',
+  }] }),
+}));
 vi.mock('../../src/i18n', () => ({ useT: () => (key: string, vars?: Record<string, unknown>) => `${key} ${vars ? JSON.stringify(vars) : ''}`.trim() }));
 vi.mock('../../src/router', () => ({ navigate: vi.fn() }));
 vi.mock('../../src/components/AddSkillDialog', () => ({ AddSkillDialog: () => null }));
@@ -32,29 +42,49 @@ vi.mock('../../src/components/MoveToTeamTreeDialog', () => ({
   </div>,
 }));
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); mocks.move.mockReset(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); mocks.move.mockReset(); resetProjectCoverOverrides(); });
 async function click(element: HTMLElement) { await act(async () => { fireEvent.click(element); }); }
 async function openView(nested: boolean) {
   let listReads = 0;
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://localhost');
     let body: unknown;
-    if (url.pathname === '/api/workspace/directory') body = { items: [{ workspaceId: 'personal', workspaceMemberId: 'me', workspaceType: 'team', isDefaultTeam: true }] };
-    else if (url.pathname === '/api/folders') {
+    if (url.pathname === '/api/folders') {
       // A refresh outage must not hide the retained failed folder or clear its selection.
       if (listReads++ > 0) return new Response('{}', { status: 503 });
-      body = { code: 0, data: { folders: [{ folder_id: 'a', folder_name: 'A' }, { folder_id: 'b', folder_name: 'B' }] } };
+      body = { code: 0, data: { folders: [
+        { folder_id: 'a', folder_name: 'A', subfolder_preview: [
+          { name: 'No cover', kind: 'project', projectId: 'empty', coverDigest: null },
+          { name: 'With cover', kind: 'project', projectId: 'covered', coverDigest: 'saved' },
+        ] },
+        { folder_id: 'b', folder_name: 'B' },
+      ] } };
     } else if (url.pathname.endsWith('/projects')) body = { code: 0, data: { projects: [] } };
     else body = { code: 0, data: { path: [{ folder_id: 'parent', folder_name: 'Parent' }] } };
     return new Response(JSON.stringify(body));
-  }));
+  });
+  vi.stubGlobal('fetch', fetchMock);
   await act(async () => {
     if (nested) render(<PersonalFolderView folderId="parent" />);
     else render(<PersonalAllView onOpenProject={vi.fn()} onDeleteProject={vi.fn()} onRenameProject={vi.fn()} />);
   });
+  return fetchMock;
 }
 
 describe.each([false, true])('personal folder view (nested=%s)', (nested) => {
+  it('only requests preview images with a saved or newly generated cover', async () => {
+    const fetchMock = await openView(nested);
+    expect(screen.getByTitle('No cover').style.backgroundImage).toBe('');
+    expect(screen.getByTitle('With cover').style.backgroundImage).toContain('/api/projects/covered/cover?digest=saved');
+
+    fetchMock.mockClear();
+    act(() => publishProjectCoverDigest('empty', 'generated'));
+
+    expect(screen.getByTitle('No cover').style.backgroundImage).toContain('/api/projects/empty/cover?digest=generated');
+    expect(screen.getByTitle('With cover').style.backgroundImage).toContain('/api/projects/covered/cover?digest=saved');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('removes only successful folders and retains failed selections even if refresh fails', async () => {
     mocks.move.mockResolvedValue({ succeededFolderIds: ['a'], failures: [{ folderId: 'b', folderName: 'B', code: 'failed', completedProjectIds: [] }] });
     await openView(nested);

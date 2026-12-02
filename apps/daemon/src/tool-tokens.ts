@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { TASK_COMMAND_LOGS_API_PATH, TASK_FILE_DELETE_REQUEST_API_PATH, TASK_SCRATCH_API_PATH } from '@open-design/contracts';
 
 export const DEFAULT_TOOL_TOKEN_TTL_MS = 15 * 60 * 1000;
 export const CHAT_TOOL_TOKEN_TTL_BUFFER_MS = 15 * 60 * 1000;
@@ -34,6 +35,9 @@ export const CHAT_TOOL_ENDPOINTS = [
   PROJECT_EXPORT_TOOL_ENDPOINT,
   PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT,
   PROJECT_CONTEXT_TOOL_ENDPOINT,
+  TASK_COMMAND_LOGS_API_PATH,
+  TASK_SCRATCH_API_PATH,
+  TASK_FILE_DELETE_REQUEST_API_PATH,
   '/api/tools/library/search',
   '/api/tools/library/apply',
   '/api/tools/himind/mcp-token',
@@ -52,6 +56,9 @@ export const CHAT_TOOL_OPERATIONS = [
   'project:export',
   'project:acquire-dependency',
   'project:context',
+  'task-process:command-logs',
+  'task-process:scratch',
+  'task-process:file-delete',
   'library:search',
   'library:apply',
   'himind:mcp-token',

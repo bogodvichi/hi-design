@@ -1,6 +1,6 @@
 import { registerMcpConnectionRoutes } from './routes/mcp-connection.js';
 import { mcpConnectionConfigKey } from './services/mcp-connection.js';
-import { isCommunityPublicationScope } from '@open-design/contracts';
+import { isCommunityPublicationScope, type CloudResourceWorkspaceContext } from '@open-design/contracts';
 import type { Express } from 'express';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -13,11 +13,11 @@ import { beginAuth, exchangeCodeForToken, refreshAccessToken } from './mcp-oauth
 import { clearToken, getToken, isTokenExpired, readAllTokens, setToken } from './mcp-tokens.js';
 import { hdwPost, hdwPut, hdwDelete, hdwGetRaw } from './http/hdw.js';
 import { readSsoConfigFile } from './http/hik_logins/hicoo.js';
-import { HdwCloudError, type HdwCloudClient } from './integrations/hdw-cloud.js';
+import { HdwCloudError, type HdwCloudClient, type HdwResourceRecord } from './integrations/hdw-cloud.js';
 import type { RouteDeps } from './server-context.js';
 import { listCloudResourceRecords } from './collab/cloud-resource-catalog.js';
 import { publishCloudMcp, sanitizeCloudMcpMetadata } from './collab/cloud-mcp-publication.js';
-import { isCommunityPublicationCopy, canInstallCloudResource, unpublishCommunityResource, updateCommunityPublication } from './collab/community-resource-copy.js';
+import { isCommunityPublicationCopy, canInstallCloudResource, communityPublicationSourceType, setCommunityPublication, updateCommunityPublication } from './collab/community-resource-copy.js';
 import { accountResourceScope } from './services/account-resources.js';
 import { TeamResourceShareForbiddenError } from './collab/team-resource-share.js';
 
@@ -558,6 +558,7 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
        ...(ownerMemberId ? { ownerMemberId } : {}),
        ...(scope ? { scope } : {}),
        range: req.query.range === 'department' ? 'department' : 'all',
+       includeUnpublished: req.query.include_unpublished === 'true',
        readDirectory: ctx.cloudResourceAccess.readDirectory,
      });
      const raw = { resources: records };
@@ -581,6 +582,7 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
           homeWorkspaceType: r.homeWorkspaceType,
           canManage: r.canManage,
           communityPublicationResourceId: r.communityPublicationResourceId,
+          publicationStatus: r.publicationStatus,
           previousHomeWorkspaceId: r.previousHomeWorkspaceId,
           publisherName:
             (typeof meta.publisherName === 'string' && meta.publisherName.trim())
@@ -746,7 +748,7 @@ try {
     }
   });
 
- app.post('/api/workspace/mcp/cloud/:resourceId/unpublish', async (req, res) => {
+ app.post(['/api/workspace/mcp/cloud/:resourceId/unpublish', '/api/workspace/mcp/cloud/:resourceId/republish'], async (req, res) => {
    if (!isLocalSameOrigin(req, getResolvedPort())) {
      return res.status(403).json({ error: 'cross-origin request rejected' });
    }
@@ -764,15 +766,11 @@ try {
      if (record.ownerMemberId !== authority.scope.principal.memberId) {
        return res.status(403).json({ error: 'NOT_RESOURCE_OWNER', message: 'you can only unpublish resources you own' });
      }
-     const type = await unpublishCommunityResource(hdwClient, record, workspaceId, async (metadata) => {
-       const data = await hdwPut(
-         `/workspaces/${encodeURIComponent(workspaceId)}/resources/${encodeURIComponent(resourceId)}`,
-         { metadata, scope: null }, getSsoCookies(),
-       );
-       if (!data) throw new Error('HDW cloud unpublish failed');
-     });
-     res.json({ ok: true, sourceType: type });
+     const result = await setCommunityPublication(hdwClient, workspaceId, resourceId, 'mcp',
+       req.path.endsWith('/republish') ? 'published' : 'unpublished');
+     res.json({ ...result, sourceType: communityPublicationSourceType(record.metadata, record.scope) });
    } catch (err) {
+     if (err instanceof HdwCloudError) return res.status(err.status).json({ error: err.code, message: err.message });
      res.status(500).json({ error: err instanceof Error ? err.message : 'cloud mcp unpublish failed' });
    }
  });
@@ -805,14 +803,8 @@ try {
      // Compatibility for stale Community clients: DELETE means unpublish,
      // without removing personal/team sources or already connected MCPs.
      if (req.query.community === '1') {
-       const type = await unpublishCommunityResource(hdwClient, record, workspaceId, async (metadata) => {
-         const restored = await hdwPut(
-           `/workspaces/${encodeURIComponent(workspaceId)}/resources/${encodeURIComponent(resourceId)}`,
-           { metadata, scope: null }, getSsoCookies(),
-         );
-         if (!restored) throw new Error('HDW cloud community removal failed');
-       });
-       return res.json({ ok: true, sourceType: type });
+       const result = await setCommunityPublication(hdwClient, workspaceId, resourceId, 'mcp', 'unpublished');
+       return res.json({ ...result, sourceType: communityPublicationSourceType(record.metadata, record.scope) });
      }
      await hdwClient.removeResource(workspaceId, resourceId);
       await removeExactCloudMcpServers(
@@ -987,17 +979,31 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
     const workspaceId = getWorkspaceId(req);
     if (!workspaceId) return res.json({ tools: [] });
     try {
-      const params: Record<string, string> = { kind: 'tool' };
       const ownerMemberId = typeof req.query.owner_member_id === 'string' ? req.query.owner_member_id : '';
-      if (ownerMemberId) params.owner_member_id = ownerMemberId;
       const scope = typeof req.query.scope === 'string' ? req.query.scope : '';
-     if (scope) params.scope = scope;
-    const raw = await hdwGetRaw<{ resources: Array<Record<string, unknown>> }>(`/workspaces/${encodeURIComponent(workspaceId)}/resources`, params, getSsoCookies());
-     const tools = (raw?.resources ?? []).map((r) => ({
-      resourceId: r.id as string,
-        ownerMemberId: r.ownerMemberId as string,
-        ...(r.scope ? { scope: r.scope as string } : {}),
-        ...((r.metadata as Record<string, unknown>) ?? {}),
+      if (!hdwClient) return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
+      const records: Array<HdwResourceRecord & Partial<CloudResourceWorkspaceContext>> =
+        scope === 'community' && ownerMemberId
+          ? await listCloudResourceRecords({
+            kind: 'tool',
+            client: hdwClient,
+            workspace: { workspaceId, workspaceMemberId: ownerMemberId, workspaceType: 'team' },
+            ownerMemberId,
+            scope,
+            includeUnpublished: req.query.include_unpublished === 'true',
+            readDirectory: ctx.cloudResourceAccess.readDirectory,
+          })
+          : await hdwClient.listResources(workspaceId, 'tool', ownerMemberId || undefined, scope || undefined);
+      const tools = records.map((r) => ({
+        ...r.metadata,
+        resourceId: r.id,
+        ownerMemberId: r.ownerMemberId,
+        ...(r.scope ? { scope: r.scope } : {}),
+        publicationStatus: r.publicationStatus,
+        homeWorkspaceId: r.homeWorkspaceId,
+        homeWorkspaceMemberId: r.homeWorkspaceMemberId,
+        homeWorkspaceType: r.homeWorkspaceType,
+        canManage: r.canManage,
         publisherName:
           (typeof (r.metadata as Record<string, unknown> | undefined)?.publisherName === 'string'
             && String((r.metadata as Record<string, unknown>).publisherName).trim())
@@ -1005,14 +1011,10 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
             : (typeof r.ownerDisplayName === 'string' && r.ownerDisplayName.trim())
               ? r.ownerDisplayName.trim()
               : (r.ownerMemberId as string),
-        createdAt: r.createdAt as string,
-        updatedAt: r.updatedAt as string,
-        peopleCount: typeof (r.stats as Record<string, unknown> | undefined)?.actionUserCount === 'number'
-          ? Number((r.stats as Record<string, unknown>).actionUserCount)
-          : 0,
-        actionCount: typeof (r.stats as Record<string, unknown> | undefined)?.actionCount === 'number'
-          ? Number((r.stats as Record<string, unknown>).actionCount)
-          : 0,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+        peopleCount: typeof r.stats?.actionUserCount === 'number' ? r.stats.actionUserCount : 0,
+        actionCount: typeof r.stats?.actionCount === 'number' ? r.stats.actionCount : 0,
       }));
       res.json({ tools });
     } catch (err) {
@@ -1059,7 +1061,7 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
     }
   });
 
-  app.post('/api/workspace/tool/cloud/:resourceId/unpublish', async (req, res) => {
+  app.post(['/api/workspace/tool/cloud/:resourceId/unpublish', '/api/workspace/tool/cloud/:resourceId/republish'], async (req, res) => {
     if (!isLocalSameOrigin(req, getResolvedPort())) {
       return res.status(403).json({ error: 'cross-origin request rejected' });
     }
@@ -1074,14 +1076,11 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
       if (record.ownerMemberId !== getOwnerMemberId(req)) {
         return res.status(403).json({ error: 'NOT_RESOURCE_OWNER', message: 'you can only unpublish resources you own' });
       }
-      const data = await hdwPut<{ resource: Record<string, unknown> }>(
-        `/workspaces/${encodeURIComponent(workspaceId)}/resources/${encodeURIComponent(resourceId)}`,
-        { metadata: record.metadata ?? {}, scope: null },
-        getSsoCookies(),
-      );
-      if (!data) return res.status(502).json({ error: 'HDW cloud unpublish failed' });
-      res.json({ ok: true });
+      const result = await setCommunityPublication(hdwClient, workspaceId, resourceId, 'tool',
+        req.path.endsWith('/republish') ? 'published' : 'unpublished');
+      res.json(result);
     } catch (err) {
+      if (err instanceof HdwCloudError) return res.status(err.status).json({ error: err.code, message: err.message });
       res.status(500).json({ error: err instanceof Error ? err.message : 'cloud tool unpublish failed' });
     }
   });

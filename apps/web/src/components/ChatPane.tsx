@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { Button } from '@open-design/components';
 import { compactConversation } from '../state/projects';
 import {
@@ -18,7 +19,14 @@ import {
 import { createPortal } from 'react-dom';
 import styles from './ChatPane.module.css';
 import panelControls from './WorkspacePanelControls.module.css';
-import { hasOdCard, OD_NEXT_STRATEGY_ID, isContextSizeError, isRequestBodySizeError, parseCompactCommand } from '@open-design/contracts';
+import {
+  hasOdCard,
+  OD_NEXT_STRATEGY_ID,
+  isActiveProjectGitWorktreeState,
+  isContextSizeError,
+  isRequestBodySizeError,
+  parseCompactCommand,
+} from '@open-design/contracts';
 import { useAnalytics } from '../analytics/provider';
 import { getResolvedDeviceId } from '../analytics/client';
 import {
@@ -51,8 +59,8 @@ import { useLiquidGlass } from '../hooks/useLiquidGlass';
 import { projectRawUrl } from '../providers/registry';
 import { appendResourceQuery } from '../collab/workspace-identity';
 import { useProjectCollabContext } from '../collab/collab-context';
-import { takeComposerSeedFor } from '../state/libraryHandoff';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
+import { TaskFileDeleteApproval } from './TaskFileDeleteApproval';
 import { splitOnQuestionForms } from '../artifacts/question-form';
 import { stripArtifact } from '../artifacts/strip';
 import type { TodoItem } from '../runtime/todos';
@@ -495,7 +503,7 @@ function ChatArtifactFallback({ kind }: { kind: ProjectFile['kind'] }) {
 }
 
 function chatArtifactIcon(kind: ProjectFile['kind']): IconName {
-  if (kind === 'html' || kind === 'code') return 'file-code';
+  if (kind === 'html' || kind === 'code' || kind === 'vue') return 'file-code';
   if (kind === 'image' || kind === 'sketch') return 'image';
   if (kind === 'video' || kind === 'audio') return 'play';
   if (kind === 'presentation') return 'present';
@@ -504,6 +512,7 @@ function chatArtifactIcon(kind: ProjectFile['kind']): IconName {
 
 function chatArtifactShortKind(kind: ProjectFile['kind']): string {
   if (kind === 'html') return 'HTML';
+  if (kind === 'vue') return 'VUE';
   if (kind === 'image') return 'IMG';
   if (kind === 'sketch') return 'SKETCH';
   if (kind === 'video') return 'VIDEO';
@@ -515,6 +524,7 @@ function chatArtifactShortKind(kind: ProjectFile['kind']): string {
 
 function chatArtifactKindLabel(kind: ProjectFile['kind'], t: TranslateFn): string {
   if (kind === 'html') return t('designFiles.kindHtml');
+  if (kind === 'vue') return t('designFiles.kindVue');
   if (kind === 'image') return t('designFiles.kindImage');
   if (kind === 'sketch') return t('designFiles.kindSketch');
   if (kind === 'video') return 'Video';
@@ -556,6 +566,9 @@ interface Props {
   // hides the empty-state starter cards, since a member cannot start a
   // conversation on someone else's shared project.
   viewerOnly?: boolean;
+  // A transient project-level lock (for example file materialization). Unlike
+  // `sendDisabled`, this also makes the composer editor non-editable.
+  inputDisabled?: boolean;
   queuedItems?: QueuedSendItem[];
   onRemoveQueuedSend?: (id: string) => void;
   onUpdateQueuedSend?: (id: string, update: QueuedSendUpdate) => void;
@@ -658,13 +671,8 @@ interface Props {
   // leaving the pane.
   conversations: Conversation[];
   activeConversationId: string | null;
-  // The conversation whose history the live `messages` array currently
-  // reflects. Null while a switch is mid-flight (or after a load failure),
-  // which is exactly when `messages.length` must NOT be trusted as the active
-  // conversation's count — see `conversationMessageCount`. Callers that do not
-  // track this (mounts whose loader resets/retags `messages` asynchronously)
-  // leave it undefined and fall back to the persisted `conversation.messageCount`
-  // for a stable list count.
+  // The conversation whose history `messages` currently reflects. While a
+  // switch is loading or the caller omits this ID, use the persisted count.
   messagesConversationId?: string | null;
   onSelectConversation: (id: string) => void;
   onDeleteConversation: (id: string) => void;
@@ -673,6 +681,8 @@ interface Props {
   onOpenSettings?: (section?: SettingsSection) => void;
   showByokRecoveryAction?: boolean;
   onSwitchToLocalCli?: () => void;
+  showByokPermissionRecoveryAction?: boolean;
+  onSwitchToByokForPermissionRecovery?: (failedAssistant: ChatMessage) => void;
   onOpenAmrSettings?: () => void;
   onSwitchToAmrAndRetry?: (failedAssistant: ChatMessage) => void;
   // PR #3157: Antigravity's `agy -p` can't complete OAuth on its own,
@@ -959,6 +969,7 @@ export function ChatPane({
   loading = false,
   sendDisabled = false,
   viewerOnly = false,
+  inputDisabled = false,
   queuedItems = [],
   error,
   errorSourceAssistantId,
@@ -1026,6 +1037,8 @@ export function ChatPane({
   onOpenSettings,
   showByokRecoveryAction = false,
   onSwitchToLocalCli,
+  showByokPermissionRecoveryAction = false,
+  onSwitchToByokForPermissionRecovery,
   onOpenAmrSettings,
   onSwitchToAmrAndRetry,
   onLaunchAntigravityOauth,
@@ -1132,7 +1145,7 @@ export function ChatPane({
   ]);
   const gitBranchLocked = conversationStarted
     || activeConversationHasActivity
-    || projectMetadata?.defaultGitBranch?.worktreeState === 'active';
+    || isActiveProjectGitWorktreeState(projectMetadata?.defaultGitBranch?.worktreeState);
   const [inlineAmrLoginStatus, setInlineAmrLoginStatus] =
     useState<VelaLoginStatus | null>(null);
   const amrAuthRetrySignedOutWitnessRef =
@@ -1140,6 +1153,8 @@ export function ChatPane({
   const logRef = useRef<HTMLDivElement | null>(null);
   const chatLogScrollIdleTimerRef = useRef<number | null>(null);
   const historyWrapRef = useRef<HTMLDivElement | null>(null);
+  const historyTriggerRef = useRef<HTMLButtonElement>(null);
+  const conversationSearchRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<ChatComposerHandle | null>(null);
   const composerSlotRef = useRef<HTMLDivElement | null>(null);
   const composerLayerRef = useRef<HTMLDivElement | null>(null);
@@ -1214,6 +1229,7 @@ export function ChatPane({
     onArtifactShare,
     onForkFromMessage,
     onShareToOpenDesign,
+    onUseByokForPermissionRecovery: onSwitchToByokForPermissionRecovery,
     onNextStepAiOptimize: onContinueBrandEnrichment,
     onNextStepContinueExtraction: onContinueBrandExtraction,
     onNextStepContinueAiExtraction: onContinueBrandAgentExtraction,
@@ -1228,6 +1244,7 @@ export function ChatPane({
     onArtifactShare,
     onForkFromMessage,
     onShareToOpenDesign,
+    onUseByokForPermissionRecovery: onSwitchToByokForPermissionRecovery,
     onNextStepAiOptimize: onContinueBrandEnrichment,
     onNextStepContinueExtraction: onContinueBrandExtraction,
     onNextStepContinueAiExtraction: onContinueBrandAgentExtraction,
@@ -1354,6 +1371,7 @@ export function ChatPane({
   ]);
   const [tab, setTab] = useState<Tab>('chat');
   const [showConvList, setShowConvList] = useState(false);
+  const [conversationToDelete, setConversationToDelete] = useState<Conversation | null>(null);
   const [conversationSearch, setConversationSearch] = useState('');
   const deferredConversationSearch = useDeferredValue(conversationSearch);
   const [scrolledFromBottom, setScrolledFromBottom] = useState(false);
@@ -1892,22 +1910,6 @@ export function ChatPane({
     lastDraftSignalNonceRef.current = composerDraftSignal.nonce;
     composerRef.current?.setDraft(composerDraftSignal.text);
   }, [composerDraftSignal]);
-
-  // Library "optimize design system" hand-off: when the user pushed selected
-  // assets into this project's design system from the Library, pre-fill the
-  // composer with the query + those assets (as attachment chips) so they only
-  // need to review and Send. Fires once, after the composer mounts for the
-  // routed conversation; re-checks on conversation change so an async-loaded
-  // composer still gets seeded. The seed is consumed (cleared) on apply.
-  const seededComposerSeedRef = useRef(false);
-  useEffect(() => {
-    if (seededComposerSeedRef.current) return;
-    if (!projectId || !composerRef.current) return;
-    const seed = takeComposerSeedFor(projectId);
-    if (!seed) return;
-    seededComposerSeedRef.current = true;
-    composerRef.current.restoreDraft({ text: seed.text, attachments: seed.attachments });
-  }, [projectId, activeConversationId]);
 
   useEffect(() => {
     if (!editingQueuedSendId) return;
@@ -2507,7 +2509,7 @@ export function ChatPane({
       onSkillsRefresh={onSkillsRefresh}
      sendDisabled={sendDisabled || compactBusy}
       nativeCompactAvailable={nativeCompactAvailable}
-      inputDisabled={viewerOnly}
+      inputDisabled={viewerOnly || inputDisabled}
       initialDraft={initialDraft}
       composerPlaceholder={composerPlaceholder}
       placeholderScenarios={composerPlaceholderScenarios}
@@ -2625,6 +2627,7 @@ export function ChatPane({
             variant="ghost"
             size="icon"
             className={`chat-session-trigger ${panelControls.button} od-tooltip`}
+            ref={historyTriggerRef}
             data-testid="conversation-history-trigger"
             title={historyTooltip}
             data-tooltip={historyTooltip}
@@ -2678,7 +2681,7 @@ export function ChatPane({
                       setShowConvList(false);
                     }}
                   >
-                    <Icon name="plus" size={11} />
+                    <Icon name="plus" size={12} />
                     <span>{t('chat.new')}</span>
                   </button>
                 ) : null}
@@ -2689,26 +2692,31 @@ export function ChatPane({
                   <Icon name="refresh" size={12} />{t('chat.compact.action')}
                 </Button>
               ) : null}
-              <label className="chat-history-search">
-                <Icon name="search" size={12} />
+              <div className="plus-menu__search chat-history-search">
+                <Icon name="search" size={14} />
                 <input
                   type="search"
+                  ref={conversationSearchRef}
                   value={conversationSearch}
                   onChange={(event) => setConversationSearch(event.currentTarget.value)}
-                  placeholder="Search conversations"
+                  placeholder={t('chat.searchConversations')}
+                  aria-label={t('chat.searchConversations')}
                   data-testid="conversation-history-search"
                 />
                 {conversationSearch ? (
                   <button
                     type="button"
                     className="chat-history-search-clear"
-                    onClick={() => setConversationSearch('')}
-                    aria-label={t('chat.comments.clear')}
+                    onClick={() => {
+                      setConversationSearch('');
+                      conversationSearchRef.current?.focus();
+                    }}
+                    aria-label={t('chat.clearConversationSearch')}
                   >
-                    <Icon name="close" size={10} />
+                    <Icon name="close" size={12} />
                   </button>
                 ) : null}
-              </label>
+              </div>
               <div className="chat-history-list" data-testid="conversation-list">
                 {conversations.length === 0 ? (
                   <div className="chat-history-empty">
@@ -2716,7 +2724,7 @@ export function ChatPane({
                   </div>
                 ) : filteredConversations.length === 0 ? (
                   <div className="chat-history-empty">
-                    No conversations match.
+                    {t('chat.noMatchingConversations')}
                   </div>
                 ) : (
                   filteredConversations.map((c) => (
@@ -2724,12 +2732,16 @@ export function ChatPane({
                       key={c.id}
                       conversation={c}
                       active={c.id === activeConversationId}
-                      messageCount={conversationMessageCount(c, activeConversationId, messagesConversationId, messages.length)}
+                      chatCount={conversationChatCount(c, activeConversationId, messagesConversationId, messages)}
                       onSelect={() => {
                         onSelectConversation(c.id);
                         setShowConvList(false);
                       }}
-                      onDelete={() => onDeleteConversation(c.id)}
+                      onDelete={() => {
+                        historyTriggerRef.current?.focus();
+                        setShowConvList(false);
+                        setConversationToDelete(c);
+                      }}
                       t={t}
                     />
                   ))
@@ -2740,6 +2752,19 @@ export function ChatPane({
         </div>
         {designFilesControl}
       </div>
+      {conversationToDelete ? <Modal alert
+        title={t('chat.deleteConversation')}
+        description={t('chat.deleteConversationConfirm', {
+          title: conversationToDelete.title || t('chat.untitledConversation'),
+        })}
+        cancelLabel={t('common.cancel')}
+        confirmLabel={t('common.delete')}
+        onCancel={() => setConversationToDelete(null)}
+        onConfirm={() => {
+          setConversationToDelete(null);
+          onDeleteConversation(conversationToDelete.id);
+        }}
+      /> : null}
       {tab === 'chat' ? (
         <>
           <div className={`chat-log-wrap${chatLogTray ? ' has-chat-log-tray' : ''}`}>
@@ -2826,7 +2851,7 @@ export function ChatPane({
                             disabled={githubConnected === undefined}
                             onClick={() => onConnectRepo?.()}
                           >
-                            <Icon name="github" size={13} />
+                            <Icon name="github" size={14} />
                             {repoConnectCopy(t, githubConnected).buttonLabel}
                           </button>
                         </div>
@@ -2864,6 +2889,8 @@ export function ChatPane({
                 errorCardOwnerId={errorCardOwnerId}
                 nextUserContentByAssistantId={nextUserContentByAssistantId}
                 assistantCallbacksRef={assistantCallbacksRef}
+                showByokPermissionRecoveryAction={showByokPermissionRecoveryAction}
+                onSwitchToByokForPermissionRecovery={onSwitchToByokForPermissionRecovery}
                 onBrandBrowserAssistConfirm={onBrandBrowserAssistConfirm}
                 onArtifactShare={onArtifactShare}
                 onToolboxAction={handleToolboxAction}
@@ -2928,7 +2955,7 @@ export function ChatPane({
                               aria-label={copiedErrorDiagnostic ? t('chat.copyDone') : t('chat.copyErrorDiagnostic')}
                               title={copiedErrorDiagnostic ? t('chat.copyDone') : t('chat.copyErrorDiagnostic')}
                             >
-                              <Icon name={copiedErrorDiagnostic ? 'check' : 'copy'} size={13} />
+                              <Icon name={copiedErrorDiagnostic ? 'check' : 'copy'} size={14} />
                             </button>
                           </div>
                           <pre>{errorDiagnosticText}</pre>
@@ -3231,6 +3258,10 @@ export function ChatPane({
                 }
               : undefined}
           />
+          {streaming && projectId && activeConversationId && !viewerOnly && (
+            <TaskFileDeleteApproval projectId={projectId} conversationId={activeConversationId}
+              onDeleted={onProjectFilesChange} />
+          )}
           <div
             className="chat-composer-slot"
             ref={composerSlotRef}
@@ -3274,6 +3305,9 @@ interface AssistantCallbacks {
   onArtifactShare: ((fileName: string) => void) | undefined;
   onForkFromMessage: ((message: ChatMessage) => void) | undefined;
   onShareToOpenDesign: ((assistantMessageId: string) => void) | undefined;
+  onUseByokForPermissionRecovery:
+    | ((failedAssistant: ChatMessage) => void)
+    | undefined;
   onNextStepAiOptimize: (() => void) | undefined;
   onNextStepContinueExtraction: (() => void) | undefined;
   onNextStepContinueAiExtraction: (() => void) | undefined;
@@ -3572,8 +3606,10 @@ function ChatRows({
   activeDesignSystem,
   hasActiveDesignSystem,
   errorCardOwnerId,
+  showByokPermissionRecoveryAction,
   nextUserContentByAssistantId,
   assistantCallbacksRef,
+  onSwitchToByokForPermissionRecovery,
   onBrandBrowserAssistConfirm,
   onArtifactShare,
   onToolboxAction,
@@ -3630,8 +3666,10 @@ function ChatRows({
   activeDesignSystem?: DesignSystemSummary | null;
   hasActiveDesignSystem: boolean;
   errorCardOwnerId: string | null;
+  showByokPermissionRecoveryAction?: boolean;
   nextUserContentByAssistantId: Map<string, string>;
   assistantCallbacksRef: MutableRefObject<AssistantCallbacks>;
+  onSwitchToByokForPermissionRecovery?: (failedAssistant: ChatMessage) => void;
   onBrandBrowserAssistConfirm?: BrandBrowserAssistConfirm;
   onArtifactShare?: (fileName: string) => void;
   onToolboxAction?: (id: DesignToolboxActionId) => void;
@@ -3798,6 +3836,15 @@ function ChatRows({
         showRole={assistantRoleByMessageId.get(m.id) ?? true}
         isLast={m.id === lastAssistantId}
         errorCardOwnerId={errorCardOwnerId}
+        showPermissionRecoveryHint={showByokPermissionRecoveryAction}
+        onUseByokForPermissionRecovery={
+          onSwitchToByokForPermissionRecovery
+            ? (failedAssistant) =>
+                assistantCallbacksRef.current.onUseByokForPermissionRecovery?.(
+                  failedAssistant,
+                )
+            : undefined
+        }
         nextUserContent={nextUserContentByAssistantId.get(m.id)}
         suppressDirectionForms={hasActiveDesignSystem}
         hasDesignSystemContext={hasActiveDesignSystem || !!activeDesignSystem}
@@ -4396,7 +4443,7 @@ function QueuedSendStrip({
                     aria-label={t('chat.queuedEdit')}
                     onClick={() => onEdit(item)}
                   >
-                    <Icon name="pencil" size={13} />
+                    <Icon name="pencil" size={14} />
                   </button>
                 ) : null}
                 <button
@@ -4410,7 +4457,7 @@ function QueuedSendStrip({
                   onClick={() => onSendNow?.(item.id)}
                   disabled={!onSendNow}
                 >
-                  <Icon name="arrow-up" size={13} />
+                  <Icon name="arrow-up" size={14} />
                 </button>
                 {onRemove ? (
                   <button
@@ -4422,7 +4469,7 @@ function QueuedSendStrip({
                     data-tooltip-placement="top"
                     aria-label={t('chat.comments.remove')}
                   >
-                    <Icon name="trash" size={13} />
+                    <Icon name="trash" size={14} />
                   </button>
                 ) : null}
               </div>
@@ -4720,26 +4767,19 @@ function filterConversations(
   });
 }
 
-function conversationMessageCount(
+function conversationChatCount(
   conversation: Conversation,
   activeConversationId: string | null,
   messagesConversationId: string | null,
-  activeMessageCount: number,
+  messages: ChatMessage[],
 ): number | null {
-  // The live `messages` array is authoritative for the active conversation —
-  // it stays fresh as a run streams new turns in — but ONLY once it has
-  // actually loaded for that conversation. While a switch is mid-flight (or a
-  // load failed) `messages` is reset to [] and `messagesConversationId` no
-  // longer matches the active id; trusting `messages.length` there renders a
-  // phantom "0 msg". Fall back to the persisted server count until the live
-  // array catches up.
   if (
     conversation.id === activeConversationId &&
     messagesConversationId === activeConversationId
   ) {
-    return activeMessageCount;
+    return messages.filter((message) => message.role === 'user').length;
   }
-  return typeof conversation.messageCount === 'number' ? conversation.messageCount : null;
+  return conversation.userMessageCount ?? null;
 }
 
 function compactCount(value: number): string {
@@ -4751,20 +4791,24 @@ function compactCount(value: number): string {
 function ConversationRow({
   conversation,
   active,
-  messageCount,
+  chatCount,
   onSelect,
   onDelete,
   t,
 }: {
   conversation: Conversation;
   active: boolean;
-  messageCount: number | null;
+  chatCount: number | null;
   onSelect: () => void;
   onDelete: () => void;
   t: TranslateFn;
 }) {
   const displayTitle =
     conversation.title || t('chat.untitledConversation');
+  const chatCountLabel = chatCount === null ? null : t(
+    chatCount === 1 ? 'chat.conversationChatCountOne' : 'chat.conversationChatCount',
+    { count: chatCount },
+  );
 
   return (
     <div
@@ -4784,7 +4828,7 @@ function ConversationRow({
         className="chat-conv-item-meta"
         data-testid={`conversation-meta-${conversation.id}`}
       >
-        {messageCount !== null ? `${compactCount(messageCount)} msg · ` : ''}
+        {chatCountLabel ? `${chatCountLabel} · ` : ''}
         {conversationMetaLabel(conversation, t)}
       </span>
       <button
@@ -4794,11 +4838,7 @@ function ConversationRow({
         title={t('chat.deleteConversation')}
         onClick={(e) => {
           e.stopPropagation();
-          if (
-            confirm(t('chat.deleteConversationConfirm', { title: displayTitle }))
-          ) {
-            onDelete();
-          }
+          onDelete();
         }}
       >
         <Icon name="close" size={12} />
@@ -4923,7 +4963,7 @@ function UserMessageImpl({
         <div className="user-text-wrap user-status-wrap">
           <div className="user-status-card design-system-generation-status">
             <span className="user-status-card__icon">
-              <Icon name="blocks" size={15} />
+              <Icon name="blocks" size={16} />
             </span>
             <span className="user-status-card__copy">
               <strong>{DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE}</strong>
@@ -4970,11 +5010,11 @@ function AppliedContextDisclosure({
         title={summary}
       >
         <span className="msg-applied-context__icon" aria-hidden>
-          <Icon name="blocks" size={11} />
+          <Icon name="blocks" size={12} />
         </span>
         <span className="msg-applied-context__summary">{summary}</span>
         <span className={`msg-applied-context__chevron${open ? ' is-open' : ''}`} aria-hidden>
-          <Icon name="chevron-down" size={11} />
+          <Icon name="chevron-down" size={12} />
         </span>
       </button>
       <div className={`accordion-collapsible${open ? ' open' : ''}`}>
@@ -5050,7 +5090,7 @@ function ActiveWorkspaceContextChip({
   if (!target || !onOpen) {
     return (
       <div
-        className={`msg-plugin-chip msg-plugin-chip--workspace msg-plugin-chip--workspace-${item.kind}`}
+        className={`msg-plugin-chip msg-plugin-chip--workspace msg-plugin-chip--workspace-${item.kind} ${styles.workspaceContextChip}`}
         data-testid="msg-workspace-context-chip"
         title={workspaceContextTitle(item)}
       >
@@ -5061,7 +5101,7 @@ function ActiveWorkspaceContextChip({
   return (
     <button
       type="button"
-      className={`msg-plugin-chip msg-plugin-chip--workspace msg-plugin-chip--workspace-${item.kind} msg-plugin-chip--action`}
+      className={`msg-plugin-chip msg-plugin-chip--workspace msg-plugin-chip--workspace-${item.kind} msg-plugin-chip--action ${styles.workspaceContextChip}`}
       data-testid="msg-workspace-context-chip"
       title={workspaceContextTitle(item)}
       onClick={() => onOpen(target)}

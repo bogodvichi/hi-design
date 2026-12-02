@@ -184,7 +184,7 @@ function FileOpRow({
           title={t(OP_LABEL_KEY[artifactOp])}
           aria-hidden
         >
-          <Icon name={ARTIFACT_OP_ICON[artifactOp]} size={13} />
+          <Icon name={ARTIFACT_OP_ICON[artifactOp]} size={14} />
         </span>
       ) : null}
       <code className="file-ops-row-path" title={entry.fullPath}>

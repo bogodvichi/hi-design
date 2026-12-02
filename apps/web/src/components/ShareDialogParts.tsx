@@ -1,32 +1,74 @@
-import { Button, DialogHeader, DialogTitle, Input } from '@open-design/components';
-import { useEffect, useRef, useState } from 'react';
+import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Input } from '@open-design/components';
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
+import { createPortal } from 'react-dom';
 import { useT } from '../i18n';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
+import { Icon } from './Icon';
+import { Modal } from './Modal';
 import { RemixIcon } from './RemixIcon';
 import { notifyToast } from './toast-context';
 import styles from './UnifiedShareDialog.module.css';
 
-export function ShareDialogHeader({ title, onClose, closeDisabled }: {
+export function ShareDialogFrame({ title, onClose, portalHost, toolbar, bodyRef, action, children }: {
   title: string;
   onClose: () => void;
-  closeDisabled?: boolean;
+  portalHost?: HTMLElement | null;
+  toolbar?: ReactNode;
+  bodyRef?: Ref<HTMLDivElement>;
+  action?: { label: string; disabled: boolean; onClick: () => void };
+  children: ReactNode;
+}) {
+  const t = useT();
+  return createPortal(
+    <Dialog data-present-share-dialog={portalHost ? '' : undefined}
+      onClose={onClose} closeOnEscape ariaLabel={title} className={styles.dialog} backdropClassName={styles.backdrop}>
+      <ShareDialogHeader title={title} onClose={onClose} />
+      {toolbar}
+      <DialogBody className={styles.body} ref={bodyRef}>{children}</DialogBody>
+      <DialogFooter className={styles.footer}>
+        <Button onClick={onClose} className={styles.footerSecondary}>{t('share.close')}</Button>
+        {action ? <Button onClick={action.onClick} disabled={action.disabled} className={styles.footerAction}>
+          {action.label}
+        </Button> : null}
+      </DialogFooter>
+    </Dialog>,
+    portalHost ?? document.body,
+  );
+}
+
+function ShareDialogHeader({ title, onClose }: {
+  title: string;
+  onClose: () => void;
 }) {
   const t = useT();
   return <DialogHeader className={styles.header}>
     <DialogTitle className={styles.title}>{title}</DialogTitle>
     <button data-dialog-part="close" type="button" className={styles.closeBtn}
-      aria-label={t('share.close')} disabled={closeDisabled} onClick={onClose}>
+      aria-label={t('share.close')} onClick={onClose}>
       <RemixIcon name="close-line" size={18} />
     </button>
   </DialogHeader>;
 }
 
-export function ShareLinkPanel({ url, hint, emptyHint, status, error }: {
+export function ShareLinkRevokeConfirmation({ description, busy, onCancel, onConfirm }: {
+  description: string;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const t = useT();
+  return <Modal alert title={t('share.revokeLink')} description={description}
+    cancelLabel={t('common.back')} confirmLabel={t('share.revokeLinkAction')}
+    busy={busy} onCancel={onCancel} onConfirm={onConfirm} />;
+}
+
+export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke }: {
   url?: string;
   hint: string;
-  emptyHint: string;
+  emptyHint?: string;
   status?: 'querying' | 'sharingToTeam' | 'generating';
   error?: string;
+  onRevoke?: () => void;
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
@@ -55,10 +97,18 @@ export function ShareLinkPanel({ url, hint, emptyHint, status, error }: {
           <Input aria-label={t('share.linkLabel')} readOnly value={url} className={styles.linkInput} />
           <Button onClick={() => void copy()} className={styles.copyBtn}>{t(copied ? 'share.copied' : 'share.copyLink')}</Button>
         </div>
-        <a href={url} target="_blank" rel="noopener noreferrer" className={styles.openPreview}>
-          {t('share.openPreview')}
-          <RemixIcon name="external-link-line" size={14} />
-        </a>
-      </> : <p className={styles.linkHint}>{emptyHint}</p>}
+        <div className={styles.linkActions}>
+          <a href={url} target="_blank" rel="noopener noreferrer" className={styles.openPreview}>
+            {t('share.openPreview')}
+            <RemixIcon name="external-link-line" size={14} />
+          </a>
+          {onRevoke ? (
+            <button type="button" className={`${styles.openPreview} ${styles.revokeLink}`} onClick={onRevoke}>
+              {t('share.revokeLink')}
+              <Icon name="unlink" size={14} aria-hidden />
+            </button>
+          ) : null}
+        </div>
+      </> : emptyHint ? <p className={styles.linkHint}>{emptyHint}</p> : null}
   </div>;
 }

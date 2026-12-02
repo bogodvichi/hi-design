@@ -9,8 +9,7 @@ import {
   type KeyboardEvent,
   type SetStateAction,
 } from 'react';
-import { createPortal } from 'react-dom';
-import { Dialog } from '@open-design/components';
+import { Modal } from './Modal';
 import {
   PLUGIN_SHARE_ACTION_PLUGIN_IDS,
   resolveLocalizedText,
@@ -21,60 +20,18 @@ import {
   type SkillSummary,
   type WorkspaceCollabContext,
 } from '@open-design/contracts';
-import {
-  fetchSkills,
-  importSkill,
-  installSkill,
-  uninstallSkill,
-  type SkillImportInput,
-  type SkillImportError,
-} from '../providers/registry';
+import { fetchSkills, uninstallSkill } from '../providers/registry';
 import { localizeSkillName } from '../i18n/content';
 import { useAnalytics } from '../analytics/provider';
-import {
-  trackPageView,
-  trackPluginImportModalClick,
-  trackPluginImportModalSurfaceView,
-  trackPluginImportResult,
-  trackPluginsAvailableTabClick,
-  trackPluginsInstalledTabClick,
-  trackPluginsSourcesTabClick,
-  trackPluginsTemplatesDropdownClick,
-  trackPluginsTopClick,
-  trackExtensionMarketplaceClick,
-  trackWorkspaceResourceActionResult,
-} from '../analytics/events';
+import { trackPageView, trackPluginsAvailableTabClick, trackPluginsInstalledTabClick, trackPluginsSourcesTabClick, trackPluginsTemplatesDropdownClick, trackPluginsTopClick, trackExtensionMarketplaceClick, trackWorkspaceResourceActionResult } from '../analytics/events';
 import {
   stableAnalyticsRequestErrorCode,
   workspaceAnalyticsDimensions,
 } from '../analytics/workspace';
 import type { TrackingWorkspaceScope } from '@open-design/contracts/analytics';
-import {
-  addPluginMarketplace,
-  applyPlugin,
-  duplicatePluginAsProject,
-  installPluginSource,
-  listPluginMarketplaces,
-  listPlugins,
-  refreshPluginMarketplace,
-  removePluginMarketplace,
-  resolvedWorkspaceContextForWrite,
-  setPluginMarketplaceTrust,
-  uninstallPlugin,
-  workspaceProjectHeaders,
-  type PluginInstallOutcome,
-  type PluginShareAction,
-  type PluginShareProjectOutcome,
-  type PluginMarketplaceEntry,
-  type PluginMarketplace,
-  type PluginMarketplaceMutationOutcome,
-  type PluginMarketplaceTrust,
-  uploadPluginFolder,
-  uploadPluginZip,
-} from '../state/projects';
+import { addPluginMarketplace, applyPlugin, duplicatePluginAsProject, installPluginSource, listPluginMarketplaces, listPlugins, refreshPluginMarketplace, removePluginMarketplace, resolvedWorkspaceContextForWrite, setPluginMarketplaceTrust, uninstallPlugin, workspaceProjectHeaders, type PluginInstallOutcome, type PluginShareAction, type PluginShareProjectOutcome, type PluginMarketplaceEntry, type PluginMarketplace, type PluginMarketplaceMutationOutcome, type PluginMarketplaceTrust } from '../state/projects';
 import { Icon } from './Icon';
 import { Toast } from './Toast';
-import { PluginDetailsModal } from './PluginDetailsModal';
 import { CenteredLoader } from './Loading';
 import { SkillDetailView } from './SkillDetailView';
 import { PluginsHomeSection } from './PluginsHomeSection';
@@ -84,9 +41,7 @@ import { TrustBadge } from './TrustBadge';
 import { useI18n } from '../i18n';
 import { useDismissOnOutsideInteraction } from '../hooks/useDismissOnOutsideInteraction';
 import { localizePluginDescription, localizePluginTitle } from './plugins-home/localization';
-import { copyToClipboard } from '../lib/copy-to-clipboard';
 import type { PluginUseAction } from './plugins-home/useActions';
-import { AnimatePresence } from 'motion/react';
 import { navigate } from '../router';
 import {
   beginWorkspaceScopedRead,
@@ -184,18 +139,14 @@ const PLUGINS_TABS: ReadonlyArray<{
 ];
 
 const PLUGIN_SHARE_DETAILS: Record<PluginShareAction, {
-  eyebrow: string;
   fallbackTitle: string;
   fallbackDescription: string;
-  confirmLabel: string;
   steps: string[];
 }> = {
   'publish-github': {
-    eyebrow: 'GitHub repository',
     fallbackTitle: 'Publish Plugin to GitHub',
     fallbackDescription:
       'Creates a public GitHub repository for this local HiDesign plugin.',
-    confirmLabel: 'Start publishing',
     steps: [
       'Create a new HiDesign project for the publish workflow.',
       'Copy this plugin into that project as isolated source context.',
@@ -203,11 +154,9 @@ const PLUGIN_SHARE_DETAILS: Record<PluginShareAction, {
     ],
   },
   'contribute-open-design': {
-    eyebrow: 'HiDesign pull request',
     fallbackTitle: 'Contribute Plugin to HiDesign',
     fallbackDescription:
       'Opens a pull request that adds this plugin to the HiDesign community catalog.',
-    confirmLabel: 'Start contribution',
     steps: [
       'Create a new HiDesign project for the contribution workflow.',
       'Copy this plugin into that project as isolated source context.',
@@ -215,11 +164,9 @@ const PLUGIN_SHARE_DETAILS: Record<PluginShareAction, {
     ],
   },
   'publish-hdw': {
-    eyebrow: 'HDW community',
     fallbackTitle: 'Share Plugin to Community',
     fallbackDescription:
       'Packs this plugin and uploads it to the HDW community marketplace for others to discover, reference, and remix.',
-    confirmLabel: 'Start sharing',
     steps: [
       'Create a new HiDesign project for the share-to-community workflow.',
       'Copy this plugin into that project as isolated source context.',
@@ -301,7 +248,6 @@ export function PluginsView({
   const [loadedIdentity, setLoadedIdentity] = useState<string | null>(null);
   const pluginCatalogRequestGenerationRef = useRef(0);
   const [activeTab, setActiveTab] = useState<PluginsTab>('installed');
-  const [importOpen, setImportOpen] = useState(false);
   const [pendingApplyId, setPendingApplyId] = useState<string | null>(null);
   const [pendingDuplicatePluginId, setPendingDuplicatePluginId] = useState<string | null>(null);
   const [pendingInstallEntry, setPendingInstallEntry] = useState<string | null>(null);
@@ -314,8 +260,6 @@ export function PluginsView({
     record: InstalledPluginRecord;
     result: ApplyResult;
   } | null>(null);
-  const [detailsRecord, setDetailsRecord] = useState<InstalledPluginRecord | null>(null);
-  const [availableDetails, setAvailableDetails] = useState<AvailableMarketplacePlugin | null>(null);
   const [shareConfirm, setShareConfirm] = useState<{
     sourceRecord: InstalledPluginRecord;
     action: PluginShareAction;
@@ -398,7 +342,6 @@ export function PluginsView({
     const outcome = await work();
     setNotice(outcome);
     if (outcome.ok) {
-      setImportOpen(false);
       await refresh();
       setActiveTab(targetTab);
     }
@@ -410,7 +353,6 @@ export function PluginsView({
     action: PluginUseAction = 'use',
   ) {
     if (onUsePlugin) {
-      setDetailsRecord(null);
       onUsePlugin(record, action);
       return;
     }
@@ -429,7 +371,6 @@ export function PluginsView({
       return;
     }
     setActivePlugin({ record, result });
-    setDetailsRecord(null);
     setNotice({
       ok: true,
       message: `${record.title} is ready. Use it from Home with @ search or pick it from the gallery.`,
@@ -443,7 +384,6 @@ export function PluginsView({
       const result = await duplicatePluginAsProject(record.id, {
         name: localizePluginTitle(locale, record),
       }, resolvedWorkspaceContextForWrite(pluginsWorkspaceContextState));
-      setDetailsRecord(null);
       navigate({
         kind: 'project',
         projectId: result.projectId,
@@ -501,7 +441,6 @@ export function PluginsView({
         () => installPluginSource(plugin.installSource ?? plugin.entry.name, pluginsWorkspaceContext),
         'installed',
       );
-      if (outcome.ok) setAvailableDetails(null);
     } finally {
       setPendingInstallEntry(null);
     }
@@ -545,25 +484,8 @@ export function PluginsView({
             <Icon name="edit" size={14} />
             <span>{t('homeHero.chip.createPlugin')}</span>
           </button>
-          <button
-            type="button"
-            className="plugins-view__secondary"
-            onClick={() => {
-              trackPluginsTopClick(analytics.track, {
-                page_name: 'plugins',
-                area: 'plugins',
-                element: 'import_plugin',
-              });
-              setImportOpen(true);
-            }}
-            aria-haspopup="dialog"
-            data-testid="plugins-import-button"
-          >
-            <Icon name="plus" size={14} />
-            <span>{t('pluginsView.importPlugin')}</span>
-          </button>
           <div className="plugins-view__badge" aria-hidden="true">
-            <Icon name="grid" size={15} />
+            <Icon name="grid" size={16} />
             <span>{t('pluginsView.agentContext')}</span>
           </div>
         </div>
@@ -653,16 +575,7 @@ export function PluginsView({
               void handleUsePlugin(record, action);
             }}
             onDuplicate={(record) => void handleDuplicatePlugin(record)}
-            onOpenDetails={(record) => {
-              trackPluginsInstalledTabClick(analytics.track, {
-                page_name: 'plugins',
-                area: 'installed_tab',
-                element: 'templates_details',
-                template_id: record.id,
-                template_type: record.sourceKind,
-              });
-              setDetailsRecord(record);
-            }}
+            onOpenDetails={(record) => navigate({ kind: 'marketplace-detail', pluginId: record.id })}
             onPluginShareAction={(record, action) => {
               trackPluginsInstalledTabClick(analytics.track, {
                 page_name: 'plugins',
@@ -689,16 +602,6 @@ export function PluginsView({
           <AvailablePluginsPanel
             plugins={availablePlugins}
             pendingKey={pendingInstallEntry}
-            onOpenDetails={(plugin) => {
-              trackPluginsAvailableTabClick(analytics.track, {
-                page_name: 'plugins',
-                area: 'available_tab',
-                element: 'details',
-                plugin_id: plugin.entry.name,
-                plugin_type: plugin.marketplace.trust,
-              });
-              setAvailableDetails(plugin);
-            }}
             onUseInstalled={(record) => {
               trackPluginsAvailableTabClick(analytics.track, {
                 page_name: 'plugins',
@@ -796,31 +699,6 @@ export function PluginsView({
         ) : null}
       </div>
 
-      <AnimatePresence>
-        {detailsRecord ? (
-        <PluginDetailsModal
-          record={detailsRecord}
-          workspaceContext={pluginsWorkspaceContext}
-            onClose={() => setDetailsRecord(null)}
-            onUse={(record, action) => void handleUsePlugin(record, action)}
-            onDuplicate={(record) => void handleDuplicatePlugin(record)}
-            isApplying={pendingApplyId === detailsRecord.id}
-          />
-        ) : null}
-      </AnimatePresence>
-      <AnimatePresence>
-        {availableDetails ? (
-          <AvailablePluginDetailsModal
-            plugin={availableDetails}
-            pending={pendingInstallEntry === availableDetails.key}
-            onClose={() => {
-              if (pendingInstallEntry !== availableDetails.key) setAvailableDetails(null);
-            }}
-            onUseInstalled={(record) => void handleUsePlugin(record, 'use')}
-            onInstall={(plugin) => void handleInstallAvailable(plugin)}
-          />
-        ) : null}
-      </AnimatePresence>
       {shareConfirm ? (
         <PluginShareConfirmModal
           sourceRecord={shareConfirm.sourceRecord}
@@ -839,14 +717,6 @@ export function PluginsView({
               shareConfirm.action,
             )
           }
-        />
-      ) : null}
-      {importOpen ? (
-        <PluginImportModal
-          onClose={() => setImportOpen(false)}
-          onInstallSource={(source) => finishImport(() => installPluginSource(source, pluginsWorkspaceContext))}
-          onUploadZip={(file) => finishImport(() => uploadPluginZip(file))}
-          onUploadFolder={(files) => finishImport(() => uploadPluginFolder(files))}
         />
       ) : null}
     </section>
@@ -961,7 +831,6 @@ type MarketCardAction =
  */
 type MarketCardDetail =
   | { kind: 'plugin'; record: InstalledPluginRecord }
-  | { kind: 'available'; plugin: AvailableMarketplacePlugin }
   | { kind: 'skill'; skill: SkillSummary };
 
 interface MarketCardStats {
@@ -1020,7 +889,6 @@ interface MarketCard {
 interface ExtensionsMarketplaceProps {
   /** EntryShell keeps this surface mounted while another nav view is visible. */
   isActive?: boolean;
-  onCreatePlugin?: (goal?: string) => void;
   onUsePlugin?: (record: InstalledPluginRecord, action: PluginUseAction) => void;
   /**
    * Hands a skill to the home composer as the run's preselected skill — the
@@ -1032,7 +900,6 @@ interface ExtensionsMarketplaceProps {
 
 export function ExtensionsMarketplace({
   isActive = true,
-  onCreatePlugin,
   onUsePlugin,
   onUseSkill,
 }: ExtensionsMarketplaceProps) {
@@ -1167,11 +1034,7 @@ export function ExtensionsMarketplace({
     if (!detail) return;
     trackExtension('details', {
       id:
-        detail.kind === 'plugin'
-          ? detail.record.id
-          : detail.kind === 'skill'
-            ? detail.skill.id
-            : detail.plugin.key,
+        detail.kind === 'plugin' ? detail.record.id : detail.skill.id,
       kind: detail.kind === 'skill' ? 'skill' : 'expert_plugin',
     });
     setMenuId(null);
@@ -1181,186 +1044,6 @@ export function ExtensionsMarketplace({
       return;
     }
     setCardDetail(detail);
-  }
-
-  // "新增" import dialog (ported verbatim from the demo's PluginMarketplaceDemo
-  // create panel). The demo shipped a pure UI stub; here every action is wired
-  // to the real daemon import path where one exists:
-  //   Plugin · 从链接导入   → installPluginSource(url)
-  //   Plugin · 上传本地文件夹 → uploadPluginFolder(files)
-  //   Skill  · 上传本地文件夹 → importSkill(<SKILL.md body>)  (reads the folder)
-  //   Skill  · 从链接导入   → installSkill(source)
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createKind, setCreateKind] = useState<'plugin' | 'skill'>('plugin');
-  const [createUrl, setCreateUrl] = useState('');
-  const [createFolderFiles, setCreateFolderFiles] = useState<File[]>([]);
-  const [createBusy, setCreateBusy] = useState<'import' | 'upload' | null>(null);
-  const createFolderInputRef = useRef<HTMLInputElement>(null);
-
-  function openCreateDialog() {
-    trackExtension('add', {
-      kind: mode === 'skills' ? 'skill' : 'expert_plugin',
-      scope: 'personal',
-    });
-    setCreateKind(mode === 'skills' ? 'skill' : 'plugin');
-    setCreateUrl('');
-    setCreateFolderFiles([]);
-    setCreateBusy(null);
-    setCreateOpen(true);
-  }
-
-  function closeCreateDialog() {
-    if (createBusy) return;
-    setCreateOpen(false);
-  }
-
-  /**
-   * Everything the import dialog can create lands in the user's own registry,
-   * which only the 个人的 scope lists. The dialog can be opened from any
-   * mode/scope (and its Plugin/Skill toggle is independent of the current
-   * mode), so after a successful import the catalog behind it was routinely
-   * showing a list the new resource is not part of — the import read as a
-   * no-op (issue #132). Point the catalog at the tab that holds it.
-   */
-  function revealImported(kind: 'plugin' | 'skill') {
-    setMode(kind === 'skill' ? 'skills' : 'plugins');
-    setScope('personal');
-    setQuery('');
-    setCategory(null);
-  }
-
-  function switchCreateKind(next: 'plugin' | 'skill') {
-    if (createBusy) return;
-    setCreateKind(next);
-    setCreateUrl('');
-    setCreateFolderFiles([]);
-  }
-
-  async function handleCreateImportUrl() {
-    const url = createUrl.trim();
-    if (!url || createBusy || workspaceContextLoading) return;
-    const startedAt = performance.now();
-    const trackingKind = createKind === 'skill' ? 'skill' : 'expert_plugin';
-    trackExtension('add', { kind: trackingKind, scope: 'personal' });
-    if (createKind === 'skill') {
-      setCreateBusy('import');
-      try {
-        const result = await installSkill({ source: url }, workspaceContext);
-        if ('error' in result) {
-          trackResourceResult({
-            kind: 'skill', scope: 'personal', action: 'add', result: 'failed',
-            startedAt,
-            errorCode: resourceActionAnalyticsErrorCode(result.error, 'import_failed'),
-          });
-          setToast({ message: result.error.message || t('pluginsView.importFailed'), tone: 'error' });
-          return;
-        }
-        await refresh();
-        setCreateOpen(false);
-        revealImported('skill');
-        setToast({
-          message: t('pluginsView.importSkillSuccess', {
-            name: localizeSkillName(locale, result.skill),
-          }),
-          tone: 'success',
-        });
-        trackResourceResult({
-          kind: 'skill', scope: 'personal', action: 'add', result: 'success', startedAt,
-        });
-      } finally {
-        setCreateBusy(null);
-      }
-      return;
-    }
-    setCreateBusy('import');
-    try {
-      const outcome = await installPluginSource(url, workspaceContext);
-      if (outcome.ok) {
-        await refresh();
-        setCreateOpen(false);
-        revealImported('plugin');
-        setToast({ message: t('pluginsView.importPluginSuccess'), tone: 'success' });
-        trackResourceResult({
-          kind: 'expert_plugin', scope: 'personal', action: 'add', result: 'success', startedAt,
-        });
-      } else {
-        setToast({ message: outcome.message || t('pluginsView.importFailed'), tone: 'error' });
-        trackResourceResult({
-          kind: 'expert_plugin', scope: 'personal', action: 'add', result: 'failed',
-          startedAt,
-          errorCode: resourceActionAnalyticsErrorCode(outcome, 'import_failed'),
-        });
-      }
-    } finally {
-      setCreateBusy(null);
-    }
-  }
-
-  async function handleCreateUploadFolder() {
-    if (createFolderFiles.length === 0 || createBusy || workspaceContextLoading) return;
-    const startedAt = performance.now();
-    const trackingKind = createKind === 'skill' ? 'skill' : 'expert_plugin';
-    trackExtension('add', { kind: trackingKind, scope: 'personal' });
-    setCreateBusy('upload');
-    try {
-      if (createKind === 'plugin') {
-        const outcome = await uploadPluginFolder(createFolderFiles);
-        if (outcome.ok) {
-          await refresh();
-          setCreateOpen(false);
-          revealImported('plugin');
-          setToast({ message: t('pluginsView.uploadPluginSuccess'), tone: 'success' });
-          trackResourceResult({
-            kind: 'expert_plugin', scope: 'personal', action: 'add', result: 'success', startedAt,
-          });
-        } else {
-          setToast({ message: outcome.message || t('pluginsView.uploadFailed'), tone: 'error' });
-          trackResourceResult({
-            kind: 'expert_plugin', scope: 'personal', action: 'add', result: 'failed',
-            startedAt,
-            errorCode: resourceActionAnalyticsErrorCode(outcome, 'upload_failed'),
-          });
-        }
-        return;
-      }
-      // Skill: read SKILL.md out of the picked folder and import it through the
-      // existing /api/skills/import endpoint (importSkill). Imports to the user
-      // (个人的) registry; promoting to the team is the existing 转为团队共享 action.
-      const input = await readSkillImportInputFromFolder(createFolderFiles, t);
-      if ('error' in input) {
-        trackResourceResult({
-          kind: 'skill', scope: 'personal', action: 'add', result: 'failed',
-          startedAt, errorCode: 'invalid_skill_folder',
-        });
-        setToast({ message: input.error.message, tone: 'error' });
-        return;
-      }
-      // Stamp the imported skill with the acting workspace, same as the
-      // plugin upload path just above — see `fetchSkills(workspaceContext)`
-      // in `refresh()` below for the read-side counterpart.
-      const result = await importSkill(input, workspaceContext);
-      if ('error' in result) {
-        trackResourceResult({
-          kind: 'skill', scope: 'personal', action: 'add', result: 'failed',
-          startedAt,
-          errorCode: resourceActionAnalyticsErrorCode(result.error, 'import_failed'),
-        });
-        setToast({ message: result.error.message, tone: 'error' });
-        return;
-      }
-      await refresh();
-      setCreateOpen(false);
-      revealImported('skill');
-      setToast({
-        message: t('pluginsView.importSkillSuccess', { name: localizeSkillName(locale, result.skill) }),
-        tone: 'success',
-      });
-      trackResourceResult({
-        kind: 'skill', scope: 'personal', action: 'add', result: 'success', startedAt,
-      });
-    } finally {
-      setCreateBusy(null);
-    }
   }
 
   async function refresh() {
@@ -1785,11 +1468,6 @@ export function ExtensionsMarketplace({
       );
       if (outcome.ok) {
         await refresh();
-        // The open detail modal holds the pre-install catalog entry, so leaving
-        // it up would keep offering an Install for something already installed.
-        setCardDetail((current) =>
-          current?.kind === 'available' && current.plugin.key === plugin.key ? null : current,
-        );
         setToast({ message: t('pluginsView.installSuccess', { title }), tone: 'success' });
         trackResourceResult({
           kind: 'expert_plugin',
@@ -1911,7 +1589,7 @@ export function ExtensionsMarketplace({
               : { kind: 'install', plugin },
             detail: installed
               ? { kind: 'plugin', record: installed }
-              : { kind: 'available', plugin },
+              : null,
             share: null,
             unshare: null,
             // Official entries are bundled with the app — nothing for the user
@@ -2089,18 +1767,6 @@ export function ExtensionsMarketplace({
             {t('entry.navPlugins')}
           </h1>
         </div>
-        {onCreatePlugin ? (
-          <div className="plugin-marketplace__hero-actions">
-            <button
-              type="button"
-              className="primary plugin-marketplace__create"
-              onClick={openCreateDialog}
-            >
-              <Icon name="plus" size={15} />
-              {t('pluginsView.create')}
-            </button>
-          </div>
-        ) : null}
       </header>
 
       <div className="plugin-marketplace__toolbar">
@@ -2254,7 +1920,7 @@ export function ExtensionsMarketplace({
                         <strong>{card.title}</strong>
                         {scope === 'personal' && card.isShared ? (
                           <span className="plugin-marketplace__team-badge">
-                            <Icon name="users" size={11} />
+                            <Icon name="users" size={12} />
                             {t('pluginsView.teamSharedBadge')}
                           </span>
                         ) : null}
@@ -2442,296 +2108,11 @@ export function ExtensionsMarketplace({
         )}
       </div>
 
-      <AnimatePresence>
-        {cardDetail?.kind === 'plugin' ? (
-          <PluginDetailsModal
-            record={cardDetail.record}
-            workspaceContext={workspaceContext}
-            onClose={() => setCardDetail(null)}
-            onUse={(record, action) => {
-              setCardDetail(null);
-              onUsePlugin?.(record, action);
-            }}
-            // The marketplace has no project to apply into; hide the Use action
-            // when the shell did not hand us a handler for it.
-            hideUseAction={!onUsePlugin}
-          />
-        ) : null}
-      </AnimatePresence>
-      <AnimatePresence>
-        {cardDetail?.kind === 'available' ? (
-          <AvailablePluginDetailsModal
-            plugin={cardDetail.plugin}
-            pending={
-              workspaceContextLoading
-              || installingKeys.has(cardDetail.plugin.key)
-            }
-            onClose={() => {
-              if (!installingKeys.has(cardDetail.plugin.key)) setCardDetail(null);
-            }}
-            onUseInstalled={(record) => {
-              setCardDetail(null);
-              onUsePlugin?.(record, 'use');
-            }}
-            onInstall={(plugin) => {
-              void installAvailable(plugin, availablePluginTitle(plugin.entry, locale));
-            }}
-          />
-        ) : null}
-      </AnimatePresence>
-      {createOpen ? (
-        <div data-dialog-backdrop=""
-          className="plugin-marketplace__modal-backdrop"
-          role="presentation"
-        >
-          <section
-            data-dialog-surface="standard"
-            className="plugin-marketplace__create-panel"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="plugin-create-title"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <header data-dialog-part="header" className="plugin-marketplace__create-head">
-              <div>
-                <h2 data-dialog-part="title" id="plugin-create-title">
-                  {t('pluginsView.createTitle', { kind: pluginKindLabel(createKind, t) })}
-                </h2>
-              </div>
-              <button type="button" aria-label={t('pluginsView.createClose')} onClick={closeCreateDialog}>
-                <Icon name="close" size={15} />
-              </button>
-            </header>
-            <div
-              data-dialog-part="toolbar"
-              className="plugin-marketplace__create-tabs"
-              aria-label={t('pluginsView.createTypeAria')}
-            >
-              <button
-                type="button"
-                className={createKind === 'plugin' ? 'is-active' : ''}
-                onClick={() => switchCreateKind('plugin')}
-              >
-                {t('pluginsView.createKindPlugin')}
-              </button>
-              <button
-                type="button"
-                className={createKind === 'skill' ? 'is-active' : ''}
-                onClick={() => switchCreateKind('skill')}
-              >
-                {t('pluginsView.createKindSkill')}
-              </button>
-            </div>
-            <div data-dialog-part="body" className="plugin-marketplace__create-options">
-              {/* Authoring by describing what you want is the flow the home
-                                  composer is built around, and it had no reachable entry: the
-                                  button that called `onCreatePlugin` lives in a component
-                                  nothing mounts, so this dialog was import/upload only. */}
-              {onCreatePlugin && createKind === 'plugin' ? (
-                <article>
-                  <div>
-                    <h3>{t('pluginsView.createWithAgent')}</h3>
-                    <p>{t('pluginsView.createWithAgentBody')}</p>
-                    <button
-                      type="button"
-                      className="primary plugin-marketplace__create-primary"
-                      disabled={createBusy !== null}
-                      data-testid="plugin-create-with-agent"
-                      onClick={() => {
-                        trackExtension('create', {
-                          kind: 'expert_plugin',
-                          scope: 'personal',
-                        });
-                        closeCreateDialog();
-                        onCreatePlugin();
-                      }}
-                    >
-                      {t('pluginsView.createWithAgentAction')}
-                    </button>
-                  </div>
-                </article>
-              ) : null}
-              <article>
-                <div>
-                  <h3>{t('pluginsView.importFromUrl')}</h3>
-                  <p>{t('pluginsView.importUrlBody', { kind: pluginKindLabel(createKind, t) })}</p>
-                  {/* Input and button sit side by side in one row, matching
-                                      the demo's `url-import-row` shape — not a labelled
-                                      block with the button stacked below it (issue #110's
-                                      original placement still applies: this row lives
-                                      inside the content column, not as a direct <article>
-                                      child). */}
-                  <div className="plugin-marketplace__url-import-row">
-                    <input
-                      aria-label={t('pluginsView.importUrlLabel')}
-                      value={createUrl}
-                      onChange={(event) => setCreateUrl(event.target.value)}
-                      disabled={createBusy !== null}
-                      placeholder={
-                        createKind === 'plugin'
-                          ? 'https://github.com/owner/plugin-repo'
-                          : 'https://github.com/owner/skill-repo'
-                      }
-                    />
-                    <button
-                      type="button"
-                      data-testid="plugin-create-import-url"
-                      disabled={
-                        workspaceContextLoading || createBusy !== null || createUrl.trim().length === 0
-                      }
-                      onClick={() => void handleCreateImportUrl()}
-                    >
-                      {createBusy === 'import'
-                        ? t('pluginsView.importing')
-                        : t('pluginsView.importAndUpload')}
-                    </button>
-                  </div>
-                </div>
-              </article>
-              <article>
-                <div>
-                  <h3>{t('pluginsView.uploadFolder')}</h3>
-                  <p>
-                    {t('pluginsView.uploadFolderBody', {
-                      kind: pluginKindLabel(createKind, t),
-                      manifest: createKind === 'plugin' ? 'open-design.json / SKILL.md' : 'SKILL.md',
-                    })}
-                  </p>
-                  <input
-                    ref={createFolderInputRef}
-                    type="file"
-                    multiple
-                    disabled={createBusy !== null}
-                    style={{ display: 'none' }}
-                    {...{ webkitdirectory: '', directory: '' }}
-                    onChange={(event) => setCreateFolderFiles(Array.from(event.currentTarget.files ?? []))}
-                  />
-                  {/* Folder picker + upload on one row inside the card, the
-                                      demo's `folder-action-row` shape. The upload button as a
-                                      direct <article> child fell into the card grid's second
-                                      row and rendered dangling outside the card (issue #110). */}
-                  <div className="plugin-marketplace__folder-action-row">
-                    <button
-                      type="button"
-                      className="plugin-marketplace__folder-pick"
-                      disabled={createBusy !== null}
-                      onClick={() => createFolderInputRef.current?.click()}
-                    >
-                      <Icon name="folder" size={15} />
-                      {createFolderFiles.length > 0
-                        ? t('pluginsView.filesSelected', { count: createFolderFiles.length })
-                        : t('pluginsView.chooseFolder')}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="plugin-create-upload-folder"
-                      disabled={
-                        workspaceContextLoading || createBusy !== null || createFolderFiles.length === 0
-                      }
-                      onClick={() => void handleCreateUploadFolder()}
-                    >
-                      {createBusy === 'upload'
-                        ? t('pluginsView.uploading')
-                        : t('pluginsView.uploadKind', { kind: pluginKindLabel(createKind, t) })}
-                    </button>
-                  </div>
-                </div>
-              </article>
-            </div>
-          </section>
-        </div>
-      ) : null}
       {toast ? (
         <Toast message={toast.message} tone={toast.tone} onDismiss={() => setToast(null)} />
       ) : null}
     </section>
   );
-}
-
-// Reads a SKILL.md out of a webkitdirectory folder selection and shapes it into
-// the /api/skills/import body. Best-effort YAML-frontmatter parse for name and
-// description; the body is everything after the frontmatter block. Returns a
-// tagged error (never throws) so the caller can surface a toast.
-async function readSkillImportInputFromFolder(
-  files: File[],
-  t: ReturnType<typeof useI18n>['t'],
-): Promise<SkillImportInput | { error: SkillImportError }> {
-  const skillFile = files.find((file) =>
-    /(^|\/)SKILL\.md$/i.test(file.webkitRelativePath || file.name),
-  );
-  if (!skillFile) {
-    return { error: { message: t('pluginsView.skillMissingFile') } };
-  }
-  let text: string;
-  try {
-    text = await skillFile.text();
-  } catch {
-    return { error: { message: t('pluginsView.skillReadFailed') } };
-  }
-  const fallbackName = deriveSkillFolderName(skillFile);
-  const { name, description, body } = parseSkillMarkdown(text, fallbackName);
-  if (!name) {
-    return { error: { message: t('pluginsView.skillMissingName') } };
-  }
-  if (!body.trim()) {
-    return { error: { message: t('pluginsView.skillEmptyBody') } };
-  }
-  return { name, description, body, triggers: [] };
-}
-
-function deriveSkillFolderName(file: File): string {
-  const rel = file.webkitRelativePath;
-  if (rel && rel.includes('/')) return rel.split('/')[0] ?? '';
-  return file.name.replace(/\.md$/i, '');
-}
-
-function parseSkillMarkdown(
-  content: string,
-  fallbackName: string,
-): { name: string; description: string; body: string } {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-  if (!match) {
-    return { name: fallbackName, description: '', body: content.trim() };
-  }
-  const block = match[1] ?? '';
-  const body = content.slice(match[0].length).trim();
-  const name = readSkillFrontmatterString(block, 'name') || fallbackName;
-  const description = readSkillFrontmatterString(block, 'description');
-  return { name, description, body };
-}
-
-function readSkillFrontmatterString(block: string, key: string): string {
-  const lines = block.split(/\r?\n/);
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? '';
-    const match = line.match(new RegExp(`^${key}:\\s*(.*)$`));
-    if (!match) continue;
-    const raw = (match[1] ?? '').trim();
-    if (raw === '|' || raw === '>') {
-      const collected: string[] = [];
-      for (let next = index + 1; next < lines.length; next += 1) {
-        const child = lines[next] ?? '';
-        if (child.trim().length > 0 && !/^\s/.test(child)) break;
-        collected.push(child);
-      }
-      const nonEmpty = collected.filter((child) => child.trim().length > 0);
-      const minIndent = nonEmpty.reduce((min, child) => {
-        const indent = child.match(/^\s*/)?.[0].length ?? 0;
-        return Math.min(min, indent);
-      }, Number.POSITIVE_INFINITY);
-      const normalized = collected
-        .map((child) => child.slice(Number.isFinite(minIndent) ? minIndent : 0))
-        .join('\n')
-        .trim();
-      return raw === '>' ? normalized.replace(/\s*\n\s*/g, ' ').trim() : normalized;
-    }
-    return raw.replace(/^["']|["']$/g, '').trim();
-  }
-  return '';
-}
-
-function pluginKindLabel(kind: 'plugin' | 'skill', t: ReturnType<typeof useI18n>['t']): string {
-  return kind === 'plugin' ? t('pluginsView.kind.plugins') : t('pluginsView.kind.skills');
 }
 
 function MarketEmptyState({
@@ -2793,121 +2174,36 @@ function PluginShareConfirmModal({
   const stagedPath = `plugin-source/${pluginShareSlug(sourceRecord.id)}`;
 
   return (
-    <Dialog
-      backdropClassName="plugin-details-modal-backdrop plugin-share-confirm"
-      className="plugin-details-modal plugin-share-confirm__panel"
-      includeChromeClassName={false}
-      ariaLabel={`${actionTitle} for ${sourceRecord.title}`}
-      onClose={pending ? undefined : onClose}
-      data-testid="plugin-share-confirm-modal"
+    <Modal
+      title={`${actionTitle} for ${sourceRecord.title}`}
+      description={actionDescription}
+      cancelLabel={t('common.cancel')}
+      confirmLabel={t('common.confirm')}
+      busy={pending}
+      onCancel={onClose}
+      onConfirm={onConfirm}
+      testId="plugin-share-confirm-modal"
+      confirmTestId="plugin-share-confirm-start"
     >
-      <header data-dialog-part="header" className="plugin-details-modal__head">
-        <div className="plugin-details-modal__head-titles">
-          <div className="plugin-details-modal__head-row">
-            <h2 data-dialog-part="title" className="plugin-details-modal__title">
-              {actionTitle}
-            </h2>
-            <TrustBadge trust="official" label={t('pluginsView.shareActionBadge')} />
-          </div>
-          <div className="plugin-details-modal__meta">
-            <span>{details.eyebrow}</span>
-            <span>· for {sourceRecord.title}</span>
-            {actionRecord ? <span>· v{actionRecord.version}</span> : null}
-          </div>
-        </div>
-        <button
-          data-dialog-part="close"
-          type="button"
-          className="plugin-details-modal__close"
-          onClick={onClose}
-          disabled={pending}
-          aria-label={t('pluginsView.shareCloseAria')}
-          title={t('common.close')}
-        >
-          <Icon name="close" size={18} />
-        </button>
-      </header>
-
-      <div data-dialog-part="body" className="plugin-details-modal__body">
-        <section className="plugin-details-modal__section">
-          <div className="plugin-details-modal__section-head">
-            <h3 className="plugin-details-modal__section-title">
-              {t('pluginsView.shareWhatStarts')}
-            </h3>
-          </div>
-          <p className="plugin-details-modal__description">{actionDescription}</p>
-          <ol className="plugin-share-confirm__steps">
-            {details.steps.map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ol>
-        </section>
-
-        <section className="plugin-details-modal__section">
-          <div className="plugin-details-modal__section-head">
-            <h3 className="plugin-details-modal__section-title">
-              {t('pluginsView.shareSourcePlugin')}
-            </h3>
-          </div>
-          <dl className="plugin-share-confirm__facts">
-            <div>
-              <dt>{t('pluginsView.shareFactPlugin')}</dt>
-              <dd>{sourceRecord.title}</dd>
-            </div>
-            <div>
-              <dt>{t('pluginsView.shareFactId')}</dt>
-              <dd>
-                <code>{sourceRecord.id}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>{t('pluginsView.shareFactCopiedTo')}</dt>
-              <dd>
-                <code>{stagedPath}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>{t('pluginsView.shareFactTrust')}</dt>
-              <dd>
-                <TrustBadge trust={sourceRecord.trust} />
-              </dd>
-            </div>
-          </dl>
-        </section>
-
+      <details className="plugin-share-confirm__details">
+        <summary>{t('pluginsView.shareWhatStarts')}</summary>
+        <ol className="plugin-share-confirm__steps">
+          {details.steps.map((step) => <li key={step}>{step}</li>)}
+        </ol>
+        <dl className="plugin-share-confirm__facts">
+          <div><dt>{t('pluginsView.shareFactPlugin')}</dt><dd>{sourceRecord.title}</dd></div>
+          <div><dt>{t('pluginsView.shareFactId')}</dt><dd><code>{sourceRecord.id}</code></dd></div>
+          <div><dt>{t('pluginsView.shareFactCopiedTo')}</dt><dd><code>{stagedPath}</code></dd></div>
+          <div><dt>{t('pluginsView.shareFactTrust')}</dt><dd><TrustBadge trust={sourceRecord.trust} /></dd></div>
+        </dl>
         {actionQuery ? (
-          <section className="plugin-details-modal__section">
-            <div className="plugin-details-modal__section-head">
-              <h3 className="plugin-details-modal__section-title">
-                {t('pluginsView.shareActionPrompt')}
-              </h3>
-            </div>
+          <section>
+            <h3>{t('pluginsView.shareActionPrompt')}</h3>
             <pre className="plugin-details-modal__query">{actionQuery}</pre>
           </section>
         ) : null}
-      </div>
-
-      <footer data-dialog-part="footer" className="plugin-details-modal__foot">
-        <button
-          type="button"
-          className="plugin-details-modal__secondary"
-          onClick={onClose}
-          disabled={pending}
-        >
-          {t('common.cancel')}
-        </button>
-        <button
-          type="button"
-          className="primary plugin-details-modal__primary"
-          onClick={onConfirm}
-          disabled={pending}
-          aria-busy={pending ? 'true' : undefined}
-          data-testid="plugin-share-confirm-start"
-        >
-          {pending ? t('pluginsView.shareStarting') : details.confirmLabel}
-        </button>
-      </footer>
-    </Dialog>
+      </details>
+    </Modal>
   );
 }
 
@@ -3015,7 +2311,6 @@ interface AvailablePluginVersion {
 function AvailablePluginsPanel({
   plugins,
   pendingKey,
-  onOpenDetails,
   onUseInstalled,
   onInstall,
   onSearchInput,
@@ -3024,7 +2319,6 @@ function AvailablePluginsPanel({
 }: {
   plugins: AvailableMarketplacePlugin[];
   pendingKey: string | null;
-  onOpenDetails: (plugin: AvailableMarketplacePlugin) => void;
   onUseInstalled: (record: InstalledPluginRecord) => void;
   onInstall: (plugin: AvailableMarketplacePlugin) => void;
   onSearchInput?: () => void;
@@ -3143,14 +2437,6 @@ function AvailablePluginsPanel({
                 <div className="plugins-view__row-actions">
                   <button
                     type="button"
-                    className="plugins-view__secondary"
-                    onClick={() => onOpenDetails(plugin)}
-                    data-testid={`plugins-available-details-${plugin.entry.name}`}
-                  >
-                    {t('homeHero.details')}
-                  </button>
-                  <button
-                    type="button"
                     className="primary plugins-view__primary"
                     onClick={() =>
                       installedRecord
@@ -3174,368 +2460,6 @@ function AvailablePluginsPanel({
       )}
     </section>
   );
-}
-
-function AvailablePluginDetailsModal({
-  plugin,
-  pending,
-  onClose,
-  onUseInstalled,
-  onInstall,
-}: {
-  plugin: AvailableMarketplacePlugin;
-  pending: boolean;
-  onClose: () => void;
-  onUseInstalled: (record: InstalledPluginRecord) => void;
-  onInstall: (plugin: AvailableMarketplacePlugin) => void;
-}) {
-  const { locale, t } = useI18n();
-  const versions = useMemo(() => availablePluginVersions(plugin.entry), [plugin.entry]);
-  const [selectedVersion, setSelectedVersion] = useState(
-    () => versions[0]?.version ?? plugin.entry.version ?? 'latest',
-  );
-  const [copiedInstall, setCopiedInstall] = useState(false);
-  const selectedVersionInfo =
-    versions.find((version) => version.version === selectedVersion) ?? versions[0] ?? null;
-  const title = availablePluginTitle(plugin.entry, locale);
-  const sourceName = plugin.marketplace.manifest.name ?? plugin.marketplace.url;
-  const publisher = plugin.entry.publisher;
-  const publisherLabel =
-    publisher?.id ?? publisher?.github ?? publisher?.url ?? null;
-  const tags = plugin.entry.tags ?? [];
-  const capabilitySummary = plugin.entry.capabilitiesSummary ?? [];
-  const permissions = plugin.entry.permissions ?? [];
-  const installCommand = buildAvailableInstallCommand(plugin.entry, selectedVersion);
-  const selectedRef = selectedVersionInfo?.ref ?? null;
-  const selectedIntegrity =
-    selectedVersionInfo?.integrity ?? selectedVersionInfo?.dist?.integrity ?? null;
-  const provenance = buildAvailablePluginProvenance({
-    plugin,
-    sourceName,
-    version: selectedVersionInfo,
-    t,
-  });
-  const installedRecord = plugin.installedRecord ?? null;
-
-  async function copyInstallCommand() {
-    const ok = await copyToClipboard(installCommand);
-    if (!ok) return;
-    setCopiedInstall(true);
-    window.setTimeout(() => setCopiedInstall(false), 1500);
-  }
-
-  function installSelectedVersion() {
-    if (installedRecord) {
-      onUseInstalled(installedRecord);
-      return;
-    }
-    onInstall({
-      ...plugin,
-      key: `${plugin.key}:${selectedVersion}`,
-      installSource: `${plugin.entry.name}${
-        selectedVersion && selectedVersion !== 'latest' ? `@${selectedVersion}` : ''
-      }`,
-      entry: selectedEntryForVersion(plugin.entry, selectedVersion),
-    });
-  }
-
-  const modal = (
-    <div data-dialog-backdrop=""
-      className="plugin-details-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="plugins-available-details-title"
-      data-testid="plugins-available-details-modal"
-    >
-      <div data-dialog-surface="standard" className="plugin-details-modal">
-        <header data-dialog-part="header" className="plugin-details-modal__head">
-          <div className="plugin-details-modal__head-titles">
-            <div className="plugin-details-modal__head-row">
-              <h2
-                data-dialog-part="title"
-                id="plugins-available-details-title"
-                className="plugin-details-modal__title"
-              >
-                {title}
-              </h2>
-              <TrustBadge trust={plugin.marketplace.trust} />
-            </div>
-            <div className="plugin-details-modal__meta">
-              <span>{plugin.entry.name}</span>
-              {selectedVersion ? <span>· v{selectedVersion}</span> : null}
-              <span>· {sourceName}</span>
-            </div>
-          </div>
-          <button
-            data-dialog-part="close"
-            type="button"
-            className="plugin-details-modal__close"
-            onClick={onClose}
-            disabled={pending}
-            aria-label="Close available plugin details"
-            title="Close"
-          >
-            <Icon name="close" size={18} />
-          </button>
-        </header>
-
-        <div data-dialog-part="body" className="plugin-details-modal__body">
-          <section className="plugin-details-modal__section">
-            <div className="plugin-details-modal__section-head">
-              <h3 className="plugin-details-modal__section-title">
-                {t('plugins.availableDetails.provenance')}
-              </h3>
-            </div>
-            <p
-              className="plugin-details-modal__provenance-line"
-              data-testid="plugins-available-provenance"
-            >
-              {provenance}
-            </p>
-          </section>
-
-          <section className="plugin-details-modal__section">
-            <div className="plugin-details-modal__section-head">
-              <h3 className="plugin-details-modal__section-title">{t('feedback.about')}</h3>
-            </div>
-            <p className="plugin-details-modal__description">
-              {availablePluginDescription(plugin.entry, locale) ?? 'No description provided.'}
-            </p>
-          </section>
-
-          {installedRecord ? (
-            <section className="plugin-details-modal__section">
-              <div className="plugin-details-modal__section-head">
-                <h3 className="plugin-details-modal__section-title">Installed</h3>
-              </div>
-              <p className="plugin-details-modal__section-hint">
-                This official catalog entry is bundled with HiDesign and is ready to use.
-              </p>
-            </section>
-          ) : (
-            <section className="plugin-details-modal__section">
-              <div className="plugin-details-modal__section-head">
-                <h3 className="plugin-details-modal__section-title">
-                  {t('plugins.availableDetails.install')}
-                </h3>
-              </div>
-              <div className="plugins-view__version-install">
-                <label data-dialog-field="" className="plugins-view__version-select">
-                  <span>{t('plugins.availableDetails.version')}</span>
-                  <select
-                    aria-label={t('plugins.availableDetails.pluginVersion')}
-                    value={selectedVersion}
-                    onChange={(event) => {
-                      setSelectedVersion(event.target.value);
-                      setCopiedInstall(false);
-                    }}
-                  >
-                    {versions.map((version) => (
-                      <option key={version.version} value={version.version} disabled={version.yanked}>
-                        {version.version}
-                        {version.deprecated
-                          ? t('plugins.availableDetails.versionDeprecatedSuffix')
-                          : ''}
-                        {version.yanked ? t('plugins.availableDetails.versionYankedSuffix') : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <div className="plugins-view__install-command">
-                  <code data-testid="plugins-available-install-command">{installCommand}</code>
-                  <button
-                    type="button"
-                    className="plugin-details-modal__chip-btn"
-                    onClick={() => void copyInstallCommand()}
-                  >
-                    <Icon name="copy" size={14} />
-                    {copiedInstall
-                      ? t('plugins.availableDetails.copied')
-                      : t('plugins.availableDetails.copyInstallCommand')}
-                  </button>
-                </div>
-              </div>
-              {selectedVersionInfo?.deprecated ? (
-                <p className="plugin-details-modal__section-hint">
-                  {t('plugins.availableDetails.deprecatedPrefix', {
-                    message:
-                      selectedVersionInfo.deprecated === true
-                        ? t('plugins.availableDetails.deprecatedFallback')
-                        : selectedVersionInfo.deprecated,
-                  })}
-                </p>
-              ) : null}
-              {selectedVersionInfo?.yanked ? (
-                <p className="plugin-details-modal__section-hint">
-                  {selectedVersionInfo.yankReason
-                    ? t('plugins.availableDetails.yankedWithReason', {
-                        reason: selectedVersionInfo.yankReason,
-                      })
-                    : t('plugins.availableDetails.yanked')}
-                </p>
-              ) : null}
-            </section>
-          )}
-
-          <section className="plugin-details-modal__section">
-            <div className="plugin-details-modal__section-head">
-              <h3 className="plugin-details-modal__section-title">{t('feedback.catalog')}</h3>
-            </div>
-            <dl className="plugin-details-modal__source">
-              <div>
-                <dt>{t('feedback.source')}</dt>
-                <dd>
-                  <code>{selectedVersionInfo?.source ?? plugin.entry.source}</code>
-                </dd>
-              </div>
-              {selectedRef ? (
-                <div>
-                  <dt>{t('plugins.availableDetails.ref')}</dt>
-                  <dd>
-                    <code>{selectedRef}</code>
-                  </dd>
-                </div>
-              ) : null}
-              {selectedIntegrity ? (
-                <div>
-                  <dt>{t('plugins.availableDetails.integrity')}</dt>
-                  <dd>
-                    <code>{selectedIntegrity}</code>
-                  </dd>
-                </div>
-              ) : null}
-              <div>
-                <dt>{t('feedback.catalog')}</dt>
-                <dd>{sourceName}</dd>
-              </div>
-              <div>
-                <dt>Catalog URL</dt>
-                <dd>
-                  <a href={plugin.marketplace.url} target="_blank" rel="noreferrer">
-                    {plugin.marketplace.url}
-                  </a>
-                </dd>
-              </div>
-              {plugin.entry.license ? (
-                <div>
-                  <dt>License</dt>
-                  <dd>{plugin.entry.license}</dd>
-                </div>
-              ) : null}
-              {publisherLabel ? (
-                <div>
-                  <dt>Publisher</dt>
-                  <dd>
-                    {publisher?.url ? (
-                      <a href={publisher.url} target="_blank" rel="noreferrer">
-                        {publisherLabel}
-                      </a>
-                    ) : (
-                      publisherLabel
-                    )}
-                  </dd>
-                </div>
-              ) : null}
-              {plugin.entry.homepage ? (
-                <div>
-                  <dt>Homepage</dt>
-                  <dd>
-                    <a href={plugin.entry.homepage} target="_blank" rel="noreferrer">
-                      {plugin.entry.homepage}
-                    </a>
-                  </dd>
-                </div>
-              ) : null}
-            </dl>
-          </section>
-
-          {permissions.length > 0 || tags.length > 0 || capabilitySummary.length > 0 ? (
-            <section className="plugin-details-modal__section">
-              <div className="plugin-details-modal__section-head">
-                <h3 className="plugin-details-modal__section-title">Metadata</h3>
-              </div>
-              <div className="plugin-details-modal__context">
-                {permissions.length > 0 ? (
-                  <div className="plugin-details-modal__ctx-group">
-                    <div className="plugin-details-modal__ctx-label">
-                      {t('plugins.availableDetails.permissions')}
-                    </div>
-                    <div className="plugin-details-modal__chips">
-                      {permissions.map((permission) => (
-                        <span
-                          key={permission}
-                          className="plugin-details-modal__chip plugin-details-modal__chip--mono"
-                        >
-                          {permission}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-                {tags.length > 0 ? (
-                  <div className="plugin-details-modal__ctx-group">
-                    <div className="plugin-details-modal__ctx-label">Tags</div>
-                    <div className="plugin-details-modal__chips">
-                      {tags.map((tag) => (
-                        <span key={tag} className="plugin-details-modal__chip">
-                          {tag}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-                {capabilitySummary.length > 0 ? (
-                  <div className="plugin-details-modal__ctx-group">
-                    <div className="plugin-details-modal__ctx-label">
-                      {t('plugins.availableDetails.capabilitySummary')}
-                    </div>
-                    <div className="plugin-details-modal__chips">
-                      {capabilitySummary.map((capability) => (
-                        <span
-                          key={capability}
-                          className="plugin-details-modal__chip plugin-details-modal__chip--mono"
-                        >
-                          {capability}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            </section>
-          ) : null}
-        </div>
-
-        <footer data-dialog-part="footer" className="plugin-details-modal__foot">
-          <button
-            type="button"
-            className="plugin-details-modal__secondary"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Close
-          </button>
-          <button
-            type="button"
-            className="primary plugin-details-modal__primary"
-            onClick={installSelectedVersion}
-            disabled={pending}
-            aria-busy={pending ? 'true' : undefined}
-            data-testid={`plugins-available-details-install-${plugin.entry.name}`}
-          >
-            {installedRecord
-              ? t('pluginCard.use')
-              : pending
-                ? t('pluginsView.installing')
-                : t('pluginsView.install')}
-          </button>
-        </footer>
-      </div>
-    </div>
-  );
-
-  if (typeof document === 'undefined') return modal;
-  return createPortal(modal, document.body);
 }
 
 function SourcesPanel({
@@ -3671,306 +2595,6 @@ function SourcesPanel({
   );
 }
 
-type ImportKind = 'github' | 'zip' | 'folder';
-
-function PluginImportModal({
-  onClose,
-  onInstallSource,
-  onUploadZip,
-  onUploadFolder,
-}: {
-  onClose: () => void;
-  onInstallSource: (source: string) => Promise<PluginInstallOutcome>;
-  onUploadZip: (file: File) => Promise<PluginInstallOutcome>;
-  onUploadFolder: (files: File[]) => Promise<PluginInstallOutcome>;
-}) {
-  const analytics = useAnalytics();
-  const importModalViewFiredRef = useRef(false);
-  useEffect(() => {
-    if (importModalViewFiredRef.current) return;
-    importModalViewFiredRef.current = true;
-    trackPluginImportModalSurfaceView(analytics.track, {
-      page_name: 'plugins',
-      area: 'import_modal',
-    });
-  }, [analytics.track]);
-  const [kind, setKind] = useState<ImportKind>('github');
-  const [source, setSource] = useState('');
-  const [zipFile, setZipFile] = useState<File | null>(null);
-  const [folderFiles, setFolderFiles] = useState<File[]>([]);
-  const [working, setWorking] = useState(false);
-
-  function selectKind(next: ImportKind) {
-    trackPluginImportModalClick(analytics.track, {
-      page_name: 'plugins',
-      area: 'import_modal',
-      element: 'source_tab',
-      import_source: next,
-    });
-    setKind(next);
-  }
-
-  async function runImport() {
-    trackPluginImportModalClick(analytics.track, {
-      page_name: 'plugins',
-      area: 'import_modal',
-      element: 'import',
-      import_source: kind,
-    });
-    setWorking(true);
-    try {
-      let outcome: PluginInstallOutcome | null = null;
-      if (kind === 'github') {
-        const trimmed = source.trim();
-        if (trimmed) outcome = await onInstallSource(trimmed);
-      } else if (kind === 'zip' && zipFile) {
-        outcome = await onUploadZip(zipFile);
-      } else if (kind === 'folder' && folderFiles.length > 0) {
-        outcome = await onUploadFolder(folderFiles);
-      }
-      if (outcome) {
-        trackPluginImportResult(analytics.track, {
-          page_name: 'plugins',
-          area: 'import_modal',
-          import_source: kind,
-          result: outcome.ok ? 'success' : 'failed',
-          ...(outcome.ok ? {} : {
-            error_code: resourceActionAnalyticsErrorCode(outcome, 'install_failed'),
-          }),
-        });
-      }
-    } finally {
-      setWorking(false);
-    }
-  }
-
-  const canSubmit =
-    (kind === 'github' && source.trim().length > 0) ||
-    (kind === 'zip' && zipFile !== null) ||
-    (kind === 'folder' && folderFiles.length > 0);
-
-  return (
-    <div data-dialog-backdrop="" className="plugins-import-modal__backdrop" role="presentation">
-      <section
-        data-dialog-surface="standard"
-        className="plugins-import-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="plugins-import-title"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <header data-dialog-part="header" className="plugins-import-modal__head">
-          <div>
-            <p data-dialog-part="description" className="plugins-view__kicker">
-              User plugins
-            </p>
-            <h2 data-dialog-part="title" id="plugins-import-title">
-              Import a plugin
-            </h2>
-          </div>
-          <button
-            data-dialog-part="close"
-            type="button"
-            className="plugins-import-modal__close"
-            onClick={onClose}
-            aria-label="Close import dialog"
-          >
-            <Icon name="close" size={16} />
-          </button>
-        </header>
-
-        <nav
-          data-dialog-part="toolbar"
-          className="plugins-import-modal__tabs"
-          aria-label="Import source"
-        >
-          <ImportChoice
-            active={kind === 'github'}
-            icon="github"
-            title="From GitHub"
-            body="Install github:owner/repo paths."
-            onClick={() => selectKind('github')}
-          />
-          <ImportChoice
-            active={kind === 'zip'}
-            icon="upload"
-            title="Upload zip"
-            body="Upload a plugin archive."
-            onClick={() => selectKind('zip')}
-          />
-          <ImportChoice
-            active={kind === 'folder'}
-            icon="folder"
-            title="Upload folder"
-            body="Upload a plugin directory."
-            onClick={() => selectKind('folder')}
-          />
-        </nav>
-
-        <div data-dialog-part="body" className="plugins-import-modal__body">
-          {kind === 'github' ? (
-            <div className="plugins-view__install-card">
-              <label htmlFor="plugin-source">GitHub, archive, or marketplace source</label>
-              <div className="plugins-view__source-row">
-                <input
-                  id="plugin-source"
-                  value={source}
-                  onChange={(event) => setSource(event.target.value)}
-                  placeholder="github:owner/repo@main/plugins/my-plugin"
-                  disabled={working}
-                />
-                <button
-                  type="button"
-                  className="primary plugins-view__primary"
-                  onClick={runImport}
-                  disabled={working || !canSubmit}
-                >
-                  {working ? 'Importing…' : 'Import'}
-                </button>
-              </div>
-              <div className="plugins-view__source-help">
-                Supports <code>github:owner/repo[@ref][/subpath]</code>, HTTPS <code>.tar.gz</code>/
-                <code>.tgz</code> archives, or marketplace plugin names.
-              </div>
-            </div>
-          ) : null}
-
-          {kind === 'zip' ? (
-            <FileImportPanel
-              title="Upload zip"
-              body="Choose a .zip archive containing open-design.json, SKILL.md, or .claude-plugin/plugin.json."
-              accept=".zip,application/zip"
-              working={working}
-              fileLabel={zipFile?.name ?? 'No zip selected'}
-              onChange={(files) => setZipFile(files[0] ?? null)}
-              onImport={runImport}
-              canSubmit={canSubmit}
-            />
-          ) : null}
-
-          {kind === 'folder' ? (
-            <FileImportPanel
-              title="Upload folder"
-              body="Choose a plugin folder. Relative paths are preserved and installed into your user plugin registry."
-              working={working}
-              fileLabel={
-                folderFiles.length > 0
-                  ? `${folderFiles.length} file${folderFiles.length === 1 ? '' : 's'} selected`
-                  : 'No folder selected'
-              }
-              folder
-              onChange={setFolderFiles}
-              onImport={runImport}
-              canSubmit={canSubmit}
-            />
-          ) : null}
-        </div>
-
-        <footer data-dialog-part="footer" className="plugins-import-modal__foot">
-          <p>
-            Imported plugins are user plugins and are stored separately from bundled official plugins.
-          </p>
-          <button
-            type="button"
-            className="plugins-view__secondary"
-            onClick={() => {
-              trackPluginImportModalClick(analytics.track, {
-                page_name: 'plugins',
-                area: 'import_modal',
-                element: 'cancel',
-              });
-              onClose();
-            }}
-          >
-            Cancel
-          </button>
-        </footer>
-      </section>
-    </div>
-  );
-}
-
-function ImportChoice({
-  active,
-  icon,
-  title,
-  body,
-  onClick,
-}: {
-  active: boolean;
-  icon: 'github' | 'upload' | 'folder';
-  title: string;
-  body: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={`plugins-import-modal__choice${active ? ' is-active' : ''}`}
-      onClick={onClick}
-    >
-      <span className="plugins-import-modal__choice-icon" aria-hidden>
-        <Icon name={icon} size={16} />
-      </span>
-      <span className="plugins-import-modal__choice-copy">
-        <span>{title}</span>
-        <span>{body}</span>
-      </span>
-    </button>
-  );
-}
-
-function FileImportPanel({
-  title,
-  body,
-  accept,
-  working,
-  fileLabel,
-  folder,
-  canSubmit,
-  onChange,
-  onImport,
-}: {
-  title: string;
-  body: string;
-  accept?: string;
-  working: boolean;
-  fileLabel: string;
-  folder?: boolean;
-  canSubmit: boolean;
-  onChange: (files: File[]) => void;
-  onImport: () => void;
-}) {
-  return (
-    <section className="plugins-view__install-card">
-      <div>
-        <h3>{title}</h3>
-        <p>{body}</p>
-      </div>
-      <label className="plugins-import-modal__file">
-        <input
-          type="file"
-          data-testid={folder ? 'plugins-folder-input' : 'plugins-zip-input'}
-          {...(accept ? { accept } : {})}
-          {...(folder ? { webkitdirectory: '', directory: '' } : {})}
-          multiple={folder}
-          disabled={working}
-          onChange={(event) => onChange(Array.from(event.currentTarget.files ?? []))}
-        />
-        <span>{fileLabel}</span>
-      </label>
-      <button
-        type="button"
-        className="primary plugins-view__primary"
-        onClick={onImport}
-        disabled={working || !canSubmit}
-      >
-        {working ? 'Importing…' : 'Import'}
-      </button>
-    </section>
-  );
-}
-
 function buildAvailablePlugins(
   marketplaces: PluginMarketplace[],
   installed: InstalledPluginRecord[],
@@ -4070,75 +2694,6 @@ function availablePluginVersions(entry: PluginMarketplaceEntry): AvailablePlugin
     });
   }
   return Array.from(byVersion.values());
-}
-
-function selectedEntryForVersion(
-  entry: PluginMarketplaceEntry,
-  version: string,
-): PluginMarketplaceEntry {
-  const selected = availablePluginVersions(entry).find((item) => item.version === version);
-  const {
-    ref: _ref,
-    dist: _dist,
-    integrity: _integrity,
-    manifestDigest: _manifestDigest,
-    deprecated: _deprecated,
-    yanked: _yanked,
-    yankedAt: _yankedAt,
-    yankReason: _yankReason,
-    ...entryBase
-  } = entry;
-  return {
-    ...entryBase,
-    version,
-    source: selected?.source ?? entry.source,
-    ...(selected?.ref ? { ref: selected.ref } : {}),
-    ...(selected?.dist ? { dist: selected.dist } : {}),
-    ...(selected?.integrity ? { integrity: selected.integrity } : {}),
-    ...(selected?.manifestDigest ? { manifestDigest: selected.manifestDigest } : {}),
-    ...(selected?.deprecated !== undefined ? { deprecated: selected.deprecated } : {}),
-    ...(selected?.yanked !== undefined ? { yanked: selected.yanked } : {}),
-    ...(selected?.yankedAt ? { yankedAt: selected.yankedAt } : {}),
-    ...(selected?.yankReason ? { yankReason: selected.yankReason } : {}),
-  };
-}
-
-function buildAvailableInstallCommand(
-  entry: PluginMarketplaceEntry,
-  version: string,
-): string {
-  const suffix = version && version !== 'latest' ? `@${version}` : '';
-  return `od plugin install ${entry.name}${suffix}`;
-}
-
-function buildAvailablePluginProvenance({
-  plugin,
-  sourceName,
-  version,
-  t,
-}: {
-  plugin: AvailableMarketplacePlugin;
-  sourceName: string;
-  version: AvailablePluginVersion | null;
-  t: ReturnType<typeof useI18n>['t'];
-}): string {
-  const source = version?.source ?? plugin.entry.source;
-  const ref = version?.ref ?? null;
-  const integrity = version?.integrity ?? version?.dist?.integrity ?? null;
-  const resolved = ref ? `${source}@${ref}` : source;
-  if (integrity) {
-    return t('plugins.availableDetails.provenanceLineWithIntegrity', {
-      source: sourceName,
-      trust: plugin.marketplace.trust,
-      resolved,
-      integrity,
-    });
-  }
-  return t('plugins.availableDetails.provenanceLine', {
-    source: sourceName,
-    trust: plugin.marketplace.trust,
-    resolved,
-  });
 }
 
 interface AvailableSourceOption {
@@ -4400,7 +2955,7 @@ function TeamPanel({
       <div className="plugins-view__row-actions">
         {shared ? (
           <span className="plugins-view__shared-badge">
-            <Icon name="check" size={13} /> {t('pluginsView.tab.team')}
+            <Icon name="check" size={14} /> {t('pluginsView.tab.team')}
           </span>
         ) : (
           <button

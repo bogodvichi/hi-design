@@ -157,23 +157,79 @@ test.beforeEach(async ({ page }) => {
   await applyStandardMocks(page);
 });
 
-test('[P2] starting an overview review opens the form inside the viewport', async ({ page }) => {
+test('[P2] opens the overview review and manuscript update inside the viewport', async ({ page }) => {
   await wireWorkspaceMocks(page, TEAM_OWNER, [PERSONAL, TEAM_OWNER]);
   await pinWindowWorkspace(page, TEAM_OWNER);
   await page.route(`**/api/hdw/api/workspaces/${TEAM_OWNER.workspaceId}/overview`, route => route.fulfill({
     json: { revision: 0, items: [], sources: [], folderSequence: 0, role: TEAM_OWNER.role, canEdit: true },
   }));
+  let overviewReviewId: string | null = null;
+  await page.route(`**/api/hik/uedro/workspaces/${TEAM_OWNER.workspaceId}/overview-review`, route => route.fulfill({
+    json: { uedroReviewId: overviewReviewId },
+  }));
+  await page.route('**/api/hik/uedro/reviewOne?reviewId=original-review', route => route.fulfill({
+    json: { ok: true, data: { reviewId: 'original-review', reviewName: 'Existing overview', reviewType: 12, endStatus: 0 } },
+  }));
+  await page.route('**/api/hik/uedro/reviewRepeat?reviewId=original-review', route => route.fulfill({
+    json: { ok: true, data: { manuscriptId: 'manuscript', content: 'Original review note' } },
+  }));
+  await page.route('**/api/hik/uedro/subProcess', route => route.fulfill({
+    json: { ok: true, data: { list: [{ manuscriptId: 'manuscript', version: 1 }] } },
+  }));
+  await page.route('**/api/hik/uedro/reUploadConfirm', route => route.fulfill({
+    json: { ok: true, data: { reviewId: 'original-review', manuscriptId: 'next-manuscript', latestVersionVerified: true } },
+  }));
   await page.setViewportSize({ width: 1100, height: 650 });
   await page.goto(`/team/${TEAM_OWNER.workspaceId}/deliverables`);
-  await page.getByRole('button', { name: 'Start review', exact: true }).click();
+  const opener = page.getByRole('button', { name: 'Start review', exact: true });
+  await opener.click();
 
   const review = page.getByRole('dialog', { name: '发起评审' });
   await expect(review.locator('..')).toHaveCSS('position', 'fixed');
   await expect(review.getByRole('heading')).toBeInViewport();
+  await expect(review.getByRole('button', { name: '确定', exact: true })).toBeEnabled();
+  await expect(review.getByRole('radio', { name: '新建评审' })).toBeChecked();
+  await expect(review.getByRole('radio', { name: '更新评审稿' })).toBeDisabled();
+  await expect(review.getByRole('radio', { name: '更新评审信息' })).toBeDisabled();
   const close = review.getByRole('button', { name: '关闭' });
   await expect(close).toBeInViewport();
   await close.click();
   await expect(review).toBeHidden();
+
+  overviewReviewId = 'original-review';
+  await opener.click();
+  await expect(review.getByRole('radio', { name: '更新评审稿' })).toBeChecked();
+  await expect(review.getByRole('heading')).toBeInViewport();
+  await expect(review.getByRole('combobox', { name: 'Select the original review' })).toHaveCount(0);
+  await expect(review.getByRole('button', { name: '确定', exact: true })).toBeEnabled();
+  await review.getByRole('radio', { name: '更新评审信息' }).check();
+  await expect(review.getByPlaceholder('请输入备注')).toHaveValue('Original review note');
+  await expect(review.getByRole('button', { name: '确定', exact: true })).toBeInViewport();
+  await review.getByRole('radio', { name: '更新评审稿' }).check();
+  const confirmation = page.waitForRequest(request => request.url().endsWith('/api/hik/uedro/reUploadConfirm'));
+  await review.getByRole('button', { name: '确定', exact: true }).click();
+  const request = await confirmation;
+  expect(request.method()).toBe('POST');
+  expect(request.postDataJSON()).toMatchObject({ overviewWorkspaceId: TEAM_OWNER.workspaceId, reviewId: 'original-review' });
+  await expect(review).toBeHidden();
+  await expect(opener).toBeFocused();
+  const successToast = page.locator('[data-toast-viewport] .od-toast.tone-success')
+    .filter({ hasText: 'Review manuscript updated.' });
+  await expect(successToast).toHaveCSS('border-radius', '999px');
+  await expect(successToast).toHaveCSS('background-color', 'color(srgb 0.884706 0.950039 0.902824)');
+
+  await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+  const header = page.locator('[data-preview-header]');
+  const tooltip = page.getByRole('tooltip');
+  for (const label of ['Start review', 'Share', 'Exit fullscreen']) {
+    await header.getByRole('button', { name: label, exact: true }).hover();
+    await expect(tooltip).toHaveText(label);
+    await expect(tooltip).toBeInViewport();
+  }
+  await expect(tooltip).toHaveCSS('border-radius', '4px');
+  await expect(tooltip).toHaveCSS('backdrop-filter', 'blur(40px) saturate(1.6)');
+  await header.getByRole('button', { name: 'Exit fullscreen', exact: true }).click();
+  await expect(header).toBeHidden();
 });
 
 test('[P1] team navigation fits the window and long team pages scroll as a whole', async ({ page }) => {
@@ -230,8 +286,8 @@ test('[P1] team navigation fits the window and long team pages scroll as a whole
   })).toBeLessThan(1);
   const row = tree.getByText('Scroll Team 28', { exact: true }).locator('../..');
   await row.hover();
-  await row.getByRole('button', { name: 'add folder', exact: true }).click({ trial: true });
-  await expect.poll(() => row.getByRole('button', { name: 'delete', exact: true }).evaluate(button => {
+  await row.getByRole('button', { name: 'New folder', exact: true }).click({ trial: true });
+  await expect.poll(() => row.getByRole('button', { name: 'Delete', exact: true }).evaluate(button => {
     const tree = button.closest('[data-testid=team-tree-section]')!.firstElementChild!;
     const rect = tree.getBoundingClientRect();
     return button.getBoundingClientRect().right <= rect.left + tree.clientLeft + tree.clientWidth;
@@ -250,6 +306,53 @@ test('[P1] team navigation fits the window and long team pages scroll as a whole
     await expect.poll(() => main.evaluate(e => e.getBoundingClientRect().bottom)).toBeLessThanOrEqual(480);
     await expect.poll(() => tree.evaluate(e => e.scrollHeight > e.clientHeight)).toBe(true);
   }
+});
+
+test('[P1] project rows show press feedback, toggle folders and expose action tooltips', async ({ page }) => {
+  await wireWorkspaceMocks(page, TEAM_OWNER, [PERSONAL, TEAM_OWNER]);
+  await pinWindowWorkspace(page, TEAM_OWNER);
+  await page.route('**/api/hdw/api/folder/list?**', route => route.fulfill({
+    json: { code: 0, data: { folders: [{ id: 'atlas-folder', name: 'Atlas folder' }] } },
+  }));
+  await page.goto('/');
+  await ensureRailOpen(page);
+
+  const tree = page.getByTestId('entry-nav-directory-scroll');
+  const project = tree.getByText(TEAM_OWNER.workspaceName, { exact: true });
+  const label = tree.getByRole('button', { name: TEAM_OWNER.workspaceName, exact: true });
+  const folder = tree.getByText('Atlas folder', { exact: true });
+  await expect(label).toHaveAttribute('aria-expanded', 'false');
+  await project.hover();
+  await page.mouse.down();
+  await expect(label.locator('..')).toHaveCSS('transform', 'matrix(0.97, 0, 0, 0.97, 0, 0)');
+  await page.mouse.up();
+  await expect(page).toHaveURL(new RegExp(`/team/${TEAM_OWNER.workspaceId}/?$`));
+  await expect(label.locator('..')).toHaveCSS('transform', 'none');
+  await expect(folder).toBeVisible();
+  await project.click();
+  await expect(label).toHaveAttribute('aria-expanded', 'false');
+  await expect(folder).toBeHidden();
+  await label.getByRole('button', { name: /expand/i }).click();
+  await expect(folder).toBeVisible();
+
+  await tree.getByRole('button', { name: 'New folder', exact: true }).hover();
+  await expect(page.getByRole('tooltip')).toHaveText('New folder');
+  await tree.getByRole('button', { name: 'Delete', exact: true }).hover();
+  await expect(page.getByRole('tooltip')).toHaveText('Delete');
+
+  await folder.hover();
+  await page.mouse.down();
+  await expect(folder.locator('..')).toHaveCSS('transform', 'matrix(0.97, 0, 0, 0.97, 0, 0)');
+  await page.mouse.up();
+  await expect(page).toHaveURL(new RegExp(`/team/${TEAM_OWNER.workspaceId}/folder/atlas-folder/?$`));
+  await expect(folder.locator('..')).toHaveCSS('transform', 'none');
+
+  const createProject = page.getByTestId('team-tree-section').getByRole('button', { name: 'Create project', exact: true });
+  await createProject.hover();
+  await page.mouse.down();
+  await expect(createProject).toHaveCSS('transform', 'matrix(0.97, 0, 0, 0.97, 0, 0)');
+  await page.mouse.up();
+  await expect(page.getByRole('dialog', { name: 'Create project' })).toBeVisible();
 });
 
 test('[P1] short team lists do not overflow when the last row is hovered or selected', async ({ page }, testInfo) => {
@@ -272,6 +375,7 @@ test('[P1] short team lists do not overflow when the last row is hovered or sele
   const section = page.getByTestId('team-tree-section');
   const tree = section.locator('> div').filter({ has: page.getByText('Fit Team 4', { exact: true }) });
   const last = tree.getByText('Fit Team 4', { exact: true }).locator('..');
+  const folder = tree.getByText('Last folder', { exact: true });
   await expect(last).toBeVisible();
   const measurements = () => tree.evaluate(element => {
     const group = element.closest('.entry-nav-rail__group')!;
@@ -309,14 +413,13 @@ test('[P1] short team lists do not overflow when the last row is hovered or sele
   })).toBe(true);
   await last.click();
   await expect(last.locator('..')).toHaveClass(/isActiveRow/);
+  await expect(folder).toBeVisible();
   await fits();
   await last.focus();
   await fits();
   await last.hover();
-  await last.getByRole('button', { name: /expand/i }).click();
-  await expect(tree.getByText('Last folder', { exact: true })).toBeVisible();
   await fits();
-  await tree.getByText('Last folder', { exact: true }).click();
+  await folder.click();
   await fits();
   await page.setViewportSize({ width: 1100, height: 700 });
   await fits();

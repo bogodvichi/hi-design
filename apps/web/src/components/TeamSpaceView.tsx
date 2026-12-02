@@ -1,22 +1,18 @@
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
-import { useId, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
   Button,
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogFooter,
-  DialogTitle,
+
 } from '@open-design/components';
 import type { CollabMemberRole, TeamProject, WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
 import { navigate } from '../router';
-import { createPortal } from 'react-dom';
 import { getStoredUsername } from '../auth/auth';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { getTeamMemberId } from '../utils/deterministicId';
 import { Icon, type IconName } from './Icon';
+import { Modal } from './Modal';
 import { RemixIcon } from './RemixIcon';
 import { CenteredLoader } from './Loading';
 import { useT } from '../i18n';
@@ -33,6 +29,7 @@ import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDi
 import { RecentProjectsStrip } from './RecentProjectsStrip';
 import { WorkspaceOverviewPanel } from './WorkspaceOverviewPanel';
 import { WorkspaceOverviewShare } from './WorkspaceOverviewShare';
+import { PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
 import { ReviewAddModal } from './ReviewAddModal';
 import { WorkspaceLibraryPanel } from './WorkspaceLibraryPanel';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
@@ -48,6 +45,7 @@ import { projectCardCoverUrl, useProjectCoverRefresh } from '../lib/project-cove
 import type { DesignSystemSummary, Project } from '../types';
 import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
 import { projectCollectionTitleHint } from './project-collection-context';
+import previewHeaderStyles from './FileViewerPresentHeader.module.css';
 import styles from './TeamSpaceView.module.css';
 
 type TeamTab = 'projects' | 'library' | 'deliverables' | 'members';
@@ -143,9 +141,11 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const [libraryActionsEl, setLibraryActionsEl] = useState<HTMLDivElement | null>(null);
   const [libraryControlsEl, setLibraryControlsEl] = useState<HTMLDivElement | null>(null);
   const [overviewCommentActionsEl, setOverviewCommentActionsEl] = useState<HTMLDivElement | null>(null);
+  const [fullscreenCommentActionsEl, setFullscreenCommentActionsEl] = useState<HTMLDivElement | null>(null);
   const libraryHeaderRef = useRef<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
   const [reviewWorkspaceId, setReviewWorkspaceId] = useState<string | null>(null);
+  const overviewReviewTrigger = useRef<HTMLButtonElement>(null);
   const [overviewActor, setOverviewActor] = useState<{ teamId: string; role: CollabMemberRole } | null>(null);
   const [workspaceDirectoryItems, setWorkspaceDirectoryItems] = useState<WorkspaceDirectoryItem[]>([]);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
@@ -243,7 +243,8 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   // React class and action label in step when the user leaves fullscreen.
   useEffect(() => {
     const onFullscreenChange = () => {
-      setDeliverablesFullscreen(document.fullscreenElement === deliverablesPanelRef.current);
+      const panel = deliverablesPanelRef.current;
+      setDeliverablesFullscreen(panel !== null && document.fullscreenElement === panel);
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
@@ -455,10 +456,10 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const overviewRole = overviewActor?.teamId === teamId ? overviewActor?.role
     : teamWorkspaceContext?.workspaceId === teamId ? teamWorkspaceContext?.role : undefined;
   const canReviewOverview = overviewRole === 'owner' || overviewRole === 'admin';
-  const deliverablesFullscreenLabel = deliverablesFullscreen
-    ? t('common.exitFullscreen')
-    : t('common.fullscreen');
-
+  function closeOverviewReview() {
+    setReviewWorkspaceId(null);
+    requestAnimationFrame(() => overviewReviewTrigger.current?.focus());
+  }
   function toggleDeliverablesFullscreen() {
     const target = deliverablesPanelRef.current;
     if (!target) return;
@@ -491,9 +492,25 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
     );
   }
 
+  const scrollsBelowHeader = activeTab === 'projects' || activeTab === 'members';
+  const layoutClass = activeTab === 'deliverables' ? styles.overviewView : scrollsBelowHeader ? styles.scrollView : '';
+  const overviewReviewLabel = t('fileViewer.startReview');
+  const overviewReviewAction = (
+    <Button ref={overviewReviewTrigger} variant="ghost" size="icon"
+      className={deliverablesFullscreen ? `${previewHeaderStyles.icon} od-tooltip` : 'od-tooltip'}
+      aria-label={overviewReviewLabel} title={overviewReviewLabel}
+      data-tooltip={overviewReviewLabel} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
+      onClick={() => {
+        if (canReviewOverview && teamId) setReviewWorkspaceId(teamId);
+        else notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' });
+      }}>
+      <RemixIcon name="draft-line" size={16} />
+    </Button>
+  );
+
   return (
-    <section className={activeTab === 'deliverables' ? `${styles.view} ${styles.overviewView}` : styles.view} aria-labelledby="team-space-title">
-     <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : styles.headerGroup}>
+    <section className={`${styles.view} ${layoutClass}`} aria-labelledby="team-space-title">
+     <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : scrollsBelowHeader ? styles.scrollHeader : styles.headerGroup}>
      <header className={styles.header}>
        <div className={styles.titleBlock}>
           <h1 id="team-space-title" className={styles.title} title={title}>{title}</h1>
@@ -518,7 +535,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
                  aria-label={t('teamSpace.copyProjectNumber')}
                  title={t('teamSpace.copyProjectNumber')}
                >
-                 <Icon name="copy" size={13} aria-hidden />
+                 <Icon name="copy" size={14} aria-hidden />
                </button>
              </span>
            ) : null}
@@ -597,38 +614,31 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
           ))}
         </div>
         {activeTab === 'library' ? <div ref={setLibraryControlsEl} className={styles.typeTabsActions} /> : null}
-        {activeTab === 'deliverables' ? (
+        {activeTab === 'deliverables' && !deliverablesFullscreen ? (
           <div className={styles.typeTabsActions}>
             <div ref={setOverviewCommentActionsEl} />
-            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
-              onClick={() => {
-                if (canReviewOverview && teamId) setReviewWorkspaceId(teamId);
-                else notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' });
-              }}><RemixIcon name="draft-line" size={16} /></Button>
-            {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
-              key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}
-              onClose={() => setReviewWorkspaceId(null)} />}
+            {overviewReviewAction}
             {teamId && active && <WorkspaceOverviewShare key={teamId} workspaceId={teamId} workspaceName={title} role={overviewRole} />}
             <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
             <Button
               variant="ghost"
               size="icon"
               className="od-tooltip"
-              aria-label={deliverablesFullscreenLabel}
-              title={deliverablesFullscreenLabel}
-              data-tooltip={deliverablesFullscreenLabel}
+              aria-label={t('common.fullscreen')}
+              title={t('common.fullscreen')}
+              data-tooltip={t('common.fullscreen')}
               data-tooltip-placement="bottom"
-              aria-pressed={deliverablesFullscreen}
+              aria-pressed={false}
               onClick={toggleDeliverablesFullscreen}
             >
-              <Icon name={deliverablesFullscreen ? 'minimize' : 'maximize'} size={16} aria-hidden />
+              <Icon name="maximize" size={16} aria-hidden />
             </Button>
           </div>
         ) : null}
       </div>
 
      </div>
-      <div className={styles.content} role="tabpanel">
+      <div key={scrollsBelowHeader ? activeTab : undefined} className={styles.content} role="tabpanel" data-entry-scroll-content={scrollsBelowHeader ? '' : undefined} tabIndex={scrollsBelowHeader ? 0 : undefined}>
         {activeTab === 'projects' ? (
           <ProjectsPanel controlsPortalTarget={typeTabsEl} teamId={teamId} workspaceName={title} workspaceContext={teamWorkspaceContext} operator={operator} showCreateGroup={showCreateGroup} onShowCreateGroupChange={setShowCreateGroup} designSystems={designSystems} onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
         ) : null}
@@ -641,12 +651,26 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
               ? `${styles.deliverablesSurface} ${styles.deliverablesSurfaceFullscreen}`
               : styles.deliverablesSurface}
           >
+            {deliverablesFullscreen ? <PreviewHeader title={title} showAvatar={false}>
+              <div ref={setFullscreenCommentActionsEl} />
+              {overviewReviewAction}
+              {teamId && active ? <WorkspaceOverviewShare workspaceId={teamId} workspaceName={title}
+                role={overviewRole} portalHost={deliverablesPanelRef.current} /> : null}
+              <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
+              <PreviewHeaderButton icon="minimize" label={t('common.exitFullscreen')} className="od-tooltip"
+                data-tooltip={t('common.exitFullscreen')} data-tooltip-placement="bottom" onClick={toggleDeliverablesFullscreen} />
+            </PreviewHeader> : null}
+            {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
+              key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}
+              portalHost={deliverablesFullscreen ? deliverablesPanelRef.current : null}
+              onClose={closeOverviewReview} />}
             {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} workspaceKind={teamWorkspaceContext?.workspaceKind} workspaceContext={teamWorkspaceContext} active={active}
-              commentActionsTarget={deliverablesFullscreen ? null : overviewCommentActionsEl}
+              fullscreen={deliverablesFullscreen}
+              commentActionsTarget={deliverablesFullscreen ? fullscreenCommentActionsEl : overviewCommentActionsEl}
               onRole={role => setOverviewActor(current => current?.teamId === teamId && current.role === role ? current : { teamId, role })}
               onOpenSource={(taskId, name, file) => {
                 if (!teamWorkspaceContext || teamWorkspaceContext.workspaceId !== teamId) return;
-                void onOpenProject?.(taskId, file, {
+                return onOpenProject?.(taskId, file, {
                   name, workspaceId: teamId, workspaceMemberId: teamWorkspaceContext.workspaceMemberId,
                   authoritative: true, workspaceContext: teamWorkspaceContext,
                 });
@@ -659,18 +683,6 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
                     {t('teamSpace.fullscreenEscHint')}
                   </div>
                 ) : null}
-                <div data-preview-overlay-toolbar="">
-                  <button
-                    type="button"
-                    className={styles.fullscreenExitButton}
-                    data-preview-overlay-button=""
-                    onClick={toggleDeliverablesFullscreen}
-                    title={t('common.exitFullscreen')}
-                    aria-label={t('common.exitFullscreen')}
-                  >
-                    <Icon name="close" size={14} />
-                  </button>
-                </div>
               </>
             ) : null}
           </div>
@@ -1071,7 +1083,7 @@ function ProjectsPanel({
   const [renameFolderTarget, setRenameFolderTarget] = useState<TeamFolderItem | null>(null);
   const [renameFolderInput, setRenameFolderInput] = useState('');
   const [renamingFolder, setRenamingFolder] = useState(false);
-  const renameFolderTitleId = useId();
+
   const [shareFolderTarget, setShareFolderTarget] = useState<TeamFolderItem | null>(null);
   const [moveFolderTarget, setMoveFolderTarget] = useState<TeamFolderItem | null>(null);
   const [movingFolder, setMovingFolder] = useState(false);
@@ -1554,111 +1566,68 @@ function ProjectsPanel({
         />
      </div>
     {showCreateGroup ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => onShowCreateGroupChange(false)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.newTaskGroup')}</h3>
-              <label className={styles.createLabel}>
-                {t('teamSpace.newGroupNameLabel')}
-                <input
-                  className={styles.createInput}
-                  value={newGroupName}
-                  disabled={creating}
-                  placeholder={t('teamSpace.newGroupNamePlaceholder')}
-                  onChange={(e) => { setNewGroupName(e.target.value); setCreateError(null); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleCreateGroup(); } }}
-                  autoFocus
-                />
-              </label>
-              {createError ? <p className={styles.roleError}>{createError}</p> : null}
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => onShowCreateGroupChange(false)} disabled={creating}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={styles.confirmOk} onClick={handleCreateGroup} disabled={creating}>
-                  {t('teamSpace.createGroupBtn')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          title={t('teamSpace.newTaskGroup')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.createGroupBtn')}
+          busy={creating}
+          confirmDisabled={!newGroupName.trim()}
+          onCancel={() => onShowCreateGroupChange(false)}
+          onConfirm={handleCreateGroup}
+        >
+          <label className={styles.createLabel}>
+            {t('teamSpace.newGroupNameLabel')}
+            <input
+              className={styles.createInput}
+              value={newGroupName}
+              disabled={creating}
+              placeholder={t('teamSpace.newGroupNamePlaceholder')}
+              onChange={(event) => { setNewGroupName(event.target.value); setCreateError(null); }}
+            />
+          </label>
+          {createError ? <p className={styles.roleError}>{createError}</p> : null}
+        </Modal>
       ) : null}
       {projectDropFeedback}
       {removeTarget ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => setRemoveTarget(null)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.deleteFolderConfirmTitle')}</h3>
-              <p className={styles.confirmMsg}>{removeImpact === null
-                ? '正在检查文件夹包含的内容…'
-                : removeImpact === 'error'
-                  ? '无法确认文件夹内容，请重试。'
-                  : removeImpact.folderCount || removeImpact.projectCount
-                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
-                    : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}</p>
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={`${styles.confirmOk} ${styles.confirmDanger}`} onClick={confirmRemoveGroup} disabled={removing || !removeImpact || removeImpact === 'error'}>
-                  {t('teamSpace.deleteFolder')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          alert
+          title={t('teamSpace.deleteFolderConfirmTitle')}
+          description={removeImpact === null
+            ? '正在检查文件夹包含的内容…'
+            : removeImpact === 'error'
+              ? '无法确认文件夹内容，请重试。'
+              : removeImpact.folderCount || removeImpact.projectCount
+                ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
+                : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.deleteFolder')}
+          busy={removing}
+          confirmDisabled={!removeImpact || removeImpact === 'error'}
+          onCancel={() => setRemoveTarget(null)}
+          onConfirm={confirmRemoveGroup}
+        />
       ) : null}
       {renameFolderTarget ? (
-        <Dialog
-          as="form"
-          className="modal-rename"
-          onClose={cancelFolderRename}
-          closeOnEscape
-          ariaLabelledBy={renameFolderTitleId}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void commitFolderRename();
-          }}
+        <Modal
+          title={t('teamSpace.renameFolderTitle')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.save')}
+          busy={renamingFolder}
+          confirmDisabled={!renameFolderInput.trim() || renameFolderInput.trim() === renameFolderTarget.folderName}
+          onCancel={cancelFolderRename}
+          onConfirm={commitFolderRename}
         >
-          <DialogHeader>
-            <DialogTitle id={renameFolderTitleId}>{t('designs.renameTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <label data-dialog-field="">
-              {t('designs.renamePrompt', { name: renameFolderTarget.folderName })}
-              <input
-                type="text"
-                value={renameFolderInput}
-                autoFocus
-                onChange={(e) => setRenameFolderInput(e.target.value)}
-              />
-            </label>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button type="button" onClick={cancelFolderRename}>
-              {t('designs.renameCancel')}
-            </button>
-            <button
-              type="submit"
-              className="primary"
-              disabled={
-                !renameFolderInput.trim() ||
-                renameFolderInput.trim() === renameFolderTarget.folderName ||
-                renamingFolder
-              }
-            >
-              {t('designs.renameSave')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+          <label data-dialog-field="">
+            {t('teamSpace.newFolderNameLabel')}
+            <input
+              type="text"
+              value={renameFolderInput}
+              disabled={renamingFolder}
+              onChange={(event) => setRenameFolderInput(event.target.value)}
+            />
+          </label>
+        </Modal>
       ) : null}
       {moveFolderTarget && teamId ? (
         <MoveToTeamTreeDialog
@@ -1966,23 +1935,15 @@ function MembersTable({
         </table>
       </div>
       {removeTarget ? (
-        <div className={styles.confirmOverlay}>
-          <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-            <button type="button" className={styles.confirmClose} onClick={() => setRemoveTarget(null)} aria-label={t('common.close')}>
-              <Icon name="close" size={14} />
-            </button>
-            <h3 className={styles.confirmTitle}>{t('teamSpace.removeConfirmTitle')}</h3>
-            <p className={styles.confirmMsg}>{t('teamSpace.removeConfirmMsg')}</p>
-            <div className={styles.confirmActions}>
-              <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)}>
-                {t('teamSpace.removeCancelBtn')}
-              </button>
-              <button type="button" className={`${styles.confirmOk} ${styles.confirmDanger}`} onClick={confirmRemove}>
-                {t('teamSpace.removeConfirmBtn')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <Modal
+          alert
+          title={t('teamSpace.removeConfirmTitle')}
+          description={t('teamSpace.removeConfirmMsg', { name: removeTarget.displayName })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.removeConfirmBtn')}
+          onCancel={() => setRemoveTarget(null)}
+          onConfirm={confirmRemove}
+        />
       ) : null}
     </div>
   );
@@ -2323,7 +2284,7 @@ function FoldersPanel({
   const [renameFolderTarget, setRenameFolderTarget] = useState<TeamFolderItem | null>(null);
   const [renameFolderInput, setRenameFolderInput] = useState('');
   const [renamingFolder, setRenamingFolder] = useState(false);
-  const renameFolderTitleId = useId();
+
   const [shareFolderTarget, setShareFolderTarget] = useState<TeamFolderItem | null>(null);
   const [moveFolderTarget, setMoveFolderTarget] = useState<TeamFolderItem | null>(null);
   const [movingFolder, setMovingFolder] = useState(false);
@@ -2810,110 +2771,67 @@ function FoldersPanel({
         />
      </div>
      {showCreateFolder ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => onShowCreateFolderChange(false)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.newSubFolder')}</h3>
-              <label className={styles.createLabel}>
-                {t('teamSpace.newFolderNameLabel')}
-                <input
-                  className={styles.createInput}
-                  value={newFolderName}
-                  disabled={creating}
-                  placeholder={t('teamSpace.newFolderNamePlaceholder')}
-                  onChange={(e) => { setNewFolderName(e.target.value); setCreateError(null); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleCreateFolder(); } }}
-                  autoFocus
-                />
-              </label>
-              {createError ? <p className={styles.roleError}>{createError}</p> : null}
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => onShowCreateFolderChange(false)} disabled={creating}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={styles.confirmOk} onClick={handleCreateFolder} disabled={creating}>
-                  {t('teamSpace.createFolderBtn')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          title={t('teamSpace.newSubFolder')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.createFolderBtn')}
+          busy={creating}
+          confirmDisabled={!newFolderName.trim()}
+          onCancel={() => onShowCreateFolderChange(false)}
+          onConfirm={handleCreateFolder}
+        >
+          <label className={styles.createLabel}>
+            {t('teamSpace.newFolderNameLabel')}
+            <input
+              className={styles.createInput}
+              value={newFolderName}
+              disabled={creating}
+              placeholder={t('teamSpace.newFolderNamePlaceholder')}
+              onChange={(event) => { setNewFolderName(event.target.value); setCreateError(null); }}
+            />
+          </label>
+          {createError ? <p className={styles.roleError}>{createError}</p> : null}
+        </Modal>
       ) : null}
       {removeTarget ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => setRemoveTarget(null)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.deleteFolderConfirmTitle')}</h3>
-              <p className={styles.confirmMsg}>{removeImpact === null
-                ? '正在检查文件夹包含的内容…'
-                : removeImpact === 'error'
-                  ? '无法确认文件夹内容，请重试。'
-                  : removeImpact.folderCount || removeImpact.projectCount
-                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
-                    : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}</p>
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)} disabled={removing}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={`${styles.confirmOk} ${styles.confirmDanger}`} onClick={confirmRemoveFolder} disabled={removing || !removeImpact || removeImpact === 'error'}>
-                  {t('teamSpace.deleteFolder')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          alert
+          title={t('teamSpace.deleteFolderConfirmTitle')}
+          description={removeImpact === null
+            ? '正在检查文件夹包含的内容…'
+            : removeImpact === 'error'
+              ? '无法确认文件夹内容，请重试。'
+              : removeImpact.folderCount || removeImpact.projectCount
+                ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
+                : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.deleteFolder')}
+          busy={removing}
+          confirmDisabled={!removeImpact || removeImpact === 'error'}
+          onCancel={() => setRemoveTarget(null)}
+          onConfirm={confirmRemoveFolder}
+        />
       ) : null}
       {renameFolderTarget ? (
-        <Dialog
-          as="form"
-          className="modal-rename"
-          onClose={cancelFolderRename}
-          closeOnEscape
-          ariaLabelledBy={renameFolderTitleId}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void commitFolderRename();
-          }}
+        <Modal
+          title={t('teamSpace.renameFolderTitle')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.save')}
+          busy={renamingFolder}
+          confirmDisabled={!renameFolderInput.trim() || renameFolderInput.trim() === renameFolderTarget.folderName}
+          onCancel={cancelFolderRename}
+          onConfirm={commitFolderRename}
         >
-          <DialogHeader>
-            <DialogTitle id={renameFolderTitleId}>{t('designs.renameTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <label data-dialog-field="">
-              {t('designs.renamePrompt', { name: renameFolderTarget.folderName })}
-              <input
-                type="text"
-                value={renameFolderInput}
-                autoFocus
-                onChange={(e) => setRenameFolderInput(e.target.value)}
-              />
-            </label>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button type="button" onClick={cancelFolderRename}>
-              {t('designs.renameCancel')}
-            </button>
-            <button
-              type="submit"
-              className="primary"
-              disabled={
-                !renameFolderInput.trim() ||
-                renameFolderInput.trim() === renameFolderTarget.folderName ||
-                renamingFolder
-              }
-            >
-              {t('designs.renameSave')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+          <label data-dialog-field="">
+            {t('teamSpace.newFolderNameLabel')}
+            <input
+              type="text"
+              value={renameFolderInput}
+              disabled={renamingFolder}
+              onChange={(event) => setRenameFolderInput(event.target.value)}
+            />
+          </label>
+        </Modal>
       ) : null}
       {projectDropFeedback}
       {moveFolderTarget && teamId && folderId ? (

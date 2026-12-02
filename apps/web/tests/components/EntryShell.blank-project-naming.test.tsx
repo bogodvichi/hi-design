@@ -10,7 +10,7 @@
 // no-name create path (`handleCreateProjectFromDesignSystem`, the New Project
 // panel's blank pick), which already tag `nameSource: 'generated'`.
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   buildWorkspacePermissions,
   buildWorkspaceSeatSummary,
@@ -74,6 +74,15 @@ class MockWorkspaceEventSource {
   }
 
   close(): void {}
+}
+
+function findContentReadyStream(workspaceMemberId: string) {
+  return MockWorkspaceEventSource.instances.find((stream) => {
+    const { searchParams } = new URL(stream.url, 'http://d.local');
+    return searchParams.get('workspaceId') === 'ws-1'
+      && searchParams.get('workspaceMemberId') === workspaceMemberId
+      && Boolean(stream.listeners.get('team-project-content-ready')?.size);
+  });
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -176,7 +185,6 @@ function renderAt(path: string, overrides: Partial<React.ComponentProps<typeof E
     onRefreshAgents: vi.fn(() => [cliAgent()]),
     onCreateProject: vi.fn(() => Promise.resolve(true)),
     onCreatePluginShareProject: vi.fn(),
-    onImportClaudeDesign: vi.fn(),
     onOpenProject: vi.fn(),
     onOpenLiveArtifact: vi.fn(),
     onDeleteProject: vi.fn(),
@@ -310,22 +318,29 @@ describe('EntryShell team project content readiness', () => {
       return jsonResponse({});
     }) as typeof fetch;
 
-    renderAt('/', {
-      projects: [{
-        id: 'shared-pulled',
-        name: '共享项目',
-        skillId: null,
-        designSystemId: null,
-        workspaceId: 'ws-1',
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      }],
-    });
+    const project: Project = {
+      id: 'shared-pulled',
+      name: '共享项目',
+      skillId: null,
+      designSystemId: null,
+      workspaceId: 'ws-1',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const storageKey = 'od:recently-opened-projects';
+    const previous = localStorage.getItem(storageKey);
+    localStorage.setItem(storageKey, JSON.stringify([{ ...project, openedAt: Date.now() }]));
+    try {
+      renderAt('/', { projects: [project] });
 
-    const card = await screen.findByTitle('Owner catalog name');
-    expect(card.textContent).toContain('Owner catalog name');
-    expect(card.textContent).toContain('2d ago');
-    expect(card.textContent).not.toContain('just now');
+      const card = await screen.findByRole('button', { name: /Owner catalog name/ });
+      expect(card.textContent).toContain('Owner catalog name');
+      expect(card.textContent).toContain('2d ago');
+      expect(card.textContent).not.toContain('just now');
+    } finally {
+      if (previous === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, previous);
+    }
   });
 
   it('opens a materialized local Team row without hydration or pull', async () => {
@@ -533,12 +548,13 @@ describe('EntryShell team project content readiness', () => {
     });
     expect(onTeamProjectContentReady).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTitle('Ready shared project'));
+    const requestedMaterialization = () => requests.some(({ url, method }) =>
+      (method === 'POST' && url.includes('/api/projects/shared-ready/collab/pull'))
+      || (method === 'PUT' && url.includes('/api/projects/shared-ready/collab/bootstrap')),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Ready shared project/ }));
     expect(onOpenProject).not.toHaveBeenCalled();
-    expect(
-      requests.some(({ url, method }) =>
-        method === 'POST' && url.includes('/api/projects/shared-ready/collab/pull')),
-    ).toBe(false);
+    expect(requestedMaterialization()).toBe(false);
     await act(async () => {
       finishHydration(true);
       await hydration;
@@ -554,10 +570,7 @@ describe('EntryShell team project content readiness', () => {
       },
     ));
     expect(onProjectsRefresh).not.toHaveBeenCalled();
-    expect(
-      requests.some(({ url, method }) =>
-        method === 'POST' && url.includes('/api/projects/shared-ready/collab/pull')),
-    ).toBe(false);
+    expect(requestedMaterialization()).toBe(false);
   });
 
   it('bootstraps a progressive open when ready hydration does not succeed', async () => {
@@ -642,7 +655,7 @@ describe('EntryShell team project content readiness', () => {
     });
     await waitFor(() => expect(onTeamProjectContentReady).toHaveBeenCalledTimes(1));
 
-    fireEvent.click(screen.getByTitle('Ready shared project'));
+    fireEvent.click(screen.getByRole('button', { name: /Ready shared project/ }));
     expect(
       requests.some(({ url, method }) =>
         method === 'PUT' && url.includes('/api/projects/shared-ready/collab/bootstrap')),
@@ -747,14 +760,9 @@ describe('EntryShell team project content readiness', () => {
         }),
       });
     });
-    // Barrier: the member switch must land in the shell before the click
-    // below, or it would capture wm-1. The account name is no longer rendered
-    // as visible text (320a36ac1 made the trigger avatar-only and moved the
-    // name into the hover menu) — it survives as the trigger's aria-label,
-    // which is the same value in the always-mounted chrome.
-    expect(await screen.findByLabelText('Member B')).toBeTruthy();
+    await waitFor(() => expect(findContentReadyStream(workspaceMemberId)).toBeDefined());
 
-    fireEvent.click(screen.getByTitle('Ready shared project'));
+    fireEvent.click(screen.getByRole('button', { name: /Ready shared project/ }));
     await waitFor(() => expect(onOpenProject).toHaveBeenCalledWith(
       'shared-ready',
       undefined,
@@ -795,12 +803,13 @@ describe('EntryShell team project content readiness', () => {
     renderAt('/all-projects', { onTeamProjectContentReady });
 
     await waitFor(() => expect(MockWorkspaceEventSource.instances).toHaveLength(1));
-    // Barrier: wait for the workspace context to land before dispatching the
-    // readiness event. Read it off the account trigger's aria-label — the
-    // avatar-only trigger (320a36ac1) no longer prints the name as text.
-    await screen.findByLabelText('Ma Shu');
+    const stream = await waitFor(() => {
+      const readyStream = findContentReadyStream('wm-1');
+      expect(readyStream).toBeDefined();
+      return readyStream!;
+    });
     act(() => {
-      MockWorkspaceEventSource.instances[0]!.dispatch('team-project-content-ready', {
+      stream.dispatch('team-project-content-ready', {
         type: 'team-project-content-ready',
         projectId: 'shared-ready',
         workspaceId: 'ws-1',
@@ -908,6 +917,57 @@ describe('EntryShell defers blank-task creation until the first message', () => 
     expect(props.onCreateProject).not.toHaveBeenCalled();
   });
 
+  it('confirms a new task’s destination before updating its welcome and first send', async () => {
+    const original = teamContext({ workspaceName: 'Original project' });
+    const destination = teamContext({
+      workspaceId: 'ws-2',
+      workspaceMemberId: 'wm-2',
+      workspaceName: 'Destination project',
+    });
+    vi.mocked(workspaceContextReads.useWorkspaceContext).mockReturnValue({ context: original, loading: false });
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).endsWith('/workspace/directory')) {
+        return jsonResponse(workspaceDirectoryFixture([original, destination]));
+      }
+      return baseFetch(input, init);
+    });
+    const props = renderAt('/new-task/' + encodeURIComponent('/team/ws-1'));
+    const trigger = await screen.findByTestId('working-dir-trigger');
+    const draft = within(screen.getByTestId('task-draft-view'));
+    const welcome = draft.getByText('Let’s make something together in');
+    expect(welcome).toHaveTextContent('Let’s make something together in Original project');
+    setHomeHeroPrompt('Design the project dashboard');
+
+    async function requestSwitch() {
+      fireEvent.click(trigger);
+      fireEvent.click(await screen.findByRole('menuitem', { name: destination.workspaceName }));
+      return screen.getByRole('alertdialog', { name: 'Switch project?' });
+    }
+
+    let dialog = await requestSwitch();
+    expect(dialog).toHaveAccessibleDescription('This task will be created in “Destination project” after you send your first message.');
+    expect(trigger).toHaveTextContent('Original project');
+    expect(welcome).toHaveTextContent('Let’s make something together in Original project');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(trigger).toHaveFocus();
+    expect(welcome).toHaveTextContent('Let’s make something together in Original project');
+
+    dialog = await requestSwitch();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Switch project' }));
+    expect(trigger).toHaveTextContent('Destination project');
+    expect(welcome).toHaveTextContent('Let’s make something together in Destination project');
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetWorkspaceId: destination.workspaceId,
+      targetFolderId: null,
+      pendingPrompt: 'Design the project dashboard',
+    })));
+  });
+
   it('stages project library files before the first message of a new project task', async () => {
     const baseFetch = globalThis.fetch;
     const material = { id: 'brief', name: 'Brief.md', kind: 'document', parentId: null, permissions: { reference: true } };
@@ -934,6 +994,63 @@ describe('EntryShell defers blank-task creation until the first message', () => 
       pendingLibraryFiles: { workspaceId: 'ws-1', items: [material] },
       autoSendFirstMessage: true,
     })));
+  });
+
+  it('attaches materials from the selected project when sending from Home', async () => {
+    const baseFetch = globalThis.fetch;
+    const destination = teamContext({ workspaceId: 'ws-2', workspaceMemberId: 'wm-2', workspaceName: 'Design project' });
+    const material = { id: 'brief', name: 'Brief.md', kind: 'document', parentId: null, permissions: { reference: true } };
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).endsWith('/workspace/directory')) {
+        return jsonResponse(workspaceDirectoryFixture([teamContext(), destination]));
+      }
+      if (String(input) === '/api/hdw/api/workspaces/ws-2/library?q=') return jsonResponse({ items: [material] });
+      return baseFetch(input, init);
+    });
+    const props = renderAt('/');
+    const plus = await screen.findByTestId('home-hero-plus-trigger');
+    fireEvent.click(plus);
+    expect(screen.queryByTestId('composer-plus-library')).toBeNull();
+    fireEvent.click(plus);
+    fireEvent.click(screen.getByTestId('working-dir-trigger'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: destination.workspaceName }));
+
+    fireEvent.click(plus);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Attach project materials' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: material.name }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+
+    setHomeHeroPrompt('Use the project brief');
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetWorkspaceId: destination.workspaceId,
+      pendingLibraryFiles: { workspaceId: destination.workspaceId, items: [material] },
+    })));
+  });
+
+  it('removes the project materials entry and staged materials when the draft project is cleared', async () => {
+    const baseFetch = globalThis.fetch;
+    const material = { id: 'brief', name: 'Brief.md', kind: 'document', parentId: null, permissions: { reference: true } };
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input) === '/api/hdw/api/workspaces/ws-1/library?q=') return jsonResponse({ items: [material] });
+      return baseFetch(input, init);
+    });
+    renderAt('/new-task/' + encodeURIComponent('/team/ws-1'));
+    const plus = await screen.findByTestId('home-hero-plus-trigger');
+    fireEvent.click(plus);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Attach project materials' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: material.name }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(screen.getByTestId('home-hero-outside-contexts')).toHaveTextContent(material.name);
+
+    fireEvent.click(screen.getByTestId('working-dir-trigger'));
+    fireEvent.click(screen.getByTestId('working-dir-stop-project'));
+
+    fireEvent.click(plus);
+    expect(screen.getByRole('menuitem', { name: 'Attach local files' })).toBeInTheDocument();
+    expect(screen.queryByTestId('composer-plus-library')).toBeNull();
+    expect(screen.queryByText(material.name)).toBeNull();
   });
 
   it('stages attachments without creating a task until a message is sent', async () => {

@@ -1605,11 +1605,11 @@
   gap: 6px;
 }
 .task-activity .action-card-toggle .chev {
-  transform: rotate(0deg);
+  transform: rotate(-90deg);
   transition: transform 200ms var(--ease-out);
 }
 .task-activity.is-open .action-card-toggle .chev {
-  transform: rotate(180deg);
+  transform: rotate(0deg);
 }
 .action-card-toggle .chev { color: var(--text-faint); font-size: 10px; flex-shrink: 0; transition: transform 120ms var(--ease-out); }
 .action-card-body {

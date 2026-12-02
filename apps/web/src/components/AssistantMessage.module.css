@@ -9,6 +9,30 @@
   max-width: 100%;
 }
 
+.feedbackNote {
+  margin: 7px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.feedbackNote .feedbackNoteLink {
+  display: inline;
+  height: auto;
+  padding: 0;
+  border: 0;
+  color: var(--blue);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.feedbackNote .feedbackNoteLink:hover:not(:disabled) {
+  background: transparent;
+  color: color-mix(in srgb, var(--blue) 78%, var(--text-strong));
+}
+
 .footerControls {
   display: inline-flex;
   align-items: center;
@@ -119,6 +143,23 @@
   min-width: 0;
   flex-direction: column;
   gap: 4px;
+}
+
+.activityNotice {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.activityNotice > svg {
+  align-self: center;
+  flex: 0 0 14px;
+  color: var(--amber);
 }
 
 .activityActions {
@@ -279,4 +320,65 @@
 .statusPill {
   max-width: 100%;
   padding: 10px 12px;
+}
+
+:global(.status-pill.is-warning).warningStatusPill {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.warningStatusToggle {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--amber, #b26200) 12%, transparent);
+  color: var(--amber, #b26200);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.warningStatusToggle:hover {
+  background: color-mix(in srgb, var(--amber, #b26200) 18%, transparent);
+}
+
+.warningStatusToggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--amber, #b26200) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.permissionRecoveryNotice {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  max-width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.permissionRecoveryAction {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
 }

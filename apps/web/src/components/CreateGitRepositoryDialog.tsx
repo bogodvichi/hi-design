@@ -11,13 +11,13 @@ import {
   Select,
 } from '@open-design/components';
 import type {
-  GitRemoteBranchesResponse,
   SharedGitRepositoryOption,
   WorkspaceCollabContext,
 } from '@open-design/contracts';
 import { normalizeGitRepositoryUrl } from '@open-design/contracts';
 import { createPortal } from 'react-dom';
 import { parseGitRepository } from '../lib/git-repository';
+import { fetchGitRemoteBranches, type GitBranchesState } from '../lib/git-remote-branches';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { useT } from '../i18n';
 import { userFacingError } from '../utils/userFacingError';
@@ -27,7 +27,6 @@ import styles from './CreateGitRepositoryDialog.module.css';
 
 type GitRepositoryScope = 'project' | 'personal';
 type GitDraftMode = 'idle' | 'new' | 'edit';
-type GitBranchesStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'error';
 type GitRefCheckStatus = 'idle' | 'loading' | 'available' | 'unavailable' | 'error';
 
 interface HdwApiPayload<TData = unknown> {
@@ -66,11 +65,6 @@ interface GitRepositoryRecord {
   branch: string;
   name: string;
   provider: string;
-}
-
-interface GitBranchesState {
-  status: GitBranchesStatus;
-  options: string[];
 }
 
 interface GitRefCheckState {
@@ -134,13 +128,6 @@ function toSharedRepository(payload: SharedGitRepositoryOption): GitRepositoryRe
     name: parsed?.name ?? payload.repositoryUrl,
     provider: parsed?.provider ?? '',
   };
-}
-
-function parseBranches(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((branch): branch is string => (
-    typeof branch === 'string' && branch.trim().length > 0
-  ));
 }
 
 function toGitRefCheck(payload: unknown): GitRefCheckState {
@@ -402,26 +389,9 @@ export function CreateGitRepositoryDialog({
     const controller = new AbortController();
     setBranches({ status: 'loading', options: [] });
 
-    async function loadBranches() {
-      try {
-        const res = await fetch(
-          `/api/git/remote-branches?url=${encodeURIComponent(draftRepositoryUrl)}`,
-          { signal: controller.signal },
-        );
-        const body = await res.json().catch(() => null) as Partial<GitRemoteBranchesResponse> | null;
-        if (!res.ok || !body?.ok) throw new Error('remote branches failed');
-        const options = parseBranches(body.branches);
-        if (controller.signal.aborted) return;
-        setBranches({
-          status: options.length > 0 ? 'ready' : 'empty',
-          options,
-        });
-      } catch {
-        if (!controller.signal.aborted) setBranches({ status: 'error', options: [] });
-      }
-    }
-
-    void loadBranches();
+    void fetchGitRemoteBranches(draftRepositoryUrl, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setBranches(result);
+    });
     return () => controller.abort();
   }, [branchRequest, draftOpen, draftRepositoryUrl, parsedDraft]);
 
@@ -825,7 +795,7 @@ export function CreateGitRepositoryDialog({
           : branches.status === 'empty'
             ? { text: t('projectConfig.gitBranchEmptyManual'), tone: 'status' as const }
             : branches.status === 'error'
-              ? { text: t('projectConfig.gitBranchFetchFailed'), tone: 'error' as const }
+              ? { text: t(branches.messageKey), tone: 'error' as const }
               : refStatusText
                 ? {
                     text: refStatusText,

@@ -1245,7 +1245,7 @@ export function PreviewDrawOverlay({
       label: t('chat.annotationAddToInput'),
       pendingLabel: t('chat.annotationAddingToInput'),
       title: t('chat.annotationAddToInput'),
-      icon: <RemixIcon name="input-field" size={15} />,
+      icon: <RemixIcon name="input-field" size={16} />,
       enabled: canAddToInput,
     },
     {
@@ -1253,7 +1253,7 @@ export function PreviewDrawOverlay({
       label: t('chat.annotationQueue'),
       pendingLabel: t('chat.annotationQueueing'),
       title: t('chat.annotationQueue'),
-      icon: <RemixIcon name="list-check-2" size={15} />,
+      icon: <RemixIcon name="list-check-2" size={16} />,
       enabled: canSubmit,
     },
   ];
@@ -1708,7 +1708,7 @@ export function PreviewDrawOverlay({
             title={t('common.close')}
             style={closeButtonStyle}
           >
-            <Icon name="close" size={13} />
+            <Icon name="close" size={14} />
           </button>
           </div>
           </div>

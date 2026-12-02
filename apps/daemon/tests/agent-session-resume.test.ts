@@ -600,6 +600,7 @@ describe('isOpencodeResumeFailure', () => {
   it('ignores unrelated OpenCode errors and empty input', () => {
     expect(isOpencodeResumeFailure('OpenCode auth failed: login required')).toBe(false);
     expect(isOpencodeResumeFailure('rate limit exceeded')).toBe(false);
+    expect(isOpencodeResumeFailure('NotFoundError: Model not found')).toBe(false);
     expect(isOpencodeResumeFailure('')).toBe(false);
   });
 });
@@ -666,12 +667,13 @@ describe('isAgentResumeFailure dispatch', () => {
     ).toBe(false);
   });
 
-  it('routes opencode to the session-not-found detector (on stderr only)', () => {
+  it.each(['opencode', 'byok-opencode'])('routes %s to the session-not-found detector (on stderr only)', (agentId) => {
     // The CLI prints the miss to stderr (2nd positional is stdout).
-    expect(isAgentResumeFailure('opencode', 'Error: Session not found', '')).toBe(true);
+    expect(isAgentResumeFailure(agentId, 'Error: Session not found', '')).toBe(true);
+    expect(isAgentResumeFailure(agentId, '', 'Error: Session not found')).toBe(false);
     // codex prose is not an OpenCode resume failure.
     expect(
-      isAgentResumeFailure('opencode', 'no rollout found for thread id abc'),
+      isAgentResumeFailure(agentId, 'no rollout found for thread id abc'),
     ).toBe(false);
   });
 

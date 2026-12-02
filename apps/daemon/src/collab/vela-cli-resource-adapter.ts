@@ -2,18 +2,27 @@ import {
   workspaceContextHasTeamIdentity,
   type WorkspaceCollabContext,
 } from '@open-design/contracts';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import {
   runVelaCommand,
   velaWorkspaceCommandOptions,
 } from '../integrations/vela-command.js';
 import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
 import { IGNORED_PROJECT_DIR_NAMES } from '../project-ignored-dirs.js';
+import {
+  isConfirmedVueProjectMetadata,
+  isVueArtifactCheckComplete,
+} from '../projects/vue-artifact.js';
+import { isVueArtifactInspectionRequired } from './project-share-dir.js';
 import type { PrepareProjectPublicationFiles, ResourcePublishAdapter } from './publish-scheduler.js';
 import {
   emitVelaResourcePullProfile,
   sharedProjectPullProfileEnabled,
 } from './pull-profile.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
+import { materializeFilteredProjectPull } from './vue-project-transfer.js';
 
 // The `vela resource` transport for the publish/pull machinery (T7c). Instead of
 // the daemon holding an internal token and driving the hub over HTTP itself, it
@@ -149,7 +158,10 @@ export interface VelaCliResourceAdapterOptions {
   /** Optional resource-index metadata for team project discovery/cards. */
   describeProject?: (projectId: string) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
   /** Where a member materializes pulled content. Defaults to the project dir. */
-  resolvePullDir?: (projectId: string) => string | Promise<string>;
+  resolvePullDir?: (
+    projectId: string,
+    metadata?: Record<string, unknown> | null,
+  ) => string | Promise<string>;
   /** (projectId, principal) → hub resourceId. Colon-free (routed as a path param). */
   resourceIdFor?: (projectId: string, principal?: ResourceHubPrincipal | null) => string;
   /** Hub resource kind (project / design_system / plugin / skill). */
@@ -207,7 +219,22 @@ export function createVelaCliResourceAdapter(
   return {
     publish({ projectId, principal }) {
       return gated(principal, async () => {
+        const metadata = await options.describeProject?.(projectId);
         const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
+        if (
+          kind === PROJECT_KIND
+         && isVueArtifactInspectionRequired(metadata?.metadata)
+          && !isVueArtifactCheckComplete(metadata?.metadata)
+        ) {
+          throw new Error('Vue project inspection metadata is missing or incomplete');
+        }
+        if (
+          kind === PROJECT_KIND
+          && !prepared
+          && isConfirmedVueProjectMetadata(metadata?.metadata)
+        ) {
+          throw new Error('Vue artifact publication staging is unavailable');
+        }
         try {
         const dir = prepared?.dir ?? await options.resolveProjectDir(projectId);
         const args = ['push', kind, resourceIdFor(projectId, principal), dir, '--ref', PUBLISHED_REF, '--json'];
@@ -217,7 +244,6 @@ export function createVelaCliResourceAdapter(
         for (const prefix of MEMBER_MIRROR_EXCLUDED_PREFIXES) {
           args.push('--exclude-prefix', prefix);
         }
-        const metadata = await options.describeProject?.(projectId);
         const resourceMetadata = kind === PROJECT_KIND
           ? { projectId, ...(metadata ?? {}) }
           : metadata;
@@ -248,15 +274,31 @@ export function createVelaCliResourceAdapter(
       }, null);
     },
 
-    async pull({ projectId, principal }) {
+    async pull({ projectId, principal, metadata }) {
       return gated(principal, async () => {
-        const dir = await resolvePullDir(projectId);
+        const projectPull = kind === PROJECT_KIND;
+        if (
+          projectPull
+          && isVueArtifactInspectionRequired(metadata)
+          && !isVueArtifactCheckComplete(metadata)
+        ) {
+          throw new Error('Vue project inspection metadata is missing or incomplete');
+        }
+        const dir = await resolvePullDir(projectId, metadata);
+        const materializedDir = projectPull
+          ? await mkdtemp(path.join(tmpdir(), 'od-vela-pull-'))
+          : null;
         let lastError: unknown;
         const resourceIds = resourceIdsFor(projectId, principal);
-        for (const [index, resourceId] of resourceIds.entries()) {
+        try {
+          for (const [index, resourceId] of resourceIds.entries()) {
+            if (materializedDir) {
+              await rm(materializedDir, { recursive: true, force: true });
+              await mkdir(materializedDir, { recursive: true });
+            }
           try {
             const out = await run(
-              ['pull', kind, resourceId, dir, '--ref', PUBLISHED_REF, '--json'],
+                ['pull', kind, resourceId, materializedDir ?? dir, '--ref', PUBLISHED_REF, '--json'],
               principal?.teamId,
             );
             const materialized = parseVersion(out);
@@ -265,16 +307,26 @@ export function createVelaCliResourceAdapter(
                 'vela resource pull response is missing the materialized version',
               );
             }
+            if (materializedDir) {
+              await materializeFilteredProjectPull({
+                projectRoot: dir,
+                materializedRoot: materializedDir,
+                metadata,
+              });
+            }
             return materialized;
           } catch (error) {
             lastError = error;
             if (
               index === resourceIds.length - 1 ||
               !isMissingResourceError(error)
-            ) throw error;
+              ) throw error;
           }
         }
-        throw lastError;
+          throw lastError;
+        } finally {
+          if (materializedDir) await rm(materializedDir, { recursive: true, force: true });
+        }
       }, null);
     },
 

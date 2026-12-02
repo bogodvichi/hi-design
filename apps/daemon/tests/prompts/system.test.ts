@@ -102,11 +102,12 @@ describe('composeSystemPrompt', () => {
     expect(baseline).not.toContain('# Plan mode');
   });
 
-  it('injects the converged verification policy (no mid-build screenshot looping)', () => {
+  it('verifies shared pages early and bounds optional visual rechecks', () => {
     const prompt = composeSystemPrompt({});
 
-    // Verification must read as an end-of-turn, single-pass step.
-    expect(prompt).toContain('## Verification — converge at the end, in one pass');
+    expect(prompt).toContain('before reusing its template');
+    expect(prompt).toContain("the user's requested audit scope");
+    expect(prompt).not.toContain('Build the whole thing first');
     // The hard cap on rendered visual checks — the lever against codex's
     // self-initiated 6-12x screenshot retry chains that balloon input tokens.
     expect(prompt).toContain('One render check is the budget');
@@ -429,7 +430,7 @@ describe('composeSystemPrompt', () => {
       expect(prompt).toContain('## Structured clarification on any turn');
       expect(prompt).toContain('`<question-form>` is assistant text for the HiDesign UI, not a native tool call');
       expect(prompt).toContain(
-        'emit the complete `<question-form>...</question-form>` block directly in the assistant message before any TodoWrite, file write/edit, Bash, or other native tool call',
+        'Once a decision is needed, stop further work that depends on it, emit the form, then stop the turn and wait for the user',
       );
       expect(prompt).toContain('Do not stop after an introductory sentence such as "先确认一下方向："');
     });

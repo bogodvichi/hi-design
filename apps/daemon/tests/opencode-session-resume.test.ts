@@ -1,4 +1,5 @@
 import type { Server } from 'node:http';
+import type { DevelopmentAction } from '@open-design/contracts';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -60,7 +61,89 @@ describe('opencode native session resume', () => {
     restoreEnv(originalEnv);
   });
 
-  it('captures the session id on turn 1 and resumes it (without resending history) on turn 2', async () => {
+  it('lets an Agent capture separate command logs in its active Run through the CLI', async () => {
+    binDir = await mkdtemp(path.join(os.tmpdir(), 'od-opencode-command-logs-'));
+    const logPath = path.join(binDir, 'invocations.jsonl');
+    const script = path.join(binDir, 'opencode-logged.cjs');
+    await writeFile(script, fakeOpencodeSource({
+      logPath,
+      body: `
+  const { spawnSync } = require('node:child_process');
+  const child = spawnSync(process.env.OD_NODE_BIN, [
+    process.env.OD_BIN, 'dev-tools', 'run-logged', '--json', '--', 'node', '-e',
+    'console.log("compiled"); console.error("browser diagnostic"); process.exitCode = 4',
+  ], { encoding: 'utf8' });
+  const events = [
+    { type: 'tool_use', sessionID: SESSION, part: {
+      type: 'tool', tool: 'bash', callID: 'logged-command', state: {
+        input: { command: 'od dev-tools run-logged' },
+        status: 'completed', output: JSON.stringify({ code: child.status, report: child.stdout, errors: child.stderr }),
+      },
+    } },
+    { type: 'text', sessionID: SESSION, part: { type: 'text', text: 'Validation finished.' } },
+  ];
+  process.stdout.write(events.map(event => JSON.stringify(event) + '\\n').join(''), () => process.exit(0));`,
+    }), { mode: 0o755 });
+    const bin = process.platform === 'win32' ? path.join(binDir, 'opencode-logged.cmd') : script;
+    if (process.platform === 'win32') await writeFile(bin, `@"${process.execPath}" "${script}" %*\r\n`);
+    clearTelemetryEnv();
+    started = (await startServer({ port: 0, returnServer: true })) as StartedServer;
+    await putConfig(started.url, {
+      agentId: 'opencode',
+      agentCliEnv: { opencode: { OPENCODE_BIN: bin } },
+      privacyDecisionAt: Date.now(),
+    });
+    const conversation = await createConversation(started.url);
+    const run = await sendRunAndWait(started.url, conversation, 'Keep command logs');
+    expect(run.status).toBe('succeeded');
+    const events = await readRunEvents(run.eventsLogPath);
+    const tool = events.find(event => event.event === 'agent' &&
+      (event.data as { type?: string }).type === 'tool_result');
+    const outcome = JSON.parse((tool?.data as { content: string }).content) as { code: number; report: string; errors: string };
+    expect(outcome).toMatchObject({ code: 4, errors: '' });
+    const report = JSON.parse(outcome.report) as { exitCode: number; stdout: { file: string }; stderr: { file: string } };
+    expect(report.exitCode).toBe(4);
+    expect(report.stdout.file).toContain(`.od-process/${run.id}/`);
+    const [invocation] = await readChatTurnRuns(logPath, conversation);
+    expect(await readFile(path.join(invocation!.cwd, report.stdout.file), 'utf8')).toBe('compiled\n');
+    expect(await readFile(path.join(invocation!.cwd, report.stderr.file), 'utf8')).toBe('browser diagnostic\n');
+  });
+
+  it('fails a preview run that exits zero after an installation error without registering a URL', async () => {
+    binDir = await mkdtemp(path.join(os.tmpdir(), 'od-opencode-preview-bin-'));
+    const script = path.join(binDir, 'opencode-preview.cjs');
+    await writeFile(script, fakeOpencodeSource({
+      logPath: path.join(binDir, 'invocations.jsonl'),
+      body: `
+  const events = [
+    { type: 'text', sessionID: SESSION, part: { type: 'text', text: 'Installing dependencies.' } },
+    { type: 'tool_use', sessionID: SESSION, part: {
+    type: 'tool', tool: 'bash', callID: 'install', state: {
+      input: { command: 'pnpm install --frozen-lockfile' }, status: 'error',
+      error: 'ERR_PNPM_FETCH_404 GET https://registry.npmjs.org/example/-/example-1.0.0.tgz: Not Found - 404',
+    },
+    } },
+  ];
+  process.stdout.write(events.map(event => JSON.stringify(event) + '\\n').join(''), () => process.exit(0));`,
+    }), { mode: 0o755 });
+    const bin = process.platform === 'win32' ? path.join(binDir, 'opencode-preview.cmd') : script;
+    if (process.platform === 'win32') await writeFile(bin, `@"${process.execPath}" "${script}" %*\r\n`);
+    clearTelemetryEnv();
+    started = (await startServer({ port: 0, returnServer: true })) as StartedServer;
+    await putConfig(started.url, {
+      agentId: 'opencode',
+      agentCliEnv: { opencode: { OPENCODE_BIN: bin } },
+      privacyDecisionAt: Date.now(),
+    });
+    const conversation = await createConversation(started.url);
+    const run = await sendRunAndWait(started.url, conversation, 'Start preview', 'preview');
+    expect(run).toMatchObject({ status: 'failed', errorCode: 'DEVELOPER_TOOLS_FAILED' });
+    expect(run.error).toContain('HTTP 404 (example-1.0.0.tgz)');
+    const events = await readRunEvents(run.eventsLogPath);
+    expect(events.at(-1)).toMatchObject({ event: 'end', data: { status: 'failed', code: 0 } });
+  });
+
+  it.each(['opencode', 'byok-opencode'] as const)('%s captures the session and continues it on form submission without resending history', async (agentId) => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-opencode-resume-bin-'));
     const { bin, logPath } = await writeCapturingOpencode(binDir, 'opencode-capture');
 
@@ -75,10 +158,11 @@ describe('opencode native session resume', () => {
 
     const conversationId = await createConversation(started.url);
 
-    const turn1 = await sendRunAndWait(started.url, conversationId, 'first user request');
+    const turn1 = await sendRunAndWait(started.url, conversationId, 'first user request', undefined, agentId);
     expect(turn1.status).toBe('succeeded');
 
-    const turn2 = await sendRunAndWait(started.url, conversationId, 'second user request please');
+    const answer = '[form answers — workspace-scope]\n- Shell: Top navigation';
+    const turn2 = await sendRunAndWait(started.url, conversationId, answer, undefined, agentId);
     expect(turn2.status).toBe('succeeded');
 
     const runs = await readChatTurnRuns(logPath, conversationId);
@@ -97,7 +181,7 @@ describe('opencode native session resume', () => {
     // The turn-2 prompt must NOT re-send turn-1's assistant reply (history is
     // carried by the resumed session), but must carry the new user message.
     expect(resume.stdin).not.toContain(FIRST_REPLY_SENTINEL);
-    expect(resume.stdin).toContain('second user request please');
+    expect(resume.stdin).toContain(answer);
   });
 
   it('transparently auto-reseeds within the same turn on `Session not found`', async () => {
@@ -199,7 +283,7 @@ async function writeCapturingOpencode(
     'utf8',
   );
   await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: await nodeCommand(bin), logPath };
 }
 
 // Fake opencode CLI: succeeds on a create turn (persisting the session), but a
@@ -229,7 +313,7 @@ async function writeMissingSessionOpencode(
     'utf8',
   );
   await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: await nodeCommand(bin), logPath };
 }
 
 // Fake opencode CLI: succeeds but never stamps `sessionID` on stream events.
@@ -253,7 +337,14 @@ async function writeNoHandleOpencode(
     'utf8',
   );
   await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: await nodeCommand(bin), logPath };
+}
+
+async function nodeCommand(script: string): Promise<string> {
+  if (process.platform !== 'win32') return script;
+  const command = script + '.cmd';
+  await writeFile(command, `@"${process.execPath}" "${script}" %*\r\n`);
+  return command;
 }
 
 function fakeOpencodeSource(opts: { logPath: string; body: string }): string {
@@ -342,6 +433,8 @@ async function sendRunAndWait(
   url: string,
   encoded: string,
   message: string,
+  developmentAction?: DevelopmentAction,
+  agentId: 'opencode' | 'byok-opencode' = 'opencode',
 ): Promise<RunStatus> {
   const [projectId, conversationId] = encoded.split('::');
   const assistantMessageId = `assistant_opencode_${randomUUID()}`;
@@ -358,9 +451,14 @@ async function sendRunAndWait(
       conversationId,
       assistantMessageId,
       clientRequestId: `client_opencode_${randomUUID()}`,
-      agentId: 'opencode',
+      agentId,
+      ...(agentId === 'byok-opencode' ? {
+        model: 'fixture-model',
+        byokProvider: { protocol: 'openai', baseUrl: 'https://fixture.invalid/v1', apiKey: 'fixture-key' },
+      } : {}),
       message,
       currentPrompt: message,
+      developmentAction,
     }),
   });
   expect(runResponse.status).toBe(202);

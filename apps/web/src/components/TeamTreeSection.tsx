@@ -11,11 +11,11 @@
 // when a create/delete dispatches the `hdw:folders-updated` event.
 
 import { useState, useRef, useEffect, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import { Button } from '@open-design/components';
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
 import { navigate } from '../router';
 import { Icon } from './Icon';
+import { Modal } from './Modal';
 import { Skeleton } from './Loading';
 import { WorkspaceProjectIcon } from './WorkspaceProjectIcon';
 import { useT } from '../i18n';
@@ -100,6 +100,7 @@ function TeamNode({
   // null = not yet loaded; [] = loaded, no folders; [...] = loaded, has folders.
   const [folders, setFolders] = useState<TeamFolder[] | null>(null);
   const [foldersLoading, setFoldersLoading] = useState(false);
+  const hasExpandableFolders = folders === null || folders.length > 0;
   const isActiveTeam = activeTeamId === team.workspaceId;
   const isTeamSelected = isActiveTeam && !activeFolderId;
   const teamDropId = `workspace:${team.workspaceId}:root`;
@@ -278,6 +279,7 @@ function TeamNode({
   };
 
   const handleTeamClick = () => {
+    if (hasExpandableFolders) setExpanded((v) => !v);
     navigate({ kind: 'home', view: 'team-space', teamId: team.workspaceId });
   };
 
@@ -445,6 +447,8 @@ function TeamNode({
              title={team.workspaceName}
               role="button"
               tabIndex={0}
+              aria-label={team.workspaceName}
+              aria-expanded={hasExpandableFolders ? expanded : undefined}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
@@ -452,7 +456,7 @@ function TeamNode({
                 }
               }}
             >
-              {(folders === null || folders.length > 0) && (
+              {hasExpandableFolders && (
                 <button
                   type="button"
                   className={styles.expandBtn}
@@ -463,7 +467,7 @@ function TeamNode({
                 >
                   <Icon
                     name={expanded ? 'chevron-down' : 'chevron-right'}
-                    size={12}
+                    size={16}
                   />
                 </button>
               )}
@@ -474,23 +478,27 @@ function TeamNode({
               {canManageFolders ? (
                <button
                  type="button"
-                 className={styles.deleteBtn}
+                 className={`${styles.deleteBtn} od-tooltip`}
                  onClick={(e) => { e.stopPropagation(); setShowCreateFolder(true); }}
-                 aria-label="add folder"
+                 aria-label={t('teamSpace.newSubFolder')}
+                 data-tooltip={t('teamSpace.newSubFolder')}
+                 data-tooltip-placement="bottom"
                  tabIndex={-1}
                >
-                 <Icon name="plus" size={13} />
+                 <Icon name="plus" size={16} />
                </button>
              ) : null}
               {canManageTeam ? (
                <button
                  type="button"
-                 className={styles.deleteBtn}
+                 className={`${styles.deleteBtn} od-tooltip`}
                  onClick={(e) => { e.stopPropagation(); setConfirmDelete(true); }}
-                 aria-label="delete"
+                 aria-label={t('common.delete')}
+                 data-tooltip={t('common.delete')}
+                 data-tooltip-placement="bottom"
                  tabIndex={-1}
                >
-                 <Icon name="trash" size={13} />
+                 <Icon name="trash" size={16} />
                </button>
              ) : null}
            </span>
@@ -500,7 +508,7 @@ function TeamNode({
       {showCreateFolder ? (
         <div className={styles.folderList}>
           <div className={styles.folderRow}>
-            <Icon name="folder-filled" size={13} className={styles.folderIcon} />
+            <Icon name="folder" size={16} className={styles.folderIcon} />
             <input
               ref={createFolderInputRef}
               className={styles.editInput}
@@ -518,7 +526,7 @@ function TeamNode({
         <div className={styles.folderList} role="group">
           <div className={styles.skeletonRow} aria-hidden>
             <span className={styles.skeletonChevron} />
-            <Skeleton width={13} height={13} radius={4} />
+            <Skeleton width={16} height={16} radius={4} />
             <Skeleton width="40%" height={13} radius={6} />
           </div>
        </div>
@@ -536,7 +544,7 @@ function TeamNode({
                  key={folder.id}
                  className={`${styles.folderRow}${isActiveFolder ? ` ${styles.isActive}` : ''}`}
                >
-                 <Icon name="folder-filled" size={13} className={styles.folderIcon} />
+                 <Icon name="folder" size={16} className={styles.folderIcon} />
                  <input
                    ref={folderInputRef}
                    className={styles.editInput}
@@ -566,18 +574,20 @@ function TeamNode({
                  }
                }}
              >
-               <Icon name="folder-filled" size={13} className={styles.folderIcon} />
+               <Icon name="folder" size={16} className={styles.folderIcon} />
                <span className={styles.folderName}>{folder.name}</span>
                  {canManageFolders && folder.projectCount === 0 && folder.subfolderCount === 0 ? (
                  <span className={styles.actions}>
                     <button
                       type="button"
-                      className={styles.deleteBtn}
+                      className={`${styles.deleteBtn} od-tooltip`}
                       onClick={(e) => { e.stopPropagation(); setConfirmDeleteFolder(folder); }}
-                      aria-label="delete"
+                      aria-label={t('common.delete')}
+                      data-tooltip={t('common.delete')}
+                      data-tooltip-placement="bottom"
                       tabIndex={-1}
                     >
-                      <Icon name="trash" size={13} />
+                      <Icon name="trash" size={16} />
                     </button>
                   </span>
                 ) : null}
@@ -587,48 +597,28 @@ function TeamNode({
         </div>
       ) : null}
       {confirmDelete ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => setConfirmDelete(false)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.deleteConfirmTitle')}</h3>
-              <p className={styles.confirmMsg}>{t('teamSpace.deleteConfirmMsg')}</p>
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => setConfirmDelete(false)}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={styles.confirmOk} onClick={confirmDeleteTeam} disabled={deleting}>
-                  {t('teamSpace.removeConfirmBtn')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          alert
+          title={t('teamSpace.deleteConfirmTitle')}
+          description={t('teamSpace.deleteConfirmMsg')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.delete')}
+          busy={deleting}
+          onCancel={() => setConfirmDelete(false)}
+          onConfirm={confirmDeleteTeam}
+        />
       ) : null}
       {confirmDeleteFolder ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => setConfirmDeleteFolder(null)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.deleteFolderConfirmTitle')}</h3>
-               <p className={styles.confirmMsg}>{t('teamSpace.deleteFolderConfirmMsg', { name: confirmDeleteFolder.name })}</p>
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => setConfirmDeleteFolder(null)}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={styles.confirmOk} onClick={confirmDeleteFolderAction} disabled={deletingFolder}>
-                  {t('teamSpace.deleteFolder')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          alert
+          title={t('teamSpace.deleteFolderConfirmTitle')}
+          description={t('teamSpace.deleteFolderConfirmMsg', { name: confirmDeleteFolder.name })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.deleteFolder')}
+          busy={deletingFolder}
+          onCancel={() => setConfirmDeleteFolder(null)}
+          onConfirm={confirmDeleteFolderAction}
+        />
       ) : null}
     </div>
   );
@@ -690,23 +680,27 @@ export function TeamTreeSection({
         ) : null}
         <h3 className={styles.sectionTitle}>{t('entry.navProjectSection')}</h3>
         {showSkeleton ? (
-          <div role="status" aria-live="polite">
+          <div className={styles.projectList} role="status" aria-live="polite">
             <SkeletonRow />
             <SkeletonRow />
             <SkeletonRow />
           </div>
-        ) : items.map((team) => (
-          <TeamNode
-            key={team.workspaceId}
-            team={team}
-            activeTeamId={activeTeamId}
-            activeFolderId={activeFolderId}
-            onRenameTeam={onRenameTeam}
-            onDeleteTeam={onDeleteTeam}
-            activeProjectDropId={activeProjectDropId}
-            getProjectDropProps={getProjectDropProps}
-          />
-        ))}
+        ) : items.length > 0 ? (
+          <div className={styles.projectList}>
+            {items.map((team) => (
+              <TeamNode
+                key={team.workspaceId}
+                team={team}
+                activeTeamId={activeTeamId}
+                activeFolderId={activeFolderId}
+                onRenameTeam={onRenameTeam}
+                onDeleteTeam={onDeleteTeam}
+                activeProjectDropId={activeProjectDropId}
+                getProjectDropProps={getProjectDropProps}
+              />
+            ))}
+          </div>
+        ) : null}
       </div>
       <div className={styles.footer}>
         <button
@@ -715,7 +709,7 @@ export function TeamTreeSection({
           onClick={() => onCreateTeam?.()}
         >
           <span className="entry-nav-rail__btn-icon" aria-hidden>
-            <Icon name="plus" size={18} />
+            <Icon name="plus" size={16} />
           </span>
           <span className="entry-nav-rail__btn-label">{t('workspaceSwitcher.createProject')}</span>
         </button>

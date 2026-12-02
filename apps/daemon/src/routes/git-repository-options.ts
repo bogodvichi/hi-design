@@ -8,7 +8,6 @@ import {
   deleteSharedGitRepository,
   findSharedGitRepository,
   getSharedGitRepository,
-  getProject,
   listSharedGitRepositories,
   updateSharedGitRepository,
   type SqliteDb,
@@ -16,7 +15,6 @@ import {
 import { fetchSharedSpaceInfo } from '../http/hdw.js';
 import { readSsoConfigFile, readSsoUsername } from '../http/hik_logins/hicoo.js';
 import { getSharedSpaceMemberId, getSharedSpaceTeamId } from '../ids.js';
-import { hasGitWorktreeMetadata } from '../projects.js';
 import type { PathDeps } from '../server-context.js';
 import { isSupportedGitRemoteUrl } from './git-remote-branches.js';
 
@@ -147,14 +145,6 @@ function notFound(message: string) {
     error: 'GIT_REPOSITORY_NOT_FOUND',
     message,
   };
-}
-
-const MANAGED_TASK_BRANCH_PATTERN = /^feature\/hd_/;
-
-export interface EnsurePulledProjectGitRepositoryOptionDeps {
-  db: SqliteDb;
-  paths: Pick<PathDeps, 'RUNTIME_DATA_DIR'>;
-  projectId: string;
 }
 
 function duplicate() {
@@ -317,51 +307,4 @@ export function registerSharedGitRepositoryRoutes(
     }
     return res.json({ ok: true, deleted: true });
   });
-}
-
-/**
- * A cloud pull can rebuild a Git task on a fresh daemon whose local
- * repository-option list has not been configured yet. Restore the selected
- * branch into that local list so the picker can resolve the task's binding.
- */
-export async function ensurePulledProjectGitRepositoryOption(
-  deps: EnsurePulledProjectGitRepositoryOptionDeps,
-): Promise<void> {
-  const project = getProject(deps.db, deps.projectId);
-  const selection = project?.metadata?.defaultGitBranch;
-  // Pull settlement can rebuild `.git` for a still-pending selection, so the
-  // picker option must also be restored for pending bindings.
-  if (!project || !hasGitWorktreeMetadata(project.metadata)) return;
-  const repositoryUrl = selection?.repositoryUrl?.trim() ?? '';
-  const branch = selection?.branch?.trim() ?? '';
-  if (!isSupportedGitRemoteUrl(repositoryUrl)
-    || !isValidBranchName(branch)
-    || MANAGED_TASK_BRANCH_PATTERN.test(branch)) {
-    return;
-  }
-
-  const identity = await resolveSharedSpaceIdentity(deps.paths.RUNTIME_DATA_DIR);
-  if (!identity) return;
-
-  const repositoryUrlKey = normalizeGitRepositoryUrl(repositoryUrl);
-  const existing = findSharedGitRepository(
-    deps.db,
-    identity.workspaceId,
-    identity.workspaceMemberId,
-    repositoryUrlKey,
-    branch,
-  );
-  if (existing) return;
-  try {
-    deps.db.transaction(() => createSharedGitRepository(deps.db, {
-      workspaceId: identity.workspaceId,
-      workspaceMemberId: identity.workspaceMemberId,
-      repositoryUrl,
-      repositoryUrlKey,
-      branch,
-    }))();
-  } catch (error) {
-    const message = String((error as Error)?.message ?? '');
-    if (!message.includes('UNIQUE constraint failed')) throw error;
-  }
 }

@@ -678,7 +678,7 @@ function CompactResultCard({
       {summary ? <span className="op-meta">{summary}</span> : null}
       {hasDetails ? (
         <span className="op-expand-chev" aria-hidden>
-          <Icon name={open ? 'chevron-down' : 'chevron-right'} size={11} />
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
         </span>
       ) : null}
     </>

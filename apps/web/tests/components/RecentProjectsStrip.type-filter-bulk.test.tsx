@@ -456,7 +456,7 @@ describe('RecentProjectsStrip bulk selection bar (#75)', () => {
     expect(within(dialog).getByText('Delete 2 task(s)?')).toBeTruthy();
     expect(onDelete).not.toHaveBeenCalled();
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete selected' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
 
     await waitFor(() => {
       expect(onDelete.mock.calls.map(([id]) => id)).toEqual(['p-deck', 'p-media']);

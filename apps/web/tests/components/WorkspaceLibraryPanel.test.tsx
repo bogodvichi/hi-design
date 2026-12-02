@@ -15,6 +15,7 @@ import * as projects from '../../src/state/projects';
 import * as router from '../../src/router';
 import { takeLibraryAttachments } from '../../src/components/workspace-library-handoff';
 import { OPERATION_TOAST_EVENT } from '../../src/components/toast-context';
+import overviewStyles from '../../src/components/WorkspaceOverviewPanel.module.css';
 
 vi.mock('../../src/components/workspace-library-api', async original => ({
   ...await original<typeof import('../../src/components/workspace-library-api')>(),
@@ -82,6 +83,26 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('project library frontend', () => {
+  it('refreshes a referenced file and displays the source update time in the overview badge style', async () => {
+    const source = { taskId: 'task', path: 'screens/design.html' };
+    seed([item('design', 'design.html', { kind: 'website', taskFile: source }), item('upload', 'upload.md')]);
+    render(<I18nProvider initial="zh-CN"><WorkspaceLibraryPanel workspaceId={workspaceId} context={context()} /></I18nProvider>);
+    const reference = row('design.html');
+    expect(reference.getByRole('img', { name: '设计文件引用' })).toBeTruthy();
+    expect(reference.queryByText('已更新')).toBeNull();
+    await waitFor(() => expect(loadWorkspaceLibrary).toHaveBeenCalled());
+    vi.mocked(loadWorkspaceLibrary).mockResolvedValueOnce([
+      item('design', 'design.html', { kind: 'website', taskFile: { ...source, updatedAt: Date.parse('2026-12-01T07:34:30Z') } }),
+      item('upload', 'upload.md'),
+    ]);
+    fireEvent.focus(window);
+    const time = await reference.findByText('：2026/12/01 15:34:30');
+    expect(time.parentElement?.textContent).toBe('已更新：2026/12/01 15:34:30');
+    expect(time.parentElement?.className).toBe(overviewStyles.updated);
+    expect(time.getAttribute('datetime')).toBe('2026-12-01T07:34:30.000Z');
+    expect(row('upload.md').queryByText('已更新')).toBeNull();
+  });
+
   it('hides file extensions in the list and rename input while preserving the stored file format', async () => {
     seed([item('one', 'Brief.md')]);
     render(panel());
@@ -441,14 +462,25 @@ describe('project library frontend', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Brief.md' }));
     fireEvent.click(within(screen.getByRole('toolbar', { name: '1 selected' })).getByRole('button', { name: 'Move to' }));
     expect(screen.getByRole('dialog').getAttribute('aria-describedby')).toBeNull();
-    fireEvent.change(dialog().getByRole('combobox'), { target: { value: 'folder' } });
-    fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
+    const destination = dialog().getByRole('combobox', { name: 'Save to: All materials' });
+    fireEvent.click(destination);
+    fireEvent.click(dialog().getByRole('option', { name: 'Research' }));
+    expect(destination.getAttribute('aria-label')).toBe('Save to: Research');
+    fireEvent.keyDown(destination, { key: 'ArrowUp' });
+    fireEvent.keyDown(destination, { key: 'ArrowUp' });
+    const root = dialog().getByRole('option', { name: 'All materials' });
+    expect(destination.getAttribute('aria-activedescendant')).toBe(root.id);
+    fireEvent.keyDown(destination, { key: 'Enter' });
+    expect(destination.getAttribute('aria-label')).toBe('Save to: All materials');
+    fireEvent.click(destination);
+    fireEvent.click(dialog().getByRole('option', { name: 'Research' }));
+    fireEvent.click(dialog().getByRole('button', { name: 'Move' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Brief.md' }).closest('tr')?.dataset.depth).toBe('1'));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Research' }));
     fireEvent.click(within(screen.getByRole('toolbar', { name: '1 selected' })).getByRole('button', { name: 'Delete' }));
-    expect(screen.getByRole('dialog').textContent).toContain('Permanently delete');
-    expect(screen.getByRole('dialog').textContent).not.toContain('recycle bin');
-    fireEvent.click(dialog().getByRole('button', { name: 'Delete' }));
+    expect(screen.getByRole('alertdialog').textContent).toContain('Permanently delete');
+    expect(screen.getByRole('alertdialog').textContent).not.toContain('recycle bin');
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Research' })).toBeNull());
     expect(screen.queryByRole('button', { name: 'Brief.md' })).toBeNull();
     expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toEqual([]);
@@ -641,7 +673,7 @@ describe('project library frontend', () => {
     fireEvent.click(taskSelect);
     expect(screen.getByRole('option', { name: 'Design task' })).toBeTruthy();
     expect(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).toEqual({ 'x-od-workspace-id': workspaceId });
-    expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((dialog().getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByRole('option', { name: 'New conversation with materials' })).toBeTruthy();
     fireEvent.keyDown(taskSelect, { key: 'Escape' });
     expect(screen.queryByRole('listbox')).toBeNull();
@@ -666,10 +698,10 @@ describe('project library frontend', () => {
     await waitFor(() => expect((taskSelect as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(taskSelect);
     fireEvent.click(await screen.findByRole('option', { name: 'Design task' }));
-    await waitFor(() => expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect((dialog().getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(false));
     expect(dialog().getAllByRole('combobox')).toHaveLength(1);
     expect(dialog().queryByText('Choose conversation')).toBeNull();
-    fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'task-1', conversationId: 'first', fileName: attachment.path }));
     expect(takeLibraryAttachments('od:chat-composer:draft:task-1:first')).toEqual([attachment]);
     expect(takeLibraryAttachments('od:chat-composer:draft:task-1:chosen')).toEqual([]);
@@ -688,9 +720,9 @@ describe('project library frontend', () => {
     await waitFor(() => expect((taskSelect as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(taskSelect);
     fireEvent.click(await screen.findByRole('option', { name: 'Design task' }));
-    await waitFor(() => expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect((dialog().getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(false));
     expect(dialog().getAllByRole('combobox')).toHaveLength(1);
-    fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'task-1', conversationId: 'created', fileName: null }));
     expect(create).toHaveBeenCalledExactlyOnceWith('task-1', undefined, { workspaceContext: context() });
   });
@@ -711,10 +743,10 @@ describe('project library frontend', () => {
     fireEvent.click(taskSelect);
     fireEvent.click(await screen.findByRole('option', { name: 'New conversation with materials' }));
     fireEvent.change(dialog().getByRole('textbox', { name: 'Conversation name' }), { target: { value: 'Review materials' } });
-    fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
     await screen.findByRole('alert');
-    await waitFor(() => expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
+    await waitFor(() => expect((dialog().getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(navigate).toHaveBeenCalled());
     expect(create).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Review materials', workspaceContext: context() }));

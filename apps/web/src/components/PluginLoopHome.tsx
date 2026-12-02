@@ -11,19 +11,11 @@ import type {
   ProjectDefaultGitBranch,
   RunContextSelection,
 } from '@open-design/contracts';
-import {
-  applyPlugin,
-  duplicatePluginAsProject,
-  listPlugins,
-  renderPluginBriefTemplate,
-  resolvedWorkspaceContextForWrite,
-  resolvePluginQueryFallback,
-} from '../state/projects';
+import { applyPlugin, listPlugins, renderPluginBriefTemplate, resolvedWorkspaceContextForWrite, resolvePluginQueryFallback } from '../state/projects';
 import { useI18n } from '../i18n';
 import { localizePluginDescription, localizePluginTitle } from './plugins-home/localization';
 import type { PluginUseAction } from './plugins-home/useActions';
 import { Icon } from './Icon';
-import { PluginDetailsModal } from './PluginDetailsModal';
 import { CenteredLoader } from './Loading';
 import { TrustBadge } from './TrustBadge';
 import { authorInitials, derivePluginSourceLinks } from '../runtime/plugin-source';
@@ -117,8 +109,6 @@ export function PluginLoopHome({ onSubmit }: Props) {
   const [active, setActive] = useState<ActivePlugin | null>(null);
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [detailsRecord, setDetailsRecord] =
-    useState<InstalledPluginRecord | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -169,34 +159,7 @@ export function PluginLoopHome({ onSubmit }: Props) {
     if (action === 'use-with-query' && query) {
       setPrompt(renderPluginBriefTemplate(query, inputs));
     }
-    setDetailsRecord(null);
     requestAnimationFrame(() => textareaRef.current?.focus());
-  }
-
-  async function duplicatePlugin(record: InstalledPluginRecord) {
-    setError(null);
-    try {
-      const result = await duplicatePluginAsProject(record.id, {
-        name: localizePluginTitle(locale, record),
-      }, resolvedWorkspaceContextForWrite(workspaceContextState));
-      setDetailsRecord(null);
-      navigate({
-        kind: 'project',
-        projectId: result.projectId,
-        conversationId: result.conversationId,
-        fileName: result.relPath,
-      });
-    } catch {
-      setError(t('pluginCard.duplicateFailed'));
-    }
-  }
-
-  function openDetails(record: InstalledPluginRecord) {
-    setDetailsRecord(record);
-  }
-
-  function closeDetails() {
-    setDetailsRecord(null);
   }
 
   function clearActive() {
@@ -366,7 +329,7 @@ export function PluginLoopHome({ onSubmit }: Props) {
                       >
                         <Icon
                           name={p.sourceKind === 'github' ? 'github' : 'external-link'}
-                          size={11}
+                          size={12}
                         />
                         <span>{links.sourceLabel}</span>
                       </a>
@@ -377,7 +340,7 @@ export function PluginLoopHome({ onSubmit }: Props) {
                   <button
                     type="button"
                     className="plugin-loop-home__card-details"
-                    onClick={() => { trackPluginLoopClick(analytics.track, { page_name: 'plugins', area: 'plugin_loop', element: 'card_details', plugin_id: p.id }); openDetails(p); }}
+                    onClick={() => { trackPluginLoopClick(analytics.track, { page_name: 'plugins', area: 'plugin_loop', element: 'card_details', plugin_id: p.id }); navigate({ kind: 'marketplace-detail', pluginId: p.id }); }}
                     aria-label={t('pluginCard.detailsAria', { title: cardTitle })}
                     data-testid={`view-details-${p.id}`}
                     title={t('pluginCard.details')}
@@ -409,16 +372,6 @@ export function PluginLoopHome({ onSubmit }: Props) {
           })
         )}
       </div>
-      {detailsRecord ? (
-        <PluginDetailsModal
-          record={detailsRecord}
-          workspaceContext={workspaceContextState.context}
-          onClose={closeDetails}
-          onUse={(record, action) => void usePlugin(record, action)}
-          onDuplicate={(record) => void duplicatePlugin(record)}
-          isApplying={pendingApplyId === detailsRecord.id}
-        />
-      ) : null}
     </div>
   );
 }

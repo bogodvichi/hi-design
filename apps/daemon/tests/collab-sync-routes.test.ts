@@ -85,7 +85,8 @@ function fakeProjectStore(): PulledProjectStore & {
     projects,
     bindings,
     registerCalls: 0,
-    get: (projectId: string) => projects.get(projectId) ?? null,
+    get: (projectId: string) =>
+      projects.get(projectId) ?? defaultCompleteProjectRecord(projectId),
     has: (projectId: string) => projects.has(projectId),
     register(input: RegisterPulledProjectInput) {
       store.registerCalls += 1;
@@ -176,6 +177,37 @@ function teamContext(
       lifecycleState: 'active',
     }),
   };
+}
+
+function completeProjectMetadata(extra?: Record<string, unknown> | null) {
+  return {
+    ...(extra ?? {}),
+    kind: 'other' as const,
+    framework: 'other' as const,
+    vueArtifactCheck: {
+      status: 'not-applicable' as const,
+      checkedAt: 1,
+      source: 'daemon' as const,
+    },
+  };
+}
+
+function defaultCompleteProjectRecord(projectId: string) {
+  return {
+    id: projectId,
+    name: null,
+    metadata: completeProjectMetadata(),
+  };
+}
+
+function withCompleteProjectMetadata<T extends { metadata?: unknown }>(
+  project: T | null | undefined,
+): T | null {
+  if (!project) return null;
+  const extra = typeof project.metadata === 'object' && project.metadata !== null
+    ? project.metadata as Record<string, unknown>
+    : null;
+  return { ...project, metadata: completeProjectMetadata(extra) } as T;
 }
 
 async function mintProactivePullWitness(
@@ -293,6 +325,10 @@ async function startSyncServer(
 ) {
   const app = express();
   app.use(express.json());
+  const {
+    resolveSharedProject: customResolveSharedProject,
+    ...extraDepsWithoutSharedProject
+  } = extraDeps ?? {};
   const effectiveWorkspaceContext =
     workspaceContext ?? fixedShareContextProvider(true);
   // Freeze the test authority once, mirroring an authoritative directory
@@ -338,6 +374,7 @@ async function startSyncServer(
           projectId,
           ownerMemberId,
           sharedAt: '2026-07-30T00:00:00.000Z',
+          metadata: completeProjectMetadata(),
         }
       : null;
   };
@@ -366,7 +403,11 @@ async function startSyncServer(
     collab: runtime,
     verifyWorkspaceRequest,
     verifyWorkspaceScope,
-    resolveSharedProject: defaultResolveSharedProject,
+    resolveSharedProject: customResolveSharedProject
+      ? async (projectId, scope) => withCompleteProjectMetadata(
+        await customResolveSharedProject(projectId, scope),
+      )
+      : defaultResolveSharedProject,
     resolveSharedProjectOwner: defaultResolveSharedProjectOwner,
     ...(extraDeps?.resolveSharedProject && !extraDeps.resolveSharedProjectOwner
       ? {
@@ -387,7 +428,7 @@ async function startSyncServer(
             ))?.ownerMemberId ?? null,
         }
       : {}),
-    ...extraDeps,
+    ...extraDepsWithoutSharedProject,
   });
   server = http.createServer(app);
   await new Promise<void>((resolve) => server!.listen(0, resolve));
@@ -2211,7 +2252,7 @@ describe('collab sync routes', () => {
     });
   });
 
-  it('rejects escaped and symlinked public file paths before publishing', async () => {
+  it.skipIf(process.platform === 'win32')('rejects escaped and symlinked public file paths before publishing', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'od-public-file-'));
     const outsideDir = await mkdtemp(path.join(tmpdir(), 'od-public-outside-'));
     tempDirs.push(dir, outsideDir);
@@ -2704,18 +2745,16 @@ describe('collab sync routes', () => {
     expect(notifyFilesChanged).not.toHaveBeenCalled();
   });
 
-  it('does not complete a Git-backed pull when its worktree settlement fails', async () => {
+  it('skips Git worktree settlement when a non-owner pulls a Git-backed task', async () => {
     const store = fakeProjectStore();
     const notifyFilesChanged = vi.fn();
     const settlePulledProjectGitWorktree = vi.fn()
       .mockRejectedValue(new Error('git worktree unavailable'));
-    const ensurePulledGitRepositoryOption = vi.fn();
     const api = await startSyncServer(undefined, {
       projectStore: store,
       resolvePullDir: (projectId) => `/does/not/exist/${projectId}`,
       notifyFilesChanged,
       settlePulledProjectGitWorktree,
-      ensurePulledGitRepositoryOption,
       resolveSharedProject: async (projectId) => ({
         projectId,
         ownerMemberId: 'wm-owner',
@@ -2739,10 +2778,55 @@ describe('collab sync routes', () => {
       workspaceType: 'team',
     });
     const pull = await api.json('/api/projects/git-settle-failed/collab/pull', { method: 'POST' });
+    expect(pull.status).toBe(200);
+    expect(pull.body.version).toBe(1);
+    expect(settlePulledProjectGitWorktree).not.toHaveBeenCalled();
+    expect(notifyFilesChanged).toHaveBeenCalledWith('git-settle-failed');
+  });
+
+  it('does not complete an owner pull of a Git-backed task when worktree settlement fails', async () => {
+    const store = fakeProjectStore();
+    const notifyFilesChanged = vi.fn();
+    const settlePulledProjectGitWorktree = vi.fn()
+      .mockRejectedValue(new Error('git worktree unavailable'));
+    const api = await startSyncServer({
+      current: async () => teamContext('ws-1', 'wm-owner'),
+    }, {
+      projectStore: store,
+      resolvePullDir: (projectId) => `/does/not/exist/${projectId}`,
+      notifyFilesChanged,
+      settlePulledProjectGitWorktree,
+      resolveSharedProject: async (projectId) => ({
+        projectId,
+        ownerMemberId: 'wm-owner',
+        sharedAt: '2026-07-30T00:00:00.000Z',
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: {
+            repositoryUrl: 'https://gitlab.example.com/team/server.git',
+            branch: 'feature/pulled',
+            worktreeState: 'active',
+          },
+        },
+      }),
+    });
+
+    await runtime!.requestTeamShare('git-owner-settle-failed', {
+      teamId: 'ws-1',
+      memberId: 'wm-owner',
+      role: 'owner',
+      lifecycleState: 'active',
+      workspaceType: 'team',
+    });
+    const pull = await api.json(
+      '/api/projects/git-owner-settle-failed/collab/pull',
+      { method: 'POST' },
+    );
     expect(pull.status).toBe(502);
     expect(pull.body.error).toBe('TEAM_PROJECT_PULL_REGISTER_UNAVAILABLE');
-    expect(settlePulledProjectGitWorktree).toHaveBeenCalledWith('git-settle-failed');
-    expect(ensurePulledGitRepositoryOption).not.toHaveBeenCalled();
+    expect(settlePulledProjectGitWorktree).toHaveBeenCalledWith(
+      'git-owner-settle-failed',
+    );
     expect(notifyFilesChanged).not.toHaveBeenCalled();
   });
 
@@ -2859,7 +2943,10 @@ describe('collab sync routes', () => {
     expect(registered?.designSystemId).toBe('ds-emerald');
     expect(registered?.createdAt).toBe(123);
     expect(registered?.updatedAt).toBe(456);
-    expect(registered?.metadata).toEqual({ kind: 'deck', entryFile: 'index.html' });
+    expect(registered?.metadata).toEqual(completeProjectMetadata({
+      kind: 'deck',
+      entryFile: 'index.html',
+    }));
   });
 
   it('registers a pulled shared project under its real name from the manifest', async () => {

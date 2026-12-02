@@ -4,6 +4,7 @@ import { userFacingError } from '../utils/userFacingError';
 import {
   startTransition,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -62,13 +63,12 @@ import {
   runAgentProviderId,
 } from '../analytics/run-task';
 import { useCoalescedCallback } from '../hooks/useCoalescedCallback';
-import { requestAmrArtifactUpgrade } from '../runtime/amr-artifact-upgrade';
 import {
   resolveQuestionFormStrategyTaskExecutionId,
   strategySettledMessageFields,
 } from '../runtime/strategy-question-continuation';
 import {
-  type AmrWalletSnapshot,
+  isActiveProjectGitWorktreeState,
   type ByokChatProviderConfig,
   type ByokMediaDefaults,
   type ByokChatProtocol,
@@ -153,9 +153,6 @@ import {
   isAmrBalanceGateScope,
   type AmrBalanceGateScope,
 } from '../runtime/amr-balance-gate';
-import { isPaidAmrPlan, resolveAmrPlan } from '../runtime/amr-low-balance-plan';
-import { AmrBalanceDialog } from './AmrBalanceDialog';
-import { AmrLowBalanceDialog, type AmrLowBalanceDecision } from './AmrLowBalanceDialog';
 import {
   cancelBrandExtraction,
   continueBrandExtraction,
@@ -171,8 +168,11 @@ import {
   BROWSER_PAGE_ARCHIVE_INDEX_FILE,
   BROWSER_SERIALIZE_HTML_SCRIPT,
   BROWSER_SERIALIZE_STYLES_SCRIPT,
+  DEVELOPMENT_PREVIEW_TAB_ID,
   isBrowserPageArchiveManifest,
+  type BrowserElementSnapshot,
 } from './design-browser-tools';
+import { requestDeveloperTools } from '../providers/developer-tools';
 import type { BrandBrowserAssistConfirm, BrandBrowserAssistResult } from './OdCard';
 import {
   buildBrandEnrichmentPrompt,
@@ -186,40 +186,8 @@ import {
   DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE,
   isDesignSystemWorkspacePrompt,
 } from '../design-system-auto-prompt';
-import {
-  createConversation,
-  deleteConversation as deleteConversationApi,
-  duplicatePluginAsProject,
-  fetchAppliedPluginSnapshot,
-  getProject,
-  installGeneratedPluginFolder,
-  listConversations,
-  listMessages,
-  loadTabs,
-  patchConversation,
-  patchProject,
-  ProjectConversationsHttpError,
-  ProjectMessageListError,
-  saveMessage,
-  startGeneratedPluginShareTask,
-  cacheTabsLocally,
-  persistTabsToDaemonNow,
-  listPlugins,
-  resolvedWorkspaceContextForWrite,
-  type SaveMessageOptions,
-  waitGeneratedPluginShareTask,
-} from '../state/projects';
-import type {
-  AppliedPluginSnapshot,
-  BrandStatus,
-  ChatAnalyticsEntryFrom,
-  ChatSessionMode,
-  InstalledPluginRecord,
-  RunContextSelection,
-  WorkspaceCollabContext,
-  WorkspaceContextItem,
-  WorkspaceDirectoryItem,
-} from '@open-design/contracts';
+import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
+import type { AppliedPluginSnapshot, BrandStatus, ChatAnalyticsEntryFrom, ChatSessionMode, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type {
   AgentEvent,
   AgentInfo,
@@ -259,7 +227,6 @@ import { InlineModelSwitcher } from './InlineModelSwitcher';
 import type { ProviderModelsCache } from './providerModelsCache';
 import { Icon } from './Icon';
 import { isProjectHtmlFile } from './project-file-html';
-import { localizePluginTitle } from './plugins-home/localization';
 import { PresenceBar } from '../collab/PresenceBar';
 import { useProjectCollab, type ProjectCollab } from '../collab/useProjectCollab';
 import {
@@ -293,7 +260,6 @@ import {
 } from '../collab/collab-context';
 import { persistCommentAnchors } from '../collab/comment-anchor-client';
 import type { AnchorWriteBack } from '../comments';
-import { PluginDetailsModal } from './PluginDetailsModal';
 import { ChatPane } from './ChatPane';
 import type { ChatSendMeta, ChatSendOutcome } from './ChatComposer';
 import {
@@ -349,7 +315,10 @@ import { buildContinueInCliToast } from '../lib/build-continue-in-cli-toast';
 import { buildClipboardPrompt } from '../lib/build-clipboard-prompt';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { effectiveMaxTokens } from '../state/maxTokens';
+import { TaskPreviewTabContext } from './TaskPreviewTabContext';
+import { takeOverviewCommentSend } from './overview-comment-send';
 import { effectiveAgentModelChoice, effectiveAgentModelId } from './agentModelSelection';
+import { projectSkillForTurn } from '../runtime/project-skill-selection';
 import { mediaExecutionPolicyForProjectMetadata } from '../media/execution-policy';
 import { mediaModelProviderId } from '../media/models';
 import { configForExecution, selectionForConfig, useModelConnections } from '../state/model-connections';
@@ -680,6 +649,7 @@ interface Props {
   routeConversationId?: string | null;
   config: AppConfig;
   agents: AgentInfo[];
+  agentsLoading?: boolean;
   // Mentionable functional skills — already filtered by config.disabledSkills
   // upstream, so this drives only the chat composer's @-picker scope. For
   // resolving an existing project's `skillId` (which can also point at a
@@ -780,8 +750,6 @@ const MIN_CHAT_PANEL_WIDTH = 345;
 const MAX_CHAT_PANEL_WIDTH = 720;
 const MIN_WORKSPACE_PANEL_WIDTH = 400;
 const SPLIT_RESIZE_HANDLE_WIDTH = 1;
-const BYOK_OPENCODE_UNAVAILABLE_MESSAGE =
-  'BYOK API runs require OpenCode. Install OpenCode, then rescan local agents in Settings before retrying.';
 const BYOK_PROVIDER_REQUIRED_MESSAGE =
   'BYOK OpenCode requires a provider, API key, and model. Complete BYOK settings before starting a run.';
 const BEDROCK_BYOK_UNSUPPORTED_MESSAGE =
@@ -1975,7 +1943,7 @@ function isOpenCodeByokChatProtocol(
 
 function projectEventToAgentEvent(evt: ProjectEvent): LiveArtifactEventItem['event'] | null {
   if (evt.type === 'file-changed') return null;
-  if (evt.type === 'conversation-created') return null;
+  if (evt.type === 'conversation-created' || evt.type === 'conversation-messages-changed') return null;
   // Collab realtime hop-2 invalidations are handled directly in
   // `handleProjectEvent` (they trigger targeted re-fetches, not artifact cards).
   if (
@@ -2094,6 +2062,7 @@ export function ProjectView({
   routeConversationId = null,
   config: defaultConfig,
   agents,
+  agentsLoading,
  skills,
   onSkillsRefresh,
  designTemplates,
@@ -2132,6 +2101,11 @@ export function ProjectView({
     () => configForExecution(defaultConfig, localExecution ?? defaultConfig.executionSelection, modelConnections),
     [defaultConfig, localExecution, modelConnections],
   );
+  const usesByokOpenCode =
+    (config.mode === 'api' && config.apiProtocol !== 'bedrock') ||
+    (config.mode === 'daemon' && config.agentId === 'byok-opencode');
+  const byokOpenCodeAgent = agents.find((agent) => agent.id === 'byok-opencode');
+  const byokOpenCodeDetecting = usesByokOpenCode && agentsLoading === true && !byokOpenCodeAgent?.available;
   const { locale, t } = useI18n();
   const amrAuthRetryMountIdRef = useRef<string | null>(null);
   if (amrAuthRetryMountIdRef.current === null) {
@@ -2327,6 +2301,7 @@ export function ProjectView({
     workspaceContext: projectRunWorkspaceContext,
     workspaceContextLoading: projectWorkspaceScopeState.loading,
     initialMaterializationPending,
+    repositoryProject: Boolean(project?.metadata?.defaultGitBranch),
     presenceFilePath: project?.metadata?.entryFile ?? null,
   });
   // A Team-bound placeholder is safe to render and comment around, but its
@@ -2585,7 +2560,7 @@ export function ProjectView({
     if (!activeConversation || activeConversation.executionSelection || initializedExecutionConversations.current.has(activeConversation.id)) return;
     if (!defaultConfig.executionSelection && !modelConnections.length) return;
     const selection = selectionForConfig(defaultConfig);
-    if (selection.kind === 'api' && !selection.model) return;
+    if (!selection || (selection.kind === 'api' && !selection.model)) return;
     initializedExecutionConversations.current.add(activeConversation.id);
     void saveConversationExecution(activeConversation.id, selection);
   }, [activeConversation, modelConnections, defaultConfig]);
@@ -2777,7 +2752,8 @@ export function ProjectView({
     || (teamTask && !projectCollab.isEffectiveOwner)
   );
   const readOnlyPreview = stableReadOnlyFocus || openingSharedPreview;
-  const workspaceFocused = readOnlyPreview || workspaceFocusRequested;
+  const standalonePreview = useContext(TaskPreviewTabContext)?.taskId === project.id;
+  const workspaceFocused = standalonePreview || readOnlyPreview || workspaceFocusRequested;
   const [collapsedDesignFilesProjectId, setCollapsedDesignFilesProjectId] = useState<string | null>(
     () => initialDesignFilesCollapsed ? project.id : null,
   );
@@ -2919,24 +2895,6 @@ export function ProjectView({
   const autoOpenedBrandDesignSystemRef = useRef<string | null>(null);
   const brandEmptyTranscriptRetriesRef = useRef<Map<string, number>>(new Map());
   const [chatSeed, setChatSeed] = useState<{ id: string; value: string } | null>(null);
-  // Hard block from the pre-run balance gate (empty wallet or signed out);
-  // non-null renders the AmrBalanceDialog. `conversationId` remembers whose
-  // queue to resume when the dialog resolves (sign-in done / recharge landed).
-  const [amrBalanceGateBlock, setAmrBalanceGateBlock] = useState<
-    {
-      reason: 'insufficient' | 'signed_out';
-      snapshot: AmrWalletSnapshot;
-      conversationId: string;
-    } | null
-  >(null);
-  // Soft low-balance warning holding a pending send: the dialog resolves the
-  // promise the gate is awaiting ('proceed' continues the very same send).
-  const [amrLowBalanceWarn, setAmrLowBalanceWarn] = useState<
-    {
-      snapshot: AmrWalletSnapshot;
-      resolve: (decision: AmrLowBalanceDecision) => void;
-    } | null
-  >(null);
   // Conversations with a balance-gate check currently in flight. Sends that
   // arrive during the check queue instead of racing a duplicate run through
   // the not-yet-busy window the gate's await opens.
@@ -3107,6 +3065,10 @@ export function ProjectView({
   const recoveredArtifactMessagesRef = useRef<Set<string>>(new Set());
   const messagesRef = useRef<ChatMessage[]>([]);
   const startingQueuedChatSendIdRef = useRef<string | null>(null);
+  const byokPermissionRetryRef = useRef<{
+    conversationId: string;
+    failedAssistant: ChatMessage;
+  } | null>(null);
   const [queuedAutoStartTick, setQueuedAutoStartTick] = useState(0);
   // We auto-save the most recent artifact to the project folder. Track the
   // last name we persisted so re-renders during streaming don't spawn
@@ -3195,6 +3157,7 @@ export function ProjectView({
     && !currentConversationStreaming
     && !currentConversationHasProgrammaticBrandExtractionRun;
   const currentConversationSendDisabled = projectMutationReadOnly
+    || byokOpenCodeDetecting
     || !projectRunHasBillableAmrPrincipal
     || currentConversationLoading
     || failedMessagesConversationId === activeConversationId
@@ -3783,8 +3746,10 @@ export function ProjectView({
 
     // A Git selection is activated during the run, but the project detail
     // snapshot was fetched before activation. Refresh it once the run settles
-    // so the composer can expose the managed Pull/MR actions.
-    if (currentProject.metadata?.defaultGitBranch?.worktreeState !== 'active') {
+    // so the composer can expose the managed linked-branch actions.
+    if (!isActiveProjectGitWorktreeState(
+      currentProject.metadata?.defaultGitBranch?.worktreeState,
+    )) {
       void projectDetail.refresh().catch(() => {});
     }
 
@@ -4266,7 +4231,7 @@ export function ProjectView({
 
   const requestOpenDevelopmentPreview = useCallback((url: string) => {
     setCollapsedDesignFilesProjectId(null);
-    setBrowserOpenRequest({ tabId: '__browser__:dev-preview', url, nonce: Date.now() });
+    setBrowserOpenRequest({ tabId: DEVELOPMENT_PREVIEW_TAB_ID, url, nonce: Date.now() });
   }, []);
   const requestOpenFile = useCallback((name: string) => {
     if (!name) return;
@@ -4597,6 +4562,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   // Ref to the (later-defined) comment refresher so the SSE handler above can
   // call it without a temporal-dead-zone reference.
   const refreshPreviewCommentsRef = useRef<(() => Promise<void>) | null>(null);
+  const refreshConversationMessagesRef = useRef<((conversationId: string) => Promise<void>) | null>(null);
   const handleProjectEvent = useCallback((evt: ProjectEvent) => {
    if (evt.type === 'file-changed') {
      if (taskWorkspaceCacheKey) recentTaskWorkspaces.delete(taskWorkspaceCacheKey);
@@ -4611,6 +4577,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
      }
      return;
    }
+    if (evt.type === 'conversation-messages-changed') {
+      if (evt.projectId === project.id) void refreshConversationMessagesRef.current?.(evt.conversationId);
+      return;
+    }
     if (evt.type === 'comment-changed') {
       // Collab realtime hop-2 (reference path): the daemon merged a teammate's
       // comment change into local storage and pushed this thin signal. Re-fetch
@@ -5288,6 +5258,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
     },
     [project.id, projectRunWorkspaceContext],
   );
+
+  useEffect(() => {
+    refreshConversationMessagesRef.current = refreshConversationMessagesFromServer;
+    return () => {
+      refreshConversationMessagesRef.current = null;
+    };
+  }, [refreshConversationMessagesFromServer]);
 
   const scheduleConversationMessageRefresh = useCallback(
     (conversationId: string) => {
@@ -6117,7 +6094,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               { telemetryFinalized: true },
             );
 
-            let nextFiles = await refreshProjectFiles();
+            let nextFiles = excludeGitInputs(await refreshProjectFiles(), status.gitInputPaths);
             const beforeFileNames = new Set(
               message.preTurnFileNames ?? nextFiles.map((f) => f.name),
             );
@@ -6156,7 +6133,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 );
                 if (persistence.ok) artifactPersistenceSucceeded = true;
                 else artifactPersistenceError = persistence.error;
-                nextFiles = await refreshProjectFiles();
+                nextFiles = excludeGitInputs(await refreshProjectFiles(), status.gitInputPaths);
               }
             }
             const diff = computeProducedFiles(
@@ -6359,6 +6336,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         let daemonArtifactCount = status.artifactCount;
         let latestReattachRunStatus: ChatMessage['runStatus'] = status.status;
         let authoritativeReattachArtifactPaths = status.artifactPaths;
+        let reattachGitInputPaths = status.gitInputPaths;
         const applyContentDelta = (delta: string) => {
           for (const ev of parser.feed(delta)) {
             if (ev.type === 'artifact:start') {
@@ -6430,8 +6408,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
           initialLastEventId:
             needsFullReplay || taskRunAdvanced ? null : message.lastRunEventId ?? null,
           publishRunFinishedEvent: shouldPublishRunFinishedEvent,
-          onArtifactPaths: (paths) => {
+          onArtifactPaths: (paths, inputs) => {
             authoritativeReattachArtifactPaths = paths;
+            reattachGitInputPaths = inputs;
           },
           onStrategyTaskSettled: (strategyTask) => {
             const settledFields = strategySettledMessageFields(strategyTask);
@@ -6556,7 +6535,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               if (latestReattachRunStatus === 'canceled') return;
               void (async () => {
                 const preTurn = message.preTurnFileNames;
-                let nextFiles = await refreshProjectFiles();
+                let nextFiles = excludeGitInputs(await refreshProjectFiles(), reattachGitInputPaths);
                 let artifactPersistenceSucceeded = false;
                 let artifactPersistenceError: string | undefined;
                 // Use the turn-start snapshot when available so reload
@@ -6596,7 +6575,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                     );
                     if (persistence.ok) artifactPersistenceSucceeded = true;
                     else artifactPersistenceError = persistence.error;
-                    nextFiles = await refreshProjectFiles();
+                    nextFiles = excludeGitInputs(await refreshProjectFiles(), reattachGitInputPaths);
                   }
                 }
                 const diff = computeProducedFiles(
@@ -6713,7 +6692,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
                       ? parsedArtifact
                       : artifactFromStandaloneHtml(replayedContent);
                     if (!artifactToPersist?.html) return;
-                    let nextFiles = await refreshProjectFiles();
+                    const gitInputs = latestRunStatus?.gitInputPaths ?? reattachGitInputPaths;
+                    let nextFiles = excludeGitInputs(await refreshProjectFiles(), gitInputs);
                     const beforeFileNames = new Set(
                       message.preTurnFileNames ?? nextFiles.map((f) => f.name),
                     );
@@ -6743,7 +6723,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                         replayedContent,
                         { pointerMinMtime: runStartedAt },
                       );
-                      nextFiles = await refreshProjectFiles();
+                      nextFiles = excludeGitInputs(await refreshProjectFiles(), gitInputs);
                       recoveredExistingArtifact = findExistingArtifactProjectFile(
                         artifactToPersist,
                         nextFiles,
@@ -7125,7 +7105,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             runId,
             projectRunWorkspaceContext,
           ).catch(() => null);
-          let nextFiles = await refreshProjectFiles();
+          let nextFiles = excludeGitInputs(await refreshProjectFiles(), latestRunStatus?.gitInputPaths);
           if (cancelled) return;
           const beforeFileNames = new Set(
             message.preTurnFileNames ?? nextFiles.map((f) => f.name),
@@ -7156,7 +7136,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               sourceText,
               { pointerMinMtime: runStartedAt },
             );
-            nextFiles = await refreshProjectFiles();
+            nextFiles = excludeGitInputs(await refreshProjectFiles(), latestRunStatus?.gitInputPaths);
             recoveredExistingArtifact = findExistingArtifactProjectFile(
               artifactToPersist,
               nextFiles,
@@ -7365,6 +7345,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       if (projectMutationReadOnly) return false;
       if (!activeConversationId) return false;
       if (messagesConversationIdRef.current !== activeConversationId) return false;
+      if (byokOpenCodeDetecting && !meta?.queueOnly) return false;
       const clientRequestId = meta?.clientRequestId ?? randomUUID();
       meta = {
         ...(meta ?? {}),
@@ -7421,10 +7402,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         ),
       );
       const byokOpenCodeProvider = byokOpenCodeProviderFromConfig(config);
-      const requiresByokPreflight =
-        (config.mode === 'api' && config.apiProtocol !== 'bedrock') ||
-        (config.mode === 'daemon' && config.agentId === 'byok-opencode');
-      if (requiresByokPreflight && !byokOpenCodeProvider) {
+      if (usesByokOpenCode && !byokOpenCodeProvider) {
         const blockReason = byokPreflightBlockReason(config) ?? 'config_invalid';
         const recoveryActionInstanceId = `blocked:${taskAnalytics.taskExecutionId}`;
         const recoveryActionType: TrackingRunRecoveryActionType =
@@ -7602,35 +7580,14 @@ const coalescedCoverRefresh = useCoalescedCallback(
               recoveryActionType: 'manual_retry',
               recoveryActionInstanceId,
             };
-            setAmrBalanceGateBlock({
-              reason: gate.reason,
-              snapshot: gate.snapshot,
-              conversationId: gateConversationId,
-            });
+            const message = gate.reason === 'signed_out'
+              ? t('chat.amrBalanceGate.signedOutTitle')
+              : t('chat.amrBalanceGate.message', { balance: gate.snapshot.balanceUsd ?? '0' });
+            notifyToast({ message, tone: 'error' });
             return acceptedQueuedHomeHandoff(parkBlockedSend());
           }
           if (gate.kind === 'unavailable') {
             return acceptedQueuedHomeHandoff(parkBlockedSend());
-          }
-          if (gate.kind === 'soft') {
-            // Low balance: pause THIS send while the reminder dialog waits
-            // for a decision. 'proceed' resumes the very same send below —
-            // a continuation, not a re-submit.
-            const plan = await resolveAmrPlan(gate.snapshot);
-            if (messagesConversationIdRef.current !== activeConversationId) {
-              return acceptedQueuedHomeHandoff(queueGateSend());
-            }
-            if (isPaidAmrPlan(plan)) {
-              const decision = await new Promise<AmrLowBalanceDecision>((resolve) => {
-                setAmrLowBalanceWarn({ snapshot: gate.snapshot, resolve });
-              });
-              setAmrLowBalanceWarn(null);
-              // Same conversation-switch guard for the dialog-open window; the
-              // payload is parked (not sent) so nothing is lost either way.
-              if (decision !== 'proceed' || messagesConversationIdRef.current !== activeConversationId) {
-                return acceptedQueuedHomeHandoff(parkBlockedSend());
-              }
-            }
           }
           amrGatePausedQueueConversationsRef.current.delete(gateConversationId);
         } finally {
@@ -7716,6 +7673,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
               effectiveSelectedAgentChoice?.model,
             )
           : configuredApiModelLabel(config);
+      const projectSkill = projectSkillForTurn({
+        skillId: project.skillId, mode: runSessionMode, isRetry: Boolean(retryTarget),
+        history: historyBase, agentId: assistantAgentId, agentName: assistantAgentName,
+      });
       const preTurnFileNames = [...new Set([
         ...projectFiles.map((file) => file.name),
         ...runAttachments.map((attachment) => attachment.path),
@@ -7743,6 +7704,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
       // needed on reload, not for runs that are already known to have failed).
       let currentRunId: string | undefined = undefined;
       let daemonArtifactCount: number | undefined;
+      const nextHistory = retryTarget
+        ? [...retryTarget.priorMessages, userMsg]
+        : [...historyBase, userMsg];
+      const nextVisibleMessages = retryTarget
+        ? [...nextHistory, ...retryTarget.preservedAttempts, assistantMsg]
+        : [...nextHistory, assistantMsg];
+      const userMessageCount = nextVisibleMessages.filter((message) => message.role === 'user').length;
       const updateConversationLatestRun = (
         status: NonNullable<ChatMessage['runStatus']>,
         endedAt?: number,
@@ -7752,6 +7720,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             conversation.id === runConversationId
               ? {
                   ...conversation,
+                  userMessageCount,
                   updatedAt: endedAt ?? startedAt,
                   latestRun: {
                     status,
@@ -7769,12 +7738,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
         );
       };
       activeCompletionNotificationRunsRef.current.add(assistantId);
-      const nextHistory = retryTarget
-        ? [...retryTarget.priorMessages, userMsg]
-        : [...historyBase, userMsg];
-      const nextVisibleMessages = retryTarget
-        ? [...nextHistory, ...retryTarget.preservedAttempts, assistantMsg]
-        : [...nextHistory, assistantMsg];
       setMessages(nextVisibleMessages);
       markStreamingConversation(runConversationId);
       updateConversationLatestRun(config.mode === 'daemon' ? 'running' : 'queued');
@@ -8160,6 +8123,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       const controller = new AbortController();
       const cancelController = new AbortController();
       let authoritativeArtifactPaths: string[] | undefined;
+      let gitInputPaths: string[] | undefined;
       abortRef.current = controller;
       cancelRef.current = cancelController;
       const handlers = {
@@ -8309,7 +8273,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               // otherwise win the race with the file-change invalidation and
               // make this turn persist an empty producedFiles list. Completion
               // attribution needs a fresh post-run snapshot.
-              let nextFiles = await refreshProjectFiles({ fresh: true });
+              let nextFiles = excludeGitInputs(await refreshProjectFiles({ fresh: true }), gitInputPaths);
               let artifactPersistenceSucceeded = false;
               let artifactPersistenceError: string | undefined;
               const finalText = streamedText || fullText;
@@ -8345,7 +8309,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                   const persistence = await persistArtifact(artifactToPersist, nextFiles, finalText);
                   if (persistence.ok) artifactPersistenceSucceeded = true;
                   else artifactPersistenceError = persistence.error;
-                  nextFiles = await refreshProjectFiles({ fresh: true });
+                  nextFiles = excludeGitInputs(await refreshProjectFiles({ fresh: true }), gitInputPaths);
                 }
               }
               const produced = computeProducedFiles(
@@ -8403,7 +8367,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               });
               const producedArtifactToOpen = selectAutoOpenProducedArtifact(
                 [
-                  ...provenTraceTouchedFiles(),
+                  ...excludeGitInputs(provenTraceTouchedFiles(), gitInputPaths),
                   ...(turnArtifactToOpen
                     ? [
                         nextFiles.find((file) => file.name === turnArtifactToOpen)
@@ -8566,6 +8530,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 ).catch(() => null);
                 if (latestRunStatus?.artifactPaths) {
                   authoritativeArtifactPaths = latestRunStatus.artifactPaths;
+                  gitInputPaths = latestRunStatus.gitInputPaths;
                 }
                 if (!latestRunStatus || isActiveRunStatus(latestRunStatus.status)) {
                 } else if (latestRunStatus.status === 'succeeded') {
@@ -8682,7 +8647,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             ...(authoritativeArtifactPaths ?? []),
           ];
           void (async () => {
-            const nextFiles = await refreshProjectFiles({ fresh: true });
+            const nextFiles = excludeGitInputs(await refreshProjectFiles({ fresh: true }), gitInputPaths);
             if (authoritativeArtifactPaths === undefined) return;
             const produced = computeProducedFiles(
               beforeFileNames,
@@ -8711,6 +8676,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
         },
       };
 
+      if (usesByokOpenCode && !byokOpenCodeAgent?.available) {
+        handlers.onError(new Error(t(byokOpenCodeAgent
+          ? 'chat.runError.byokRuntimeUnavailableMessage'
+          : 'chat.runError.byokRuntimeUnverifiedMessage')));
+        return true;
+      }
       if (config.mode === 'daemon') {
         if (!config.agentId) {
           handlers.onError(new Error('Pick a local agent first (top bar).'));
@@ -8718,10 +8689,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
         }
         const choice = effectiveSelectedAgentChoice;
         const daemonByokOpenCode = config.agentId === 'byok-opencode';
-        if (daemonByokOpenCode && !agentsById.get('byok-opencode')?.available) {
-          handlers.onError(new Error(BYOK_OPENCODE_UNAVAILABLE_MESSAGE));
-          return true;
-        }
         // v2 analytics: when the active project is a DS workspace
         // (created by `prepareCreatedDesignSystemProject`, identifiable
         // by `metadata.importedFrom === 'design-system'`), every run
@@ -8804,7 +8771,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           developmentAction: userMsg.developmentAction,
           assistantMessageId: assistantId,
           clientRequestId,
-          skillId: project.skillId ?? null,
+          ...projectSkill,
           skillIds: Array.isArray(meta?.skillIds) ? meta.skillIds : [],
           context: runContext,
           designSystemId: null,
@@ -8904,8 +8871,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
               lastRunEventId: undefined,
             }));
           },
-          onArtifactPaths: (paths) => {
+          onArtifactPaths: (paths, inputs) => {
             authoritativeArtifactPaths = paths;
+            gitInputPaths = inputs;
           },
           onRunStatus: (runStatus) => {
             const endedAt = isTerminalRunStatus(runStatus) ? Date.now() : undefined;
@@ -8938,10 +8906,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
       } else {
         if (config.apiProtocol === 'bedrock') {
           handlers.onError(new Error(BEDROCK_BYOK_UNSUPPORTED_MESSAGE));
-          return true;
-        }
-        if (!agentsById.get('byok-opencode')?.available) {
-          handlers.onError(new Error(BYOK_OPENCODE_UNAVAILABLE_MESSAGE));
           return true;
         }
         // Mirror the daemon chat-route memory hook for BYOK chats. The
@@ -9022,7 +8986,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           userMessageId: userMsg.id,
           assistantMessageId: assistantId,
           clientRequestId,
-          skillId: project.skillId ?? null,
+          ...projectSkill,
           skillIds: Array.isArray(meta?.skillIds) ? meta.skillIds : [],
           context: runContext,
           designSystemId: null,
@@ -9151,7 +9115,11 @@ const coalescedCoverRefresh = useCoalescedCallback(
       messages,
       config,
       locale,
+      t,
       agentsById,
+      usesByokOpenCode,
+      byokOpenCodeAgent,
+      byokOpenCodeDetecting,
       onTouchProject,
       project.id,
       project.workspaceId,
@@ -9199,17 +9167,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
       commentAttachments: ChatCommentAttachment[],
       meta?: ChatSendMeta,
     ): Promise<ChatSendOutcome> => {
-      if (activeConversationId && cloudModelSelected) {
-        const decision = await requestAmrArtifactUpgrade({
-          projectId: project.id,
-          conversationId: activeConversationId,
-          source: 'chat_send',
-        });
-        if (decision === 'cancel') return 'restore-draft';
-      }
+      if (byokOpenCodeDetecting && !meta?.queueOnly) return 'restore-draft';
       void handleSend(prompt, attachments, commentAttachments, meta);
     },
-    [activeConversationId, cloudModelSelected, handleSend, project.id],
+    [byokOpenCodeDetecting, handleSend],
   );
 
   // Cancel every in-flight run for the current conversation (the user's own
@@ -9290,6 +9251,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, []);
 
   const sendQueuedChatSendNow = useCallback((id: string) => {
+    if (byokOpenCodeDetecting) return;
     const item = queuedChatSendsRef.current.find((candidate) => candidate.id === id);
     if (!item) return;
     if (currentConversationBusy) {
@@ -9358,14 +9320,14 @@ const coalescedCoverRefresh = useCoalescedCallback(
       );
       if (started) removeQueuedChatSend(id);
     })();
-  }, [armSlideNavForQueuedSend, commitPreviewComments, currentConversationBusy, handleSend, handleStop, prioritizeQueuedChatSend, project.id, removeQueuedChatSend, projectRunWorkspaceContext]);
+  }, [armSlideNavForQueuedSend, byokOpenCodeDetecting, commitPreviewComments, currentConversationBusy, handleSend, handleStop, prioritizeQueuedChatSend, project.id, removeQueuedChatSend, projectRunWorkspaceContext]);
 
   useEffect(() => {
     if (currentConversationBusy) {
       startingQueuedChatSendIdRef.current = null;
       return;
     }
-    if (startingQueuedChatSendIdRef.current) return;
+    if (byokOpenCodeDetecting || startingQueuedChatSendIdRef.current) return;
     if (!activeConversationId) return;
     if (messagesConversationIdRef.current !== activeConversationId) return;
     // Queue paused by the balance gate: don't re-drain (and re-pop the
@@ -9408,6 +9370,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, [
     activeConversationId,
     armSlideNavForQueuedSend,
+    byokOpenCodeDetecting,
     config.mode,
     config.agentId,
     currentConversationBusy,
@@ -9458,6 +9421,40 @@ const coalescedCoverRefresh = useCoalescedCallback(
     },
     [currentConversationActionDisabled, handleSend, messages],
   );
+
+  const handleSwitchToByokForPermissionRecovery = useCallback(
+    (failedAssistant: ChatMessage) => {
+      setError(null);
+      if (byokPreflightBlockReason(config)) {
+        onOpenSettings('execution');
+        return;
+      }
+      if (!activeConversationId) return;
+      byokPermissionRetryRef.current = {
+        conversationId: activeConversationId,
+        failedAssistant,
+      };
+      onModeChange('api');
+    },
+    [activeConversationId, config, onModeChange, onOpenSettings],
+  );
+
+  useEffect(() => {
+    const pending = byokPermissionRetryRef.current;
+    if (!pending || config.mode !== 'api') return;
+    if (pending.conversationId !== activeConversationId) {
+      byokPermissionRetryRef.current = null;
+      return;
+    }
+    if (currentConversationActionDisabled) return;
+    byokPermissionRetryRef.current = null;
+    handleRetry(pending.failedAssistant, 'switch_runtime_retry');
+  }, [
+    activeConversationId,
+    config.mode,
+    currentConversationActionDisabled,
+    handleRetry,
+  ]);
 
   // "Switch to AMR & retry" crosses the Settings route, which intentionally
   // unmounts this ProjectView. Arm the exact failed turn in App before any
@@ -9563,11 +9560,69 @@ const coalescedCoverRefresh = useCoalescedCallback(
         }
         queuedCommentIds.push(commentAttachment.id);
       }
+      notifyToast({ message: t('chat.comments.sentToast'), tone: 'success' });
       return { status: 'queued', commentIds: queuedCommentIds };
     },
-    [handleSend, currentConversationQueueDisabled],
+    [handleSend, currentConversationQueueDisabled, t],
   );
+  useEffect(() => {
+    if (!activeConversationId || !messagesInitialized || !projectRunWorkspaceContext || projectWorkspaceScopeState.loading) return;
+    const send = takeOverviewCommentSend(project.id, activeConversationId, projectRunWorkspaceContext);
+    if (!send) return;
+    if (projectViewerOnlyPresentation || currentConversationQueueDisabled) {
+      send.finish({ status: 'rejected', commentIds: [] });
+      return;
+    }
+    void handleSendBoardCommentAttachments(send.attachments).then(send.finish)
+      .catch(() => send.finish({ status: 'rejected', commentIds: [] }));
+  }, [
+    activeConversationId, currentConversationQueueDisabled, handleSendBoardCommentAttachments,
+    messagesInitialized, project.id, projectRunWorkspaceContext, projectViewerOnlyPresentation,
+    projectWorkspaceScopeState.loading,
+  ]);
+
   const commentQueueOnSend = currentConversationBusy && !currentConversationQueueDisabled;
+
+  const canEditDevelopmentPreviewPage = useCallback(async (url: string) => {
+    if (!activeConversationId || currentConversationQueueDisabled) return false;
+    const target = new URL(url);
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) return false;
+    const { status } = await requestDeveloperTools(project.id, activeConversationId, projectRunWorkspaceContext);
+    return activeConversationIdRef.current === activeConversationId
+      && status.preview.state === 'running'
+      && !!status.preview.url
+      && new URL(status.preview.url).origin === target.origin;
+  }, [activeConversationId, currentConversationQueueDisabled, project.id, projectRunWorkspaceContext]);
+
+  const sendDevelopmentPreviewEdit = useCallback(async (
+    url: string,
+    target: BrowserElementSnapshot,
+    instruction: string,
+  ) => {
+    if (!instruction.trim() || !await canEditDevelopmentPreviewPage(url)) return false;
+    const page = new URL(url);
+    // Preserve routes, including hash routers, without recording query parameters.
+    const pageContext = `${page.origin}${page.pathname}${page.hash.split('?')[0]}`;
+    const attachment: ChatCommentAttachment = {
+      id: randomUUID(),
+      order: 1,
+      filePath: `browser:${pageContext}`,
+      elementId: target.elementId.slice(0, 400),
+      selector: target.selector.slice(0, 700),
+      label: target.label.slice(0, 160),
+      currentText: target.text.slice(0, 240),
+      pagePosition: target.position,
+      htmlHint: target.htmlHint.slice(0, 160),
+      ...(target.style ? { style: target.style } : {}),
+      selectionKind: 'element',
+      comment: '',
+      commentContext: 'query',
+      source: 'board-batch',
+    };
+    const sent = await handleSend(`${instruction.trim()}\n\n${t('designBrowser.aiEdit.agentInstruction')}`, [], [attachment], { queueOnly: true });
+    if (sent) setWorkspaceFocused(false);
+    return sent;
+  }, [canEditDevelopmentPreviewPage, handleSend, t]);
 
   const handleContinueRemainingTasks = useCallback(
     async (_assistantMessage: ChatMessage, todos: TodoItem[]) => {
@@ -10441,6 +10496,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         ? {
 	            conversationId: activeConversationId,
 	            messages,
+	            messagesConversationId,
 	            streaming: currentConversationControlStreaming,
 	            loading: currentConversationLoading,
 	            sendDisabled: currentConversationSendDisabled,
@@ -10475,6 +10531,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       handleNativeCommandComplete,
       handleStop,
       messages,
+      messagesConversationId,
       removeQueuedChatSend,
       reorderCurrentConversationQueuedChatSends,
       sendQueuedChatSendNow,
@@ -11492,8 +11549,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
   // the project switches away mid-flight to avoid setState-on-unmount.
   const [activePluginSnapshot, setActivePluginSnapshot] =
     useState<AppliedPluginSnapshot | null>(null);
-  const [contextPluginDetails, setContextPluginDetails] =
-    useState<InstalledPluginRecord | null>(null);
   useEffect(() => {
     const snapshotId = project.appliedPluginSnapshotId;
     if (!snapshotId) {
@@ -11509,34 +11564,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
       cancelled = true;
     };
   }, [project.appliedPluginSnapshotId]);
-  const handleOpenContextPluginDetails = useCallback(async (pluginId: string) => {
-    const normalizedId = pluginId.trim();
-    if (!normalizedId) return;
-    const plugins = await listPlugins({ includeHidden: true });
-    const record = plugins.find((plugin) => plugin.id === normalizedId);
-    if (record) setContextPluginDetails(record);
+  const handleOpenContextPluginDetails = useCallback((pluginId: string) => {
+    if (pluginId.trim()) navigate({ kind: 'marketplace-detail', pluginId: pluginId.trim() });
   }, []);
-  const handleDuplicateContextPlugin = useCallback(async (record: InstalledPluginRecord) => {
-    try {
-      const result = await duplicatePluginAsProject(record.id, {
-        name: localizePluginTitle(locale, record),
-      }, resolvedWorkspaceContextForWrite(workspaceContextState));
-      setContextPluginDetails(null);
-      navigate({
-        kind: 'project',
-        projectId: result.projectId,
-        conversationId: result.conversationId,
-        fileName: result.relPath,
-      });
-    } catch {
-      setProjectActionsToast({
-        message: t('pluginCard.duplicateFailed'),
-        details: null,
-        tone: 'error',
-        ttlMs: 3000,
-      });
-    }
-  }, [locale, t, workspaceContextState]);
   // Lift finalize errors into the shared project-actions toast so the
   // user sees both the daemon's category message and any upstream
   // detail (per #450 verification commitment).
@@ -11601,7 +11631,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       autoSentRef.current = true;
       return;
     }
-    if (messages.length > 0) return;
+    if (byokOpenCodeDetecting || messages.length > 0) return;
     let flag: string | null = null;
     try {
       flag = window.sessionStorage.getItem(autoSendFirstMessageKey(project.id));
@@ -11665,6 +11695,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, [
     activeConversationId,
     messagesInitialized,
+    byokOpenCodeDetecting,
     streaming,
     messages.length,
     project.id,
@@ -11711,6 +11742,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       <InlineModelSwitcher
         compact
         onExecutionSelectionChange={changeConversationExecution}
+        agentsLoading={agentsLoading}
         config={config}
         agents={agents}
         providerModelsCache={providerModelsCache}
@@ -11823,9 +11855,11 @@ const coalescedCoverRefresh = useCoalescedCallback(
               // changes through chat (comments go through the separate overlay).
               sendDisabled={currentConversationSendDisabled || projectMutationReadOnly}
               viewerOnly={projectViewerOnlyPresentation}
+              inputDisabled={projectCollab.materializationPending}
               composerPlaceholder={
                 readonlyNoticeText
                   ?? (projectCollab.materializationPending ? t('designFiles.syncing') : undefined)
+                  ?? (byokOpenCodeDetecting ? t('chat.byokRuntimeChecking') : undefined)
               }
               queuedItems={currentConversationQueuedItems}
               error={conversationLoadError ?? error}
@@ -11961,6 +11995,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 setError(null);
                 onModeChange('daemon');
               }}
+              showByokPermissionRecoveryAction={
+                config.mode === 'daemon' && daemonLive
+              }
+              onSwitchToByokForPermissionRecovery={handleSwitchToByokForPermissionRecovery}
               onOpenAmrSettings={onOpenAmrSettings}
               onSwitchToAmrAndRetry={handleSwitchToAmrAndRetry}
               onLaunchAntigravityOauth={handleLaunchAntigravityOauth}
@@ -12162,9 +12200,17 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onRemovePreviewComment={removePreviewComment}
           onChangeCommentStatus={changePreviewCommentStatus}
           onReorderPreviewComment={reorderPreviewComment}
-          onSendBoardCommentAttachments={handleSendBoardCommentAttachments}
+          onSendBoardCommentAttachments={
+            projectViewerOnlyPresentation || projectMutationReadOnly ? undefined : handleSendBoardCommentAttachments
+          }
           onBrandExtractionStopRequest={projectIsProgrammaticBrandExtraction ? handleStop : undefined}
           onRequestBrowserUsePrompt={handleBrowserUsePrompt}
+          developmentPreviewEditing={{
+            disabled: currentConversationQueueDisabled,
+            conversationId: activeConversationId,
+            canEditPage: canEditDevelopmentPreviewPage,
+            send: sendDevelopmentPreviewEdit,
+          }}
           onPluginFolderAgentAction={handlePluginFolderAgentAction}
           activePluginActionPaths={activePluginActionPaths}
           focusMode={workspaceFocused}
@@ -12180,7 +12226,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           defaultDesignSystemId={config.designSystemId}
           onDuplicateProject={onDuplicateProject ? handleDuplicateProject : undefined}
           duplicateProjectBusy={projectDuplicateStarting}
-          onDeleteDesignSystemProject={onDeleteProject}
           onDesignSystemNeedsWork={sendDesignSystemFeedback}
           designSystemReview={currentProject.metadata?.designSystemReview}
           onDesignSystemReviewDecision={persistDesignSystemReviewDecision}
@@ -12223,17 +12268,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           conversationId={activeConversationId}
         />}
       </div>
-      {contextPluginDetails ? (
-        <PluginDetailsModal
-          record={contextPluginDetails}
-          workspaceContext={projectRunWorkspaceContext}
-          onClose={() => setContextPluginDetails(null)}
-          onUse={() => setContextPluginDetails(null)}
-          onDuplicate={(record) => void handleDuplicateContextPlugin(record)}
-          isApplying={false}
-          hideUseAction
-        />
-      ) : null}
       {/* One-time first-generation hint (spec §8.3) is scoped to the new-user
           onboarding handoff: only projects started from the Home recommendation
           carry a consumed `onboardingEntryRef`. Without this gate the hint
@@ -12241,37 +12275,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           and burn its once-ever localStorage budget outside the intended flow. */}
       {onboardingEntryRef.current && hasPreviewableArtifact && !currentConversationStreaming ? (
         <FirstArtifactHint />
-      ) : null}
-      {amrBalanceGateBlock ? (
-        <AmrBalanceDialog
-          reason={amrBalanceGateBlock.reason}
-          balanceUsd={amrBalanceGateBlock.snapshot.balanceUsd}
-          profile={amrBalanceGateBlock.snapshot.profile}
-          entrySource="chat_balance_gate_upgrade"
-          metricsConsent={config.telemetry?.metrics === true}
-          installationId={config.installationId}
-          onClose={() => setAmrBalanceGateBlock(null)}
-          onResolved={() => {
-            // Sign-in completed or the recharge landed: lift the balance
-            // pause and kick the drain so the parked send starts on its own
-            // (it still re-gates, so a half-measure recharge surfaces the
-            // soft reminder rather than silently failing mid-run).
-            const conversationId = amrBalanceGateBlock.conversationId;
-            setAmrBalanceGateBlock(null);
-            amrGatePausedQueueConversationsRef.current.delete(conversationId);
-            setQueuedAutoStartTick((tick) => tick + 1);
-          }}
-        />
-      ) : null}
-      {amrLowBalanceWarn ? (
-        <AmrLowBalanceDialog
-          balanceUsd={amrLowBalanceWarn.snapshot.balanceUsd}
-          profile={amrLowBalanceWarn.snapshot.profile}
-          entrySource="chat_low_balance_warn_recharge"
-          metricsConsent={config.telemetry?.metrics === true}
-          installationId={config.installationId}
-          onDecision={amrLowBalanceWarn.resolve}
-        />
       ) : null}
       <AnimatePresence>
         {projectActionsToast && !projectActionsToastInChatPane ? projectActionsToastNode : null}
@@ -12957,6 +12960,12 @@ function applyDesignDeliveryOutcome(
     detail,
     'ARTIFACT_NOT_FOUND',
   );
+}
+
+export function excludeGitInputs<File extends { name: string }>(files: File[], gitInputPaths?: readonly string[]): File[] {
+  if (!gitInputPaths?.length) return files;
+  const inputs = new Set(gitInputPaths);
+  return files.filter((file) => !inputs.has(file.name));
 }
 
 export function computeProducedFiles(

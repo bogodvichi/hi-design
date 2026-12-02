@@ -188,7 +188,7 @@ export function EntrySettingsMenu({
         aria-expanded={open}
         data-testid="entry-settings-menu-trigger"
       >
-        <Icon name="settings" size={17} />
+        <Icon name="settings" size={18} />
       </button>
       {open ? (
         <div

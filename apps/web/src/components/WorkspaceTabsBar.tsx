@@ -69,6 +69,7 @@ type WorkspaceChromeTab =
       projectId: string;
       conversationId: string | null;
       fileName: string | null;
+      savedTitle?: string;
       createdAt: number;
       lastActiveAt: number;
     }
@@ -148,6 +149,7 @@ interface Props {
    * tab without exposing those tabs in another scope.
    */
   identityScopeKey?: string | null;
+  loadProjectName?: ((projectId: string) => Promise<string | null>) | undefined;
   onActivateProjectTab?: (projectId: string) => void;
 }
 
@@ -469,12 +471,14 @@ function reviveTab(value: unknown): WorkspaceChromeTab | null {
     return { id, kind: 'task-draft', sourcePath: record.sourcePath, createdAt, lastActiveAt };
   }
   if (record.kind === 'project' && typeof record.projectId === 'string') {
+    const savedTitle = typeof record.savedTitle === 'string' ? record.savedTitle.trim() : '';
     return {
       id,
       kind: 'project',
       projectId: record.projectId,
       conversationId: typeof record.conversationId === 'string' ? record.conversationId : null,
       fileName: typeof record.fileName === 'string' ? record.fileName : null,
+      ...(savedTitle ? { savedTitle } : {}),
       createdAt,
       lastActiveAt,
     };
@@ -711,6 +715,21 @@ function reviveTabsState(value: unknown): WorkspaceTabsState | null {
   if (tabs.length === 0) return null;
   const activeTabId = typeof record.activeTabId === 'string' ? record.activeTabId : '';
   return normalizeTabsState({ tabs, activeTabId: activeTabId || tabs[0]!.id });
+}
+
+function updateProjectTabTitles(
+  state: WorkspaceTabsState,
+  titleFor: (tab: Extract<WorkspaceChromeTab, { kind: 'project' }>) => string | undefined,
+): WorkspaceTabsState {
+  let changed = false;
+  const tabs = state.tabs.map((tab) => {
+    if (tab.kind !== 'project') return tab;
+    const title = titleFor(tab)?.trim();
+    if (!title || title === tab.savedTitle) return tab;
+    changed = true;
+    return { ...tab, savedTitle: title };
+  });
+  return changed ? { ...state, tabs } : state;
 }
 
 function readPersistedTabsStore(): PersistedWorkspaceTabsStore {
@@ -1028,14 +1047,9 @@ function shouldRehomeAuthorizedProjectAfterSignIn({
 }
 
 
-/** Corner home glyph (per product: the brand tile gave way to a plain home
- *  icon). `currentColor` so it follows the button's muted/hover ink. */
+/** Reuse the sidebar Home icon across the workspace chrome. */
 function ChromeHomeGlyph() {
-  return (
-    <svg className="workspace-chrome-logo" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-      <path d="M19 21H5C4.44772 21 4 20.5523 4 20V11L1 11L11.3273 1.6115C11.7087 1.26475 12.2913 1.26475 12.6727 1.6115L23 11L20 11V20C20 20.5523 19.5523 21 19 21ZM6 19H18V9.15745L12 3.7029L6 9.15745V19ZM8 15H16V17H8V15Z" />
-    </svg>
-  );
+  return <Icon name="home" size={16} className="workspace-chrome-logo" />;
 }
 
 export function WorkspaceTabsBar({
@@ -1044,9 +1058,11 @@ export function WorkspaceTabsBar({
   activeProjectWorkspaceId,
   onboardingCompleted = true,
   identityScopeKey,
+  loadProjectName,
   onActivateProjectTab,
 }: Props) {
   const t = useT();
+  const homeLabel = t('entry.navRecents');
   const [persistedTabsStore] = useState(readPersistedTabsStore);
   const [state, setState] = useState<WorkspaceTabsState>(
     () => initialTabsState(route, persistedTabsStore, identityScopeKey),
@@ -1167,19 +1183,6 @@ export function WorkspaceTabsBar({
   const dragHapticTargetRef = useRef<string | null>(null);
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dragOverTarget, setDragOverTarget] = useState<TabDragTarget | null>(null);
-  // recvq5eKj2kdF0: `projects` is the Home view's own fetch (recent/drafts,
-  // capped) — navigating Home refetches and REPLACES it (App.tsx's
-  // reconcileFetchedProjects), which drops any project that is open in a
-  // background tab but falls outside that scope. `displayTabFor` then found
-  // no entry for the tab's projectId and fell back to the untitled label,
-  // even though the project genuinely has a name — the tab just "forgot" it
-  // the moment Home reloaded. This ref remembers the last real name seen for
-  // each project id so a tab never regresses to untitled once it has shown a
-  // real one; it is intentionally a ref (not state) because it must not
-  // itself trigger a render — the incoming `projects`/`state.tabs` change
-  // that recomputes `displayTabs` already will.
-  const knownProjectNamesRef = useRef<Map<string, string>>(new Map());
-
   const overflowLayout = useMemo(
     () => workspaceTabOverflowLayout(state.tabs, state.activeTabId, stripAvailableWidth),
     [state.activeTabId, state.tabs, stripAvailableWidth],
@@ -1280,17 +1283,13 @@ export function WorkspaceTabsBar({
     setOverflowMenuPosition(null);
   }, [tabsDockEl]);
 
-  // Refresh the fallback cache from whatever this fetch actually returned,
-  // before `displayTabFor` below reads it — same render pass, so a tab
-  // reading a name for the first time never has to wait a tick for it.
-  for (const project of projects) {
-    const name = project.name?.trim();
-    if (name) knownProjectNamesRef.current.set(project.id, name);
-  }
-
+  // The restored snapshot may belong to a different account while startup
+  // identity is still resolving. Reveal saved titles only after it matches.
+  const showSavedTitles = identityScopeKey === undefined
+    || (identityScopeKey !== null && identityScopeKey === lastSeenScopeKeyRef.current);
   const displayTabs = useMemo(
-    () => state.tabs.map((tab) => displayTabFor(tab, projectById, t, knownProjectNamesRef.current)),
-    [state.tabs, projectById, t],
+    () => state.tabs.map((tab) => displayTabFor(tab, projectById, t, showSavedTitles)),
+    [state.tabs, projectById, t, showSavedTitles],
   );
   const displayTabById = useMemo(
     () => new Map(displayTabs.map((tab) => [tab.id, tab])),
@@ -1813,12 +1812,41 @@ export function WorkspaceTabsBar({
       pendingScopeStateRef.current = null;
     }
     if (identityScopeKey === null) return;
-    persistTabsStore(
-      persistedTabsStore,
-      typeof identityScopeKey === 'string' ? identityScopeKey : undefined,
-      state,
-    );
-  }, [state, identityScopeKey, persistedTabsStore]);
+    // The Home catalogue is capped and can omit open tasks. Carry names on
+    // the tabs themselves so both an in-app list refresh and a restart work.
+    const titledState = updateProjectTabTitles(state, (tab) => projectById.get(tab.projectId)?.name);
+    if (persistedTabsStore.current !== titledState || (
+      typeof identityScopeKey === 'string' && persistedTabsStore.scopeKey !== identityScopeKey
+    )) {
+      persistTabsStore(persistedTabsStore, identityScopeKey, titledState);
+    }
+    if (titledState !== state) setState((current) => current === state ? titledState : current);
+  }, [state, identityScopeKey, persistedTabsStore, projectById]);
+
+  // Old snapshots stored only navigation data. Resolve their missing names
+  // without activating background tabs or depending on the Home catalogue.
+  const missingTitlesKey = JSON.stringify(state.tabs.flatMap((tab) =>
+    tab.kind === 'project' && !tab.savedTitle && !projectById.get(tab.projectId)?.name?.trim()
+      ? [tab.projectId] : [],
+  ));
+  useEffect(() => {
+    if (!loadProjectName || !showSavedTitles || identityScopeKey === null) return;
+    if (pendingScopeStateRef.current) return;
+    const missingIds = JSON.parse(missingTitlesKey) as string[];
+    if (missingIds.length === 0) return;
+    let cancelled = false;
+    void Promise.all(missingIds.map(async (projectId) => {
+      const name = await loadProjectName(projectId).catch(() => null);
+      return [projectId, name] as const;
+    })).then((results) => {
+      if (cancelled || lastSeenScopeKeyRef.current !== identityScopeKey) return;
+      const names = new Map(results);
+      setState((current) => updateProjectTabTitles(current, (tab) =>
+        tab.savedTitle ? undefined : names.get(tab.projectId) ?? undefined,
+      ));
+    });
+    return () => { cancelled = true; };
+  }, [identityScopeKey, loadProjectName, missingTitlesKey, showSavedTitles]);
 
   useEffect(() => {
     function onWorkspaceTabShortcut(event: KeyboardEvent) {
@@ -2230,7 +2258,7 @@ export function WorkspaceTabsBar({
     if (!activeTab) return null;
     const activeDisplay =
       displayTabById.get(activeTab.id)
-        ?? displayTabFor(activeTab, projectById, t, knownProjectNamesRef.current);
+        ?? displayTabFor(activeTab, projectById, t, showSavedTitles);
     const isEntryActive = activeTab.kind === 'entry';
     // Most recently opened first. The active tab ranks first even before the
     // MRU effect has run for it; never-activated tabs keep strip order after.
@@ -2270,7 +2298,7 @@ export function WorkspaceTabsBar({
               {projectTabs.map((tab) => {
                 const display =
                   displayTabById.get(tab.id)
-                    ?? displayTabFor(tab, projectById, t, knownProjectNamesRef.current);
+                    ?? displayTabFor(tab, projectById, t, showSavedTitles);
                 const active = tab.id === state.activeTabId;
                 return (
                   <div
@@ -2326,7 +2354,7 @@ export function WorkspaceTabsBar({
               {overflowChromeTabs.map((tab) => {
                 const display =
                   displayTabById.get(tab.id)
-                    ?? displayTabFor(tab, projectById, t, knownProjectNamesRef.current);
+                    ?? displayTabFor(tab, projectById, t, showSavedTitles);
                 return (
                   <button
                     key={tab.id}
@@ -2369,9 +2397,9 @@ export function WorkspaceTabsBar({
         <button
           type="button"
           className="workspace-tabs-home-chrome od-tooltip"
-          aria-label={t('entry.navHome')}
-          title={t('entry.navHome')}
-          data-tooltip={t('entry.navHome')}
+          aria-label={homeLabel}
+          title={homeLabel}
+          data-tooltip={homeLabel}
           data-tooltip-placement="bottom"
           data-testid="workspace-home-chrome"
           onClick={() => openTab(state.tabs[0]!)}
@@ -2405,12 +2433,13 @@ export function WorkspaceTabsBar({
             behind the chat-column dropdown. */}
         {state.tabs.map((tab) => {
           const display =
-            displayTabById.get(tab.id) ?? displayTabFor(tab, projectById, t, knownProjectNamesRef.current);
+            displayTabById.get(tab.id) ?? displayTabFor(tab, projectById, t, showSavedTitles);
           const active = tab.id === state.activeTabId;
           // The single entry tab is permanent and pinned leftmost: it cannot be
           // closed or dragged out of the first slot, whatever section it shows.
           const isPinned = tab.kind === 'entry';
           const hasProjectNameTooltip = tab.kind === 'project';
+          const tabTooltip = isPinned ? homeLabel : hasProjectNameTooltip ? display.title : undefined;
           const overflowHidden = !visibleChromeTabIds.has(tab.id);
           const dragOverClass =
             dragOverTarget?.tabId === tab.id && draggingTabId !== tab.id
@@ -2435,11 +2464,12 @@ export function WorkspaceTabsBar({
                 <button
                   type="button"
                   className={`workspace-tab__rail-toggle od-tooltip${entryRailOpen ? ' is-inert' : ''}`}
-                  aria-label={entryRailOpen ? t('entry.navHome') : t('entry.navExpand')}
+                  aria-label={entryRailOpen ? homeLabel : t('entry.navExpand')}
                   aria-expanded={entryRailOpen}
-                  title={entryRailOpen ? undefined : t('entry.navExpand')}
-                  data-tooltip={entryRailOpen ? undefined : t('entry.navExpand')}
+                  title={entryRailOpen ? homeLabel : t('entry.navExpand')}
+                  data-tooltip={entryRailOpen ? homeLabel : t('entry.navExpand')}
                   data-tooltip-placement="bottom"
+                  data-tooltip-when-expanded="true"
                   data-testid="workspace-home-rail-toggle"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -2468,9 +2498,9 @@ export function WorkspaceTabsBar({
                 <button
                   type="button"
                   className="workspace-tab__rail-toggle od-tooltip"
-                  aria-label={t('entry.navHome')}
-                  title={t('entry.navHome')}
-                  data-tooltip={t('entry.navHome')}
+                  aria-label={homeLabel}
+                  title={homeLabel}
+                  data-tooltip={homeLabel}
                   data-tooltip-placement="bottom"
                   data-testid="workspace-home-nav"
                   onClick={(event) => {
@@ -2484,10 +2514,10 @@ export function WorkspaceTabsBar({
                 <>
                   <button
                     type="button"
-                    className={`workspace-tab__main${hasProjectNameTooltip ? ' od-tooltip' : ''}`}
-                    title={hasProjectNameTooltip ? display.title : undefined}
-                    data-tooltip={hasProjectNameTooltip ? display.title : undefined}
-                    data-tooltip-placement={hasProjectNameTooltip ? 'bottom' : undefined}
+                    className={`workspace-tab__main${tabTooltip ? ' od-tooltip' : ''}`}
+                    title={tabTooltip}
+                    data-tooltip={tabTooltip}
+                    data-tooltip-placement={tabTooltip ? 'bottom' : undefined}
                     data-tooltip-align={hasProjectNameTooltip ? 'start' : undefined}
                     onClick={() => openTab(tab)}
                   >
@@ -2610,7 +2640,7 @@ export function WorkspaceTabsBar({
                   style={{ left: ix, top: iy }}
                   title={homeHeroChipLabel(slot.chip.id, t)}
                 >
-                  <Icon name={slot.chip.icon} size={17} />
+                  <Icon name={slot.chip.icon} size={18} />
                 </span>
               );
             })}
@@ -2637,19 +2667,15 @@ function displayTabFor(
   tab: WorkspaceChromeTab,
   projectById: Map<string, Project>,
   t: ReturnType<typeof useT>,
-  knownProjectNames?: Map<string, string>,
+  showSavedTitles: boolean,
 ): DisplayTab {
   if (tab.kind === 'task-draft') {
     return { id: tab.id, title: t('entry.navNewProject'), meta: t('workspaceTabs.project'), icon: 'folder', tab };
   }
   if (tab.kind === 'project') {
     const project = projectById.get(tab.projectId);
-    // recvq5eKj2kdF0: `projectById` only covers this render's fetched list
-    // (Home's fetch is capped/scoped and does not include every open tab's
-    // project) — fall back to the last real name this tab showed before
-    // falling back further to the untitled label, so a tab with a real name
-    // never regresses to "untitled" just because Home reloaded.
-    const title = project?.name?.trim() || knownProjectNames?.get(tab.projectId) || t('common.untitled');
+    const title = project?.name?.trim() || (showSavedTitles ? tab.savedTitle : undefined)
+      || t(project ? 'common.untitled' : 'workspaceTabs.project');
     return {
       id: tab.id,
       title,

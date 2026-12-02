@@ -93,12 +93,24 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
         logger: { error() {} },
       };
 
+      const legacyRoot = path.join(baseDir, 'app/public/webresources/projects/project-1');
+      await fs.mkdir(path.join(legacyRoot, 'pages'), { recursive: true });
+      await fs.writeFile(path.join(legacyRoot, 'pages/index.html'), 'Earlier share snapshot');
       await instance.generate();
       assert.strictEqual(instance.ctx.body.code, 0);
+      assert.strictEqual(await fs.readFile(path.join(legacyRoot, 'pages/index.html'), 'utf8'), 'Earlier share snapshot');
 
-      const projectRoot = path.join(
-        baseDir, 'app/public/webresources/projects/project-1'
-      );
+      const shell = await readShareShell(insertedRows);
+      assert(shell.includes('[data-preview-page-sidebar].expanded { width: 260px;'));
+      assert(!shell.includes('/*PREVIEW_PAGE_SIDEBAR_STYLES*/'));
+      assert(shell.includes('.od-tooltip-layer,\n[data-od-tooltip]::after {'));
+      assert(!shell.includes('/*PREVIEW_TOOLTIP_STYLES*/'));
+      assert(shell.includes('.od-toast.tone-success {'));
+      assert(!shell.includes('/*PREVIEW_TOAST_STYLES*/'));
+      const files = ShareLinkController.readPreviewData(shell).files;
+      const prefix = '../../public/webresources/projects/';
+      const bundle = files[0].url.slice(prefix.length).split('/')[0];
+      const projectRoot = path.join(baseDir, 'app/public/webresources/projects', bundle);
       assert.strictEqual(await fs.readFile(path.join(projectRoot, runtimePagePath), 'utf8'), preparedHtml);
       await assert.rejects(fs.access(path.join(projectRoot, preparedPath)), { code: 'ENOENT' });
       const index = await fs.readFile(path.join(projectRoot, 'pages/index.html'), 'utf8');
@@ -108,11 +120,9 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       assert.strictEqual(index.includes('src="app.js"'), true);
       assert.strictEqual(css.includes('../fonts/font.woff2'), true);
 
-      const shell = await readShareShell(insertedRows);
-      const files = ShareLinkController.readPreviewData(shell).files;
       assert.deepStrictEqual(files.map(file => [ file.filePath, file.url ]), [
-        [ 'pages/index.html', '../../public/webresources/projects/project-1/pages/index.html' ],
-        [ runtimePagePath, '../../public/webresources/projects/project-1/' + runtimePagePath ],
+        [ 'pages/index.html', prefix + bundle + '/pages/index.html' ],
+        [ runtimePagePath, prefix + bundle + '/' + runtimePagePath ],
       ]);
     } finally {
       await fs.rm(baseDir, { recursive: true, force: true });

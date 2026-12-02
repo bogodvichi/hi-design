@@ -10,6 +10,7 @@
  *                 non-zero (tail appended to the error message).
  */
 import type { AgentEvent, ChatCommentAttachment, ChatMessage } from '../types';
+import { toolLoopWarningStatus } from '@open-design/contracts';
 import type { AmrEntryAttribution } from '../analytics/amr-attribution';
 import type {
   AmrAuthErrorKind,
@@ -326,6 +327,7 @@ export interface DaemonStreamOptions {
   assistantMessageId?: string | null;
   clientRequestId?: string | null;
   skillId?: string | null;
+  skillIdSource?: ChatRequest['skillIdSource'];
   // Per-turn skill ids picked via the composer's @-mention popover. These
   // are layered onto the system prompt for this run only and do not
   // change the project's persistent `skillId`.
@@ -363,7 +365,7 @@ export interface DaemonStreamOptions {
   initialLastEventId?: string | null;
   onRunStatus?: (status: ChatRunStatus) => void;
   /** Authoritative project-relative artifacts created or modified by the run. */
-  onArtifactPaths?: (paths: string[]) => void;
+  onArtifactPaths?: (paths: string[], gitInputPaths?: string[]) => void;
   onRunEventId?: (eventId: string) => void;
   // v2 analytics context propagated to run_created / run_finished.
   // Optional; the daemon only consumes these to shape PostHog props
@@ -391,7 +393,7 @@ export interface DaemonReattachOptions {
   handlers: DaemonStreamHandlers;
   initialLastEventId?: string | null;
   onRunStatus?: (status: ChatRunStatus) => void;
-  onArtifactPaths?: (paths: string[]) => void;
+  onArtifactPaths?: (paths: string[], gitInputPaths?: string[]) => void;
   onRunEventId?: (eventId: string) => void;
   /** Publish a current-run success outcome to the app-level upgrade gate. */
   publishRunFinishedEvent?: boolean;
@@ -732,6 +734,7 @@ export async function streamViaDaemon({
   assistantMessageId,
   clientRequestId,
   skillId,
+  skillIdSource,
   skillIds,
   designSystemId,
   attachments,
@@ -780,6 +783,7 @@ export async function streamViaDaemon({
     assistantMessageId: assistantMessageId ?? null,
     clientRequestId: clientRequestId ?? null,
     skillId: skillId ?? null,
+    ...(skillIdSource === 'project' ? { skillIdSource } : {}),
     skillIds: Array.isArray(skillIds) ? skillIds : [],
     designSystemId: designSystemId ?? null,
     attachments: attachments ?? [],
@@ -1344,12 +1348,15 @@ async function consumeDaemonPhysicalRun({
     resolvedArtifactCount = value;
     handlers.onArtifactCount?.(value);
   };
-  const reportArtifactPaths = (value: unknown) => {
+  const reportArtifactPaths = (value: unknown, gitInputPaths?: string[]) => {
     if (!Array.isArray(value)) return;
     const paths = value.filter(
       (item): item is string => typeof item === 'string' && item.trim().length > 0,
     );
-    onArtifactPaths?.([...new Set(paths)]);
+    const inputs = Array.isArray(gitInputPaths)
+      ? gitInputPaths.filter((item) => typeof item === 'string')
+      : undefined;
+    onArtifactPaths?.([...new Set(paths)], inputs);
   };
   let lastEventId: string | null = initialLastEventId ?? null;
   let canceled = false;
@@ -1502,7 +1509,7 @@ async function consumeDaemonPhysicalRun({
             if (event.data.failureCategory) endFailureCategory = event.data.failureCategory;
             if (event.data.failureDetail) endFailureDetail = event.data.failureDetail;
             reportArtifactCount(event.data.artifactCount);
-            reportArtifactPaths(event.data.artifactPaths);
+            reportArtifactPaths(event.data.artifactPaths, event.data.gitInputPaths);
             if (event.data.strategyTask) endStrategyTask = event.data.strategyTask;
             // `serverDeclaredSuccess` records whether the server explicitly
             // set `status: 'succeeded'` in the end payload — the local
@@ -1530,7 +1537,7 @@ async function consumeDaemonPhysicalRun({
           if (status.failureCategory) endFailureCategory = status.failureCategory;
           if (status.failureDetail) endFailureDetail = status.failureDetail;
           reportArtifactCount(status.artifactCount);
-          reportArtifactPaths(status.artifactPaths);
+          reportArtifactPaths(status.artifactPaths, status.gitInputPaths);
           if (status.strategyTask) endStrategyTask = status.strategyTask;
           break;
         }
@@ -1563,7 +1570,7 @@ async function consumeDaemonPhysicalRun({
         if (status.failureCategory) endFailureCategory = status.failureCategory;
         if (status.failureDetail) endFailureDetail = status.failureDetail;
         reportArtifactCount(status.artifactCount);
-        reportArtifactPaths(status.artifactPaths);
+        reportArtifactPaths(status.artifactPaths, status.gitInputPaths);
         if (status.strategyTask) endStrategyTask = status.strategyTask;
       } else {
         onRunStatus?.('failed');
@@ -1838,13 +1845,7 @@ function translateAgentEvent(data: DaemonAgentPayload): AgentEvent | null {
     };
   }
   if (t === 'tool_loop' && typeof data.toolName === 'string') {
-    const toolName = data.toolName;
-    const count = typeof data.count === 'number' ? data.count : 0;
-    const detail =
-      data.action === 'halt'
-        ? `Run stopped: the agent repeated a failing ${toolName} call ${count}× without progress. Re-check the actual target before retrying.`
-        : `Heads up — the agent has repeated a failing ${toolName} call ${count}× and may be stuck.`;
-    return { kind: 'status', label: 'warning', detail };
+    return toolLoopWarningStatus({ ...data, toolName: data.toolName });
   }
   if (t === 'raw' && typeof data.line === 'string') {
     return { kind: 'raw', line: data.line };

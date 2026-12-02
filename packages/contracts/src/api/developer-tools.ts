@@ -9,6 +9,15 @@ export interface PreviewLaunchConfig {
   path?: string;
 }
 
+export interface BuildRecipe {
+  /** Task-relative working directory for both previously verified commands. */
+  cwd: string;
+  buildCommand: string;
+  verifyCommand: string;
+  /** Additional export configuration files relative to cwd. */
+  configFiles?: string[];
+}
+
 export interface CompiledArtifactBuild {
   id: string;
   status: 'building' | 'ready' | 'failed' | 'stale';
@@ -24,6 +33,19 @@ export interface CompiledArtifactBuild {
 }
 
 export type DevelopmentAction = 'preview' | 'build';
+export interface RepresentativePageObservation {
+  state: 'observed' | 'empty' | 'render-error' | 'unverified';
+  /** Time of this read-only first viewport sample, not an acceptance of later edits. */
+  checkedAt: number;
+  visibleTextChars?: number;
+  visibleControls?: number;
+  visibleMedia?: number;
+  inspectedFrames?: number;
+  unreadableFrames?: number;
+  emptyFrames?: number;
+  runtimeErrors?: number;
+  nextCheck: string;
+}
 export type DevelopmentResult =
   | { kind: 'preview'; url: string; generation: number; ownership: 'managed' | 'external'; instanceId?: string }
   | { kind: 'build'; build: CompiledArtifactBuild };
@@ -40,6 +62,7 @@ export interface DeveloperToolsStatus {
     generation: number;
     ownership?: 'managed' | 'external';
     instanceId?: string;
+    representativePage?: RepresentativePageObservation & { runId: string };
   };
   build: CompiledArtifactBuild | null;
 }
@@ -51,7 +74,7 @@ export type DeveloperToolsAction = (
   | { action: 'attach-preview'; url: string }
   | { action: 'start'; config: PreviewLaunchConfig }
   | { action: 'stop' | 'restart'; instanceId?: string }
-  | { action: 'build-complete'; file: string; buildId: string; sourceFile?: string }
+  | { action: 'build-complete'; file: string; buildId: string; sourceFile?: string; recipe?: BuildRecipe }
   | { action: 'build-failed'; buildId: string; error: string }
 ) & { runId?: string };
 
@@ -59,6 +82,15 @@ export interface DeveloperToolsResponse {
   status: DeveloperToolsStatus;
   /** AI preparation actions return a prompt to submit through the current conversation. */
   prompt?: string;
+}
+
+/** Allocated using the calling Agent's active Run token. */
+export const TASK_COMMAND_LOGS_API_PATH = '/api/tools/task-process/command-logs';
+export interface TaskCommandLogScope {
+  taskRoot: string;
+  /** Unique, task-relative directory for this command's output. */
+  logDirectory: string;
+  protectedOutputs: boolean;
 }
 
 export function developerToolsApiPath(taskId: string, conversationId: string): string {

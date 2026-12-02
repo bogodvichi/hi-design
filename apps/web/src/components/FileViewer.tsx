@@ -1,16 +1,12 @@
 import { userFacingError } from '../utils/userFacingError';
 import { useAuth } from '../auth/LoginGate';
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
+import { Modal } from './Modal';
 import manualEditStyles from './ManualEditPanel.module.css';
 import {
   Button,
-  Dialog,
-  DialogBody,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   Input,
   Select,
   ViewModeSwitch,
@@ -18,7 +14,9 @@ import {
 import toolbarStyles from './FileViewerToolbar.module.css';
 import { FileViewerActionBar, FileViewerActionsActiveContext } from './FileViewerActionBar';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
-import { CommentDockResizeHandle } from './CommentDockResizeHandle';
+import presentHeaderStyles from './FileViewerPresentHeader.module.css';
+import { PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
+import { PreviewPageSidebar } from './PreviewPageSidebar';
 import { FileViewerZoomControls } from './FileViewerZoomControls';
 import type { ActionMenuEntry } from '@open-design/components';
 import {
@@ -33,22 +31,7 @@ import {
   commentSendSucceeded,
   type CommentSendResult,
 } from './comment-send-result';
-import {
-  applyProjectFileTextEdits,
-  buildSocialSharePayload,
-  normalizePreviewCommentInteractionSteps,
-  normalizePreviewCommentPageAnchor,
-  normalizePreviewCommentPageId,
-  OPEN_DESIGN_GITHUB_REPO_URL,
-  workspaceContextHasTeamIdentity,
-  type CollabCloudMemberDirectoryEntry,
-  type CollabMemberRole,
-  type AgentInfo,
-  type ProjectFileVersion,
-  type SocialShareRequest,
-  type SocialShareResponse,
-  type WorkspaceCollabContext,
-} from '@open-design/contracts';
+import { applyProjectFileTextEdits, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
 import { PREVIEW_URL_GUARD_MAX_HTML_BYTES } from '@open-design/contracts/runtime/preview-guards';
 import {
@@ -57,18 +40,9 @@ import {
   workspaceProjectHeaders,
 } from '../collab/workspace-identity';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
-import {
-  anonymizeArtifactId,
-  artifactKindToTracking,
-  type ArtifactPublishResultProps,
-  type TrackingFileVersionSource,
-  type TrackingArtifactKind,
-  type TrackingProjectKind,
-  type TrackingDeployProvider,
-} from '@open-design/contracts/analytics';
+import { anonymizeArtifactId, artifactKindToTracking, type ArtifactPublishResultProps, type TrackingFileVersionSource, type TrackingArtifactKind, type TrackingProjectKind } from '@open-design/contracts/analytics';
 import { useAnalytics } from '../analytics/provider';
 import { exportErrorCode } from '../analytics/export-error-code';
-import { deployErrorCode } from '../analytics/deploy-error-code';
 import { publishErrorCode } from '../analytics/publish-error-code';
 import {
   reportPreviewIframeMessage,
@@ -78,24 +52,7 @@ import {
   type PreviewTransportDocumentState,
   type PreviewTransportRecoverySignal,
 } from '../observability/iframe-error';
-import {
-  trackArtifactExportResult,
-  trackArtifactDeployResult,
-  trackArtifactPublishResult,
-  trackArtifactHeaderClick,
-  trackArtifactToolbarClick,
-  trackCommentPopoverClick,
-  trackDrawToolbarClick,
-  trackFileVersionModalClick,
-  trackFileVersionModalSurfaceView,
-  trackFileVersionRestoreResult,
-  trackPageView,
-  trackPresentPopoverClick,
-  trackDeckViewerSurfaceView,
-  trackDeckViewerClick,
-  trackSpeakerNotesSaveResult,
-  trackShareOptionPopoverClick,
-} from '../analytics/events';
+import { trackArtifactExportResult, trackArtifactPublishResult, trackArtifactHeaderClick, trackArtifactToolbarClick, trackCommentPopoverClick, trackDrawToolbarClick, trackFileVersionModalClick, trackFileVersionModalSurfaceView, trackFileVersionRestoreResult, trackPageView, trackPresentPopoverClick, trackDeckViewerSurfaceView, trackDeckViewerClick, trackSpeakerNotesSaveResult, trackShareOptionPopoverClick } from '../analytics/events';
 import { recordFirstLoopStep } from '../onboarding/first-loop';
 import { MarkdownRenderer, artifactRendererRegistry } from '../artifacts/renderer-registry';
 import { renderMarkdownToSafeHtml } from '../artifacts/markdown';
@@ -129,49 +86,8 @@ import { moveWorkspaceProject } from '../state/projects';
 import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirmDialog';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import type { Dict, Locale } from '../i18n/types';
-import {
-  fetchLiveArtifact,
-  fetchLiveArtifactCode,
-  fetchLiveArtifactRefreshes,
-  checkDeploymentLink,
-  CLOUDFLARE_PAGES_PROVIDER_ID,
-  createSocialSharePayload,
-  DEFAULT_DEPLOY_PROVIDER_ID,
-  deployProjectFile,
-  fetchCloudflarePagesZones,
-  fetchDeployConfig,
-  fetchProjectDeployments,
-  fetchProjectFileVersion,
-  fetchProjectFileVersions,
-  fetchProjectFilePreview,
-  fetchProjectPreviewBaseHref,
-  fetchProjectFiles,
-  fetchProjectFilePublicPublication,
-  fetchProjectFileText,
-  fetchPagePilotVue,
-  fetchProjectFileTextPreview,
-  uploadProjectFiles,
-  liveArtifactPreviewUrl,
-  projectFileUrl,
-  projectRawUrl,
-  renewProjectPreviewBaseScope,
-  publishProjectFilePublic,
-  unpublishProjectFilePublic,
-  openExternalUrl,
-  LiveArtifactRefreshError,
-  refreshLiveArtifact,
-  restoreProjectFileVersion,
-  updateDeployConfig,
-  type WebDeployConfigResponse,
-  type WebCloudflarePagesDeploySelection,
-  type WebDeploymentInfo,
-  type WebDeployProjectFileResponse,
-  type WebDeployProviderId,
-  type WebUpdateDeployConfigRequest,
-  type ProjectPreviewBaseScope,
-  writeProjectTextFile,
-  writeProjectTextFileDetailed,
-} from '../providers/registry';
+import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchPagePilotPreparation, fetchProjectFileTextPreview, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
+import { pagePilotMarkup, readPagePilotStylesheets, resolvePagePilotSource, type PreparedPagePilotSource } from './development-page-source';
 import type { ProjectFilePreview } from '../providers/registry';
 import {
   downloadImageDataUrl,
@@ -193,6 +109,7 @@ import {
   imageDataUrlToBlob,
   isOpenDesignHostAvailable,
   openSandboxedPreviewInNewTab,
+  openUrlPreviewInNewTab,
   prepareImageExportTarget,
   planDeckImageCapture,
   requestPreviewSnapshot,
@@ -201,10 +118,6 @@ import {
   type ExportProgress,
   type ImageExportFormat,
 } from '../runtime/exports';
-import {
-  createNewTabCommentSession,
-  type NewTabCommentSession,
-} from '../runtime/new-tab-comments';
 import { COMMENT_POPOVER_DISMISS_EXCLUSIONS } from '../runtime/comment-appearance';
 import { fetchAppVersionInfo } from '../providers/registry';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
@@ -252,16 +165,14 @@ import {
   collectPreviewAssetPaths,
   htmlHasRelativeProjectAssetRefs,
   htmlHasRootRelativeProjectAssetRefs,
-  normalizeRootRelativeProjectAssetRefs,
-  rewriteProjectAssetRefsToRawUrls,
-  rewriteInlinedCssAssetRefs,
-  rewriteInlinedScriptAssetRefs,
 } from './file-viewer-preview-assets';
+import { baseDirFor, inlineRelativeAssets, resolveProjectRelativePath } from './project-preview-assets';
 import { resolvePoweredPreviewUrl } from '../runtime/powered-preview';
 import { useApplicationPreview } from '../runtime/use-application-preview';
 import { canUseScopedModulePreview } from '../runtime/preview-module-preloads';
 import { parseRoute } from '../router';
-import { artifactPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
+import { artifactPreviewHref, liveArtifactBrowserPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
+import { TaskPreviewTabContext } from './TaskPreviewTabContext';
 import { saveTemplate } from '../state/projects';
 import type {
   LiveArtifactEventItem,
@@ -275,7 +186,6 @@ import { Icon } from './Icon';
 import { RemixIcon } from './RemixIcon';
 import { projectIsSharedWithWorkspace } from '../collab/project-shared-status';
 import { HandoffButton } from './HandoffButton';
-import { SocialShareGrid } from './SocialShareGrid';
 import { Toast } from './Toast';
  import { ReviewAddModal } from './ReviewAddModal';
  import { UEDRO_HOME_URL } from './reviewMeta';
@@ -400,35 +310,6 @@ const IMAGE_EXPORT_FORMAT_OPTIONS: Array<{
   { value: 'jpeg', label: 'JPEG', extension: '.jpg' },
   { value: 'webp', label: 'WebP', extension: '.webp' },
 ];
-type DeployProviderOption = {
-  id: WebDeployProviderId;
-  labelKey: 'fileViewer.vercelProvider' | 'fileViewer.cloudflarePagesProvider';
-  tokenLink: string;
-  tokenLinkKey: 'fileViewer.vercelTokenGetLink' | 'fileViewer.cloudflareApiTokenGetLink';
-  tokenPlaceholderKey:
-    | 'fileViewer.vercelTokenPlaceholder'
-    | 'fileViewer.cloudflareApiTokenPlaceholder';
-  tokenReuseHintKey: 'fileViewer.vercelTokenReuseHint' | 'fileViewer.cloudflareApiTokenReuseHint';
-  tokenRequiredKey: 'fileViewer.vercelTokenRequired' | 'fileViewer.cloudflareApiTokenRequired';
-  tokenLabelKey:
-    | 'fileViewer.vercelToken'
-    | 'fileViewer.cloudflareApiToken';
-  accountIdLabelKey?: 'fileViewer.cloudflareAccountId';
-  accountIdHintKey?: 'fileViewer.cloudflareAccountIdHint';
-};
-type CloudflarePagesZoneOption = {
-  id: string;
-  name: string;
-  status?: string;
-  type?: string;
-};
-type DeployResultCard = {
-  id: string;
-  label: string;
-  url: string;
-  status: string;
-  message?: string;
-};
 const MAX_BRIDGE_COORDINATE = 1_000_000;
 // Powered-preview iframe attributes. `allow-same-origin` is what makes real
 // Workers / Web Storage / SharedArrayBuffer possible; it is safe here because
@@ -439,6 +320,16 @@ const MAX_BRIDGE_COORDINATE = 1_000_000;
 // SharedArrayBuffer.
 const POWERED_PREVIEW_SANDBOX =
   'allow-scripts allow-same-origin allow-downloads allow-popups allow-forms allow-modals allow-pointer-lock';
+type WorkspacePresentation = {
+  host: HTMLElement;
+  active: boolean;
+  files: readonly ProjectFile[];
+  pageMenuOpen: boolean;
+  onTogglePageMenu: () => void;
+  onChange: (open: boolean) => void;
+  onNavigate: (name: string) => void;
+};
+
 const POWERED_PREVIEW_ALLOW =
   'accelerometer; autoplay; camera; cross-origin-isolated; fullscreen; gamepad; gyroscope; microphone; xr-spatial-tracking';
 const BASE_PREVIEW_BRIDGE_QUERY = 'odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewBridge=scrollbars';
@@ -619,17 +510,10 @@ function previewViewportIcon(viewport: PreviewViewportId): string {
 
 const EXPORT_READY_NUDGE_STORAGE_PREFIX = 'open-design:export-ready-nudge:';
 const COMMENT_SIDE_DOCK_WIDTH = 320;
-const COMMENT_SIDE_DOCK_MIN_WIDTH = 280;
 const COMMENT_SIDE_DOCK_RAIL_WIDTH = 42;
 const COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH = 280;
 const COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT = 220;
 const COMMENT_SIDE_DOCK_STACKED_RAIL_HEIGHT = 48;
-const commentDockWidths = new Map<string, number>();
-
-function commentDockWidthStorageKey(projectId: string) {
-  return `open-design:comment-dock-width:${projectId}`;
-}
-
 // The five basic style facets the inspect panel exposes. Kept narrow on
 // purpose — open-slide's design tokens panel only edits global tokens, so
 // the per-element delta is small + obvious + cheap to read back from
@@ -807,31 +691,6 @@ const MARKDOWN_COPY_BUTTON_CLASS = 'markdown-code-copy';
 const MARKDOWN_COPY_TOAST_CLASS = 'markdown-code-toast';
 const ABSOLUTE_MARKDOWN_IMAGE_SOURCE_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 
-const DEPLOY_PROVIDER_OPTIONS: DeployProviderOption[] = [
-  {
-    id: DEFAULT_DEPLOY_PROVIDER_ID,
-    labelKey: 'fileViewer.vercelProvider',
-    tokenLink: 'https://vercel.com/account/settings/tokens',
-    tokenLinkKey: 'fileViewer.vercelTokenGetLink',
-    tokenPlaceholderKey: 'fileViewer.vercelTokenPlaceholder',
-    tokenReuseHintKey: 'fileViewer.vercelTokenReuseHint',
-    tokenRequiredKey: 'fileViewer.vercelTokenRequired',
-    tokenLabelKey: 'fileViewer.vercelToken',
-  },
-  {
-    id: CLOUDFLARE_PAGES_PROVIDER_ID,
-    labelKey: 'fileViewer.cloudflarePagesProvider',
-    tokenLink: 'https://dash.cloudflare.com/profile/api-tokens',
-    tokenLinkKey: 'fileViewer.cloudflareApiTokenGetLink',
-    tokenPlaceholderKey: 'fileViewer.cloudflareApiTokenPlaceholder',
-    tokenReuseHintKey: 'fileViewer.cloudflareApiTokenReuseHint',
-    tokenRequiredKey: 'fileViewer.cloudflareApiTokenRequired',
-    tokenLabelKey: 'fileViewer.cloudflareApiToken',
-    accountIdLabelKey: 'fileViewer.cloudflareAccountId',
-    accountIdHintKey: 'fileViewer.cloudflareAccountIdHint',
-  },
-];
-
 function mergeManualEditInspectorStyles(
   sourceStyles: ManualEditStyles,
   previewStyles: ManualEditStyles,
@@ -881,42 +740,6 @@ function canonicalManualEditStyleValue(key: keyof ManualEditStyles, value: strin
   const normalized = manualEditInspectorStyleValue(key, value).trim();
   if (!normalized) return '';
   return normalized.toLowerCase();
-}
-
-function getDeployProviderOption(providerId: WebDeployProviderId): DeployProviderOption {
-  return DEPLOY_PROVIDER_OPTIONS.find((option) => option.id === providerId) ?? DEPLOY_PROVIDER_OPTIONS[0]!;
-}
-
-function normalizeCloudflareDomainPrefixInput(raw: string): string {
-  return raw.trim().toLowerCase();
-}
-
-function isValidCloudflareDomainPrefixInput(raw: string): boolean {
-  const prefix = normalizeCloudflareDomainPrefixInput(raw);
-  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(prefix);
-}
-
-function deployResultState(status?: string): 'ready' | 'delayed' | 'protected' | 'failed' {
-  if (status === 'protected') return 'protected';
-  if (status === 'failed' || status === 'conflict') return 'failed';
-  if (status === 'link-delayed' || status === 'pending') return 'delayed';
-  return 'ready';
-}
-
-function publicShareUrlForDeployment(deployment?: WebDeploymentInfo | null): string {
-  if (!deployment) return '';
-  const cloudflare = deployment.cloudflarePages;
-  const customDomainUrl = cloudflare?.customDomain?.status === 'ready'
-    ? cloudflare.customDomain.url?.trim()
-    : '';
-  if (customDomainUrl) return customDomainUrl;
-  const pagesDevUrl = cloudflare?.pagesDev?.status === 'ready'
-    ? cloudflare.pagesDev.url?.trim()
-    : '';
-  if (pagesDevUrl) return pagesDevUrl;
-  return deployResultState(deployment.status) === 'ready'
-    ? deployment.url?.trim() || ''
-    : '';
 }
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -1251,7 +1074,7 @@ function PreviewViewportControls({
                   <RemixIcon name={previewViewportIcon(preset.id)} size={14} />
                   <span>{t(preset.labelKey)}</span>
                 </span>
-                {selected ? <Icon name="check" size={13} /> : null}
+                {selected ? <Icon name="check" size={14} /> : null}
               </button>
             );
           })}
@@ -1565,50 +1388,6 @@ function manualEditPreviewShellStyle(
   return previewScaleShellStyle(viewport, previewScale);
 }
 
-function deploymentTimestamp(deployment: WebDeploymentInfo): number {
-  const maybeDeployedAt = (deployment as WebDeploymentInfo & { deployedAt?: number | string }).deployedAt;
-  const candidates = [maybeDeployedAt, deployment.updatedAt, deployment.createdAt];
-  for (const candidate of candidates) {
-    if (typeof candidate === 'number' && Number.isFinite(candidate)) return candidate;
-    if (typeof candidate === 'string') {
-      const parsed = Date.parse(candidate);
-      if (Number.isFinite(parsed)) return parsed;
-    }
-  }
-  return 0;
-}
-
-function compareDeploymentsByNewest(a: WebDeploymentInfo, b: WebDeploymentInfo): number {
-  return deploymentTimestamp(b) - deploymentTimestamp(a);
-}
-
-function shareUrlForDeployment(deployment: WebDeploymentInfo): string {
-  const customDomain = deployment.providerId === CLOUDFLARE_PAGES_PROVIDER_ID
-    ? deployment.cloudflarePages?.customDomain
-    : undefined;
-  if (customDomain?.status === 'ready' && customDomain.url?.trim()) {
-    return customDomain.url.trim();
-  }
-  return deployment.url?.trim() || '';
-}
-
-function resolveShareUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (typeof window === 'undefined') return trimmed;
-  return new URL(trimmed, window.location.origin).toString();
-}
-
-function pickLatestShareDeployment(
-  deploymentsByProvider: Partial<Record<WebDeployProviderId, WebDeploymentInfo>>,
-): WebDeploymentInfo | null {
-  return Object.values(deploymentsByProvider)
-    .filter((deployment): deployment is WebDeploymentInfo =>
-      Boolean(deployment && shareUrlForDeployment(deployment) && deployResultState(deployment.status) !== 'failed'))
-    .sort(compareDeploymentsByNewest)[0] ?? null;
-}
-
 // Anchors the hover "edit params" affordance to the top-right corner of the
 // hovered element, just inside its bounds so moving the cursor from the
 // element onto the icon does not drop the hover. Uses the same iframe→canvas
@@ -1827,6 +1606,7 @@ function getPreviewDocumentEpoch(key: string): string {
 }
 
 interface OverviewCommentControls {
+  fullscreen?: boolean;
   actionsTarget: HTMLElement | null;
   publishedVersion?: number;
 }
@@ -1859,16 +1639,19 @@ interface Props {
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
   onBrandExtractionStopRequest?: () => void;
-  onOpenFile?: (name: string, commentId: string) => void;
+  onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   // Open `openName` as a tab (focusing it) and close `closeName` in one
   // atomic tab-state update. The React module pointer uses this to jump to the
   // HTML entry that renders a module and drop the dead-end module tab.
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
+  presentation?: WorkspacePresentation;
+  previewConversationId?: string | null;
   commentActivationRequest?: PreviewCommentActivationRequest | null;
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
   overviewComments?: OverviewCommentControls;
+  externalCommentToolbar?: { actionsTarget: HTMLElement | null };
   // Bumped nonce asking this viewer to open its Share/Export menu (chat-side
   // "Share" next-step action). Only HTML artifacts expose a Share menu.
   shareRequest?: { nonce: number } | null;
@@ -1939,11 +1722,14 @@ function FileViewerContent({
   onBrandExtractionStopRequest,
   onOpenFile,
   onOpenFileReplacing,
+  presentation,
+  previewConversationId,
   commentActivationRequest,
   onCommentActivationConsumed,
   commentPortalId,
   onCommentModeChange,
   overviewComments,
+  externalCommentToolbar,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -2037,11 +1823,14 @@ function FileViewerContent({
         onBrandExtractionStopRequest={onBrandExtractionStopRequest}
         onOpenFile={onOpenFile}
         onOpenFileReplacing={onOpenFileReplacing}
+        presentation={presentation}
+        previewConversationId={previewConversationId}
         commentActivationRequest={commentActivationRequest}
         onCommentActivationConsumed={onCommentActivationConsumed}
         commentPortalId={commentPortalId}
         onCommentModeChange={onCommentModeChange}
         overviewComments={overviewComments}
+        externalCommentToolbar={externalCommentToolbar}
         shareRequest={shareRequest}
         downloadRequest={downloadRequest}
         slideNavRequest={slideNavRequest}
@@ -2107,7 +1896,7 @@ function FileViewerContent({
     }
     return <ImageViewer projectId={projectId} file={file} />;
   }
-  if (file.kind === 'text' || file.kind === 'code') {
+  if (file.kind === 'text' || file.kind === 'code' || file.kind === 'vue') {
     return <TextViewer projectId={projectId} file={file} />;
   }
   if (
@@ -2165,6 +1954,8 @@ export function LiveArtifactViewer({
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const zoomMenuRef = useRef<HTMLDivElement | null>(null);
   const [inTabPresent, setInTabPresent] = useState(false);
+  const [liveFullscreen, setLiveFullscreen] = useState(false);
+  const browserPreviewHref = liveArtifactBrowserPreviewHref(projectId, liveArtifact.artifactId, liveArtifact.title, workspaceContext?.workspaceId);
   const presentWrapRef = useRef<HTMLDivElement | null>(null);
   const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -2393,6 +2184,11 @@ export function LiveArtifactViewer({
     setMode('preview');
     setInTabPresent(true);
   };
+  useEffect(() => {
+    const update = () => setLiveFullscreen(document.fullscreenElement === previewBodyRef.current && Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', update);
+    return () => document.removeEventListener('fullscreenchange', update);
+  }, [previewBodyRef]);
   const presentFullscreen = () => {
     setPresentMenuOpen(false);
     setMode('preview');
@@ -2405,7 +2201,7 @@ export function LiveArtifactViewer({
     setPresentMenuOpen(false);
     if (typeof window === 'undefined') return;
     window.open(
-      liveArtifactPreviewUrl(projectId, liveArtifact.artifactId, 'rendered', workspaceContext),
+      browserPreviewHref,
       '_blank',
       'noopener,noreferrer',
     );
@@ -2452,7 +2248,7 @@ export function LiveArtifactViewer({
             title={t('fileViewer.present')}
             onClick={() => setPresentMenuOpen((v) => !v)}
           >
-            <RemixIcon name="slideshow-3-line" size={15} />
+            <RemixIcon name="slideshow-3-line" size={16} />
           </button>
           {presentMenuOpen ? (
             <div className="present-menu" role="menu">
@@ -2472,20 +2268,6 @@ export function LiveArtifactViewer({
           ) : null}
         </div>
       )}
-      {inTabPresent ? (
-        <div data-preview-overlay-toolbar="">
-          <button
-            type="button"
-            className="present-exit-btn"
-            data-preview-overlay-button=""
-            onClick={() => setInTabPresent(false)}
-            title={t('common.exitFullscreen')}
-            aria-label={t('common.exitFullscreen')}
-          >
-            <Icon name="close" size={14} />
-          </button>
-        </div>
-      ) : null}
       <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
         <div className="viewer-toolbar-left">
           <ViewModeSwitch label={t('fileViewer.viewMode')} value={mode} onChange={setMode}
@@ -2546,7 +2328,7 @@ export function LiveArtifactViewer({
                     >
                       <span style={{ fontVariantNumeric: 'tabular-nums' }}>{level}%</span>
                       {zoom === level ? (
-                        <Icon name="check" size={13} />
+                        <Icon name="check" size={14} />
                       ) : null}
                     </button>
                   ))}
@@ -2556,12 +2338,7 @@ export function LiveArtifactViewer({
             <span className="viewer-divider" aria-hidden />
             <a
               className="ghost-link"
-              href={liveArtifactPreviewUrl(
-                projectId,
-                liveArtifact.artifactId,
-                'rendered',
-                workspaceContext,
-              )}
+              href={browserPreviewHref}
               target="_blank"
               rel="noreferrer noopener"
               tabIndex={mode === 'preview' ? 0 : -1}
@@ -2584,12 +2361,18 @@ export function LiveArtifactViewer({
                 : t('liveArtifact.refresh.buttonTitle')
             }
           >
-            <Icon name={isRunning ? 'spinner' : 'reload'} size={13} />
+            <Icon name={isRunning ? 'spinner' : 'reload'} size={14} />
             <span>{isRunning ? t('liveArtifact.refresh.running') : t('liveArtifact.refresh.button')}</span>
           </button>
         </div>
       </div>
       <div className="viewer-body" ref={previewBodyRef}>
+        {inTabPresent || liveFullscreen ? <PreviewHeader title={liveArtifact.title}>
+          <PreviewHeaderButton icon="minimize" label={t('common.exitFullscreen')} onClick={() => {
+            if (liveFullscreen) void document.exitFullscreen().catch(() => {});
+            else setInTabPresent(false);
+          }} />
+        </PreviewHeader> : null}
         {refreshError ? (
           <LiveArtifactRefreshNotice
             tone="error"
@@ -2618,7 +2401,7 @@ export function LiveArtifactViewer({
           />
         ) : null}
         <div
-          className={`live-artifact-preview-layer preview-viewport preview-viewport-${previewViewport}`}
+          className={`live-artifact-preview-layer preview-viewport preview-viewport-${previewViewport}${inTabPresent || liveFullscreen ? ' live-artifact-preview-layer--present' : ''}`}
           data-active={mode === 'preview' ? 'true' : 'false'}
           aria-hidden={mode === 'preview' ? undefined : true}
           style={previewViewportStyle(previewViewport, previewScale, previewBodySize)}
@@ -3522,7 +3305,6 @@ function FileVersionManagerModal({
   const [versionImageExportVersionId, setVersionImageExportVersionId] = useState<string | null>(null);
   const [versionImageExportFormat, setVersionImageExportFormat] = useState<ImageExportFormat>('png');
   const [versionImageExportInFlight, setVersionImageExportInFlight] = useState(false);
-  const versionImageExportTitleId = useId();
   const versionPreviewIframeRef = useRef<HTMLIFrameElement | null>(null);
   // Track which srcDoc the iframe has finished rendering. Deriving readiness by
   // comparing to the current srcDoc during render (rather than toggling a bool
@@ -4075,7 +3857,7 @@ function FileVersionManagerModal({
               disabled={!selectedContentMatchesVersion || loadingContent}
               onClick={openVersionInNewTab}
             >
-              <RemixIcon name="external-link-line" size={15} />
+              <RemixIcon name="external-link-line" size={16} />
             </button>
             <button
               type="button"
@@ -4084,7 +3866,7 @@ function FileVersionManagerModal({
               title={t('common.close')}
               onClick={onClose}
             >
-              <RemixIcon name="close-line" size={17} />
+              <RemixIcon name="close-line" size={18} />
             </button>
           </div>
         </header>
@@ -4236,7 +4018,7 @@ function FileVersionManagerModal({
               setConfirmRestore((value) => !value);
             }}
           >
-            <RemixIcon name={restoring ? 'loader-4-line' : 'arrow-go-back-line'} size={15} />
+            <RemixIcon name={restoring ? 'loader-4-line' : 'arrow-go-back-line'} size={16} />
             {restoring ? t('fileViewer.versions.restoring') : t('fileViewer.versions.restore')}
           </button>
           <button
@@ -4254,7 +4036,7 @@ function FileVersionManagerModal({
               setDownloadMenuVersionId((current) => current === selectedVersion.id ? null : selectedVersion.id);
             }}
           >
-            <RemixIcon name="download-line" size={15} />
+            <RemixIcon name="download-line" size={16} />
             {t('fileViewer.download')}
           </button>
         </footer>
@@ -4310,7 +4092,7 @@ function FileVersionManagerModal({
                 void exportVersionPdf(selectedVersion);
               }}
             >
-              <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
+              <span className="share-menu-icon"><RemixIcon name="file-line" size={16} /></span>
               <span>{t('fileViewer.exportPdf')}</span>
             </button>
             <button
@@ -4321,7 +4103,7 @@ function FileVersionManagerModal({
                 openVersionImageExport(selectedVersion);
               }}
             >
-              <span className="share-menu-icon"><RemixIcon name="image-line" size={15} /></span>
+              <span className="share-menu-icon"><RemixIcon name="image-line" size={16} /></span>
               <span>{t('fileViewer.exportImage')}</span>
             </button>
             <button
@@ -4332,7 +4114,7 @@ function FileVersionManagerModal({
                 exportVersionZip(selectedVersion);
               }}
             >
-              <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
+              <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={16} /></span>
               <span>{t('fileViewer.exportZip')}</span>
             </button>
             {selectedVersion.current ? (
@@ -4344,7 +4126,7 @@ function FileVersionManagerModal({
                   exportVersionHtml(selectedVersion);
                 }}
               >
-                <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
+                <span className="share-menu-icon"><RemixIcon name="file-code-line" size={16} /></span>
                 <span>{t('fileViewer.exportHtml')}</span>
               </button>
             ) : null}
@@ -4352,73 +4134,40 @@ function FileVersionManagerModal({
         ) : null}
       </aside>
       {versionImageExportVersion ? (
-        <div data-dialog-backdrop="" className="modal-backdrop viewer-modal-backdrop image-export-backdrop file-version-export-backdrop" role="presentation">
-          <div
-            data-dialog-surface="standard"
-            className="modal deploy-modal image-export-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={versionImageExportTitleId}
-          >
-            <div data-dialog-part="header" className="modal-head">
-              <div>
-                <div className="kicker">IMAGE</div>
-                <h2 data-dialog-part="title" id={versionImageExportTitleId}>
-                  {t('fileViewer.exportImage')}
-                </h2>
-                <p data-dialog-part="description" className="subtitle">
-                  {t('fileViewer.exportImageModalSubtitle')}
-                </p>
-              </div>
-            </div>
-            <div data-dialog-part="body" className="deploy-form image-export-form">
-              <fieldset className="image-export-format-field">
-                <legend>{t('fileViewer.exportImageFormatLabel')}</legend>
-                <div className="image-export-format-options">
-                  {IMAGE_EXPORT_FORMAT_OPTIONS.map((option) => (
-                    <label
-                      key={option.value}
-                      className={`image-export-format-option${versionImageExportFormat === option.value ? ' active' : ''}`}
-                    >
-                      <input
-                        type="radio"
-                        name="version-image-export-format"
-                        value={option.value}
-                        aria-label={option.label}
-                        checked={versionImageExportFormat === option.value}
-                        onChange={() => setVersionImageExportFormat(option.value)}
-                      />
-                      <span className="image-export-format-text">
-                        <strong>{option.label}</strong>
-                        <span aria-hidden="true">{option.extension}</span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-            </div>
-            <div data-dialog-part="footer" className="modal-foot">
-              <button
-                type="button"
-                className="ghost-link button-like"
-                disabled={versionImageExportInFlight}
-                onClick={() => setVersionImageExportVersionId(null)}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="viewer-action primary"
-                disabled={versionImageExportInFlight}
-                onClick={() => {
-                  void handleVersionImageExportSave();
-                }}
-              >
-                {versionImageExportInFlight ? t('fileViewer.exportImageSaving') : t('common.save')}
-              </button>
-            </div>
-          </div>
+        <Modal size="medium"
+          title={t('fileViewer.exportImage')}
+          description={t('fileViewer.exportImageModalSubtitle')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('fileViewer.exportConfirm')}
+          busy={versionImageExportInFlight}
+          busyLabel={t('fileViewer.exportImageSaving')}
+          onCancel={() => setVersionImageExportVersionId(null)}
+          onConfirm={() => void handleVersionImageExportSave()}
+        >
+      <fieldset className="image-export-format-field" aria-label={t('fileViewer.exportImageFormatLabel')}>
+        <div className="image-export-format-options">
+          {IMAGE_EXPORT_FORMAT_OPTIONS.map((option) => (
+            <label
+              key={option.value}
+              className={`image-export-format-option${versionImageExportFormat === option.value ? ' active' : ''}`}
+            >
+              <input
+                type="radio"
+                name="version-image-export-format"
+                value={option.value}
+                aria-label={option.label}
+                checked={versionImageExportFormat === option.value}
+                onChange={() => setVersionImageExportFormat(option.value)}
+              />
+              <span className="image-export-format-text">
+                <strong>{option.label}</strong>
+                <span aria-hidden="true">{option.extension}</span>
+              </span>
+            </label>
+          ))}
         </div>
+      </fieldset>
+        </Modal>
       ) : null}
       {visibleExportToast ? (
         <Toast
@@ -4541,12 +4290,13 @@ function commentMatchesSearch(
   comment: PreviewComment,
   query: string,
   resolveAuthor: (memberId: string | null | undefined) => CollabCloudMemberDirectoryEntry | null,
+  location: string,
 ): boolean {
   if (!query) return true;
   const authorDisplayName = comment.authorDisplayName?.trim()
     || resolveAuthor(comment.authorMemberId)?.displayName
     || '';
-  return [comment.note, authorDisplayName].some((value) => value?.toLowerCase().includes(query));
+  return [comment.note, authorDisplayName, location].some((value) => value?.toLowerCase().includes(query));
 }
 
 function commentAuthorRoleLabel(role: CollabMemberRole): string {
@@ -4567,94 +4317,6 @@ function commentDisplayLabel(comment: PreviewComment, t: TranslateFn): string {
   if (label.endsWith('.html') || elementId.startsWith('file-comment-')) return t('chat.comments.targetPage');
   if (comment.text.trim()) return t('chat.comments.targetText');
   return t('chat.comments.targetArea');
-}
-
-const commentPanelPositions = new Map<string, { x: number; y: number }>();
-
-function useCommentPanelDrag(projectId: string | undefined, collapsed: boolean) {
-  const panelRef = useRef<HTMLElement>(null);
-  const boundsRef = useRef<HTMLElement | null>(null);
-  const position = useRef({ x: 0, y: 0 });
-  const drag = useRef<{ pointerId: number; x: number; y: number; originX: number; originY: number } | null>(null);
-
-  const place = useCallback((x: number, y: number) => {
-    const host = boundsRef.current;
-    if (!host) return;
-    const rect = host.getBoundingClientRect();
-    const view = host.ownerDocument.documentElement;
-    const boundary = host.closest('.comment-preview-layer, .present-overlay')?.getBoundingClientRect();
-    const minX = Math.max(0, boundary?.left ?? 0);
-    const minY = Math.max(0, boundary?.top ?? 0);
-    const maxX = Math.min(view.clientWidth, boundary?.right ?? view.clientWidth);
-    const maxY = Math.min(view.clientHeight, boundary?.bottom ?? view.clientHeight);
-    const left = rect.left - position.current.x;
-    const top = rect.top - position.current.y;
-    const next = {
-      x: Math.max(minX - left, Math.min(maxX - rect.width - left, x)),
-      y: Math.max(minY - top, Math.min(maxY - rect.height - top, y)),
-    };
-    position.current = next;
-    host.style.setProperty('--comment-panel-offset-x', `${next.x}px`);
-    host.style.setProperty('--comment-panel-offset-y', `${next.y}px`);
-  }, []);
-
-  useLayoutEffect(() => {
-    const panel = panelRef.current;
-    if (!panel || collapsed) return;
-    const host = panel.closest<HTMLElement>('.comment-float-host')
-      ?? panel.closest<HTMLElement>('.comment-side-dock');
-    if (!host) return;
-    boundsRef.current = host;
-    position.current = { x: 0, y: 0 };
-    const saved = projectId ? commentPanelPositions.get(projectId) : undefined;
-    if (saved) {
-      host.dataset.commentPanelMoved = 'true';
-      place(saved.x, saved.y);
-    }
-    const resize = () => place(position.current.x, position.current.y);
-    window.addEventListener('resize', resize);
-    return () => {
-      window.removeEventListener('resize', resize);
-      host.style.removeProperty('--comment-panel-offset-x');
-      host.style.removeProperty('--comment-panel-offset-y');
-      delete host.dataset.commentPanelMoved;
-      boundsRef.current = null;
-      drag.current = null;
-    };
-  }, [collapsed, place, projectId]);
-
-  function start(event: ReactPointerEvent<HTMLElement>) {
-    if (!boundsRef.current || event.button !== 0 || drag.current) return;
-    if (event.target instanceof Element && event.target.closest('button, input, select, a, [role="button"]')) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = {
-      pointerId: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      originX: position.current.x,
-      originY: position.current.y,
-    };
-  }
-
-  function move(event: ReactPointerEvent<HTMLElement>) {
-    const start = drag.current;
-    const host = boundsRef.current;
-    if (!start || !host || start.pointerId !== event.pointerId) return;
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4
-      && !host.dataset.commentPanelMoved) return;
-    host.dataset.commentPanelMoved = 'true';
-    place(start.originX + event.clientX - start.x, start.originY + event.clientY - start.y);
-    if (projectId) commentPanelPositions.set(projectId, position.current);
-  }
-
-  return {
-    panelRef,
-    headerEvents: {
-      onPointerDown: start,
-      onPointerMove: move,
-      onLostPointerCapture: () => { drag.current = null; },
-    },
-  };
 }
 
 interface CommentHoverProps {
@@ -4762,7 +4424,7 @@ export function CommentSidePanel({
   onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
 }) {
   const { workspaceContext } = useProjectCollabContext();
-  const { panelRef, headerEvents } = useCommentPanelDrag(projectId, collapsed);
+  const panelRef = useRef<HTMLElement>(null);
   const [newCommentDraft, setNewCommentDraft] = useState('');
   const [dragState, setDragState] = useState<CommentSideDragState | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -4775,6 +4437,8 @@ export function CommentSidePanel({
   const [resolvedOnly, setResolvedOnly] = useState(false);
   const [filterRelatedToMe, setFilterRelatedToMe] = useState(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const selectingComments = allowSendToChat && batchMode;
   const [replyEditorId, setReplyEditorId] = useState<string | null>(null);
   const [replyDraftById, setReplyDraftById] = useState<Record<string, string>>({});
   const [localRepliesById, setLocalRepliesById] = useState<Record<string, Array<{
@@ -4823,7 +4487,15 @@ export function CommentSidePanel({
     const currentMemberId = currentUser?.memberId?.trim().toLowerCase();
     let list = scopedComments;
     if (q) {
-      list = list.filter((c) => commentMatchesSearch(c, q, resolveCommentAuthor));
+      list = list.filter((comment) => {
+        const number = commentNumbers.get(comment.id);
+        const location = [
+          number === undefined ? undefined : `#${number}`,
+          comment.filePath,
+          commentDisplayLabel(comment, t),
+        ].filter(Boolean).join(' · ');
+        return commentMatchesSearch(comment, q, resolveCommentAuthor, location);
+      });
     }
     list = list.filter((comment) => (comment.status === 'resolved') === resolvedOnly);
     // "Related to me": author is the current user, or the current user has
@@ -4849,6 +4521,8 @@ export function CommentSidePanel({
    return sortedList;
   }, [
     scopedComments,
+    commentNumbers,
+    t,
     searchQuery,
     resolvedOnly,
     filterRelatedToMe,
@@ -4883,7 +4557,7 @@ export function CommentSidePanel({
     scope: t(showMultiplePages ? 'chat.comments.multiplePages' : 'chat.comments.currentPage'),
     unresolved: t('chat.comments.unresolved', { n: unresolvedCount }),
   });
-  const canSend = canSendComment ?? (() => true);
+  const canSend = (comment: PreviewComment) => allowSendToChat && (canSendComment?.(comment) ?? true);
   const sendableIds = filteredComments.filter(canSend).map((comment) => comment.id);
   const visibleSelectedIds = new Set(sendableIds.filter((id) => selectedIds.has(id)));
   const selectedCount = visibleSelectedIds.size;
@@ -4994,7 +4668,7 @@ export function CommentSidePanel({
         title={t('preview.showSidebar', { label: commentsLabel })}
         onClick={() => handleCollapsedChange(false, 'expanded')}
       >
-        <RemixIcon name="question-answer-line" size={15} />
+        <RemixIcon name="question-answer-line" size={16} />
         <span>{commentsLabel}</span>
         {comments.length > 0 ? <strong>{comments.length}</strong> : null}
       </button>
@@ -5016,10 +4690,10 @@ export function CommentSidePanel({
         onDismiss();
       }}
     >
-      <div className="comment-side-header" {...headerEvents}>
+      <div className="comment-side-header">
         <div className="comment-side-heading">
           <div className="comment-side-title">
-            <RemixIcon name="question-answer-line" size={15} />
+            <RemixIcon name="question-answer-line" size={16} />
             <span>{commentsLabel}</span>
           </div>
           <span className="comment-side-unresolved-count" aria-live="polite">{scopeSummary}</span>
@@ -5064,88 +4738,90 @@ export function CommentSidePanel({
             aria-expanded={sortMenuOpen}
             onClick={() => setSortMenuOpen((v) => !v)}
           >
-            <Icon name="arrow-down-up" size={17} />
+            <Icon name="arrow-down-up" size={18} />
           </button>
           {sortMenuOpen ? (
             <div className="comment-tool-menu" role="menu">
               <button
                 type="button"
-                className={sortMode === 'newest' ? 'selected' : ''}
                 role="menuitemradio"
                 aria-checked={sortMode === 'newest'}
-                aria-current={sortMode === 'newest'}
                 onClick={() => { setSortMode('newest'); setSortMenuOpen(false); }}
               >
-                <Icon name="check" size={14} />
+                <Icon name="check" size={15} />
                 {t('chat.comments.sortNewest')}
               </button>
               <button
                 type="button"
-                className={sortMode === 'oldest' ? 'selected' : ''}
                 role="menuitemradio"
                 aria-checked={sortMode === 'oldest'}
-                aria-current={sortMode === 'oldest'}
                 onClick={() => { setSortMode('oldest'); setSortMenuOpen(false); }}
               >
-                <Icon name="check" size={14} />
+                <Icon name="check" size={15} />
                 {t('chat.comments.sortOldest')}
               </button>
-             <i className="comment-tool-menu-sep" role="separator" />
-             <button
-               type="button"
-               className={!showMultiplePages ? 'selected' : ''}
-               role="menuitemcheckbox"
-               aria-checked={!showMultiplePages}
-               disabled={!canShowMultiplePages}
-               onClick={toggleCurrentPageFilter}
-             >
-               <Icon name="check" size={14} />
-               {t('chat.comments.showCurrentPage')}
-             </button>
-             <button
-               type="button"
-                className={resolvedOnly ? 'selected' : ''}
-               role="menuitemcheckbox"
+              <i className="comment-tool-menu-sep" role="separator" />
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={!showMultiplePages}
+                disabled={!canShowMultiplePages}
+                onClick={toggleCurrentPageFilter}
+              >
+                <Icon name="check" size={15} />
+                {t('chat.comments.showCurrentPage')}
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
                 aria-checked={resolvedOnly}
-                aria-current={resolvedOnly}
-               onClick={() => {
+                onClick={() => {
                   setResolvedOnly((v) => !v);
-                 setSortMenuOpen(false);
-               }}
-             >
-               <Icon name="check" size={14} />
-               {t('chat.comments.filterResolved')}
-             </button>
-             <button
-               type="button"
-                className={filterRelatedToMe ? 'selected' : ''}
-               role="menuitemcheckbox"
+                  setSortMenuOpen(false);
+                }}
+              >
+                <Icon name="check" size={15} />
+                {t('chat.comments.filterResolved')}
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
                 aria-checked={filterRelatedToMe}
-                aria-current={filterRelatedToMe}
-               onClick={() => {
+                onClick={() => {
                   setFilterRelatedToMe((v) => !v);
-                 setSortMenuOpen(false);
-               }}
-             >
-               <Icon name="check" size={14} />
-               {t('chat.comments.filterMentioned')}
-             </button>
+                  setSortMenuOpen(false);
+                }}
+              >
+                <Icon name="check" size={15} />
+                {t('chat.comments.filterMentioned')}
+              </button>
             </div>
           ) : null}
         </span>
       </div>
       <div className="comment-selection-toolbar">
-        <label>
+        {allowSendToChat ? (
+          <Button
+            variant="ghost"
+            aria-pressed={selectingComments}
+            onClick={() => {
+              if (batchMode) onClearSelection();
+              setBatchMode(!batchMode);
+            }}
+          >
+            {t(batchMode ? 'chat.comments.exitBatch' : 'chat.comments.batchActions')}
+          </Button>
+        ) : null}
+        {selectingComments ? <label>
           <input
             type="checkbox"
-            data-comment-checkbox=""
             aria-label={t('chat.comments.selectAll')}
             checked={allSelected}
             disabled={sendableIds.length === 0}
             onChange={() => onSelectAll(sendableIds)}
           />
           {t('chat.comments.selectAll')}
-        </label>
+        </label> : null}
         <span>{t('chat.comments.nComments', { n: filteredComments.length })}</span>
       </div>
       <div
@@ -5162,7 +4838,7 @@ export function CommentSidePanel({
             {t('chat.comments.emptySaved')}
           </div>
         ) : filteredComments.map((comment) => {
-         const selected = visibleSelectedIds.has(comment.id);
+         const selected = selectingComments && visibleSelectedIds.has(comment.id);
          const active = comment.id === activeCommentId;
          const sendable = canSend(comment);
          const author = resolveCommentAuthor(comment.authorMemberId);
@@ -5197,8 +4873,6 @@ export function CommentSidePanel({
             isDragging ? 'dragging' : '',
             dropClass.trim(),
           ].filter(Boolean).join(' ');
-          const anchorLabel = commentDisplayLabel(comment, t);
-          const num = commentNumbers.get(comment.id);
           return (
             <article
               key={comment.id}
@@ -5243,47 +4917,65 @@ export function CommentSidePanel({
                     </time>
                   </span>
                 </span>
-                <span className="comment-card-header-actions" data-comment-card-actions="" data-comment-hover-actions="">
-                  {deleteComment ? (
-                    <button
+                <span className="comment-card-header-actions" data-comment-card-actions="" data-comment-hover-actions={selectingComments ? undefined : ''}>
+                  {selectingComments ? (
+                    <label className="comment-card-selection" onClick={(event) => event.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        aria-label={t('chat.comments.select')}
+                        title={t('chat.comments.select')}
+                        checked={selected}
+                        disabled={!sendable}
+                        onChange={() => onToggleSelect(comment.id)}
+                      />
+                    </label>
+                  ) : <>
+                    {deleteComment ? (
+                      <button
+                        type="button"
+                        data-comment-action=""
+                        aria-label={t('chat.comments.deleteComment')}
+                        title={t('chat.comments.deleteComment')}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void deleteComment(comment.id);
+                        }}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    ) : null}
+                    {changeStatus || isResolved ? (
+                      <button
+                        type="button"
+                        data-comment-action=""
+                        data-comment-resolved={isResolved ? '' : undefined}
+                        disabled={!changeStatus}
+                        aria-label={statusLabel}
+                        title={statusLabel}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void changeStatus?.(comment.id, isResolved ? 'open' : 'resolved');
+                        }}
+                      >
+                        <RemixIcon name="checkbox-circle-line" size={14} />
+                      </button>
+                    ) : null}
+                    {allowSendToChat ? <button
                       type="button"
                       data-comment-action=""
-                      aria-label={t('chat.comments.deleteComment')}
-                      title={t('chat.comments.deleteComment')}
+                      data-comment-always-visible=""
+                      aria-label={t('chat.comments.sendToChat')}
+                      title={sendDisabledReason || t('chat.comments.sendToChat')}
+                      disabled={sending || sendDisabled || !sendable}
                       onClick={(event) => {
                         event.stopPropagation();
-                        void deleteComment(comment.id);
+                        if (onSendComment) void onSendComment(comment);
+                        else onReply(comment);
                       }}
                     >
-                      <Icon name="trash" size={14} />
-                    </button>
-                  ) : null}
-                  {changeStatus || isResolved ? (
-                    <button
-                      type="button"
-                      data-comment-action=""
-                      data-comment-resolved={isResolved ? '' : undefined}
-                      disabled={!changeStatus}
-                      aria-label={statusLabel}
-                      title={statusLabel}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void changeStatus?.(comment.id, isResolved ? 'open' : 'resolved');
-                      }}
-                    >
-                      <RemixIcon name="checkbox-circle-line" size={14} />
-                    </button>
-                  ) : null}
-                  {sendable ? (
-                    <input
-                      type="checkbox"
-                      aria-label={t('chat.comments.select')}
-                      title={t('chat.comments.select')}
-                      checked={selected}
-                      onClick={(event) => event.stopPropagation()}
-                      onChange={() => onToggleSelect(comment.id)}
-                    />
-                  ) : null}
+                      <RemixIcon name="chat-ai-line" size={16} />
+                    </button> : null}
+                  </>}
                 </span>
               </header>
               <p className="comment-card-copy">{comment.note}</p>
@@ -5412,39 +5104,19 @@ export function CommentSidePanel({
                   })}
                 </div>
               ) : null}
-              <footer className="comment-card-footer-row">
-                <span className="comment-anchor" data-comment-meta="" title={`${comment.filePath} · ${anchorLabel}`}>
-                  <Icon name="mouse-pointer" size={12} />
-                  {num === undefined ? null : <span className="comment-card-pin">{`#${num} ·`}</span>}
-                  <span className="comment-card-file">{comment.filePath}</span>
-                  <span className="comment-card-target">{`· ${anchorLabel}`}</span>
-                </span>
-                {replyCount > 0 ? (
+              {replyCount > 0 ? (
+                <footer className="comment-card-footer-row">
                   <span className="comment-card-user-inline" data-comment-meta="">
                     <RemixIcon name="question-answer-line" size={12} />
                     <span>{t('chat.comments.nReplies', { n: replyCount })}</span>
                   </span>
-                ) : null}
-                <button
-                  type="button"
-                  data-comment-action=""
-                  aria-label={t('chat.comments.sendToChat')}
-                  title={sendDisabledReason || t('chat.comments.sendToChat')}
-                  disabled={!allowSendToChat || sending || sendDisabled || !canSend(comment)}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    if (onSendComment) void onSendComment(comment);
-                    else onReply(comment);
-                  }}
-                >
-                  <RemixIcon name="chat-ai-line" size={16} />
-                </button>
-              </footer>
+                </footer>
+              ) : null}
             </article>
           );
         })}
       </div>
-      {selectedCount > 0 ? (
+      {selectingComments && selectedCount > 0 ? (
         <div className="comment-side-selectbar" data-testid="comment-side-selectbar">
           <div className="comment-side-selection-controls">
             <span data-comment-selection-count="">{t('chat.comments.nSelected', { n: selectedCount })}</span>
@@ -5538,8 +5210,6 @@ export function computeReorderedSortKey(
 }
 
 function CommentSideDock({
-  id,
-  resizeHandle,
   comments,
   projectId,
   selectedIds,
@@ -5578,11 +5248,9 @@ function CommentSideDock({
   onCommentHover,
   composer,
 }: CommentHoverProps & {
-  id?: string;
-  resizeHandle?: ReactNode;
   comments: PreviewComment[];
-  replyComments?: PreviewComment[];
   projectId?: string;
+  replyComments?: PreviewComment[];
   currentFilePath?: string;
   commentPagePaths?: ReadonlySet<string>;
   onVisibleCommentIdsChange?: (commentIds: ReadonlySet<string>) => void;
@@ -5622,11 +5290,9 @@ function CommentSideDock({
 }) {
   return (
     <div
-      id={id}
       className={`comment-side-dock${collapsed ? ' collapsed' : ''}`}
       data-testid="comment-side-dock"
     >
-      {resizeHandle}
       <CommentSidePanel
        comments={comments}
        replyComments={replyComments}
@@ -7536,7 +7202,7 @@ function ReactComponentViewer({
             ]} />
         </div>
         <FileViewerActionBar groups={source !== null ? [[{ id: 'export', label: t('fileViewer.unifiedExportTab'),
-          icon: <RemixIcon name="download-line" size={15} />, disabled: viewerOnly,
+          icon: <RemixIcon name="download-line" size={16} />, disabled: viewerOnly,
           title: viewerOnly ? viewerOnlyDisabledTitle : undefined, submenu: <div className={toolbarStyles.submenuList}>
                         <button
                           type="button"
@@ -7550,7 +7216,7 @@ function ReactComponentViewer({
                             exportAsJsx(source, exportTitle, sourceExtension);
                           }}
                         >
-                          <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
+                          <span className="share-menu-icon"><RemixIcon name="file-code-line" size={16} /></span>
                           <span>{t('fileViewer.exportJsx')}</span>
                         </button>
                         <button
@@ -7565,7 +7231,7 @@ function ReactComponentViewer({
                             exportReactComponentAsHtml(source, exportTitle);
                           }}
                         >
-                          <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
+                          <span className="share-menu-icon"><RemixIcon name="file-line" size={16} /></span>
                           <span>{t('fileViewer.exportReactHtml')}</span>
                         </button>
                         <div className="share-menu-divider" />
@@ -7581,7 +7247,7 @@ function ReactComponentViewer({
                             exportReactComponentAsZip(source, exportTitle, sourceExtension);
                           }}
                         >
-                          <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
+                          <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={16} /></span>
                           <span>{t('fileViewer.exportZip')}</span>
                         </button>
                       </div> }]] : []}
@@ -7670,7 +7336,7 @@ function ReactComponentViewer({
                                   >
                                     <span className="share-menu-icon"><RemixIcon name={icon} size={16} /></span>
                                     <span>{label}</span>
-                                    {shareAccess === value ? <RemixIcon name="check-line" size={15} /> : null}
+                                    {shareAccess === value ? <RemixIcon name="check-line" size={16} /> : null}
                                   </button>
                                 ))}
                               </div>
@@ -7745,7 +7411,7 @@ function ReactComponentViewer({
                             <span className="share-menu-icon">
                               <RemixIcon
                                 name={publishingPublicFile ? 'loader-4-line' : 'upload-cloud-2-line'}
-                                size={15}
+                                size={16}
                                 className={publishingPublicFile ? 'icon-spin' : undefined}
                               />
                             </span>
@@ -7918,11 +7584,7 @@ function srcDocLoadRequiresFreshParseOnReturnToVisible(state: {
 }
 
 export interface PreviewCommentActivationRequest {
-  commentId: string;
-  nonce: number;
-}
-
-interface PendingPreviewCommentActivation {
+  present?: boolean;
   commentId: string;
   nonce: number;
 }
@@ -7953,11 +7615,14 @@ function HtmlViewer({
   onBrandExtractionStopRequest,
   onOpenFile,
   onOpenFileReplacing,
+  presentation,
+  previewConversationId,
   commentActivationRequest,
   onCommentActivationConsumed,
   commentPortalId,
   onCommentModeChange,
   overviewComments,
+  externalCommentToolbar,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -7995,13 +7660,16 @@ function HtmlViewer({
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
   onBrandExtractionStopRequest?: () => void;
-  onOpenFile?: (name: string, commentId: string) => void;
+  onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
+  presentation?: WorkspacePresentation;
+  previewConversationId?: string | null;
   commentActivationRequest?: PreviewCommentActivationRequest | null;
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
   overviewComments?: OverviewCommentControls;
+  externalCommentToolbar?: { actionsTarget: HTMLElement | null };
   shareRequest?: { nonce: number } | null;
   downloadRequest?: { nonce: number } | null;
   slideNavRequest?: { slideIndex: number; nonce: number } | null;
@@ -8531,46 +8199,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   }, [fileViewportKey]);
   const [templateDescription, setTemplateDescription] = useState('');
   const [templateSaveError, setTemplateSaveError] = useState<string | null>(null);
-  const [deployment, setDeployment] = useState<WebDeploymentInfo | null>(null);
-  const [deploymentsByProvider, setDeploymentsByProvider] = useState<Partial<Record<WebDeployProviderId, WebDeploymentInfo>>>({});
-  const deploymentsLoadSeqRef = useRef(0);
-  const [deployModalOpen, setDeployModalOpen] = useState(false);
-  const [deployModalIntent, setDeployModalIntent] = useState<'deploy' | 'social-share'>('deploy');
-  const closeDeployModal = useCallback(() => {
-    setDeployModalOpen(false);
-    setDeployModalIntent('deploy');
-  }, []);
-  const [deployConfig, setDeployConfig] = useState<WebDeployConfigResponse | null>(null);
-  const [deploying, setDeploying] = useState(false);
-  const [deployPhase, setDeployPhase] = useState<'idle' | 'deploying' | 'preparing-link'>('idle');
-  const [savingDeployConfig, setSavingDeployConfig] = useState(false);
-  const [deployError, setDeployError] = useState<string | null>(null);
-  const [deployResult, setDeployResult] = useState<WebDeployProjectFileResponse | null>(null);
-  const [copiedDeployLink, setCopiedDeployLink] = useState<string | null>(null);
-  const [deployProviderId, setDeployProviderId] = useState<WebDeployProviderId>(DEFAULT_DEPLOY_PROVIDER_ID);
-  const [deployTarget, setDeployTarget] = useState<'preview' | 'production'>('production');
-  const [projectSocialShare, setProjectSocialShare] = useState<SocialShareResponse | null>(null);
-  const [deployToken, setDeployToken] = useState('');
-  const [teamId, setTeamId] = useState('');
-  const [teamSlug, setTeamSlug] = useState('');
-  const [cloudflareAccountId, setCloudflareAccountId] = useState('');
-  const [cloudflareZones, setCloudflareZones] = useState<CloudflarePagesZoneOption[]>([]);
-  const [cloudflareZonesLoading, setCloudflareZonesLoading] = useState(false);
-  const [cloudflareZonesError, setCloudflareZonesError] = useState<string | null>(null);
-  const [cloudflareZoneId, setCloudflareZoneId] = useState('');
-  const [cloudflareDomainPrefix, setCloudflareDomainPrefix] = useState('');
-  const deployProviderLoadSeqRef = useRef(0);
-  const deployTokenInputRef = useRef<HTMLInputElement | null>(null);
-  useEffect(() => {
-    if (!workspaceActive || !deployModalOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      closeDeployModal();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeDeployModal, deployModalOpen, workspaceActive]);
   // Mirror the selected share access level onto the document body so shell-level
   // chrome can react to it (matches the demo's `data-artifact-share-access`).
   useEffect(() => {
@@ -8875,7 +8503,11 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
      setShareAccessBusy(false);
    }
  }
- const [inTabPresent, setInTabPresent] = useState(false);
+  const taskPreviewTab = useContext(TaskPreviewTabContext);
+  const standalonePresentation = taskPreviewTab?.taskId === projectId;
+  const [localPresentationOpen, setInTabPresent] = useState(false);
+  const inTabPresent = standalonePresentation || (presentation?.active ?? localPresentationOpen);
+  const presentPageSidebarId = useId();
   const [reloadKey, setReloadKey] = useState(0);
   const nextPreviewContentWidthCacheKey = `${previewContentWidthCacheBaseKey}:${reloadKey}`;
   // Set to true permanently once `source` has been populated for the first
@@ -8922,8 +8554,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // for hint managing hint box state
   const [openHintBox, setOpenHintBox] = useState(true);
   const [manualEditMode, setManualEditModeRaw] = useState(false);
-  const [pagePilot, setPagePilot] = useState<{ identity: string; source: string; vue?: import('@open-design/contracts').PagePilotVuePreview | null; width?: number; height?: number } | null>(null);
+  const [pagePilot, setPagePilot] = useState<{ identity: string; document: PreparedPagePilotSource; width?: number; height?: number } | null>(null);
   const [pagePilotLoading, setPagePilotLoading] = useState(false);
+  const pagePilotPreparation = useRef<AbortController | null>(null);
   const [pagePilotDiscardOpen, setPagePilotDiscardOpen] = useState(false);
   const pagePilotDirtyRef = useRef(false);
   const pagePilotSavingRef = useRef(false);
@@ -8964,8 +8597,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [manualEditViewportWidth, setManualEditViewportWidth] = useState<number | null>(null);
   const [commentPortalHost, setCommentPortalHost] = useState<HTMLElement | null>(null);
   const [previewBodyRef, previewBodySize] = usePreviewCanvasSize<HTMLDivElement>();
-  const [presentStageRef, presentStageSize] =
-    usePreviewCanvasSize<HTMLDivElement>(inTabPresent);
   const [commentComposerHost, setCommentComposerHost] = useState<HTMLDivElement | null>(null);
   const [commentPreviewCanvasNode, setCommentPreviewCanvasNode] = useState<HTMLDivElement | null>(null);
   const [deckThumbnailCanvasSize, setDeckThumbnailCanvasSize] =
@@ -9020,6 +8651,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const lastAutoFitCanvasWidthRef = useRef<number | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const presentIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [presentNavigationExpanded, setPresentNavigationExpanded] = useState<boolean | null>(null);
   const urlPreviewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const srcDocPreviewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const viewerRootRef = useRef<HTMLDivElement | null>(null);
@@ -9703,12 +9335,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     setPublishingPublicFile(false);
     setPublishLinkFeedback(null);
     setPublishFailureKey(null);
-    setDeployment(null);
-    setDeploymentsByProvider({});
-    setDeployResult(null);
-    setDeployError(null);
-    setCopiedDeployLink(null);
-    setDeployPhase('idle');
     setManualEditModeRaw(false);
     manualEditLiveStylesRef.current.clear();
     manualEditPendingStyleRef.current = null;
@@ -9721,8 +9347,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   }
   const templateNameId = useId();
   const templateDescriptionId = useId();
-  const imageExportTitleId = useId();
-  const pptxExportTitleId = useId();
   // Opt back into the legacy inline-asset srcDoc path via `?forceInline=1`
   // on the host page. Lets users escape-hatch around the URL-load default
   // for non-deck HTML that depends on the in-iframe localStorage shim.
@@ -9803,7 +9427,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     activePreviewCommentIdRef.current = activePreviewCommentId;
   }, [activePreviewCommentId]);
   const [pendingPreviewCommentActivation, setPendingPreviewCommentActivation] =
-    useState<PendingPreviewCommentActivation | null>(null);
+    useState<PreviewCommentActivationRequest | null>(null);
   const [liveCommentTargets, setLiveCommentTargets] = useState<Map<string, PreviewCommentSnapshot>>(() => new Map());
   const liveCommentTargetsRef = useRef(liveCommentTargets);
   const [commentDraft, setCommentDraft] = useState('');
@@ -9831,11 +9455,10 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [queuedBoardNotes, setQueuedBoardNotes] = useState<string[]>([]);
   const [activeCommentExistingAttachments, setActiveCommentExistingAttachments] =
     useState<PreviewCommentAttachment[]>([]);
+  const [savingComment, setSavingComment] = useState(false);
  const [sendingBoardBatch, setSendingBoardBatch] = useState(false);
   const [commentSavedToast, setCommentSavedToast] = useState<string | null>(null);
   const [templateSavedToast, setTemplateSavedToast] = useState<string | null>(null);
-  const [deploySavedToast, setDeploySavedToast] = useState<{ message: string; details: string } | null>(null);
-  const [deployActionToast, setDeployActionToast] = useState<string | null>(null);
   const [versionRestoredToast, setVersionRestoredToast] = useState<{ id: number; message: string } | null>(null);
   const versionRestoredToastIdRef = useRef(0);
   const [imageExportModalOpen, setImageExportModalOpen] = useState(false);
@@ -9937,18 +9560,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [shareGuideToast, setShareGuideToast] = useState<string | null>(null);
   const [selectedSideCommentIds, setSelectedSideCommentIds] = useState<Set<string>>(() => new Set());
   const [commentSidePanelCollapsed, setCommentSidePanelCollapsed] = useState(false);
-  const commentDockId = useId();
-  const [preferredCommentDockWidth, setPreferredCommentDockWidth] = useState(COMMENT_SIDE_DOCK_WIDTH);
-  const [draftCommentDockWidth, setDraftCommentDockWidth] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    if (!workspaceActive || !commentPanelOpen) return;
-    let width = commentDockWidths.get(projectId) ?? COMMENT_SIDE_DOCK_WIDTH;
-    try {
-      const saved = Number(window.sessionStorage.getItem(commentDockWidthStorageKey(projectId)));
-      if (Number.isFinite(saved) && saved >= COMMENT_SIDE_DOCK_MIN_WIDTH) width = Math.round(saved);
-    } catch { /* Session storage may be unavailable. */ }
-    setPreferredCommentDockWidth(width);
-  }, [commentPanelOpen, projectId, workspaceActive]);
   const [commentPanelVisibleCommentIds, setCommentPanelVisibleCommentIds] =
     useState<ReadonlySet<string> | null>(null);
   const handleCommentPanelVisibleIdsChange = useCallback(
@@ -9986,141 +9597,10 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     setStrokePoints([]);
   }, []);
   const previewStateKey = `${projectId}:${file.name}`;
-  function deploymentMapForCurrentFile(items: WebDeploymentInfo[]) {
-    const next: Partial<Record<WebDeployProviderId, WebDeploymentInfo>> = {};
-    for (const option of DEPLOY_PROVIDER_OPTIONS) {
-      const deploymentForProvider = items
-        .filter((item) => item.fileName === file.name && item.providerId === option.id && item.url?.trim())
-        .sort(compareDeploymentsByNewest)[0];
-      if (deploymentForProvider) next[option.id] = deploymentForProvider;
-    }
-    return next;
-  }
-
-  function syncDeployFormFromConfig(
-    providerId: WebDeployProviderId,
-    config: WebDeployConfigResponse | null,
-  ) {
-    const matchingConfig = config?.providerId === providerId ? config : null;
-    setDeployProviderId(providerId);
-    setDeployConfig(matchingConfig);
-    setDeployToken(matchingConfig?.tokenMask || '');
-    setTeamId(matchingConfig?.teamId || '');
-    setTeamSlug(matchingConfig?.teamSlug || '');
-    setCloudflareAccountId(matchingConfig?.accountId || '');
-    setCloudflareZoneId(matchingConfig?.cloudflarePages?.lastZoneId || '');
-    setCloudflareDomainPrefix(matchingConfig?.cloudflarePages?.lastDomainPrefix || '');
-    // The daemon's GET /api/deploy/config response currently hardcodes `target: 'preview'`
-    // as a placeholder (apps/daemon/src/deploy.ts publicDeployConfig /
-    // publicCloudflarePagesConfig) rather than persisting a real user preference, so it must
-    // not be used to seed the deploy-target selector's default. Default to 'production' to
-    // match the daemon's documented default for an omitted target on POST deploy, and to match
-    // pre-regression behavior.
-    setDeployTarget('production');
-  }
-
-  function cloudflareConfigHintsFromForm() {
-    const zone = cloudflareZones.find((item) => item.id === cloudflareZoneId);
-    const hints = {
-      ...(cloudflareZoneId.trim() ? { lastZoneId: cloudflareZoneId.trim() } : {}),
-      ...((zone?.name || deployConfig?.cloudflarePages?.lastZoneName)
-        ? { lastZoneName: zone?.name || deployConfig?.cloudflarePages?.lastZoneName }
-        : {}),
-      ...(cloudflareDomainPrefix.trim()
-        ? { lastDomainPrefix: normalizeCloudflareDomainPrefixInput(cloudflareDomainPrefix) }
-        : {}),
-    };
-    return Object.keys(hints).length > 0 ? hints : undefined;
-  }
-
-  function buildDeployConfigRequest(providerId: WebDeployProviderId): WebUpdateDeployConfigRequest {
-    const token = deployToken.trim();
-    if (providerId === CLOUDFLARE_PAGES_PROVIDER_ID) {
-      return {
-        providerId,
-        token,
-        accountId: cloudflareAccountId.trim(),
-        cloudflarePages: cloudflareConfigHintsFromForm(),
-      };
-    }
-    return {
-      providerId,
-      token,
-      teamId: teamId.trim(),
-      teamSlug: teamSlug.trim(),
-    };
-  }
-
-  async function loadDeployProvider(
-    providerId: WebDeployProviderId,
-    options?: { fallbackToExisting?: boolean },
-  ) {
-    const requestSeq = ++deployProviderLoadSeqRef.current;
-    setDeployProviderId(providerId);
-    const deployments = await fetchProjectDeployments(projectId, workspaceContext);
-    const nextDeploymentsByProvider = deploymentMapForCurrentFile(deployments);
-    const exactDeployment = nextDeploymentsByProvider[providerId] ?? null;
-    const fallbackDeployment = options?.fallbackToExisting
-      ? Object.values(nextDeploymentsByProvider)[0] ?? null
-      : null;
-    const currentDeployment = exactDeployment ?? fallbackDeployment;
-    // Use the explicit providerId for config/form so a fallback deployment from
-    // another provider only fills the existing-URL display, never the form/credentials.
-    const config = await fetchDeployConfig(providerId);
-    if (requestSeq !== deployProviderLoadSeqRef.current) {
-      return { config: null, currentDeployment: null };
-    }
-    syncDeployFormFromConfig(providerId, config);
-    setDeploymentsByProvider(nextDeploymentsByProvider);
-    setDeployment(currentDeployment ?? null);
-    setDeployResult(currentDeployment ?? null);
-    if (providerId === CLOUDFLARE_PAGES_PROVIDER_ID && config?.configured) {
-      void loadCloudflareZones(config, { requestSeq });
-    }
-    return { config, currentDeployment };
-  }
-
-  async function loadCloudflareZones(
-    config: WebDeployConfigResponse | null = deployConfig,
-    options?: { requestSeq?: number },
-  ) {
-    if (!config?.configured || config.providerId !== CLOUDFLARE_PAGES_PROVIDER_ID) return;
-    const requestSeq = options?.requestSeq ?? deployProviderLoadSeqRef.current;
-    setCloudflareZonesLoading(true);
-    setCloudflareZonesError(null);
-    try {
-      const response = await fetchCloudflarePagesZones();
-      if (requestSeq !== deployProviderLoadSeqRef.current) return;
-      const zones = response?.zones ?? [];
-      setCloudflareZones(zones);
-      const hintedZoneId = response?.cloudflarePages?.lastZoneId || config.cloudflarePages?.lastZoneId || '';
-      const nextZoneId = hintedZoneId && zones.some((zone) => zone.id === hintedZoneId)
-        ? hintedZoneId
-        : zones[0]?.id || '';
-      setCloudflareZoneId(nextZoneId);
-      const hintedPrefix = response?.cloudflarePages?.lastDomainPrefix || config.cloudflarePages?.lastDomainPrefix || '';
-      if (hintedPrefix) setCloudflareDomainPrefix(hintedPrefix);
-    } catch (err) {
-      if (requestSeq !== deployProviderLoadSeqRef.current) return;
-      setCloudflareZones([]);
-      setCloudflareZonesError(err instanceof Error ? err.message : t('fileViewer.cloudflareZonesLoadFailed'));
-    } finally {
-      if (requestSeq === deployProviderLoadSeqRef.current) setCloudflareZonesLoading(false);
-    }
-  }
-
-  // Slide deck nav state: the iframe posts the active index + total count
-  // back to the host every time a slide settles. Host renders prev/next
-  // controls in the toolbar and reflects the count beside them.
   const [slideState, setSlideState] = useState<SlideState | null>(
     () => htmlPreviewSlideState.get(previewStateKey) ?? null,
   );
   const presenterWindowRef = useRef<Window | null>(null);
-  const newTabCommentSessionRef = useRef<NewTabCommentSession | null>(null);
-  useEffect(() => {
-    newTabCommentSessionRef.current?.updateSnapshot(previewComments);
-  }, [previewComments]);
-  useEffect(() => () => newTabCommentSessionRef.current?.close(), []);
   const presentOverlayRef = useRef<HTMLDivElement | null>(null);
   const presentationCommentActivatedRef = useRef(false);
   // Brief "Press Esc to exit" hint shown in the main window whenever a
@@ -10146,8 +9626,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setVersionModalOpen(false);
     setExportReadyNudge(false);
     setTemplateModalOpen(false);
-    setDeployModalOpen(false);
     setInTabPresent(false);
+    setPresentNavigationExpanded(null);
     setPresentEscHint(false);
     setBoardMode(false);
     setCommentPanelOpen(false);
@@ -10168,8 +9648,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setExportToast(null);
     setCommentSavedToast(null);
     setTemplateSavedToast(null);
-    setDeploySavedToast(null);
-    setDeployActionToast(null);
     setVersionRestoredToast(null);
     setShareGuideToast(null);
     const popup = presenterWindowRef.current;
@@ -10418,49 +9896,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     restoredPrivateDocument,
   ]);
 
-  useEffect(() => {
-    if (!workspaceActive) return;
-    const requestSeq = ++deploymentsLoadSeqRef.current;
-    let cancelled = false;
-    setDeployResult(null);
-    setDeployError(null);
-    setCopiedDeployLink(null);
-    setDeployPhase('idle');
-    void fetchProjectDeployments(projectId, workspaceContext).then((items) => {
-      if (cancelled || deploymentsLoadSeqRef.current !== requestSeq) return;
-      const nextDeploymentsByProvider = deploymentMapForCurrentFile(items);
-      const current = nextDeploymentsByProvider[deployProviderId] ?? null;
-      setDeploymentsByProvider(nextDeploymentsByProvider);
-      setDeployment(current ?? null);
-      setDeployResult(current ?? null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, file.name, deployProviderId, workspaceActive, workspaceContext]);
-
-  // A retained HtmlViewer stays mounted while the user visits Design Files and
-  // comes back, so its initial deployment snapshot can legitimately be older
-  // than the Share/Export popover. Refresh on demand when that popover opens;
-  // the shared sequence fence prevents an older identity-load response from
-  // overwriting this newer snapshot.
-  useEffect(() => {
-    if (!deployMenuOpen) return;
-    const requestSeq = ++deploymentsLoadSeqRef.current;
-    let cancelled = false;
-    void fetchProjectDeployments(projectId, workspaceContext).then((items) => {
-      if (cancelled || deploymentsLoadSeqRef.current !== requestSeq) return;
-      const nextDeploymentsByProvider = deploymentMapForCurrentFile(items);
-      const current = nextDeploymentsByProvider[deployProviderId] ?? null;
-      setDeploymentsByProvider(nextDeploymentsByProvider);
-      setDeployment(current ?? null);
-      setDeployResult(current ?? null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [deployMenuOpen, projectId, file.name, deployProviderId, workspaceContext]);
-
   const routingHtmlSource = source ?? routingSource ?? lastGoodSourceForRoutingRef.current;
   const passiveLargeHtmlPreview = shouldDeferPassivePreviewSource && source === null;
   const routingPreviewReady =
@@ -10469,6 +9904,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     typeof routingSource === 'string' &&
     routingSource.trim().length > 0;
   const artifactActionAvailable = source !== null || routingPreviewReady;
+  const [presentStageRef, presentStageSize] = usePreviewCanvasSize<HTMLDivElement>(
+    inTabPresent && workspaceActive && artifactActionAvailable,
+  );
   // Detect deck-shaped HTML even when the project's skill didn't declare
   // `mode: deck`. Freeform projects often produce a deck because the user
   // asked for one in plain prose; without this, prev/next and Present
@@ -10498,42 +9936,21 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // (which unmounts DeckThumbnailRail entirely) still renders its toggle.
   const showDeckThumbnailRail = effectiveDeck && source !== null && deckSlideTotal > 0 && !manualEditMode;
   const localCommentSideDockActive = commentPanelOpen;
-  const commentThumbnailRailWidth = showDeckThumbnailRail && !deckThumbnailsCollapsed
+  const commentThumbnailRailWidth = !inTabPresent && showDeckThumbnailRail && !deckThumbnailsCollapsed
     ? (previewViewport === 'desktop' ? 194 : 56)
     : 0;
-  const maxCommentDockWidth = Math.max(
-    COMMENT_SIDE_DOCK_MIN_WIDTH,
-    Math.floor((previewBodySize?.width ?? COMMENT_SIDE_DOCK_WIDTH + COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH)
-      - commentThumbnailRailWidth - COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH),
-  );
-  const commentDockWidth = Math.min(draftCommentDockWidth ?? preferredCommentDockWidth, maxCommentDockWidth);
+  const commentLayoutSize = inTabPresent && typeof window !== 'undefined'
+    ? { width: window.innerWidth, height: window.innerHeight }
+    : previewBodySize;
   // Keep the CSS grid track and the preview's scale calculations in sync.
   const commentLayout = {
     boardMode: localCommentSideDockActive,
     sidePanelCollapsed: commentSidePanelCollapsed,
-    sidePanelWidth: commentDockWidth,
     thumbnailRailWidth: commentThumbnailRailWidth,
   };
   const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, commentLayout);
-  const boardSideDockStacked = usesStackedCommentSideDock(previewBodySize, commentLayout);
+  const boardSideDockStacked = usesStackedCommentSideDock(commentLayoutSize, commentLayout);
   const boardPreviewScaleOptions = localCommentSideDockActive ? { canvasPadding: 0 } : undefined;
-  const canResizeCommentDock = workspaceActive && commentPanelOpen && !commentSidePanelCollapsed
-    && !boardSideDockStacked && !inTabPresent && !manualEditMode && mode === 'preview';
-  useLayoutEffect(() => {
-    if (!canResizeCommentDock) setDraftCommentDockWidth(null);
-  }, [canResizeCommentDock]);
-
-  function finishCommentDockResize(width: number | null) {
-    setDraftCommentDockWidth(null);
-    if (width === null) return;
-    setPreferredCommentDockWidth(width);
-    try {
-      window.sessionStorage.setItem(commentDockWidthStorageKey(projectId), String(width));
-    } catch {
-      commentDockWidths.set(projectId, width);
-    }
-  }
-
   useEffect(() => {
     if (
       previewViewport !== 'desktop' ||
@@ -11875,6 +11292,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       active: workspaceActive && mode === 'preview',
     }, '*');
   }, [mode, workspaceActive]);
+  const commentAltHint = t('chat.comments.altClickHint');
   const replayPreviewBridgeModes = useCallback((target: HTMLIFrameElement | null) => {
     postPreviewObservabilityHostState(target);
     if (!workspaceActive) return;
@@ -11895,6 +11313,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       type: 'od:comment-mode',
       enabled: boardMode,
       mode: boardTool,
+      altHint: commentAltHint,
     }, '*');
     win.postMessage({ type: 'od-edit-mode', enabled: manualEditMode }, '*');
     win.postMessage({
@@ -11915,6 +11334,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [
     boardMode,
     boardTool,
+    commentAltHint,
     inspectMode,
     liveSrcDocBaseHref,
     manualEditMode,
@@ -11937,7 +11357,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     () => (deckVisualSource && inTabPresent ? buildSrcdoc(deckVisualSource, {
       deck: effectiveDeck,
       baseHref: srcDocBaseHref,
-      initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
+      initialSlideIndex: standalonePresentation && taskPreviewTab?.initialFile === file.name
+        ? taskPreviewTab.initialSlide ?? 0
+        : htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
       hideDeckChrome: effectiveDeck,
       deckClickNavigation: effectiveDeck,
       selectionBridge: true,
@@ -11946,6 +11368,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     [
       deckVisualSource,
       inTabPresent,
+      standalonePresentation,
+      taskPreviewTab?.initialFile,
+      taskPreviewTab?.initialSlide,
+      file.name,
       effectiveDeck,
       projectId,
       file.name,
@@ -12968,7 +12394,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!workspaceActive) return;
     function onMessage(ev: MessageEvent) {
-      if (!isActivePreviewIframeSource(ev.source)) return;
+      if (inTabPresent) {
+        if (!ev.source || ev.source !== presentIframeRef.current?.contentWindow) return;
+      } else if (!isActivePreviewIframeSource(ev.source)) {
+        return;
+      }
       const data = ev.data as { type?: unknown; fileName?: unknown } | null;
       if (
         data?.type !== 'od:preview-open-file' ||
@@ -12979,11 +12409,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       ) {
         return;
       }
-      onOpenFileReplacing?.(data.fileName, file.name);
+      if (inTabPresent && presentation) {
+        presentation.onNavigate(data.fileName);
+      } else {
+        onOpenFileReplacing?.(data.fileName, file.name);
+      }
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [file.name, isActivePreviewIframeSource, onOpenFileReplacing, workspaceActive]);
+  }, [file.name, inTabPresent, isActivePreviewIframeSource, onOpenFileReplacing, presentation, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive) return;
@@ -13034,9 +12468,32 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         type: 'od:comment-mode',
         enabled: boardMode,
         mode: boardTool,
+        altHint: commentAltHint,
       }, '*');
     }
-  }, [boardMode, boardTool, inTabPresent, srcDoc, useUrlLoadPreview, workspaceActive]);
+  }, [boardMode, boardTool, commentAltHint, inTabPresent, srcDoc, useUrlLoadPreview, workspaceActive]);
+
+  useEffect(() => {
+    if (!workspaceActive || !boardMode || boardTool === 'pod' || inspectMode || mode !== 'preview') return;
+    // The toolbar or comment composer can keep keyboard focus while the pointer is over the iframe.
+    const send = (altKey: boolean) => {
+      const frame = inTabPresent ? presentIframeRef.current : iframeRef.current;
+      frame?.contentWindow?.postMessage({ type: 'od:comment-modifiers', altKey }, '*');
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') send(event.altKey);
+    };
+    const reset = () => send(false);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKey, true);
+    window.addEventListener('blur', reset);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKey, true);
+      window.removeEventListener('blur', reset);
+      reset();
+    };
+  }, [boardMode, boardTool, inTabPresent, inspectMode, mode, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive) return;
@@ -13343,7 +12800,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         blankArea?: boolean;
       }) | null;
       if (!data?.type) return;
-      const frame = inTabPresent ? presentIframeRef.current : srcDocPreviewIframeRef.current;
+      const frame = inTabPresent ? presentIframeRef.current
+        : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
       if ((data.type === 'od:comment-targets' || data.type === 'od:comment-focus-result')
         && ev.source !== frame?.contentWindow) return;
       if (data.type === 'od:comment-focus-result') {
@@ -13544,7 +13002,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive]);
+  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, publishedSrcDoc, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
@@ -13876,7 +13334,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         })();
       };
       manualEditTextFinishRef.current = settle;
-      win.postMessage({ type: 'od-edit-text-finish', commit }, '*');
+      win.postMessage({ type: 'od-edit-text-finish', id: sessionId, commit }, '*');
       // Backstop a detached iframe so teardown can never hang; the ack path
       // clears this timer when it wins.
       timer = setTimeout(() => settle(false), 1500);
@@ -14897,7 +14355,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (presentOverlayRef.current?.querySelector('[data-present-share-dialog]')) return;
       const target = e.target as HTMLElement | null;
       if (target?.isContentEditable) return;
       const tag = target?.tagName;
@@ -14905,15 +14364,20 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       closeInTabPresentation();
     };
     const onMessage = (ev: MessageEvent) => {
-      const data = ev.data as { type?: string } | null;
-      if (!data || data.type !== 'od:present-escape') return;
+      const data = ev.data as { type?: string; available?: boolean; expanded?: boolean } | null;
+      if (!data) return;
       const frame = presentIframeRef.current;
-      if (frame?.contentWindow && ev.source !== frame.contentWindow) return;
-      closeInTabPresentation();
+      if (!frame?.contentWindow || ev.source !== frame.contentWindow) return;
+      if (data.type === 'od:preview-navigation-state' && typeof data.expanded === 'boolean') {
+        setPresentNavigationExpanded(data.available === false ? null : data.expanded);
+      } else if (data.type === 'od:present-escape') {
+        closeInTabPresentation();
+      }
     };
-    let overlayWasFullscreen = false;
+    const fullscreenTarget = presentation?.host ?? presentOverlayRef.current;
+    let overlayWasFullscreen = !!fullscreenTarget && document.fullscreenElement === fullscreenTarget;
     const onFullscreenChange = () => {
-      if (presentOverlayRef.current && document.fullscreenElement === presentOverlayRef.current) {
+      if (fullscreenTarget && document.fullscreenElement === fullscreenTarget) {
         overlayWasFullscreen = true;
       } else if (overlayWasFullscreen && !document.fullscreenElement) {
         closeInTabPresentation();
@@ -14939,13 +14403,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         bodyStyle.removeProperty('--workspace-tabs-chrome-height');
       }
     };
-  }, [inTabPresent, workspaceActive]);
+  }, [inTabPresent, presentation?.host, workspaceActive]);
 
   function closeInTabPresentation() {
+    if (standalonePresentation) taskPreviewTab?.close();
     if (presentationCommentActivatedRef.current) {
       closeCommentMode();
     }
-    setInTabPresent(false);
+    if (presentation) presentation.onChange(false);
+    else setInTabPresent(false);
+    setPresentNavigationExpanded(null);
     setPresentEscHint(false);
     // Tear the presenter popup down together with the fullscreen stage so one
     // Esc dismisses the whole "presenting" state, not just the main window.
@@ -14954,7 +14421,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       try { popup.close(); } catch { /* already gone */ }
     }
     presenterWindowRef.current = null;
-    if (presentOverlayRef.current && document.fullscreenElement === presentOverlayRef.current) {
+    const fullscreenTarget = presentation?.host ?? presentOverlayRef.current;
+    if (fullscreenTarget && document.fullscreenElement === fullscreenTarget) {
       document.exitFullscreen().catch(() => undefined);
     }
   }
@@ -14963,54 +14431,20 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const frame = presentIframeRef.current;
     const win = frame?.contentWindow;
     if (!frame || !win) return;
+    setPresentNavigationExpanded(null);
+    win.postMessage({ type: 'od:preview-navigation-connect' }, '*');
     if (liveSrcDocBaseHref) postPreviewBaseUpdate(liveSrcDocBaseHref, frame);
     win.postMessage({
       type: 'od:comment-mode',
       enabled: boardMode,
       mode: boardTool,
+      altHint: commentAltHint,
     }, '*');
     win.postMessage({
       type: 'od:comment-active-target',
       elementId: activeCommentTarget?.elementId ?? null,
       selector: activeCommentTarget?.selector ?? '',
     }, '*');
-  }
-
-  function startBrowserCommentSession() {
-    newTabCommentSessionRef.current?.close();
-    const commentSession = createNewTabCommentSession({
-      filePath: file.name,
-      comments: previewComments,
-      resolveAuthor: (memberId) => {
-        const author = resolveCommentAuthor(memberId);
-        if (!author) return null;
-        return {
-          displayName: author.displayName,
-          avatarUrl: author.avatarUrl,
-        };
-      },
-      onSave: onSavePreviewComment
-        ? (target, note) => onSavePreviewComment(target, note, false)
-        : undefined,
-      onEdit: viewerOnly ? undefined : saveCommentEdit,
-      canEditComment: commentAuthoredByMe,
-      onReply: onReplyPreviewComment,
-      onRemove: onRemovePreviewComment,
-      canDeleteComment,
-      canChangeCommentStatus,
-      onChangeStatus: onChangeCommentStatus,
-      canSendComment: canSendCommentToAgent,
-      describeTarget: (comment) => commentDisplayLabel(comment, t),
-      onSendComments: !viewerOnly && onSendBoardCommentAttachments
-        ? async (comments) => {
-            if (commentSendDisabled) return false;
-            fireCommentPopoverClick('send_to_chat');
-            return commentSendSucceeded(await onSendBoardCommentAttachments(commentsToAttachments(comments)));
-          }
-        : undefined,
-    });
-    newTabCommentSessionRef.current = commentSession;
-    return commentSession;
   }
 
   // Snapshot this project as a reusable template. The daemon snapshots
@@ -15127,260 +14561,17 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
   }
 
-  async function openDeployModal(
-    nextProviderId: WebDeployProviderId = deployProviderId,
-    intent: 'deploy' | 'social-share' = 'deploy',
-  ) {
-    setDeployMenuOpen(false);
-    setDeployModalOpen(true);
-    setDeployModalIntent(intent);
-    setDeployError(null);
-    setDeployActionToast(null);
-    setCopiedDeployLink(null);
-    setDeployPhase('idle');
-    await loadDeployProvider(nextProviderId, { fallbackToExisting: true });
-  }
-
-  async function changeDeployProvider(nextProviderId: WebDeployProviderId) {
-    if (nextProviderId === deployProviderId) return;
-    setDeployError(null);
-    setDeployPhase('idle');
-    await loadDeployProvider(nextProviderId);
-  }
-
-  async function saveDeployConfig() {
-    setSavingDeployConfig(true);
-    setDeployError(null);
-    setDeployActionToast(null);
-    try {
-      if (deployProviderId === CLOUDFLARE_PAGES_PROVIDER_ID) {
-        if (!deployToken.trim()) {
-          setDeployActionToast(t('fileViewer.cloudflareApiTokenRequired'));
-          deployTokenInputRef.current?.focus();
-          return null;
-        }
-        if (!cloudflareAccountId.trim()) {
-          throw new Error(t('fileViewer.cloudflareAccountIdRequired'));
-        }
-      }
-      const config = await updateDeployConfig(buildDeployConfigRequest(deployProviderId));
-      if (!config || config.providerId !== deployProviderId) {
-        throw new Error(t('fileViewer.deployProviderConfigSaveFailed', { provider: deployProviderLabel }));
-      }
-      syncDeployFormFromConfig(deployProviderId, config);
-      if (deployProviderId === CLOUDFLARE_PAGES_PROVIDER_ID) {
-        await loadCloudflareZones(config);
-      }
-      return config;
-    } catch (err) {
-      setDeployError(err instanceof Error ? err.message : t('fileViewer.deployProviderConfigSaveFailed', { provider: deployProviderLabel }));
-      return null;
-    } finally {
-      setSavingDeployConfig(false);
-    }
-  }
-
-  function buildCloudflarePagesDeploySelection(): WebCloudflarePagesDeploySelection | undefined {
-    if (deployProviderId !== CLOUDFLARE_PAGES_PROVIDER_ID) return undefined;
-    const prefix = normalizeCloudflareDomainPrefixInput(cloudflareDomainPrefix);
-    if (!prefix) return undefined;
-    if (!isValidCloudflareDomainPrefixInput(prefix)) {
-      throw new Error(t('fileViewer.cloudflareDomainPrefixInvalid'));
-    }
-    const zone = cloudflareZones.find((item) => item.id === cloudflareZoneId);
-    if (!zone) {
-      throw new Error(t('fileViewer.cloudflareZoneRequired'));
-    }
-    return {
-      zoneId: zone.id,
-      zoneName: zone.name,
-      domainPrefix: prefix,
-    };
-  }
-
-  async function deployToSelectedProvider() {
-    setDeploying(true);
-    setDeployPhase('deploying');
-    setDeployError(null);
-    setDeployActionToast(null);
-    setCopiedDeployLink(null);
-    // Real-deploy analytics: report success only after the provider actually
-    // accepts the publish, failed on any hard error / missing config. This is
-    // distinct from the share-popover "opened" signal (artifact_export_result).
-    const deployStarted = performance.now();
-    const providerForTracking: TrackingDeployProvider =
-      deployProviderId === CLOUDFLARE_PAGES_PROVIDER_ID ? 'cloudflare_pages' : 'vercel';
-    const firstConfigure = !deployConfig?.configured;
-    let savedNewToken = false;
-    const fireDeployResult = (
-      result: 'success' | 'failed' | 'cancelled',
-      errorCode?: string,
-    ) => {
-      trackArtifactDeployResult(analytics.track, {
-        page_name: 'artifact',
-        area: 'deploy_modal',
-        artifact_id: anonymizeArtifactId({ projectId, fileName: file.name }),
-        artifact_kind: artifactKindToTracking({ fileKind: file.kind ?? null }),
-        provider: providerForTracking,
-        result,
-        saved_new_token: savedNewToken,
-        first_configure: firstConfigure,
-        ...(errorCode ? { error_code: errorCode } : {}),
-        deploy_duration_ms: Math.round(performance.now() - deployStarted),
-        project_id: projectId,
-        project_kind: projectKind,
-      });
-    };
-    try {
-      const cloudflarePagesSelection = buildCloudflarePagesDeploySelection();
-      const typedToken = deployToken.trim();
-      const hasNewToken = typedToken && typedToken !== deployConfig?.tokenMask;
-      savedNewToken = Boolean(hasNewToken);
-      const cloudflareHints = cloudflareConfigHintsFromForm();
-      const cloudflareHintsChanged = deployProviderId === CLOUDFLARE_PAGES_PROVIDER_ID && Boolean(
-        cloudflareHints?.lastZoneId !== deployConfig?.cloudflarePages?.lastZoneId ||
-        cloudflareHints?.lastZoneName !== deployConfig?.cloudflarePages?.lastZoneName ||
-        cloudflareHints?.lastDomainPrefix !== deployConfig?.cloudflarePages?.lastDomainPrefix,
-      );
-      const needsConfigSave =
-        hasNewToken ||
-        teamId.trim() !== (deployConfig?.teamId || '') ||
-        teamSlug.trim() !== (deployConfig?.teamSlug || '') ||
-        cloudflareAccountId.trim() !== (deployConfig?.accountId || '') ||
-        cloudflareHintsChanged ||
-        !deployConfig?.configured;
-      if (needsConfigSave) {
-        const nextConfig = await saveDeployConfig();
-        if (!nextConfig) {
-          // saveDeployConfig bailed (missing/invalid token, e.g. user clicked
-          // Deploy without entering a key) — count as a failed deploy attempt.
-          fireDeployResult('failed', 'CONFIG_REQUIRED');
-          return;
-        }
-        if (!nextConfig?.configured) {
-          const option = getDeployProviderOption(deployProviderId);
-          throw new Error(t(option.tokenRequiredKey, { provider: t(option.labelKey) }));
-        }
-      }
-      setDeployPhase('preparing-link');
-      const next = await deployProjectFile(
-        projectId,
-        file.name,
-        deployProviderId,
-        cloudflarePagesSelection,
-        deployProviderId === CLOUDFLARE_PAGES_PROVIDER_ID ? deployTarget : undefined,
-        workspaceContext,
-      );
-      setDeploymentsByProvider((current) => ({
-        ...current,
-        [next.providerId]: next,
-      }));
-      setDeployment(next);
-      setDeployResult(next);
-      if (deployResultState(next.status) !== 'failed') {
-        fireDeployResult('success');
-        setDeploySavedToast({
-          message: t('fileViewer.deploySuccessToast'),
-          details: t('fileViewer.deploySuccessToastDetails', {
-            provider: deployProviderLabel,
-            url: next.url,
-          }),
-        });
-      } else {
-        fireDeployResult('failed', `STATUS_${next.status ?? 'UNKNOWN'}`);
-      }
-    } catch (err) {
-      const option = getDeployProviderOption(deployProviderId);
-      const message = err instanceof Error
-        ? err.message
-        : t('fileViewer.deployProviderFailed', { provider: t(option.labelKey) });
-      const tokenRequired =
-        message === t(option.tokenRequiredKey, { provider: t(option.labelKey) });
-      if (tokenRequired) {
-        setDeployActionToast(message);
-        deployTokenInputRef.current?.focus();
-      } else {
-        setDeployError(message);
-      }
-      fireDeployResult(
-        'failed',
-        tokenRequired ? 'CONFIG_REQUIRED' : deployErrorCode(err),
-      );
-    } finally {
-      setDeploying(false);
-      setDeployPhase('idle');
-    }
-  }
-
-  async function retryDeploymentLink() {
-    const current = deployResult || deployment;
-    if (!current?.id) return;
-    setDeployError(null);
-    setDeployPhase('preparing-link');
-    try {
-      const next = await checkDeploymentLink(projectId, current.id, workspaceContext);
-      setDeploymentsByProvider((items) => ({
-        ...items,
-        [next.providerId]: next,
-      }));
-      setDeployment(next);
-      setDeployResult(next);
-    } catch (err) {
-      setDeployError(err instanceof Error ? err.message : t('fileViewer.deployFailed'));
-    } finally {
-      setDeployPhase('idle');
-    }
-  }
-
-  async function copyDeployLink(url: string) {
-    const safeUrl = url.trim();
-    if (!safeUrl) return;
-    try {
-      await navigator.clipboard.writeText(safeUrl);
-    } catch {
-      const textarea = document.createElement('textarea');
-      textarea.value = safeUrl;
-      textarea.setAttribute('readonly', 'true');
-      textarea.style.position = 'fixed';
-      textarea.style.top = '-1000px';
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textarea);
-    }
-    setCopiedDeployLink(safeUrl);
-    window.setTimeout(() => {
-      setCopiedDeployLink((current) => (current === safeUrl ? null : current));
-    }, 1800);
-  }
-
-  async function copyShareLink(url: string) {
-    const safeUrl = url.trim();
-    if (!safeUrl) {
-      setShareLinkFeedback('failed');
-      setExportToast({ message: t('useEverywhere.copyFailed'), tone: 'error' });
-      return false;
-    }
-    const ok = await copyToClipboard(safeUrl);
-    const feedback = ok ? 'copied' : 'failed';
-    setShareLinkFeedback(feedback);
-    if (!ok) setExportToast({ message: t('useEverywhere.copyFailed'), tone: 'error' });
-    window.setTimeout(() => {
-      setShareLinkFeedback((current) => (current === feedback ? null : current));
-    }, 1800);
-    return ok;
-  }
-
   function presentInThisTab() {
     presentationCommentActivatedRef.current = false;
     // Mount the stage and request fullscreen within the initiating click.
     flushSync(() => {
       setPresentMenuOpen(false);
       setMode('preview');
-      setInTabPresent(true);
+      if (presentation) presentation.onChange(true);
+      else setInTabPresent(true);
       setPresentEscHint(true);
     });
-    const overlay = presentOverlayRef.current;
+    const overlay = presentation?.host ?? presentOverlayRef.current;
     void overlay?.requestFullscreen?.().catch(() => {
       // The presentation layer remains available when fullscreen is denied.
     });
@@ -15390,21 +14581,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   async function openBrowserPreview() {
     setPresentMenuOpen(false);
     const route = parseRoute(window.location.pathname);
-    const conversationId = route.kind === 'project' && route.projectId === projectId
+    const conversationId = previewConversationId ?? (route.kind === 'project' && route.projectId === projectId
       ? route.conversationId
-      : null;
-    // The desktop shell and external browser have separate BroadcastChannel partitions.
-    const session = !isOpenDesignHostAvailable() && typeof BroadcastChannel === 'function'
-      ? startBrowserCommentSession()
-      : null;
+      : null);
     const href = artifactPreviewHref(projectId, file.name, effectiveDeck ? activeDeckSlideIndex : null, {
       conversationId,
       workspaceId: workspaceContext?.workspaceId,
-      commentToken: session?.token,
+      title: projectName,
     });
     const opened = await openArtifactPreview(href).catch(() => false);
     if (!opened) {
-      session?.close();
       setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
     }
   }
@@ -15694,11 +14880,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   const enableOverviewComments = Boolean(overviewComments);
+  const openOverviewCommentsOnEntry = enableOverviewComments && (workspaceActive || overviewComments?.fullscreen === true);
   useEffect(() => {
-    if (enableOverviewComments && workspaceActive && !commentPanelOpen) toggleCommentMode();
-    // Open on entry. The shared toggle and dock own subsequent open/close actions.
+    if (openOverviewCommentsOnEntry && workspaceActive && !commentPanelOpen) toggleCommentMode();
+    // Keep the entry flag stable while fullscreen previews are parked and reselected.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enableOverviewComments, workspaceActive, projectId, file.name]);
+  }, [openOverviewCommentsOnEntry, projectId, file.name]);
 
   function activateManualEditTool() {
     if (viewerOnly || pagePilotOpen || pagePilotLoading || (!manualEditMode && !manualEditEntryAllowed)) return;
@@ -15770,7 +14957,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   async function sendBoardBatch() {
-    if (!activeCommentTarget || !onSendBoardCommentAttachments) return;
+    if (!allowCommentSend || commentSendDisabled || !activeCommentTarget || !onSendBoardCommentAttachments) return;
     const existingComment = currentActiveComposerComment();
     const sendingUnchangedSavedComment = Boolean(
       existingComment
@@ -15840,7 +15027,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (!activeCommentTarget || !onSavePreviewComment) return;
     if (!commentDraft.trim()) return;
     const isFreePin = activeCommentTarget.elementId.startsWith('pin-');
-    setSendingBoardBatch(true);
+    setSavingComment(true);
     try {
       const target = withDeckSlideIndex(targetFromSnapshot(activeCommentTarget));
       const saved = await onSavePreviewComment(
@@ -15861,7 +15048,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setCommentSavedToast(isFreePin ? t('chat.comments.pinSavedToast') : t('chat.comments.savedToast'));
       }
     } finally {
-      setSendingBoardBatch(false);
+      setSavingComment(false);
     }
   }
 
@@ -15882,7 +15069,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           htmlHint: '',
           selectionKind: 'element',
         };
-    setSendingBoardBatch(true);
+    setSavingComment(true);
     try {
       const saved = await onSavePreviewComment(target, cleanNote, false);
       if (saved) {
@@ -15891,7 +15078,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       return Boolean(saved);
     } finally {
-      setSendingBoardBatch(false);
+      setSavingComment(false);
     }
   }
 
@@ -16661,10 +15848,7 @@ async function openReviewListModal() {
   const activeSideCommentId = activePreviewCommentId;
   useEffect(() => {
     if (!workspaceActive || projectResourceReadBlocked || !commentActivationRequest) return;
-    setPendingPreviewCommentActivation({
-      commentId: commentActivationRequest.commentId,
-      nonce: commentActivationRequest.nonce,
-    });
+    setPendingPreviewCommentActivation(commentActivationRequest);
     onCommentActivationConsumed?.();
   }, [commentActivationRequest, onCommentActivationConsumed, projectResourceReadBlocked, workspaceActive]);
   useEffect(() => {
@@ -16673,9 +15857,13 @@ async function openReviewListModal() {
       (candidate) => candidate.id === pendingPreviewCommentActivation.commentId,
     );
     if (!comment) return;
+    if (pendingPreviewCommentActivation.present && !inTabPresent) {
+      setInTabPresent(true);
+      return;
+    }
     activatePreviewComment(comment);
     setPendingPreviewCommentActivation(null);
-  }, [allSideComments, pendingPreviewCommentActivation, projectResourceReadBlocked, workspaceActive]);
+  }, [allSideComments, inTabPresent, pendingPreviewCommentActivation, projectResourceReadBlocked, workspaceActive]);
   const activeCommentTargetOnPage = !activeCommentTarget?.position.pageId
     || activeCommentTarget.position.pageId === activeCommentPageId;
   const activeCommentTargetVisible = activeCommentTargetOnPage && commentTargetIntersectsPreview(
@@ -16714,219 +15902,7 @@ async function openReviewListModal() {
       clearBoardComposer();
     }
   }, [activePreviewCommentId, boardMode, effectiveDeck, slideState?.active, allSideComments]);
-  const activeDeployment = deployResult || deployment;
-  const activeDeployedUrl = activeDeployment?.url?.trim() || '';
-  const activeDeploymentDelayed = activeDeployment?.status === 'link-delayed';
-  const activeDeploymentProtected = activeDeployment?.status === 'protected';
-  const activeCloudflarePages = activeDeployment?.providerId === CLOUDFLARE_PAGES_PROVIDER_ID
-    ? activeDeployment.cloudflarePages
-    : undefined;
-  const activeCloudflareCustomDomain = activeCloudflarePages?.customDomain;
-  const deployProvider = getDeployProviderOption(deployProviderId);
-  const deployProviderLabel = t(deployProvider.labelKey);
-  const selectedCloudflareZone = cloudflareZones.find((zone) => zone.id === cloudflareZoneId) ?? null;
-  const normalizedCloudflarePrefix = normalizeCloudflareDomainPrefixInput(cloudflareDomainPrefix);
-  const cloudflareHostnamePreview =
-    selectedCloudflareZone && normalizedCloudflarePrefix
-      ? `${normalizedCloudflarePrefix}.${selectedCloudflareZone.name}`
-      : '';
-  const deployResultCards: DeployResultCard[] = activeCloudflarePages
-    ? (() => {
-        const cards: DeployResultCard[] = [];
-        const pagesDevUrl = activeCloudflarePages.pagesDev?.url || activeDeployedUrl;
-        if (pagesDevUrl) {
-          cards.push({
-            id: 'pages-dev',
-            label: t('fileViewer.cloudflarePagesDevLinkLabel'),
-            url: pagesDevUrl,
-            status: activeCloudflarePages.pagesDev?.status || activeDeployment?.status || 'link-delayed',
-            message: activeCloudflarePages.pagesDev?.statusMessage,
-          });
-        }
-        if (activeCloudflareCustomDomain?.url) {
-          cards.push({
-            id: 'custom-domain',
-            label: t('fileViewer.cloudflareCustomDomainLinkLabel'),
-            url: activeCloudflareCustomDomain.url,
-            status: activeCloudflareCustomDomain.status,
-            message:
-              activeCloudflareCustomDomain.errorMessage ||
-              activeCloudflareCustomDomain.statusMessage,
-          });
-        }
-        return cards;
-      })()
-    : activeDeployedUrl
-      ? [{
-          id: 'default',
-          label: activeDeploymentProtected
-            ? t('fileViewer.deployLinkProtectedLabel')
-            : activeDeploymentDelayed
-              ? t('fileViewer.deployLinkPreparingLabel')
-              : t('fileViewer.deployResultLabel'),
-          url: activeDeployedUrl,
-          status: activeDeployment?.status || 'ready',
-          message: activeDeploymentProtected
-            ? t('fileViewer.deployLinkProtected')
-            : activeDeploymentDelayed
-              ? t('fileViewer.deployLinkDelayed')
-              : activeDeployment?.statusMessage,
-        }]
-      : [];
-  const deployActionLabelFor = (providerId: WebDeployProviderId) => {
-    const option = getDeployProviderOption(providerId);
-    const label = t(option.labelKey);
-    const hasActiveDeploymentForProvider = Boolean(deploymentsByProvider[providerId]?.url?.trim());
-    return hasActiveDeploymentForProvider
-      ? t('fileViewer.redeployToProvider', { provider: label })
-      : t('fileViewer.deployToProvider', { provider: label });
-  };
-  const deployedEntries = DEPLOY_PROVIDER_OPTIONS
-    .map((option) => deploymentsByProvider[option.id])
-    .filter((item): item is WebDeploymentInfo => Boolean(item?.url?.trim()));
-  const shareableDeploymentUrl =
-    DEPLOY_PROVIDER_OPTIONS.map((option) => deploymentsByProvider[option.id])
-      .map((item) => publicShareUrlForDeployment(item))
-      .find(Boolean) ?? '';
-  // A link is a link: the published-file URL unlocks social sharing exactly
-  // like a ready deployment does, so a blocked/protected deployment never
-  // gates sharing when a clean publish link exists.
-  const socialShareBlockedDeployment =
-    shareableDeploymentUrl || publishedFileUrl
-      ? null
-      : deployedEntries.find((item) => deployResultState(item.status) === 'protected' && !publicShareUrlForDeployment(item)) ??
-        deployedEntries.find((item) => !publicShareUrlForDeployment(item)) ??
-        null;
-  const socialShareBlockedState = socialShareBlockedDeployment
-    ? deployResultState(socialShareBlockedDeployment.status)
-    : null;
-  const socialShareDisplayUrl =
-    shareableDeploymentUrl || publishedFileUrl || socialShareBlockedDeployment?.url?.trim() || activeDeployedUrl;
-  const socialShareUnavailableMessage =
-    socialShareBlockedState === 'protected'
-      ? t('fileViewer.deployLinkProtected')
-      : socialShareBlockedState === 'delayed'
-        ? t('fileViewer.deployLinkDelayed')
-        : t('socialShare.deployFirst');
-  const projectSocialShareRequest = useMemo<SocialShareRequest | null>(() => {
-    if (!socialShareDisplayUrl) return null;
-    const title = t('socialShare.projectTitle', { title: exportTitle });
-    const text = t('socialShare.projectText', {
-      title: exportTitle,
-      repo: OPEN_DESIGN_GITHUB_REPO_URL,
-    });
-    return {
-      kind: 'project-html',
-      locale,
-      url: socialShareDisplayUrl,
-      title,
-      text,
-      copyText: t('socialShare.projectCopyText', {
-        title: exportTitle,
-        url: socialShareDisplayUrl,
-        repo: OPEN_DESIGN_GITHUB_REPO_URL,
-      }),
-    };
-  }, [exportTitle, locale, socialShareDisplayUrl, t]);
-  const projectSocialShareFallback = useMemo(
-    () => (projectSocialShareRequest ? buildSocialSharePayload(projectSocialShareRequest) : null),
-    [projectSocialShareRequest],
-  );
-  // Gate the async payload load on a stable *content* key, not the memo's
-  // object identity. The request object can take a fresh identity on renders
-  // where its inputs are value-equal (e.g. while deployment polling re-sets
-  // state with a new map reference), and keying the effect on that identity
-  // made `setProjectSocialShare` re-fire every render — an infinite render
-  // loop once a deployment URL is available (#regression: ready-deploy share).
-  const projectSocialShareKey = projectSocialShareRequest
-    ? JSON.stringify(projectSocialShareRequest)
-    : '';
-  useEffect(() => {
-    setProjectSocialShare(null);
-    if (!projectSocialShareRequest) return;
-    let cancelled = false;
-    void createSocialSharePayload(projectSocialShareRequest)
-      .then((payload) => {
-        if (!cancelled) setProjectSocialShare(payload);
-      })
-      .catch(() => {
-        if (!cancelled) setProjectSocialShare(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectSocialShareKey]);
-  const activeProjectSocialShare = projectSocialShare ?? projectSocialShareFallback;
-  const deployActionIconFor = (providerId: WebDeployProviderId) => {
-    if (providerId === 'cloudflare-pages') return 'pages-line';
-    return 'upload-cloud-line';
-  };
-  const latestShareDeployment = useMemo(
-    () => pickLatestShareDeployment(deploymentsByProvider),
-    [deploymentsByProvider],
-  );
-  const latestDeployedShareUrl = latestShareDeployment
-    ? shareUrlForDeployment(latestShareDeployment)
-    : '';
-  const latestShareState = latestShareDeployment
-    ? deployResultState(latestShareDeployment.status)
-    : null;
-  const sharePageUrl = useMemo(
-    () => resolveShareUrl(latestDeployedShareUrl),
-    [latestDeployedShareUrl],
-  );
-  const canCopyShareLink = !streaming && Boolean(sharePageUrl);
-  const canOpenSharePage = !streaming && Boolean(sharePageUrl) && latestShareState !== 'delayed';
-  const shareLinkStatusHint =
-    streaming
-      ? t('fileViewer.shareAfterGenerationComplete')
-      : latestShareState === 'delayed'
-      ? t('fileViewer.deployLinkDelayed')
-      : latestShareState === 'protected'
-        ? t('fileViewer.deployLinkProtected')
-        : '';
-  const shareUnavailableHint = streaming
-    ? t('fileViewer.shareAfterGenerationComplete')
-    : t('fileViewer.shareLinkRequiresDeploy');
-  const copyShareLinkLabel =
-    shareLinkFeedback === 'copied'
-      ? t('fileViewer.copied')
-      : shareLinkFeedback === 'failed'
-        ? t('useEverywhere.copyFailed')
-        : t('fileViewer.copyShareLink');
   const shareMenuLabel = t('fileViewer.shareLabel');
-  const deployMenuLabel = t('fileViewer.deployModalTitle') || 'Deploy';
-  const isSocialShareDeployModal = deployModalIntent === 'social-share';
-  const deployModalKicker = isSocialShareDeployModal
-    ? t('socialShare.projectSection')
-    : deployProviderLabel;
-  const deployModalTitle = isSocialShareDeployModal
-    ? t('socialShare.publishPageTitle')
-    : t('fileViewer.deployToProvider', { provider: deployProviderLabel });
-  const deployModalSubtitle = isSocialShareDeployModal
-    ? t('socialShare.publishPageSubtitle')
-    : t('fileViewer.deployModalSubtitle');
-  const deployButtonLabel =
-    deployPhase === 'deploying'
-      ? t('fileViewer.deployingToProvider', { provider: deployProviderLabel })
-      : deployPhase === 'preparing-link'
-        ? t('fileViewer.preparingPublicLink')
-        : isSocialShareDeployModal
-          ? t('socialShare.publishPageTitle')
-          : deployMenuLabel;
-  const copyDeployLabel = (url: string) =>
-    copiedDeployLink === url.trim()
-      ? t('fileViewer.copied')
-      : t('fileViewer.copyDeployLink');
-  const statusLabelFor = (state: ReturnType<typeof deployResultState>) => {
-    if (state === 'ready') return t('fileViewer.deployLinkReady');
-    if (state === 'protected') return t('fileViewer.deployLinkProtectedLabel');
-    if (state === 'failed') return t('fileViewer.deployLinkFailed');
-    return t('fileViewer.deployLinkPreparingLabel');
-  };
-  // Published playback already has its own verified URL. Waiting for the
-  // private source here hides the retained frame until a file read finishes.
   const initialPreviewLoading = !publishedReadonly.preview && !showingRetainedPrivateSrcDoc
     && source === null && !sourceEverLoadedRef.current;
   const sourceModeFailed =
@@ -16946,30 +15922,19 @@ async function openReviewListModal() {
   const setPagePilotDirty = useCallback((dirty: boolean) => { pagePilotDirtyRef.current = dirty; }, []);
   const setPagePilotSaving = useCallback((saving: boolean) => { pagePilotSavingRef.current = saving; }, []);
   const pilotStylesheetPaths = useRef(new Set<string>());
+  const pagePilotSourcePath = pagePilot?.document.fileName ?? file.name;
+  const pagePilotAssetPath = pagePilot?.document.assetFile ?? file.name;
   const loadPagePilotStylesheets = useCallback(async (refs: string[], signal: AbortSignal) => {
-    const paths = new Map<string, string[]>();
-    for (const href of refs) {
-      const rootRelative = href.startsWith('/') && !href.startsWith('//');
-      const path = rootRelative ? resolveProjectRelativePath('', href.slice(1)) : resolveProjectRelativePath(file.name, href);
-      if (path && /\.css$/i.test(path) && (!rootRelative || projectFilePathSet?.has(path))) {
-        const hrefs = paths.get(path);
-        if (hrefs) hrefs.push(href); else paths.set(path, [href]);
-      }
-    }
-    const results = await Promise.all([...paths].map(async ([filePath, hrefs]) => ({
-      filePath, hrefs, text: await fetchProjectFileText(projectId, filePath, { cache: 'no-store', workspaceContext, signal }),
-    })));
-    const stylesheets = results.flatMap(({ filePath, hrefs, text }) => text === null ? [] : [{ filePath, hrefs, text }]);
-    if (!signal.aborted) {
-      for (const sheet of stylesheets) pilotStylesheetPaths.current.add(sheet.filePath);
-    }
+    const stylesheets = await readPagePilotStylesheets(projectId, pagePilotAssetPath, refs, projectFilePathSet, workspaceContext, signal);
+    if (!signal.aborted) for (const sheet of stylesheets) pilotStylesheetPaths.current.add(sheet.filePath);
     return stylesheets;
-  }, [projectId, file.name, projectFilePathSet, workspaceContext]);
+  }, [projectId, pagePilotAssetPath, projectFilePathSet, workspaceContext]);
   const preparePagePilotPreview = useCallback((markup: string, stylesheets: ReadonlyMap<string, string>) =>
-    inlineRelativeAssets(markup, projectId, file.name, projectFilePathSet, workspaceContext, {
+    inlineRelativeAssets(pagePilotMarkup(pagePilot?.document ?? null, markup), projectId, pagePilotAssetPath, projectFilePathSet, workspaceContext, {
       preserveSemantics: true, stylesheets,
     }),
-  [projectId, file.name, projectFilePathSet, workspaceContext]);
+  [projectId, pagePilot?.document, pagePilotAssetPath, projectFilePathSet, workspaceContext]);
+  useEffect(() => () => pagePilotPreparation.current?.abort(), [currentSourceIdentity]);
   useEffect(() => {
     if (pagePilot && pagePilot.identity !== currentSourceIdentity) {
       pagePilotDirtyRef.current = false;
@@ -17010,22 +15975,18 @@ async function openReviewListModal() {
     }
     if (!pagePilotCanOpen || pagePilotLoading) return;
     const identity = currentSourceIdentityRef.current;
+    const controller = new AbortController();
+    pagePilotPreparation.current = controller;
     setPagePilotLoading(true);
     try {
-      const baseline = await loadFullSource();
-      if (currentSourceIdentityRef.current !== identity) return;
-      if (baseline == null) {
-        setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
+      const result = await fetchPagePilotPreparation(projectId, { kind: 'file', file: file.name }, workspaceContext, controller.signal);
+      if (controller.signal.aborted || currentSourceIdentityRef.current !== identity) return;
+      const document = result.kind === 'ready' ? resolvePagePilotSource(result.document) : null;
+      if (!document) {
+        setExportToast({ message: t('designBrowser.pageEdit.unmapped'), tone: 'error' });
         return;
       }
-      const hasVueEntry = /<script\b(?=[^>]*\btype\s*=\s*["']module["'])(?=[^>]*\bsrc\s*=\s*["'][^"']+\.(?:ts|js)["'])[^>]*>/i.test(baseline)
-        && (projectFilePathSet === null || [...projectFilePathSet].some(path => /\.vue$/i.test(path)));
-      const vue = hasVueEntry ? await fetchPagePilotVue(projectId, file.name, workspaceContext) : null;
-      if (currentSourceIdentityRef.current !== identity) return;
-      pilotStylesheetPaths.current = new Set([
-        ...vue?.stylesheets.map(sheet => sheet.filePath) ?? [],
-        ...vue?.components.map(component => component.filePath) ?? [],
-      ]);
+      pilotStylesheetPaths.current = new Set(document.writableFiles);
       closeCommentMode();
       setInspectMode(false);
       setDrawOverlayOpen(false);
@@ -17034,14 +15995,17 @@ async function openReviewListModal() {
       const desktopWidth = iframeRef.current?.clientWidth || (previewBodyRef.current?.clientWidth ?? 0) / previewScale;
       const desktopHeight = iframeRef.current?.clientHeight || (previewBodyRef.current?.clientHeight ?? 0) / previewScale;
       setPagePilot({
-        identity, source: vue?.entrySource ?? baseline, vue,
+        identity, document,
         width: previewViewport === 'desktop' ? desktopWidth || undefined : preset?.width ?? undefined,
         height: preset?.height ?? (desktopHeight || undefined),
       });
     } catch {
-      setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
+      if (!controller.signal.aborted) setExportToast({ message: t('designBrowser.pageEdit.unavailable'), tone: 'error' });
     } finally {
-      setPagePilotLoading(false);
+      if (pagePilotPreparation.current === controller) {
+        pagePilotPreparation.current = null;
+        setPagePilotLoading(false);
+      }
     }
   }
 
@@ -17049,7 +16013,7 @@ async function openReviewListModal() {
     const identity = pagePilot?.identity;
     const isPage = targetPath === file.name;
     if (!identity || currentSourceIdentityRef.current !== identity || viewerOnly || isTeamGuest || streaming
-      || (!isPage && !pilotStylesheetPaths.current.has(targetPath))) {
+      || !pilotStylesheetPaths.current.has(targetPath)) {
       return t('pagePilot.saveFailed');
     }
     const [textPatch, parentVersionId] = await Promise.all([
@@ -17071,6 +16035,8 @@ async function openReviewListModal() {
         sourceRef.current = after;
         setSource(after);
         captureCoverAfterSave(after);
+      } else if (pagePilot?.document.requiresBuild) {
+        setExportToast({ message: t('designBrowser.pageEdit.rebuildRequired'), tone: 'success' });
       }
       setInlinedSource(null);
       setReloadKey(key => key + 1);
@@ -17078,6 +16044,9 @@ async function openReviewListModal() {
     }
     return null;
   }
+  const workspacePageSidebar = presentNavigationExpanded === null && presentation && presentation.files.length > 1
+    ? presentation
+    : null;
   const showDeckFloatingNav = effectiveDeck && deckSlideTotal > 0 && !manualEditMode && !inTabPresent;
   const deckNavTotal = Math.max(deckSlideTotal, activeDeckSlideIndex + 1, 1);
   const versioningAvailable = isProjectHtmlFile(file);
@@ -17176,7 +16145,7 @@ async function openReviewListModal() {
           void selectManualEditTarget(target);
         }}
       >
-        <Icon name="sliders" size={15} />
+        <Icon name="sliders" size={16} />
       </button>
     ) : null;
   const activeComposerComment = activePreviewCommentId
@@ -17191,10 +16160,9 @@ async function openReviewListModal() {
     Boolean(comment && isPreviewCommentAuthor(comment, myMemberId, sharedComments));
   const commentAuthoredByMe = (comment: PreviewComment | null): boolean =>
     !comment || canDeleteComment(comment);
-  const canSendCommentToAgent = (comment: PreviewComment): boolean =>
-    commentAuthoredByMe(comment) || iAmProjectOwner;
+  const allowCommentSend = Boolean(onSendBoardCommentAttachments) && (!viewerOnly || Boolean(overviewComments));
   const sendSingleCommentToChat = async (comment: PreviewComment) => {
-    if (!onSendBoardCommentAttachments || !canSendCommentToAgent(comment)) return;
+    if (!allowCommentSend || commentSendDisabled || !onSendBoardCommentAttachments) return;
     fireCommentPopoverClick('send_to_chat');
     setSendingBoardBatch(true);
     try {
@@ -17223,7 +16191,6 @@ async function openReviewListModal() {
       }
     : undefined;
   const canEditActiveComment = commentAuthoredByMe(activeComposerComment);
-  const canSendActiveComment = canEditActiveComment || iAmProjectOwner;
   const canChangeCommentStatus = (comment: PreviewComment | null): boolean =>
     Boolean(comment && (commentAuthoredByMe(comment) || iAmProjectOwner));
 
@@ -17307,7 +16274,7 @@ async function openReviewListModal() {
       existing={activeComposerComment}
       canEditComment={canEditActiveComment}
       canDeleteComment={canDeleteComment(activeComposerComment)}
-      canSendToAgent={canSendActiveComment}
+      canSendToAgent={allowCommentSend}
       canChangeCommentStatus={canChangeCommentStatus(activeComposerComment)}
       onChangeCommentStatus={onChangeCommentStatus ? (id, status) => onChangeCommentStatus?.(id, status) : undefined}
       canReplyComment
@@ -17315,7 +16282,6 @@ async function openReviewListModal() {
       canEditReplyComment={commentAuthoredByMe}
       canDeleteReplyComment={canDeleteComment}
       onSendComment={sendSingleCommentToChat}
-      canSendReplyComment={canSendCommentToAgent}
       onEditReplyComment={saveCommentEdit}
      onDeleteReplyComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
      replies={activeComposerComment
@@ -17358,11 +16324,11 @@ async function openReviewListModal() {
         setCommentSidePanelCollapsed(false);
       }}
       onDeleteComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
+      saving={savingComment}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
-      sendDisabled={commentSendDisabled || viewerOnly}
-      sendDisabledReason={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-      allowSendToChat={!viewerOnly}
+      sendDisabled={commentSendDisabled}
+      allowSendToChat={allowCommentSend}
       t={t}
       scale={commentOverlayScale}
       offset={
@@ -17381,23 +16347,11 @@ async function openReviewListModal() {
     : workspaceActive ? commentComposerNode : null;
  const commentSidePanel = workspaceActive && commentPanelOpen ? (
   <CommentSideDock
-    id={commentDockId}
-    resizeHandle={canResizeCommentDock ? (
-      <CommentDockResizeHandle
-        label={t('chat.comments.resizePanel')}
-        controls={commentDockId}
-        width={commentDockWidth}
-        minWidth={COMMENT_SIDE_DOCK_MIN_WIDTH}
-        maxWidth={maxCommentDockWidth}
-        onPreviewWidth={setDraftCommentDockWidth}
-        onFinishWidth={finishCommentDockResize}
-      />
-    ) : null}
      comments={allProjectTopLevelComments}
      replyComments={allProjectComments}
     projectId={projectId}
      currentFilePath={file.name}
-     commentPagePaths={inTabPresent || enableOverviewComments ? undefined : commentPagePaths}
+     commentPagePaths={enableOverviewComments ? undefined : commentPagePaths}
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
@@ -17425,20 +16379,18 @@ async function openReviewListModal() {
       }}
       onReply={(comment) => {
         if (comment.filePath !== file.name) {
-          onOpenFile?.(comment.filePath, comment.id);
+          if (inTabPresent && document.fullscreenElement === presentOverlayRef.current) {
+            void document.exitFullscreen().catch(() => undefined);
+          }
+          onOpenFile?.(comment.filePath, comment.id, inTabPresent);
           return;
         }
         activatePreviewComment(comment);
       }}
       onSendComment={sendSingleCommentToChat}
       onSendSelected={async (commentIds) => {
-        if (!onSendBoardCommentAttachments) return;
-        const selected = allProjectComments.filter(
-          (comment) => (
-            commentIds.has(comment.id)
-            && canSendCommentToAgent(comment)
-          ),
-        );
+        if (!allowCommentSend || commentSendDisabled || !onSendBoardCommentAttachments) return;
+        const selected = allProjectComments.filter((comment) => commentIds.has(comment.id));
         if (selected.length === 0) return;
         fireCommentPopoverClick('send_to_chat');
         setSendingBoardBatch(true);
@@ -17461,13 +16413,11 @@ async function openReviewListModal() {
         }
       }}
       onCreateComment={savePanelComment}
-      canSendComment={canSendCommentToAgent}
       currentUser={commentAuthorSelf}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
-      sendDisabled={commentSendDisabled || viewerOnly || !onSendBoardCommentAttachments}
-      sendDisabledReason={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-      allowSendToChat={!viewerOnly}
+      sendDisabled={commentSendDisabled}
+      allowSendToChat={allowCommentSend}
       renderCreateForm
       t={t}
       composer={null}
@@ -17589,17 +16539,21 @@ async function openReviewListModal() {
     </section>
   ) : null;
 
+  const commentActionsTarget = externalCommentToolbar?.actionsTarget ?? overviewComments?.actionsTarget;
   return (
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
-      {workspaceActive && overviewComments?.actionsTarget && createPortal(
+      {workspaceActive && commentActionsTarget && createPortal(
         <FileViewerCommentButton ref={commentPanelToggleRef}
-          className="viewer-action viewer-comment-toggle od-tooltip"
+          data-tooltip-when-expanded={overviewComments?.fullscreen ? 'true' : undefined}
+          className={commentActionsTarget.closest('[data-preview-header]')
+            ? `${presentHeaderStyles.icon} od-tooltip`
+            : 'viewer-action viewer-comment-toggle od-tooltip'}
           count={commentButtonCount} active={commentPanelOpen}
           aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
           onClick={event => toggleCommentMode(event.currentTarget)} />,
-        overviewComments.actionsTarget,
+        commentActionsTarget,
       )}
-      {!overviewComments && <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
+      {!overviewComments && !externalCommentToolbar && <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
         <div className="viewer-toolbar-left">
           <ViewModeSwitch label={t('fileViewer.viewMode')} value={mode}
             onChange={(id) => { fireArtifactToolbarClick(id); closeToolbarMenu(); selectMode(id); }}
@@ -17640,16 +16594,16 @@ async function openReviewListModal() {
           groups={[
             [
               ...(rawCanShare || rawCanDownload ? [{ id: 'review', label: t('fileViewer.review'),
-                icon: <RemixIcon name="draft-line" size={15} />, disabled: Boolean(exportToast), submenu: <>
+                icon: <RemixIcon name="draft-line" size={16} />, disabled: Boolean(exportToast), submenu: <>
                   {!viewerOnly && !isTeamGuest ? <button type="button" role="menuitem" className="share-menu-item" onClick={openReviewAddModal}>
-                    <RemixIcon name="draft-line" size={15} /><span>{t('fileViewer.startReview')}</span></button> : null}
+                    <RemixIcon name="draft-line" size={16} /><span>{t('fileViewer.startReview')}</span></button> : null}
                   <button type="button" role="menuitem" className="share-menu-item" onClick={() => void openReviewListModal()}>
-                    <RemixIcon name="history-line" size={15} /><span>{t('fileViewer.reviewHistory')}</span></button>
+                    <RemixIcon name="history-line" size={16} /><span>{t('fileViewer.reviewHistory')}</span></button>
                 </> }] : []),
-              ...(rawCanShare || rawCanDownload ? [{ id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={15} />,
+              ...(rawCanShare || rawCanDownload ? [{ id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={16} />,
                 disabled: viewerOnly || isTeamGuest || !artifactActionAvailable, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
                 onSelect: () => { fireArtifactHeaderClick('download_dropdown_pixso'); void triggerPixsoExport(); } }] : []),
-              ...(rawCanDownload ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={15} />,
+              ...(rawCanDownload ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={16} />,
                 disabled: viewerOnly || isTeamGuest, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
                 submenu: <div className={toolbarStyles.submenuList}>
                   <button
@@ -17708,7 +16662,7 @@ async function openReviewListModal() {
                       });
                     }}
                   >
-                    <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
+                    <span className="share-menu-icon"><RemixIcon name="file-line" size={16} /></span>
                     <span>{t('fileViewer.exportPdf')}</span>
                   </button>
                   {showPptxExport ? (
@@ -17728,7 +16682,7 @@ async function openReviewListModal() {
                         setPptxExportModalOpen(true);
                       }}
                     >
-                      <span className="share-menu-icon"><RemixIcon name="file-ppt-line" size={15} /></span>
+                      <span className="share-menu-icon"><RemixIcon name="file-ppt-line" size={16} /></span>
                       <span>{t('fileViewer.exportPptx')}</span>
                     </button>
                   ) : null}
@@ -17741,7 +16695,7 @@ async function openReviewListModal() {
                         void openImageExportModal();
                       }}
                     >
-                      <span className="share-menu-icon"><RemixIcon name="image-line" size={15} /></span>
+                      <span className="share-menu-icon"><RemixIcon name="image-line" size={16} /></span>
                       <span>{t('fileViewer.exportImage')}</span>
                     </button>
                   ) : null}
@@ -17764,7 +16718,7 @@ async function openReviewListModal() {
                       }));
                     }}
                   >
-                   <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
+                   <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={16} /></span>
                    <span>{t('fileViewer.exportZip')}</span>
                  </button>
                  <button
@@ -17778,7 +16732,7 @@ async function openReviewListModal() {
                      void triggerAxureExport();
                    }}
                  >
-                   <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
+                   <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={16} /></span>
                    <span>{t('fileViewer.exportAxure')}</span>
                  </button>
                  <button
@@ -17797,7 +16751,7 @@ async function openReviewListModal() {
                       }));
                     }}
                   >
-                    <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
+                    <span className="share-menu-icon"><RemixIcon name="file-code-line" size={16} /></span>
                     <span>{t('fileViewer.exportHtml')}</span>
                   </button>
                   {showMarkdownExport ? (
@@ -17814,28 +16768,28 @@ async function openReviewListModal() {
                         });
                       }}
                     >
-                      <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
+                      <span className="share-menu-icon"><RemixIcon name="file-line" size={16} /></span>
                       <span>{t('fileViewer.exportMd')}</span>
                     </button>
                   ) : null}
                       </div> }] : []),
             ],
             showPresent ? [
-              { id: 'present', label: t('fileViewer.presentInCurrentTab'), icon: <RemixIcon name="slideshow-3-line" size={15} />,
+              { id: 'present', label: t('fileViewer.presentInCurrentTab'), icon: <RemixIcon name="slideshow-3-line" size={16} />,
                 onSelect: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); } },
               ...(/\.html?$/i.test(file.name) ? [{
                 id: 'browser-preview', label: t('fileViewer.openBrowserPreview'),
-                icon: <RemixIcon name="external-link-line" size={15} />,
+                icon: <RemixIcon name="external-link-line" size={16} />,
                 onSelect: () => { void openBrowserPreview(); },
               }] : []),
             ] : [],
             showPreviewToolbarControls ? [
-              { id: 'device', label: t('fileViewer.devicePreview'), icon: <RemixIcon name="computer-line" size={15} />,
+              { id: 'device', label: t('fileViewer.devicePreview'), icon: <RemixIcon name="computer-line" size={16} />,
                 value: t(PREVIEW_VIEWPORT_PRESETS.find(preset => preset.id === previewViewport)!.labelKey), submenu: <>
                   {PREVIEW_VIEWPORT_PRESETS.map(preset => <button key={preset.id} type="button" role="menuitem" className="share-menu-item"
                     aria-current={previewViewport === preset.id ? 'true' : undefined} onClick={() => setPreviewViewport(preset.id)}>
-                    <RemixIcon name={previewViewportIcon(preset.id)} size={15} /><span style={{ flex: 1 }}>{t(preset.labelKey)}</span>
-                    {previewViewport === preset.id ? <Icon name="check" size={13} /> : null}</button>)}
+                    <RemixIcon name={previewViewportIcon(preset.id)} size={16} /><span style={{ flex: 1 }}>{t(preset.labelKey)}</span>
+                    {previewViewport === preset.id ? <Icon name="check" size={14} /> : null}</button>)}
                 </> },
               ...(artifactActionAvailable ? [{ id: 'zoom', label: t('fileViewer.zoom'), content: <FileViewerZoomControls
                 value={previewZoomPercent} label={previewZoomText} onChange={value => {
@@ -17843,19 +16797,19 @@ async function openReviewListModal() {
                 }} /> }] : []),
             ] : [],
             [
-              ...(showPreviewToolbarControls ? [{ id: 'screen-tools', label: t('fileViewer.screenTools'), icon: <RemixIcon name="mark-pen-line" size={15} />, submenu: <>
+              ...(showPreviewToolbarControls ? [{ id: 'screen-tools', label: t('fileViewer.screenTools'), icon: <RemixIcon name="mark-pen-line" size={16} />, submenu: <>
                 <button type="button" role="menuitem" className="share-menu-item" data-testid="draw-overlay-toggle" disabled={viewerOnly || isTeamGuest}
-                  aria-pressed={drawOverlayOpen} onClick={activateDrawTool}><RemixIcon name="mark-pen-line" size={15} /><span>{t('fileViewer.mark')}</span></button>
+                  aria-pressed={drawOverlayOpen} onClick={activateDrawTool}><RemixIcon name="mark-pen-line" size={16} /><span>{t('fileViewer.mark')}</span></button>
                 <button type="button" role="menuitem" className="share-menu-item" data-testid="edit-screenshot-to-chat-button" disabled={viewerOnly || isTeamGuest}
-                  onClick={() => void handleScreenshotToChat()}><RemixIcon name="camera-line" size={15} /><span>{t('fileViewer.screenshot')}</span></button>
+                  onClick={() => void handleScreenshotToChat()}><RemixIcon name="camera-line" size={16} /><span>{t('fileViewer.screenshot')}</span></button>
               </> }] : []),
-              ...(versioningAvailable && (rawCanShare || rawCanDownload) ? [{ id: 'versions', label: t('fileViewer.versions.entryFull'), icon: <RemixIcon name="history-line" size={15} />,
+              ...(versioningAvailable && (rawCanShare || rawCanDownload) ? [{ id: 'versions', label: t('fileViewer.versions.entryFull'), icon: <RemixIcon name="history-line" size={16} />,
                 disabled: viewerOnly || !artifactActionAvailable, title: viewerOnly ? viewerOnlyDisabledTitle : undefined,
                 onSelect: () => { fireArtifactToolbarClick('versions', 'more_menu'); setVersionModalOpen('more_menu'); } }] : []),
             ],
             ...(showPreviewToolbarControls && showDeckNavigation ? [[
               ...(showDeckThumbnailRail ? [{ id: 'thumbnails', label: deckThumbnailsCollapsed ? t('designFiles.expandGroup') : t('designFiles.collapseGroup'),
-                icon: <Icon name="panel-left" size={15} />, onSelect: () => {
+                icon: <Icon name="panel-left" size={16} />, onSelect: () => {
                   fireDeckViewerClick('thumbnail_rail_toggle', { action: deckThumbnailsCollapsed ? 'expand' : 'collapse',
                     slide_index: activeDeckSlideIndex, slide_count: deckSlideTotal });
                   setDeckThumbnailsCollapsed(value => !value);
@@ -17872,7 +16826,7 @@ async function openReviewListModal() {
       <div className="viewer-body" ref={previewBodyRef}>
         {pagePilot?.identity === currentSourceIdentity ? (
           <Suspense fallback={<FileViewerLoading />}>
-            <PageEditPilot key={pagePilot.identity} source={pagePilot.source} vue={pagePilot.vue} fileName={file.name}
+            <PageEditPilot key={pagePilot.identity} source={pagePilot.document.source} vue={pagePilot.document.vue} fileName={pagePilotSourcePath}
               active={workspaceActive && !pagePilotDiscardOpen} baseHref={latestSrcDocPreviewBaseHref}
               viewportWidth={pagePilot.width} viewportHeight={pagePilot.height}
               preparePreview={preparePagePilotPreview} loadStylesheets={loadPagePilotStylesheets} onSave={savePagePilot}
@@ -17891,7 +16845,6 @@ async function openReviewListModal() {
             ref={manualEditMode ? undefined : setCommentComposerHostRef}
             style={{
               ...(localCommentSideDockActive ? {
-                '--comment-side-dock-width': `${commentDockWidth}px`,
                 '--comment-preview-main-tracks': `${commentThumbnailRailWidth ? `${commentThumbnailRailWidth}px ` : ''}minmax(0, 1fr)`,
               } : {}),
               ...previewViewportStyle(
@@ -18373,37 +17326,84 @@ async function openReviewListModal() {
         )}
       </div>
       {speakerNotesPanel}
-      {workspaceActive && inTabPresent && artifactActionAvailable && typeof document !== 'undefined' ? createPortal(
+      {workspaceActive && inTabPresent && typeof document !== 'undefined' ? createPortal(
         <div
           ref={presentOverlayRef}
-          className="present-overlay"
+          className={`present-overlay${boardSideDockStacked ? ' comment-preview-layer-side-dock-stacked' : ''}`}
           role="dialog"
           aria-label={t('fileViewer.present')}
         >
-          <div className="present-toolbar-reveal">
-            <div className="present-toolbar" data-preview-overlay-toolbar="">
-              <button
-                type="button"
-                className="present-exit-btn"
-                data-preview-overlay-button=""
-                onClick={() => closeInTabPresentation()}
-                title={t('fileViewer.exitPresentation')}
-                aria-label={t('fileViewer.exitPresentation')}
-              >
-                <Icon name="close" size={14} />
-              </button>
+          <PreviewHeader
+            title={projectName || file.name}
+            className={presentHeaderStyles.overlay}
+            showAvatar={!projectResourceReadBlocked}
+            navigation={presentNavigationExpanded !== null ? (
+                <PreviewHeaderButton
+                  aria-expanded={presentNavigationExpanded}
+                  label={t(presentNavigationExpanded ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
+                  icon={presentNavigationExpanded ? 'sidebar-fold' : 'panel-left'}
+                  onClick={() => presentIframeRef.current?.contentWindow?.postMessage({ type: 'od:preview-navigation-toggle' }, '*')}
+                />
+              ) : workspacePageSidebar ? (
+                <PreviewHeaderButton
+                  aria-controls={presentPageSidebarId}
+                  aria-expanded={workspacePageSidebar.pageMenuOpen}
+                  label={t(workspacePageSidebar.pageMenuOpen ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
+                  icon={workspacePageSidebar.pageMenuOpen ? 'sidebar-fold' : 'panel-left'}
+                  onClick={workspacePageSidebar.onTogglePageMenu}
+                />
+              ) : null}
+          >
               <FileViewerCommentButton
-                className="present-comment-toggle"
+                className={`${presentHeaderStyles.icon} od-tooltip`}
                 data-testid="present-comment-toggle"
-                data-preview-overlay-button=""
                 count={commentButtonCount}
                 active={commentPanelOpen}
+                title={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
                 onClick={(event) => toggleCommentMode(event.currentTarget)}
               />
-            </div>
-          </div>
+              <PreviewHeaderButton
+                icon="share"
+                disabled={!rawCanShare || !canOpenShareDialog}
+                label={t('common.share')}
+                onClick={() => setUnifiedShareOpen(true)}
+              />
+              <PreviewHeaderButton
+                icon="minimize"
+                data-testid="present-exit"
+                onClick={() => closeInTabPresentation()}
+                label={t('common.exitFullscreen')}
+              />
+          </PreviewHeader>
+          {workspacePageSidebar ? (
+            <PreviewPageSidebar
+              id={presentPageSidebarId}
+              files={workspacePageSidebar.files}
+              activeName={file.name}
+              expanded={workspacePageSidebar.pageMenuOpen}
+              comments={previewComments}
+              onNavigate={workspacePageSidebar.onNavigate}
+            />
+          ) : null}
           <div ref={presentStageRef} className="present-stage">
-            {effectiveDeck || !useUrlLoadPreview || boardMode ? (
+            {!artifactActionAvailable ? null : applicationPreview?.transport === 'document-url' ? (
+              <iframe
+                ref={presentIframeRef}
+                title="present"
+                sandbox={POWERED_PREVIEW_SANDBOX}
+                allow={POWERED_PREVIEW_ALLOW}
+                data-od-render-mode="url-load"
+                src={applicationPreview.url}
+                onLoad={(event) => {
+                  event.currentTarget.contentWindow?.postMessage({
+                    type: 'od:srcdoc-transport-activate',
+                    html: srcDoc,
+                    generation: srcDocTransportGeneration,
+                  }, new URL(applicationPreview.url).origin);
+                  replayPresentCommentBridge();
+                }}
+              />
+            ) : effectiveDeck || !useUrlLoadPreview || boardMode ? (
               <iframe
                 ref={presentIframeRef}
                 title="present"
@@ -18451,7 +17451,7 @@ async function openReviewListModal() {
           ) : null}
           {inTabPresent && !manualEditMode ? commentSidePanel : null}
         </div>,
-        document.body,
+        presentation?.host ?? document.body,
       ) : null}
       {/* No `!viewerOnly` here: the modal already fails closed on the one
           write action it hosts — `restoreDisabled` includes `viewerOnly` —
@@ -18475,199 +17475,128 @@ async function openReviewListModal() {
           viewerOnly={viewerOnly}
         />
       ) : null}
-      {workspaceActive && pptxExportModalOpen && typeof document !== 'undefined' ? createPortal(
-        <div data-dialog-backdrop="" className="modal-backdrop viewer-modal-backdrop image-export-backdrop" role="presentation">
-          <div
-            data-dialog-surface="standard"
-            className="modal deploy-modal image-export-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={pptxExportTitleId}
-          >
-            <div data-dialog-part="header" className="modal-head">
-              <div>
-                <div className="kicker">PPTX</div>
-                <h2 data-dialog-part="title" id={pptxExportTitleId}>
-                  {t('fileViewer.exportPptx')}
-                </h2>
-                <p data-dialog-part="description" className="subtitle">
-                  {t('fileViewer.exportPptxModalSubtitle')}
-                </p>
-              </div>
-            </div>
-            <div data-dialog-part="body" className="deploy-form image-export-form">
-              <fieldset className="image-export-format-field">
-                <legend>{t('fileViewer.exportImageFormatLabel')}</legend>
-                <div className="pptx-export-mode-options">
-                  {[
-                    {
-                      value: 'editable' as const,
-                      title: t('fileViewer.exportPptxEditable'),
-                      hint: t('fileViewer.exportPptxEditableHint'),
-                      recommended: true,
-                    },
-                    {
-                      value: 'screenshot' as const,
-                      title: t('fileViewer.exportPptxScreenshot'),
-                      hint: t('fileViewer.exportPptxScreenshotHint'),
-                      recommended: false,
-                    },
-                  ].map((opt) => (
-                    <label
-                      key={opt.value}
-                      className={`pptx-export-mode-option${pptxExportMode === opt.value ? ' active' : ''}`}
-                    >
-                      <input
-                        type="radio"
-                        name="pptx-export-mode"
-                        value={opt.value}
-                        checked={pptxExportMode === opt.value}
-                        onChange={() => setPptxExportMode(opt.value)}
-                      />
-                      <span className="pptx-export-mode-head">
-                        <span className="pptx-export-mode-title">{opt.title}</span>
-                        {opt.recommended ? (
-                          <span className="pptx-export-mode-badge">
-                            {t('fileViewer.exportPptxRecommended')}
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="pptx-export-mode-desc">{opt.hint}</span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-            </div>
-            <div data-dialog-part="footer" className="modal-foot">
-              <button
-                type="button"
-                className="ghost-link button-like"
-                onClick={() => setPptxExportModalOpen(false)}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="viewer-action primary"
-                disabled={!canPptx}
-                onClick={() => {
-                  const editable = pptxExportMode === 'editable';
-                  setPptxExportModalOpen(false);
-                  fireShareExport('pptx', async () => {
-                    const res = await exportProjectAsPptx({
-                      projectId,
-                      fileName: file.name,
-                      title: exportTitle,
-                      deck: true,
-                      editable,
-                      workspaceContext,
-                    });
-                    if (!res.ok) {
-                      // `unavailable` covers two very different situations and
-                      // used to share one message: a runtime with no off-screen
-                      // renderer (permanent, 501) and a daemon we could not
-                      // reach at all (transient, says nothing about support).
-                      // Telling a user with a dead daemon that the feature is
-                      // "not available here" sends them to the wrong problem.
-                      throw new Error(
-                        'error' in res
-                          ? res.error
-                          : res.reason === 'unreachable'
-                            ? t('fileViewer.exportDaemonUnreachable')
-                            : t('fileViewer.exportPptxNa'),
-                      );
-                    }
-                  });
-                }}
-              >
-                {t('fileViewer.exportPptxConfirm')}
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      ) : null}
-      {workspaceActive && imageExportModalOpen && typeof document !== 'undefined' ? createPortal(
-        <div data-dialog-backdrop=""
-          className="modal-backdrop viewer-modal-backdrop image-export-backdrop"
-          role="presentation"
+      {workspaceActive && pptxExportModalOpen && typeof document !== 'undefined' ? (
+        <Modal size="medium"
+          title={t('fileViewer.exportPptx')}
+          description={t('fileViewer.exportPptxModalSubtitle')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('fileViewer.exportConfirm')}
+          confirmDisabled={!canPptx}
+          onCancel={() => setPptxExportModalOpen(false)}
+          onConfirm={() => {
+            const editable = pptxExportMode === 'editable';
+            setPptxExportModalOpen(false);
+            fireShareExport('pptx', async () => {
+              const res = await exportProjectAsPptx({
+                projectId,
+                fileName: file.name,
+                title: exportTitle,
+                deck: true,
+                editable,
+                workspaceContext,
+              });
+              if (!res.ok) {
+                // `unavailable` covers two very different situations and
+                // used to share one message: a runtime with no off-screen
+                // renderer (permanent, 501) and a daemon we could not
+                // reach at all (transient, says nothing about support).
+                // Telling a user with a dead daemon that the feature is
+                // "not available here" sends them to the wrong problem.
+                throw new Error(
+                  'error' in res
+                    ? res.error
+                    : res.reason === 'unreachable'
+                      ? t('fileViewer.exportDaemonUnreachable')
+                      : t('fileViewer.exportPptxNa'),
+                );
+              }
+            });
+          }}
         >
-          <div
-            data-dialog-surface="standard"
-            className="modal deploy-modal image-export-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={imageExportTitleId}
-          >
-            <div data-dialog-part="header" className="modal-head">
-              <div>
-                <div className="kicker">IMAGE</div>
-                <h2 data-dialog-part="title" id={imageExportTitleId}>
-                  {t('fileViewer.exportImage')}
-                </h2>
-                <p data-dialog-part="description" className="subtitle">
-                  {t('fileViewer.exportImageModalSubtitle')}
-                </p>
-              </div>
-            </div>
-            <div data-dialog-part="body" className="deploy-form image-export-form">
-              <fieldset className="image-export-format-field">
-                <legend>{t('fileViewer.exportImageFormatLabel')}</legend>
-                <div className="image-export-format-options">
-                  {IMAGE_EXPORT_FORMAT_OPTIONS.map((option) => (
-                    <label
-                      key={option.value}
-                      className={`image-export-format-option${imageExportFormat === option.value ? ' active' : ''}`}
-                    >
-                      <input
-                        type="radio"
-                        name="image-export-format"
-                        value={option.value}
-                        aria-label={option.label}
-                        checked={imageExportFormat === option.value}
-                        onChange={() => changeImageExportFormat(option.value)}
-                      />
-                      <span className="image-export-format-text">
-                        <strong>{option.label}</strong>
-                        <span aria-hidden="true">{option.extension}</span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-              {imageExportError ? (
-                <p className="deploy-error" role="alert">
-                  {imageExportError}
-                </p>
-              ) : null}
-            </div>
-            <div data-dialog-part="footer" className="modal-foot">
-              <button
-                type="button"
-                className="ghost-link button-like"
-                onClick={() => {
-                  // User dismissed the image export modal without saving —
-                  // close the ui_click(image)→result funnel as cancelled.
-                  fireImageExportResult('cancelled', 'MODAL_DISMISSED');
-                  setImageExportModalOpen(false);
-                  setImageExportError(null);
-                }}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="viewer-action primary"
-                onClick={() => {
-                  void handleImageExportSave();
-                }}
-              >
-                {t('common.save')}
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
+      <fieldset className="image-export-format-field" aria-label={t('fileViewer.exportPptx')}>
+        <div className="pptx-export-mode-options">
+          {[
+            {
+              value: 'editable' as const,
+              title: t('fileViewer.exportPptxEditable'),
+              hint: t('fileViewer.exportPptxEditableHint'),
+              recommended: true,
+            },
+            {
+              value: 'screenshot' as const,
+              title: t('fileViewer.exportPptxScreenshot'),
+              hint: t('fileViewer.exportPptxScreenshotHint'),
+              recommended: false,
+            },
+          ].map((opt) => (
+            <label
+              key={opt.value}
+              className={`pptx-export-mode-option${pptxExportMode === opt.value ? ' active' : ''}`}
+            >
+              <input
+                type="radio"
+                name="pptx-export-mode"
+                value={opt.value}
+                checked={pptxExportMode === opt.value}
+                onChange={() => setPptxExportMode(opt.value)}
+              />
+              <span className="pptx-export-mode-head">
+                <span className="pptx-export-mode-title">{opt.title}</span>
+                {opt.recommended ? (
+                  <span className="pptx-export-mode-badge">
+                    {t('fileViewer.exportPptxRecommended')}
+                  </span>
+                ) : null}
+              </span>
+              <span className="pptx-export-mode-desc">{opt.hint}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+        </Modal>
+      ) : null}
+      {workspaceActive && imageExportModalOpen && typeof document !== 'undefined' ? (
+        <Modal size="medium"
+          title={t('fileViewer.exportImage')}
+          description={t('fileViewer.exportImageModalSubtitle')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('fileViewer.exportConfirm')}
+          onCancel={() => {
+            fireImageExportResult('cancelled', 'MODAL_DISMISSED');
+            setImageExportModalOpen(false);
+            setImageExportError(null);
+          }}
+          onConfirm={() => void handleImageExportSave()}
+        >
+      <fieldset className="image-export-format-field" aria-label={t('fileViewer.exportImageFormatLabel')}>
+        <div className="image-export-format-options">
+          {IMAGE_EXPORT_FORMAT_OPTIONS.map((option) => (
+            <label
+              key={option.value}
+              className={`image-export-format-option${imageExportFormat === option.value ? ' active' : ''}`}
+            >
+              <input
+                type="radio"
+                name="image-export-format"
+                value={option.value}
+                aria-label={option.label}
+                checked={imageExportFormat === option.value}
+                onChange={() => changeImageExportFormat(option.value)}
+              />
+              <span className="image-export-format-text">
+                <strong>{option.label}</strong>
+                <span aria-hidden="true">{option.extension}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {imageExportError ? (
+        <p className="deploy-error" role="alert">
+          {imageExportError}
+        </p>
+      ) : null}
+        </Modal>
       ) : null}
       {workspaceActive && templateModalOpen && typeof document !== 'undefined' ? createPortal(
         <div data-dialog-backdrop="" className="modal-backdrop viewer-modal-backdrop" role="presentation">
@@ -18740,377 +17669,6 @@ async function openReviewListModal() {
         </div>,
         document.body,
       ) : null}
-      {workspaceActive && deployModalOpen && typeof document !== 'undefined' ? createPortal(
-        <div data-dialog-backdrop=""
-          className="modal-backdrop viewer-modal-backdrop deploy-flow-backdrop"
-          role="presentation"
-        >
-          <div
-            data-dialog-surface="standard"
-            className="modal deploy-modal deploy-flow-modal"
-            role="dialog"
-            aria-modal="true"
-          >
-            <div data-dialog-part="header" className="modal-head">
-              <div>
-                <div className="kicker">{deployModalKicker}</div>
-                <h2 data-dialog-part="title">{deployModalTitle}</h2>
-                <p data-dialog-part="description" className="subtitle">
-                  {deployModalSubtitle}
-                </p>
-              </div>
-            </div>
-            <div data-dialog-part="body" className="deploy-form">
-              <div
-                className={`deploy-social-share${activeProjectSocialShare ? '' : ' is-locked'}${socialShareBlockedState ? ` is-${socialShareBlockedState}` : ''}`}
-              >
-                <div className="deploy-social-share__head">
-                  <div className="deploy-social-share__label">{t('socialShare.projectSection')}</div>
-                  {socialShareDisplayUrl ? (
-                    <a
-                      className="deploy-social-share__url"
-                      href={socialShareDisplayUrl}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                    >
-                      {socialShareDisplayUrl}
-                    </a>
-                  ) : null}
-                </div>
-                {!activeProjectSocialShare || socialShareBlockedState ? (
-                  <p className="hint">{socialShareUnavailableMessage}</p>
-                ) : null}
-                {activeProjectSocialShare ? (
-                  <SocialShareGrid share={activeProjectSocialShare} onAfterShare={closeDeployModal} />
-                ) : null}
-                {socialShareBlockedDeployment?.url ? (
-                  <div className="deploy-social-share__actions">
-                    <button
-                      type="button"
-                      className="viewer-action"
-                      onClick={() => {
-                        void copyDeployLink(socialShareBlockedDeployment.url);
-                      }}
-                    >
-                      <Icon name="copy" size={14} />
-                      <span>{copyDeployLabel(socialShareBlockedDeployment.url)}</span>
-                    </button>
-                    {activeDeployment?.id === socialShareBlockedDeployment.id ? (
-                      <button
-                        type="button"
-                        className="viewer-action"
-                        disabled={deployPhase === 'preparing-link'}
-                        onClick={() => {
-                          void retryDeploymentLink();
-                        }}
-                      >
-                        {deployPhase === 'preparing-link'
-                          ? t('fileViewer.preparingPublicLink')
-                          : t('fileViewer.retryLink')}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-              <label data-dialog-field="" className="deploy-provider-field">
-                <span className="deploy-field-title">{t('fileViewer.deployProviderLabel')}</span>
-                <select
-                  value={deployProviderId}
-                  onChange={(e) => {
-                    void changeDeployProvider(e.target.value as WebDeployProviderId);
-                  }}
-                >
-                  {DEPLOY_PROVIDER_OPTIONS.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {t(option.labelKey)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {deployProviderId === CLOUDFLARE_PAGES_PROVIDER_ID ? (
-                <label data-dialog-field="" className="deploy-target-field">
-                  <span className="deploy-field-title">{t('fileViewer.deployTargetLabel')}</span>
-                  <select
-                    value={deployTarget}
-                    onChange={(e) => {
-                      setDeployTarget(e.target.value as 'preview' | 'production');
-                    }}
-                  >
-                    <option value="preview">{t('fileViewer.deployTargetPreview')}</option>
-                    <option value="production">{t('fileViewer.deployTargetProduction')}</option>
-                  </select>
-                </label>
-              ) : null}
-              <div className="field-label-row deploy-token-label-row">
-                <label htmlFor="deploy-token" className="deploy-field-title required">
-                  {t(deployProvider.tokenLabelKey)}
-                </label>
-                <a href={deployProvider.tokenLink} target="_blank" rel="noreferrer noopener">
-                  {t(deployProvider.tokenLinkKey)}
-                </a>
-              </div>
-              <div className="deploy-token-input-row">
-                <input
-                  ref={deployTokenInputRef}
-                  id="deploy-token"
-                  type="password"
-                  value={deployToken}
-                  placeholder={t(deployProvider.tokenPlaceholderKey, { provider: deployProviderLabel })}
-                  onChange={(e) => setDeployToken(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="ghost-link button-like"
-                  disabled={savingDeployConfig}
-                  onClick={() => {
-                    void saveDeployConfig();
-                  }}
-                >
-                  {savingDeployConfig ? t('fileViewer.savingConfig') : t('fileViewer.save')}
-                </button>
-              </div>
-              {deployConfig?.configured || deployProviderId === CLOUDFLARE_PAGES_PROVIDER_ID ? (
-                <div className="deploy-token-hints">
-                  {deployConfig?.configured ? (
-                    <p className="hint">
-                      {t(deployProvider.tokenReuseHintKey, { provider: deployProviderLabel })}
-                    </p>
-                  ) : null}
-                  {deployProviderId === CLOUDFLARE_PAGES_PROVIDER_ID ? (
-                    <p className="hint">{t('fileViewer.cloudflareApiTokenScopeHint')}</p>
-                  ) : null}
-                </div>
-              ) : null}
-              {deployProviderId === CLOUDFLARE_PAGES_PROVIDER_ID ? (
-                <>
-                  <div className="deploy-field-grid single-field">
-                    <label data-dialog-field="">
-                      <span className="deploy-field-title required">
-                        {t('fileViewer.cloudflareAccountId')}
-                      </span>
-                      <input
-                        value={cloudflareAccountId}
-                        onChange={(e) => setCloudflareAccountId(e.target.value)}
-                      />
-                      <span className="field-hint">{t('fileViewer.cloudflareAccountIdHint')}</span>
-                    </label>
-                  </div>
-                  <div className="deploy-field-grid cloudflare-domain-grid">
-                    <label data-dialog-field="">
-                      <span className="deploy-field-title">
-                        {t('fileViewer.cloudflareDomainPrefixLabel')}
-                      </span>
-                      <input
-                        value={cloudflareDomainPrefix}
-                        placeholder={t('fileViewer.cloudflareDomainPrefixPlaceholder')}
-                        onChange={(e) => setCloudflareDomainPrefix(e.target.value)}
-                      />
-                    </label>
-                    <div className="deploy-field-control">
-                      <span className="deploy-field-title-row">
-                        <label className="deploy-field-title" htmlFor="cloudflare-zone-select">
-                          {t('fileViewer.cloudflareZoneLabel')}
-                        </label>
-                        <button
-                          type="button"
-                          className="ghost-link deploy-field-inline-action"
-                          disabled={cloudflareZonesLoading || !deployConfig?.configured}
-                          onClick={() => {
-                            void loadCloudflareZones();
-                          }}
-                        >
-                          <RemixIcon name="refresh-line" size={13} />
-                          {cloudflareZonesLoading
-                            ? t('fileViewer.cloudflareZonesLoading')
-                            : t('fileViewer.cloudflareZonesRefresh')}
-                        </button>
-                      </span>
-                      <select
-                        id="cloudflare-zone-select"
-                        value={cloudflareZoneId}
-                        disabled={
-                          cloudflareZonesLoading || (!deployConfig?.configured && !cloudflareZones.length)
-                        }
-                        onChange={(e) => setCloudflareZoneId(e.target.value)}
-                      >
-                        {cloudflareZones.length === 0 ? (
-                          <option value="">{t('fileViewer.cloudflareZonePlaceholder')}</option>
-                        ) : null}
-                        {cloudflareZones.map((zone) => (
-                          <option key={zone.id} value={zone.id}>
-                            {zone.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  {cloudflareZonesError ? (
-                    <p className="deploy-error">{cloudflareZonesError}</p>
-                  ) : cloudflareZonesLoading ? (
-                    <p className="hint">{t('fileViewer.cloudflareZonesLoading')}</p>
-                  ) : deployConfig?.configured && cloudflareZones.length === 0 ? (
-                    <p className="hint">{t('fileViewer.cloudflareZonesEmpty')}</p>
-                  ) : null}
-                  {cloudflareDomainPrefix.trim() &&
-                  !isValidCloudflareDomainPrefixInput(cloudflareDomainPrefix) ? (
-                    <p className="deploy-error">{t('fileViewer.cloudflareDomainPrefixInvalid')}</p>
-                  ) : cloudflareHostnamePreview ? (
-                    <p className="hint">
-                      {t('fileViewer.cloudflareHostnamePreview', { hostname: cloudflareHostnamePreview })}
-                    </p>
-                  ) : null}
-                </>
-              ) : (
-                <div className="deploy-field-grid">
-                  <label data-dialog-field="">
-                    <span className="deploy-field-title">{t('fileViewer.vercelTeamId')}</span>
-                    <input
-                      value={teamId}
-                      placeholder={t('fileViewer.optional')}
-                      onChange={(e) => setTeamId(e.target.value)}
-                    />
-                  </label>
-                  <label data-dialog-field="">
-                    <span className="deploy-field-title">{t('fileViewer.vercelTeamSlug')}</span>
-                    <input
-                      value={teamSlug}
-                      placeholder={t('fileViewer.optional')}
-                      onChange={(e) => setTeamSlug(e.target.value)}
-                    />
-                  </label>
-                </div>
-              )}
-              {deployError ? <p className="deploy-error">{deployError}</p> : null}
-              {!deployError &&
-              deployPhase === 'idle' &&
-              deployResultCards.length > 0 &&
-              deployResultState(activeDeployment?.status) === 'ready' ? (
-                <p className="hint" role="status">
-                  {t('fileViewer.deployLinkReady')} · {t('fileViewer.deployResultLabel')}
-                </p>
-              ) : null}
-              {deployResultCards.length > 0 ? (
-                <div className={`deploy-result-block ${deployResultState(activeDeployment?.status)}`}>
-                  <div className="deploy-result-summary">
-                    <div className="deploy-result-summary-head">
-                      <div className="deploy-result-label">{t('fileViewer.deployResultLabel')}</div>
-                      <div className={`deploy-result-badge ${deployResultState(activeDeployment?.status)}`}>
-                        {statusLabelFor(deployResultState(activeDeployment?.status))}
-                      </div>
-                    </div>
-                    {activeDeployment?.statusMessage ? (
-                      <p className="deploy-result-message">{activeDeployment.statusMessage}</p>
-                    ) : null}
-                    <div className="deploy-result-links">
-                      {deployResultCards.map((card) => {
-                        const state = deployResultState(card.status);
-                        const canRetry = state === 'delayed' || state === 'protected';
-                        const isDisabled = state === 'protected' || state === 'failed';
-                        return (
-                          <div key={card.id} className={`deploy-result-link ${state}`}>
-                            <div className="deploy-result-link-main">
-                              <div className="deploy-result-link-head">
-                                <span className="deploy-result-link-label">{card.label}</span>
-                                <span className={`deploy-result-link-state ${state}`}>
-                                  {statusLabelFor(state)}
-                                </span>
-                              </div>
-                              {card.message ? (
-                                <p className="deploy-result-link-message">{card.message}</p>
-                              ) : null}
-                              <a
-                                className="deploy-result-url"
-                                href={card.url}
-                                target="_blank"
-                                rel="noreferrer noopener"
-                              >
-                                {card.url}
-                              </a>
-                            </div>
-                            <div className="deploy-result-actions">
-                              {canRetry ? (
-                                <button
-                                  type="button"
-                                  className="viewer-action"
-                                  disabled={deployPhase === 'preparing-link'}
-                                  onClick={() => {
-                                    void retryDeploymentLink();
-                                  }}
-                                >
-                                  {deployPhase === 'preparing-link'
-                                    ? t('fileViewer.preparingPublicLink')
-                                    : t('fileViewer.retryLink')}
-                                </button>
-                              ) : null}
-                              <button
-                                type="button"
-                                className="viewer-action"
-                                onClick={() => {
-                                  void copyDeployLink(card.url);
-                                }}
-                              >
-                                <Icon name="copy" size={14} />
-                                <span>{copyDeployLabel(card.url)}</span>
-                              </button>
-                              <a
-                                className={`ghost-link ${isDisabled ? 'disabled' : ''}`}
-                                href={isDisabled ? undefined : card.url}
-                                target="_blank"
-                                rel="noreferrer noopener"
-                                aria-disabled={isDisabled}
-                              >
-                                <Icon name="upload" size={14} />
-                                {t('fileViewer.open')}
-                              </a>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-            </div>
-            <div data-dialog-part="footer" className="modal-foot">
-              <button type="button" className="ghost-link button-like" onClick={closeDeployModal}>
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="viewer-action primary"
-                disabled={deploying || savingDeployConfig || deployPhase !== 'idle'}
-                onClick={() => {
-                  void deployToSelectedProvider();
-                }}
-              >
-                {deployButtonLabel}
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      ) : null}
-      {workspaceActive && deploySavedToast && typeof document !== 'undefined' ? createPortal(
-        <Toast
-          message={deploySavedToast.message}
-          details={deploySavedToast.details}
-          tone="success"
-          placement="top"
-          ttlMs={3600}
-          onDismiss={() => setDeploySavedToast(null)}
-        />,
-        document.body,
-      ) : null}
-      {workspaceActive && deployActionToast && typeof document !== 'undefined' ? createPortal(
-        <Toast
-          message={deployActionToast}
-          placement="top"
-          ttlMs={2400}
-          role="alert"
-          onDismiss={() => setDeployActionToast(null)}
-        />,
-        document.body,
-      ) : null}
      {workspaceActive && shareAccessConfirm ? (
        shareAccessConfirm === 'workspace' ? (
          <MoveToTeamTreeDialog
@@ -19152,19 +17710,21 @@ async function openReviewListModal() {
         />,
         document.body,
      ) : null}
-    {pagePilotDiscardOpen && workspaceActive && typeof document !== 'undefined' ? createPortal(
-      <Dialog role="alertdialog" ariaLabel={t('pagePilot.discardTitle')} onClose={() => finishPagePilotDiscard(false)} closeOnEscape>
-        <DialogHeader><DialogTitle>{t('pagePilot.discardTitle')}</DialogTitle></DialogHeader>
-        <DialogBody>{t('pagePilot.discardDescription')}</DialogBody>
-        <DialogFooter>
-          <Button autoFocus onClick={() => finishPagePilotDiscard(false)}>{t('common.cancel')}</Button>
-          <Button variant="primary" onClick={() => finishPagePilotDiscard(true)}>{t('pagePilot.discard')}</Button>
-        </DialogFooter>
-      </Dialog>, document.body,
+    {pagePilotDiscardOpen && workspaceActive ? (
+      <Modal
+        alert
+        title={t('pagePilot.discardTitle')}
+        description={t('pagePilot.discardDescription')}
+        cancelLabel={t('common.back')}
+        confirmLabel={t('pagePilot.discard')}
+        onCancel={() => finishPagePilotDiscard(false)}
+        onConfirm={() => finishPagePilotDiscard(true)}
+      />
     ) : null}
     <ReviewAddModal open={reviewAddModalOpen} onClose={() => setReviewAddModalOpen(false)} projectId={projectId} entryFile={file?.name} workspaceContext={workspaceContext} />
     {unifiedShareOpen ? (
       <UnifiedShareDialog
+        portalHost={inTabPresent ? presentOverlayRef.current : null}
         projectId={projectId}
         workspaceId={workspaceContext?.workspaceId || ''}
         projectName={projectName || ''}
@@ -19173,17 +17733,13 @@ async function openReviewListModal() {
         canPublishToCommunity={collab.isOwner && !viewerOnly && !isTeamGuest}
         canShareFile={canShareProjectFile}
         canGenerateLink={canGenerateProjectLink}
+        canRevokeLink={collab.isOwner && !viewerOnly}
         publishBeforeGenerate={!viewerOnly}
         onClose={() => setUnifiedShareOpen(false)}
       />
     ) : null}
   </div>
  );
-}
-
-function baseDirFor(fileName: string): string {
-  const idx = fileName.lastIndexOf('/');
-  return idx >= 0 ? fileName.slice(0, idx + 1) : '';
 }
 
 function toOwnerRelativePath(ownerFileName: string, targetPath: string): string {
@@ -19218,141 +17774,6 @@ function toOwnerRelativePath(ownerFileName: string, targetPath: string): string 
   const down = targetParts.slice(common);
   const rel = [...up, ...down].join('/');
   return rel || '.';
-}
-
-function isBlockedPreviewAssetScheme(assetRef: string): boolean {
-  const clean = assetRef.replace(/[\s\u0000-\u001F\u007F-\u009F]/g, '');
-  return /^(?:javascript|data):/i.test(clean);
-}
-
-async function inlineRelativeAssets(
-  html: string,
-  projectId: string,
-  fileName: string,
-  projectFilePaths: ReadonlySet<string> | null = null,
-  workspaceContext?: WorkspaceCollabContext | null,
-  options?: { preserveSemantics: boolean; stylesheets?: ReadonlyMap<string, string> },
-): Promise<string> {
-  const toRawUrl = (projectPath: string) =>
-    projectRawUrl(projectId, projectPath, workspaceContext);
-  // Root-relative project asset refs (confirmed against the real file list)
-  // become owner-relative first, so the stylesheet/script inlining below and
-  // the srcDoc <base href> rebasing treat them like any other relative ref.
-  const normalized = projectFilePaths
-    ? normalizeRootRelativeProjectAssetRefs(html, fileName, projectFilePaths)
-    : html;
-
-  const replacements: Array<Promise<{ from: string; to: string } | null>> = [];
-  const links = normalized.match(/<link\b[^>]*>/gi) ?? [];
-  for (const tag of links) {
-    const rel = readHtmlAttr(tag, 'rel');
-    const href = readHtmlAttr(tag, 'href');
-    if (!rel || !/\bstylesheet\b/i.test(rel) || !href) continue;
-    const media = options?.preserveSemantics ? readHtmlAttr(tag, 'media') : null;
-    const path = options?.stylesheets && resolveProjectRelativePath(fileName, href);
-    const draftCss = path ? options?.stylesheets?.get(path) : undefined;
-    const stylesheet = path && draftCss !== undefined
-      ? Promise.resolve({ filePath: path, text: draftCss })
-      : fetchProjectRelativeText(projectId, fileName, href, workspaceContext);
-    replacements.push(
-      stylesheet.then((asset) =>
-        asset == null
-          ? null
-          : {
-              from: tag,
-              to:
-                `<style data-od-inline-asset="${escapeHtmlAttr(href)}"${options?.stylesheets ? ` data-od-page-pilot-style="${escapeHtmlAttr(asset.filePath)}"` : ''}${media ? ` media="${escapeHtmlAttr(media)}"` : ''}>\n` +
-                `${rewriteInlinedCssAssetRefs(asset.text, asset.filePath, projectFilePaths, toRawUrl)
-                  .replace(/<\/style/gi, '<\\/style')}\n</style>`,
-            },
-      ),
-    );
-  }
-
-  const scripts = normalized.match(/<script\b[^>]*\bsrc\s*=\s*["'][^"']+["'][^>]*>\s*<\/script>/gi) ?? [];
-  for (const tag of scripts) {
-    const src = readHtmlAttr(tag, 'src');
-    if (!src) continue;
-    if (options?.preserveSemantics && workspaceContext?.workspaceType !== 'team' && readHtmlAttr(tag, 'type') === 'module') continue;
-    replacements.push(
-      fetchProjectRelativeText(projectId, fileName, src, workspaceContext).then((asset) => {
-        if (asset == null) return null;
-        const js = projectFilePaths
-          ? rewriteInlinedScriptAssetRefs(asset.text, asset.filePath, projectFilePaths, toRawUrl)
-          : asset.text;
-        const open = tag.match(/^<script\b[^>]*>/i)?.[0] ?? '<script>';
-        const attrs = open
-          .replace(/^<script/i, '')
-          .replace(/>$/i, '')
-          .replace(/\ssrc\s*=\s*(['"])[\s\S]*?\1/i, '');
-        return {
-          from: tag,
-          to: `<script${attrs}>\n${js.replace(/<\/script/gi, '<\\/script')}\n</script>`,
-        };
-      }),
-    );
-  }
-
-  const resolved = (await Promise.all(replacements)).filter(
-    (item): item is { from: string; to: string } => item !== null,
-  );
-  const inlined = resolved.reduce(
-    (next, { from, to }) => next.replace(from, () => to),
-    normalized,
-  );
-  return workspaceContext?.workspaceType === 'team' && projectFilePaths
-    ? rewriteProjectAssetRefsToRawUrls(inlined, fileName, projectFilePaths, toRawUrl)
-    : inlined;
-}
-
-async function fetchProjectRelativeText(
-  projectId: string,
-  ownerFileName: string,
-  assetRef: string,
-  workspaceContext?: WorkspaceCollabContext | null,
-): Promise<{ filePath: string; text: string } | null> {
-  const filePath = resolveProjectRelativePath(ownerFileName, assetRef);
-  if (!filePath) return null;
-  try {
-    const resp = await fetch(
-      projectRawUrl(projectId, filePath, workspaceContext),
-      workspaceContext
-        ? { headers: workspaceProjectHeaders(workspaceContext) }
-        : undefined,
-    );
-    if (!resp.ok) return null;
-    return { filePath, text: await resp.text() };
-  } catch {
-    return null;
-  }
-}
-
-function resolveProjectRelativePath(ownerFileName: string, assetRef: string): string | null {
-  if (isBlockedPreviewAssetScheme(assetRef)) return null;
-  if (/^(?:https?:|data:|blob:|mailto:|tel:|#|\/)/i.test(assetRef)) return null;
-  try {
-    const url = new URL(assetRef, `https://od.local/${baseDirFor(ownerFileName)}`);
-    if (url.origin !== 'https://od.local') return null;
-    const decodedPath = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
-    const parts = decodedPath.split(/[/\\]/);
-    if (parts.some((part) => part === '..' || part.trim() === '..')) return null;
-    return decodedPath;
-  } catch {
-    return null;
-  }
-}
-
-function readHtmlAttr(tag: string, name: string): string | null {
-  const match = tag.match(new RegExp(`\\s${name}\\s*=\\s*(['"])([\\s\\S]*?)\\1`, 'i'));
-  return match?.[2] ?? null;
-}
-
-function escapeHtmlAttr(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
 }
 
 async function fetchImageAsDataUrl(imageUrl: string): Promise<string> {
@@ -19485,19 +17906,19 @@ function ImageViewer({
         <FileViewerActionBar share={{ label: t('fileViewer.unifiedShareTab'), ref: shareMenuRef,
           onClick: () => setShareMenuOpen(value => !value), panel: shareMenuOpen ? <div className="share-menu-popover" role="menu">
             <button type="button" className="share-menu-item" role="menuitem" onClick={() => void copyLocalShareLink()}>
-              <RemixIcon name="file-copy-line" size={15} /><span>{t('fileViewer.copyShareLink')}</span>
+              <RemixIcon name="file-copy-line" size={16} /><span>{t('fileViewer.copyShareLink')}</span>
             </button></div> : null }} groups={[[
-            { id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={15} />,
+            { id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={16} />,
               onSelect: () => void triggerPixsoPush() },
-            { id: 'download', label: t('fileViewer.download'), icon: <RemixIcon name="download-line" size={15} />,
+            { id: 'download', label: t('fileViewer.download'), icon: <RemixIcon name="download-line" size={16} />,
               onSelect: () => {
                 const link = document.createElement('a');
                 link.href = fileUrl;
                 link.download = file.name;
                 link.click();
               } },
-          ], [{ id: 'new-tab', label: t('fileViewer.openInNewTab'), icon: <RemixIcon name="external-link-line" size={15} />,
-            onSelect: () => window.open(fileUrl, '_blank', 'noreferrer,noopener') }]]} />
+          ], [{ id: 'new-tab', label: t('fileViewer.openInNewTab'), icon: <RemixIcon name="external-link-line" size={16} />,
+            onSelect: () => openUrlPreviewInNewTab(fileUrl, file.name) }]]} />
       </div>
       <div className="viewer-body image-body">
         <img alt={file.name} src={url} />
@@ -20489,7 +18910,7 @@ function MarkdownViewer({
               }}
               title={t('fileViewer.save')}
             >
-              <Icon name="alert-triangle" size={13} />
+              <Icon name="alert-triangle" size={14} />
               <span>{autoSaveLabel}</span>
             </button>
           ) : (
@@ -20497,19 +18918,19 @@ function MarkdownViewer({
               className={`viewer-meta markdown-autosave markdown-autosave-${autoSaveStatus}`}
             >
               {autoSaveStatus === 'saving' ? (
-                <Icon name="spinner" size={13} className="icon-spin" />
+                <Icon name="spinner" size={14} className="icon-spin" />
               ) : autoSaveStatus === 'saved' ? (
-                <Icon name="check" size={13} />
+                <Icon name="check" size={14} />
               ) : null}
               <span>{autoSaveLabel}</span>
             </span>
           )}
           <FileViewerActionBar groups={[[
-            ...(text !== null ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={15} />,
+            ...(text !== null ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={16} />,
               disabled: viewerOnly, title: viewerOnly ? viewerOnlyDisabledTitle : undefined,
               submenu: <button type="button" role="menuitem" className="share-menu-item" disabled={viewerOnly}
                 onClick={() => { if (!viewerOnly) exportAsMd(text, exportTitle); }}>
-                <RemixIcon name="file-line" size={15} />{t('fileViewer.exportMd')}</button> }] : []),
+                <RemixIcon name="file-line" size={16} />{t('fileViewer.exportMd')}</button> }] : []),
             { id: 'copy', label: copied ? t('fileViewer.copied') : t('fileViewer.copy'),
               icon: <Icon name={copied ? 'check' : 'copy'} size={14} />, onSelect: () => void copy() },
           ]]} />

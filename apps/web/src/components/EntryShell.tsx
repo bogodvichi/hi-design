@@ -1,3 +1,4 @@
+import { notifyToast } from './toast-context';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
 import styles from './EntryShell.module.css';
 // EntryShell — the centered-hero entry layout.
@@ -24,8 +25,6 @@ import {
  type SetStateAction,
 } from 'react';
 import {
- automaticStrategyTaskProfileForProjectMetadata,
- type AmrWalletSnapshot,
  type ChatSessionMode,
  type ConnectorDetail,
  type CreateProjectExampleReference,
@@ -36,7 +35,6 @@ import {
   type WorkspaceDirectoryItem,
  type WorkspaceProjectSummary,
 } from '@open-design/contracts';
-import type { OpenDesignHostProjectImportSuccess } from '@open-design/host';
 import { useAnalytics } from '../analytics/provider';
 import {
  trackHomeNavClick,
@@ -102,24 +100,20 @@ import {
  resolveEntryRailAccountFooterState,
  requiresAmrReauthentication,
 } from './entry-rail-account-state';
-import { LibrarySection } from './LibrarySection';
 import { UpdaterPopup } from './UpdaterPopup';
 import { DeepSeekHarnessSetupDialog } from './DeepSeekHarnessSetupDialog';
 import { installDeepSeekHarnessCompanion } from '../providers/agent-companion';
-import { type AmrLowBalanceDecision } from './AmrLowBalanceDialog';
 import {
  amrBalanceGateScopeForWorkspaceContext,
  checkAmrBalanceGate,
  retryUnavailableAmrBalanceGate,
  type AmrBalanceGateScope,
 } from '../runtime/amr-balance-gate';
-import { isPaidAmrPlan, resolveAmrPlan } from '../runtime/amr-low-balance-plan';
 import { HomeView, seedHomeComposerPrompt } from './HomeView';
 import { entryStrategyRoutingFields } from './entry-strategy-routing';
 import { EntryBlankState } from './EntryBlankState';
 import { RecentProjectsStrip } from './RecentProjectsStrip';
 import {
- createPluginAuthoringHandoff,
  createPluginUseHandoff,
  createSkillUseHandoff,
  takeHomePromptHandoff,
@@ -160,10 +154,6 @@ useSharedSpaceTeamId,
 } from '../collab/useWorkspaceContext';
 import { fetchTeamProjectsCatalog } from '../collab/team-projects-catalog';
 import { useWorkspaceInvalidation } from '../collab/workspace-events';
-import { resolvePlanLabelTier } from '../collab/team-plan';
-import { resolveDeepSeekV4FlashCampaignAudience } from '../campaigns/deepseek-v4-flash';
-import { useDeepSeekV4FlashCampaignVisibility } from '../campaigns/use-deepseek-v4-flash-campaign';
-import { WorkbenchCampaignBadge } from './WorkbenchCampaignBadge';
 import {
  beginWorkspaceScopedRead,
  workspaceIdentityCacheKey,
@@ -188,9 +178,8 @@ import { LanguageMenu } from './LanguageMenu';
 import { IntegrationsView, type IntegrationTab } from './IntegrationsView';
 import { InlineModelSwitcher } from './InlineModelSwitcher';
 import { type EntrySettingsSection } from './EntrySettingsMenu';
-import { NewProjectModal } from './NewProjectModal';
 import { ExtensionsMarketplace } from './PluginsView';
-import type { CreateInput, CreateTab, ImportClaudeDesignOutcome } from './NewProjectPanel';
+import type { CreateInput } from '../types';
 import type { PluginLoopSubmit } from './PluginLoopHome';
 import {
  duplicatePluginAsProject,
@@ -229,7 +218,6 @@ import { smoothScrollToTop } from '../utils/smoothScrollToTop';
 import { summarizeProjectNameFromPrompt } from '../utils/projectName';
 import { deepSeekHarnessNeedsSetup } from '../utils/visibleAgents';
 import { COMMUNITY_UI_VISIBLE } from '../features/communityUi';
-import { LIBRARY_UI_VISIBLE } from '../features/libraryUi';
 import {
   enrichRecentlyOpenedProjectCovers,
   readRecentlyOpenedProjectEntries,
@@ -394,7 +382,6 @@ interface Props {
  designTemplates: SkillSummary[];
  projects: Project[];
  templates: ProjectTemplate[];
- onDeleteTemplate?: (id: string) => Promise<boolean>;
  promptTemplates: PromptTemplateSummary[];
  connectors: ConnectorDetail[];
  connectorsLoading: boolean;
@@ -447,11 +434,6 @@ interface Props {
    action: PluginShareAction,
    locale?: string,
  ) => Promise<PluginShareProjectOutcome>;
- onImportClaudeDesign: (
-   file: File,
- ) => Promise<ImportClaudeDesignOutcome | void> | ImportClaudeDesignOutcome | void;
- onImportFolder?: (baseDir: string) => Promise<void> | void;
- onImportFolderResponse?: (response: OpenDesignHostProjectImportSuccess) => Promise<void> | void;
  onOpenProject: (
    id: string,
    fileName?: string,
@@ -487,7 +469,6 @@ onCopySharedProject?: (id: string, homeWorkspaceId: string) => Promise<string | 
  onCompleteOnboarding: () => void;
  onSignedOut?: () => void | Promise<void>;
  onAmrLoginStatusChange?: (status: VelaLoginStatus | null) => void;
- artifactUpgradeSlot?: ReactNode;
 }
 
 // Map an EntryNavRail view id to the existing analytics `element` enum on
@@ -551,7 +532,6 @@ export function EntryShell({
  designTemplates,
  projects,
  templates,
- onDeleteTemplate,
  promptTemplates,
  connectors,
  connectorsLoading,
@@ -580,9 +560,6 @@ export function EntryShell({
  onSkillsChanged,
  onRefreshAgents,
  onCreateProject,
- onImportClaudeDesign,
- onImportFolder,
- onImportFolderResponse,
  onOpenProject,
  onOpenLiveArtifact,
  onDeleteProject,
@@ -597,7 +574,6 @@ onCopySharedProject,
  onCompleteOnboarding,
  onSignedOut,
  onAmrLoginStatusChange,
- artifactUpgradeSlot,
 }: Props) {
  const { t } = useI18n();
  const route = useRoute();
@@ -665,14 +641,17 @@ const amrAuthRequired =
      && requiresAmrReauthentication(amrSessionState, workspaceContextState.failure)
    );
  useEffect(() => {
-   // The entry shell is an authenticated surface. Both an explicit signed-out
-   // status and a definitive credential rejection return to the existing
-   // Cloud identity gate. Passive reauthentication preserves the saved model
-   // source and Home's locally persisted, not-yet-sent draft.
+   // LoginGate owns OA authentication. A workspace or Cloud status refresh
+   // can fail while the OA account still owns this workbench.
+   if (currentUsername) return;
    const selectedCloudIdentityRejected = usesOpenDesignCloud && amrLoggedIn === false;
    if ((!selectedCloudIdentityRejected && !amrAuthRequired) || view === 'onboarding') return;
+   // Completed users keep the active workspace mounted. Explicit sign-out
+   // navigates to onboarding separately, while passive expiry can recover from
+   // the existing account control without discarding this screen.
+   if (config.onboardingCompleted === true) return;
    navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
- }, [amrAuthRequired, amrLoggedIn, usesOpenDesignCloud, view]);
+ }, [amrAuthRequired, amrLoggedIn, config.onboardingCompleted, usesOpenDesignCloud, view]);
  // Context switching for /team/xxx and personal routes is handled at the
  // app level (App.tsx) so it also fires for non-home routes like /community.
  let accountFooterNotice: ReactNode = null;
@@ -697,28 +676,6 @@ const amrAuthRequired =
    workspaceBillingResponse,
    workspaceContext,
  );
- const deepSeekCampaignVisibility = useDeepSeekV4FlashCampaignVisibility();
- // Same personal-vs-team accountPlan rule as App's `resolvedAmrPlan`.
- const deepSeekCampaignPlan = resolvePlanLabelTier({
-   billing: workspaceBilling,
-   context: workspaceContext,
-   accountPlan:
-     workspaceLoading || workspaceContext?.workspaceType === 'team'
-       ? null
-       : amrAccountPlan?.trim() || null,
- });
- const deepSeekV4FlashCampaignAudience = resolveDeepSeekV4FlashCampaignAudience({
-   // Subscription is the only campaign segmentation axis. In particular,
-   // `resolvePlanLabelTier` turns the backend-confirmed unsubscribed state into
-   // `free`; wallet balance / historical recharge never upgrades this audience.
-   plan: deepSeekCampaignPlan,
-   loggedIn: amrLoggedIn,
-   now: deepSeekCampaignVisibility.now,
- });
- const topRightCampaignAudience =
-   deepSeekV4FlashCampaignAudience === 'unknown'
-     ? null
-     : deepSeekV4FlashCampaignAudience;
  const workspaceBalanceUsd = workspaceBillingBalanceUsd(
    workspaceBillingResponse,
    workspaceContext,
@@ -1237,29 +1194,6 @@ const homeProjectsList = useMemo(
      navigate({ kind: 'home', view: 'shared-with-me' }, { replace: true });
    }
  }, [workspaceLoading, isWorkspaceOnlyView, hasWorkspaceContext]);
- const [newProjectOpen, setNewProjectOpen] = useState(false);
- // Hard block from the pre-run balance gate on a home submit (empty wallet
- // or signed out); non-null renders the AmrBalanceDialog on the home page —
- // the project is never created, so the composer draft stays put. The dialog
- // resolves the promise the submit handler is awaiting: 'retry' (sign-in
- // completed / recharge landed) re-runs the gate and continues the very same
- // create-and-run; 'dismiss' hands the composer back to the user.
- const [amrBalanceGateBlock, setAmrBalanceGateBlock] = useState<
-   {
-     reason: 'insufficient' | 'signed_out';
-     snapshot: AmrWalletSnapshot;
-     resolve: (decision: 'retry' | 'dismiss') => void;
-   } | null
- >(null);
- // Soft low-balance warning holding a pending home submit: the dialog
- // resolves the promise the submit handler is awaiting ('proceed' continues
- // the very same create-and-run).
- const [amrLowBalanceWarn, setAmrLowBalanceWarn] = useState<
-   {
-     snapshot: AmrWalletSnapshot;
-     resolve: (decision: AmrLowBalanceDecision) => void;
-   } | null
- >(null);
  const [railOpen, setRailOpen] = useState<boolean>(readStoredRailOpen);
  const [projectSearchOpen, setProjectSearchOpen] = useState(false);
  const [projectSearchWorkspaceItems, setProjectSearchWorkspaceItems] = useState<
@@ -1371,8 +1305,6 @@ const homeProjectsList = useMemo(
    hasSharedProviderModelsCache
      ? onProviderModelsCacheChange!
      : setLocalProviderModelsCache;
- const [newProjectInitialTab, setNewProjectInitialTab] =
-   useState<CreateTab>('prototype');
  const [integrationTab, setIntegrationTab] = useState<IntegrationTab>(integrationInitialTab);
  // Lazy initializer, so a handoff published by a surface that then navigated
  // here — the `/marketplace/<id>` detail route, which `App` renders outside
@@ -1391,26 +1323,16 @@ useEffect(() => {
   if (pending) setHomePromptHandoff(pending);
 }, [active, blankTask, view]);
 const entryMainScrollRef = useRef<HTMLElement | null>(null);
+ const workspaceTab = entryRoute.view === 'team-space' ? entryRoute.tab : undefined;
+ const scrollsBelowHeader = view === 'square' || view === 'personal-all' || view === 'shared-with-me'
+   || (view === 'team-space' && workspaceTab !== 'library' && workspaceTab !== 'deliverables');
  // Entry views share this element, so route changes must not inherit the previous view's offset.
  useLayoutEffect(() => {
    const scrollContainer = entryMainScrollRef.current;
    if (!scrollContainer) return;
    scrollContainer.scrollTop = 0;
- }, [view]);
+ }, [view, scrollsBelowHeader]);
  const analytics = useAnalytics();
- // 产品拍板 D5: the campaign modal's paid 立即使用 performs the REAL switch —
- // daemon execution mode + Cloud agent (amr) + DeepSeek V4 Flash — through
- // the same persistence callbacks the InlineModelSwitcher writes through.
- // Mode must flip first: a paid user still on BYOK (`mode === 'api'`) would
- // otherwise keep the BYOK provider even after agent/model ids change.
- const applyDeepSeekCampaignModel = useCallback(
-   (agentId: string, modelId: string) => {
-     onModeChange('daemon');
-     onAgentChange(agentId);
-     onAgentModelChange(agentId, { model: modelId });
-   },
-   [onAgentChange, onAgentModelChange, onModeChange],
- );
  function changeView(next: EntryViewKind) {
    const navElement = navElementForView(next);
    if (navElement) {
@@ -1431,13 +1353,6 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    if (view === 'drafts') trackPageView(analytics.track, { page_name: 'drafts' });
    else if (view === 'all-projects') trackPageView(analytics.track, { page_name: 'all_projects' });
  }, [active, analytics.track, view]);
-
- function startPluginAuthoring(goal?: string) {
-   setHomePromptHandoff(
-     createPluginAuthoringHandoff(Date.now(), goal),
-   );
-   changeView('home');
- }
 
  function usePluginFromLibrary(
    record: InstalledPluginRecord,
@@ -1476,7 +1391,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    sync();
    scrollContainer.addEventListener('scroll', sync, { passive: true });
    return () => scrollContainer.removeEventListener('scroll', sync);
- }, [view]);
+ }, [view, scrollsBelowHeader]);
 
  useEffect(() => {
    setIntegrationTab(integrationInitialTab);
@@ -1485,11 +1400,6 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
  function openIntegrationTab(tab: IntegrationTab) {
    setIntegrationTab(tab);
    changeView('integrations');
- }
-
- function openNewProject(tab: CreateTab = 'prototype') {
-   setNewProjectInitialTab(tab);
-   setNewProjectOpen(true);
  }
 
  function startBlankProjectFromRail(target?: BlankTaskTarget) {
@@ -1501,28 +1411,6 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
     : undefined;
    writeHomeFolderContext(draftTarget, t('teamSpace.folderSubtitle'));
    navigate({ kind: 'new-task', sourcePath: buildPath(entryRoute) });
- }
-
- function handleCreate(input: CreateInput) {
-   const { skillSelectionProvenance, ...projectInput } = input;
-   const automaticStrategyRoute = skillSelectionProvenance === 'explicit-user'
-     ? null
-     : automaticStrategyTaskProfileForProjectMetadata(input.metadata);
-   return onCreateProject({
-     ...projectInput,
-     // The modal's Blank card historically persisted a hidden default Skill
-     // (for example agent-browser) even though the automatic scenario already
-     // owns the task workflow. When OD Next replaces that scenario, carrying
-     // the hidden Skill makes it look user-selected and can correctly trip
-     // the planning-only validator. Keep explicit template/Skill picks exact;
-     // omit only the UI's implicit default on the four automatic routes.
-     ...(automaticStrategyRoute && skillSelectionProvenance === 'automatic-default'
-       ? { skillId: null }
-       : {}),
-     ...(automaticStrategyRoute
-       ? { automaticStrategyTaskProfile: automaticStrategyRoute }
-       : {}),
-   });
  }
 
  // Plan §3.F5 — the home prompt-loop submit path. The user picks a
@@ -1542,8 +1430,25 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    payload: PluginLoopSubmit,
    target?: BlankTaskTarget,
  ) {
+   function blockForAuth(workspaceRejected = false) {
+     if (!currentUsername) {
+       navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
+     } else if (workspaceRejected) {
+       notifyToast({ message: t('feedback.workspaceSyncFailed'), tone: 'error' });
+     } else {
+       notifyToast({
+         message: t('chat.amrBalanceGate.signedOutTitle'),
+         tone: 'error',
+         actionLabel: t('settings.title'),
+         onAction: () => onOpenSettings('execution'),
+       });
+     }
+     return 'blocked' as const;
+   }
    if (amrAuthRequired) {
-     navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
+     return blockForAuth(workspaceContextState.failure === 'reauth-required');
+   }
+   if (config.mode === 'daemon' && !config.agentId && agentsLoading) {
      return 'blocked' as const;
    }
    // HiDesign Cloud pre-run balance gate: hard blocks (empty wallet or
@@ -1573,42 +1478,16 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
          : workspaceResourceReadContext(gateWorkspaceState);
        const gateWorkspaceIdentity = workspaceIdentityCacheKey(gateWorkspaceContext);
        const gateScope = amrBalanceGateScopeForWorkspaceContext(gateWorkspaceContext);
-       let gate = await retryUnavailableAmrBalanceGate(
+       const gate = await retryUnavailableAmrBalanceGate(
          () => checkAmrBalanceGate(gateScope, amrModelId),
        );
-       // Hard blocks hold THIS submit open: the dialog resolves 'retry' when
-       // its blocking condition clears (sign-in completed, recharge landed)
-       // and the gate re-runs, so the task auto-continues through the normal
-       // accept path. Still hard after the re-check (e.g. signed in but the
-       // wallet is empty) → the dialog re-shows with the fresh snapshot.
-       while (gate.kind === 'hard') {
-         const blocked = gate;
-         const decision = await new Promise<'retry' | 'dismiss'>((resolve) => {
-           setAmrBalanceGateBlock({
-             reason: blocked.reason,
-             snapshot: blocked.snapshot,
-             resolve,
-           });
-         });
-         setAmrBalanceGateBlock(null);
-         if (decision === 'dismiss') return 'blocked' as const;
-         gate = await retryUnavailableAmrBalanceGate(
-           () => checkAmrBalanceGate(gateScope, amrModelId),
-         );
-       }
        if (gate.kind === 'unavailable') return false;
-       if (gate.kind === 'soft') {
-         // Hold THIS submit while the reminder waits for a decision; 'proceed'
-         // resumes the same create-and-run below, so HomeView's normal accept
-         // path (draft clearing, context consumption) still applies.
-         const plan = await resolveAmrPlan(gate.snapshot);
-         if (isPaidAmrPlan(plan)) {
-           const decision = await new Promise<AmrLowBalanceDecision>((resolve) => {
-             setAmrLowBalanceWarn({ snapshot: gate.snapshot, resolve });
-           });
-           setAmrLowBalanceWarn(null);
-           if (decision !== 'proceed') return 'blocked' as const;
-         }
+       if (gate.kind === 'hard') {
+         const message = gate.reason === 'signed_out'
+           ? t('chat.amrBalanceGate.signedOutTitle')
+           : t('chat.amrBalanceGate.message', { balance: gate.snapshot.balanceUsd ?? '0' });
+         notifyToast({ message, tone: 'error' });
+         return 'blocked' as const;
        }
        if (
          currentWorkspaceAccountGeneration() !== gateAccountGeneration
@@ -1741,8 +1620,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
        error instanceof ProjectCreateError
        && error.code === 'AMR_AUTH_REQUIRED'
      ) {
-       navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
-       return 'blocked' as const;
+       return blockForAuth();
      }
      throw error;
    }
@@ -1829,6 +1707,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      onProviderModelsCacheChange={activeSetProviderModelsCache}
      daemonLive={daemonLive}
      onExecutionSelectionChange={onExecutionSelectionChange}
+     agentsLoading={agentsLoading}
      onModeChange={onModeChange}
      onAgentChange={onAgentChange}
      onAgentModelChange={onAgentModelChange}
@@ -1855,6 +1734,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      projectsLoading={projectsLoading}
      onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTaskTarget)}
      onOpenProject={onOpenProject}
+     onProjectsRefresh={onProjectsRefresh}
      onViewAllProjects={() => changeView('projects')}
      onDuplicateProject={onDuplicateProject}
      onCopySharedProject={onCopySharedProject}
@@ -1862,9 +1742,6 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      onBrowseRegistry={() => changeView('plugins')}
      onOpenIntegrations={() => openIntegrationTab('connectors')}
      onOpenMcp={() => openIntegrationTab('mcp')}
-     onOpenNewProject={(tab) => {
-       openNewProject(tab);
-     }}
       onOpenNewTeam={() => {
         window.dispatchEvent(new CustomEvent('hdw:open-new-team'));
       }}
@@ -1882,16 +1759,12 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
     promptTemplates={promptTemplates}
     onSkillsRefresh={onSkillsRefresh}
     executionSwitcher={homeViewIsActive ? homeExecutionSwitcher : undefined}
-     artifactUpgradeSlot={blankTask ? undefined : artifactUpgradeSlot}
-     deepSeekV4FlashCampaignAudience={deepSeekV4FlashCampaignAudience}
-     onDeepSeekV4FlashCampaignUseNow={applyDeepSeekCampaignModel}
-     deepSeekV4FlashCampaignMetricsConsent={config.telemetry?.metrics === true}
-     deepSeekV4FlashCampaignInstallationId={config.installationId ?? null}
    />
  );
  if (blankTask) {
    return (
      <TaskDraftView
+        key={blankTask.sourcePath}
         workspaceName={blankTaskTarget?.targetWorkspaceId
           ? blankTaskTarget.workspaceName
             || ((workspaceContext?.workspaceId === blankTaskTarget.targetWorkspaceId ? workspaceContext?.workspaceName : null) || t('entry.navTeamSection'))
@@ -1915,24 +1788,17 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
              area: 'nav',
              element: 'new_project_plus',
            });
-           openNewProject();
+           startBlankProjectFromRail();
          }}
          onOpenSearch={openProjectSearch}
          open={railOpen}
          topRightActive={active}
-         topRightSlot={
-           topRightCampaignAudience ? (
-             <WorkbenchCampaignBadge
-               audience={topRightCampaignAudience}
-               page="home"
-               metricsConsent={config.telemetry?.metrics === true}
-               installationId={config.installationId}
-             />
-           ) : null
-         }
          context={railWorkspaceContext}
          workspaceLoading={workspaceLoading}
-         workspaceUnavailable={workspaceContextState.failure === 'unavailable'}
+         workspaceUnavailable={
+           workspaceContextState.failure === 'unavailable'
+           || workspaceContextState.failure === 'reauth-required'
+         }
          onRetryWorkspace={() => notifyWorkspaceContextRefresh()}
          billing={workspaceBilling}
          balanceUsd={workspaceBalanceUsd}
@@ -1962,44 +1828,15 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
          />
        ) : null}
        <div className={styles.contentFrame}>
-       <main className={`entry-main entry-main--scroll${view === 'team-space' && entryRoute.tab === 'library' ? ' entry-main--library' : ''}${view === 'team-space' && entryRoute.tab === 'deliverables' ? ' entry-main--overview' : ''}`} ref={entryMainScrollRef}>
+       <main className={`entry-main entry-main--scroll${workspaceTab === 'library' ? ' entry-main--library' : ''}${workspaceTab === 'deliverables' ? ' entry-main--overview' : ''}${scrollsBelowHeader ? ' entry-main--scroll-content' : ''}`} ref={entryMainScrollRef}>
          {/* #5517: no entry topbar. The rail toggle is the pinned Home tab in
              the workspace tabs bar (entryRailBridge), the updater popup host
              lives in the rail footer, and everything below is fixed-position
              or portalled so it occupies no layout space here. */}
           {/* <WhatsNewPopup active={homeViewIsActive} /> */}
-         {/* The campaign badge lives in EntryNavRail's top-right cluster so it
-             stays beside the account module across every entry tab. */}
-          {/* {active && amrBalanceGateBlock ? (
-           <AmrBalanceDialog
-             reason={amrBalanceGateBlock.reason}
-             balanceUsd={amrBalanceGateBlock.snapshot.balanceUsd}
-             profile={amrBalanceGateBlock.snapshot.profile}
-             entrySource="home_balance_gate_upgrade"
-             metricsConsent={config.telemetry?.metrics === true}
-             installationId={config.installationId}
-             onClose={() => amrBalanceGateBlock.resolve('dismiss')}
-             onResolved={() => amrBalanceGateBlock.resolve('retry')}
-           />
-         ) : null}
-          {active && amrLowBalanceWarn ? (
-           <AmrLowBalanceDialog
-             balanceUsd={amrLowBalanceWarn.snapshot.balanceUsd}
-             profile={amrLowBalanceWarn.snapshot.profile}
-             entrySource="home_low_balance_warn_recharge"
-             metricsConsent={config.telemetry?.metrics === true}
-             installationId={config.installationId}
-             onDecision={amrLowBalanceWarn.resolve}
-           />
-         ) : null} */}
-         <div
-           className={[
-             'entry-main__inner',
-             view === 'home' ? '' : 'entry-main__inner--wide',
-           ].filter(Boolean).join(' ')}
-         >
+         <div className={['entry-main__inner', view === 'home' ? '' : 'entry-main__inner--wide'].filter(Boolean).join(' ')}>
            <div className="entry-main__view-home" data-testid="entry-view-home" data-active={homeViewIsActive ? 'true' : 'false'} {...inactiveViewProps(homeViewIsActive)}>
-              {homeView}
+             {homeView}
            </div>
            <div data-testid="entry-view-projects" data-active={view === 'projects' ? 'true' : 'false'} {...inactiveViewProps(view === 'projects')}>
              {projectsLoading || skillsLoading ? (
@@ -2021,7 +1858,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
                    onRefresh={onProjectsRefresh}
                    isActive={view === 'projects'}
                    onNewProject={() => {
-                     openNewProject();
+                     startBlankProjectFromRail();
                    }}
                  />
                </div>
@@ -2038,21 +1875,10 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
            <div data-testid="entry-view-plugins" data-active={view === 'plugins' ? 'true' : 'false'} {...inactiveViewProps(view === 'plugins')}>
              <ExtensionsMarketplace
                isActive={view === 'plugins'}
-               onCreatePlugin={startPluginAuthoring}
                onUsePlugin={usePluginFromLibrary}
                onUseSkill={useSkillFromLibrary}
              />
            </div>
-           {LIBRARY_UI_VISIBLE ? (
-             <div data-testid="entry-view-library" data-active={view === 'library' ? 'true' : 'false'} {...inactiveViewProps(view === 'library')}>
-               <LibrarySection
-                 active={view === 'library'}
-                 onOpenProject={(projectId, fileName) =>
-                   navigate({ kind: 'project', projectId, conversationId: null, fileName: fileName ?? null })
-                 }
-               />
-             </div>
-           ) : null}
            {view === 'integrations' ? (
              <IntegrationsView
                config={config}
@@ -2263,28 +2089,6 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
        </main>
        </div>
      </div>
-     <NewProjectModal
-       open={active && newProjectOpen}
-       initialTab={newProjectInitialTab}
-       skills={[...skills, ...designTemplates]}
-       designTemplates={designTemplates}
-       templates={templates}
-       {...(onDeleteTemplate ? { onDeleteTemplate } : {})}
-       promptTemplates={promptTemplates}
-       mediaProviders={config.mediaProviders}
-       connectors={connectors}
-       connectorsLoading={connectorsLoading}
-       loading={skillsLoading}
-       onCreate={handleCreate}
-       onImportClaudeDesign={onImportClaudeDesign}
-       {...(onImportFolder ? { onImportFolder } : {})}
-       {...(onImportFolderResponse ? { onImportFolderResponse } : {})}
-       onOpenConnectorsTab={() => {
-         setNewProjectOpen(false);
-         openIntegrationTab('connectors');
-       }}
-       onClose={() => setNewProjectOpen(false)}
-     />
    </div>
  );
 }
@@ -3583,7 +3387,7 @@ function OnboardingView({
              disabled={cloudBusy || amrLoginCancelPending || amrStatusResolving}
              aria-busy={cloudBusy || amrStatusResolving ? true : undefined}
            >
-             <Icon name="log-in" size={17} />
+             <Icon name="log-in" size={18} />
              <span>
                {cloudBusy
                  ? t('settings.amrSigningIn')
@@ -3689,7 +3493,7 @@ function OnboardingView({
                onKeyDown={(event) => handleModelSourceKeyDown(event, 'amr')}
              >
                <span className={onboardingSourceStyles.optionIcon}>
-                 <Icon name="sparkles" size={17} />
+                 <Icon name="sparkles" size={18} />
                </span>
                <span className={onboardingSourceStyles.optionCopy}>
                  <span className={onboardingSourceStyles.optionHeading}>
@@ -3721,7 +3525,7 @@ function OnboardingView({
                onKeyDown={(event) => handleModelSourceKeyDown(event, 'local')}
              >
                <span className={onboardingSourceStyles.optionIcon}>
-                 <Icon name="robot" size={17} />
+                 <Icon name="robot" size={18} />
                </span>
                <span className={onboardingSourceStyles.optionCopy}>
                  <strong className={onboardingSourceStyles.optionTitle}>
@@ -3748,7 +3552,7 @@ function OnboardingView({
                onKeyDown={(event) => handleModelSourceKeyDown(event, 'byok')}
              >
                <span className={onboardingSourceStyles.optionIcon}>
-                 <Icon name="key" size={17} />
+                 <Icon name="key" size={18} />
                </span>
                <span className={onboardingSourceStyles.optionCopy}>
                  <strong className={onboardingSourceStyles.optionTitle}>
@@ -3985,7 +3789,7 @@ function OnboardingCliSetupPanel({
      {scanning ? (
        <div className="onboarding-view__scan-copy" role="status">
          <p className="onboarding-view__scan-status">
-           <Icon name="spinner" size={13} className="icon-spin" />
+           <Icon name="spinner" size={14} className="icon-spin" />
            <span>{t('settings.rescanRunning')}</span>
          </p>
          <p className="onboarding-view__scan-hint">
@@ -4707,7 +4511,7 @@ export function OnboardingDropdown(props: OnboardingDropdownProps) {
                      </span>
                    ) : null}
                  </span>
-                 {selected ? <Icon name="check" size={15} /> : null}
+                 {selected ? <Icon name="check" size={16} /> : null}
                </button>
              );
            })}

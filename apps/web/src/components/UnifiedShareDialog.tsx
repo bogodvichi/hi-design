@@ -1,18 +1,18 @@
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 
 import {
   DialogToolbar,
-  Button,
-  Dialog,
-  DialogBody,
-  DialogFooter,
   Input,
   Textarea,
 } from '@open-design/components';
-import type { WorkspaceCollabContext } from '@open-design/contracts';
+import {
+  HDW_SHARE_LINK_API_PATH,
+  hdwTaskShareLinkPath,
+  type HdwShareLinkRevokeResponse,
+  type WorkspaceCollabContext,
+} from '@open-design/contracts';
 
 import { useT } from '../i18n';
 import { RemixIcon } from './RemixIcon';
@@ -21,7 +21,7 @@ import { getStoredUserInfo } from '../auth/auth';
 import { shareProjectToSharedSpace } from '../collab/shared-space-catalog';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { fetchHdwSharePublicBase } from '../lib/hdw-share';
-import { ShareDialogHeader, ShareLinkPanel } from './ShareDialogParts';
+import { ShareDialogFrame, ShareLinkPanel, ShareLinkRevokeConfirmation } from './ShareDialogParts';
 import styles from './UnifiedShareDialog.module.css';
 
 type ShareTab = 'community' | 'file' | 'link';
@@ -35,6 +35,7 @@ interface CommunityPublishResult {
 }
 
 interface UnifiedShareDialogProps {
+  portalHost?: HTMLElement | null;
   projectId: string;
   workspaceId: string;
   projectName: string;
@@ -43,6 +44,7 @@ interface UnifiedShareDialogProps {
   canPublishToCommunity?: boolean;
   canShareFile?: boolean;
   canGenerateLink?: boolean;
+  canRevokeLink?: boolean;
   /** Creators upload local changes; teammates share the published content. */
   publishBeforeGenerate?: boolean;
   onShared?: () => void;
@@ -74,6 +76,7 @@ function extractShareUrl(data: unknown, publicBase: string): string {
 }
 
 export function UnifiedShareDialog({
+  portalHost,
   projectId,
   workspaceId,
   projectName,
@@ -82,6 +85,7 @@ export function UnifiedShareDialog({
   canPublishToCommunity = true,
   canShareFile = true,
   canGenerateLink = true,
+  canRevokeLink = false,
   publishBeforeGenerate = true,
   onShared,
   onClose,
@@ -108,6 +112,9 @@ export function UnifiedShareDialog({
   const [shareLink, setShareLink] = useState('');
   const [linkLoading, setLinkLoading] = useState(false);
   const [linkGenerating, setLinkGenerating] = useState(false);
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [linkRevoking, setLinkRevoking] = useState(false);
+  const canRevoke = canGenerateLink && canRevokeLink;
   const [sharingToTeam, setSharingToTeam] = useState(false);
   const [sharePublicBase, setSharePublicBase] = useState('');
   const [runtimeConfigLoading, setRuntimeConfigLoading] = useState(false);
@@ -134,11 +141,8 @@ export function UnifiedShareDialog({
         if (cancelled) return;
         setSharePublicBase(publicBase);
 
-        const params = new URLSearchParams();
-        params.set('project_id', projectId);
-        if (effectiveWorkspaceId) params.set('workspace_id', effectiveWorkspaceId);
-        params.set('public_base', publicBase);
-        const resp = await fetch(`/api/hdw/api/share-link?${params}`, {
+        const resp = await fetch(hdwTaskShareLinkPath(projectId, effectiveWorkspaceId, publicBase), {
+          cache: 'no-store',
           headers: workspaceContext ? workspaceProjectHeaders(workspaceContext) : {},
           signal: controller.signal,
         });
@@ -285,7 +289,7 @@ export function UnifiedShareDialog({
       }
 
       setLinkGenerating(true);
-     const resp = await fetch('/api/hdw/api/share-link/generate', {
+     const resp = await fetch(`${HDW_SHARE_LINK_API_PATH}/generate`, {
        method: 'POST',
        headers: {
          'Content-Type': 'application/json',
@@ -315,6 +319,28 @@ export function UnifiedShareDialog({
      setSharingToTeam(false);
    }
  }
+
+  async function handleRevokeLink() {
+    if (!canRevoke || linkRevoking) return;
+    setLinkRevoking(true);
+    try {
+      const response = await fetch(hdwTaskShareLinkPath(projectId, effectiveWorkspaceId), {
+        method: 'DELETE',
+        headers: workspaceContext ? workspaceProjectHeaders(workspaceContext) : {},
+      });
+      const payload = await response.json() as HdwShareLinkRevokeResponse;
+      if (!response.ok || payload?.code !== 0 || payload.data?.deleted !== true) {
+        throw new Error('Share link revocation failed');
+      }
+      setShareLink('');
+      setConfirmRevoke(false);
+      notifyToast({ message: t('share.linkRevoked'), tone: 'success' });
+    } catch {
+      notifyToast({ message: t('share.linkRevokeFailed'), tone: 'error' });
+    } finally {
+      setLinkRevoking(false);
+    }
+  }
 
   const tabs: { id: ShareTab; label: string; icon: string }[] = [
     ...(canPublishToCommunity
@@ -370,17 +396,21 @@ const footerActionDisabled =
    }
  }
 
-  return createPortal(
-   <Dialog
-     onClose={onClose}
-     closeOnEscape
-     ariaLabel={t('share.dialogTitle', { name: projectName })}
-     className={styles.dialog}
-     backdropClassName={styles.backdrop}
-   >
-     <ShareDialogHeader title={t('share.dialogTitle', { name: projectName })} onClose={onClose} />
+  if (canRevoke && confirmRevoke) {
+    return <ShareLinkRevokeConfirmation description={t('share.revokeLinkHint')}
+      busy={linkRevoking} onCancel={() => setConfirmRevoke(false)} onConfirm={handleRevokeLink} />;
+  }
 
-     <DialogToolbar className={styles.tabs} role="tablist" aria-label={t('share.tabLabel')}>
+  return (
+   <ShareDialogFrame
+     portalHost={portalHost}
+     title={t('share.dialogTitle', { name: projectName })}
+     onClose={onClose}
+     bodyRef={bodyRef}
+     action={activeTab !== 'link' || canGenerateLink
+       ? { label: footerActionLabel, disabled: footerActionDisabled, onClick: handleFooterAction }
+       : undefined}
+     toolbar={<DialogToolbar className={styles.tabs} role="tablist" aria-label={t('share.tabLabel')}>
        {tabs.map((tab) => (
          <button
            key={tab.id}
@@ -389,12 +419,12 @@ const footerActionDisabled =
            className={`${styles.tab} ${activeTab === tab.id ? styles.tabActive : ''}`}
            onClick={() => setActiveTab(tab.id)}
          >
-           <RemixIcon name={tab.icon} size={15} />
+           <RemixIcon name={tab.icon} size={16} />
            <span>{tab.label}</span>
          </button>
        ))}
-     </DialogToolbar>
-     <DialogBody className={styles.body} ref={bodyRef}>
+     </DialogToolbar>}
+   >
        {activeTab === 'community' && (
          <div className={styles.communityPanel}>
            {publishResult ? (
@@ -464,25 +494,9 @@ const footerActionDisabled =
        {activeTab === 'link' && (
          <ShareLinkPanel url={shareLink} hint={t('share.linkHint')}
            emptyHint={canGenerateLink ? t('share.generateLinkHint') : '暂无分享链接，请联系项目成员生成'}
-           status={linkLoading ? 'querying' : sharingToTeam ? 'sharingToTeam' : linkGenerating ? 'generating' : undefined} />
+           status={linkLoading ? 'querying' : sharingToTeam ? 'sharingToTeam' : linkGenerating ? 'generating' : undefined}
+           onRevoke={canRevoke ? () => setConfirmRevoke(true) : undefined} />
        )}
-     </DialogBody>
-
-     <DialogFooter className={styles.footer}>
-       <Button onClick={onClose} className={styles.footerSecondary}>
-         {t('share.close')}
-       </Button>
-       {activeTab !== 'link' || canGenerateLink ? (
-         <Button
-           onClick={handleFooterAction}
-           disabled={footerActionDisabled}
-           className={styles.footerAction}
-         >
-           {footerActionLabel}
-         </Button>
-       ) : null}
-     </DialogFooter>
-   </Dialog>,
-    document.body,
+   </ShareDialogFrame>
   );
 }

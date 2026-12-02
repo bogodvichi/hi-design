@@ -47,6 +47,9 @@ vi.mock('../../src/integrations/uplus-profile.js', async (original) => ({
   ...await original<typeof import('../../src/integrations/uplus-profile.js')>(),
   fetchUplusAvatarOnLogin: async () => ({ ok: false, reason: 'request_error' }),
 }));
+vi.mock('../../src/services/git-identity.js', () => ({
+  configureGitIdentity: async () => {},
+}));
 
 let runtime: StartServerResult;
 let skillId: string;
