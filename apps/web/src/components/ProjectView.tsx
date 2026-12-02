@@ -750,8 +750,6 @@ const MIN_CHAT_PANEL_WIDTH = 345;
 const MAX_CHAT_PANEL_WIDTH = 720;
 const MIN_WORKSPACE_PANEL_WIDTH = 400;
 const SPLIT_RESIZE_HANDLE_WIDTH = 1;
-const BYOK_OPENCODE_UNAVAILABLE_MESSAGE =
-  'BYOK API runs require OpenCode. Install OpenCode, then rescan local agents in Settings before retrying.';
 const BYOK_PROVIDER_REQUIRED_MESSAGE =
   'BYOK OpenCode requires a provider, API key, and model. Complete BYOK settings before starting a run.';
 const BEDROCK_BYOK_UNSUPPORTED_MESSAGE =
@@ -2103,6 +2101,11 @@ export function ProjectView({
     () => configForExecution(defaultConfig, localExecution ?? defaultConfig.executionSelection, modelConnections),
     [defaultConfig, localExecution, modelConnections],
   );
+  const usesByokOpenCode =
+    (config.mode === 'api' && config.apiProtocol !== 'bedrock') ||
+    (config.mode === 'daemon' && config.agentId === 'byok-opencode');
+  const byokOpenCodeAgent = agents.find((agent) => agent.id === 'byok-opencode');
+  const byokOpenCodeDetecting = usesByokOpenCode && agentsLoading === true && !byokOpenCodeAgent?.available;
   const { locale, t } = useI18n();
   const amrAuthRetryMountIdRef = useRef<string | null>(null);
   if (amrAuthRetryMountIdRef.current === null) {
@@ -3154,6 +3157,7 @@ export function ProjectView({
     && !currentConversationStreaming
     && !currentConversationHasProgrammaticBrandExtractionRun;
   const currentConversationSendDisabled = projectMutationReadOnly
+    || byokOpenCodeDetecting
     || !projectRunHasBillableAmrPrincipal
     || currentConversationLoading
     || failedMessagesConversationId === activeConversationId
@@ -7341,6 +7345,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       if (projectMutationReadOnly) return false;
       if (!activeConversationId) return false;
       if (messagesConversationIdRef.current !== activeConversationId) return false;
+      if (byokOpenCodeDetecting && !meta?.queueOnly) return false;
       const clientRequestId = meta?.clientRequestId ?? randomUUID();
       meta = {
         ...(meta ?? {}),
@@ -7397,10 +7402,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         ),
       );
       const byokOpenCodeProvider = byokOpenCodeProviderFromConfig(config);
-      const requiresByokPreflight =
-        (config.mode === 'api' && config.apiProtocol !== 'bedrock') ||
-        (config.mode === 'daemon' && config.agentId === 'byok-opencode');
-      if (requiresByokPreflight && !byokOpenCodeProvider) {
+      if (usesByokOpenCode && !byokOpenCodeProvider) {
         const blockReason = byokPreflightBlockReason(config) ?? 'config_invalid';
         const recoveryActionInstanceId = `blocked:${taskAnalytics.taskExecutionId}`;
         const recoveryActionType: TrackingRunRecoveryActionType =
@@ -8674,6 +8676,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
         },
       };
 
+      if (usesByokOpenCode && !byokOpenCodeAgent?.available) {
+        handlers.onError(new Error(t(byokOpenCodeAgent
+          ? 'chat.runError.byokRuntimeUnavailableMessage'
+          : 'chat.runError.byokRuntimeUnverifiedMessage')));
+        return true;
+      }
       if (config.mode === 'daemon') {
         if (!config.agentId) {
           handlers.onError(new Error('Pick a local agent first (top bar).'));
@@ -8681,10 +8689,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
         }
         const choice = effectiveSelectedAgentChoice;
         const daemonByokOpenCode = config.agentId === 'byok-opencode';
-        if (daemonByokOpenCode && !agentsById.get('byok-opencode')?.available) {
-          handlers.onError(new Error(BYOK_OPENCODE_UNAVAILABLE_MESSAGE));
-          return true;
-        }
         // v2 analytics: when the active project is a DS workspace
         // (created by `prepareCreatedDesignSystemProject`, identifiable
         // by `metadata.importedFrom === 'design-system'`), every run
@@ -8904,10 +8908,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           handlers.onError(new Error(BEDROCK_BYOK_UNSUPPORTED_MESSAGE));
           return true;
         }
-        if (!agentsById.get('byok-opencode')?.available) {
-          handlers.onError(new Error(BYOK_OPENCODE_UNAVAILABLE_MESSAGE));
-          return true;
-        }
         // Mirror the daemon chat-route memory hook for BYOK chats. The
         // CLI path runs `extractFromMessage` BEFORE composing the prompt
         // (so an explicit "remember: X" / "我是 X" marker in this turn's
@@ -9115,7 +9115,11 @@ const coalescedCoverRefresh = useCoalescedCallback(
       messages,
       config,
       locale,
+      t,
       agentsById,
+      usesByokOpenCode,
+      byokOpenCodeAgent,
+      byokOpenCodeDetecting,
       onTouchProject,
       project.id,
       project.workspaceId,
@@ -9163,9 +9167,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
       commentAttachments: ChatCommentAttachment[],
       meta?: ChatSendMeta,
     ): Promise<ChatSendOutcome> => {
+      if (byokOpenCodeDetecting && !meta?.queueOnly) return 'restore-draft';
       void handleSend(prompt, attachments, commentAttachments, meta);
     },
-    [handleSend],
+    [byokOpenCodeDetecting, handleSend],
   );
 
   // Cancel every in-flight run for the current conversation (the user's own
@@ -9246,6 +9251,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, []);
 
   const sendQueuedChatSendNow = useCallback((id: string) => {
+    if (byokOpenCodeDetecting) return;
     const item = queuedChatSendsRef.current.find((candidate) => candidate.id === id);
     if (!item) return;
     if (currentConversationBusy) {
@@ -9314,14 +9320,14 @@ const coalescedCoverRefresh = useCoalescedCallback(
       );
       if (started) removeQueuedChatSend(id);
     })();
-  }, [armSlideNavForQueuedSend, commitPreviewComments, currentConversationBusy, handleSend, handleStop, prioritizeQueuedChatSend, project.id, removeQueuedChatSend, projectRunWorkspaceContext]);
+  }, [armSlideNavForQueuedSend, byokOpenCodeDetecting, commitPreviewComments, currentConversationBusy, handleSend, handleStop, prioritizeQueuedChatSend, project.id, removeQueuedChatSend, projectRunWorkspaceContext]);
 
   useEffect(() => {
     if (currentConversationBusy) {
       startingQueuedChatSendIdRef.current = null;
       return;
     }
-    if (startingQueuedChatSendIdRef.current) return;
+    if (byokOpenCodeDetecting || startingQueuedChatSendIdRef.current) return;
     if (!activeConversationId) return;
     if (messagesConversationIdRef.current !== activeConversationId) return;
     // Queue paused by the balance gate: don't re-drain (and re-pop the
@@ -9364,6 +9370,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, [
     activeConversationId,
     armSlideNavForQueuedSend,
+    byokOpenCodeDetecting,
     config.mode,
     config.agentId,
     currentConversationBusy,
@@ -11624,7 +11631,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       autoSentRef.current = true;
       return;
     }
-    if (messages.length > 0) return;
+    if (byokOpenCodeDetecting || messages.length > 0) return;
     let flag: string | null = null;
     try {
       flag = window.sessionStorage.getItem(autoSendFirstMessageKey(project.id));
@@ -11688,6 +11695,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, [
     activeConversationId,
     messagesInitialized,
+    byokOpenCodeDetecting,
     streaming,
     messages.length,
     project.id,
@@ -11851,6 +11859,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               composerPlaceholder={
                 readonlyNoticeText
                   ?? (projectCollab.materializationPending ? t('designFiles.syncing') : undefined)
+                  ?? (byokOpenCodeDetecting ? t('chat.byokRuntimeChecking') : undefined)
               }
               queuedItems={currentConversationQueuedItems}
               error={conversationLoadError ?? error}

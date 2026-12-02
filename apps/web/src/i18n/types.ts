@@ -3525,6 +3525,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.runError.title.rateLimited': string;
   'chat.runError.title.modelWindowLimit': string;
   'chat.runError.title.cliMissing': string;
+  'chat.byokRuntimeChecking': string;
+  'chat.runError.byokRuntimeUnavailableMessage': string;
+  'chat.runError.byokRuntimeUnverifiedMessage': string;
   'chat.runError.title.promptTooLarge': string;
   'chat.runError.title.requestTooLarge': string;
   'chat.runError.title.partialDelivery': string;

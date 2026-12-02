@@ -2087,7 +2087,7 @@ test('[P1] BYOK OpenCode unavailable blocks the project run before daemon routin
   await page.getByTestId('chat-send').click();
 
   await expect(page.locator('.run-error__description')).toContainText(
-    /BYOK API runs require OpenCode/i,
+    /The local OpenCode runtime is unavailable for API mode/i,
   );
   await runRequests.expectNone({
     message: 'unavailable BYOK OpenCode should fail preflight before POST /api/runs',
