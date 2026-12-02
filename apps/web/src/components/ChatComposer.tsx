@@ -1,6 +1,6 @@
 'use client';
 
-import { parseCompactCommand } from '@open-design/contracts';
+import { isActiveProjectGitWorktreeState, parseCompactCommand } from '@open-design/contracts';
 import { userFacingError } from '../utils/userFacingError';
 import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
@@ -612,14 +612,17 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       selectedDefaultGitBranch?.repositoryUrl?.trim()
       && selectedDefaultGitBranch.branch?.trim(),
     );
+    const gitWorktreeActive = isActiveProjectGitWorktreeState(
+      selectedDefaultGitBranch?.worktreeState,
+    );
     const gitBranchLocked = Boolean(
       gitBranchSelection
-      && (conversationStarted || selectedDefaultGitBranch?.worktreeState === 'active'),
+      && (conversationStarted || gitWorktreeActive),
     );
     const gitWorkspaceReady = Boolean(
       projectId
       && gitBranchSelection
-      && selectedDefaultGitBranch?.worktreeState === 'active',
+      && gitWorktreeActive,
     );
     const gitActionsAvailable = Boolean(
       projectId
@@ -627,6 +630,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       && gitBranchSelection
       && gitWorkspaceReady,
     );
+    const gitCommandWorkspaceArgs = workspaceContext?.workspaceId && workspaceContext.workspaceMemberId
+      ? ` --workspace ${workspaceContext.workspaceId} --workspace-member ${workspaceContext.workspaceMemberId}`
+      : '';
     const activeFileDisplayName = activeFileContext ? lastPathSegment(activeFileContext) : null;
     const resourceOrder = useRef(createComposerResourceOrder(restoredTransientDraft?.resourceOrder)).current;
     const [draft, setDraft] = useState(() => initialDraft ?? loadComposerDraft(draftStorageKey) ?? "");
@@ -2631,7 +2637,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     function submitPullSelectedGitBranch() {
       if (!projectId || !gitActionsAvailable) return;
       sendComposedTurn(
-        t('homeGitBranch.pullPrompt', { branch: selectedDefaultGitBranch?.branch ?? '' }),
+        t('homeGitBranch.pullPrompt', {
+          projectId,
+          workspaceArgs: gitCommandWorkspaceArgs,
+        }),
         [],
         [],
         currentRunContextMeta(),
@@ -2656,10 +2665,16 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     function submitProjectGitCommit({ description }: { description: string }) {
       if (!projectId || !gitActionsAvailable) return false;
       const trimmedDescription = description.trim();
-      const branch = selectedDefaultGitBranch?.branch ?? '';
       const prompt = trimmedDescription
-        ? t('homeGitBranch.commitPrompt', { branch, description: trimmedDescription })
-        : t('homeGitBranch.commitPromptWithoutDescription', { branch });
+        ? t('homeGitBranch.commitPrompt', {
+            projectId,
+            workspaceArgs: gitCommandWorkspaceArgs,
+            description: trimmedDescription,
+          })
+        : t('homeGitBranch.commitPromptWithoutDescription', {
+            projectId,
+            workspaceArgs: gitCommandWorkspaceArgs,
+          });
       return sendComposedTurn(
         prompt,
         [],
@@ -2671,7 +2686,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     function submitPushProjectGitBranch() {
       if (!projectId || !gitActionsAvailable) return;
       sendComposedTurn(
-        t('homeGitBranch.pushPrompt', { branch: selectedDefaultGitBranch?.branch ?? '' }),
+        t('homeGitBranch.pushPrompt', {
+          projectId,
+          workspaceArgs: gitCommandWorkspaceArgs,
+        }),
         [],
         [],
         currentRunContextMeta(),

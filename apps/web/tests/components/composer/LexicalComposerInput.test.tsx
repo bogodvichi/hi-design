@@ -71,14 +71,16 @@ describe('LexicalComposerInput', () => {
     expect(editable.className).toContain('ph-no-capture');
   });
 
-  it('renders a busy status through the composer placeholder', () => {
+  it('renders a status through the standard placeholder without busy classes', () => {
     const { getByTestId } = setup({
       inputDisabled: true,
       statusMessage: '正在拉取分支…',
     });
     const wrapper = getByTestId('chat-composer-input').closest('.composer-input-editor');
-    expect(wrapper?.classList.contains('composer-input--busy')).toBe(true);
-    expect(wrapper?.querySelector('.composer-input-placeholder.composer-input-busy')?.textContent)
+    expect(wrapper?.classList.contains('composer-input--readonly')).toBe(true);
+    expect(wrapper?.classList.contains('composer-input--busy')).toBe(false);
+    expect(wrapper?.querySelector('.composer-input-busy')).toBeNull();
+    expect(wrapper?.querySelector('.composer-input-placeholder')?.textContent)
       .toBe('正在拉取分支…');
   });
 

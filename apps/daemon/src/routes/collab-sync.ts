@@ -59,6 +59,7 @@ import {
 } from '../collab/public-file-publication-store.js';
 import { readVelaControlApiContext } from '../integrations/vela.js';
 import { readProjectManifest } from '../project-locations.js';
+import { hasGitWorktreeMetadata } from '../projects.js';
 import { validateTaskRuntimeArchiveDeclaration } from '../artifacts/task-dependency-archive.js';
 import { redactSecrets } from '../redact.js';
 import { getDefaultTeamId, getTeamMemberId } from '../ids.js';
@@ -1248,6 +1249,10 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     if (!projectStore?.get || !projectStore.has(projectId)) return;
     const project = projectStore.get(projectId);
     if (!project || isUnmaterializedSharedPlaceholder(project)) return;
+    // This heal exists for managed Git workspace mirrors whose local content
+    // disappeared. A Project-created empty workspace has no Git association and
+    // must remain an ordinary empty project, not enter first-materialization.
+    if (!hasGitWorktreeMetadata(project.metadata)) return;
     if (!resolveProjectDir) return;
 
     let hasContent: boolean;

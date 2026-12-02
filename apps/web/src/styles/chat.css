@@ -1257,20 +1257,6 @@
   word-break: break-word;
   color: var(--text-soft);
 }
-.composer-input-editor.composer-input--busy .composer-input-busy {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  margin: -8px -9px 6px;
-  padding: 8px 9px;
-  background: color-mix(in srgb, var(--bg-fill-tertiary) 96%, transparent);
-  color: var(--text-soft);
-  font-size: 13px;
-  line-height: 1.6;
-  pointer-events: none;
-  user-select: none;
-  overflow-wrap: anywhere;
-}
 /* Design-system picker row at the top of the composer card (moved out of
    the former chrome header). A full-bleed hairline divider separates it
    from the textarea, so the shell carries no padding and each inner row

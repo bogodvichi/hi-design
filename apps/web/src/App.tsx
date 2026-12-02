@@ -973,6 +973,30 @@ export function App() {
   );
 }
 
+function readHomeFolderContextWorkspaceId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem('od:home-folder-context');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { workspaceId?: unknown };
+    return typeof parsed.workspaceId === 'string' && parsed.workspaceId.trim()
+      ? parsed.workspaceId
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearHomeFolderContext(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem('od:home-folder-context');
+  } catch {
+    // localStorage may be unavailable; the in-memory refresh below still runs.
+  }
+  window.dispatchEvent(new Event('od:folder-context-changed'));
+}
+
 function AppInner() {
   const modelConnections = useModelConnections();
   const { username, lanzAccount } = useAuth();
@@ -2146,7 +2170,8 @@ function AppInner() {
   ]);
 
   // Centralized workspace context switching: /team/xxx views use the team
-  // workspace context; every other route reverts to the personal workspace
+  // workspace context, and /new-task follows the project selected in the
+  // composer picker. Every other route reverts to the personal workspace
   // context. This runs at the app level (not just inside EntryShell) so it
   // also fires for non-home routes like /community — the context switches
   // underneath, but the route itself never changes.
@@ -2162,18 +2187,10 @@ function AppInner() {
   // default workspace.
   const [folderContextWorkspaceId, setFolderContextWorkspaceId] = useState<
     string | null
-  >(null);
+  >(readHomeFolderContextWorkspaceId);
   useEffect(() => {
     function sync() {
-      try {
-        const raw = localStorage.getItem('od:home-folder-context');
-        if (raw) {
-          const parsed = JSON.parse(raw) as { workspaceId?: string };
-          setFolderContextWorkspaceId(parsed.workspaceId ?? null);
-          return;
-        }
-      } catch { /* ignore */ }
-      setFolderContextWorkspaceId(null);
+      setFolderContextWorkspaceId(readHomeFolderContextWorkspaceId());
     }
     sync();
     window.addEventListener('storage', sync);
@@ -2194,8 +2211,14 @@ function AppInner() {
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
         if (cancelled) return;
-        const target = isTeamRoute
-          ? body.items?.find((item) => item.workspaceId === routeTeamId)
+        const targetWorkspaceId =
+          route.kind === 'new-task'
+            ? folderContextWorkspaceId
+            : isTeamRoute
+              ? routeTeamId
+              : null;
+        const target = targetWorkspaceId
+          ? body.items?.find((item) => item.workspaceId === targetWorkspaceId)
           : body.items?.find((item) => item.isDefaultTeam === true);
         if (!target || cancelled) return;
         const activeRes = await fetch('/api/workspace/active', {
@@ -2966,6 +2989,21 @@ function AppInner() {
       let createWorkspaceContext: WorkspaceCollabContext | null = null;
       let optimisticProjectId: string | null = null;
       let result;
+      const rollbackOptimisticProject = () => {
+        if (!optimisticProjectId) return;
+        clearLocalProject(optimisticProjectId);
+        removeWorkspaceProjectTabs(optimisticProjectId);
+        setProjects((current) =>
+          current.filter((project) => project.id !== optimisticProjectId));
+        setPendingProjectCreation((current) =>
+          current?.projectId === optimisticProjectId ? null : current);
+        if (
+          routeRef.current.kind === 'project'
+          && routeRef.current.projectId === optimisticProjectId
+        ) {
+          navigate({ kind: 'home', view: 'home' });
+        }
+      };
       try {
         // PRODUCT INVARIANT: ordinary project creation is local. Reuse a
         // current in-memory Workspace snapshot for `personal` + `local_only`
@@ -3079,17 +3117,7 @@ function AppInner() {
           { requestId: input.requestId },
         );
         if (optimisticProjectId) {
-          clearLocalProject(optimisticProjectId);
-          removeWorkspaceProjectTabs(optimisticProjectId);
-          setProjects((current) => current.filter((project) => project.id !== optimisticProjectId));
-          setPendingProjectCreation((current) =>
-            current?.projectId === optimisticProjectId ? null : current);
-          if (
-            routeRef.current.kind === 'project'
-            && routeRef.current.projectId === optimisticProjectId
-          ) {
-            navigate({ kind: 'home', view: 'home' });
-          }
+          rollbackOptimisticProject();
           setProjectCreateError(errorCode);
           return false;
         }
@@ -3120,11 +3148,6 @@ function AppInner() {
             appliedPluginSnapshotId: result.appliedPluginSnapshotId,
           }
         : result.project;
-      // Clear the folder context tag now that the project has been created
-      // with the folder_id association. This prevents the tag from persisting
-      // on the home page for the next project.
-     try { localStorage.removeItem('od:home-folder-context'); } catch { /* ignore */ }
-      window.dispatchEvent(new Event('od:folder-context-changed'));
      // If the project was created from a team space, move it into the
       // target team/folder now that the local project exists.
       if (input.targetWorkspaceId) {
@@ -3148,6 +3171,14 @@ function AppInner() {
           notifyTeamProjectsChanged();
         } catch (err) {
           console.warn('[App] failed to move project to team/folder', err);
+          try {
+            await deleteProjectApi(result.project.id, createWorkspaceContext);
+          } catch (cleanupError) {
+            console.warn('[App] failed to clean up a project that stayed in the source workspace', cleanupError);
+          }
+          rollbackOptimisticProject();
+          setProjectCreateError(t('home.projectTeamMoveFailed'));
+          return false;
         }
       }
       if (optimisticProjectId) {
@@ -3373,6 +3404,10 @@ function AppInner() {
         setPendingProjectCreation((current) =>
           current?.projectId === optimisticProjectId ? null : current,
         );
+        // Keep the selected project context while the move is pending or
+        // failed. Once the project is correctly bound, the project route owns
+        // the destination Workspace and the picker tag can be consumed.
+        clearHomeFolderContext();
       }
       const projectRoute = {
         kind: 'project',

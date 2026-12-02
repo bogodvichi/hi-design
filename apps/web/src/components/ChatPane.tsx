@@ -19,7 +19,14 @@ import {
 import { createPortal } from 'react-dom';
 import styles from './ChatPane.module.css';
 import panelControls from './WorkspacePanelControls.module.css';
-import { hasOdCard, OD_NEXT_STRATEGY_ID, isContextSizeError, isRequestBodySizeError, parseCompactCommand } from '@open-design/contracts';
+import {
+  hasOdCard,
+  OD_NEXT_STRATEGY_ID,
+  isActiveProjectGitWorktreeState,
+  isContextSizeError,
+  isRequestBodySizeError,
+  parseCompactCommand,
+} from '@open-design/contracts';
 import { useAnalytics } from '../analytics/provider';
 import { getResolvedDeviceId } from '../analytics/client';
 import {
@@ -1143,7 +1150,7 @@ export function ChatPane({
   ]);
   const gitBranchLocked = conversationStarted
     || activeConversationHasActivity
-    || projectMetadata?.defaultGitBranch?.worktreeState === 'active';
+    || isActiveProjectGitWorktreeState(projectMetadata?.defaultGitBranch?.worktreeState);
   const [inlineAmrLoginStatus, setInlineAmrLoginStatus] =
     useState<VelaLoginStatus | null>(null);
   const amrAuthRetrySignedOutWitnessRef =

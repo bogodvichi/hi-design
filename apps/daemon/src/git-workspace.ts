@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
+import { isActiveProjectGitWorktreeState } from '@open-design/contracts';
 import type {
   ProjectGitCommitResponse,
   ProjectGitPushResponse,
@@ -639,7 +640,11 @@ async function assertActiveManagedGitWorkspace(
   metadata: ProjectMetadata | null | undefined,
 ): Promise<{ worktreeRoot: string; outputDir: string; relativeOutputDir: string }> {
   if (!isSafeId(projectId)) throw new Error('invalid project id');
-  if (metadata?.defaultGitBranch?.worktreeState !== 'active') {
+  const defaultGitBranch = metadata?.defaultGitBranch;
+  if (
+    !defaultGitBranch
+    || !isActiveProjectGitWorktreeState(defaultGitBranch.worktreeState)
+  ) {
     throw new Error('git workspace is not active');
   }
   const worktreeRoot = resolveProjectWorktreeRoot(projectsRoot, projectId, metadata);
@@ -655,8 +660,8 @@ async function assertActiveManagedGitWorkspace(
 
   const configuredRepositoryUrl = await configuredValue(worktreeRoot, 'od.repositoryUrl');
   const configuredSelectedBranch = await configuredValue(worktreeRoot, 'od.selectedBranch');
-  const repositoryUrl = metadata.defaultGitBranch.repositoryUrl.trim();
-  const selectedBranch = metadata.defaultGitBranch.branch.trim();
+  const repositoryUrl = defaultGitBranch.repositoryUrl.trim();
+  const selectedBranch = defaultGitBranch.branch.trim();
   if (
     !configuredRepositoryUrl
     || !configuredSelectedBranch
@@ -674,8 +679,9 @@ async function projectGitChangeContext(
   worktreeRoot: string,
   relativeOutputDir: string,
   selectedBase: string,
+  all = false,
 ): Promise<{ changedFiles: number; context: string }> {
-  const pathspec = projectGitOutputPathspec(relativeOutputDir);
+  const pathspec = projectGitOutputPathspec(all ? '' : relativeOutputDir);
   const status = (await runGit(
     ['status', '--porcelain=v1', '--', ...pathspec],
     worktreeRoot,
@@ -719,6 +725,7 @@ export async function getProjectGitCommitMessageContext(input: {
   projectId: string;
   metadata: ProjectMetadata | null | undefined;
   projectsRoot: string;
+  all?: boolean;
 }): Promise<ProjectGitCommitMessageContext> {
   const workspace = await assertActiveManagedGitWorkspace(
     input.projectsRoot,
@@ -729,6 +736,7 @@ export async function getProjectGitCommitMessageContext(input: {
     workspace.worktreeRoot,
     workspace.relativeOutputDir,
     input.metadata!.defaultGitBranch!.branch.trim(),
+    input.all,
   );
 }
 
@@ -754,10 +762,15 @@ async function usableSharedContextCheckout(
     const configuredBranch = await configuredValue(contextPath, 'od.selectedBranch');
     if (!sameRepositoryUrlForCache(configuredUrl ?? '', repositoryUrl)
       || configuredBranch !== branch) return false;
-    return await gitSucceeds(
-      ['diff', '--quiet', 'HEAD', `refs/heads/${branch}`],
+    const headCommit = (await runGit(
+      ['rev-parse', '--verify', 'HEAD^{commit}'],
       contextPath,
-    );
+    )).trim();
+    const branchCommit = (await runGit(
+      ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`],
+      contextPath,
+    )).trim();
+    return headCommit === branchCommit;
   } catch {
     return false;
   }
@@ -774,41 +787,88 @@ export async function getSharedProjectGitContextCheckout(input: {
   const { cachePath } = await ensureGitObjectCache(repositoryUrl, branch, input.dataDir);
   const contextPath = contextCheckoutPath(input.dataDir, repositoryUrl, branch);
   return await withGitObjectCacheOperation(cachePath, async () => {
-    if (await usableSharedContextCheckout(contextPath, repositoryUrl, branch)) {
-      return contextPath;
-    }
+    return await ensureSharedProjectGitContextCheckout({
+      cachePath,
+      contextPath,
+      repositoryUrl,
+      branch,
+    });
+  });
+}
 
-    const contextStat = await stat(contextPath).catch(() => null);
-    if (contextStat) {
-      await rm(contextPath, { recursive: true, force: true });
+async function ensureSharedProjectGitContextCheckout(input: {
+  cachePath: string;
+  contextPath: string;
+  repositoryUrl: string;
+  branch: string;
+}): Promise<string> {
+  const {
+    cachePath,
+    contextPath,
+    repositoryUrl,
+    branch,
+  } = input;
+  if (await usableSharedContextCheckout(contextPath, repositoryUrl, branch)) {
+    return contextPath;
+  }
+
+  const contextStat = await stat(contextPath).catch(() => null);
+  if (contextStat) {
+    await rm(contextPath, { recursive: true, force: true });
+  }
+  try {
+    // A stale rebuild removes the checkout directory, but its worktree
+    // registration stays behind; prune it before re-adding the same path.
+    await runGit(['worktree', 'prune'], cachePath);
+    await runGit(
+      ['worktree', 'add', '--detach', contextPath, `refs/heads/${branch}`],
+      cachePath,
+      GIT_CLONE_TIMEOUT_MS,
+    );
+    await runGit(
+      ['config', '--worktree', 'core.bare', 'false'],
+      contextPath,
+    );
+    await runGit(
+      ['config', '--worktree', 'od.repositoryUrl', repositoryUrl],
+      contextPath,
+    );
+    await runGit(
+      ['config', '--worktree', 'od.selectedBranch', branch],
+      contextPath,
+    );
+    return contextPath;
+  } catch (error) {
+    await rm(contextPath, { recursive: true, force: true }).catch(() => undefined);
+    await runGit(['worktree', 'prune'], cachePath).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function refreshGitCachesFromLocalCommit(input: {
+  dataDir: string;
+  repositoryUrl: string;
+  branch: string;
+  commit: string;
+}): Promise<string> {
+  const repositoryUrl = input.repositoryUrl.trim();
+  const branch = input.branch.trim();
+  const cachePath = repositoryObjectCachePath(input.dataDir, repositoryUrl);
+  const contextPath = contextCheckoutPath(input.dataDir, repositoryUrl, branch);
+  return await withGitObjectCacheOperation(cachePath, async () => {
+    if (!await isUsableObjectCache(cachePath, repositoryUrl)) {
+      throw new Error('git object cache is not available for local commit refresh');
     }
-    try {
-      // A stale rebuild removes the checkout directory, but its worktree
-      // registration stays behind; prune it before re-adding the same path.
-      await runGit(['worktree', 'prune'], cachePath);
-      await runGit(
-        ['worktree', 'add', '--detach', contextPath, `refs/heads/${branch}`],
-        cachePath,
-        GIT_CLONE_TIMEOUT_MS,
-      );
-      await runGit(
-        ['config', '--worktree', 'core.bare', 'false'],
-        contextPath,
-      );
-      await runGit(
-        ['config', '--worktree', 'od.repositoryUrl', repositoryUrl],
-        contextPath,
-      );
-      await runGit(
-        ['config', '--worktree', 'od.selectedBranch', branch],
-        contextPath,
-      );
-      return contextPath;
-    } catch (error) {
-      await rm(contextPath, { recursive: true, force: true }).catch(() => undefined);
-      await runGit(['worktree', 'prune'], cachePath).catch(() => undefined);
-      throw error;
-    }
+    await runGit(
+      ['update-ref', `refs/heads/${branch}`, input.commit],
+      cachePath,
+    );
+    return await ensureSharedProjectGitContextCheckout({
+      cachePath,
+      contextPath,
+      repositoryUrl,
+      branch,
+    });
   });
 }
 
@@ -1154,6 +1214,9 @@ export async function createProjectGitCommit(input: {
   metadata: ProjectMetadata | null | undefined;
   projectsRoot: string;
   message: string;
+  all?: boolean;
+  refreshContext?: boolean;
+  dataDir?: string;
 }): Promise<ProjectGitCommitResponse> {
   const message = input.message.trim();
   if (!message) throw new Error('commit message is required');
@@ -1165,7 +1228,9 @@ export async function createProjectGitCommit(input: {
     input.projectId,
     input.metadata,
   );
-  const pathspec = projectGitOutputPathspec(workspace.relativeOutputDir);
+  const pathspec = projectGitOutputPathspec(
+    input.all ? '' : workspace.relativeOutputDir,
+  );
   const branch = input.metadata!.defaultGitBranch!.branch.trim();
   await assertLinkedProjectGitBranchIntegrated(
     workspace.worktreeRoot,
@@ -1188,6 +1253,17 @@ export async function createProjectGitCommit(input: {
     workspace.worktreeRoot,
   );
   const commit = (await runGit(['rev-parse', 'HEAD'], workspace.worktreeRoot)).trim();
+  if (input.refreshContext) {
+    if (!input.dataDir) {
+      throw new Error('git context cache refresh requires a data directory');
+    }
+    await refreshGitCachesFromLocalCommit({
+      dataDir: input.dataDir,
+      repositoryUrl: input.metadata!.defaultGitBranch!.repositoryUrl.trim(),
+      branch,
+      commit,
+    });
+  }
   return {
     projectId: input.projectId,
     branch,

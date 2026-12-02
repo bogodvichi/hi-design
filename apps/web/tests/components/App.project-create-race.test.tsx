@@ -901,6 +901,7 @@ describe('App project creation routing', () => {
     workspaceInvalidationHarness.onActive.length = 0;
     projectViewRenameFenceHarness.token = null;
     workspaceTabsHarness.projectIds.clear();
+    window.localStorage.removeItem('od:home-folder-context');
     window.history.replaceState(null, '', '/');
     window.dispatchEvent(new PopStateEvent('popstate'));
     mockedDaemonIsLive.mockResolvedValue(true);
@@ -974,6 +975,7 @@ describe('App project creation routing', () => {
     resetTeamProjectsCache();
     resetProjectDisplaySnapshots();
     resetCoalescedGet();
+    window.localStorage.removeItem('od:home-folder-context');
     workspaceInvalidationHarness.handlers.length = 0;
     workspaceInvalidationHarness.onActive.length = 0;
   });
@@ -1053,6 +1055,159 @@ describe('App project creation routing', () => {
         expect(await screen.findByText(/Research\.md/)).toBeInTheDocument();
       }
     }
+  });
+
+  it('activates the selected team workspace for new-task creation', async () => {
+    const personal = {
+      ...workspaceContext('ws-personal', 'wm-personal'),
+      workspaceType: 'personal' as const,
+      isDefaultTeam: true,
+    };
+    const target = workspaceContext('ws-target', 'wm-target');
+    const directory = workspaceDirectoryFixture([personal, target]);
+    directory.items![0] = {
+      ...directory.items![0]!,
+      isDefaultTeam: true,
+    };
+    let activeContext = personal;
+    const activeRequests: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://d.local').pathname;
+      if (pathname === '/api/workspace/active' && init?.method === 'PUT') {
+        activeRequests.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        activeContext = target;
+        return Response.json({ context: target });
+      }
+      if (pathname.endsWith('/auth/valid')) {
+        return Response.json({ ok: true, username: 'test-user', userInfo: {} });
+      }
+      if (pathname.endsWith('/workspace/directory')) {
+        return Response.json({
+          ...directory,
+          activeWorkspaceId: personal.workspaceId,
+        });
+      }
+      if (pathname.endsWith('/workspace/context')) {
+        return Response.json({ context: activeContext });
+      }
+      return Response.json({});
+    }));
+    mockedCreateProject.mockImplementation(async (input) => ({
+      project: {
+        ...freshProject,
+        workspaceId: input.workspaceContext?.workspaceId,
+      },
+      conversationId: 'conv-new',
+    }));
+
+    window.localStorage.setItem(
+      'od:home-folder-context',
+      JSON.stringify({ workspaceId: target.workspaceId }),
+    );
+    const path = '/new-task/' + encodeURIComponent('/personal-all');
+    window.history.replaceState(null, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+
+    render(<App />);
+
+    await waitFor(() => expect(activeRequests).toContainEqual({
+      workspaceId: target.workspaceId,
+      workspaceMemberId: target.workspaceMemberId,
+    }));
+    await waitFor(() => expect(mockedListProjects).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceContext: expect.objectContaining({
+          workspaceId: target.workspaceId,
+          workspaceMemberId: target.workspaceMemberId,
+        }),
+      }),
+    ));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Create project' }));
+
+    await waitFor(() => expect(mockedCreateProject).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceContext: expect.objectContaining({
+          workspaceId: target.workspaceId,
+          workspaceMemberId: target.workspaceMemberId,
+        }),
+      }),
+    ));
+  });
+
+  it('rolls back new-task creation when the team move fails before sending', async () => {
+    const source = {
+      ...workspaceContext('ws-source', 'wm-source'),
+      workspaceType: 'personal' as const,
+    };
+    const target = workspaceContext('ws-target', 'wm-target');
+    let createdId = '';
+    const requestPaths: string[] = [];
+
+    mockedCreateProject.mockImplementation(async (input) => {
+      createdId = input.id ?? 'project-new';
+      return {
+        project: {
+          ...freshProject,
+          id: createdId,
+          workspaceId: source.workspaceId,
+        },
+        conversationId: 'conv-new',
+      };
+    });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const pathname = new URL(String(input), 'http://d.local').pathname;
+      requestPaths.push(pathname);
+      if (pathname.endsWith('/move')) {
+        return Response.json({
+          error: {
+            code: 'UPSTREAM_UNAVAILABLE',
+            message: 'move denied',
+          },
+        }, { status: 503 });
+      }
+      if (pathname.endsWith('/auth/valid')) {
+        return Response.json({ ok: true, username: 'test-user', userInfo: {} });
+      }
+      if (pathname.endsWith('/workspace/directory')) {
+        return Response.json({
+          ...workspaceDirectoryFixture([source, target]),
+          activeWorkspaceId: source.workspaceId,
+        });
+      }
+      if (pathname.endsWith('/workspace/context')) {
+        return Response.json({ context: source });
+      }
+      return Response.json({});
+    }));
+
+    render(<App />);
+    await waitFor(() => expect(mockedListProjects).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceContext: expect.objectContaining({
+          workspaceId: source.workspaceId,
+        }),
+      }),
+    ));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create prompted team project' }));
+
+    await waitFor(() => expect(mockedDeleteProject).toHaveBeenCalledWith(
+      createdId,
+      expect.objectContaining({
+        workspaceId: source.workspaceId,
+        workspaceMemberId: source.workspaceMemberId,
+      }),
+    ));
+    expect(await screen.findByText(/Couldn't move the new task into the selected project/))
+      .toBeInTheDocument();
+    expect(requestPaths.some((pathname) => pathname.endsWith('/library-references'))).toBe(false);
+    expect(mockedUploadProjectFiles).not.toHaveBeenCalled();
+    expect(workspaceTabsHarness.projectIds.has(createdId)).toBe(false);
+    expect(screen.queryByTestId('project-view')).toBeNull();
+    expect(window.sessionStorage.getItem(`od:auto-send-first:${createdId}`)).toBeNull();
+    expect(window.sessionStorage.getItem(`od:auto-send-prompt:${createdId}`)).toBeNull();
   });
 
   it('activates the task draft surface without creating a persisted task', async () => {

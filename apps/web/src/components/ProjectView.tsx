@@ -68,6 +68,7 @@ import {
   strategySettledMessageFields,
 } from '../runtime/strategy-question-continuation';
 import {
+  isActiveProjectGitWorktreeState,
   type ByokChatProviderConfig,
   type ByokMediaDefaults,
   type ByokChatProtocol,
@@ -3741,7 +3742,9 @@ export function ProjectView({
     // A Git selection is activated during the run, but the project detail
     // snapshot was fetched before activation. Refresh it once the run settles
     // so the composer can expose the managed linked-branch actions.
-    if (currentProject.metadata?.defaultGitBranch?.worktreeState !== 'active') {
+    if (!isActiveProjectGitWorktreeState(
+      currentProject.metadata?.defaultGitBranch?.worktreeState,
+    )) {
       void projectDetail.refresh().catch(() => {});
     }
 

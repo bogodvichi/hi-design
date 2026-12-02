@@ -1,4 +1,5 @@
 import type { Express } from 'express';
+import { isActiveProjectGitWorktreeState } from '@open-design/contracts';
 import type {
   ProjectGitCommitRequest,
   ProjectGitCommitResponse,
@@ -105,9 +106,12 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     const task = await loadTask(req);
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
     try {
+      const gitWorkspaceActive = isActiveProjectGitWorktreeState(
+        task.metadata?.defaultGitBranch?.worktreeState,
+      );
       const initialActivation = Boolean(
         task.metadata?.defaultGitBranch
-        && task.metadata.defaultGitBranch.worktreeState !== 'active',
+        && !gitWorkspaceActive,
       );
       const result = await fetchSelectedProjectGitBranch({
         projectId: taskId,
@@ -117,7 +121,7 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
       });
       if (
         task.metadata?.defaultGitBranch
-        && task.metadata.defaultGitBranch.worktreeState !== 'active'
+        && !gitWorkspaceActive
       ) {
         ctx.projectStore.updateProject(ctx.db, taskId, {
           metadata: {
@@ -183,6 +187,9 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         metadata: task.metadata,
         projectsRoot: ctx.paths.PROJECTS_DIR,
         message,
+        all: body.all === true,
+        refreshContext: body.refreshContext === true,
+        dataDir: ctx.paths.RUNTIME_DATA_DIR,
       });
       const response: ProjectGitCommitResponse = result;
       res.setHeader('Cache-Control', 'no-store');
@@ -222,6 +229,9 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     if (!await ctx.authorizeProjectRequest(req, res, taskId, { mode: 'write', capability: 'writeFiles' })) return;
     const task = await loadTask(req);
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
+    const body = req.body && typeof req.body === 'object'
+      ? req.body as { all?: boolean }
+      : {};
     const controller = new AbortController();
     const abort = () => controller.abort();
     res.on('close', abort);
@@ -231,6 +241,7 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         projectId: taskId,
         metadata: task.metadata,
         projectsRoot: ctx.paths.PROJECTS_DIR,
+        all: body.all === true,
       });
       if (!changeContext.context.trim()) return fail(400, 'EMPTY_CONTEXT');
       if (controller.signal.aborted) return;
@@ -243,9 +254,9 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
       signal.throwIfAborted();
       if (!await ctx.authorizeProjectRequest(req, res, taskId, { mode: 'write', capability: 'writeFiles' })) return;
       if (!content) return fail(502, 'EMPTY_DRAFT');
-      const body: ProjectGitCommitMessageDraftResponse = { content };
+      const response: ProjectGitCommitMessageDraftResponse = { content };
       res.setHeader('Cache-Control', 'no-store');
-      return res.json(body);
+      return res.json(response);
     } catch (error) {
       if (controller.signal.aborted) return;
       const routeFailure = gitRouteFailure(error);

@@ -471,7 +471,7 @@ export function GitBranchPicker({
         />
       </button>
 
-      {showGitActions && value && !triggerControlsActions ? (
+      {showGitActions && value ? (
         <button
           type="button"
           className={styles.more}
