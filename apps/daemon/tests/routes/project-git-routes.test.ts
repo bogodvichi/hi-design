@@ -27,6 +27,7 @@ vi.mock('../../src/git-workspace.js', () => ({
 
 const commitProject = vi.mocked(createProjectGitCommit);
 const getCommitContext = vi.mocked(getProjectGitCommitMessageContext);
+const createCommit = vi.mocked(createProjectGitCommit);
 const getFetchSelected = vi.mocked(fetchSelectedProjectGitBranch);
 const pushLinkedBranch = vi.mocked(pushProjectGitBranch);
 const removeProjectGitWorktree = vi.mocked(removeProjectGitWorktreeMock);
@@ -261,6 +262,45 @@ describe('project git routes', () => {
     );
     expect(response.status).toBe(200);
     expect(syncProjectAfterWorktreeInit).not.toHaveBeenCalled();
+  });
+
+  it('forwards workspace-wide commit and cache refresh options', async () => {
+    createCommit.mockResolvedValue({
+      projectId: 'project-git',
+      branch: 'main',
+      selectedBranch: 'main',
+      commit: 'abc123',
+      changedFiles: 2,
+    });
+
+    const base = await listen(createTestApp());
+    const response = await fetch(
+      `${base}/api/projects/project-git/git/commit`,
+      {
+        body: JSON.stringify({
+          message: 'Update task outputs',
+          all: true,
+          refreshContext: true,
+        }),
+        headers: { 'content-type': 'application/json' },
+        method: 'POST',
+      },
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      commit: 'abc123',
+      changedFiles: 2,
+    });
+    expect(createCommit).toHaveBeenCalledWith({
+      projectId: 'project-git',
+      metadata: { kind: 'prototype' },
+      projectsRoot: '/tmp/unused-projects',
+      message: 'Update task outputs',
+      all: true,
+      refreshContext: true,
+      dataDir: '/tmp/unused-data',
+    });
   });
 
   afterEach(() => {

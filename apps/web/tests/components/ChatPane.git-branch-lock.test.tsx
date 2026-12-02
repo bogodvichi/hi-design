@@ -45,12 +45,13 @@ afterEach(() => {
 });
 
 describe('ChatPane git branch locking', () => {
-  it('leaves the branch editable for a newly created empty conversation', () => {
+  it('leaves the branch editable while a new worktree is pending', () => {
     render(chatPaneElement({
       messages: [],
       conversations: [conversation({ id: 'conv-1', messageCount: 0 })],
       activeConversationId: 'conv-1',
       messagesConversationId: 'conv-1',
+      projectMetadata: projectMetadata('pending'),
     }));
 
     expect(composerProps.conversationStarted).toBe(false);
@@ -96,15 +97,19 @@ describe('ChatPane git branch locking', () => {
       conversations: [conversation({ id: 'conv-1', messageCount: 0 })],
       activeConversationId: 'conv-1',
       messagesConversationId: 'conv-1',
-      projectMetadata: {
-        ...projectMetadata(),
-        defaultGitBranch: {
-          repositoryUrl: 'https://example.com/team/repo.git',
-          branch: 'main',
-          gitRefId: '11d8be5b-88b3-4b41-9077-e294ccf3f1b2',
-          worktreeState: 'active',
-        },
-      },
+      projectMetadata: projectMetadata('active'),
+    }));
+
+    expect(composerProps.conversationStarted).toBe(true);
+  });
+
+  it('locks the branch for legacy active worktree metadata without an explicit state', () => {
+    render(chatPaneElement({
+      messages: [],
+      conversations: [conversation({ id: 'conv-1', messageCount: 0 })],
+      activeConversationId: 'conv-1',
+      messagesConversationId: 'conv-1',
+      projectMetadata: projectMetadata(),
     }));
 
     expect(composerProps.conversationStarted).toBe(true);
@@ -162,13 +167,16 @@ function userMessage(id: string): ChatMessage {
   return { id, role: 'user', content: 'hello', createdAt: 1 };
 }
 
-function projectMetadata(): ProjectMetadata {
+function projectMetadata(
+  worktreeState?: 'pending' | 'active',
+): ProjectMetadata {
   return {
     kind: 'prototype',
     defaultGitBranch: {
       repositoryUrl: 'https://example.com/team/repo.git',
       branch: 'main',
       gitRefId: '11d8be5b-88b3-4b41-9077-e294ccf3f1b2',
+      ...(worktreeState ? { worktreeState } : {}),
     },
   };
 }

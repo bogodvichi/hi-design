@@ -101,7 +101,7 @@ async function currentBranch(dir: string): Promise<string> {
 }
 
 describe('project file persistence and git worktrees', () => {
-  it('auto-stages deliverable writes, renames, and deletions on the detached worktree', async () => {
+  it('auto-stages deliverable writes, renames, and deletions in the task worktree', async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -209,7 +209,7 @@ describe('project file persistence and git worktrees', () => {
     });
   });
 
-  it('pushes the committed HEAD to the linked branch without changing the workspace', async () => {
+  it('commits and pushes legacy metadata without an explicit worktree state', async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -234,13 +234,7 @@ describe('project file persistence and git worktrees', () => {
     );
     const committed = await createProjectGitCommit({
       projectId,
-      metadata: {
-        ...metadata,
-        defaultGitBranch: {
-          ...metadata.defaultGitBranch!,
-          worktreeState: 'active',
-        },
-      },
+      metadata,
       projectsRoot,
       message: 'add task output',
     });
@@ -248,13 +242,7 @@ describe('project file persistence and git worktrees', () => {
 
     const pushed = await pushProjectGitBranch({
       projectId,
-      metadata: {
-        ...metadata,
-        defaultGitBranch: {
-          ...metadata.defaultGitBranch!,
-          worktreeState: 'active',
-        },
-      },
+      metadata,
       projectsRoot,
     });
 
@@ -272,6 +260,65 @@ describe('project file persistence and git worktrees', () => {
       'rev-parse',
       'refs/heads/feature/push',
     ], root)).toBe(committed.commit);
+  }, 120_000);
+
+  it('stages workspace changes and refreshes shared caches without pushing', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/cache-refresh');
+
+    const projectId = 'git-cache-refresh-task';
+    const branch = 'feature/cache-refresh';
+    const metadata = branchMetadata(branch, remoteDir);
+    const prepared = await prepareProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    const remoteCommitBefore = await git([
+      '--git-dir',
+      remoteDir,
+      'rev-parse',
+      `refs/heads/${branch}`,
+    ], root);
+    const workspaceFile = path.join(prepared!.targetDir, 'workspace-notes.txt');
+    await writeFile(workspaceFile, 'captured from the task workspace\n', 'utf8');
+
+    const committed = await createProjectGitCommit({
+      projectId,
+      metadata,
+      projectsRoot,
+      message: 'capture workspace notes',
+      all: true,
+      refreshContext: true,
+      dataDir,
+    });
+
+    const objectCachePath = await git(
+      ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+      prepared!.worktreeRoot,
+    );
+    expect(await git([
+      '--git-dir',
+      objectCachePath,
+      'rev-parse',
+      `refs/heads/${branch}`,
+    ], root)).toBe(committed.commit);
+    expect(await git(['rev-parse', 'HEAD'], prepared!.contextCheckoutPath))
+      .toBe(committed.commit);
+    expect((await readFile(
+      path.join(prepared!.contextCheckoutPath, 'workspace-notes.txt'),
+      'utf8',
+    )).trim()).toBe('captured from the task workspace');
+    expect(await git([
+      '--git-dir',
+      remoteDir,
+      'rev-parse',
+      `refs/heads/${branch}`,
+    ], root)).toBe(remoteCommitBefore);
   }, 120_000);
 
   it('leaves imported user folder commits to the user', async () => {

@@ -43,6 +43,11 @@ describe('auth routes', () => {
   let server: Server;
   let baseUrl: string;
   let dataDir: string;
+  const fetchUplusAvatar = vi.fn(async (_username: string, _password: string) => ({
+    ok: false as const,
+    reason: 'request_error' as const,
+  }));
+  const configureGitIdentity = vi.fn(async (_username: string) => {});
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   afterAll(() => { warn.mockRestore(); });
 
@@ -69,6 +74,8 @@ describe('auth routes', () => {
     vi.mocked(hikkeValidate).mockReset().mockResolvedValue({ ok: true });
     vi.mocked(uedroValidate).mockReset().mockResolvedValue({ ok: true });
     vi.mocked(hdwPost).mockReset().mockResolvedValue({ password: 'synthetic-password' });
+    fetchUplusAvatar.mockClear();
+    configureGitIdentity.mockReset().mockResolvedValue(undefined);
     warn.mockClear();
     dataDir = await mkdtemp(path.join(tmpdir(), 'od-login-errors-'));
     const app = express();
@@ -76,7 +83,8 @@ describe('auth routes', () => {
     registerAuthRoutes(app, {
       env: {}, dataDir,
       sendApiError: (res, status, code, message) => res.status(status).json({ error: { code, message } }),
-      fetchUplusAvatar: async () => ({ ok: false, reason: 'request_error' }),
+      fetchUplusAvatar,
+      configureGitIdentity,
     });
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve, reject) => {
@@ -99,6 +107,46 @@ describe('auth routes', () => {
       body: JSON.stringify({ username: 'synthetic-user', password: 'synthetic-password' }),
     });
   }
+
+  it('uses the canonical OA username for the session, avatar, and Git identity', async () => {
+    vi.mocked(hicooLogin).mockResolvedValueOnce({
+      ok: true,
+      username: 'canonical-user',
+      cookies: [{ name: 'oa', value: 'opaque', domain: 'hicoo.hikvision.com.cn' }],
+      userInfo: { displayName: 'Canonical' },
+    });
+
+    const response = await submit();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      username: 'canonical-user',
+    });
+    expect(readSsoConfigFile(dataDir)?.username).toBe('canonical-user');
+    expect(fetchUplusAvatar).toHaveBeenCalledWith(
+      'canonical-user',
+      'synthetic-password',
+    );
+    expect(configureGitIdentity).toHaveBeenCalledWith('canonical-user');
+  });
+
+  it('keeps login successful when Git identity setup fails', async () => {
+    configureGitIdentity.mockRejectedValueOnce(new Error('git unavailable'));
+
+    const response = await submit();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      username: 'synthetic-user',
+    });
+    expect(readSsoConfigFile(dataDir)?.username).toBe('synthetic-user');
+    expect(warn).toHaveBeenCalledWith(
+      'Git identity setup failed after OA login:',
+      'git unavailable',
+    );
+  });
 
   it.each([401, 502] as const)('returns hicoo failure status %s unchanged', async (status) => {
     const failure = new PlatformLoginError('hicoo', status);
@@ -161,6 +209,27 @@ describe('auth routes', () => {
     expect(hikkeValidate).not.toHaveBeenCalled();
     expect(uedroValidate).not.toHaveBeenCalled();
     expect(readSsoConfigFile(dataDir)).toBeNull();
+  });
+
+  it('configures Git identity once when validating a restored OA session', async () => {
+    writeSsoConfigFile(dataDir, {
+      username: 'restored-user',
+      cookies: [{ name: 'oa', value: 'opaque', domain: 'oa.hikvision.com.cn' }],
+    });
+    vi.mocked(hicooValidate).mockResolvedValue({
+      ok: true,
+      isValid: true,
+      username: 'restored-user',
+      userInfo: { displayName: 'Restored' },
+    });
+
+    const first = await fetch(`${baseUrl}/api/auth/valid`);
+    const second = await fetch(`${baseUrl}/api/auth/valid`);
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(configureGitIdentity).toHaveBeenCalledTimes(1);
+    expect(configureGitIdentity).toHaveBeenCalledWith('restored-user');
   });
 
   it('clears an expired OA session even when a cached profile exists', async () => {

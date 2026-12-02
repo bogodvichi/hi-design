@@ -46,6 +46,7 @@ import {
   fetchUplusAvatarOnLogin,
   type UplusAvatarResult,
 } from '../integrations/uplus-profile.js';
+import { configureGitIdentity as configureGitIdentityDefault } from '../services/git-identity.js';
 
 /**
  * Web login gate endpoint.
@@ -72,6 +73,7 @@ export interface RegisterAuthRoutesDeps {
   createIrdmsLaunch?: (projectNumber: string) => Promise<{ launchUrl: string; expiresIn: number } | null>;
   fetchUplusAvatar?: (username: string, password: string) => Promise<UplusAvatarResult>;
   syncCommunityAvatar?: (dataDir: string, username: string, avatarUrl: string) => Promise<boolean>;
+  configureGitIdentity?: (username: string) => Promise<void>;
 }
 
 const UPLUS_AVATAR_TIMEOUT_MS = 15 * 1000;
@@ -102,11 +104,41 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
   const expectedPassword = env.OD_WEB_PASSWORD ?? DEFAULT_WEB_PASSWORD;
   const fetchUplusAvatar = deps.fetchUplusAvatar ?? fetchUplusAvatarOnLogin;
   const syncCommunityAvatar = deps.syncCommunityAvatar ?? syncHdwCommunityAvatar;
+  const configureGitIdentity = deps.configureGitIdentity ?? configureGitIdentityDefault;
   const requireLocalDaemonRequest: RequestHandler =
     deps.requireLocalDaemonRequest ?? ((_req, _res, next) => next());
   let lastCommunityAvatarSyncKey = '';
   let pendingCommunityAvatarSync: { key: string; promise: Promise<boolean> } | null = null;
   const cachedCommunityAvatarSyncAttempts = new Set<string>();
+  const completedGitIdentityUsers = new Set<string>();
+  const pendingGitIdentitySetups = new Map<string, Promise<void>>();
+
+  async function tryConfigureGitIdentity(username: string): Promise<void> {
+    const normalizedUsername = username.trim();
+    if (!normalizedUsername || completedGitIdentityUsers.has(normalizedUsername)) return;
+
+    const pendingSetup = pendingGitIdentitySetups.get(normalizedUsername);
+    if (pendingSetup) {
+      await pendingSetup;
+      return;
+    }
+
+    const setup = configureGitIdentity(normalizedUsername)
+      .then(() => {
+        completedGitIdentityUsers.add(normalizedUsername);
+      })
+      .catch((error) => {
+        console.warn(
+          'Git identity setup failed after OA login:',
+          error instanceof Error ? error.message : String(error),
+        );
+      })
+      .finally(() => {
+        pendingGitIdentitySetups.delete(normalizedUsername);
+      });
+    pendingGitIdentitySetups.set(normalizedUsername, setup);
+    await setup;
+  }
 
   // Startup session verification may run repeatedly; sync the collector once
   // per authenticated user per daemon lifetime, not on every auth request.
@@ -189,8 +221,13 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
       console.warn('SSO login failed:', { status: error.status, code: error.code });
     }
     if (result) {
+      const authenticatedUsername =
+        typeof result.username === 'string' && result.username.trim()
+          ? result.username.trim()
+          : username;
+      const gitIdentitySetup = tryConfigureGitIdentity(authenticatedUsername);
       const uplusAvatar = await withTimeout(
-        fetchUplusAvatar(username, password),
+        fetchUplusAvatar(authenticatedUsername, password),
         UPLUS_AVATAR_TIMEOUT_MS,
         { ok: false, reason: 'request_error' } as UplusAvatarResult,
       );
@@ -207,23 +244,24 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
         : baseUserInfo;
       // 将 SSO cookie 写入本地 session，并保存两个平台的延迟登录密码。
       setSsoSession(
-        result?.username || username,
+        authenticatedUsername,
         password,
         userInfo,
         result?.cookies,
       );
       if (uplusAvatar.ok && uplusAvatar.avatarUrl) {
         const communityAvatarSynced = await trySyncCommunityAvatar(
-          result?.username || username,
+          authenticatedUsername,
           uplusAvatar.avatarUrl,
         );
         if (!communityAvatarSynced) {
           console.warn('HDW community avatar sync failed during OA login');
         }
       }
+      await gitIdentitySetup;
       const response: LoginResponse = {
         ok: true,
-        username,
+        username: authenticatedUsername,
         userInfo
       };
       res.json(response);
@@ -477,12 +515,15 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
         const response: any = { ok: false, username: result.username || '' };
         return res.json(response);
       }
+      const authenticatedUsername =
+        result.username?.trim() || session.username?.trim() || '';
+      await tryConfigureGitIdentity(authenticatedUsername);
       // 旧登录态启动客户端时也检查采集器，不必强制用户重新登录。
       ensureCollectorForCachedSso(session);
       // 会话有效
       const response: any = {
         ok: true,
-        username: result.username,
+        username: authenticatedUsername,
         userInfo: result.userInfo
       };
       return res.json(response);

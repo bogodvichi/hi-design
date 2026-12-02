@@ -41,7 +41,7 @@ function setWorkspace() {
 
 function renderComposer(onSend = vi.fn(), options: {
   conversationStarted?: boolean;
-  worktreeState?: 'pending' | 'active';
+  worktreeState?: 'pending' | 'active' | null;
   inputDisabled?: boolean;
 } = {}) {
   return render(
@@ -61,7 +61,9 @@ function renderComposer(onSend = vi.fn(), options: {
           defaultGitBranch: {
             repositoryUrl: 'https://example.com/team/repo.git',
             branch: 'main',
-            worktreeState: options.worktreeState ?? 'active',
+            ...(options.worktreeState === null
+              ? {}
+              : { worktreeState: options.worktreeState ?? 'active' }),
           },
         }}
       />
@@ -98,9 +100,12 @@ it('initializes the Git workspace before it exists', async () => {
   await waitFor(() => expect(screen.getByTestId('chat-composer-input').getAttribute('aria-placeholder'))
     .toBe('正在拉取分支…'));
   const editorWrapper = screen.getByTestId('chat-composer-input').closest('.composer-input-editor');
-  expect(editorWrapper?.classList.contains('composer-input--busy'))
+  expect(editorWrapper?.classList.contains('composer-input--readonly'))
     .toBe(true);
-  expect(document.querySelector('.composer-input-placeholder.composer-input-busy')?.textContent)
+  expect(editorWrapper?.classList.contains('composer-input--busy'))
+    .toBe(false);
+  expect(document.querySelector('.composer-input-busy')).toBeNull();
+  expect(document.querySelector('.composer-input-placeholder')?.textContent)
     .toBe('正在拉取分支…');
   await waitFor(() => expect(fetcher.mock.calls.some(([input, init]) => (
     String(input).endsWith('/api/projects/project-1/git/pull') && init?.method === 'POST'
@@ -108,8 +113,8 @@ it('initializes the Git workspace before it exists', async () => {
   expect(onSend).not.toHaveBeenCalled();
 
   resolvePull(Response.json({}));
-  await waitFor(() => expect(editorWrapper?.classList.contains('composer-input--busy'))
-    .toBe(false));
+  await waitFor(() => expect(screen.getByTestId('chat-composer-input').getAttribute('aria-placeholder'))
+    .not.toBe('正在拉取分支…'));
 });
 
 it('locks the editor and send path while input is disabled', async () => {
@@ -138,11 +143,13 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   renderComposer(onSend);
   await flushMounts();
 
-  expect(screen.queryByTestId('git-branch-more')).toBeNull();
+  expect(screen.getByTestId('git-branch-more')).toBeTruthy();
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(await screen.findByTestId('git-branch-pull'));
   await waitFor(() => expect(onSend).toHaveBeenCalledWith(
-    expect.stringContaining('git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main'),
+    '请在当前任务工作区执行，不要切换分支：\n'
+      + 'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json\n'
+      + '失败尝试解决；可按需运行其他 Git 命令，但不得违反上述限制。',
     [],
     [],
     undefined,
@@ -158,13 +165,22 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   });
   fireEvent.click(screen.getByRole('button', { name: '提交更改' }));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
-  expect(onSend.mock.calls[1]?.[0]).toContain('使用以下提交描述');
-  expect(onSend.mock.calls[1]?.[0]).toContain('Update the task outputs');
+  expect(onSend.mock.calls[1]?.[0]).toBe(
+    '请在当前任务工作区执行，不要切换分支或推送：\n'
+      + 'od project git commit project-1 --workspace workspace-1 --workspace-member member-1 --all --message "Update the task outputs" --refresh-context --json\n'
+      + '失败尝试解决；可按需运行其他 Git 命令，但不得违反上述限制。',
+  );
 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(screen.getByTestId('git-branch-push'));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3));
-  expect(onSend.mock.calls[2]?.[0]).toContain('git push origin HEAD:refs/heads/main');
+  expect(onSend.mock.calls[2]?.[0]).toBe(
+    '请在当前任务工作区执行，禁止 force：\n'
+      + 'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json\n'
+      + 'od project git push project-1 --workspace workspace-1 --workspace-member member-1 --json\n'
+      + 'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json\n'
+      + '失败尝试解决；可按需运行其他 Git 命令，但不得违反上述限制。',
+  );
 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(await screen.findByTestId('git-branch-start-service'));
@@ -173,20 +189,62 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   expect(onSend.mock.calls[3]?.[0]).toContain('保持与 daemon/web 的端口和进程隔离');
 });
 
-it('asks the agent to derive an empty commit description from the linked-branch changes', async () => {
+it('opens Git actions from the branch trigger for legacy workspace metadata', async () => {
   setWorkspace();
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
   const onSend = vi.fn();
+
+  renderComposer(onSend, {
+    conversationStarted: true,
+    worktreeState: null,
+  });
+  await flushMounts();
+
+  fireEvent.click(screen.getByTestId('git-branch-trigger'));
+
+  expect(await screen.findByTestId('git-branch-actions-panel')).toBeTruthy();
+  expect(screen.getByTestId('git-branch-pull')).toBeTruthy();
+  expect(screen.getByTestId('git-branch-commit')).toBeTruthy();
+  expect(screen.getByTestId('git-branch-push')).toBeTruthy();
+});
+
+it('uses the automatic commit-message command when no description is provided', async () => {
+  setWorkspace();
+  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
+  vi.stubGlobal('fetch', fetcher);
+  const onSend = vi.fn((prompt: string) => undefined);
 
   renderComposer(onSend);
   await flushMounts();
 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
-  expect(screen.queryByTestId('git-branch-merge-request')).toBeNull();
   fireEvent.click(await screen.findByTestId('git-branch-commit'));
-  fireEvent.click(await screen.findByRole('button', { name: '提交更改' }));
+  fireEvent.click(screen.getByRole('button', { name: '提交更改' }));
 
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-  expect(onSend.mock.calls[0]?.[0]).toContain('提交描述由你根据变更内容生成');
-  expect(onSend.mock.calls[0]?.[0]).toContain('refs/remotes/origin/main');
+  const prompt = onSend.mock.calls[0]?.[0] as string;
+  expect(prompt).toContain(
+    'od project git commit project-1 --workspace workspace-1 --workspace-member member-1 --all --refresh-context --json',
+  );
+  expect(prompt).not.toContain('--message');
+  expect(prompt).not.toContain('{projectId}');
+});
+
+it('omits workspace flags when no workspace context is available', async () => {
+  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
+  vi.stubGlobal('fetch', fetcher);
+  const onSend = vi.fn((prompt: string) => undefined);
+
+  renderComposer(onSend);
+  await flushMounts();
+
+  fireEvent.click(screen.getByTestId('git-branch-trigger'));
+  fireEvent.click(await screen.findByTestId('git-branch-pull'));
+
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0]?.[0]).toBe(
+    '请在当前任务工作区执行，不要切换分支：\n'
+      + 'od project git pull project-1 --json\n'
+      + '失败尝试解决；可按需运行其他 Git 命令，但不得违反上述限制。',
+  );
 });

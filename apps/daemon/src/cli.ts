@@ -268,7 +268,7 @@ const PROJECT_RESOURCE_STRING_FLAGS = new Set([
   'skill-member',
 ]);
 const PROJECT_BOOLEAN_FLAGS = new Set([
-  'help', 'h', 'json', 'follow', 'no-skip-discovery',
+  'help', 'h', 'json', 'follow', 'no-skip-discovery', 'all', 'refresh-context',
 ]);
 const WORKSPACE_STRING_FLAGS = new Set([
   'daemon-url', 'workspace', 'view', 'visibility', 'owner', 'project',
@@ -7324,9 +7324,11 @@ async function runProject(args) {
   od project git pull <id> [--json]
                     Fetch the linked branch and refresh Git context without
                     overwriting task files.
-  od project git commit <id> --message "<text>" [--json]
+  od project git commit <id> [--message "<text>"] [--all]
+                    [--refresh-context] [--json]
                     Integrate the linked branch if needed, then commit task
-                    outputs without pushing.
+                    changes without pushing. Without --message, draft the
+                    message from the changes.
   od project git push <id> [--json]
                     Push the committed HEAD to the linked branch without force.
   od project git commit-message <id> [--json]
@@ -7383,7 +7385,10 @@ Common options:
   switch (sub) {
     case 'git': {
       const action = rest[0];
-      const projectId = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS)[0];
+      const projectId = positionalArgs(
+        rest.slice(1),
+        PROJECT_RESOURCE_STRING_FLAGS,
+      )[0];
       const gitActionPaths = {
         pull: 'pull',
         commit: 'commit',
@@ -7403,20 +7408,36 @@ Common options:
       ) {
         console.error(
           'Usage: od project git <pull|commit|push|commit-message> <id>'
-          + (action === 'commit' ? ' --message "<text>"' : '')
+          + (action === 'commit' ? ' [--message "<text>"] [--all] [--refresh-context]' : '')
           + ' [--json]',
         );
         process.exit(2);
       }
-      if (action === 'commit' && !(typeof flags.message === 'string' && flags.message.trim())) {
-        console.error('Usage: od project git commit <id> --message "<text>" [--json]');
-        process.exit(2);
+      let commitMessage = typeof flags.message === 'string'
+        ? flags.message.trim()
+        : '';
+      if (action === 'commit' && !commitMessage) {
+        const draft = await postJsonToDaemon(
+          base,
+          `/api/projects/${encodeURIComponent(projectId)}/git/commit-message-draft`,
+          flags.all ? { all: true } : {},
+          workspaceHeaders,
+        );
+        if (typeof draft.content !== 'string' || !draft.content.trim()) {
+          console.error('POST commit-message-draft returned an empty commit message');
+          process.exit(1);
+        }
+        commitMessage = draft.content.trim();
       }
       const data = await postJsonToDaemon(
         base,
         gitPath,
         action === 'commit'
-          ? { message: String(flags.message).trim() }
+          ? {
+              message: commitMessage,
+              ...(flags.all ? { all: true } : {}),
+              ...(flags['refresh-context'] ? { refreshContext: true } : {}),
+            }
           : {},
         workspaceHeaders,
       );

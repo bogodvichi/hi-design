@@ -122,6 +122,7 @@ async function startFirstOpenDaemon(options: {
     version?: number,
   ) => { id: string };
   seedProject?: string;
+  seedProjectMetadata?: unknown;
   resolveSharedProjectOwner?: string;
   resolveProjectDir?: (projectId: string) => Promise<string>;
 }) {
@@ -133,7 +134,10 @@ async function startFirstOpenDaemon(options: {
     workspaceContext,
   });
   if (options.seedProject) {
-    rows.set(options.seedProject, { name: 'Real project', metadata: {} });
+    rows.set(options.seedProject, {
+      name: 'Real project',
+      metadata: options.seedProjectMetadata ?? {},
+    });
   }
   const app = express();
   app.use(express.json());
@@ -180,12 +184,18 @@ async function startFirstOpenDaemon(options: {
 }
 
 describe('first open of an unmaterialized shared project (QA P0: no loading state, nothing downloads)', () => {
-  it('heals an existing record whose content directory was lost', async () => {
+  it('heals an existing Git-backed record whose content directory was lost', async () => {
     const emptyProjectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'od-empty-project-'));
     try {
       const beginContentTransfer = vi.fn(() => ({ id: 'transfer-1' }));
       const { base, rows, headers } = await startFirstOpenDaemon({
         seedProject: 'shared-from-owner',
+        seedProjectMetadata: {
+          defaultGitBranch: {
+            repositoryUrl: 'https://example.com/team/project.git',
+            branch: 'main',
+          },
+        },
         resolveSharedProjectOwner: 'viewer-member',
         resolveProjectDir: async () => emptyProjectDir,
         beginContentTransfer,
@@ -202,6 +212,42 @@ describe('first open of an unmaterialized shared project (QA P0: no loading stat
       await vi.waitFor(() => {
         expect(beginContentTransfer).toHaveBeenCalled();
       });
+    } finally {
+      await fs.rm(emptyProjectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not treat a new non-Git empty project as an unmaterialized shared mirror', async () => {
+    const emptyProjectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'od-empty-project-'));
+    try {
+      const beginContentTransfer = vi.fn(() => ({ id: 'transfer-1' }));
+      const { base, rows, headers } = await startFirstOpenDaemon({
+        seedProject: 'local-team-project',
+        seedProjectMetadata: {},
+        resolveSharedProjectOwner: 'viewer-member',
+        resolveProjectDir: async () => emptyProjectDir,
+        beginContentTransfer,
+      });
+
+      const bootstrap = await fetch(`${base}/api/projects/local-team-project/collab/bootstrap`, {
+        method: 'PUT',
+        headers,
+      });
+      expect(bootstrap.status).toBe(200);
+      expect(await bootstrap.json()).toMatchObject({
+        ok: true,
+        awaitingFirstMaterialization: false,
+      });
+
+      const status = await fetch(`${base}/api/projects/local-team-project/collab/status`, {
+        headers,
+      });
+      expect(status.status).toBe(200);
+      expect(await status.json()).toMatchObject({
+        awaitingFirstMaterialization: false,
+      });
+      expect(isUnmaterializedSharedPlaceholder(rows.get('local-team-project'))).toBe(false);
+      expect(beginContentTransfer).not.toHaveBeenCalled();
     } finally {
       await fs.rm(emptyProjectDir, { recursive: true, force: true });
     }

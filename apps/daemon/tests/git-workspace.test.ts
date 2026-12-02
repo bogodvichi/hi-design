@@ -286,6 +286,42 @@ describe('prepareProjectGitWorktree', () => {
     expect(await git(['status', '--porcelain'], worktreeRoot)).toBe('');
   });
 
+  it('advances the shared context checkout for a new commit with the same tree', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/same-tree');
+    const projectId = 'git-workspace-same-tree';
+
+    await prepareProjectGitWorktree({
+      metadata: branchMetadata('feature/same-tree', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    const contextPath = await getSharedProjectGitContextCheckout({
+      repositoryUrl: remoteDir,
+      branch: 'feature/same-tree',
+      dataDir,
+    });
+    const previousCommit = await git(['rev-parse', 'HEAD'], contextPath);
+
+    await git(['commit', '--allow-empty', '-m', 'same tree commit'], seedDir);
+    await git(['push', 'origin', 'feature/same-tree:refs/heads/feature/same-tree'], seedDir);
+    const nextCommit = await git(['rev-parse', 'HEAD'], seedDir);
+
+    await fetchSelectedProjectGitBranch({
+      metadata: branchMetadata('feature/same-tree', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+
+    expect(nextCommit).not.toBe(previousCommit);
+    expect(await git(['rev-parse', 'HEAD'], contextPath)).toBe(nextCommit);
+  });
+
   it('serializes concurrent preparation for the same workspace', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');

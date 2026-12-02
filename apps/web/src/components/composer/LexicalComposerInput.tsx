@@ -733,7 +733,7 @@ export const LexicalComposerInput = forwardRef<
     onPopoverKey,
     comboboxAria,
     inputDisabled = false,
-  statusMessage,
+    statusMessage,
     draft,
     title,
     testId = 'chat-composer-input',
@@ -850,14 +850,13 @@ export const LexicalComposerInput = forwardRef<
           [
             'composer-input-editor',
             inputDisabled ? 'composer-input--readonly' : '',
-            statusMessage ? 'composer-input--busy' : '',
           ].filter(Boolean).join(' ')
         }
         aria-disabled={inputDisabled || undefined}
       >
         {statusMessage ? (
           <div
-            className="composer-input-placeholder composer-input-busy"
+            className="composer-input-placeholder"
             aria-live="polite"
           >
             {statusMessage}

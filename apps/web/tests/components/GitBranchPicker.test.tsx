@@ -78,7 +78,7 @@ describe('GitBranchPicker', () => {
         <GitBranchPicker
           value={{
             repositoryUrl: 'https://example.com/team/repo.git',
-            branch: 'feature/hd_task-bound',
+            branch: 'release',
             gitRefId: '11d8be5b-88b3-4b41-9077-e294ccf3f1b2',
           }}
           teamId="team-1"
@@ -90,13 +90,13 @@ describe('GitBranchPicker', () => {
 
     fireEvent.click(await screen.findByTestId('git-branch-trigger'));
     const selectedOption = await screen.findByTestId('git-branch-item');
-    expect(selectedOption.textContent).toContain('feature/hd_task-bound');
+    expect(selectedOption.textContent).toContain('release');
     expect(selectedOption.getAttribute('aria-current')).toBe('true');
     expect(onChange).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledWith('/api/git/repository-options', expect.anything());
   });
 
-  it('shows prompt actions for a locked active workspace from the trigger', async () => {
+  it('shows prompt actions for a locked active workspace from the action button', async () => {
     const onPull = vi.fn();
     const onOpenCommit = vi.fn();
     const onPush = vi.fn();
@@ -132,8 +132,7 @@ describe('GitBranchPicker', () => {
       </I18nProvider>,
     );
 
-    expect(screen.queryByTestId('git-branch-more')).toBeNull();
-    fireEvent.click(screen.getByTestId('git-branch-trigger'));
+    fireEvent.click(screen.getByTestId('git-branch-more'));
 
     const actionsPanel = screen.getByTestId('git-branch-actions-panel');
     expect(actionsPanel).toBeTruthy();
@@ -167,15 +166,15 @@ describe('GitBranchPicker', () => {
     fireEvent.click(screen.getByTestId('git-branch-commit'));
     expect(onOpenCommit).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('git-branch-trigger'));
+    fireEvent.click(screen.getByTestId('git-branch-more'));
     fireEvent.click(screen.getByTestId('git-branch-push'));
     expect(onPush).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('git-branch-trigger'));
+    fireEvent.click(screen.getByTestId('git-branch-more'));
     fireEvent.click(screen.getByTestId('git-branch-start-service'));
     expect(onStartLocalService).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('git-branch-trigger'));
+    fireEvent.click(screen.getByTestId('git-branch-more'));
     fireEvent.click(screen.getByTestId('git-branch-pull'));
     expect(onPull).toHaveBeenCalledTimes(1);
     expect(onChange).not.toHaveBeenCalled();

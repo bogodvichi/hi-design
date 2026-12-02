@@ -223,6 +223,16 @@ export interface ProjectDefaultGitBranch {
 
 export type ProjectGitWorktreeState = 'pending' | 'switching' | 'active';
 
+/**
+ * Missing state predates explicit worktree lifecycle metadata and keeps the
+ * original active behavior.
+ */
+export function isActiveProjectGitWorktreeState(
+  state: ProjectGitWorktreeState | undefined,
+): boolean {
+  return state === undefined || state === 'active';
+}
+
 export interface ProjectGitPullResponse {
   projectId: string;
   branch: string;
@@ -233,6 +243,10 @@ export interface ProjectGitPullResponse {
 
 export interface ProjectGitCommitRequest {
   message: string;
+  /** Stage every non-ignored change in the task workspace, not only managed outputs. */
+  all?: boolean;
+  /** Refresh daemon-owned object and context caches to the new local commit. */
+  refreshContext?: boolean;
 }
 
 export interface ProjectGitCommitResponse {

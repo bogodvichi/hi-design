@@ -1765,6 +1765,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'entry.cloudRecovering': string;
   'entry.authExpiredBody': string;
   'home.createFailed': string;
+  'home.projectTeamMoveFailed': string;
   'home.daemonRecovering': string;
   'entry.cloudCalloutBody': string;
   'entry.cloudCalloutDismissAria': string;
