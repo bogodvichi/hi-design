@@ -2547,7 +2547,7 @@ test('[P1] project detail conversations menu supports new chat, search, counts, 
   const { projectId, conversations } = await seedProjectConversationHistory(page);
   await routeConversationHistoryFixtures(page, projectId, conversations);
 
-  await page.goto(`/projects/${projectId}/conversations/${conversations[0]!.id}`);
+  await page.goto(`/projects/${projectId}/conversations/${conversations[0]!.id}`, { waitUntil: 'domcontentloaded' });
   await expectWorkspaceReady(page);
 
   await page.getByTestId('conversation-history-trigger').click();

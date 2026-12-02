@@ -348,12 +348,14 @@ test('conversation summaries expose cumulative completed run duration', () => {
   const listed = listConversations(db, 'project-duration')[0];
   const fetched = getConversation(db, 'project-duration-conversation');
 
-  assert.equal(listed?.totalDurationMs, 105_000);
-  assert.equal(fetched?.totalDurationMs, 105_000);
-  assert.equal(listed?.messageCount, 5);
-  assert.equal(fetched?.messageCount, 5);
-  assert.equal(listed?.userMessageCount, 2);
-  assert.equal(fetched?.userMessageCount, 2);
+  assert.ok(listed && 'totalDurationMs' in listed);
+  assert.ok(fetched && 'totalDurationMs' in fetched);
+  assert.equal(listed.totalDurationMs, 105_000);
+  assert.equal(fetched.totalDurationMs, 105_000);
+  assert.equal(listed.messageCount, 5);
+  assert.equal(fetched.messageCount, 5);
+  assert.equal(listed.userMessageCount, 2);
+  assert.equal(fetched.userMessageCount, 2);
 });
 
 test('conversation summaries include usage-only terminal run durations', () => {
