@@ -25,6 +25,9 @@ on:
 permissions:
   contents: read
 
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
 concurrency:
   group: release-exact-${{ inputs.channel }}
   cancel-in-progress: false
