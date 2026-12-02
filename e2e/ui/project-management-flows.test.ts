@@ -2576,6 +2576,54 @@ test('[P1] project detail conversations menu supports new chat, search, counts, 
   await expect(page.getByTestId('conversation-meta-conv-new-history')).toHaveText('0 msg · now');
 });
 
+test('[P1] task owner can revoke a public link from the artifact preview', async ({ page }) => {
+  await mockWritablePersonalProjectScope(page);
+  const { workspaceId, workspaceMemberId } = AMR_PERSONAL_WORKSPACE_CONTEXT;
+  const response = await createProjectViaApi(page, 'Task share revocation', { headers: AMR_PERSONAL_WORKSPACE_HEADERS });
+  const { project: { id: projectId } } = await response.json() as { project: { id: string } };
+  const file = await page.request.post(`/api/projects/${projectId}/files`, {
+    headers: AMR_PERSONAL_WORKSPACE_HEADERS,
+    data: { name: 'index.html', content: '<!doctype html><h1>Share preview</h1>' },
+  });
+  expect(file.ok()).toBe(true);
+  await page.route(`**/api/projects/${projectId}/collab/status`, route => route.fulfill({
+    json: { syncState: 'synced', ownerMemberId: workspaceMemberId, publishedVersion: 1, materializedVersion: 1 },
+  }));
+  const publicBase = 'https://share.example.test';
+  const link = `${publicBase}/hdw/share/task-link`;
+  let currentLink: { url: string } | null = { url: link };
+  await page.route('**/api/hdw/runtime-config', route => route.fulfill({ json: { sharePublicBase: publicBase } }));
+  await page.route('**/api/hdw/api/share-link?**', route => {
+    const request = route.request();
+    const target = new URL(request.url()).searchParams;
+    expect(target.get('project_id')).toBe(projectId);
+    expect(target.get('workspace_id')).toBe(workspaceId);
+    if (request.method() === 'DELETE') {
+      currentLink = null;
+      return route.fulfill({ json: { code: 0, data: { deleted: true } } });
+    }
+    return route.fulfill({ json: { code: 0, data: currentLink } });
+  });
+
+  await page.goto(`/projects/${projectId}/files/index.html`);
+  await expect(artifactPreviewFrame(page).getByRole('heading', { name: 'Share preview' })).toBeVisible();
+  const share = page.locator('.viewer-toolbar-actions').getByRole('button', { name: 'Share', exact: true });
+  await share.click();
+  const dialog = page.getByRole('dialog', { name: 'Share “Task share revocation”' });
+  await dialog.getByRole('tab', { name: 'Share Link' }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Share link' })).toHaveValue(link);
+  await page.screenshot({ path: test.info().outputPath('task-share-link.png') });
+  await dialog.getByRole('button', { name: 'Revoke link' }).click();
+  const confirmation = page.getByRole('alertdialog', { name: 'Revoke link' });
+  await expect(confirmation).toBeVisible();
+  const deleted = page.waitForResponse(result => result.request().method() === 'DELETE'
+    && new URL(result.url()).pathname === '/api/hdw/api/share-link');
+  await confirmation.getByRole('button', { name: 'Disable' }).click();
+  expect((await deleted).ok()).toBe(true);
+  await expect(dialog.getByRole('button', { name: 'Generate Link' })).toBeEnabled();
+  await expect(dialog.getByRole('textbox', { name: 'Share link' })).toHaveCount(0);
+});
+
 test('[P0] project detail share menu copies the current share link for uploaded html artifacts', async ({ page }) => {
   // Upload opens the file tab immediately, so the first deployment read may
   // precede the upload helper's return. Seed the deterministic file name so

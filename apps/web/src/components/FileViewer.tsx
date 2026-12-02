@@ -17733,6 +17733,7 @@ async function openReviewListModal() {
         canPublishToCommunity={collab.isOwner && !viewerOnly && !isTeamGuest}
         canShareFile={canShareProjectFile}
         canGenerateLink={canGenerateProjectLink}
+        canRevokeLink={collab.isOwner && !viewerOnly}
         publishBeforeGenerate={!viewerOnly}
         onClose={() => setUnifiedShareOpen(false)}
       />

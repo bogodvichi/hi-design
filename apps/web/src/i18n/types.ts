@@ -5810,11 +5810,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.shareTitle': string;
   'workspaceOverview.shareHint': string;
   'workspaceOverview.shareLoadFailed': string;
-  'workspaceOverview.revokeShare': string;
-  'workspaceOverview.revokeShareAction': string;
   'workspaceOverview.revokeShareHint': string;
-  'workspaceOverview.shareRevoked': string;
-  'workspaceOverview.shareRevokeFailed': string;
   'workspaceOverview.newFolder': string;
   'workspaceOverview.defaultFolderName': string;
   'workspaceOverview.rootDropHint': string;
@@ -6505,6 +6501,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'share.copyLink': string;
   'share.copied': string;
   'share.openPreview': string;
+  'share.revokeLink': string;
+  'share.revokeLinkAction': string;
+  'share.revokeLinkHint': string;
+  'share.linkRevoked': string;
+  'share.linkRevokeFailed': string;
   'share.fileTabPlaceholder': string;
   'share.communityTabPlaceholder': string;
   'share.querying': string;

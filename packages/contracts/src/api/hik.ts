@@ -37,3 +37,18 @@ export interface HdwRuntimeConfigResponse {
   /** Explicit share base resolved from the effective HDW gateway address. */
   sharePublicBase: string;
 }
+
+export const HDW_SHARE_LINK_API_PATH = '/api/hdw/api/share-link';
+
+export function hdwTaskShareLinkPath(taskId: string, workspaceId: string, publicBase?: string): string {
+  const params = new URLSearchParams({ project_id: taskId });
+  if (workspaceId) params.set('workspace_id', workspaceId);
+  if (publicBase !== undefined) params.set('public_base', publicBase);
+  return `${HDW_SHARE_LINK_API_PATH}?${params}`;
+}
+
+export interface HdwShareLinkRevokeResponse {
+  code: number;
+  data?: { deleted: true };
+  error?: string;
+}
