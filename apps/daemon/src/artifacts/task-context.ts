@@ -6,13 +6,23 @@ import type {
   TaskContextRequest, TaskContextResponse,
 } from '@open-design/contracts';
 import { validateGitContextPath, type createEnterpriseGitResources } from '../integrations/enterprise-git-resources.js';
-import { checkTaskDependencyAccess, TaskDependencyError, withTaskDependencyLock, type TaskDependencyAccess } from './task-dependencies.js';
+import { checkTaskDependencyAccess, TaskDependencyError, validateRuntimeDependencyFiles, withTaskDependencyLock, type TaskDependencyAccess } from './task-dependencies.js';
 
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const MAX_CONTEXT_BYTES = 4 * 1024 * 1024;
 const MAX_RESPONSE_CHARS = 64_000;
 const MAX_BATCH_ITEMS = 8;
 const MAX_BATCH_RESULT_BYTES = 128 * 1024;
+const acquireRuntimeCommand = process.platform === 'win32'
+  ? '& $env:OD_NODE_BIN $env:OD_BIN files acquire-dependency $env:OD_PROJECT_ID --prompt-file -'
+  : '"$OD_NODE_BIN" "$OD_BIN" files acquire-dependency "$OD_PROJECT_ID" --prompt-file -';
+
+class BatchAllocationError extends TaskDependencyError {
+  constructor() {
+    super('DEPENDENCY_TOO_LARGE', 'This result exceeds its batch allocation; request this item separately');
+  }
+}
+
 type Git = Pick<ReturnType<typeof createEnterpriseGitResources>, 'resolveContext' | 'listContext' | 'readContextFile'>;
 
 interface TaskContextInput {
@@ -101,6 +111,20 @@ export async function useTaskContext(input: TaskContextInput): Promise<TaskConte
       throw error;
     }
   }
+  const readPage = async (page: TaskContextPageRequest, maxChars: number) => {
+    try {
+      return await readContextPage(input, page, context, assertBound, maxChars);
+    } catch (error) {
+      if (page.operation !== 'read' || !(error instanceof TaskDependencyError) || error instanceof BatchAllocationError
+        || !['INVALID_CONTEXT_FILE', 'DEPENDENCY_TOO_LARGE'].includes(error.code)) throw error;
+      await assertBound();
+      try { validateRuntimeDependencyFiles([page.path]); } catch { throw error; }
+      // Input data stays separate from shell syntax, including paths with spaces.
+      const payload = JSON.stringify({ source: context.source, files: [page.path] });
+      throw new TaskDependencyError(error.code,
+        `${error.message}. If the application needs this file at runtime, send this UTF-8 JSON on stdin to ${acquireRuntimeCommand}. Use the returned root with the selected paths.\n${payload}`);
+    }
+  };
   if (request.operation === 'batch') {
     if (!Array.isArray(request.items) || !request.items.length || request.items.length > MAX_BATCH_ITEMS
       || request.items.some(item => !item || !['list', 'read'].includes(item.operation) || 'id' in item)) {
@@ -112,11 +136,9 @@ export async function useTaskContext(input: TaskContextInput): Promise<TaskConte
     for (const item of request.items) {
       await assertBound();
       try {
-        const page = await readContextPage(input, item, context, assertBound, maxChars);
+        const page = await readPage(item, maxChars);
         const result = { ...page, path: item.path ?? '' };
-        if (Buffer.byteLength(JSON.stringify(result)) > maxItemBytes) {
-          throw new TaskDependencyError('DEPENDENCY_TOO_LARGE', 'This result exceeds its batch allocation; request this item separately');
-        }
+        if (Buffer.byteLength(JSON.stringify(result)) > maxItemBytes) throw new BatchAllocationError();
         results.push(result);
       } catch (error) {
         // Unavailable paths and malformed slices are local to an item. Identity,
@@ -130,7 +152,7 @@ export async function useTaskContext(input: TaskContextInput): Promise<TaskConte
     await assertBound();
     return { operation: 'batch', context, results };
   }
-  const result = await readContextPage(input, request, context, assertBound, MAX_RESPONSE_CHARS);
+  const result = await readPage(request, MAX_RESPONSE_CHARS);
   await assertBound();
   return { ...result, context };
 }
@@ -172,7 +194,7 @@ async function readContextPage(
     const temporary = path.join(root, '.prepare-' + randomUUID());
     try {
       const downloaded = await input.git.readContextFile(context.source, file, signal);
-      if (downloaded.length > MAX_CONTEXT_BYTES) throw new TaskDependencyError('DEPENDENCY_TOO_LARGE', 'Context files must be at most 4 MiB; acquire runtime assets as runtime dependencies');
+      if (downloaded.length > MAX_CONTEXT_BYTES) throw new TaskDependencyError('DEPENDENCY_TOO_LARGE', 'Context files must be at most 4 MiB');
       await assertBound();
       await writeFile(temporary, JSON.stringify({ path: file, bytes: downloaded.toString('base64'), sha256: hash(downloaded) }), { flag: 'wx', mode: 0o600 });
       await rename(temporary, cacheFile);
@@ -181,7 +203,7 @@ async function readContextPage(
   });
   let text: string;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-  catch { throw new TaskDependencyError('INVALID_CONTEXT_FILE', 'Context reads support UTF-8 text; use runtime dependencies for binary assets'); }
+  catch { throw new TaskDependencyError('INVALID_CONTEXT_FILE', 'Context reads support UTF-8 text'); }
   if (text.includes('\0')) throw new TaskDependencyError('INVALID_CONTEXT_FILE', 'Binary context files cannot be read as text');
   const lines = text.split('\n');
   const start = Math.min(startLine - 1, lines.length);
@@ -195,7 +217,8 @@ async function readContextPage(
     end++;
   }
   if (end === start && start < lines.length) {
-    throw new TaskDependencyError('DEPENDENCY_TOO_LARGE', 'A context line exceeds the text read limit; read it separately if using a batch');
+    if (lines[start]!.length <= MAX_RESPONSE_CHARS) throw new BatchAllocationError();
+    throw new TaskDependencyError('DEPENDENCY_TOO_LARGE', 'A context line exceeds the text read limit');
   }
   const content = lines.slice(start, end).join('\n');
   return { operation: 'read', path: file, content, sha256: hash(bytes), startLine,
@@ -212,5 +235,5 @@ Send UTF-8 JSON to \`"$OD_NODE_BIN" "$OD_BIN" files context "$OD_PROJECT_ID" --p
 - For a Skill distributed through a release manifest and ZIP, acquire the declared repository/ref, read its channel index, then request {"operation":"release-pack","path":"<published manifest path>"}. The files context CLI supplies the active run ID. Use the returned task-relative manifestPath with the Skill's offline installer (--latest-file when supported), with its extraction cache inside the task process directory. Preserve its version, hash and receipt checks. On failure ask for an official offline pack via a file question. Never substitute another task's files, visual theme or gate expectations.
 - Read: {"operation":"read","id":"<context.id>","path":"<repository-relative file>","startLine":1,"lineCount":80}. Read another small range for more; lineCount must be between 1 and 400. Read referenced files through this same tool, not native filesystem paths.
 When the task has one context source, omit id in list/read requests. Never abbreviate an id with ellipses. Acquiring or reusing the selected Skill's declared reference source is part of the already-authorized generation; do not ask the user to approve it again.
-Context is generation-only text, cached by the platform outside business files. It has no local filesystem root and must not be linked from generated pages. Runtime libraries/fonts/images still use acquire-dependency with an explicit runtime file set. If context access fails, report the exact error; do not switch to local Git credentials or broad directory permissions.`;
+For files the running application needs (e.g. a minified library, font, or image), send UTF-8 JSON to \`${acquireRuntimeCommand}\`. Set source to the acquired context.source object including its pinned revision, and files to the list of repository-relative runtime paths. Group the needed files from that revision in one request and reference the returned root plus their paths. Generation-only reference text stays in the platform cache; use list/read and their cursors. If context access fails, report the exact error; do not switch to local Git credentials or broad directory permissions.`;
 }

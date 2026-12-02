@@ -7,7 +7,6 @@ type OpenCodeEvent = { type: string; properties: Record<string, unknown> };
 interface TaskFacts {
   taskDirectory: string;
   currentUserRequest: string;
-  representativePageRequired?: boolean;
   processContext?: string;
   staticOrigins?: readonly string[];
   hostInstructions?: string;
@@ -200,7 +199,7 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
       'experimental.session.compacting': (_input: unknown, output: { context: string[] }) => {
         if (facts) {
           const { hostInstructions, ...taskFacts } = facts;
-          output.context.push(`Preserve the task, explicit user choices and unresolved decisions. Only carry forward knowledge sources selected for this task. If acceptance checks have already run, retain their target, applicable rule, observed result and any remaining checks so unchanged work can reuse that evidence.\n${JSON.stringify(taskFacts)}`);
+          output.context.push(`Preserve the task, explicit user choices and unresolved decisions. Only carry forward knowledge sources selected for this task.\n${JSON.stringify(taskFacts)}`);
         }
         if (checkpointName && originalRequest) output.context.push(`Keep these original user requirements in the handoff: ${JSON.stringify(originalRequest)}. Checkpoint entries and crop order describe working progress. Preserve the requested output format and any source fields the final answer must cover.`);
       },

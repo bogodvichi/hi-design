@@ -193,9 +193,7 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   }
   expect(preview).toContain('{port}');
   expect(preview).toContain('start --config-file');
-  expect(preview).toContain('再实现同模板的其它页面');
-  expect(preview).toContain('操作主控件并观察结果');
-  expect(build).not.toContain('再实现同模板的其它页面');
+  expect(preview).toContain('用返回的状态和 URL 验证页面');
   expect(build).toContain('file://');
   for (const instructions of [build,
     developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' }),
@@ -214,8 +212,8 @@ it('loads managed preview and build instructions only for the requested action',
   expect(hint).toContain('prompt-build');
   expect(hint).toContain('--task "task" --conversation "conv"');
   expect(hint).toContain('use them directly');
-  expect(hint).toContain('before building sibling pages');
-  expect(hint).toContain('applicable mandatory Skill checks');
+  expect(hint).toContain('inspect that browser observation for rendering failures');
+  expect(hint).not.toContain('before building sibling pages');
   expect(hint).not.toContain('begin-build');
   expect(hint).not.toContain('sandbox="allow-scripts allow-downloads"');
 });
