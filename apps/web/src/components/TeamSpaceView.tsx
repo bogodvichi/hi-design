@@ -243,7 +243,8 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   // React class and action label in step when the user leaves fullscreen.
   useEffect(() => {
     const onFullscreenChange = () => {
-      setDeliverablesFullscreen(document.fullscreenElement === deliverablesPanelRef.current);
+      const panel = deliverablesPanelRef.current;
+      setDeliverablesFullscreen(panel !== null && document.fullscreenElement === panel);
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);

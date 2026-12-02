@@ -187,6 +187,25 @@ describe('team space tab navigation', () => {
     expect(screen.getByRole('tab', { name: 'Deliverables preview' }).getAttribute('aria-selected')).toBe('true');
   });
 
+  it('opens deliverables in normal view after native fullscreen exits while on the library tab', async () => {
+    window.history.replaceState(null, '', '/team/team-1/library');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    await screen.findByTestId('workspace-library-panel');
+
+    // A browser fullscreen exit is reported to the document with no active element.
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+    try {
+      fireEvent(document, new Event('fullscreenchange'));
+      fireEvent.click(screen.getByRole('tab', { name: 'Deliverables preview' }));
+      await screen.findByRole('button', { name: 'New reference' });
+
+      expect(screen.queryByRole('button', { name: 'Exit fullscreen' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Fullscreen' })).toBeVisible();
+    } finally {
+      Reflect.deleteProperty(document, 'fullscreenElement');
+    }
+  });
+
   it('shows tab-specific header actions for managers', async () => {
     window.history.replaceState(null, '', '/team/team-1');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
