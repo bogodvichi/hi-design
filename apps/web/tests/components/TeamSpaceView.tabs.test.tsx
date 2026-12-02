@@ -226,6 +226,21 @@ describe('team space tab navigation', () => {
     expect(Array.from(controls.querySelectorAll('button, [role="separator"]'), element =>
       element.getAttribute('aria-label') ?? element.getAttribute('role'),
     )).toEqual(['Open comments', 'Start review', 'Share', 'separator', 'Fullscreen']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fullscreen' }));
+    const exit = screen.getByRole('button', { name: 'Exit fullscreen' });
+    expect(Array.from(exit.parentElement!.querySelectorAll('button, [role="separator"]'), element =>
+      element.getAttribute('aria-label') ?? element.getAttribute('role'),
+    )).toEqual(['Open comments', 'Start review', 'Share', 'separator', 'Exit fullscreen']);
+
+    const surface = screen.getByTestId('workspace-overview-panel').parentElement!;
+    const reviewTrigger = within(surface).getByRole('button', { name: 'Start review' });
+    fireEvent.click(reviewTrigger);
+    expect(await within(surface).findByRole('dialog', { name: '发起评审' })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '发起评审' })).toBeNull();
+    expect(exit).toBeInTheDocument();
+    await waitFor(() => expect(reviewTrigger).toHaveFocus());
   });
 
   it('keeps the guest share action disabled and explains the minimum role without making a request', async () => {

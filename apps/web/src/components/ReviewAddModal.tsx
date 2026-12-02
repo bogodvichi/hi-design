@@ -187,6 +187,7 @@ interface ReviewFormProps {
   entryFile?: string | null;
   workspaceContext?: WorkspaceCollabContext | null;
   overviewWorkspaceId?: string;
+  portalHost?: HTMLElement | null;
 }
 
 export function ReviewAddModal({
@@ -196,6 +197,7 @@ export function ReviewAddModal({
   entryFile,
   workspaceContext,
   overviewWorkspaceId,
+  portalHost,
 }: ReviewFormProps) {
   const [mode, setMode] = useState<ReviewMode>('create');
   // 是否存在可更新的评审单（oneByReviewId 的 data !== null）。
@@ -1936,7 +1938,7 @@ export function ReviewAddModal({
        )}
      </div>
    </div>,
-  document.body,
+  portalHost ?? document.body,
  );
 }
 
