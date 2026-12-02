@@ -51,6 +51,7 @@
 .fileName:hover:not(.folderName):not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
 .folderName { text-decoration: none; }
 .pinned { flex: 0 0 auto; padding: 2px 6px; border-radius: 4px; background: var(--bg-subtle); color: var(--text-faint); font-size: 11px; }
+.referenceIcon { display: inline-flex; flex-shrink: 0; color: var(--text-muted); }
 .folderToggle, .treeSpacer { flex: 0 0 18px; width: 18px; height: 24px; }
 .folderToggle { display: grid; place-items: center; border: 0; padding: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; }
 .folderToggle:hover:not(:disabled) { background: var(--bg-subtle); }

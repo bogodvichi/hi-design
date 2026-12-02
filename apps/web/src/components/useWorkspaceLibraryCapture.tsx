@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { getStoredUsername } from '../auth/auth';
-import { projectRawUrl } from '../providers/registry';
-import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { useT } from '../i18n';
 import { notifyToast } from './toast-context';
 import { WorkspaceLibraryDialog, type LibraryAction } from './WorkspaceLibraryDialogs';
 import { loadWorkspaceLibrary, saveWorkspaceLibrary } from './workspace-library-api';
-import { LIBRARY_MAX_BYTES, readLibrarySession, writeLibrarySession, type WorkspaceLibraryItem } from './workspace-library-model';
+import { readLibrarySession, writeLibrarySession, type WorkspaceLibraryItem } from './workspace-library-model';
 
 /** Project-task shortcuts share the library's dialogs and account-scoped UI cache. */
 export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | null, source?: { taskId: string; conversationId: string }) {
@@ -41,27 +39,9 @@ export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | nul
     controller.current = request;
     setImporting(true);
     try {
-      const headers = workspaceProjectHeaders(context);
-      const [files, items] = await Promise.all([
-        Promise.all(names.map(async name => {
-          // The library stores one file per material, so bundle task-local HTML dependencies before upload.
-          const response = /\.html?$/i.test(name)
-            ? await fetch(`/api/projects/${encodeURIComponent(taskId)}/export/html`, {
-                method: 'POST',
-                headers: { ...headers, 'content-type': 'application/json' },
-                body: JSON.stringify({ fileName: name }),
-                signal: request.signal,
-              })
-            : await fetch(projectRawUrl(taskId, name, context), { headers, signal: request.signal });
-          if (!response.ok) throw new Error();
-          const blob = await response.blob();
-          return new File([blob], name.split('/').pop() || name, { type: blob.type });
-        })),
-        loadWorkspaceLibrary(context.workspaceId, '', request.signal),
-      ]);
+      const items = await loadWorkspaceLibrary(context.workspaceId, '', request.signal);
       if (request.signal.aborted || currentScope.current !== scope) return;
-      if (files.reduce((total, file) => total + file.size, 0) > LIBRARY_MAX_BYTES) { report(t('workspaceLibrary.issue.sizeLimit')); return; }
-      setCapture({ scope, action: { kind: 'upload', files }, library: { items, signal: request.signal } });
+      setCapture({ scope, action: { kind: 'capture', taskId, paths: names }, library: { items, signal: request.signal } });
     } catch {
       if (!request.signal.aborted && currentScope.current === scope) report(t('workspaceLibrary.requestFailed'));
       request.abort();

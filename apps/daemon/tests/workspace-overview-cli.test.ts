@@ -44,8 +44,9 @@ it.each([
 
     await runWorkspaceOverviewCli(['review', '--workspace', 'test', '--prompt-file', file, '--json'], async () => 'http://daemon');
 
-    expect(fetcher).toHaveBeenCalledExactlyOnceWith('http://daemon/api/hik/uedro/workspaces/test/overview-review', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...input, reviewType }),
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('http://daemon/api/hik/uedro/reviewAddition', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...input, overviewWorkspaceId: 'test', reviewType }),
     });
     expect(output).toHaveBeenCalledWith(JSON.stringify(data, null, 2));
   } finally {
@@ -60,4 +61,25 @@ it('documents how to choose a review type, including the interaction default and
   expect(output).toHaveBeenCalledWith(expect.stringContaining('"1" Interaction (default if omitted)'));
   expect(output).toHaveBeenCalledWith(expect.stringContaining('set "reviewType": "12"'));
   expect(resolveBase).not.toHaveBeenCalled();
+});
+
+it('replaces a selected review using the update method and preserves the retry ID', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'overview-cli-test-'));
+  try {
+    const file = join(directory, 'update.json');
+    const input = { requestId: 'same-update', reviewId: 'existing', reviewType: '12' };
+    await writeFile(file, JSON.stringify(input));
+    const data = { reviewId: 'existing', manuscriptId: 'new-version' };
+    const fetcher = vi.fn(async () => Response.json({ data }));
+    vi.stubGlobal('fetch', fetcher);
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runWorkspaceOverviewCli(['review-update', '--workspace', 'test', '--prompt-file', file, '--json'], async () => 'http://daemon');
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('http://daemon/api/hik/uedro/reUploadConfirm', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...input, overviewWorkspaceId: 'test' }),
+    });
+    expect(output).toHaveBeenCalledWith(JSON.stringify(data, null, 2));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

@@ -1097,7 +1097,7 @@ function printRootHelp() {
   od [--port <n>] [--host <addr>] [--no-open]
       Start the local daemon and open the web UI.
 
-  od project-overview <list|sources|save|preview|review|share <create|get|revoke>> --workspace <id> [--json]
+  od project-overview <list|sources|save|preview|review|review-update|share <create|get|revoke>> --workspace <id> [--json]
   od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|attach-preview|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]
   od dev-tools run-logged [--json] -- <executable> [args...]
   od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
@@ -8662,6 +8662,8 @@ async function runFiles(args) {
   od files preview <taskId> <relpath>          Resolve an authorized preview URL and application transport.
   od files preview-vue <projectId> <entry.html> [--build]
                                                Compile a Vue preview. Use --json to include source mappings.
+  od files prepare-page <taskId> --prompt-file <path|-> [--json]
+                                               Resolve the source-backed editor for a file or registered preview.
   od files write  <projectId> <relpath> [< stdin]
                                                Write content from stdin.
   od files patch  <projectId> <relpath> --prompt-file <path|->
@@ -8797,6 +8799,25 @@ Common options:
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
       const files = Array.isArray(data?.files) ? data.files : [];
       for (const f of files) console.log(`${f.size}\t${f.name ?? f.path}`);
+      return;
+    }
+    case 'prepare-page': {
+      const [taskId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || typeof flags['prompt-file'] !== 'string') {
+        console.error('Usage: od files prepare-page <taskId> --prompt-file <path|-> [--json]');
+        process.exit(2);
+      }
+      const request: import('@open-design/contracts').PagePilotPreparationRequest = safeReadJsonFile(flags['prompt-file']);
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/page-pilot/prepare`, {
+        method: 'POST',
+        headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) },
+        body: JSON.stringify(request),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'page-editor-unavailable');
+      const result: import('@open-design/contracts').PagePilotPreparationResponse = await response.json();
+      const output = flags.json ? JSON.stringify(result, null, 2)
+        : result.kind === 'ready' ? result.document.fileName : result.kind === 'choose-entry' ? result.entries.join('\n') : 'No editable source mapping';
+      await new Promise<void>((resolve, reject) => process.stdout.write(output + '\n', error => error ? reject(error) : resolve()));
       return;
     }
     case 'preview-vue': {

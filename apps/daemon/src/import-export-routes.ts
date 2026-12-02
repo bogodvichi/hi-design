@@ -1564,12 +1564,13 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
     try {
       const root = typeof req.query?.root === 'string' ? req.query.root : '';
       const format = req.query?.format;
-      if (format !== undefined && format !== 'html-review') {
+      const reviewFormat = format === 'html-review' || format === 'interaction-review' ? format : undefined;
+      if (format !== undefined && !reviewFormat) {
         return sendApiError(res, 400, 'BAD_REQUEST', 'unsupported project archive format');
       }
       const entryFile = typeof req.query?.entryFile === 'string' ? req.query.entryFile : '';
-      if (entryFile && format !== 'html-review') {
-        return sendApiError(res, 400, 'BAD_REQUEST', 'entryFile requires html-review format');
+      if (entryFile && !reviewFormat) {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'entryFile requires a review archive format');
       }
       if (!await authorizeExportRead(req, res, { allowNavigationQuery: true })) return;
       const project = getProject(db, req.params.id);
@@ -1578,7 +1579,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
         req.params.id,
         root,
         project?.metadata,
-        { ...(format === 'html-review' ? { format, entryFile } : {}),
+        { ...(reviewFormat ? { format: reviewFormat, entryFile } : {}),
           allowApplicationBuild: await enforceLocalProjectDataPlaneRequest({ req,
             projectId: req.params.id, options: { mode: 'write', capability: 'writeFiles' }, db,
             getWorkspaceProject: ctx.projectStore.getWorkspaceProject, getWorkspaceProjectByProjectId }),

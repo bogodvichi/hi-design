@@ -2070,6 +2070,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designSystemPicker.previewFrameTitle': string;
   'designSystemPicker.fullscreenFrameTitle': string;
   'recentProjects.title': string;
+  'recentProjects.loadUnavailable': string;
+  'recentProjects.retryLoad': string;
   'recentProjects.viewAll': string;
   'recentProjects.empty': string;
   'recentProjects.ownerAll': string;
@@ -3588,6 +3590,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.comments.sentToast': string;
   'chat.comments.edit': string;
   'chat.comments.select': string;
+  'chat.comments.batchActions': string;
+  'chat.comments.exitBatch': string;
   'chat.comments.selectAll': string;
   'chat.comments.deselect': string;
   'chat.comments.nSelected': string;
@@ -5796,12 +5800,14 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.runtimePreviewUnavailable': string;
   "workspaceOverview.reviewArchive": string;
   'workspaceOverview.reviewPreparing': string;
+  'workspaceOverview.reviewUpdateSuccess': string;
+  'workspaceOverview.reviewEmpty': string;
+  'workspaceOverview.reviewSourceEmpty': string;
+  'workspaceOverview.reviewUpdatePending': string;
   'workspaceOverview.reviewDownloadHint': string;
   'workspaceOverview.adminRequired': string;
   'workspaceOverview.memberRequired': string;
   'workspaceOverview.shareTitle': string;
-  'workspaceOverview.shareGenerate': string;
-  'workspaceOverview.shareRegenerate': string;
   'workspaceOverview.shareHint': string;
   'workspaceOverview.shareLoadFailed': string;
   'workspaceOverview.revokeShare': string;
@@ -5886,6 +5892,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 
   // Project-level material library (frontend preview).
   'workspaceLibrary.saveToLibrary': string;
+  'workspaceLibrary.taskFileReference': string;
+  'workspaceLibrary.taskFileUnavailable': string;
   'workspaceLibrary.upload': string;
   'workspaceLibrary.revision': string;
   'workspaceLibrary.revisionSaved': string;

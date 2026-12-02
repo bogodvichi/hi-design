@@ -52,6 +52,7 @@ import {
   type CollabContextValue,
 } from '../../src/collab/collab-context';
 import { IframeKeepAliveProvider } from '../../src/components/IframeKeepAlivePool';
+import { TaskPreviewTabContext } from '../../src/components/TaskPreviewTabContext';
 import * as publishedReadonlyPreview from '../../src/components/published-readonly-preview';
 import { navigate } from '../../src/router';
 
@@ -4328,6 +4329,42 @@ describe('FileWorkspace add-module menu', () => {
     expect(onTabsStateChange).toHaveBeenLastCalledWith({
       tabs: [],
       active: '__design_files__',
+    });
+  });
+
+  it('opens the new-tab page list and switches between previewable HTML files', async () => {
+    const projectId = 'project-new-tab-page-list';
+    const files = [
+      workspaceFile('home.html'),
+      workspaceFile('detail.html'),
+      { ...workspaceFile('folder.html'), type: 'dir' as const },
+    ];
+    const preview = { taskId: projectId, initialFile: 'home.html', initialSlide: null, close: vi.fn() };
+    mockedFetchProjectFileText.mockResolvedValue('<html><body>Preview</body></html>');
+    function PreviewWorkspace() {
+      const [tabs, setTabs] = useState<OpenTabsState>({ tabs: ['home.html'], active: 'home.html' });
+      return <FileWorkspace projectId={projectId} projectKind="prototype" files={files} liveArtifacts={[]}
+        onRefreshFiles={vi.fn()} isDeck={false} tabsState={tabs} onTabsStateChange={setTabs} />;
+    }
+    render(
+      <I18nProvider initial="zh-CN">
+        <TaskPreviewTabContext.Provider value={preview}>
+          <PreviewWorkspace />
+        </TaskPreviewTabContext.Provider>
+      </I18nProvider>,
+    );
+
+    const overlay = (await screen.findByTestId('present-exit')).closest<HTMLElement>('[role="dialog"]')!;
+    const presentation = within(overlay);
+    fireEvent.click(await presentation.findByRole('button', { name: '展开菜单' }));
+    const pages = presentation.getByRole('complementary', { name: '页面列表' });
+    expect(within(pages).queryByRole('button', { name: 'folder.html' })).toBeNull();
+    expect(within(pages).getByRole('button', { name: 'home.html' })).toHaveAttribute('aria-current', 'page');
+    fireEvent.click(within(pages).getByRole('button', { name: 'detail.html' }));
+    await waitFor(() => {
+      const currentOverlay = screen.getByTestId('present-exit').closest<HTMLElement>('[role="dialog"]')!;
+      const activePages = within(currentOverlay).getByRole('complementary', { name: '页面列表' });
+      expect(within(activePages).getByRole('button', { name: 'detail.html' })).toHaveAttribute('aria-current', 'page');
     });
   });
 

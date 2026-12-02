@@ -84,7 +84,7 @@ describe('project overview frontend', () => {
     const dialog = within(screen.getByRole('dialog'));
     await waitFor(() => expect(dialog.queryByRole('status')).toBeNull());
     expect(dialog.queryByText('Generate a link to share this overview.')).toBeNull();
-    fireEvent.click(dialog.getByRole('button', { name: en['workspaceOverview.shareGenerate'] }));
+    fireEvent.click(dialog.getByRole('button', { name: en['share.generateLink'] }));
 
     const preview = await dialog.findByRole('link', { name: 'Open preview' });
     const revoke = dialog.getByRole('button', { name: 'Revoke link' });
@@ -852,6 +852,58 @@ describe('connected project overview', () => {
     expect(toolbar.getByRole('button', { name: 'Open comments (4)' }).textContent).toBe('4');
   });
 
+  it('keeps comments closed when returning to a retained fullscreen preview', async () => {
+    const context = workspaceContextFixture({ workspaceId: 'overview-live', workspaceMemberId: 'overview-member' });
+    const details = { ...item, id: 'details', name: 'Details', sourceId: 'details-source' };
+    const detailsSource = { ...source, id: details.sourceId, name: 'details.html', path: 'pages/details.html' };
+    const html = '<html><body><h1>Home</h1></body></html>';
+    vi.mocked(fetch).mockImplementation(async input => {
+      const pathname = new URL(String(input), window.location.origin).pathname;
+      if (pathname === url) return Response.json({
+        items: [item, details], revision: 1, role: 'member', canEdit: false, folderSequence: 0,
+        sources: [{ ...source, publishedVersion: 3 }, detailsSource],
+      });
+      if (pathname === '/api/projects/task') return Response.json({ project: { id: 'task', name: source.conversation } });
+      if (pathname === '/api/projects/task/conversations') return Response.json({ conversations: [{ id: 'local-conversation' }] });
+      if (pathname === '/api/projects/task/files') return Response.json({
+        files: [{ name: source.path, kind: 'html', mime: 'text/html', size: html.length, mtime: source.updatedAt }],
+      });
+      if (pathname === '/api/projects/task/preview-url') return Response.json({
+        url: '/api/projects/task/preview/fullscreen-comment-scope/pages/index.html', file: source.path,
+        iframeSandbox: 'allow-scripts', expiresAt: Date.now() + 60_000,
+        publishedEntryRevision: { mtime: source.updatedAt, size: html.length }, publishedSource: html,
+      });
+      if (pathname.endsWith('/comments')) return Response.json({ comments: [] });
+      if (pathname.endsWith('.html')) return new Response(html);
+      return new Response(null, { status: 404 });
+    });
+
+    const header = document.createElement('header');
+    header.setAttribute('data-preview-header', '');
+    const actions = header.appendChild(document.createElement('div'));
+    render(<I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId={context.workspaceId} workspaceContext={context}
+      fullscreen commentActionsTarget={actions} /></I18nProvider>);
+    const toolbar = within(actions);
+    fireEvent.load(await screen.findByTitle('index.html'));
+    const initialToggle = toolbar.getByRole('button', { name: 'Open comments' });
+    const initialClassName = initialToggle.className;
+    fireEvent.click(initialToggle);
+    await screen.findByTestId('comment-side-panel');
+    expect(toolbar.getByRole('button', { name: 'Close comments' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(toolbar.getByRole('button', { name: 'Close comments' }));
+
+    select('Details');
+    expect(toolbar.getByRole('button', { name: 'Open comments' })).toHaveAttribute('aria-pressed', 'false');
+    select('Home page');
+    const returnedToggle = toolbar.getByRole('button', { name: 'Open comments' });
+    expect(returnedToggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('comment-side-panel')).toBeNull();
+    expect(returnedToggle.className).toBe(initialClassName);
+
+    fireEvent.click(returnedToggle);
+    expect(await screen.findByTestId('comment-side-panel')).toBeVisible();
+  });
+
   it('loads source content, uses the referenced file base, and persists a rename across remount', async () => {
     let items = [item];
     let revision = 1;
@@ -923,6 +975,32 @@ describe('connected project overview', () => {
     expect(screen.queryByRole('treeitem', { name: 'original project' })).toBeNull();
     expect(screen.queryByTitle('index.html')).toBeNull();
     await expectOverview('other account', url);
+  });
+
+  it('shows the stored task thumbnail in the replace deliverable dialog', async () => {
+    const coverDigest = 'a'.repeat(64);
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (input === url) return Response.json({ items: [item], revision: 1, role: 'admin', canEdit: true, folderSequence: 0, sources: [source] });
+      if (input === `${url}/sources`) return Response.json({ nodes: [
+        { id: 'task', name: 'Homepage task', kind: 'conversation', parentId: null, coverDigest },
+        { id: 'notes', name: 'Notes task', kind: 'conversation', parentId: null, coverDigest: null },
+      ] });
+      if (input === `${url}/sources/task`) return Response.json({ sources: [source] });
+      if (input === `${url}/references/ref/content/pages/index.html`) return new Response('<main>Homepage</main>');
+      throw new Error(String(input));
+    });
+
+    render(connected());
+    await screen.findByRole('treeitem', { name: 'Home page' });
+    menu('Home page', 'Replace deliverable');
+    await screen.findByRole('radio', { name: /index.html/ });
+    const tree = within(screen.getByRole('tree', { name: 'Project folders and tasks' }));
+    const task = tree.getByRole('treeitem', { name: 'Homepage task' });
+    const cover = task.querySelector('img');
+    expect(cover?.getAttribute('src')).toBe(`/api/hdw/api/community/cover/${coverDigest}?variant=thumbnail`);
+    expect(tree.getByRole('treeitem', { name: 'Notes task' }).querySelector('img')).toBeNull();
+    fireEvent.error(cover!);
+    expect(task.querySelector('img')).toBeNull();
   });
 
   it('previews a newly linked HTML file after the reference is saved', async () => {

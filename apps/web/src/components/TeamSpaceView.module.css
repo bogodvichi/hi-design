@@ -197,13 +197,18 @@
   gap: 8px;
 }
 
-.overviewView .typeTabsActions [aria-disabled="true"] { opacity: 0.5; }
+.overviewView .typeTabsActions [aria-disabled="true"],
+.deliverablesSurface [data-preview-header] [aria-disabled="true"] { opacity: 0.5; }
 
 .overviewActionDivider {
   flex-shrink: 0;
   width: 1px;
   height: 16px;
   background: var(--border);
+}
+
+.deliverablesSurface [data-preview-header] .overviewActionDivider {
+  background: rgb(255 255 255 / 20%);
 }
 
 .deliverablesSurface {

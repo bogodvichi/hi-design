@@ -12,7 +12,9 @@ import { followOverviewEntry, registerWorkspaceOverviewRoutes, resolveWorkspaceO
 
 const require = createRequire(import.meta.url);
 const blobs = require('../../../../app/utils/blob-store.js');
+const CommunityController = require('../../../../app/controller/api/community.js');
 const ShareLinkController = require('../../../../app/controller/api/share_link.js');
+const sharp = require('sharp');
 
 const file = (path: string, digest: string) => ({ path, digest, size: 1 });
 const folder = (id: string, name: string, parentId: string | null = null) => ({ id, name, parentId, kind: 'folder' });
@@ -38,7 +40,7 @@ test('overview and its public link resolve the latest directory and references, 
   const root = await mkdtemp(join(tmpdir(), 'hidesign-overview-test-'));
   try {
     blobs.init(root);
-    const digest = async (value: string) => {
+    const digest = async (value: string | Buffer) => {
       const bytes = Buffer.from(value);
       const key = createHash('sha256').update(bytes).digest('hex');
       await blobs.writeBlob(key, bytes);
@@ -58,6 +60,8 @@ test('overview and its public link resolve the latest directory and references, 
     }));
     const notes = await digest('Notes from another task');
     const notesManifest = await digest(JSON.stringify({ entries: [file('notes.txt', notes)] }));
+    const cover = await sharp({ create: { width: 240, height: 160, channels: 3, background: '#008060' } }).png().toBuffer();
+    const coverDigest = await digest(cover);
     const share = { id: randomUUID(), token: 'public-link', workspace_id: 'workspace', project_id: null };
     const rows: Record<string, any[]> = {
       resources: [],
@@ -65,7 +69,7 @@ test('overview and its public link resolve the latest directory and references, 
       workspaces: [{ workspace_id: 'workspace', workspace_name: '<Workspace>' }],
       'team_projects as t': [
         { 't.workspace_id': 'workspace', 'r.kind': 'project', 'r.deleted_at': null,
-          't.resource_id': 'resource', 't.project_id': 'task', resource_id: 'resource', project_id: 'task', display_name: 'Task', owner_member_id: 'admin' },
+          't.resource_id': 'resource', 't.project_id': 'task', resource_id: 'resource', project_id: 'task', display_name: 'Task', owner_member_id: 'admin', cover_digest: coverDigest },
         { 't.workspace_id': 'workspace', 'r.kind': 'project', 'r.deleted_at': null,
           't.resource_id': 'notes', 't.project_id': 'notes-task', resource_id: 'notes', project_id: 'notes-task' },
       ],
@@ -128,6 +132,28 @@ test('overview and its public link resolve the latest directory and references, 
       await instance[action]();
       return { ...ctx, headers };
     }
+    assert.deepEqual((await call('GET', '/review-binding')).body, { uedroReviewId: null });
+    const firstBinding = { uedroReviewId: 'review-older', submittedAt: 1000 };
+    assert.equal((await call('PUT', '/review-binding', {}, firstBinding)).status, 204);
+    assert.equal((await call('GET')).body.revision, 0);
+    const catalog = await call('GET', '/sources');
+    assert.deepEqual(catalog.body.nodes.map(({ id, coverDigest }: { id: string; coverDigest: string | null }) => [id, coverDigest]), [
+      ['task', coverDigest], ['notes-task', null],
+    ]);
+    const download = Object.create(CommunityController.prototype);
+    const coverHeaders = new Map<string, string>();
+    download.ctx = { params: { digest: catalog.body.nodes[0].coverDigest }, query: { variant: 'thumbnail' },
+      set(key: string, value: string) { coverHeaders.set(key, value); },
+      logger: { error(_message: string, error: unknown) { throw error; } } };
+    await download.downloadCover();
+    assert.equal(coverHeaders.get('content-type'), 'image/webp');
+    const thumbnail = await sharp(download.ctx.body).metadata();
+    assert.deepEqual([thumbnail.format, thumbnail.width, thumbnail.height], ['webp', 120, 80]);
+    assert.ok(download.ctx.body.length < cover.length);
+    delete download.ctx.query.variant;
+    await download.downloadCover();
+    assert.equal(coverHeaders.get('content-type'), 'image/png');
+    assert.deepEqual(download.ctx.body, cover);
     const list = await call('GET', '/sources/:taskId', { taskId: 'task' });
     const selection = list.body.sources.find((entry: any) => entry.path === 'pages/index.html');
     const notesList = await call('GET', '/sources/:taskId', { taskId: 'notes-task' });
@@ -141,6 +167,12 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal(saved.body.sources[0].publishedVersion, 1);
     assert.equal((await call('PUT', '', {}, body)).body.revision, 1);
     assert.equal((await call('PUT', '', {}, { ...body, requestId: randomUUID() })).body.error, 'REVISION_CONFLICT');
+    assert.deepEqual((await call('GET', '/review-binding')).body, { uedroReviewId: 'review-older' });
+    assert.equal((await call('PUT', '/review-binding', {}, { uedroReviewId: 'review-new', submittedAt: 2000 })).status, 204);
+    assert.equal((await call('PUT', '/review-binding', {}, firstBinding)).status, 204);
+    assert.deepEqual((await call('GET', '/review-binding')).body, { uedroReviewId: 'review-new' });
+    assert.deepEqual((await call('GET', '/review-binding', { workspaceId: 'another-workspace' })).body, { uedroReviewId: null });
+    assert.equal((await call('GET')).body.revision, 1);
 
     const shared = await shareRequest('view');
     assert.match(shared.body, /\\u003cWorkspace\\u003e/);

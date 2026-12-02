@@ -1,9 +1,13 @@
-﻿import type { Express } from 'express';
+﻿import type { Express, Request, Response } from 'express';
 import multer from 'multer';
-import { isWorkspaceOverviewReviewType, overviewReviewMatchesFile, overviewReviewUsesSingleFile, type UedroUserListRequest } from '@open-design/contracts';
+import {
+  isWorkspaceOverviewReviewType, overviewReviewMatchesFile, overviewReviewUsesSingleFile,
+  UEDRO_CREATE_REVIEW_API_PATH, UEDRO_REPLACE_MANUSCRIPT_API_PATH,
+  type UedroUserListRequest, type WorkspaceOverviewReviewBinding, type WorkspaceOverviewReviewBindingWrite, type WorkspaceOverviewReviewType,
+} from '@open-design/contracts';
 import { HDW_BASE } from '../../../http/hdw.js';
 import { hdwSessionHeaders } from '../../../http/hdw-session.js';
-import { createOverviewReviewSubmitter, OverviewReviewError } from '../../../services/workspace-overview-review.js';
+import { createOverviewReviewSubmitter, createOverviewReviewUpdater, OverviewReviewError } from '../../../services/workspace-overview-review.js';
 import * as https from 'node:https';
 import * as http from 'node:http';
 import { Buffer } from 'node:buffer';
@@ -136,6 +140,84 @@ export function htmlReviewMultipartParts(body: Record<string, unknown>): { name:
 export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoutesDeps): void {
   const { dataDir, sendApiError } = deps;
   const submitOverviewReview = createOverviewReviewSubmitter(dataDir);
+  const updateOverviewReview = createOverviewReviewUpdater(dataDir);
+
+  function overviewReviewAccess(workspaceId: string, reviewType: WorkspaceOverviewReviewType, referenceId?: string) {
+    const session = readSsoConfigFile(dataDir);
+    const headers = hdwSessionHeaders(session);
+    if (!session?.username || !headers['x-hdw-username']) throw new OverviewReviewError(401, '请先登录');
+    const identity = session.username;
+    const target = `${HDW_BASE}/workspaces/${encodeURIComponent(workspaceId)}/overview`;
+    const query = new URLSearchParams({ reviewType });
+    if (referenceId) query.set('referenceId', referenceId);
+
+    function checkIdentity() {
+      if (readSsoConfigFile(dataDir)?.username !== identity) {
+        throw new OverviewReviewError(401, '登录账号已变更，请重新打开评审');
+      }
+    }
+
+    async function overviewRequest(path: string, binding?: WorkspaceOverviewReviewBindingWrite) {
+      checkIdentity();
+      const response = await fetch(`${target}/${path}`, {
+        headers: binding ? { ...headers, 'Content-Type': 'application/json' } : headers,
+        ...(binding ? { method: 'PUT', body: JSON.stringify(binding) } : {}),
+        redirect: 'error', signal: AbortSignal.timeout(path === 'review-binding' ? 15000 : 180000),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: unknown } | null;
+        throw new OverviewReviewError(response.status, typeof body?.error === 'string' ? body.error : '无法读取成果总览');
+      }
+      return response;
+    }
+
+    let cookies: Cookie[] | null = null;
+    async function requireUedroSession() {
+      checkIdentity();
+      cookies ??= await ensureUedroSession(dataDir);
+      if (!cookies || readSsoConfigFile(dataDir)?.username !== identity) {
+        throw new OverviewReviewError(401, '羽点会话已失效，请重新登录');
+      }
+      return cookies;
+    }
+
+    return {
+      identity,
+      requireUedroSession,
+      authorize: async () => { await overviewRequest('review-archive?access=1'); },
+      loadBinding: async (): Promise<WorkspaceOverviewReviewBinding> => {
+        const response = await overviewRequest('review-binding');
+        const body = await response.json() as Partial<WorkspaceOverviewReviewBinding> | null;
+        if (!body || (body.uedroReviewId !== null && typeof body.uedroReviewId !== 'string')) {
+          throw new OverviewReviewError(502, '项目服务未返回评审关联');
+        }
+        return { uedroReviewId: body.uedroReviewId };
+      },
+      saveBinding: async (binding: WorkspaceOverviewReviewBindingWrite) => {
+        try {
+          await overviewRequest('review-binding', binding);
+        } catch {
+          throw new OverviewReviewError(502, '羽点评审已创建，云端关联保存失败，请用原表单重试');
+        }
+      },
+      packageArchive: async () => {
+        const response = await overviewRequest(`review-archive?${query}`);
+        const type = response.headers.get('x-od-review-type');
+        const filename = response.headers.get('x-od-review-filename') ?? 'overview-review.zip';
+        const contentType = response.headers.get('content-type')?.split(';')[0];
+        if (type !== reviewType && !(reviewType === '12' && !type)) {
+          throw new OverviewReviewError(502, '成果总览服务尚未返回所选类型的评审稿');
+        }
+        if (!contentType || !/^overview-[a-z-]+\.[a-z0-9]+$/.test(filename)
+          || (overviewReviewUsesSingleFile(reviewType)
+            ? !overviewReviewMatchesFile(reviewType, filename)
+            : contentType !== 'application/zip' || !filename.endsWith('.zip'))) {
+          throw new OverviewReviewError(502, '成果总览未返回匹配格式的评审稿');
+        }
+        return { bytes: Buffer.from(await response.arrayBuffer()), filename, contentType };
+      },
+    };
+  }
 
   /**
    * POST /api/hik/uedro/reviewList — 查询羽点评审列表。
@@ -415,13 +497,8 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
       return sendApiError(res, 400, 'BAD_REQUEST', 'reviewId is required');
     }
 
-    const upstreamUrl = new URL(UEDRO_REVIEW_ONE_URL);
-    upstreamUrl.searchParams.set('reviewId', reviewId);
-
     try {
-      const result = await rawRequest('GET', upstreamUrl.toString(), uedroCookies, {
-        extraHeaders: uedroHeaders(uedroCookies),
-      });
+      const result = await requestUedroJson(uedroCookies, 'GET', reviewOneUrl(reviewId));
       let upstream: any;
       try {
         upstream = JSON.parse(result.body);
@@ -447,11 +524,7 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
       sendApiError,
       url: UEDRO_SUB_PROCESS_URL,
       label: 'subProcess',
-      buildBody: (body) => ({
-        reviewId: typeof body.reviewId === 'string' ? body.reviewId : '',
-        pageNo: typeof body.pageNo === 'number' ? body.pageNo : 1,
-        pageSize: typeof body.pageSize === 'number' ? body.pageSize : 10000,
-      }),
+      buildBody: subProcessBody,
       requireFields: ['reviewId'],
     });
   });
@@ -563,16 +636,11 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
    const excelJson = typeof req.body?.excelJson === 'string' ? req.body.excelJson : '';
 
     try {
-     const result = await forwardMultipart(
-       UEDRO_MANUSCRIPT_UPLOAD_URL,
-       uedroCookies,
-       [
-         { name: 'file', filename: Buffer.from(file.originalname, 'latin1').toString('utf8'), contentType: file.mimetype || 'application/octet-stream', data: file.buffer },
-         { name: 'excelJson', data: excelJson },
-          ...htmlReviewMultipartParts(req.body ?? {}),
-       ],
-       'upload manuscript',
-     );
+     const result = await uploadReviewManuscript(uedroCookies, {
+       filename: Buffer.from(file.originalname, 'latin1').toString('utf8'),
+       contentType: file.mimetype || 'application/octet-stream',
+       bytes: file.buffer,
+     }, { excelJson, htmlFields: htmlReviewMultipartParts(req.body ?? {}) });
       let upstream: any;
       try {
         upstream = JSON.parse(result.body);
@@ -620,17 +688,11 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
   const excelJson = typeof req.body?.excelJson === 'string' ? req.body.excelJson : '';
 
     try {
-      const result = await forwardMultipart(
-        UEDRO_MANUSCRIPT_REUPLOAD_URL,
-        uedroCookies,
-        [
-          { name: 'file', filename: Buffer.from(file.originalname, 'latin1').toString('utf8'), contentType: file.mimetype || 'application/octet-stream', data: file.buffer },
-          { name: 'manuscriptId', data: manuscriptId },
-          { name: 'excelJson', data: excelJson },
-          ...htmlReviewMultipartParts(req.body ?? {}),
-        ],
-        'reUpload manuscript',
-      );
+      const result = await uploadReviewManuscript(uedroCookies, {
+        filename: Buffer.from(file.originalname, 'latin1').toString('utf8'),
+        contentType: file.mimetype || 'application/octet-stream',
+        bytes: file.buffer,
+      }, { manuscriptId, excelJson, htmlFields: htmlReviewMultipartParts(req.body ?? {}) });
       let upstream: any;
       try {
         upstream = JSON.parse(result.body);
@@ -652,19 +714,20 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
    * - middleManuscriptId：reUpload 响应返回的中间稿件 ID
    * - description：备注，可空
    *
+   * 带 overviewWorkspaceId 时，daemon 从成果总览生成评审稿并完成重新上传和确认。
+   *
    * 上游响应 `{code:'0'}` 视为成功，data 为 null。
    */
-  app.post('/api/hik/uedro/reUploadConfirm', async (req, res) => {
+  app.post(UEDRO_REPLACE_MANUSCRIPT_API_PATH, async (req, res) => {
+    if (Object.hasOwn(req.body ?? {}, 'overviewWorkspaceId')) {
+      return replaceOverviewManuscript(req, res, req.body.overviewWorkspaceId);
+    }
     return postUedroJson(req, res, {
       dataDir,
       sendApiError,
       url: UEDRO_MANUSCRIPT_REUPLOAD_CONFIRM_URL,
       label: 'reUploadConfirm',
-      buildBody: (body) => ({
-        manuscriptId: typeof body.manuscriptId === 'string' ? body.manuscriptId : '',
-        middleManuscriptId: typeof body.middleManuscriptId === 'string' ? body.middleManuscriptId : '',
-        description: typeof body.description === 'string' ? body.description : '',
-      }),
+      buildBody: replaceManuscriptBody,
       requireFields: ['manuscriptId', 'middleManuscriptId'],
     });
   });
@@ -678,9 +741,14 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
    *   reviewModel / projectId / projManager / projName
    * 部门模式（reviewModel=2）前端不发 projectId/projManager/projName。
    *
+   * 带 overviewWorkspaceId 时，daemon 从成果总览生成并上传评审稿，然后创建评审。
+   *
    * 上游响应 `{code:'0'}` 视为成功，data 为新评审 id。
    */
-  app.post('/api/hik/uedro/reviewAddition', async (req, res) => {
+  app.post(UEDRO_CREATE_REVIEW_API_PATH, async (req, res) => {
+    if (Object.hasOwn(req.body ?? {}, 'overviewWorkspaceId')) {
+      return createOverviewReview(req, res, req.body.overviewWorkspaceId);
+    }
     return postUedroJson(req, res, {
       dataDir,
       sendApiError,
@@ -697,13 +765,34 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
   });
 });
 
-  app.post('/api/hik/uedro/workspaces/:workspaceId/overview-review', async (req, res) => {
+  app.get('/api/hik/uedro/workspaces/:workspaceId/overview-review', async (req, res) => {
     const { workspaceId } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(workspaceId)) {
+      return sendApiError(res, 400, 'BAD_REQUEST', '无效的成果总览');
+    }
+    try {
+      res.set('Cache-Control', 'no-store');
+      return res.json(await overviewReviewAccess(workspaceId, '12').loadBinding());
+    } catch (error) {
+      if (error instanceof OverviewReviewError) {
+        return res.status(error.status).json({ ok: false, msg: error.message });
+      }
+      return sendApiError(res, 502, 'BAD_GATEWAY', '读取成果总览评审失败，请重试');
+    }
+  });
+
+  // The workspace write routes remain available to existing clients.
+  app.post('/api/hik/uedro/workspaces/:workspaceId/overview-review', (req, res) =>
+    createOverviewReview(req, res, req.params.workspaceId));
+  app.put('/api/hik/uedro/workspaces/:workspaceId/overview-review', (req, res) =>
+    replaceOverviewManuscript(req, res, req.params.workspaceId));
+
+  async function createOverviewReview(req: Request, res: Response, workspaceId: unknown) {
     const input = req.body ?? {};
     const { requestId, referenceId } = input;
     const reviewType = input.reviewType ?? '12';
     const review = reviewAdditionBody({ ...input, reviewType, manuscriptId: '' });
-    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(workspaceId)
+    if (typeof workspaceId !== 'string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(workspaceId)
       || typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(requestId)
       || !isWorkspaceOverviewReviewType(reviewType)
       || (referenceId !== undefined && (!overviewReviewUsesSingleFile(reviewType)
@@ -713,63 +802,17 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
       || ![1, 2].includes(review.reviewModel) || (review.reviewModel === 1 && !review.projectId)) {
       return sendApiError(res, 400, 'BAD_REQUEST', '评审信息不完整');
     }
-    const session = readSsoConfigFile(dataDir);
-    const headers = hdwSessionHeaders(session);
-    if (!session?.username || !headers['x-hdw-username']) {
-      return sendApiError(res, 401, 'UNAUTHORIZED', '请先登录');
-    }
-    const target = `${HDW_BASE}/workspaces/${encodeURIComponent(workspaceId)}/overview/review-archive`;
-    const query = new URLSearchParams({ reviewType });
-    if (referenceId) query.set('referenceId', referenceId);
-    async function archiveRequest(accessOnly: boolean) {
-      const response = await fetch(`${target}?${accessOnly ? 'access=1' : query}`, {
-        headers, redirect: 'error', signal: AbortSignal.timeout(180000),
-      });
-      if (!response.ok) {
-        const body = await response.json().catch(() => null) as { error?: unknown } | null;
-        throw new OverviewReviewError(response.status, typeof body?.error === 'string' ? body.error : '无法读取成果总览');
-      }
-      return response;
-    }
     const multipart = htmlReviewMultipartParts({ ...input, reviewType });
-    let cookies: Cookie[] | null = null;
-    async function requireUedroSession() {
-      if (readSsoConfigFile(dataDir)?.username !== session?.username) {
-        throw new OverviewReviewError(401, '登录账号已变更，请重新打开评审');
-      }
-      cookies ??= await ensureUedroSession(dataDir);
-      if (!cookies || readSsoConfigFile(dataDir)?.username !== session?.username) {
-        throw new OverviewReviewError(401, '羽点会话已失效，请重新登录');
-      }
-      return cookies;
-    }
     try {
+      const { identity, requireUedroSession, loadBinding, saveBinding, packageArchive } = overviewReviewAccess(workspaceId, reviewType, referenceId);
       const result = await submitOverviewReview({
-        identity: session.username, workspaceId, requestId, legacyHtml: reviewType === '12',
+        identity, workspaceId, requestId, legacyHtml: reviewType === '12',
         uploadFormat: JSON.stringify(reviewType === '12' ? multipart : [reviewType, referenceId]),
-        authorize: async () => { await archiveRequest(true); },
-        packageArchive: async () => {
-          const response = await archiveRequest(false);
-          const type = response.headers.get('x-od-review-type');
-          const filename = response.headers.get('x-od-review-filename') ?? 'overview-review.zip';
-          const contentType = response.headers.get('content-type')?.split(';')[0];
-          if (type !== reviewType && !(reviewType === '12' && !type)) {
-            throw new OverviewReviewError(502, '成果总览服务尚未返回所选类型的评审稿');
-          }
-          if (!contentType || !/^overview-[a-z-]+\.[a-z0-9]+$/.test(filename)
-            || (overviewReviewUsesSingleFile(reviewType)
-              ? !overviewReviewMatchesFile(reviewType, filename)
-              : contentType !== 'application/zip' || !filename.endsWith('.zip'))) {
-            throw new OverviewReviewError(502, '成果总览未返回匹配格式的评审稿');
-          }
-          return { bytes: Buffer.from(await response.arrayBuffer()), filename, contentType };
-        },
+        authorize: async () => { await loadBinding(); },
+        saveBinding,
+        packageArchive,
         upload: async archive => {
-          const upstream = await forwardMultipart(UEDRO_MANUSCRIPT_UPLOAD_URL, await requireUedroSession(), [
-            { name: 'file', filename: archive.filename, contentType: archive.contentType, data: archive.bytes },
-            { name: 'excelJson', data: '' },
-            ...multipart,
-          ], 'upload overview manuscript');
+          const upstream = await uploadReviewManuscript(await requireUedroSession(), archive, { htmlFields: multipart });
           const reply = JSON.parse(upstream.body);
           const manuscriptId = reply?.data?.manuscriptId;
           if (reply?.code !== '0' || typeof manuscriptId !== 'string' || !manuscriptId) {
@@ -794,11 +837,8 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
           return match?.reviewId;
         },
         create: async manuscriptId => {
-          const response = await rawRequest('POST', UEDRO_REVIEW_ADDITION_URL, cookies!, {
-            body: JSON.stringify({ ...review, manuscriptId }),
-            extraHeaders: uedroHeaders(cookies!),
-            stopRedirect: () => true,
-          });
+          const cookies = await requireUedroSession();
+          const response = await requestUedroJson(cookies, 'POST', UEDRO_REVIEW_ADDITION_URL, { ...review, manuscriptId }, true);
           if (response.status < 200 || response.status >= 300) return {};
           const reply = JSON.parse(response.body);
           if (reply?.code === '0') {
@@ -816,7 +856,91 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
       }
       return sendApiError(res, 502, 'BAD_GATEWAY', '提交成果总览评审失败，请重试');
     }
-  });
+  }
+
+  async function replaceOverviewManuscript(req: Request, res: Response, workspaceId: unknown) {
+    const { requestId, reviewId, reviewType, referenceId } = req.body ?? {};
+    const description = typeof req.body?.description === 'string' ? req.body.description : '';
+    const isId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(value);
+    if (!isId(workspaceId) || !isId(requestId) || !isId(reviewId) || !isWorkspaceOverviewReviewType(reviewType)
+      || (referenceId !== undefined && (!overviewReviewUsesSingleFile(reviewType) || !isId(referenceId)))) {
+      return sendApiError(res, 400, 'BAD_REQUEST', '请选择要更新的原评审单');
+    }
+    try {
+      const { identity, authorize, packageArchive, requireUedroSession } = overviewReviewAccess(workspaceId, reviewType, referenceId);
+      async function uedroJson(method: 'GET' | 'POST', url: string, body?: Record<string, unknown>) {
+        const cookies = await requireUedroSession();
+        const response = await requestUedroJson(cookies, method, url, body, true);
+        if (response.status < 200 || response.status >= 300) throw new Error('羽点请求失败');
+        return JSON.parse(response.body);
+      }
+
+      async function latestManuscript() {
+        const response = await uedroJson('POST', UEDRO_SUB_PROCESS_URL, subProcessBody({ reviewId }));
+        if (response?.code !== '0' || !Array.isArray(response.data?.list)) {
+          throw new OverviewReviewError(502, response?.msg || '无法读取原评审稿');
+        }
+        const files = response.data.list as Array<{ manuscriptId: string; version?: number | string; carrierType?: string; h5Size?: string }>;
+        return files.filter(file => isId(file?.manuscriptId)).sort((a, b) => (Number(b.version) || 0) - (Number(a.version) || 0))[0];
+      }
+
+      const result = await updateOverviewReview({
+        identity, workspaceId, requestId, reviewId,
+        format: JSON.stringify(description ? [reviewType, referenceId, description] : [reviewType, referenceId]),
+        authorize,
+        prepare: async () => {
+          const review = await uedroJson('GET', reviewOneUrl(reviewId));
+          if (review?.code !== '0' || !review.data || review.data.reviewId !== reviewId) {
+            throw new OverviewReviewError(404, review?.msg || '找不到原评审单');
+          }
+          if (Number(review.data.endStatus) === 3) throw new OverviewReviewError(409, '该评审已完成，无法更新评审稿');
+          if (String(review.data.reviewType) !== reviewType) throw new OverviewReviewError(409, '原评审的类型已变更，请重新选择');
+          const current = await latestManuscript();
+          if (!current) throw new OverviewReviewError(409, '原评审单没有可更新的稿件');
+          const archive = await packageArchive();
+          const response = await uploadReviewManuscript(await requireUedroSession(), archive, {
+            manuscriptId: current.manuscriptId,
+            htmlFields: htmlReviewMultipartParts({
+              reviewType,
+              carrierType: current.carrierType ?? review.data.carrierType,
+              h5Size: current.h5Size ?? review.data.h5Size,
+            }),
+          });
+          const reply = JSON.parse(response.body);
+          if (reply?.code !== '0') throw new OverviewReviewError(422, reply?.msg || '羽点拒绝更新评审稿');
+          if ((reply.data?.reviewType != null && String(reply.data.reviewType) !== reviewType)
+            || !isId(reply.data?.middleManuscriptId)) {
+            throw new OverviewReviewError(422, '羽点未返回匹配类型的待确认评审稿');
+          }
+          const version = Number(current.version);
+          return {
+            manuscriptId: isId(reply.data.manuscriptId) ? reply.data.manuscriptId : current.manuscriptId,
+            middleManuscriptId: reply.data.middleManuscriptId,
+            ...(Number.isFinite(version) ? { previousVersion: version } : {}),
+          };
+        },
+        confirm: async ({ manuscriptId, middleManuscriptId }) => {
+          const body = replaceManuscriptBody({ manuscriptId, middleManuscriptId, description });
+          const reply = await uedroJson('POST', UEDRO_MANUSCRIPT_REUPLOAD_CONFIRM_URL, body);
+          if (reply?.code === '0') return;
+          if (typeof reply?.code === 'string' && reply.code) {
+            throw new OverviewReviewError(422, reply.msg || '羽点拒绝确认更新评审稿');
+          }
+          throw new Error('羽点未返回更新结果');
+        },
+        latestManuscript: async () => {
+          const latest = await latestManuscript();
+          return latest && { manuscriptId: latest.manuscriptId, version: Number(latest.version) };
+        },
+      });
+      return res.json({ ok: true, data: result });
+    } catch (error) {
+      if (error instanceof OverviewReviewError) {
+        return res.status(error.status).json({ ok: false, msg: error.message });
+      }
+      return sendApiError(res, 502, 'BAD_GATEWAY', '更新成果总览评审稿失败，请重试');
+    }
+  }
 
   /**
    * POST /api/hik/uedro/manuscriptAddition — 向已有评审追加评审稿。
@@ -1221,6 +1345,53 @@ function reviewAdditionBody(body: Record<string, unknown>) {
   };
 }
 
+function reviewOneUrl(reviewId: string): string {
+  const url = new URL(UEDRO_REVIEW_ONE_URL);
+  url.searchParams.set('reviewId', reviewId);
+  return url.toString();
+}
+
+function subProcessBody(body: Record<string, unknown>) {
+  return {
+    reviewId: typeof body.reviewId === 'string' ? body.reviewId : '',
+    pageNo: typeof body.pageNo === 'number' ? body.pageNo : 1,
+    pageSize: typeof body.pageSize === 'number' ? body.pageSize : 10000,
+  };
+}
+
+function replaceManuscriptBody(body: Record<string, unknown>) {
+  return {
+    manuscriptId: typeof body.manuscriptId === 'string' ? body.manuscriptId : '',
+    middleManuscriptId: typeof body.middleManuscriptId === 'string' ? body.middleManuscriptId : '',
+    description: typeof body.description === 'string' ? body.description : '',
+  };
+}
+
+function requestUedroJson(cookies: Cookie[], method: 'GET' | 'POST', url: string, body?: Record<string, unknown>, stopOnRedirect = false) {
+  return rawRequest(method, url, cookies, {
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    extraHeaders: uedroHeaders(cookies),
+    ...(stopOnRedirect ? { stopRedirect: () => true } : {}),
+  });
+}
+
+function uploadReviewManuscript(
+  cookies: Cookie[],
+  file: { filename: string; contentType: string; bytes: Buffer },
+  { manuscriptId, excelJson = '', htmlFields }: {
+    manuscriptId?: string;
+    excelJson?: string;
+    htmlFields: ReturnType<typeof htmlReviewMultipartParts>;
+  },
+) {
+  return forwardMultipart(manuscriptId ? UEDRO_MANUSCRIPT_REUPLOAD_URL : UEDRO_MANUSCRIPT_UPLOAD_URL, cookies, [
+    { name: 'file', filename: file.filename, contentType: file.contentType, data: file.bytes },
+    ...(manuscriptId ? [{ name: 'manuscriptId', data: manuscriptId }] : []),
+    { name: 'excelJson', data: excelJson },
+    ...htmlFields,
+  ], manuscriptId ? 'reUpload manuscript' : 'upload manuscript');
+}
+
 /**
  * 统一封装「取 uedro cookie → POST 上游 → 解析 JSON → 回 `{ ok, data }`」。
  *
@@ -1262,10 +1433,7 @@ async function postUedroJson(
     }
   }
   try {
-    const result = await rawRequest('POST', opts.url, uedroCookies, {
-      body: JSON.stringify(upstreamBody),
-      extraHeaders: uedroHeaders(uedroCookies),
-    });
+    const result = await requestUedroJson(uedroCookies, 'POST', opts.url, upstreamBody);
     let upstream: any;
     try {
       upstream = JSON.parse(result.body);

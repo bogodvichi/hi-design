@@ -12,6 +12,7 @@ import {
 } from '../../src/providers/daemon';
 import { streamMessageOpenAI } from '../../src/providers/openai-compatible';
 import { parseSseFrame } from '../../src/providers/sse';
+import { projectSkillForTurn } from '../../src/runtime/project-skill-selection';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -73,6 +74,23 @@ describe('streamViaDaemon', () => {
     expect(body.currentPrompt).toBe('post-consent revision');
     expect(body.userMessageId).toBe('3');
     expect(body.skillIds).toEqual(['frontend-design', 'imagegen']);
+  });
+
+  it('keeps the bound ID on the wire and marks only eligible project defaults', async () => {
+    const history = [{ id: 'a', role: 'assistant' as const, agentId: 'codex', agentName: 'Codex', content: '' }];
+    const options = { skillId: 'bound', mode: 'chat' as const, history, isRetry: false, agentId: 'codex', agentName: 'Codex' };
+    const inherited = projectSkillForTurn(options);
+    expect(inherited).toEqual({ skillId: 'bound', skillIdSource: 'project' });
+    for (const overrides of [{ isRetry: true }, { mode: 'design' as const }, { agentId: 'another' }, { agentName: 'New model' }]) {
+      expect(projectSkillForTurn({ ...options, ...overrides })).toEqual({ skillId: 'bound' });
+    }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input) === '/api/runs'
+      ? jsonResponse({ runId: 'bound-run' }) : sseResponse('event: end\ndata: {"code":0,"status":"succeeded"}\n\n'));
+    vi.stubGlobal('fetch', fetchMock);
+    await streamViaDaemon({ ...inherited, agentId: 'codex', history: [{ id: 'u', role: 'user', content: 'Explain' }],
+      skillIds: ['mentioned'], signal: new AbortController().signal, handlers: createDaemonHandlers() });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [RequestInfo | URL, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({ skillId: 'bound', skillIdSource: 'project', skillIds: ['mentioned'] });
   });
 
   it('keeps the visible user prompt separate from model-only attachment context', async () => {

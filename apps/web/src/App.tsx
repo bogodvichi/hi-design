@@ -211,6 +211,7 @@ import {
   recentlyOpenedSharedWithMeWorkspaceId,
   removeRecentlyOpenedProject,
   touchRecentlyOpenedProject,
+  updateRecentlyOpenedProjectName,
   updateRecentlyOpenedProjectOwner,
   RECENTLY_OPENED_PROJECTS_CHANGED_EVENT,
   republishRecentlyOpenedProjectCover,
@@ -1419,6 +1420,8 @@ function AppInner() {
     if (functional && templates) setSkillsLoading(false);
   }, []);
   const [projectsLoading, setProjectsLoading] = useState(true);
+  const [unavailableProjectList, setUnavailableProjectList] = useState<ProjectListRequest | null>(null);
+  const [projectListRetry, setProjectListRetry] = useState(0);
   const [promptTemplatesLoading, setPromptTemplatesLoading] = useState(true);
   // Goes true once the daemon-persisted config (agentId/designSystemId/etc.)
   // has merged into local state. Auto-selection effects below wait on this
@@ -1744,6 +1747,9 @@ function AppInner() {
       return true;
     }
     latestAppliedProjectListGenerationRef.current = request.generation;
+    setUnavailableProjectList((failure) =>
+      failure?.displayKey === request.displayKey && failure.generation <= request.generation ? null : failure,
+    );
     setAppliedProjectListWitness({
       scopeKey: request.scopeKey,
       generation: request.generation,
@@ -2508,14 +2514,31 @@ function AppInner() {
     reconcileFetchedProjects(list, request);
   }, [beginProjectListRequest, listCurrentWorkspaceProjects, reconcileFetchedProjects, workspaceProjectView]);
 
-  const refreshProjectsStrict = useCallback(async () => {
-    const request = beginProjectListRequest(workspaceProjectView);
+  const refreshRequestedProjects = useCallback(async (request: ProjectListRequest) => {
     const list = await listCurrentWorkspaceProjects({
       throwOnError: true,
-      workspaceView: workspaceProjectView,
+      workspaceView: request.workspaceView,
     });
     reconcileFetchedProjects(list, request);
-  }, [beginProjectListRequest, listCurrentWorkspaceProjects, reconcileFetchedProjects, workspaceProjectView]);
+  }, [listCurrentWorkspaceProjects, reconcileFetchedProjects]);
+
+  const refreshProjectsStrict = useCallback(
+    () => refreshRequestedProjects(beginProjectListRequest(workspaceProjectView)),
+    [beginProjectListRequest, refreshRequestedProjects, workspaceProjectView],
+  );
+
+  const reportProjectListRefreshFailure = useCallback((error: unknown, request: ProjectListRequest) => {
+    if (request.displayKey !== projectDisplayKeyRef.current
+      || request.generation < latestAppliedProjectListGenerationRef.current) return;
+    const status = (error as { status?: number } | null)?.status;
+    if (status === 502 || status === 503) {
+      setUnavailableProjectList((failure) =>
+        failure && failure.generation > request.generation ? failure : request,
+      );
+      return;
+    }
+    console.error('[projects] failed to refresh workspace projects', error);
+  }, []);
 
   const refreshProjectsAfterTeamCatalogChange = useCallback(() => {
     const context = workspaceContextRef.current;
@@ -2528,10 +2551,11 @@ function AppInner() {
     // list reconciles. The request/reconcile pair independently captures and
     // rechecks account + Workspace identity, so a late response cannot cross a
     // switch boundary.
-    void refreshProjectsStrict().catch((error: unknown) => {
-      console.error('[projects] failed to refresh after team catalog change', error);
+    const request = beginProjectListRequest(workspaceProjectView);
+    void refreshRequestedProjects(request).catch((error: unknown) => {
+      reportProjectListRefreshFailure(error, request);
     });
-  }, [refreshProjectsStrict]);
+  }, [beginProjectListRequest, refreshRequestedProjects, reportProjectListRefreshFailure, workspaceProjectView]);
   refreshProjectCatalogRef.current = refreshProjectsAfterTeamCatalogChange;
 
   useEffect(() => {
@@ -2573,7 +2597,7 @@ function AppInner() {
             await new Promise((resolve) => setTimeout(resolve, 1200));
             continue;
           }
-          console.error('[projects] failed to refresh after workspace switch', err);
+          reportProjectListRefreshFailure(err, request);
         }
       }
     })().finally(() => {
@@ -2588,7 +2612,9 @@ function AppInner() {
     currentProjectDisplayKey,
     effectiveWorkspaceProjectView,
     listCurrentWorkspaceProjects,
+    projectListRetry,
     reconcileFetchedProjects,
+    reportProjectListRefreshFailure,
   ]);
 
   // The design-system catalog is verified against the exact Workspace/member
@@ -4334,6 +4360,9 @@ if (fetchedProject) {
         projectRenameStatesRef.current.get(renameProjectionKey) === renameState
         && renameState.generation === renameGeneration;
       if (!isLatestQueuedRename) return null;
+      if (persisted && currentWorkspaceAccountGeneration() === renameAccountGeneration) {
+        updateRecentlyOpenedProjectName(persisted);
+      }
       const nextProject = persisted ?? renameState.confirmed;
       const pendingProjection = pendingProjectNameProjectionsRef.current.get(renameProjectionKey);
       if (pendingProjection?.mutationVersion === renameMutationVersion) {
@@ -4582,6 +4611,9 @@ if (fetchedProject) {
     const key = JSON.stringify([token.accountGeneration, token.scopeKey, token.projectId]);
     const pending = pendingProjectNameProjectionsRef.current.get(key);
     if (!pending || pending.mutationVersion !== token.mutationVersion) return;
+    if (token.accountGeneration === currentWorkspaceAccountGeneration()) {
+      updateRecentlyOpenedProjectName(confirmed);
+    }
     pending.project = confirmed;
     pending.confirmed = true;
   }, []);
@@ -4930,6 +4962,13 @@ if (fetchedProject) {
     identityScopeKey === null || nextTabScopeAccountId === UNSET_ACCOUNT_BUCKET
       ? null
       : `${nextTabScopeAccountId}::global`;
+  const loadWorkspaceTabProjectName = useCallback(async (projectId: string) => {
+    const accountGeneration = currentWorkspaceAccountGeneration();
+    const result = await bootstrapProjectRoute(projectId, { accountGeneration });
+    return result.kind === 'found' && currentWorkspaceAccountGeneration() === accountGeneration
+      ? result.project.name?.trim() || null
+      : null;
+  }, []);
   const activeAuthoritativeProjectName =
     route.kind === 'project'
       ? authoritativeProjectNames[
@@ -5809,6 +5848,7 @@ if (fetchedProject) {
           }
           onboardingCompleted={config.onboardingCompleted === true}
           identityScopeKey={workspaceTabsIdentityScopeKey}
+          loadProjectName={daemonLive ? loadWorkspaceTabProjectName : undefined}
           onActivateProjectTab={restoreProjectTab}
         />
         {/* Avatar + credits keep their home-view spot (the fixed top-right
@@ -5913,6 +5953,19 @@ if (fetchedProject) {
           role="alert"
           tone="error"
           onDismiss={() => setProjectOpenError(null)}
+        />
+      ) : null}
+      {unavailableProjectList?.displayKey === currentProjectDisplayKey && entrySurfaceActive ? (
+        <Toast
+          message={t('recentProjects.loadUnavailable')}
+          role="alert"
+          ttlMs={0}
+          actionLabel={t('recentProjects.retryLoad')}
+          onAction={() => {
+            setUnavailableProjectList(null);
+            setProjectListRetry((attempt) => attempt + 1);
+          }}
+          onDismiss={() => setUnavailableProjectList(null)}
         />
       ) : null}
       {/* First-run privacy consent banner. It waits for daemon config

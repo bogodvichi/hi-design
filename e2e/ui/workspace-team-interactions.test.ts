@@ -157,23 +157,72 @@ test.beforeEach(async ({ page }) => {
   await applyStandardMocks(page);
 });
 
-test('[P2] starting an overview review opens the form inside the viewport', async ({ page }) => {
+test('[P2] opens the overview review and manuscript update inside the viewport', async ({ page }) => {
   await wireWorkspaceMocks(page, TEAM_OWNER, [PERSONAL, TEAM_OWNER]);
   await pinWindowWorkspace(page, TEAM_OWNER);
   await page.route(`**/api/hdw/api/workspaces/${TEAM_OWNER.workspaceId}/overview`, route => route.fulfill({
     json: { revision: 0, items: [], sources: [], folderSequence: 0, role: TEAM_OWNER.role, canEdit: true },
   }));
+  let overviewReviewId: string | null = null;
+  await page.route(`**/api/hik/uedro/workspaces/${TEAM_OWNER.workspaceId}/overview-review`, route => route.fulfill({
+    json: { uedroReviewId: overviewReviewId },
+  }));
+  await page.route('**/api/hik/uedro/reviewOne?reviewId=original-review', route => route.fulfill({
+    json: { ok: true, data: { reviewId: 'original-review', reviewName: 'Existing overview', reviewType: 12, endStatus: 0 } },
+  }));
+  await page.route('**/api/hik/uedro/reviewRepeat?reviewId=original-review', route => route.fulfill({
+    json: { ok: true, data: { manuscriptId: 'manuscript', content: 'Original review note' } },
+  }));
+  await page.route('**/api/hik/uedro/subProcess', route => route.fulfill({
+    json: { ok: true, data: { list: [{ manuscriptId: 'manuscript', version: 1 }] } },
+  }));
+  await page.route('**/api/hik/uedro/reUploadConfirm', route => route.fulfill({
+    json: { ok: true, data: { reviewId: 'original-review', manuscriptId: 'next-manuscript', latestVersionVerified: true } },
+  }));
   await page.setViewportSize({ width: 1100, height: 650 });
   await page.goto(`/team/${TEAM_OWNER.workspaceId}/deliverables`);
-  await page.getByRole('button', { name: 'Start review', exact: true }).click();
+  const opener = page.getByRole('button', { name: 'Start review', exact: true });
+  await opener.click();
 
   const review = page.getByRole('dialog', { name: '发起评审' });
   await expect(review.locator('..')).toHaveCSS('position', 'fixed');
   await expect(review.getByRole('heading')).toBeInViewport();
+  await expect(review.getByRole('button', { name: '确定', exact: true })).toBeEnabled();
+  await expect(review.getByRole('radio', { name: '新建评审' })).toBeChecked();
+  await expect(review.getByRole('radio', { name: '更新评审稿' })).toBeDisabled();
+  await expect(review.getByRole('radio', { name: '更新评审信息' })).toBeDisabled();
   const close = review.getByRole('button', { name: '关闭' });
   await expect(close).toBeInViewport();
   await close.click();
   await expect(review).toBeHidden();
+
+  overviewReviewId = 'original-review';
+  await opener.click();
+  await expect(review.getByRole('radio', { name: '更新评审稿' })).toBeChecked();
+  await expect(review.getByRole('heading')).toBeInViewport();
+  await expect(review.getByRole('combobox', { name: 'Select the original review' })).toHaveCount(0);
+  await expect(review.getByRole('button', { name: '确定', exact: true })).toBeEnabled();
+  await review.getByRole('radio', { name: '更新评审信息' }).check();
+  await expect(review.getByPlaceholder('请输入备注')).toHaveValue('Original review note');
+  await expect(review.getByRole('button', { name: '确定', exact: true })).toBeInViewport();
+  await review.getByRole('radio', { name: '更新评审稿' }).check();
+  const confirmation = page.waitForRequest(request => request.url().endsWith('/api/hik/uedro/reUploadConfirm'));
+  await review.getByRole('button', { name: '确定', exact: true }).click();
+  const request = await confirmation;
+  expect(request.method()).toBe('POST');
+  expect(request.postDataJSON()).toMatchObject({ overviewWorkspaceId: TEAM_OWNER.workspaceId, reviewId: 'original-review' });
+  await expect(review).toBeHidden();
+  await expect(opener).toBeFocused();
+
+  await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+  const header = page.locator('[data-preview-header]');
+  for (const label of ['Start review', 'Share', 'Exit fullscreen']) {
+    await header.getByRole('button', { name: label, exact: true }).hover();
+    await expect(page.getByRole('tooltip')).toHaveText(label);
+    await expect(page.getByRole('tooltip')).toBeInViewport();
+  }
+  await header.getByRole('button', { name: 'Exit fullscreen', exact: true }).click();
+  await expect(header).toBeHidden();
 });
 
 test('[P1] team navigation fits the window and long team pages scroll as a whole', async ({ page }) => {

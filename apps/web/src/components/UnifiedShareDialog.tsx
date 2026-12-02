@@ -1,14 +1,9 @@
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 
 import {
   DialogToolbar,
-  Button,
-  Dialog,
-  DialogBody,
-  DialogFooter,
   Input,
   Textarea,
 } from '@open-design/components';
@@ -21,7 +16,7 @@ import { getStoredUserInfo } from '../auth/auth';
 import { shareProjectToSharedSpace } from '../collab/shared-space-catalog';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { fetchHdwSharePublicBase } from '../lib/hdw-share';
-import { ShareDialogHeader, ShareLinkPanel } from './ShareDialogParts';
+import { ShareDialogFrame, ShareLinkPanel } from './ShareDialogParts';
 import styles from './UnifiedShareDialog.module.css';
 
 type ShareTab = 'community' | 'file' | 'link';
@@ -372,18 +367,16 @@ const footerActionDisabled =
    }
  }
 
-  return createPortal(
-   <Dialog
-     data-present-share-dialog={portalHost ? '' : undefined}
+  return (
+   <ShareDialogFrame
+     portalHost={portalHost}
+     title={t('share.dialogTitle', { name: projectName })}
      onClose={onClose}
-     closeOnEscape
-     ariaLabel={t('share.dialogTitle', { name: projectName })}
-     className={styles.dialog}
-     backdropClassName={styles.backdrop}
-   >
-     <ShareDialogHeader title={t('share.dialogTitle', { name: projectName })} onClose={onClose} />
-
-     <DialogToolbar className={styles.tabs} role="tablist" aria-label={t('share.tabLabel')}>
+     bodyRef={bodyRef}
+     action={activeTab !== 'link' || canGenerateLink
+       ? { label: footerActionLabel, disabled: footerActionDisabled, onClick: handleFooterAction }
+       : undefined}
+     toolbar={<DialogToolbar className={styles.tabs} role="tablist" aria-label={t('share.tabLabel')}>
        {tabs.map((tab) => (
          <button
            key={tab.id}
@@ -396,8 +389,8 @@ const footerActionDisabled =
            <span>{tab.label}</span>
          </button>
        ))}
-     </DialogToolbar>
-     <DialogBody className={styles.body} ref={bodyRef}>
+     </DialogToolbar>}
+   >
        {activeTab === 'community' && (
          <div className={styles.communityPanel}>
            {publishResult ? (
@@ -469,23 +462,6 @@ const footerActionDisabled =
            emptyHint={canGenerateLink ? t('share.generateLinkHint') : '暂无分享链接，请联系项目成员生成'}
            status={linkLoading ? 'querying' : sharingToTeam ? 'sharingToTeam' : linkGenerating ? 'generating' : undefined} />
        )}
-     </DialogBody>
-
-     <DialogFooter className={styles.footer}>
-       <Button onClick={onClose} className={styles.footerSecondary}>
-         {t('share.close')}
-       </Button>
-       {activeTab !== 'link' || canGenerateLink ? (
-         <Button
-           onClick={handleFooterAction}
-           disabled={footerActionDisabled}
-           className={styles.footerAction}
-         >
-           {footerActionLabel}
-         </Button>
-       ) : null}
-     </DialogFooter>
-   </Dialog>,
-    portalHost ?? document.body,
+   </ShareDialogFrame>
   );
 }

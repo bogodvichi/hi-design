@@ -572,6 +572,44 @@ describe('WorkspaceTabsBar navigation semantics', () => {
     });
   });
 
+  it('restores the last task name on cold startup and persists a later rename', () => {
+    const scope = 'account-a::global';
+    const opened = render(<WorkspaceTabsBar route={projectRoute} projects={[project]} identityScopeKey={scope} />);
+    opened.rerender(<WorkspaceTabsBar route={homeRoute} projects={[]} identityScopeKey={scope} />);
+    opened.unmount();
+
+    const restarted = render(<WorkspaceTabsBar route={homeRoute} projects={[]} identityScopeKey={null} />);
+    expect(screen.queryByRole('tab', { name: /Project Alpha/ })).toBeNull();
+    restarted.rerender(<WorkspaceTabsBar route={homeRoute} projects={[]} identityScopeKey={scope} />);
+    expect(screen.getByRole('tab', { name: /Project Alpha/ })).toBeTruthy();
+
+    restarted.rerender(<WorkspaceTabsBar route={homeRoute} projects={[{ ...project, name: 'Renamed Alpha' }]}
+      identityScopeKey={scope} />);
+    restarted.unmount();
+    render(<WorkspaceTabsBar route={homeRoute} projects={[]} identityScopeKey={scope} />);
+    expect(screen.getByRole('tab', { name: /Renamed Alpha/ })).toBeTruthy();
+  });
+
+  it('loads a missing label on a legacy background tab without opening it', async () => {
+    const scope = 'account-a::global';
+    const legacy = {
+      tabs: [
+        { id: 'home', kind: 'entry', view: 'home' },
+        { id: 'alpha', kind: 'project', projectId: project.id },
+      ],
+      activeTabId: 'home',
+      scopeKey: scope,
+    };
+    window.localStorage.setItem('open-design:workspace-tabs:v1', JSON.stringify(legacy));
+    const loadProjectName = vi.fn(async () => project.name);
+    render(<WorkspaceTabsBar route={homeRoute} projects={[]} identityScopeKey={scope} loadProjectName={loadProjectName} />);
+
+    expect(screen.queryByRole('tab', { name: /Untitled/ })).toBeNull();
+    expect(await screen.findByRole('tab', { name: /Project Alpha/ })).toBeTruthy();
+    expect(loadProjectName).toHaveBeenCalledExactlyOnceWith(project.id);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it('auto-closes the Welcome tab once onboarding completes, even when a project opens', async () => {
     const { rerender } = render(
       <WorkspaceTabsBar

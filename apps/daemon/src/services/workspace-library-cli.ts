@@ -13,8 +13,9 @@ export async function runWorkspaceLibraryCli(args: string[], resolveBase: (flags
   } });
   const [command, ...inputs] = positionals;
   if (values.help || !command) {
-    console.log('od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]\n'
+    console.log('od project-library <list|upload|capture|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]\n'
       + 'upload <file|directory>... [--parent <folder>]   Upload up to 100 MiB total\n'
+      + 'capture <task-file>... --project <id> [--parent <folder>]   Add references to synced task files\n'
       + 'mkdir <name> [--parent <folder>]              Create a folder\n'
       + 'link <url> --name <name> [--parent <folder>]   Add an external link\n'
       + 'rename <id> --name <name>                    Rename a material\n'
@@ -97,6 +98,10 @@ export async function runWorkspaceLibraryCli(args: string[], resolveBase: (flags
     }
     for (const file of inputs) await visit(file, parentId);
     for (const entry of pending) data.append(entry.id, new File([await readFile(entry.file)], entry.name));
+  } else if (command === 'capture') {
+    const taskId = values.project;
+    if (!taskId || !inputs.length) throw new Error('capture requires task file paths and --project');
+    for (const file of inputs) operations.push({ action: 'create', id: randomUUID(), parentId, name: path.posix.basename(file), kind: 'reference', taskFile: { taskId, path: file } });
   } else if (command === 'mkdir') operations.push({ action: 'create', id: randomUUID(), parentId, name: inputs[0] || '', kind: 'folder' });
   else if (command === 'link') operations.push({ action: 'create', id: randomUUID(), parentId, name: values.name || '', kind: 'link', url: inputs[0] || '' });
   else if (command === 'rename') operations.push({ action: 'rename', id: inputs[0] || '', name: values.name || '' });

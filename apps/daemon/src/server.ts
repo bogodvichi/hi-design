@@ -8,6 +8,7 @@ import { createEnterpriseGitResources } from './integrations/enterprise-git-reso
 import { createStaticWebResources, STATIC_WEB_RESOURCE_ORIGINS } from './integrations/static-web-resources.js';
 import { acquireTaskDependency } from './artifacts/acquire-task-dependency.js';
 import { useTaskContext, taskContextPrompt } from './artifacts/task-context.js';
+import { buildTurnReuseContext, FORM_ANSWERS_HEADER_RE, needsPreviousTurnReference } from './runtimes/turn-reuse-context.js';
 import { prepareTaskProcessDirectory, taskProcessPrompt, taskProcessRelativeRoot, taskProcessRuntimeFact } from './runtimes/task-process-context.js';
 import { shouldUseVelaCliResourceTransport } from './collab/vela-cli-resource-adapter.js';
 import { shouldUseHdwHttpResourceTransport } from './collab/hdw-http-team-projects.js';
@@ -72,6 +73,7 @@ import {
   renderConnectedExternalMcpDirective,
   resolveExclusiveSurface,
   resolvePromptCoreVariant,
+  selectNativeSkillContext,
 } from './prompts/system.js';
 import {
   computeStableSectionHashes,
@@ -680,6 +682,7 @@ import {
   listDeployments,
   listLatestProjectRunStatuses,
   listMessages,
+  previousTurnReference,
   listPreviewComments,
   listProjectPreviewComments,
   listProjects,
@@ -1931,10 +1934,6 @@ export function shouldReportRunCompletedFromMessage(saved, body = {}) {
 export function telemetryPromptFromRunRequest(message, currentPrompt) {
   return typeof currentPrompt === 'string' ? currentPrompt : message;
 }
-
-// Keep this header grammar aligned with parseFormAnswers in @open-design/contracts.
-const FORM_ANSWERS_HEADER_RE =
-  /^\s*\[form answers(?:\s*[\u2014\-:]\s*([^\]\r\n]+))?\]\s*(?:\r?\n|$)/i;
 
 // Aggressive OVERRIDE for weak / medium-strength plain agents (e.g.
 // GPT-OSS-120B Medium, Gemini 3.5 Flash) that otherwise echo RULE 1's
@@ -3942,12 +3941,6 @@ export async function startServer({
       }
     },
    describeProject: describeCollabProject,
-   // The uedro (羽点) review binding lives on the local `workspace_projects`
-   // row. Team catalog upserts carry it, so publishing a personal project into
-   // an HDW workspace (shared space / another team) keeps `uedro_review_id` in
-   // the remote team_projects row instead of dropping it on the way out.
-   getProjectUedroReviewId: (projectId: string) =>
-     getWorkspaceProjectByProjectId(db, projectId)?.uedroReviewId ?? null,
    ...((hdwTeamProjectCatalog ?? velaCliTeamProjectCatalog)
      ? { teamProjectCatalog: (hdwTeamProjectCatalog ?? velaCliTeamProjectCatalog)! }
      : {}),
@@ -10265,6 +10258,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     streamFormat,
     locale,
     sessionMode,
+    canStageInheritedSkill = false,
+    skillIdSource,
     appliedPluginSnapshotId,
     mediaExecution,
     byokMediaDefaults,
@@ -10543,14 +10538,19 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
    }
 
     if (promptCoreVariant === 'native') {
+      const nativeSkill = selectNativeSkillContext({
+        skillBody, skillDir: activeSkillDir, sessionMode,
+        projectSkillId: project?.skillId, requestedSkillId: skillId, skillIdSource, mentionedSkillIds: skillIds,
+        canStage: canStageInheritedSkill, hasSnapshot: Boolean(appliedPluginSnapshotId || frozenSkillPackage),
+      });
       const systemPromptInputs = {
-        skillBody,
+        ...nativeSkill,
         skillName,
         streamFormat,
         locale: typeof locale === 'string' ? locale : undefined,
         promptCoreVariant,
-        htmlPrototypePages: sessionMode !== 'ask'
-          && (metadata?.kind === 'prototype' || effectiveCanonicalSkillId === 'od-default'),
+        sessionMode,
+        htmlPrototypePages: metadata?.kind === 'prototype' || effectiveCanonicalSkillId === 'od-default',
       };
       return {
         prompt: composeSystemPrompt(systemPromptInputs),
@@ -10564,7 +10564,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           digest: null,
         },
         promptTelemetryParts: {
-          skillPrompt: skillBody ?? '',
+          skillPrompt: nativeSkill.skillBody ?? nativeSkill.inheritedSkillEntry ?? '',
           designSystemPrompt: '',
           pluginStagePrompt: '',
         },
@@ -11595,12 +11595,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         : null;
     let projectGitContextCheckoutPath: string | null = null;
     if (projectRecord && usesProjectGitWorktree(projectRecord.metadata)) {
-      const preparedGitWorktree = await prepareProjectGitWorktree({
+      const preparedGitWorktree = await lifecycle.measurePreparation('gitPreparationDurationMs', () => prepareProjectGitWorktree({
+        preferLocalReference: true,
         metadata: projectRecord.metadata,
         projectId: projectRecord.id,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
-      });
+      }));
       projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
     }
     const projectGitWorktreeHint = projectRecord
@@ -11956,6 +11957,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         streamFormat: def?.streamFormat ?? 'plain',
         locale,
         sessionMode: runSessionMode,
+        canStageInheritedSkill: Boolean(cwd) && !chatBody.developmentAction,
+        skillIdSource: chatBody.skillIdSource,
         mediaExecution: run?.mediaExecution,
         byokMediaDefaults,
         // Plan §3.M2 / §3.V1 — forward the run's snapshot id so the
@@ -12078,8 +12081,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       for (const skillDir of activeSkillDirs) {
         const folderName = skillCwdAliasSegment(skillDir);
         const stage = (dependencies: import('@open-design/contracts').TaskDependencyBinding[]) => stageTaskSkillDependency({ cwd, folderName, sourceDir: skillDir, dependencies });
-        const binding = typeof projectId === 'string' && projectId
-          ? await pinTaskResource(stage) : await stage([]);
+        const binding = await lifecycle.measurePreparation('skillPreparationDurationMs', () =>
+          typeof projectId === 'string' && projectId ? pinTaskResource(stage) : stage([]));
         daemonSystemPrompt = daemonSystemPrompt.replaceAll(`.od-skills/${folderName}/`, `${binding.root}/`);
       }
     }
@@ -12674,9 +12677,24 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           odNextTaskInputSnapshot?.requestInputText ?? '',
         ].filter(Boolean).join('\n\n---\n\n')
       : '';
-    const requestWithProcessContext = taskProcessEnabled
-      ? `${userRequestPrompt}\n\n${taskProcessRuntimeFact(cwd, run.id)}`
-      : userRequestPrompt;
+    const previousTurn = !strategyTaskAtStart && run.conversationId && run.assistantMessageId
+      && needsPreviousTurnReference(currentPrompt)
+      ? previousTurnReference(db, run.conversationId, chatBody.userMessageId ?? run.assistantMessageId)
+      : null;
+    const reuseContext = !strategyTaskAtStart && (taskProcessEnabled || previousTurn)
+      ? await buildTurnReuseContext({
+        cwd: taskProcessEnabled ? cwd : null, runId: run.id, prompt: currentPrompt,
+        attachments: safeAttachments, previous: previousTurn,
+        diagnosticsFor: (id) => {
+          const prior = design.runs.get(id);
+          if (!prior || prior.projectId !== run.projectId || prior.conversationId !== run.conversationId) return;
+          return design.runs.statusBody(prior).executionDiagnostics;
+        },
+      })
+      : '';
+    const requestWithProcessContext = [
+      userRequestPrompt, taskProcessEnabled ? taskProcessRuntimeFact(cwd, run.id) : '', reuseContext,
+    ].filter(Boolean).join('\n\n');
     const composedResult = strategyTaskAtStart
       ? {
           composedPrompt: persistedStrategyFinalText!,
@@ -17546,6 +17564,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
 
   registerRunRoutes(app, {
     db,
+    onConversationMessagesChanged: (projectId, conversationId) => {
+      emitProjectEvent(projectId, { type: 'conversation-messages-changed', projectId, conversationId });
+    },
     design,
     resources: { listAllSkillLikeEntries },
     http: httpDeps,

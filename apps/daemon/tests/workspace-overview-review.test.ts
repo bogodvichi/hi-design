@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { createOverviewReviewSubmitter, OverviewReviewError, type OverviewReviewManuscript } from '../src/services/workspace-overview-review.js';
+import type { WorkspaceOverviewReviewBindingWrite } from '@open-design/contracts';
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'od-overview-review-test-'));
@@ -14,6 +15,7 @@ async function fixture() {
     input: {
       identity: 'operator', workspaceId: 'workspace', requestId: 'submission', uploadFormat: 'web',
       authorize: vi.fn(async () => {}),
+      saveBinding: vi.fn(async (_binding: WorkspaceOverviewReviewBindingWrite) => {}),
       packageArchive: vi.fn(async () => ({
         bytes: Buffer.from('frozen overview'), filename: 'overview-review.pdf', contentType: 'application/pdf',
       })),
@@ -94,5 +96,17 @@ test('resumes a pending HTML archive saved by an older daemon', async () => {
     expect(input.upload).toHaveBeenCalledWith({
       bytes: Buffer.from('previous HTML ZIP'), filename: 'overview-review.zip', contentType: 'application/zip',
     });
+  } finally { await dispose(); }
+});
+
+test('retries cloud binding with the original receipt and submission timestamp after a restart', async () => {
+  const { root, submit, dispose, input } = await fixture();
+  try {
+    input.saveBinding.mockRejectedValueOnce(new OverviewReviewError(502, 'cloud write failed'));
+    await expect(submit(input)).rejects.toThrow('cloud write failed');
+    const restarted = createOverviewReviewSubmitter(root);
+    await expect(restarted(input)).resolves.toMatchObject({ reviewId: 'review' });
+    expect(input.saveBinding.mock.calls[1]).toEqual(input.saveBinding.mock.calls[0]);
+    expect(input.create).toHaveBeenCalledTimes(1);
   } finally { await dispose(); }
 });

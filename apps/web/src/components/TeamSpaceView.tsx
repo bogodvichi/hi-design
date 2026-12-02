@@ -45,6 +45,7 @@ import { projectCardCoverUrl, useProjectCoverRefresh } from '../lib/project-cove
 import type { DesignSystemSummary, Project } from '../types';
 import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
 import { projectCollectionTitleHint } from './project-collection-context';
+import previewHeaderStyles from './FileViewerPresentHeader.module.css';
 import styles from './TeamSpaceView.module.css';
 
 type TeamTab = 'projects' | 'library' | 'deliverables' | 'members';
@@ -144,6 +145,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const libraryHeaderRef = useRef<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
   const [reviewWorkspaceId, setReviewWorkspaceId] = useState<string | null>(null);
+  const overviewReviewTrigger = useRef<HTMLButtonElement>(null);
   const [overviewActor, setOverviewActor] = useState<{ teamId: string; role: CollabMemberRole } | null>(null);
   const [workspaceDirectoryItems, setWorkspaceDirectoryItems] = useState<WorkspaceDirectoryItem[]>([]);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
@@ -241,7 +243,8 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   // React class and action label in step when the user leaves fullscreen.
   useEffect(() => {
     const onFullscreenChange = () => {
-      setDeliverablesFullscreen(document.fullscreenElement === deliverablesPanelRef.current);
+      const panel = deliverablesPanelRef.current;
+      setDeliverablesFullscreen(panel !== null && document.fullscreenElement === panel);
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
@@ -453,10 +456,10 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const overviewRole = overviewActor?.teamId === teamId ? overviewActor?.role
     : teamWorkspaceContext?.workspaceId === teamId ? teamWorkspaceContext?.role : undefined;
   const canReviewOverview = overviewRole === 'owner' || overviewRole === 'admin';
-  const deliverablesFullscreenLabel = deliverablesFullscreen
-    ? t('common.exitFullscreen')
-    : t('common.fullscreen');
-
+  function closeOverviewReview() {
+    setReviewWorkspaceId(null);
+    requestAnimationFrame(() => overviewReviewTrigger.current?.focus());
+  }
   function toggleDeliverablesFullscreen() {
     const target = deliverablesPanelRef.current;
     if (!target) return;
@@ -491,6 +494,19 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
 
   const scrollsBelowHeader = activeTab === 'projects' || activeTab === 'members';
   const layoutClass = activeTab === 'deliverables' ? styles.overviewView : scrollsBelowHeader ? styles.scrollView : '';
+  const overviewReviewLabel = t('fileViewer.startReview');
+  const overviewReviewAction = (
+    <Button ref={overviewReviewTrigger} variant="ghost" size="icon"
+      className={deliverablesFullscreen ? `${previewHeaderStyles.icon} od-tooltip` : 'od-tooltip'}
+      aria-label={overviewReviewLabel} title={overviewReviewLabel}
+      data-tooltip={overviewReviewLabel} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
+      onClick={() => {
+        if (canReviewOverview && teamId) setReviewWorkspaceId(teamId);
+        else notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' });
+      }}>
+      <RemixIcon name="draft-line" size={16} />
+    </Button>
+  );
 
   return (
     <section className={`${styles.view} ${layoutClass}`} aria-labelledby="team-space-title">
@@ -598,31 +614,24 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
           ))}
         </div>
         {activeTab === 'library' ? <div ref={setLibraryControlsEl} className={styles.typeTabsActions} /> : null}
-        {activeTab === 'deliverables' ? (
+        {activeTab === 'deliverables' && !deliverablesFullscreen ? (
           <div className={styles.typeTabsActions}>
             <div ref={setOverviewCommentActionsEl} />
-            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
-              onClick={() => {
-                if (canReviewOverview && teamId) setReviewWorkspaceId(teamId);
-                else notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' });
-              }}><RemixIcon name="draft-line" size={16} /></Button>
-            {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
-              key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}
-              onClose={() => setReviewWorkspaceId(null)} />}
+            {overviewReviewAction}
             {teamId && active && <WorkspaceOverviewShare key={teamId} workspaceId={teamId} workspaceName={title} role={overviewRole} />}
             <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
             <Button
               variant="ghost"
               size="icon"
               className="od-tooltip"
-              aria-label={deliverablesFullscreenLabel}
-              title={deliverablesFullscreenLabel}
-              data-tooltip={deliverablesFullscreenLabel}
+              aria-label={t('common.fullscreen')}
+              title={t('common.fullscreen')}
+              data-tooltip={t('common.fullscreen')}
               data-tooltip-placement="bottom"
-              aria-pressed={deliverablesFullscreen}
+              aria-pressed={false}
               onClick={toggleDeliverablesFullscreen}
             >
-              <Icon name={deliverablesFullscreen ? 'minimize' : 'maximize'} size={16} aria-hidden />
+              <Icon name="maximize" size={16} aria-hidden />
             </Button>
           </div>
         ) : null}
@@ -642,12 +651,19 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
               ? `${styles.deliverablesSurface} ${styles.deliverablesSurfaceFullscreen}`
               : styles.deliverablesSurface}
           >
-            {deliverablesFullscreen ? <PreviewHeader title={title}>
+            {deliverablesFullscreen ? <PreviewHeader title={title} showAvatar={false}>
               <div ref={setFullscreenCommentActionsEl} />
+              {overviewReviewAction}
               {teamId && active ? <WorkspaceOverviewShare workspaceId={teamId} workspaceName={title}
                 role={overviewRole} portalHost={deliverablesPanelRef.current} /> : null}
-              <PreviewHeaderButton icon="minimize" label={t('common.exitFullscreen')} onClick={toggleDeliverablesFullscreen} />
+              <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
+              <PreviewHeaderButton icon="minimize" label={t('common.exitFullscreen')} className="od-tooltip"
+                data-tooltip={t('common.exitFullscreen')} data-tooltip-placement="bottom" onClick={toggleDeliverablesFullscreen} />
             </PreviewHeader> : null}
+            {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
+              key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}
+              portalHost={deliverablesFullscreen ? deliverablesPanelRef.current : null}
+              onClose={closeOverviewReview} />}
             {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} workspaceKind={teamWorkspaceContext?.workspaceKind} workspaceContext={teamWorkspaceContext} active={active}
               fullscreen={deliverablesFullscreen}
               commentActionsTarget={deliverablesFullscreen ? fullscreenCommentActionsEl : overviewCommentActionsEl}

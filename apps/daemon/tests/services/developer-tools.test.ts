@@ -127,7 +127,6 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(build).toContain('file://');
   for (const instructions of [build,
     developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' }),
-    renderDevelopmentContract(input),
   ]) {
     expect(instructions).toContain('sandbox="allow-scripts allow-downloads"');
   }
@@ -135,6 +134,16 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(build).toContain('run-logged --json --');
   expect(build).toContain('2>&1');
   expect(build).toContain('build-complete --build-id');
+});
+
+it('loads managed preview and build instructions only for the requested action', () => {
+  const hint = renderDevelopmentContract({ taskId: 'task', conversationId: 'conv', daemonUrl: 'http://127.0.0.1:1234' });
+  expect(hint).toContain('prompt-preview');
+  expect(hint).toContain('prompt-build');
+  expect(hint).toContain('--task "task" --conversation "conv"');
+  expect(hint).toContain('use them directly');
+  expect(hint).not.toContain('begin-build');
+  expect(hint).not.toContain('sandbox="allow-scripts allow-downloads"');
 });
 
 it.each(['win32', 'linux'] as const)('uses injected CLI paths on %s for preview and build tasks', (platform) => {

@@ -248,8 +248,8 @@ describe('GitBranchPicker', () => {
     rerender(renderPicker(true));
 
     const actionIds = [
-      'git-branch-commit',
       'git-branch-pull',
+      'git-branch-commit',
       'git-branch-push',
       'git-branch-start-service',
     ] as const;

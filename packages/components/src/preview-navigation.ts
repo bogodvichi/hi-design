@@ -30,7 +30,7 @@ export const previewNavigation = {
 .fab-btn .icon-bar::before { top: -6px; }
 .fab-btn .icon-bar::after { top: 6px; }
 .fab-btn .nav-open, .fab-btn .nav-close { display: none; }`,
-  openButton: `<button class="fab-btn" id="fabBtn" type="button" title="展开菜单" aria-label="展开菜单" aria-controls="sidebar" aria-expanded="false">
+  openButton: `<button class="fab-btn hidden" id="fabBtn" type="button" title="展开菜单" aria-label="展开菜单" aria-controls="sidebar" aria-expanded="false">
   <span class="icon-bar" aria-hidden="true"></span>
   <svg class="nav-open" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 3H21C21.5523 3 22 3.44772 22 4V20C22 20.5523 21.5523 21 21 21H3C2.44772 21 2 20.5523 2 20V4C2 3.44772 2.44772 3 3 3ZM8 5H4V19H8V5ZM10 5V19H20V5H10Z"/></svg>
   <svg class="nav-close" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 5H13V19H5V5ZM19 19H15V5H19V19ZM4 3C3.44772 3 3 3.44772 3 4V20C3 20.5523 3.44772 21 4 21H20C20.5523 21 21 20.5523 21 20V4C21 3.44772 20.5523 3 20 3H4ZM7 12L11 8.5V15.5L7 12Z"/></svg>
@@ -50,16 +50,20 @@ export const previewNavigation = {
   var collapseBtn = document.getElementById('collapseBtn');
   var sidebarList = document.getElementById('sidebarList');
   var previewHeader = document.getElementById('previewHeader');
+  function canOpen(file) { return file.url || file.content || file.path; }
+  var available = overview
+    ? overview.directory.length > 0
+    : (files || []).filter(canOpen).length > 1;
   var externalControls = false;
   var expanded = false;
   function reportNavigation() {
-    window.parent.postMessage({ type: 'od:preview-navigation-state', expanded: expanded }, '*');
+    window.parent.postMessage({ type: 'od:preview-navigation-state', available: available, expanded: expanded }, '*');
   }
   function setExpanded(nextExpanded) {
-    expanded = nextExpanded;
+    expanded = available && nextExpanded;
     sidebar.classList.toggle('expanded', expanded);
-    fabBtn.classList.toggle('hidden', externalControls || (!previewHeader && expanded));
-    collapseBtn.hidden = externalControls || Boolean(previewHeader);
+    fabBtn.classList.toggle('hidden', !available || externalControls || (!previewHeader && expanded));
+    collapseBtn.hidden = !available || externalControls || Boolean(previewHeader);
     if (previewHeader) {
       var label = expanded ? '收起菜单' : '展开菜单';
       fabBtn.setAttribute('aria-expanded', String(expanded));
@@ -104,6 +108,7 @@ export const previewNavigation = {
   var fileItems = new Map();
   var pages = [];
   files.forEach(function(file, index) {
+    if (!overview && !canOpen(file)) return;
     var li = document.createElement('li');
     li.className = 'sidebar-item';
     li.setAttribute('data-filepath', file.filePath || '');

@@ -42,7 +42,7 @@ export async function inlineRelativeAssets(
     const href = readHtmlAttr(tag, 'href');
     if (!rel || !/\bstylesheet\b/i.test(rel) || !href) continue;
     const media = options?.preserveSemantics ? readHtmlAttr(tag, 'media') : null;
-    const path = options?.stylesheets && resolveProjectRelativePath(fileName, href);
+    const path = options?.stylesheets && resolveProjectRelativePath(fileName, href.startsWith('/') && !href.startsWith('//') ? `.${href}` : href);
     const draftCss = path ? options?.stylesheets?.get(path) : undefined;
     const stylesheet = path && draftCss !== undefined
       ? Promise.resolve({ filePath: path, text: draftCss })

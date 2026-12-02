@@ -26,6 +26,23 @@ describe('runLifecycleMarkersForStreamEvent', () => {
 });
 
 describe('createRunLifecycleTracer', () => {
+  it('measures dependency preparation including failed waits, scoped to one attempt', async () => {
+    const run = {};
+    const tracer = createRunLifecycleTracer(run);
+    const clock = vi.spyOn(performance, 'now');
+    try {
+      clock.mockReturnValueOnce(10).mockReturnValueOnce(40).mockReturnValueOnce(50).mockReturnValueOnce(65);
+      await tracer.measurePreparation('skillPreparationDurationMs', async () => 'bound');
+      await expect(tracer.measurePreparation('skillPreparationDurationMs', async () => { throw new Error('missing'); }))
+        .rejects.toThrow('missing');
+      expect(run).toEqual({ analyticsTelemetry: { skillPreparationDurationMs: 45 } });
+      tracer.resetForAttempt(1, 80);
+      expect(run).not.toHaveProperty('analyticsTelemetry.skillPreparationDurationMs');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('only records first timestamps for repeated lifecycle marks', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-20T00:00:10.000Z'));

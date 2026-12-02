@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '@open-design/components';
-import { workspaceLibraryFilenameParts, type WorkspaceCollabContext } from '@open-design/contracts';
+import { formatWorkspaceLibraryRevisionTime, workspaceLibraryFilenameParts, type WorkspaceCollabContext } from '@open-design/contracts';
 import { getStoredUsername } from '../auth/auth';
 import { useI18n, useT } from '../i18n';
 import { Icon, type IconName } from './Icon';
@@ -14,6 +14,7 @@ import {
   writeLibrarySession, writeLibrarySort, type LibraryKind, type LibrarySort, type WorkspaceLibraryItem,
 } from './workspace-library-model';
 import styles from './WorkspaceLibraryPanel.module.css';
+import overviewStyles from './WorkspaceOverviewPanel.module.css';
 import teamStyles from './TeamSpaceView.module.css';
 
 const KINDS = ['all', 'folder', 'document', 'image', 'website', 'archive', 'other'] as const;
@@ -47,6 +48,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
   const checkRef = useRef<HTMLInputElement>(null);
   const loadVersion = useRef(0);
+  const saving = useRef(false);
   const ownerId = context?.workspaceMemberId ?? '';
   const canWrite = Boolean(account && context?.memberStatus === 'active' && context.lifecycleState === 'active' && ['owner', 'admin', 'member'].includes(context.role));
   const isAdmin = context?.role === 'owner' || context?.role === 'admin';
@@ -77,14 +79,29 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   useEffect(() => {
     if (!account || !ownerId || context?.memberStatus !== 'active' || context.lifecycleState !== 'active') return;
     const controller = new AbortController();
-    const version = ++loadVersion.current;
+    let loading = false;
     setLoadError(false);
-    void loadWorkspaceLibrary(workspaceId, query, controller.signal).then(next => {
-      if (controller.signal.aborted || version !== loadVersion.current) return;
-      writeLibrarySession(scope, next);
-      setItems(next);
-    }).catch(() => { if (!controller.signal.aborted && version === loadVersion.current) { setItems([]); writeLibrarySession(scope, []); setLoadError(true); } });
-    return () => controller.abort();
+    async function refresh(initial = false) {
+      if (loading || (!initial && (saving.current || !readLibrarySession(scope).some(item => item.taskFile)))) return;
+      const version = ++loadVersion.current;
+      loading = true;
+      try {
+        const next = await loadWorkspaceLibrary(workspaceId, query, controller.signal);
+        if (controller.signal.aborted || version !== loadVersion.current || saving.current) return;
+        writeLibrarySession(scope, next);
+        setItems(next);
+        setLoadError(false);
+      } catch {
+        if (initial && !controller.signal.aborted && version === loadVersion.current) { setItems([]); writeLibrarySession(scope, []); setLoadError(true); }
+      } finally {
+        loading = false;
+      }
+    }
+    const refreshReferences = () => { if (document.visibilityState !== 'hidden') void refresh(); };
+    void refresh(true);
+    const timer = window.setInterval(refreshReferences, 15000);
+    window.addEventListener('focus', refreshReferences);
+    return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener('focus', refreshReferences); };
   }, [scope, workspaceId, query, account, ownerId, context?.memberStatus, context?.lifecycleState, context?.role]);
   useEffect(() => { if (checkRef.current) checkRef.current.indeterminate = selection.length > 0 && !allChecked; }, [selection, allChecked]);
   useEffect(() => {
@@ -105,7 +122,8 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
 
   async function commit(next: WorkspaceLibraryItem[], message: string) {
     ++loadVersion.current;
-    const result = await saveWorkspaceLibrary(workspaceId, items, next, query);
+    saving.current = true;
+    const result = await saveWorkspaceLibrary(workspaceId, items, next, query).finally(() => { saving.current = false; });
     writeLibrarySession(scope, result.items);
     setItems(result.items);
     setSelection([]);
@@ -145,12 +163,16 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   function fileRow(item: WorkspaceLibraryItem, depth: number) {
     const folder = item.kind === 'folder';
     const expanded = !collapsedFolders.has(item.id);
+    const sourceUpdatedAt = item.taskFile?.updatedAt;
     return <tr key={item.id} className={selection.includes(item.id) ? styles.selectedRow : undefined} data-depth={depth}>
       <td className={styles.checkboxCell}><input type="checkbox" checked={selection.includes(item.id)} aria-label={t('workspaceLibrary.select', { name: item.name })} onChange={() => toggle(item.id)} /></td>
       <td><div className={styles.nameCell} style={{ paddingInlineStart: depth * 20 }}>
         {folder && children.has(item.id) ? <button type="button" className={styles.folderToggle} aria-label={t(expanded ? 'workspaceLibrary.collapseFolder' : 'workspaceLibrary.expandFolder', { name: item.name })} aria-expanded={expanded} onClick={() => toggleFolder(item.id)}><Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} /></button> : <span className={styles.treeSpacer} />}
         <span className={styles.fileIcon}><Icon name={KIND_ICON[item.kind]} size={16} /></span>
         <button type="button" className={`${styles.fileName} ${folder ? styles.folderName : ''}`} aria-label={item.name} title={item.name} onClick={() => { if (folder) toggleFolder(item.id); else openAction({ kind: 'preview', item }); }}>{workspaceLibraryFilenameParts(item).baseName}</button>{item.pinned ? <span className={styles.pinned}>{t('workspaceLibrary.pinned')}</span> : null}
+        {item.taskFile && <span className={styles.referenceIcon} role="img" aria-label={t('workspaceLibrary.taskFileReference')} title={t('workspaceLibrary.taskFileReference')}><Icon name="link" size={14} aria-hidden /></span>}
+        {item.taskFile?.unavailable ? <span className={overviewStyles.unavailable} title={t('workspaceOverview.sourceUnavailable')}>{t('workspaceOverview.unavailable')}</span>
+          : sourceUpdatedAt !== undefined && <span className={overviewStyles.updated}>{t('workspaceOverview.updated')}<time dateTime={new Date(sourceUpdatedAt).toISOString()}>{t('workspaceOverview.updatedAt', { time: formatWorkspaceLibraryRevisionTime(sourceUpdatedAt).replaceAll('-', '/') })}</time></span>}
       </div></td>
       <td>{typeLabel(item)}</td><td title={item.updatedBy}>{item.updatedBy}</td><td><time dateTime={new Date(item.updatedAt).toISOString()} title={new Date(item.updatedAt).toLocaleString(locale)}>{new Date(item.updatedAt).toLocaleDateString(locale)}</time></td><td>{folder || item.url ? '—' : formatLibrarySize(item.size)}</td>
       <td className={styles.actionCell}>{!folder ? <div className={styles.rowActions}>

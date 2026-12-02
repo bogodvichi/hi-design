@@ -191,8 +191,7 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
 
 it('opens Git actions from the branch trigger for legacy workspace metadata', async () => {
   setWorkspace();
-  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
-  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
   const onSend = vi.fn();
 
   renderComposer(onSend, {

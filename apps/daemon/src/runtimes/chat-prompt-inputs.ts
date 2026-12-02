@@ -779,7 +779,7 @@ function formatAttachmentPosition(position: { x: number; y: number; width: numbe
   return `x=${position.x}, y=${position.y}, width=${position.width}, height=${position.height}`;
 }
 
-function isPathWithin(base: string, target: string) {
+export function isPathWithin(base: string, target: string) {
   const relativePath = path.relative(path.resolve(base), path.resolve(target));
   return (
     relativePath === '' ||

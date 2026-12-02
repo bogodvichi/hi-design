@@ -1,6 +1,9 @@
 'use strict';
 
 module.exports = {
+  community: {
+    sharePreviewFallbackBase: 'https://pixso.hikvision.com.cn/hik-plugin/hidesign-web',
+  },
   himind: {
     baseUrl: 'http://himind.hikvision.com',
     ssoSecret: '20ee4e0d35e3567390cc92c7089b4c9f5c9a88e2544819eec6aae19f0a8b28ea',

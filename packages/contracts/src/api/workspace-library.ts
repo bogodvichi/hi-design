@@ -3,6 +3,7 @@ export const WORKSPACE_LIBRARY_MAX_BYTES = 100 * 1024 * 1024;
 export const WORKSPACE_LIBRARY_NAME_MAX_LENGTH = 200;
 export const WORKSPACE_LIBRARY_REVISION_MAX_CHARS = 2000;
 export type WorkspaceLibraryKind = 'folder' | 'document' | 'image' | 'website' | 'archive' | 'other';
+export interface WorkspaceLibraryTaskFile { taskId: string; path: string }
 export interface WorkspaceLibraryPermissions {
   download: boolean;
   reference: boolean;
@@ -26,6 +27,7 @@ export interface WorkspaceLibraryMaterial {
   url?: string;
   pinned?: boolean;
   matchesQuery?: boolean;
+  taskFile?: WorkspaceLibraryTaskFile & { updatedAt?: number; unavailable?: true };
   permissions: WorkspaceLibraryPermissions;
 }
 export interface WorkspaceLibraryListResponse { items: WorkspaceLibraryMaterial[] }
@@ -41,10 +43,11 @@ export function formatWorkspaceLibraryRevisionTime(value: string | number | Date
 }
 export type WorkspaceLibraryOperation =
   | { action: 'create'; id: string; parentId: string | null; name: string; kind: 'folder' | 'file' | 'link'; text?: string; url?: string; fileKey?: string }
+  | { action: 'create'; id: string; parentId: string | null; name: string; kind: 'reference'; taskFile: WorkspaceLibraryTaskFile; text?: never; fileKey?: never; url?: never }
   | { action: 'rename'; id: string; name: string }
   | { action: 'move'; id: string; parentId: string | null }
   | { action: 'delete'; id: string };
-export type WorkspaceLibraryErrorCode = 'INVALID_NAME' | 'DUPLICATE_NAME' | 'INVALID_PARENT' | 'INVALID_MOVE' | 'INVALID_URL' | 'FORBIDDEN' | 'NOT_FOUND' | 'SIZE_LIMIT' | 'INVALID_REQUEST' | 'UNAVAILABLE';
+export type WorkspaceLibraryErrorCode = 'INVALID_NAME' | 'DUPLICATE_NAME' | 'INVALID_PARENT' | 'INVALID_MOVE' | 'INVALID_URL' | 'FORBIDDEN' | 'NOT_FOUND' | 'SIZE_LIMIT' | 'INVALID_REQUEST' | 'UNAVAILABLE' | 'SOURCE_UNAVAILABLE';
 export interface WorkspaceLibraryOperationResult { id: string; ok: boolean; error?: WorkspaceLibraryErrorCode }
 export interface WorkspaceLibraryBatchResponse { results: WorkspaceLibraryOperationResult[]; items: WorkspaceLibraryMaterial[] }
 export interface WorkspaceLibraryReference { workspaceId: string; materialId: string; digest?: string; name: string; path: string }

@@ -40,6 +40,8 @@ export interface PrepareProjectGitWorktreeInput {
   projectId: string;
   projectsRoot: string;
   dataDir: string;
+  /** A chat run may reuse the selected branch already present in the shared reference cache. */
+  preferLocalReference?: boolean;
   /** Set only by cloud-pull settlement, after deliverables have materialized. */
   allowExistingPulledFiles?: boolean;
 }
@@ -300,6 +302,28 @@ async function isUsableObjectCache(
   }
 }
 
+async function isRemoteObjectCacheBranchMissing(
+  cachePath: string,
+  branch: string,
+): Promise<boolean> {
+  try {
+    await execFileAsync(
+      'git',
+      ['ls-remote', '--exit-code', '--refs', 'origin', `refs/heads/${branch}`],
+      {
+        cwd: cachePath,
+        timeout: GIT_CLONE_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+      },
+    );
+    return false;
+  } catch (error) {
+    // Git exits with 2 when the remote was queried successfully but no ref matched.
+    return (error as { code?: unknown }).code === 2;
+  }
+}
+
 async function fetchObjectCacheBranch(
   cachePath: string,
   branch: string,
@@ -308,15 +332,18 @@ async function fetchObjectCacheBranch(
     await runGit(
       [
         'fetch',
+        '--atomic',
         '--no-tags',
         'origin',
         `+refs/heads/${branch}:refs/heads/${branch}`,
+        `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+        `+refs/heads/${branch}:refs/od/context-base/${branch}`,
       ],
       cachePath,
       GIT_CLONE_TIMEOUT_MS,
     );
   } catch (error) {
-    if (/couldn't find remote ref refs\/heads\//iu.test((error as Error).message)) {
+    if (await isRemoteObjectCacheBranchMissing(cachePath, branch)) {
       throw new Error(`selected git branch does not exist: ${branch}`);
     }
     throw error;
@@ -357,6 +384,7 @@ async function ensureGitObjectCache(
   repositoryUrl: string,
   branch: string,
   dataDir: string,
+  preferLocalReference = false,
 ): Promise<{ cachePath: string }> {
   const cachePath = repositoryObjectCachePath(dataDir, repositoryUrl);
   return await withGitObjectCacheOperation(cachePath, async () => {
@@ -368,6 +396,7 @@ async function ensureGitObjectCache(
       if (!await isUsableObjectCache(cachePath, repositoryUrl)) {
         await rm(cachePath, { recursive: true, force: true });
       } else {
+        if (preferLocalReference && await hasBranch(cachePath, branch)) return { cachePath };
         await runGit(
           ['config', 'extensions.worktreeConfig', 'true'],
           cachePath,
@@ -749,10 +778,35 @@ function contextCheckoutPath(dataDir: string, repositoryUrl: string, branch: str
   );
 }
 
+/** A successful native Git push advances origin/<branch> in the shared object store. */
+async function sharedContextRevision(cachePath: string, branch: string): Promise<string> {
+  const localRef = `refs/heads/${branch}`;
+  const trackingRef = `refs/remotes/origin/${branch}`;
+  const baseRef = `refs/od/context-base/${branch}`;
+  const output = await runGit(['for-each-ref', '--format=%(refname) %(objectname)', '--', localRef, trackingRef, baseRef], cachePath);
+  const refs = new Map(output.trim().split(/\r?\n/u).map((line) => {
+    const separator = line.indexOf(' ');
+    return [line.slice(0, separator), line.slice(separator + 1)] as const;
+  }));
+  const local = refs.get(localRef);
+  if (!local) throw new Error(`selected git branch does not exist: ${branch}`);
+  const tracking = refs.get(trackingRef);
+  const base = refs.get(baseRef);
+  if (!base && tracking === local) {
+    // Adopt an old cache only when both references agree on the same remote snapshot.
+    await runGit(['update-ref', baseRef, local], cachePath);
+  }
+  if (tracking && tracking !== local && base === local
+    && await gitSucceeds(['merge-base', '--is-ancestor', local, tracking], cachePath)) {
+    return tracking;
+  }
+  return local;
+}
+
 async function usableSharedContextCheckout(
   contextPath: string,
   repositoryUrl: string,
-  branch: string,
+  branch: string
 ): Promise<boolean> {
   try {
     const contextStat = await stat(contextPath);
@@ -780,11 +834,12 @@ export async function getSharedProjectGitContextCheckout(input: {
   repositoryUrl: string;
   branch: string;
   dataDir: string;
+  preferLocalReference?: boolean;
 }): Promise<string> {
   const repositoryUrl = input.repositoryUrl.trim();
   const branch = input.branch.trim();
   if (!repositoryUrl || !branch) throw new Error('git context checkout requires repository and branch');
-  const { cachePath } = await ensureGitObjectCache(repositoryUrl, branch, input.dataDir);
+  const { cachePath } = await ensureGitObjectCache(repositoryUrl, branch, input.dataDir, input.preferLocalReference);
   const contextPath = contextCheckoutPath(input.dataDir, repositoryUrl, branch);
   return await withGitObjectCacheOperation(cachePath, async () => {
     return await ensureSharedProjectGitContextCheckout({
@@ -925,6 +980,8 @@ async function createSparseTaskWorktree(
     repositoryUrl,
     branch,
     dataDir: input.dataDir,
+    // The worktree was just created from this freshly fetched branch.
+    preferLocalReference: true,
   });
   return {
     gitDir: path.join(worktreeRoot, '.git'),
@@ -1001,6 +1058,7 @@ async function prepareProjectGitWorktreeUnlocked(
       repositoryUrl,
       branch,
       dataDir: input.dataDir,
+      preferLocalReference: input.preferLocalReference === true,
     });
     await mkdir(targetDir, { recursive: true });
     return {

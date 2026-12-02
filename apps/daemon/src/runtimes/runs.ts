@@ -411,6 +411,12 @@ function buildExecutionDiagnostics(run) {
     timing: {
       queueDurationMs: optionalDiagnostic(timing.queue_duration_ms, 'run accepted to execution start'),
       promptBuildDurationMs: optionalDiagnostic(timing.prompt_build_duration_ms, 'prompt build start to end'),
+      ...(run.analyticsTelemetry?.gitPreparationDurationMs !== undefined ? {
+        gitPreparationDurationMs: availableDiagnostic(run.analyticsTelemetry.gitPreparationDurationMs, 'daemon wait for the task Git worktree and reference checkout'),
+      } : {}),
+      ...(run.analyticsTelemetry?.skillPreparationDurationMs !== undefined ? {
+        skillPreparationDurationMs: availableDiagnostic(run.analyticsTelemetry.skillPreparationDurationMs, 'daemon wait for registered Skill dependency binding'),
+      } : {}),
       launchPreflightDurationMs: optionalDiagnostic(timing.launch_preflight_duration_ms, 'runtime preflight start to end'),
       processSpawnDurationMs: optionalDiagnostic(timing.process_spawn_duration_ms, 'process spawn start to child ready'),
       stdinWriteDurationMs: optionalDiagnostic(timing.stdin_write_duration_ms, 'prompt stdin write start to end'),

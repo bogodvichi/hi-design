@@ -15,6 +15,7 @@ import {
   removeRecentlyOpenedProject,
   readRecentlyOpenedProjectEntries,
   touchRecentlyOpenedProject,
+  updateRecentlyOpenedProjectName,
   updateRecentlyOpenedProjectOwner,
 } from '../../src/lib/recently-opened-projects';
 import type { Project } from '../../src/types';
@@ -37,6 +38,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   localStorage.clear();
   sessionStorage.clear();
   vi.unstubAllGlobals();
@@ -260,8 +262,22 @@ describe('readRecentlyOpenedProjects', () => {
   });
 });
 
+it('updates a recent title without moving the task or changing its open time', () => {
+  recordRecentlyOpenedProject(makeProject({ id: 'renamed', name: 'Old title' }));
+  recordRecentlyOpenedProject(makeProject({ id: 'other' }));
+  const before = readRecentlyOpenedProjectEntries();
+
+  updateRecentlyOpenedProjectName({ id: 'renamed', name: 'New title', updatedAt: 3000 });
+
+  expect(readRecentlyOpenedProjectEntries()).toEqual([
+    before[0],
+    { ...before[1], name: 'New title', updatedAt: 3000 },
+  ]);
+});
+
 describe('enrichRecentlyOpenedProjectCovers', () => {
   it('removes personal recent entries the daemon says are missing locally', async () => {
+    vi.useFakeTimers();
     recordRecentlyOpenedProject(
       makeProject({
         id: 'gone',
@@ -284,6 +300,10 @@ describe('enrichRecentlyOpenedProjectCovers', () => {
         json: async () => ({ digests: {}, missingPersonalProjectIds: ['gone'] }),
       }) as Response),
     );
+
+    vi.advanceTimersByTime(29_999);
+    expect(await enrichRecentlyOpenedProjectCovers()).toEqual([]);
+    vi.advanceTimersByTime(1);
 
     const changed = await enrichRecentlyOpenedProjectCovers();
     expect(changed).toContain('gone');
@@ -315,6 +335,7 @@ describe('enrichRecentlyOpenedProjectCovers', () => {
   });
 
   it('removes team recent entries the daemon definitively reports as missing', async () => {
+    vi.useFakeTimers();
     recordRecentlyOpenedProject(
       makeProject({
         id: 'gone-team',
@@ -337,6 +358,10 @@ describe('enrichRecentlyOpenedProjectCovers', () => {
         json: async () => ({ digests: {}, missingProjectIds: ['gone-team'] }),
       }) as Response),
     );
+
+    vi.advanceTimersByTime(29_999);
+    expect(await enrichRecentlyOpenedProjectCovers()).toEqual([]);
+    vi.advanceTimersByTime(1);
 
     const changed = await enrichRecentlyOpenedProjectCovers();
     expect(changed).toContain('gone-team');

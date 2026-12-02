@@ -2,7 +2,7 @@ import { Modal } from './Modal';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Input, Textarea } from '@open-design/components';
-import { WORKSPACE_LIBRARY_REVISION_MAX_CHARS, workspaceLibraryFilenameParts, workspaceLibraryRenameName, type Conversation, type TeamProject, type WorkspaceCollabContext, type WorkspaceLibraryBatchResponse } from '@open-design/contracts';
+import { WORKSPACE_LIBRARY_REVISION_MAX_CHARS, workspaceLibraryFilenameParts, workspaceLibraryKind, workspaceLibraryRenameName, type Conversation, type TeamProject, type WorkspaceCollabContext, type WorkspaceLibraryBatchResponse } from '@open-design/contracts';
 import { createProject, createConversation, listConversations } from '../state/projects';
 import { navigate } from '../router';
 import { appendWorkspaceLibraryRevision, generateWorkspaceLibraryRevision, libraryContentUrl, materializeLibraryReferences } from './workspace-library-api';
@@ -24,7 +24,8 @@ import { readLibraryDrop } from './workspace-library-drop';
 import styles from './WorkspaceLibraryPanel.module.css';
 
 export type LibraryAction =
-  | { kind: 'upload'; files?: File[] }
+  | { kind: 'upload' }
+  | { kind: 'capture'; taskId: string; paths: string[] }
   | { kind: 'revision'; source?: { taskId: string; conversationId: string } }
   | { kind: 'rename' | 'preview'; item: WorkspaceLibraryItem }
   | { kind: 'move' | 'delete' | 'task'; ids: string[] };
@@ -106,7 +107,7 @@ function MaterialPreview({ item }: { item: WorkspaceLibraryItem }) {
   const textual = ['md', 'txt', 'csv', 'json', 'html', 'htm'].includes(ext ?? '') || item.text !== undefined;
   useEffect(() => {
     let cancelled = false;
-    if (item.url) return;
+    if (item.url || item.taskFile?.unavailable) return;
     if (item.workspaceId) {
       let objectUrl: string | undefined;
       const controller = new AbortController();
@@ -130,6 +131,7 @@ function MaterialPreview({ item }: { item: WorkspaceLibraryItem }) {
     return () => { cancelled = true; URL.revokeObjectURL(url); };
   }, [item, textual, office]);
   if (item.url) return <div className={styles.linkPreview}><Icon name="link" size={40} /><h3>{t('workspaceLibrary.linkPreview')}</h3><p>{item.url}</p><a href={item.url} target="_blank" rel="noopener noreferrer">{t('workspaceLibrary.openLink')} <Icon name="external-link" size={14} /></a></div>;
+  if (item.taskFile?.unavailable) return <p role="alert">{t('workspaceOverview.sourceUnavailable')}</p>;
   if (preview.error) return <p role="alert">{t('workspaceLibrary.issue.read')}</p>;
   if (item.kind === 'image' && preview.url) return <img className={styles.imagePreview} src={preview.url} alt={item.name} />;
   if (['html', 'htm'].includes(ext ?? '') && preview.text !== undefined) return <iframe className={styles.framePreview} title={item.name} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={buildSrcdoc(preview.text)} />;
@@ -172,6 +174,7 @@ function folderOptions(items: WorkspaceLibraryItem[], excluded: Set<string>) {
 function titleFor(kind: Exclude<LibraryAction['kind'], 'preview'>, t: T): string {
   switch (kind) {
     case 'upload': return t('workspaceLibrary.upload');
+    case 'capture': return t('workspaceLibrary.saveToLibrary');
     case 'revision': return t('workspaceLibrary.revision');
     case 'delete': return t('workspaceLibrary.deleteTitle');
     case 'task': return t('workspaceLibrary.addToTask');
@@ -197,7 +200,10 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
   const [pendingFolders, setPendingFolders] = useState<WorkspaceLibraryItem[]>([]);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const folderItems = [...items, ...pendingFolders];
-  const [files, setFiles] = useState<File[]>(action.kind === 'upload' ? action.files ?? [] : []);
+  const [files, setFiles] = useState<File[]>([]);
+  const [taskFiles, setTaskFiles] = useState(() => action.kind === 'capture' ? action.paths.map(path => ({
+    id: randomUUID(), name: path.split('/').at(-1)!, taskFile: { taskId: action.taskId, path },
+  })) : []);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -262,9 +268,10 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
     if (failures.length) {
       const succeeded = new Set(result!.results.filter(result => result.ok).map(result => result.id));
       setFiles(current => current.filter(file => !next.some(item => item.file === file && succeeded.has(item.id))));
+      setTaskFiles(current => current.filter(file => !succeeded.has(file.id)));
       setPendingFolders(current => current.filter(folder => !succeeded.has(folder.id)));
       if (next.some(item => item.url === url && succeeded.has(item.id))) setUrl('');
-      setError(`${t('workspaceLibrary.partial', { succeeded: result!.results.length - failures.length, failed: failures.length })} ${failures.map(result => `${next.find(item => item.id === result.id)?.name ?? result.id}: ${t(result.error === 'DUPLICATE_NAME' ? 'workspaceLibrary.issue.duplicate' : result.error === 'FORBIDDEN' ? 'workspaceLibrary.readOnly' : 'workspaceLibrary.requestFailed')}`).join('；')}`);
+      setError(`${t('workspaceLibrary.partial', { succeeded: result!.results.length - failures.length, failed: failures.length })} ${failures.map(result => `${next.find(item => item.id === result.id)?.name ?? result.id}: ${t(result.error === 'DUPLICATE_NAME' ? 'workspaceLibrary.issue.duplicate' : result.error === 'FORBIDDEN' ? 'workspaceLibrary.readOnly' : result.error === 'SOURCE_UNAVAILABLE' ? 'workspaceLibrary.taskFileUnavailable' : 'workspaceLibrary.requestFailed')}`).join('；')}`);
     }
   }
   async function submit() {
@@ -321,6 +328,13 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
       await commit(next, t('workspaceLibrary.added'));
       return;
     }
+    if (action.kind === 'capture') {
+      const references = taskFiles.map(file => ({ ...file, parentId: destination || null,
+        kind: workspaceLibraryKind(file.name), ownerId, updatedBy: displayName, updatedAt: now, size: 0,
+      }));
+      await commit([...folderItems, ...references], t('workspaceLibrary.added'));
+      return;
+    }
     if (action.kind === 'task') {
       if (!workspaceContext || !taskId) return;
       if (!referenceTarget.current || (taskId !== '__new__' && referenceTarget.current.projectId !== taskId)) {
@@ -358,7 +372,7 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
     }
   }
 
-  const saveDisabled = busy || generating || (action.kind === 'upload' && (creatingFolder || (!files.length && !url.trim() && !pendingFolders.length))) || (action.kind === 'rename' && !name.trim()) || (action.kind === 'revision' && (!content.trim() || content.length > WORKSPACE_LIBRARY_REVISION_MAX_CHARS));
+  const saveDisabled = busy || generating || (action.kind === 'upload' && (creatingFolder || (!files.length && !url.trim() && !pendingFolders.length))) || (action.kind === 'capture' && (creatingFolder || !taskFiles.length)) || (action.kind === 'rename' && !name.trim()) || (action.kind === 'revision' && (!content.trim() || content.length > WORKSPACE_LIBRARY_REVISION_MAX_CHARS));
   if (action.kind === 'preview') return <LibraryMaterialPreview item={action.item} onClose={onClose} />;
   if (action.kind === 'rename' || action.kind === 'delete') {
     const deleting = action.kind === 'delete';
@@ -413,7 +427,7 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
   }
   return <LibraryModal title={titleFor(action.kind, t)} onClose={busy ? () => {} : onClose} footer={<>
     <Button onClick={onClose} disabled={busy}>{t('workspaceLibrary.cancel')}</Button>
-    {action.kind === 'task' ? <Button variant="primary" disabled={busy || targetLoading || !taskId} onClick={() => void submit()}>{t('workspaceLibrary.add')}</Button> : <Button variant="primary" disabled={saveDisabled} onClick={() => void submit()}>{busy ? <Icon name="spinner" size={16} /> : null}{t(action.kind === 'upload' ? 'workspaceLibrary.add' : 'workspaceLibrary.save')}</Button>}
+    {action.kind === 'task' ? <Button variant="primary" disabled={busy || targetLoading || !taskId} onClick={() => void submit()}>{t('workspaceLibrary.add')}</Button> : <Button variant="primary" disabled={saveDisabled} onClick={() => void submit()}>{busy ? <Icon name="spinner" size={16} /> : null}{t(action.kind === 'upload' || action.kind === 'capture' ? 'workspaceLibrary.add' : 'workspaceLibrary.save')}</Button>}
   </>}>
     <div className={styles.form}>
 
@@ -426,6 +440,15 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
         <span className={styles.revisionCount} aria-live="polite">{content.length} / {WORKSPACE_LIBRARY_REVISION_MAX_CHARS}</span>
       </div> : null}
 
+      {action.kind === 'capture' ? <>
+        <WorkspaceLibraryLocationPicker items={folderItems} value={destination} disabled={busy} onChange={setDestination} onCreate={createFolder} onEditingChange={setCreatingFolder} />
+        <div><p className={styles.hint}>{t('workspaceLibrary.pendingFiles', { count: taskFiles.length })}</p>
+          <ul className={styles.fileList}>{taskFiles.map(file => <li key={file.id}>
+            <Icon name="link" size={18} /><span title={file.taskFile.path}>{file.name}</span>
+            <Button size="icon" variant="ghost" disabled={busy} aria-label={t('workspaceLibrary.removeFile', { name: file.name })} onClick={() => setTaskFiles(current => current.filter(item => item.id !== file.id))}><Icon name="close" size={14} /></Button>
+          </li>)}</ul>
+        </div>
+      </> : null}
       {action.kind === 'upload' ? <>
         <WorkspaceLibraryLocationPicker items={folderItems} value={destination} disabled={busy} onChange={setDestination} onCreate={createFolder} onEditingChange={setCreatingFolder} />
         <fieldset disabled={busy} className={styles.uploadFields}>

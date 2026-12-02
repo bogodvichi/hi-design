@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const ShareLinkController = require('../../../../app/controller/api/share_link');
+const blobStore = require('../../../../app/utils/blob-store.js');
 
 describe('test/app/controller/api/share_link_public_base.test.js', () => {
   function controller() {
@@ -80,4 +81,42 @@ describe('test/app/controller/api/share_link_public_base.test.js', () => {
       '../api/community/avatar/avatar-digest'
     );
   });
+
+  for (const [env, upstreamStatus, redirects] of [
+    [ 'local', 200, true ],
+    [ 'local', 404, false ],
+    [ 'prod', 200, false ],
+  ]) {
+    it(`handles a missing local preview in ${env} when the published viewer returns ${upstreamStatus}`, async () => {
+      const instance = controller();
+      instance.app.config.env = env;
+      instance.app.config.community.sharePreviewFallbackBase = 'https://published.test/gateway';
+      instance.ctx.params = { token: 'existing-token' };
+      instance.ctx.query = { page: '2', ticket: 'local-only' };
+      const headers = new Map();
+      instance.ctx.set = (name, value) => headers.set(name, value);
+      instance.getKnex = () => () => ({
+        where() { return this; },
+        async first() { return { project_id: 'project-1', html_digest: 'missing' }; },
+      });
+      const originalExists = blobStore.exists;
+      const originalFetch = global.fetch;
+      const requests = [];
+      blobStore.exists = async () => false;
+      global.fetch = async (url, options) => {
+        requests.push({ url: String(url), method: options.method, redirect: options.redirect });
+        return new Response(null, { status: upstreamStatus, headers: { 'Content-Type': 'text/html' } });
+      };
+      try {
+        await instance.view();
+        const url = 'https://published.test/gateway/hdw/share/existing-token?page=2';
+        assert.deepStrictEqual(requests, env === 'local' ? [{ url, method: 'HEAD', redirect: 'manual' }] : []);
+        assert.strictEqual(instance.ctx.status, redirects ? 302 : 404);
+        assert.strictEqual(headers.get('Location'), redirects ? url : undefined);
+      } finally {
+        blobStore.exists = originalExists;
+        global.fetch = originalFetch;
+      }
+    });
+  }
 });

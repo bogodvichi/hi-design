@@ -204,26 +204,50 @@ export async function readCompiledArtifact(root: string, conversationId: string)
 }
 
 /** The source mapping stays useful for editing after a save makes a delivery stale. */
-export async function findCompiledArtifactSource(root: string, file: string): Promise<string | undefined> {
-  return Object.values((await records(root)).builds)
-    .filter(build => build.outputDigest && (build.outputFile === file || build.sourceFile === file))
-    .sort((a, b) => b.startedAt - a.startedAt)[0]?.sourceFile;
+export async function findPagePilotBuild(root: string, target: { file: string } | { conversationId: string }) {
+  const { builds } = await records(root);
+  const hasSource = (build: CompiledArtifactBuild | undefined): build is CompiledArtifactBuild =>
+    !!build && !!(build.outputDigest || build.inputCaptured) && build.sourceFile !== build.outputFile;
+  if ('conversationId' in target) {
+    const build = builds[target.conversationId];
+    return hasSource(build) ? build : undefined;
+  }
+  const { file } = target;
+  return Object.values(builds)
+    .filter(build => hasSource(build) && (build.outputFile === file || build.sourceFile === file))
+    .sort((a, b) => Number(b.outputFile === file) - Number(a.outputFile === file)
+      || Number(Boolean(b.outputDigest)) - Number(Boolean(a.outputDigest)) || b.startedAt - a.startedAt)[0];
 }
 
-/** Shared by public-file publication, HTML review archives and HTML exports. Never shares a stale source fallback. */
-export async function resolveCompiledDelivery(root: string, requestedFile?: string) {
+export async function findCompiledArtifactSource(root: string, file: string): Promise<string | undefined> {
+  return (await findPagePilotBuild(root, { file }))?.sourceFile;
+}
+
+/** Resolves the verified standalone delivery or checks that source files can be delivered directly. */
+export async function resolveCompiledDelivery(
+  root: string,
+  requestedFile?: string,
+  options?: { allowSourceWhenOutputMissing?: boolean },
+) {
+  let sourceEntry = requestedFile ?? 'index.html';
   const builds = Object.entries((await records(root)).builds)
     .filter(([, build]) => !requestedFile || build.sourceFile === requestedFile || build.outputFile === requestedFile)
     .sort(([, a], [, b]) => b.startedAt - a.startedAt);
   if (builds[0]) {
     const build = await readCompiledArtifact(root, builds[0][0]);
-    if (!build || build.status !== 'ready') throw new CompiledArtifactUnavailableError(`Compiled artifact is ${build?.status ?? 'missing'}; compile it before sharing or reviewing`);
-    const buffer = await readFile(await compiledArtifactPath(root, build.outputFile));
-    if (digest(buffer) !== build.outputDigest) throw new CompiledArtifactUnavailableError('Compiled artifact changed during delivery');
-    return { file: build.outputFile, buffer, build };
+    if (build?.status === 'ready') {
+      const buffer = await readFile(await compiledArtifactPath(root, build.outputFile));
+      if (digest(buffer) !== build.outputDigest) throw new CompiledArtifactUnavailableError('Compiled artifact changed during delivery');
+      return { file: build.outputFile, buffer, build };
+    }
+    const canUseSource = options?.allowSourceWhenOutputMissing && build?.status === 'stale' && requestedFile !== build.outputFile
+      && await compiledArtifactPath(root, build.outputFile).then(() => false, error => error.code === 'ENOENT');
+    if (!canUseSource || !build) {
+      throw new CompiledArtifactUnavailableError(`Compiled artifact is ${build?.status ?? 'missing'}; compile it before sharing or reviewing`);
+    }
+    sourceEntry = build.sourceFile;
   }
   // An uncompiled Vue/Vite entry must not be sent as if it were a standalone deliverable.
-  const sourceEntry = requestedFile ?? 'index.html';
   if (/\.html?$/i.test(sourceEntry)) {
     const full = await compiledArtifactPath(root, sourceEntry).catch(() => null);
     if (full) {

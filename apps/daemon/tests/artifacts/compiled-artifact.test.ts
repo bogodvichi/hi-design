@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -60,6 +60,41 @@ it('persists build status/path/version across daemon restarts and makes HTML rev
     expect((await readCompiledArtifact(root, 'conversation'))?.error).toBe('Compiler reported an error');
     expect(JSON.parse(await readFile(path.join(root, '.od-compiled-artifacts.json'), 'utf8')).builds.conversation.status).toBe('failed');
   } finally { await rm(parent, { recursive: true, force: true }); }
+});
+
+it.each([false, true])('handles a deleted compiled output when packaging interaction reviews (Vue build required: %s)', async (requiresBuild) => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'compiled-review-'));
+  const root = path.join(parent, 'task');
+  const sourceFile = 'index.html';
+  const outputFile = 'preview-dist/index.html';
+  const source = '<!doctype html><script type="module" src="./app.js"></script><button>Preview</button>';
+  await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+  try {
+    await writeFile(path.join(root, sourceFile), source);
+    await writeFile(path.join(root, 'app.js'), 'document.body.dataset.ready = "yes";');
+    if (requiresBuild) await writeFile(path.join(root, 'package.json'), JSON.stringify({ dependencies: { vue: '3.5.0' } }));
+    const build = await beginCompiledArtifact(root, 'conversation', { sourceFile, file: outputFile });
+    await writeFile(path.join(root, outputFile), '<!doctype html><button>Compiled</button>');
+    await completeCompiledArtifact(root, 'conversation', build.id, outputFile, sourceFile);
+    await unlink(path.join(root, outputFile));
+    expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('stale');
+
+    const archive = createProjectArchiveStream(parent, 'task', '', undefined, { format: 'interaction-review', entryFile: sourceFile });
+    if (requiresBuild) {
+      await expect(archive).rejects.toThrow('Compile the Vue');
+      return;
+    }
+    const { stream } = await archive;
+    const chunks: Buffer[] = [];
+    for await (const chunk of new Readable().wrap(stream)) chunks.push(Buffer.from(chunk));
+    const zip = await JSZip.loadAsync(Buffer.concat(chunks));
+    expect(await zip.file(sourceFile)?.async('string')).toBe(source);
+    expect(await zip.file('app.js')?.async('string')).toContain('dataset.ready');
+    expect(zip.file(outputFile)).toBeNull();
+    await expect(resolveCompiledDelivery(root, sourceFile)).rejects.toThrow('stale');
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
 });
 
 it('invalidates delivery when an explicitly recorded hidden export config changes', async () => {

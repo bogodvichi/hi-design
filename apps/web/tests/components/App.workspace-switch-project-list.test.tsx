@@ -502,7 +502,7 @@ describe('App project list across a workspace switch', () => {
     await waitFor(() => expect(screen.getByText('Workspace A refreshed')).toBeTruthy());
   });
 
-  it('keeps the exact last-good view when its background refresh fails', async () => {
+  it('keeps the last-good view and lets the user retry a temporarily unavailable project list', async () => {
     let draftsReads = 0;
     vi.stubGlobal(
       'fetch',
@@ -521,7 +521,8 @@ describe('App project list across a workspace switch', () => {
       if (options?.workspaceView === 'drafts') {
         draftsReads += 1;
         if (draftsReads === 1) return [WORKSPACE_A_PROJECT];
-        throw new Error('draft refresh unavailable');
+        if (draftsReads < 4) throw Object.assign(new Error('projects 503'), { status: 503 });
+        return [{ ...WORKSPACE_A_PROJECT, name: 'Workspace A recovered' }];
       }
       if (options?.workspaceView === 'all') return [WORKSPACE_B_PROJECT];
       return [];
@@ -542,6 +543,10 @@ describe('App project list across a workspace switch', () => {
     expect(screen.getByTestId(`entry-project-${WORKSPACE_A_PROJECT.id}`)).toBeTruthy();
     expect(screen.queryByTestId(`entry-project-${WORKSPACE_B_PROJECT.id}`)).toBeNull();
     expect(screen.getByTestId('entry-projects-loading').textContent).toBe('false');
+    const retry = await screen.findByRole('button', { name: 'Retry loading tasks' });
+    fireEvent.click(retry);
+    expect(await screen.findByText('Workspace A recovered')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry loading tasks' })).toBeNull();
   });
 
   it('does not reuse a snapshot across an account boundary with the same workspace identity', async () => {

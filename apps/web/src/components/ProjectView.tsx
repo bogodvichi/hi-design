@@ -318,6 +318,7 @@ import { effectiveMaxTokens } from '../state/maxTokens';
 import { TaskPreviewTabContext } from './TaskPreviewTabContext';
 import { takeOverviewCommentSend } from './overview-comment-send';
 import { effectiveAgentModelChoice, effectiveAgentModelId } from './agentModelSelection';
+import { projectSkillForTurn } from '../runtime/project-skill-selection';
 import { mediaExecutionPolicyForProjectMetadata } from '../media/execution-policy';
 import { mediaModelProviderId } from '../media/models';
 import { configForExecution, selectionForConfig, useModelConnections } from '../state/model-connections';
@@ -1944,7 +1945,7 @@ function isOpenCodeByokChatProtocol(
 
 function projectEventToAgentEvent(evt: ProjectEvent): LiveArtifactEventItem['event'] | null {
   if (evt.type === 'file-changed') return null;
-  if (evt.type === 'conversation-created') return null;
+  if (evt.type === 'conversation-created' || evt.type === 'conversation-messages-changed') return null;
   // Collab realtime hop-2 invalidations are handled directly in
   // `handleProjectEvent` (they trigger targeted re-fetches, not artifact cards).
   if (
@@ -4557,6 +4558,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   // Ref to the (later-defined) comment refresher so the SSE handler above can
   // call it without a temporal-dead-zone reference.
   const refreshPreviewCommentsRef = useRef<(() => Promise<void>) | null>(null);
+  const refreshConversationMessagesRef = useRef<((conversationId: string) => Promise<void>) | null>(null);
   const handleProjectEvent = useCallback((evt: ProjectEvent) => {
    if (evt.type === 'file-changed') {
      if (taskWorkspaceCacheKey) recentTaskWorkspaces.delete(taskWorkspaceCacheKey);
@@ -4571,6 +4573,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
      }
      return;
    }
+    if (evt.type === 'conversation-messages-changed') {
+      if (evt.projectId === project.id) void refreshConversationMessagesRef.current?.(evt.conversationId);
+      return;
+    }
     if (evt.type === 'comment-changed') {
       // Collab realtime hop-2 (reference path): the daemon merged a teammate's
       // comment change into local storage and pushed this thin signal. Re-fetch
@@ -5248,6 +5254,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
     },
     [project.id, projectRunWorkspaceContext],
   );
+
+  useEffect(() => {
+    refreshConversationMessagesRef.current = refreshConversationMessagesFromServer;
+    return () => {
+      refreshConversationMessagesRef.current = null;
+    };
+  }, [refreshConversationMessagesFromServer]);
 
   const scheduleConversationMessageRefresh = useCallback(
     (conversationId: string) => {
@@ -7658,6 +7671,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
               effectiveSelectedAgentChoice?.model,
             )
           : configuredApiModelLabel(config);
+      const projectSkill = projectSkillForTurn({
+        skillId: project.skillId, mode: runSessionMode, isRetry: Boolean(retryTarget),
+        history: historyBase, agentId: assistantAgentId, agentName: assistantAgentName,
+      });
       const preTurnFileNames = [...new Set([
         ...projectFiles.map((file) => file.name),
         ...runAttachments.map((attachment) => attachment.path),
@@ -8748,7 +8765,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           developmentAction: userMsg.developmentAction,
           assistantMessageId: assistantId,
           clientRequestId,
-          skillId: project.skillId ?? null,
+          ...projectSkill,
           skillIds: Array.isArray(meta?.skillIds) ? meta.skillIds : [],
           context: runContext,
           designSystemId: null,
@@ -8967,7 +8984,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           userMessageId: userMsg.id,
           assistantMessageId: assistantId,
           clientRequestId,
-          skillId: project.skillId ?? null,
+          ...projectSkill,
           skillIds: Array.isArray(meta?.skillIds) ? meta.skillIds : [],
           context: runContext,
           designSystemId: null,
@@ -12177,6 +12194,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onRequestBrowserUsePrompt={handleBrowserUsePrompt}
           developmentPreviewEditing={{
             disabled: currentConversationQueueDisabled,
+            conversationId: activeConversationId,
             canEditPage: canEditDevelopmentPreviewPage,
             send: sendDevelopmentPreviewEdit,
           }}

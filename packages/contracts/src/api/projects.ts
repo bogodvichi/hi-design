@@ -796,12 +796,8 @@ export interface SetUedroReviewRequest {
 }
 
 /** PUT /api/projects/:id/uedro-review response. */
-export interface SetUedroReviewResponse {
-  projectId: string;
-  uedroReviewId: string | null;
-  localSaved: boolean;
-  /** Null means no HDW cloud client is configured for this run. */
-  remoteSaved: boolean | null;
+export interface SetUedroReviewResponse extends GetUedroReviewResponse {
+  remoteSaved: true;
 }
 
 /** ApiError.details when ownership transferred but the folder write failed. */

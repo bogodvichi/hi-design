@@ -1,5 +1,6 @@
-import { Button, DialogHeader, DialogTitle, Input } from '@open-design/components';
-import { useEffect, useRef, useState } from 'react';
+import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Input } from '@open-design/components';
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
+import { createPortal } from 'react-dom';
 import { useT } from '../i18n';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { Icon } from './Icon';
@@ -7,16 +8,42 @@ import { RemixIcon } from './RemixIcon';
 import { notifyToast } from './toast-context';
 import styles from './UnifiedShareDialog.module.css';
 
-export function ShareDialogHeader({ title, onClose, closeDisabled }: {
+export function ShareDialogFrame({ title, onClose, portalHost, toolbar, bodyRef, action, children }: {
   title: string;
   onClose: () => void;
-  closeDisabled?: boolean;
+  portalHost?: HTMLElement | null;
+  toolbar?: ReactNode;
+  bodyRef?: Ref<HTMLDivElement>;
+  action?: { label: string; disabled: boolean; onClick: () => void };
+  children: ReactNode;
+}) {
+  const t = useT();
+  return createPortal(
+    <Dialog data-present-share-dialog={portalHost ? '' : undefined}
+      onClose={onClose} closeOnEscape ariaLabel={title} className={styles.dialog} backdropClassName={styles.backdrop}>
+      <ShareDialogHeader title={title} onClose={onClose} />
+      {toolbar}
+      <DialogBody className={styles.body} ref={bodyRef}>{children}</DialogBody>
+      <DialogFooter className={styles.footer}>
+        <Button onClick={onClose} className={styles.footerSecondary}>{t('share.close')}</Button>
+        {action ? <Button onClick={action.onClick} disabled={action.disabled} className={styles.footerAction}>
+          {action.label}
+        </Button> : null}
+      </DialogFooter>
+    </Dialog>,
+    portalHost ?? document.body,
+  );
+}
+
+function ShareDialogHeader({ title, onClose }: {
+  title: string;
+  onClose: () => void;
 }) {
   const t = useT();
   return <DialogHeader className={styles.header}>
     <DialogTitle className={styles.title}>{title}</DialogTitle>
     <button data-dialog-part="close" type="button" className={styles.closeBtn}
-      aria-label={t('share.close')} disabled={closeDisabled} onClick={onClose}>
+      aria-label={t('share.close')} onClick={onClose}>
       <RemixIcon name="close-line" size={18} />
     </button>
   </DialogHeader>;
