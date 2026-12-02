@@ -526,6 +526,7 @@ vi.mock('../../src/components/ChatPane', () => ({
             key={conversation.id}
             type="button"
             data-testid={`conversation-select-${conversation.id}`}
+            data-user-message-count={conversation.userMessageCount}
             onClick={() => onSelectConversation(conversation.id)}
           >
             {conversation.id}
@@ -953,6 +954,10 @@ describe('ProjectView conversation run isolation', () => {
         locale: 'zh-CN',
       }),
     );
+
+    fireEvent.click(screen.getByTestId('conversation-select-conv-a'));
+    await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'));
+    expect(screen.getByTestId('conversation-select-conv-b').getAttribute('data-user-message-count')).toBe('1');
   });
 
   it.each([

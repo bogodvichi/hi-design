@@ -382,6 +382,33 @@ process.exit(0);
     );
   });
 
+  it('reports an unrecovered automatic external directory denial after progress as a failed run', async () => {
+    const projectId = `proj-${randomUUID()}`;
+    const project = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'External reference fixture' }),
+    });
+    expect(project.ok).toBe(true);
+    await withFakeAgent('opencode', `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'step_start', sessionID: 'root' }));
+  console.log(JSON.stringify({ type: 'text', part: { text: 'Reading the reference.' } }));
+  console.error('permission requested: external_directory (/unlinked/*); auto-rejecting');
+  console.log(JSON.stringify({ type: 'tool_use', sessionID: 'root', part: {
+    tool: 'bash', callID: 'read-ref', state: { status: 'error', input: {}, error: 'The user rejected permission to use this specific tool call.' }
+  }}));
+});`, async () => {
+      const response = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: 'opencode', projectId, message: 'Read the reference' }),
+      });
+      const events = await response.text();
+      expect(events).toContain('OpenCode automatically declined an external directory request');
+      expect(events).toContain('"status":"failed"');
+    });
+  });
+
   it('passes OPENCODE_CONFIG_CONTENT external_directory rules for the managed project cwd', async () => {
     if (!process.env.OD_DATA_DIR) {
       throw new Error('OD_DATA_DIR is required for OpenCode cwd permission tests');

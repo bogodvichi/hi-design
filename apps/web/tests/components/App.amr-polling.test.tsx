@@ -351,23 +351,25 @@ describe('App AMR polling', () => {
       mode: 'daemon',
       agentId: 'amr',
     });
-    useRouteMock.mockReturnValue({
+    const projectRoute = {
       kind: 'project',
       projectId: 'project-with-expired-auth',
       conversationId: null,
       fileName: null,
-    });
-    mockedFetchVelaLoginStatus.mockResolvedValue({
+    } as const;
+    useRouteMock.mockReturnValue(projectRoute);
+    const signedInStatus = {
       loggedIn: true,
       loginInFlight: false,
       profile: 'local',
       user: { id: 'expired-user', email: 'expired@example.com' },
       configPath: '/tmp/amr-config.json',
-      sessionState: 'reauth_required',
       credentialRevision: 'expired-revision',
-    });
+    };
+    mockedFetchVelaLoginStatus.mockResolvedValue({ ...signedInStatus, sessionState: 'authenticated' });
 
     render(<App />);
+    await waitFor(() => expect(mockedFetchVelaLoginStatus).toHaveBeenCalled());
 
     await waitFor(() => {
       expect(mockedFetchVelaLoginStatus).toHaveBeenCalled();
@@ -523,9 +525,10 @@ describe('App AMR polling', () => {
       configPath: '/tmp/amr-config.json',
     });
 
-    fireEvent.click(screen.getByText('open settings'));
-    expect(screen.getByText('mark amr signed in')).toBeTruthy();
-    fireEvent.click(screen.getByText('mark amr signed in'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('open settings'));
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'mark amr signed in' }));
     await advanceTestClock(0);
 
     // Settings is a full-page route now; return home so the EntryView

@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { useT } from '../i18n';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { Icon } from './Icon';
+import { Modal } from './Modal';
 import { RemixIcon } from './RemixIcon';
 import { notifyToast } from './toast-context';
 import styles from './UnifiedShareDialog.module.css';
@@ -49,13 +50,25 @@ function ShareDialogHeader({ title, onClose }: {
   </DialogHeader>;
 }
 
-export function ShareLinkPanel({ url, hint, emptyHint, status, error, revokeAction }: {
+export function ShareLinkRevokeConfirmation({ description, busy, onCancel, onConfirm }: {
+  description: string;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const t = useT();
+  return <Modal alert title={t('share.revokeLink')} description={description}
+    cancelLabel={t('common.back')} confirmLabel={t('share.revokeLinkAction')}
+    busy={busy} onCancel={onCancel} onConfirm={onConfirm} />;
+}
+
+export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke }: {
   url?: string;
   hint: string;
   emptyHint?: string;
   status?: 'querying' | 'sharingToTeam' | 'generating';
   error?: string;
-  revokeAction?: { label: string; onClick: () => void };
+  onRevoke?: () => void;
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
@@ -89,9 +102,9 @@ export function ShareLinkPanel({ url, hint, emptyHint, status, error, revokeActi
             {t('share.openPreview')}
             <RemixIcon name="external-link-line" size={14} />
           </a>
-          {revokeAction ? (
-            <button type="button" className={`${styles.openPreview} ${styles.revokeLink}`} onClick={revokeAction.onClick}>
-              {revokeAction.label}
+          {onRevoke ? (
+            <button type="button" className={`${styles.openPreview} ${styles.revokeLink}`} onClick={onRevoke}>
+              {t('share.revokeLink')}
               <Icon name="unlink" size={14} aria-hidden />
             </button>
           ) : null}

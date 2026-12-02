@@ -891,6 +891,22 @@ test('guests may inspect existing links and add comments, but only formal member
   }
 });
 
+test('task link revocation requires task ownership and resolves the workspace for legacy requests', async () => {
+  const workspaceId = 'team-sharing';
+  for (const [memberId, role, allowed] of [ ['creator', 'member', true], ['admin', 'admin', false], ['creator', 'guest', false] ] as const) {
+    const f = fixture({
+      resources: [{ id: 'resource', workspace_id: workspaceId, kind: 'project', owner_member_id: 'creator' }],
+      team_projects: [{ project_id: 'task', workspace_id: workspaceId, resource_id: 'resource' }],
+      share_links: [{ project_id: 'task', workspace_id: workspaceId }],
+      workspace_members: [{ workspace_id: workspaceId, username: 'alice', workspace_member_id: memberId, role }],
+    });
+    const result = await f.call('shareLink', 'revoke', { method: 'DELETE', params: {}, query: { project_id: 'task' } });
+    assert.equal(result.invoked, allowed, role);
+    if (allowed) assert.equal(result.ctx.query.workspace_id, workspaceId);
+    else assert.equal(result.ctx.status, 403);
+  }
+});
+
 function snapshot(): IdentitySnapshot { return { workspace_members: [], resources: [], resource_versions: [], team_projects: [], workspace_project_shares: [], folders: [], folder_shares: [] }; }
 test('recovery repairs the exact legacy namespace mismatch and is idempotent', () => {
   const data = snapshot();

@@ -899,7 +899,8 @@ async function settleShutdownTask(task: Promise<unknown> | undefined): Promise<v
   }
 }
 
-function stopThenExit(stop: () => Promise<void>): void {
+function stopThenExit(stop: () => Promise<void>, reason: string): void {
+  console.error(`[web] ${new Date().toISOString()} pid=${process.pid} shutting down (${reason})`);
   const hardExit = setTimeout(() => process.exit(0), SHUTDOWN_TIMEOUT_MS + 1000);
   hardExit.unref();
   void stop().finally(() => {
@@ -924,7 +925,7 @@ function attachParentMonitor(stop: () => Promise<void>): void {
   const timer = setInterval(() => {
     if (isProcessAlive(parentPid)) return;
     clearInterval(timer);
-    stopThenExit(stop);
+    stopThenExit(stop, `parent pid=${parentPid} exited`);
   }, 1000);
   timer.unref();
 }
@@ -990,7 +991,7 @@ async function createWebSidecarHandle(
           return { ...state };
         case SIDECAR_MESSAGES.SHUTDOWN:
           setImmediate(() => {
-            stopThenExit(stop);
+            stopThenExit(stop, "sidecar shutdown request");
           });
           return { accepted: true };
       }
@@ -999,7 +1000,7 @@ async function createWebSidecarHandle(
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
-      stopThenExit(stop);
+      stopThenExit(stop, signal);
     });
   }
 

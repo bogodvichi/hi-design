@@ -41,6 +41,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.build.stale': string;
   'developerTools.failed': string;
   'developerTools.unavailable': string;
+  'developerTools.previewNeedsAgent': string;
+  'developerTools.pageObservation.observed': string;
+  'developerTools.pageObservation.empty': string;
+  'developerTools.pageObservation.render-error': string;
+  'developerTools.pageObservation.unverified': string;
   'developerTools.preparationTimeout': string;
   'modelConnections.defaultModel': string;
   'modelConnections.reorderModel': string;
@@ -3522,7 +3527,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.runError.title.partialDelivery': string;
   'chat.runRecovery.requestSizeRecovered': string;
   'chat.runRecovery.contextSizeRecovered': string;
-  'chat.execution.noUpdate': string;
   'chat.execution.toolLoop.consecutive': string;
   'chat.execution.toolLoop.repeated': string;
   'chat.execution.toolLoop.stopped': string;
@@ -3657,6 +3661,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.conversationsHeading': string;
   'chat.new': string;
   'chat.emptyConversations': string;
+  'chat.searchConversations': string;
+  'chat.clearConversationSearch': string;
+  'chat.noMatchingConversations': string;
+  'chat.conversationChatCountOne': string;
+  'chat.conversationChatCount': string;
   'chat.deleteConversation': string;
   'chat.renameConversationLabel': string;
   'chat.deleteConversationConfirm': string;
@@ -4346,6 +4355,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.openInTab': string;
   'designFiles.download': string;
   'designFiles.downloadSelected': string;
+  'designFiles.selectedCount': string;
   'designFiles.deleteSelected': string;
   'designFiles.clearSelection': string;
   'designFiles.selectPage': string;
@@ -5192,6 +5202,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'assistant.feedbackReasonNegativeDesignSystem': string;
   'assistant.feedbackReasonOther': string;
   'assistant.feedbackReasonPlaceholder': string;
+  'assistant.feedbackHikkeNote': string;
+  'assistant.feedbackHikkeName': string;
+  'assistant.feedbackIssueTitle': string;
+  'assistant.feedbackIssueSubmitted': string;
   'assistant.feedbackReasonSubmit': string;
   'assistant.emptyResponseLabel': string;
   'assistant.emptyResponseMessage': string;
@@ -5807,11 +5821,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.shareTitle': string;
   'workspaceOverview.shareHint': string;
   'workspaceOverview.shareLoadFailed': string;
-  'workspaceOverview.revokeShare': string;
-  'workspaceOverview.revokeShareAction': string;
   'workspaceOverview.revokeShareHint': string;
-  'workspaceOverview.shareRevoked': string;
-  'workspaceOverview.shareRevokeFailed': string;
   'workspaceOverview.newFolder': string;
   'workspaceOverview.defaultFolderName': string;
   'workspaceOverview.rootDropHint': string;
@@ -6502,6 +6512,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'share.copyLink': string;
   'share.copied': string;
   'share.openPreview': string;
+  'share.revokeLink': string;
+  'share.revokeLinkAction': string;
+  'share.revokeLinkHint': string;
+  'share.linkRevoked': string;
+  'share.linkRevokeFailed': string;
   'share.fileTabPlaceholder': string;
   'share.communityTabPlaceholder': string;
   'share.querying': string;

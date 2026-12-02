@@ -103,6 +103,10 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       const shell = await readShareShell(insertedRows);
       assert(shell.includes('[data-preview-page-sidebar].expanded { width: 260px;'));
       assert(!shell.includes('/*PREVIEW_PAGE_SIDEBAR_STYLES*/'));
+      assert(shell.includes('.od-tooltip-layer,\n[data-od-tooltip]::after {'));
+      assert(!shell.includes('/*PREVIEW_TOOLTIP_STYLES*/'));
+      assert(shell.includes('.od-toast.tone-success {'));
+      assert(!shell.includes('/*PREVIEW_TOAST_STYLES*/'));
       const files = ShareLinkController.readPreviewData(shell).files;
       const prefix = '../../public/webresources/projects/';
       const bundle = files[0].url.slice(prefix.length).split('/')[0];

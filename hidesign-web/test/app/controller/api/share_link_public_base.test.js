@@ -82,6 +82,38 @@ describe('test/app/controller/api/share_link_public_base.test.js', () => {
     );
   });
 
+  it('revokes the task link in the requested workspace and invalidates its public token', async () => {
+    const instance = controller();
+    const rows = [
+      { token: 'old-token', project_id: 'task', workspace_id: 'workspace' },
+      { token: 'other-token', project_id: 'task', workspace_id: 'other-workspace' },
+      { token: 'overview-token', project_id: null, workspace_id: 'workspace' },
+    ];
+    instance.getKnex = () => table => {
+      assert.strictEqual(table, 'share_links');
+      return { where: fields => {
+        const matches = row => Object.entries(fields).every(([key, value]) => row[key] === value);
+        return {
+          async first() { return rows.find(matches); },
+          async del() {
+            const remaining = rows.filter(row => !matches(row));
+            return rows.splice(0, rows.length, ...remaining).length - remaining.length;
+          },
+        };
+      } };
+    };
+    instance.ctx.query = { project_id: 'task', workspace_id: 'workspace' };
+    await instance.revoke();
+    assert.deepStrictEqual(instance.ctx.body.data, { deleted: true });
+    assert.deepStrictEqual(rows.map(row => row.token), [ 'other-token', 'overview-token' ]);
+    await instance.get();
+    assert.strictEqual(instance.ctx.body.data, null);
+    instance.ctx.params = { token: 'old-token' };
+    instance.ctx.set = () => {};
+    await instance.view();
+    assert.strictEqual(instance.ctx.status, 404);
+  });
+
   for (const [env, upstreamStatus, redirects] of [
     [ 'local', 200, true ],
     [ 'local', 404, false ],

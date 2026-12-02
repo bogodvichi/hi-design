@@ -826,7 +826,7 @@ describe('AssistantMessage tool status', () => {
     expect(container.querySelector('.assistant-flow > .prose-block')?.textContent).toBe(answer.text);
   });
 
-  it('shows a single notice only after both narration and tool activity go quiet', async () => {
+  it('keeps the running state and latest activity visible during long waits without a silence notice', async () => {
     vi.useFakeTimers();
     const startedAt = Date.now();
     const read = { kind: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/repo/theme.css' } } satisfies AgentEvent;
@@ -841,24 +841,24 @@ describe('AssistantMessage tool status', () => {
       />
     );
     const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
-    const { container, rerender } = render(view([read]));
+    const { container, rerender } = render(view([]));
     const toggle = screen.getByTestId('task-activity-toggle');
+    await advance(120_000);
+    expect(toggle).toBeDisabled();
+    expect(screen.queryByTestId('task-activity-preview')).toBeNull();
+
+    rerender(view([read]));
     const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!;
-    await advance(59_999);
-    expect(screen.queryByText('No recent progress updates')).toBeNull();
-    rerender(view([read, result]));
-    await advance(1);
+    await advance(120_000);
     expect(within(panel).queryByRole('status')).toBeNull();
     expect(screen.queryByTestId('task-activity-preview')).toBeNull();
 
     fireEvent.click(toggle);
     const preview = screen.getByTestId('task-activity-preview');
     expect(within(preview).queryByRole('status')).toBeNull();
-    await advance(59_998);
+    await advance(120_000);
+    expect(within(preview).getByTestId('task-activity-actions-toggle')).toBeTruthy();
     expect(within(preview).queryByRole('status')).toBeNull();
-    await advance(1);
-    expect(within(preview).getByText('No recent progress updates')).toBeTruthy();
-    expect(within(preview).getAllByRole('status')).toHaveLength(1);
     rerender(view([read, result, check]));
     expect(within(preview).getByTestId('task-activity-actions-toggle').textContent).toContain('Run tests');
     expect(within(preview).queryByRole('status')).toBeNull();
@@ -866,8 +866,9 @@ describe('AssistantMessage tool status', () => {
     rerender(view([read, result, check, narration]));
     expect(within(preview).getByText(narration.text)).toBeTruthy();
     expect(within(preview).queryByRole('status')).toBeNull();
-    await advance(59_999);
+    await advance(120_000);
     expect(within(preview).getByText(narration.text)).toBeTruthy();
+    expect(within(preview).queryByRole('status')).toBeNull();
     rerender(view([read, result, check, narration], false));
     expect(screen.queryByTestId('task-activity-preview')).toBeNull();
     expect(container.querySelector('.assistant-flow > .prose-block')?.textContent).toBe(narration.text);

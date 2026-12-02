@@ -671,13 +671,8 @@ interface Props {
   // leaving the pane.
   conversations: Conversation[];
   activeConversationId: string | null;
-  // The conversation whose history the live `messages` array currently
-  // reflects. Null while a switch is mid-flight (or after a load failure),
-  // which is exactly when `messages.length` must NOT be trusted as the active
-  // conversation's count — see `conversationMessageCount`. Callers that do not
-  // track this (mounts whose loader resets/retags `messages` asynchronously)
-  // leave it undefined and fall back to the persisted `conversation.messageCount`
-  // for a stable list count.
+  // The conversation whose history `messages` currently reflects. While a
+  // switch is loading or the caller omits this ID, use the persisted count.
   messagesConversationId?: string | null;
   onSelectConversation: (id: string) => void;
   onDeleteConversation: (id: string) => void;
@@ -1159,6 +1154,7 @@ export function ChatPane({
   const chatLogScrollIdleTimerRef = useRef<number | null>(null);
   const historyWrapRef = useRef<HTMLDivElement | null>(null);
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
+  const conversationSearchRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<ChatComposerHandle | null>(null);
   const composerSlotRef = useRef<HTMLDivElement | null>(null);
   const composerLayerRef = useRef<HTMLDivElement | null>(null);
@@ -2696,26 +2692,31 @@ export function ChatPane({
                   <Icon name="refresh" size={12} />{t('chat.compact.action')}
                 </Button>
               ) : null}
-              <label className="chat-history-search">
-                <Icon name="search" size={12} />
+              <div className="plus-menu__search chat-history-search">
+                <Icon name="search" size={14} />
                 <input
                   type="search"
+                  ref={conversationSearchRef}
                   value={conversationSearch}
                   onChange={(event) => setConversationSearch(event.currentTarget.value)}
-                  placeholder="Search conversations"
+                  placeholder={t('chat.searchConversations')}
+                  aria-label={t('chat.searchConversations')}
                   data-testid="conversation-history-search"
                 />
                 {conversationSearch ? (
                   <button
                     type="button"
                     className="chat-history-search-clear"
-                    onClick={() => setConversationSearch('')}
-                    aria-label={t('chat.comments.clear')}
+                    onClick={() => {
+                      setConversationSearch('');
+                      conversationSearchRef.current?.focus();
+                    }}
+                    aria-label={t('chat.clearConversationSearch')}
                   >
-                    <Icon name="close" size={10} />
+                    <Icon name="close" size={12} />
                   </button>
                 ) : null}
-              </label>
+              </div>
               <div className="chat-history-list" data-testid="conversation-list">
                 {conversations.length === 0 ? (
                   <div className="chat-history-empty">
@@ -2723,7 +2724,7 @@ export function ChatPane({
                   </div>
                 ) : filteredConversations.length === 0 ? (
                   <div className="chat-history-empty">
-                    No conversations match.
+                    {t('chat.noMatchingConversations')}
                   </div>
                 ) : (
                   filteredConversations.map((c) => (
@@ -2731,7 +2732,7 @@ export function ChatPane({
                       key={c.id}
                       conversation={c}
                       active={c.id === activeConversationId}
-                      messageCount={conversationMessageCount(c, activeConversationId, messagesConversationId, messages.length)}
+                      chatCount={conversationChatCount(c, activeConversationId, messagesConversationId, messages)}
                       onSelect={() => {
                         onSelectConversation(c.id);
                         setShowConvList(false);
@@ -4766,26 +4767,19 @@ function filterConversations(
   });
 }
 
-function conversationMessageCount(
+function conversationChatCount(
   conversation: Conversation,
   activeConversationId: string | null,
   messagesConversationId: string | null,
-  activeMessageCount: number,
+  messages: ChatMessage[],
 ): number | null {
-  // The live `messages` array is authoritative for the active conversation —
-  // it stays fresh as a run streams new turns in — but ONLY once it has
-  // actually loaded for that conversation. While a switch is mid-flight (or a
-  // load failed) `messages` is reset to [] and `messagesConversationId` no
-  // longer matches the active id; trusting `messages.length` there renders a
-  // phantom "0 msg". Fall back to the persisted server count until the live
-  // array catches up.
   if (
     conversation.id === activeConversationId &&
     messagesConversationId === activeConversationId
   ) {
-    return activeMessageCount;
+    return messages.filter((message) => message.role === 'user').length;
   }
-  return typeof conversation.messageCount === 'number' ? conversation.messageCount : null;
+  return conversation.userMessageCount ?? null;
 }
 
 function compactCount(value: number): string {
@@ -4797,20 +4791,24 @@ function compactCount(value: number): string {
 function ConversationRow({
   conversation,
   active,
-  messageCount,
+  chatCount,
   onSelect,
   onDelete,
   t,
 }: {
   conversation: Conversation;
   active: boolean;
-  messageCount: number | null;
+  chatCount: number | null;
   onSelect: () => void;
   onDelete: () => void;
   t: TranslateFn;
 }) {
   const displayTitle =
     conversation.title || t('chat.untitledConversation');
+  const chatCountLabel = chatCount === null ? null : t(
+    chatCount === 1 ? 'chat.conversationChatCountOne' : 'chat.conversationChatCount',
+    { count: chatCount },
+  );
 
   return (
     <div
@@ -4830,7 +4828,7 @@ function ConversationRow({
         className="chat-conv-item-meta"
         data-testid={`conversation-meta-${conversation.id}`}
       >
-        {messageCount !== null ? `${compactCount(messageCount)} msg · ` : ''}
+        {chatCountLabel ? `${chatCountLabel} · ` : ''}
         {conversationMetaLabel(conversation, t)}
       </span>
       <button

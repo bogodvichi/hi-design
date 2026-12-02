@@ -301,6 +301,7 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
           lastRunEventId: undefined,
         });
       }
+      return res.json({ conversation: getConversation(db, conv.id) });
     }
     res.json({ conversation: conv });
   });

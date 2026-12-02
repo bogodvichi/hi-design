@@ -1,0 +1,19 @@
+.od-tooltip-layer,
+[data-od-tooltip]::after {
+  max-width: min(260px, calc(100vw - 16px));
+  padding: 5px 8px;
+  border: 1px solid var(--material-separator, rgba(73, 73, 73, 0.18));
+  border-radius: var(--radius-sm, 4px);
+  /* Standalone previews use the light material when app theme tokens are absent. */
+  background: var(--material-thick, rgba(250, 250, 250, 0.85));
+  -webkit-backdrop-filter: var(--material-thick-backdrop, blur(40px) saturate(1.6));
+  backdrop-filter: var(--material-thick-backdrop, blur(40px) saturate(1.6));
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(28, 27, 26, 0.05), 0 1px 3px rgba(28, 27, 26, 0.04));
+  color: var(--vibrancy-label, rgba(32, 32, 32, 0.92));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  pointer-events: none;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

@@ -2,6 +2,7 @@ import { DEFAULT_MODEL_OPTION } from './shared.js';
 import {
   OPENCODE_PERMISSION_CAPABILITY,
   appendOpenCodePermissionBypass,
+  appendOpenCodeResumeSession,
   appendOpenCodeWorkspaceDir,
 } from '../opencode-permissions.js';
 import { getRememberedLiveModels } from '../models.js';
@@ -155,14 +156,7 @@ export const opencodeAgentDef = {
       // flattened transcript, so the first upstream call reuses the warm prefix
       // cache. `-s` continues an EXISTING session (the create turn passes no id
       // and we capture the one OpenCode generated), mirroring codex.
-      const resumeSessionId =
-        typeof runtimeContext.resumeSessionId === 'string' &&
-        runtimeContext.resumeSessionId.length > 0
-          ? runtimeContext.resumeSessionId
-          : null;
-      if (resumeSessionId) {
-        args.push('-s', resumeSessionId);
-      }
+      appendOpenCodeResumeSession(args, runtimeContext.resumeSessionId);
       if (options.model && options.model !== 'default') {
         args.push('-m', options.model);
       }

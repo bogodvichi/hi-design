@@ -542,6 +542,7 @@ export interface Conversation {
   title: string | null;
   sessionMode?: ChatSessionMode;
   messageCount?: number;
+  userMessageCount?: number;
   createdAt: number;
   updatedAt: number;
   totalDurationMs?: number;

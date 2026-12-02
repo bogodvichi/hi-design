@@ -43,11 +43,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// Regression: switching conversations resets `messages` to [] while the new
-// conversation's history is fetched. During that window the active
-// conversation must NOT render a phantom "0 msg" — it should fall back to the
-// persisted `messageCount` until the live messages array reflects it.
-describe('ChatPane conversation message count', () => {
+describe('ChatPane conversation user message count', () => {
   it('shows the persisted count for the active conversation while its messages are still loading', () => {
     render(
       chatPaneElement({
@@ -55,8 +51,8 @@ describe('ChatPane conversation message count', () => {
         // messages still belong to nothing yet (messagesConversationId !== active).
         messages: [],
         conversations: [
-          conversation({ id: 'conv-1', title: 'Older chat', messageCount: 4 }),
-          conversation({ id: 'conv-2', title: 'Just switched', messageCount: 18 }),
+          conversation({ id: 'conv-1', title: 'Older chat', userMessageCount: 4 }),
+          conversation({ id: 'conv-2', title: 'Just switched', userMessageCount: 18 }),
         ],
         activeConversationId: 'conv-2',
         messagesConversationId: null,
@@ -66,21 +62,19 @@ describe('ChatPane conversation message count', () => {
     fireEvent.click(screen.getByTestId('conversation-history-trigger'));
 
     const activeRow = screen.getByTestId('conversation-item-conv-2');
-    // Must reflect the real persisted count, not a phantom 0 from the empty array.
-    expect(within(activeRow).getByText(/18 msg/)).toBeTruthy();
-    expect(within(activeRow).queryByText(/0 msg/)).toBeNull();
+    expect(within(activeRow).getByText(/^chat\.conversationChatCount 18 · /)).toBeTruthy();
   });
 
-  it('uses the live messages length for the active conversation once it has loaded', () => {
+  it('counts only user messages in the loaded active conversation', () => {
     render(
       chatPaneElement({
         messages: [
           userMessage('m1'),
+          { id: 'a1', role: 'assistant', content: 'reply', createdAt: 1 },
           userMessage('m2'),
-          userMessage('m3'),
         ],
         conversations: [
-          conversation({ id: 'conv-2', title: 'Loaded chat', messageCount: 1 }),
+          conversation({ id: 'conv-2', title: 'Loaded chat', userMessageCount: 1 }),
         ],
         activeConversationId: 'conv-2',
         // Messages array now reflects the active conversation's loaded history.
@@ -91,14 +85,11 @@ describe('ChatPane conversation message count', () => {
     fireEvent.click(screen.getByTestId('conversation-history-trigger'));
 
     const activeRow = screen.getByTestId('conversation-item-conv-2');
-    // Live count (3) wins over the stale persisted count (1) so streaming stays fresh.
-    expect(within(activeRow).getByText(/3 msg/)).toBeTruthy();
+    expect(within(activeRow).getByText(/^chat\.conversationChatCount 2 · /)).toBeTruthy();
   });
 
   it('falls back to the persisted count when the caller does not track messagesConversationId', () => {
-    // Secondary mounts (SideChatTab, DesignSystemFlow) whose loaders reset/retag
-    // `messages` asynchronously omit the prop on purpose; the active row must use
-    // the stable persisted count rather than a phantom live length.
+    // Secondary mounts omit the prop while their loaders reset messages asynchronously.
     render(
       <ChatPane
         messages={[]}
@@ -109,7 +100,7 @@ describe('ChatPane conversation message count', () => {
         onEnsureProject={async () => 'project-1'}
         onSend={vi.fn()}
         onStop={vi.fn()}
-        conversations={[conversation({ id: 'conv-1', title: 'Active', messageCount: 12 })]}
+        conversations={[conversation({ id: 'conv-1', title: 'Active', userMessageCount: 12 })]}
         activeConversationId="conv-1"
         onSelectConversation={vi.fn()}
         onDeleteConversation={vi.fn()}
@@ -119,8 +110,7 @@ describe('ChatPane conversation message count', () => {
     fireEvent.click(screen.getByTestId('conversation-history-trigger'));
 
     const activeRow = screen.getByTestId('conversation-item-conv-1');
-    expect(within(activeRow).getByText(/12 msg/)).toBeTruthy();
-    expect(within(activeRow).queryByText(/0 msg/)).toBeNull();
+    expect(within(activeRow).getByText(/^chat\.conversationChatCount 12 · /)).toBeTruthy();
   });
 
   it('shows the persisted count for non-active conversations', () => {
@@ -128,8 +118,9 @@ describe('ChatPane conversation message count', () => {
       chatPaneElement({
         messages: [userMessage('m1')],
         conversations: [
-          conversation({ id: 'conv-1', title: 'Active', messageCount: 99 }),
-          conversation({ id: 'conv-2', title: 'Background', messageCount: 7 }),
+          conversation({ id: 'conv-1', title: 'Active', userMessageCount: 99 }),
+          conversation({ id: 'conv-2', title: 'Background', messageCount: 15, userMessageCount: 7 }),
+          conversation({ id: 'conv-3', title: 'Older API response', messageCount: 15 }),
         ],
         activeConversationId: 'conv-1',
         messagesConversationId: 'conv-1',
@@ -139,7 +130,8 @@ describe('ChatPane conversation message count', () => {
     fireEvent.click(screen.getByTestId('conversation-history-trigger'));
 
     const bgRow = screen.getByTestId('conversation-item-conv-2');
-    expect(within(bgRow).getByText(/7 msg/)).toBeTruthy();
+    expect(within(bgRow).getByText(/^chat\.conversationChatCount 7 · /)).toBeTruthy();
+    expect(screen.getByTestId('conversation-meta-conv-3').textContent).not.toContain(' · ');
   });
 });
 

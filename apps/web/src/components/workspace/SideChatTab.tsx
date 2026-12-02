@@ -19,6 +19,7 @@ import styles from './SideChatTab.module.css';
 export interface ActiveConversationChatState {
   conversationId: string;
   messages: ChatMessage[];
+  messagesConversationId?: string | null;
   streaming: boolean;
   loading?: boolean;
   sendDisabled?: boolean;
@@ -165,10 +166,7 @@ export function SideChatTab({
           onRequestOpenFile={onRequestOpenFile}
           conversations={conversations}
           activeConversationId={conversationId}
-          // Intentionally omit `messagesConversationId`: `useConversationChat`
-          // resets `messages` to [] while a conversation loads, so trusting the
-          // live length here would flash a phantom "0 msg". Falling back to the
-          // persisted `conversation.messageCount` keeps the list count stable.
+          messagesConversationId={controlledChat ? controlledChat.messagesConversationId : chat.messagesConversationId}
           onSelectConversation={onSelectConversation}
           onDeleteConversation={onDeleteConversation}
           onNativeCommandComplete={controlledChat?.onNativeCommandComplete ?? chat.onNativeCommandComplete}

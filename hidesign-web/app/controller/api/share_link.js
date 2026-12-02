@@ -785,9 +785,9 @@ class ShareLinkController extends Controller {
     try {
       const k = this.getKnex();
       if (isOverview) ctx.set('Cache-Control', 'no-store');
-      const deleted = await k('share_links').where(isOverview
-        ? { workspace_id: ctx.query.workspace_id, project_id: null }
-        : { project_id: projectId }).del();
+      const deleted = await k('share_links').where({
+        workspace_id: ctx.query.workspace_id, project_id: isOverview ? null : projectId,
+      }).del();
 
       if (deleted === 0) {
         ctx.body = fail('Share link not found');

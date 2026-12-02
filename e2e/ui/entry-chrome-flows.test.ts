@@ -1349,7 +1349,7 @@ test('[P0] @critical clearing the home working directory removes linked dirs fro
 
   await page.getByTestId('working-dir-trigger').click();
   await page.getByTestId('working-dir-clear').click();
-  await expect(page.getByTestId('working-dir-trigger')).toContainText('Working directory');
+  await expect(page.getByTestId('working-dir-trigger')).toContainText('Local read folder');
 
   await page.getByTestId('home-hero-input').fill('Create a premium dashboard without local folder context.');
 

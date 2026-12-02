@@ -2540,10 +2540,14 @@ test('[P1] read-only project viewers do not see conversation fork actions', asyn
 });
 
 test('[P1] project detail conversations menu supports new chat, search, counts, and run duration metadata', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('open-design:locale', 'zh-CN');
+    localStorage.setItem('open-design:locale-source', 'manual');
+  });
   const { projectId, conversations } = await seedProjectConversationHistory(page);
   await routeConversationHistoryFixtures(page, projectId, conversations);
 
-  await page.goto(`/projects/${projectId}/conversations/${conversations[0]!.id}`);
+  await page.goto(`/projects/${projectId}/conversations/${conversations[0]!.id}`, { waitUntil: 'domcontentloaded' });
   await expectWorkspaceReady(page);
 
   await page.getByTestId('conversation-history-trigger').click();
@@ -2552,16 +2556,27 @@ test('[P1] project detail conversations menu supports new chat, search, counts, 
   await expect(page.getByTestId('conversation-history-count')).toHaveText('3');
 
   await expect(page.getByTestId(`conversation-select-${conversations[0]!.id}`)).toContainText('Runway final polish');
-  await expect(page.getByTestId(`conversation-meta-${conversations[0]!.id}`)).toHaveText('8 msg · 5m 42s');
-  await expect(page.getByTestId(`conversation-meta-${conversations[1]!.id}`)).toHaveText('6 msg · 19m 00s');
-  await expect(page.getByTestId(`conversation-meta-${conversations[2]!.id}`)).toContainText('6 msg ·');
+  await expect(page.getByTestId(`conversation-meta-${conversations[0]!.id}`)).toHaveText('2次聊天 · 5m 42s');
+  await expect(page.getByTestId(`conversation-meta-${conversations[1]!.id}`)).toHaveText('1次聊天 · 19m 00s');
+  await expect(page.getByTestId(`conversation-meta-${conversations[2]!.id}`)).toContainText('3次聊天 ·');
 
-  await page.getByTestId('conversation-history-search').fill('font audit');
+  const search = menu.getByRole('searchbox', { name: '搜索对话' });
+  await expect(search).toHaveAttribute('placeholder', '搜索对话');
+  await search.fill('font audit');
   await expect(page.getByTestId('conversation-history-count')).toHaveText('1 / 3');
   await expect(page.getByTestId(`conversation-item-${conversations[1]!.id}`)).toBeVisible();
   await expect(page.getByTestId(`conversation-item-${conversations[0]!.id}`)).toHaveCount(0);
 
-  await page.getByTestId('conversation-history-search').fill('');
+  await search.fill('找不到的对话');
+  await expect(menu.getByText('未找到匹配的对话。', { exact: true })).toBeVisible();
+  const clearSearch = menu.getByRole('button', { name: '清空搜索' });
+  await expect(clearSearch).toHaveCount(1);
+  await clearSearch.click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await expect(clearSearch).toHaveCount(0);
+  await expect(page.getByTestId('conversation-history-count')).toHaveText('3');
+
   const newConversationRequestPromise = page.waitForRequest((request) => {
     return request.method() === 'POST'
       && request.url().endsWith(`/api/projects/${projectId}/conversations`);
@@ -2572,8 +2587,56 @@ test('[P1] project detail conversations menu supports new chat, search, counts, 
 
   await page.getByTestId('conversation-history-trigger').click();
   await expect(page.getByTestId('conversation-history-count')).toHaveText('4');
-  await expect(page.getByTestId('conversation-select-conv-new-history')).toContainText('Untitled');
-  await expect(page.getByTestId('conversation-meta-conv-new-history')).toHaveText('0 msg · now');
+  await expect(page.getByTestId('conversation-select-conv-new-history')).toHaveText('未命名对话');
+  await expect(page.getByTestId('conversation-meta-conv-new-history')).toHaveText('0次聊天 · 刚刚');
+});
+
+test('[P1] task owner can revoke a public link from the artifact preview', async ({ page }) => {
+  await mockWritablePersonalProjectScope(page);
+  const { workspaceId, workspaceMemberId } = AMR_PERSONAL_WORKSPACE_CONTEXT;
+  const response = await createProjectViaApi(page, 'Task share revocation', { headers: AMR_PERSONAL_WORKSPACE_HEADERS });
+  const { project: { id: projectId } } = await response.json() as { project: { id: string } };
+  const file = await page.request.post(`/api/projects/${projectId}/files`, {
+    headers: AMR_PERSONAL_WORKSPACE_HEADERS,
+    data: { name: 'index.html', content: '<!doctype html><h1>Share preview</h1>' },
+  });
+  expect(file.ok()).toBe(true);
+  await page.route(`**/api/projects/${projectId}/collab/status`, route => route.fulfill({
+    json: { syncState: 'synced', ownerMemberId: workspaceMemberId, publishedVersion: 1, materializedVersion: 1 },
+  }));
+  const publicBase = 'https://share.example.test';
+  const link = `${publicBase}/hdw/share/task-link`;
+  let currentLink: { url: string } | null = { url: link };
+  await page.route('**/api/hdw/runtime-config', route => route.fulfill({ json: { sharePublicBase: publicBase } }));
+  await page.route('**/api/hdw/api/share-link?**', route => {
+    const request = route.request();
+    const target = new URL(request.url()).searchParams;
+    expect(target.get('project_id')).toBe(projectId);
+    expect(target.get('workspace_id')).toBe(workspaceId);
+    if (request.method() === 'DELETE') {
+      currentLink = null;
+      return route.fulfill({ json: { code: 0, data: { deleted: true } } });
+    }
+    return route.fulfill({ json: { code: 0, data: currentLink } });
+  });
+
+  await page.goto(`/projects/${projectId}/files/index.html`);
+  await expect(artifactPreviewFrame(page).getByRole('heading', { name: 'Share preview' })).toBeVisible();
+  const share = page.locator('.viewer-toolbar-actions').getByRole('button', { name: 'Share', exact: true });
+  await share.click();
+  const dialog = page.getByRole('dialog', { name: 'Share “Task share revocation”' });
+  await dialog.getByRole('tab', { name: 'Share Link' }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Share link' })).toHaveValue(link);
+  await page.screenshot({ path: test.info().outputPath('task-share-link.png') });
+  await dialog.getByRole('button', { name: 'Revoke link' }).click();
+  const confirmation = page.getByRole('alertdialog', { name: 'Revoke link' });
+  await expect(confirmation).toBeVisible();
+  const deleted = page.waitForResponse(result => result.request().method() === 'DELETE'
+    && new URL(result.url()).pathname === '/api/hdw/api/share-link');
+  await confirmation.getByRole('button', { name: 'Disable' }).click();
+  expect((await deleted).ok()).toBe(true);
+  await expect(dialog.getByRole('button', { name: 'Generate Link' })).toBeEnabled();
+  await expect(dialog.getByRole('textbox', { name: 'Share link' })).toHaveCount(0);
 });
 
 test('[P0] project detail share menu copies the current share link for uploaded html artifacts', async ({ page }) => {
@@ -3578,6 +3641,7 @@ type ConversationHistoryFixture = {
   title: string | null;
   sessionMode: 'design' | 'ask' | 'plan';
   messageCount: number;
+  userMessageCount: number;
   createdAt: number;
   updatedAt: number;
   totalDurationMs?: number;
@@ -3619,6 +3683,7 @@ async function seedProjectConversationHistory(
         title: 'Runway final polish',
         sessionMode: 'design',
         messageCount: 8,
+        userMessageCount: 2,
         createdAt: now - 90 * 60_000,
         updatedAt: now - 30_000,
         totalDurationMs: 342_000,
@@ -3633,6 +3698,7 @@ async function seedProjectConversationHistory(
         title: 'Font audit and brand pass',
         sessionMode: 'design',
         messageCount: 6,
+        userMessageCount: 1,
         createdAt: now - 80 * 60_000,
         updatedAt: now - 2 * 60_000,
         latestRun: {
@@ -3646,6 +3712,7 @@ async function seedProjectConversationHistory(
         title: 'Slide review baseline',
         sessionMode: 'ask',
         messageCount: 6,
+        userMessageCount: 3,
         createdAt: now - 70 * 60_000,
         updatedAt: now - 7 * 60_000,
       },
@@ -3672,6 +3739,7 @@ async function routeConversationHistoryFixtures(
         title: null,
         sessionMode: 'design',
         messageCount: 0,
+        userMessageCount: 0,
         createdAt: now,
         updatedAt: now,
       };
@@ -3690,7 +3758,7 @@ async function routeConversationHistoryFixtures(
         json: {
           messages: Array.from({ length: count }, (_, index) => ({
             id: `${conversationId}-m-${index}`,
-            role: index % 2 === 0 ? 'user' : 'assistant',
+            role: index < (conversation?.userMessageCount ?? 0) ? 'user' : 'assistant',
             content: `Conversation ${conversationId} message ${index + 1}`,
             createdAt: (conversation?.createdAt ?? Date.now()) + index,
           })),

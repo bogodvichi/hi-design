@@ -1,0 +1,25 @@
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
+.actions > button {
+  height: 32px;
+  min-width: 32px;
+  padding-inline: 8px;
+  gap: 6px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+}
+
+.actions > button:enabled {
+  color: var(--text-muted);
+}
+
+.actions > button:hover:enabled {
+  color: var(--text);
+}

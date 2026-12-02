@@ -2892,6 +2892,7 @@ function requestDelete(project: Project) {
                : true}
           publishBeforeGenerate={resolveCreator(sharedSpaceTarget).ownedBySelf}
           canGenerateLink={!isGuest && !isSharedWithMeCollection && !sharedWithMeHomeWorkspaceId?.(sharedSpaceTarget.id)}
+          canRevokeLink={resolveCreator(sharedSpaceTarget).ownedBySelf}
           onClose={() => setSharedSpaceTarget(null)}
           onShared={() => {
             notifyTeamProjectsChanged();

@@ -184,5 +184,8 @@ export function createEnterpriseGitResources(dataDir: string, deps: {
     if (failure?.status === 'rejected') throw failure.reason;
     if (!await authorize(source, signal)) throw new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Enterprise Git repository access is not granted');
   }
-  return { authorize, materialize, resolveContext, listContext, readContextFile };
+  async function readReleaseArchive(source: EnterpriseGitTaskDependencySource, file: string, signal?: AbortSignal) {
+    return (await downloadFile(validateEnterpriseGitSource(source), validateGitContextPath(file), MAX_FILE_BYTES, () => {}, signal)).bytes;
+  }
+  return { authorize, materialize, resolveContext, listContext, readContextFile, readReleaseArchive };
 }

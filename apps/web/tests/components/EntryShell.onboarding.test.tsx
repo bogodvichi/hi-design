@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as oaAuth from '../../src/auth/LoginGate';
 import { EntryShell } from '../../src/components/EntryShell';
 import {
   AMR_LOGIN_POLL_INTERVAL_MS,
@@ -11,8 +12,9 @@ import {
   AMR_LOGIN_TIMEOUT_MS,
 } from '../../src/components/amrLoginPolling';
 import { I18nProvider } from '../../src/i18n';
+import { recordRecentlyOpenedProject, removeRecentProjectAccessRecord } from '../../src/lib/recently-opened-projects';
 import { fetchProjectFiles } from '../../src/providers/registry';
-import type { AgentInfo, AppConfig } from '../../src/types';
+import type { AgentInfo, AppConfig, Project } from '../../src/types';
 import { setHomeHeroPrompt } from '../helpers/home-hero-lexical';
 
 const analyticsMocks = vi.hoisted(() => ({
@@ -294,37 +296,23 @@ beforeEach(() => {
 });
 
 describe('EntryShell settings menu', () => {
-  it('opens settings from the signed-out rail without duplicating the footer action', async () => {
-    globalThis.fetch = vi.fn(async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/community/discord')) {
-        return jsonResponse({
-          inviteCode: 'mHAjSMV6gz',
-          inviteUrl: 'https://discord.gg/mHAjSMV6gz',
-          onlineCount: 1234,
-          memberCount: 4321,
-          fetchedAt: Date.now(),
-          stale: false,
-        });
-      }
-      if (url.endsWith('/api/github/open-design')) {
-        return jsonResponse({
-          repo: 'nexu-io/open-design',
-          stargazers_count: 56100,
-          fetchedAt: Date.now(),
-          stale: false,
-        });
-      }
-      return jsonResponse({});
-    }) as typeof fetch;
-    const props = renderHome();
+  it('opens settings from the authenticated OA account menu before workspace data arrives', async () => {
+    const auth = vi.spyOn(oaAuth, 'useAuth').mockReturnValue({
+      username: 'oa-user',
+      userInfo: { displayName: 'OA User' },
+    });
+    globalThis.fetch = vi.fn(async () => jsonResponse({ items: [] })) as typeof fetch;
+    try {
+      const props = renderHome();
 
-    // The signed-out rail's own settings item (below 扩展) is the single
-    // settings entry — the #5517 footer carries none.
-    fireEvent.click(await screen.findByTestId('entry-settings-button'));
+      fireEvent.click(await screen.findByRole('button', { name: 'OA User' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
 
-    expect(props.onOpenSettings).toHaveBeenCalledWith();
-    expect(screen.getAllByTestId('entry-settings-button')).toHaveLength(1);
+      expect(props.onOpenSettings).toHaveBeenCalledExactlyOnceWith();
+      expect(screen.queryByTestId('entry-settings-button')).toBeNull();
+    } finally {
+      auth.mockRestore();
+    }
   });
 });
 
@@ -404,6 +392,8 @@ describe('EntryShell route scroll isolation', () => {
 });
 
 describe('EntryShell project reopen request priority', () => {
+  afterEach(() => removeRecentProjectAccessRecord('project-reopen'));
+
   it('aborts Home cover work, keeps hidden Projects idle, and lets the foreground files read finish', async () => {
     const files = [{
       name: 'index.html',
@@ -473,18 +463,17 @@ describe('EntryShell project reopen request priority', () => {
       cleanup();
     });
 
-    renderHome({
-      projects: [{
-        id: 'project-reopen',
-        name: 'Reopen project',
-        skillId: null,
-        designSystemId: null,
-        createdAt: 1,
-        updatedAt: 2,
-        status: { value: 'not_started' },
-      }],
-      onOpenProject,
-    });
+    const project: Project = {
+      id: 'project-reopen',
+      name: 'Reopen project',
+      skillId: null,
+      designSystemId: null,
+      createdAt: 1,
+      updatedAt: 2,
+      status: { value: 'not_started' },
+    };
+    recordRecentlyOpenedProject(project);
+    renderHome({ projects: [project], onOpenProject });
 
     await waitFor(() => expect(fileRequests).toHaveLength(1));
     const homeSignal = fileRequests[0]?.signal;

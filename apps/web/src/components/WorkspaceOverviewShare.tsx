@@ -1,10 +1,9 @@
-import { Modal } from './Modal';
 import { Button } from '@open-design/components';
 import type { CollabMemberRole, WorkspaceOverviewShareLink } from '@open-design/contracts';
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
 import { RemixIcon } from './RemixIcon';
-import { ShareDialogFrame, ShareLinkPanel } from './ShareDialogParts';
+import { ShareDialogFrame, ShareLinkPanel, ShareLinkRevokeConfirmation } from './ShareDialogParts';
 import { notifyToast } from './toast-context';
 import { generateOverviewShare, loadOverviewShare, revokeOverviewShare } from './workspace-overview-api';
 import headerStyles from './FileViewerPresentHeader.module.css';
@@ -81,20 +80,16 @@ function ShareDialog({ workspaceId, workspaceName, canRevoke, portalHost, onClos
       await revokeOverviewShare(workspaceId);
       setLink(null);
       setConfirmRevoke(false);
-      notifyToast({ message: t('workspaceOverview.shareRevoked'), tone: 'success' });
+      notifyToast({ message: t('share.linkRevoked'), tone: 'success' });
     } catch {
-      notifyToast({ message: t('workspaceOverview.shareRevokeFailed'), tone: 'error' });
+      notifyToast({ message: t('share.linkRevokeFailed'), tone: 'error' });
     } finally { setRevoking(false); }
   }
 
   if (confirming) {
     return (
-      <Modal
-        alert
-        title={t('workspaceOverview.revokeShare')}
+      <ShareLinkRevokeConfirmation
         description={t('workspaceOverview.revokeShareHint')}
-        cancelLabel={t('common.back')}
-        confirmLabel={t('workspaceOverview.revokeShareAction')}
         busy={revoking}
         onCancel={() => setConfirmRevoke(false)}
         onConfirm={revoke}
@@ -121,10 +116,7 @@ function ShareDialog({ workspaceId, workspaceName, canRevoke, portalHost, onClos
       <ShareLinkPanel url={link?.url} hint={t('workspaceOverview.shareHint')}
         status={loading ? 'querying' : generating ? 'generating' : undefined}
         error={loadFailed ? t('workspaceOverview.shareLoadFailed') : undefined}
-        revokeAction={canRevoke ? {
-          label: t('workspaceOverview.revokeShare'),
-          onClick: () => setConfirmRevoke(true),
-        } : undefined} />
+        onRevoke={canRevoke ? () => setConfirmRevoke(true) : undefined} />
     </ShareDialogFrame>
   );
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // @ts-nocheck
-import { isCommunityPublicationScope, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB } from '@open-design/contracts';
+import { hdwTaskShareLinkPath, isCommunityPublicationScope, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB } from '@open-design/contracts';
+import { formatTaskContextOutput } from './artifacts/task-context-output.js';
 import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
@@ -31,7 +32,7 @@ import {
   removeJsonInstall,
 } from './mcp-agent-install.js';
 import { resolveMcpWorkspaceContext } from './mcp-workspace-context.js';
-import type { ArtifactLintFinding, LintArtifactCliResultEnvelope, LintArtifactResponse, LintFailOn } from '@open-design/contracts';
+import type { ArtifactLintFinding, HdwShareLinkRevokeResponse, LintArtifactCliResultEnvelope, LintArtifactResponse, LintFailOn } from '@open-design/contracts';
 
 const argv = process.argv.slice(2);
 
@@ -329,7 +330,7 @@ const MEMORY_BOOLEAN_FLAGS = new Set([
   'help', 'h', 'json',
 ]);
 const SHARE_STRING_FLAGS = new Set([
-  'daemon-url', 'url', 'title', 'text', 'copy-text', 'locale', 'platform',
+  'daemon-url', 'url', 'title', 'text', 'copy-text', 'locale', 'platform', 'task', 'workspace',
 ]);
 const SHARE_BOOLEAN_FLAGS = new Set([
   'help', 'h', 'json',
@@ -1146,9 +1147,9 @@ function printRootHelp() {
   od memory tree <list|view|edit|move> [args]
       Inspect and edit the memory tree that is injected into agent prompts.
 
-  od share <open-design|url> [options]
-      Build localized social-share targets for the HiDesign repo or a
-      deployed project URL. Use --json for scripted integrations.
+  od share <open-design|url|revoke> [options]
+      Build localized social-share targets or revoke a public task link.
+      Use --json for scripted integrations.
 
   od ui <list|show|respond|revoke|prefill> [args]
       Read and answer GenUI surfaces (form / choice / confirmation / oauth-prompt) headlessly.
@@ -6938,6 +6939,7 @@ function printShareUsage() {
   od share open-design [--locale <locale>] [--platform <id>] [--json]
   od share url --url <https-url> [--title <title>] [--text <text>]
                [--copy-text <text>] [--locale <locale>] [--platform <id>] [--json]
+  od share revoke --task <task-id> --workspace <workspace-id> [--json]
 
 Platforms:
   x, linkedin, facebook, reddit, telegram, whatsapp, weibo, line, instagram, xiaohongshu
@@ -6964,6 +6966,23 @@ async function runShare(args) {
     boolean: SHARE_BOOLEAN_FLAGS,
   });
   const base = (await cliDaemonUrl(flags)).replace(/\/$/, '');
+  if (sub === 'revoke') {
+    const taskId = flags.task?.trim();
+    const workspaceId = flags.workspace?.trim();
+    if (!taskId || !workspaceId) {
+      console.error('Usage: od share revoke --task <task-id> --workspace <workspace-id> [--json]');
+      process.exitCode = 2;
+      return;
+    }
+    const response = await fetch(`${base}${hdwTaskShareLinkPath(taskId, workspaceId)}`, { method: 'DELETE' });
+    if (!response.ok) return structuredHttpFailure(response, 'share-link-revoke-failed');
+    const payload: HdwShareLinkRevokeResponse = await response.json();
+    if (payload?.code !== 0 || payload.data?.deleted !== true) {
+      return exitWithStructuredError({ code: 'share-link-revoke-failed', message: payload?.error ?? 'Could not revoke the share link.' });
+    }
+    console.log(flags.json ? JSON.stringify(payload.data) : 'Share link revoked.');
+    return;
+  }
   const positional = positionalArgs(rest, SHARE_STRING_FLAGS);
   const url = flags.url ?? positional[0];
   const body = sub === 'url'
@@ -8649,8 +8668,10 @@ async function runFiles(args) {
   od files context <taskId> --prompt-file <path|-> [--json]
                                                Acquire, browse or read external Skill knowledge without local paths.
       Acquire JSON: {operation:"acquire",source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",ref:"HEAD"}}
+      Release ZIP and manifest: {operation:"release-pack",id:"<context.id>",path:"releases/latest.json",runId:"<active run>"}
       Browse JSON: {operation:"list",id:"<context.id>",path:"",page:1}
       Read JSON: {operation:"read",id:"<context.id>",path:"manifest.yaml",startLine:1,lineCount:200}
+      Batch JSON: {"operation":"batch","items":[{"operation":"list","path":"examples"},{"operation":"read","path":"README.md","lineCount":20}]}
   od files acquire-dependency <taskId> --prompt-file <path|-> [--json]
                                                Prepare fixed runtime files and return their immutable reference root.
       JSON: {source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",revision:"<40-character commit>"},files:["path/to/runtime.js"]}
@@ -8709,6 +8730,9 @@ Common options:
         process.exit(2);
       }
       const request = safeReadJsonFile(flags['prompt-file']);
+      if (request?.operation === 'release-pack' && request.runId === undefined && process.env.OD_DEVTOOLS_CONTEXT) {
+        request.runId = JSON.parse(process.env.OD_DEVTOOLS_CONTEXT).runId;
+      }
       const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/context`, {
         method: 'POST', headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) }, body: JSON.stringify(request),
       });
@@ -8716,7 +8740,7 @@ Common options:
       const result = await response.json();
       // The subcommand dispatcher exits explicitly. Drain long UTF-8 output
       // before it exits, including when this command is piped into a parser.
-      const output = !flags.json && result.operation === 'read' ? result.content + '\n' : JSON.stringify(result, null, 2) + '\n';
+      const output = formatTaskContextOutput(result, Boolean(flags.json));
       await new Promise<void>((resolve, reject) => process.stdout.write(output, error => error ? reject(error) : resolve()));
       return;
     }

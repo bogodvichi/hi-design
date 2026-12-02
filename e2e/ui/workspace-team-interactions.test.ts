@@ -213,14 +213,21 @@ test('[P2] opens the overview review and manuscript update inside the viewport',
   expect(request.postDataJSON()).toMatchObject({ overviewWorkspaceId: TEAM_OWNER.workspaceId, reviewId: 'original-review' });
   await expect(review).toBeHidden();
   await expect(opener).toBeFocused();
+  const successToast = page.locator('[data-toast-viewport] .od-toast.tone-success')
+    .filter({ hasText: 'Review manuscript updated.' });
+  await expect(successToast).toHaveCSS('border-radius', '999px');
+  await expect(successToast).toHaveCSS('background-color', 'color(srgb 0.884706 0.950039 0.902824)');
 
   await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
   const header = page.locator('[data-preview-header]');
+  const tooltip = page.getByRole('tooltip');
   for (const label of ['Start review', 'Share', 'Exit fullscreen']) {
     await header.getByRole('button', { name: label, exact: true }).hover();
-    await expect(page.getByRole('tooltip')).toHaveText(label);
-    await expect(page.getByRole('tooltip')).toBeInViewport();
+    await expect(tooltip).toHaveText(label);
+    await expect(tooltip).toBeInViewport();
   }
+  await expect(tooltip).toHaveCSS('border-radius', '4px');
+  await expect(tooltip).toHaveCSS('backdrop-filter', 'blur(40px) saturate(1.6)');
   await header.getByRole('button', { name: 'Exit fullscreen', exact: true }).click();
   await expect(header).toBeHidden();
 });

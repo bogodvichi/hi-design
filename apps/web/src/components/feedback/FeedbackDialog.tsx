@@ -95,7 +95,7 @@ function flattenClassTree(nodes: DemandClassNode[] | undefined): DemandClassNode
 type SubmitState = 'idle' | 'submitting' | 'error';
 
 /**
- * 反馈对话框。挂在 Home 视图右下角的 FAB 之后弹出。
+ * 首页浮动按钮和会话反馈共用的对话框。
  *
  * 通过 `createPortal` 渲染到 `document.body` 下，避免被父容器的
  * overflow / transform / z-index 裁剪。顶部 banner 大图作为标题区，
@@ -106,9 +106,11 @@ type SubmitState = 'idle' | 'submitting' | 'error';
  * 作为创建人（hikkeToken 鉴权在 daemon 侧解析为创建人）。
  */
 export function FeedbackDialog({
+  dialogTitle,
   onClose,
   onSuccess,
 }: {
+  dialogTitle?: string;
   onClose: () => void;
   onSuccess: () => void;
 }) {
@@ -293,11 +295,11 @@ export function FeedbackDialog({
       backdropClassName={styles.backdrop}
       className={styles.dialog}
       includeChromeClassName={false}
-      ariaLabel="反馈"
+      ariaLabel={dialogTitle ?? '反馈'}
     >
       <div data-dialog-part="header">
         <div>
-          <h2 data-dialog-part="title">反馈意见</h2>
+          <h2 data-dialog-part="title">{dialogTitle ?? '反馈意见'}</h2>
           <p data-dialog-part="description">告诉我们你遇到了什么问题，或希望看到什么改进</p>
         </div>
         <button
@@ -306,6 +308,7 @@ export function FeedbackDialog({
           className={styles.closeBtn}
           onClick={onClose}
           aria-label="关闭"
+          autoFocus
         >
           <Icon name="close" size={16} aria-hidden />
         </button>

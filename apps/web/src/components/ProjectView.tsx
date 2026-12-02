@@ -7702,6 +7702,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
       // needed on reload, not for runs that are already known to have failed).
       let currentRunId: string | undefined = undefined;
       let daemonArtifactCount: number | undefined;
+      const nextHistory = retryTarget
+        ? [...retryTarget.priorMessages, userMsg]
+        : [...historyBase, userMsg];
+      const nextVisibleMessages = retryTarget
+        ? [...nextHistory, ...retryTarget.preservedAttempts, assistantMsg]
+        : [...nextHistory, assistantMsg];
+      const userMessageCount = nextVisibleMessages.filter((message) => message.role === 'user').length;
       const updateConversationLatestRun = (
         status: NonNullable<ChatMessage['runStatus']>,
         endedAt?: number,
@@ -7711,6 +7718,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             conversation.id === runConversationId
               ? {
                   ...conversation,
+                  userMessageCount,
                   updatedAt: endedAt ?? startedAt,
                   latestRun: {
                     status,
@@ -7728,12 +7736,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
         );
       };
       activeCompletionNotificationRunsRef.current.add(assistantId);
-      const nextHistory = retryTarget
-        ? [...retryTarget.priorMessages, userMsg]
-        : [...historyBase, userMsg];
-      const nextVisibleMessages = retryTarget
-        ? [...nextHistory, ...retryTarget.preservedAttempts, assistantMsg]
-        : [...nextHistory, assistantMsg];
       setMessages(nextVisibleMessages);
       markStreamingConversation(runConversationId);
       updateConversationLatestRun(config.mode === 'daemon' ? 'running' : 'queued');
@@ -10487,6 +10489,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         ? {
 	            conversationId: activeConversationId,
 	            messages,
+	            messagesConversationId,
 	            streaming: currentConversationControlStreaming,
 	            loading: currentConversationLoading,
 	            sendDisabled: currentConversationSendDisabled,
@@ -10521,6 +10524,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       handleNativeCommandComplete,
       handleStop,
       messages,
+      messagesConversationId,
       removeQueuedChatSend,
       reorderCurrentConversationQueuedChatSends,
       sendQueuedChatSendNow,

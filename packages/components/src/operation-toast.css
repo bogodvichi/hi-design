@@ -1,0 +1,50 @@
+.od-toast {
+  border-radius: var(--radius-pill, 999px);
+  -webkit-backdrop-filter: var(--glass-backdrop, blur(28px) saturate(1.8));
+  backdrop-filter: var(--glass-backdrop, blur(28px) saturate(1.8));
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.od-toast.tone-success {
+  border: 1px solid color-mix(in srgb, var(--success, #2da44e) 42%, var(--border, #dbdbdb));
+  background: color-mix(in srgb, var(--success, #2da44e) 14%, var(--bg, #fff));
+  color: var(--text, #494949);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.14),
+    0 0 0 1px color-mix(in srgb, var(--success, #2da44e) 12%, transparent);
+}
+
+.od-toast.tone-error {
+  border: 1px solid color-mix(in srgb, var(--danger, #cf222e) 42%, var(--border, #dbdbdb));
+  background: color-mix(in srgb, var(--danger, #cf222e) 13%, var(--bg, #fff));
+  color: var(--text, #494949);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.14),
+    0 0 0 1px color-mix(in srgb, var(--danger, #cf222e) 12%, transparent);
+}
+
+.od-toast-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.od-toast-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+}
+
+.od-toast.tone-success .od-toast-icon {
+  color: var(--success, #2da44e);
+}
+
+.od-toast.tone-error .od-toast-icon {
+  color: var(--danger, #cf222e);
+}
+
+.od-toast-message {
+  font-weight: 500;
+}

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { TaskDependencyBinding, TaskDependencySource } from '@open-design/contracts';
 import { runVelaResourceCommand } from '../collab/vela-cli-resource-adapter.js';
 import { validateEnterpriseGitSource, type createEnterpriseGitResources } from '../integrations/enterprise-git-resources.js';
@@ -41,6 +42,19 @@ export interface AcquireTaskDependencyOptions {
   run?: typeof runVelaResourceCommand;
   git?: Pick<ReturnType<typeof createEnterpriseGitResources>, 'materialize'>;
   web?: Pick<ReturnType<typeof createStaticWebResources>, 'materialize'>;
+}
+
+// A just-written directory can briefly have an open Windows file handle.
+// Retry the atomic rename itself, keeping the task lock and rollback intact.
+async function renameResourceDirectory(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await rename(from, to); }
+    catch (error) {
+      if (process.platform !== 'win32' || attempt >= 5 ||
+          !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      await delay(40 * 2 ** attempt);
+    }
+  }
 }
 
 /** Internal acquisition step. Callers must also enforce resource authority on later reads/delivery. */
@@ -180,10 +194,10 @@ export async function acquireTaskDependency(input: AcquireTaskDependencyOptions)
       if (prior && existing) {
         await verifyRemaining(prior);
         previousDir = await mkdtemp(path.join(namespace, 'repair-'));
-        await rename(finalDir, path.join(previousDir, 'previous'));
+        await renameResourceDirectory(finalDir, path.join(previousDir, 'previous'));
         previousMoved = true;
       }
-      await rename(selectedDir, finalDir);
+      await renameResourceDirectory(selectedDir, finalDir);
       ownsFinal = true;
       selectedDir = undefined;
       const bound = await bindTaskDependency(input.cwd, root, files);
@@ -206,7 +220,7 @@ export async function acquireTaskDependency(input: AcquireTaskDependencyOptions)
       if (selectedDir) await rm(selectedDir, { recursive: true, force: true });
       if (ownsFinal && !retained) await rm(path.join(input.cwd, root), { recursive: true, force: true });
       if (previousDir) {
-        if (previousMoved && !retained) await rename(path.join(previousDir, 'previous'), path.join(input.cwd, root));
+        if (previousMoved && !retained) await renameResourceDirectory(path.join(previousDir, 'previous'), path.join(input.cwd, root));
         await rm(previousDir, { recursive: true, force: true });
       }
     }

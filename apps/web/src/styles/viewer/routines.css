@@ -118,15 +118,8 @@
      close button's 8–34px inset range and gets visually covered by it,
      regardless of message length (recvqaZAbIdfz1). */
   padding: 10px 48px 10px 14px;
-  /* Pill toast (dogfood 2026-07-27): single-line confirmations read as fully
-     rounded capsules; multi-block toasts opt back out below. */
-  border-radius: var(--radius-pill, 999px);
   background: color-mix(in srgb, var(--text-strong, #1f2328) 78%, transparent);
-  -webkit-backdrop-filter: var(--glass-backdrop);
-  backdrop-filter: var(--glass-backdrop);
   color: var(--bg, white);
-  font-size: 13px;
-  line-height: 1.4;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
   z-index: 1000;
   pointer-events: auto;
@@ -297,39 +290,6 @@
 .design-systems-toast-anchor .od-toast.leaving {
   animation: none;
 }
-.od-toast.tone-success {
-  border: 1px solid color-mix(in srgb, var(--success, #2da44e) 42%, var(--border));
-  background: color-mix(in srgb, var(--success, #2da44e) 14%, var(--bg));
-  color: var(--text);
-  box-shadow:
-    0 4px 14px rgba(0, 0, 0, 0.14),
-    0 0 0 1px color-mix(in srgb, var(--success, #2da44e) 12%, transparent);
-}
-.od-toast.tone-error {
-  border: 1px solid color-mix(in srgb, var(--danger, #cf222e) 42%, var(--border));
-  background: color-mix(in srgb, var(--danger, #cf222e) 13%, var(--bg));
-  color: var(--text);
-  box-shadow:
-    0 4px 14px rgba(0, 0, 0, 0.14),
-    0 0 0 1px color-mix(in srgb, var(--danger, #cf222e) 12%, transparent);
-}
-.od-toast-body {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.od-toast-icon {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-}
-.od-toast.tone-success .od-toast-icon {
-  color: var(--success, #2da44e);
-}
-.od-toast.tone-error .od-toast-icon {
-  color: var(--danger, #cf222e);
-}
 .od-toast.tone-loading .od-toast-icon {
   color: var(--text-muted, #6e7781);
 }
@@ -367,9 +327,6 @@
   .od-toast.leaving {
     animation: none;
   }
-}
-.od-toast-message {
-  font-weight: 500;
 }
 .od-toast.od-toast-browser-snapshot .od-toast-message {
   font-size: 13.5px;

@@ -641,10 +641,9 @@ const amrAuthRequired =
      && requiresAmrReauthentication(amrSessionState, workspaceContextState.failure)
    );
  useEffect(() => {
-   // The entry shell is an authenticated surface. Both an explicit signed-out
-   // status and a definitive credential rejection return to the existing
-   // Cloud identity gate. Passive reauthentication preserves the saved model
-   // source and Home's locally persisted, not-yet-sent draft.
+   // LoginGate owns OA authentication. A workspace or Cloud status refresh
+   // can fail while the OA account still owns this workbench.
+   if (currentUsername) return;
    const selectedCloudIdentityRejected = usesOpenDesignCloud && amrLoggedIn === false;
    if ((!selectedCloudIdentityRejected && !amrAuthRequired) || view === 'onboarding') return;
    // Completed users keep the active workspace mounted. Explicit sign-out
@@ -1431,9 +1430,23 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    payload: PluginLoopSubmit,
    target?: BlankTaskTarget,
  ) {
-   if (amrAuthRequired) {
-     navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
+   function blockForAuth(workspaceRejected = false) {
+     if (!currentUsername) {
+       navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
+     } else if (workspaceRejected) {
+       notifyToast({ message: t('feedback.workspaceSyncFailed'), tone: 'error' });
+     } else {
+       notifyToast({
+         message: t('chat.amrBalanceGate.signedOutTitle'),
+         tone: 'error',
+         actionLabel: t('settings.title'),
+         onAction: () => onOpenSettings('execution'),
+       });
+     }
      return 'blocked' as const;
+   }
+   if (amrAuthRequired) {
+     return blockForAuth(workspaceContextState.failure === 'reauth-required');
    }
    if (config.mode === 'daemon' && !config.agentId && agentsLoading) {
      return 'blocked' as const;
@@ -1607,8 +1620,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
        error instanceof ProjectCreateError
        && error.code === 'AMR_AUTH_REQUIRED'
      ) {
-       navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
-       return 'blocked' as const;
+       return blockForAuth();
      }
      throw error;
    }
@@ -1783,7 +1795,10 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
          topRightActive={active}
          context={railWorkspaceContext}
          workspaceLoading={workspaceLoading}
-         workspaceUnavailable={workspaceContextState.failure === 'unavailable'}
+         workspaceUnavailable={
+           workspaceContextState.failure === 'unavailable'
+           || workspaceContextState.failure === 'reauth-required'
+         }
          onRetryWorkspace={() => notifyWorkspaceContextRefresh()}
          billing={workspaceBilling}
          balanceUsd={workspaceBalanceUsd}

@@ -460,8 +460,12 @@ describe('App onboarding completion persistence', () => {
   });
 
   it('does not roll back an agent change while an agent refresh sync is pending', async () => {
-    mockedLoadConfig.mockReturnValue(returningUserConfig());
+    mockedLoadConfig.mockReturnValue({ ...returningUserConfig(), agentId: 'claude-code' });
     mockedFetchDaemonConfig.mockResolvedValue({ onboardingCompleted: true });
+    mockedFetchAgentsStream.mockResolvedValue([
+      { id: 'claude-code', name: 'Claude Code', bin: 'claude', available: true, authStatus: 'ok' },
+      { id: 'codex', name: 'Codex', bin: 'codex', available: true, authStatus: 'ok' },
+    ]);
 
     render(<App />);
 
@@ -469,6 +473,7 @@ describe('App onboarding completion persistence', () => {
       expect(entryViewCapture.firstRefreshAgents).not.toBeNull();
       expect(mockedSyncConfigToDaemon).toHaveBeenCalled();
     });
+    expect(screen.getByTestId('agent-id').textContent).toBe('claude-code');
 
     mockedSyncConfigToDaemon.mockClear();
     const pendingSync = deferred<void>();

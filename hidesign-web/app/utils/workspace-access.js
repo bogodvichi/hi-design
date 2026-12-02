@@ -448,8 +448,8 @@ function createWorkspaceAccess(app, dependencies = {}) {
         if (action === 'revoke' && actor.role !== 'owner') throw denied(403, 'NOT_RESOURCE_OWNER');
         return;
       }
-      const id = body.project_id || query.project_id;
-      let home = ws;
+      const id = target.project_id;
+      let home = target.workspace_id;
       if (!home) home = (await k('share_links').where({ project_id: id }).first())?.workspace_id;
       if (action === 'get') {
         await project(username, home, id, false);
@@ -459,6 +459,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
         await member(username, home, true);
       } else {
         await project(username, home, id, true);
+        query.workspace_id = home;
       }
       return;
     }

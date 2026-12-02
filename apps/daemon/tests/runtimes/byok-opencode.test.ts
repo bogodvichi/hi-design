@@ -11,6 +11,27 @@ import {
 import { byokOpenCodeAgentDef } from '../../src/runtimes/defs/byok-opencode.js';
 
 describe('byok-opencode runtime config', () => {
+  it('continues the captured OpenCode handle alongside the selected BYOK model and workspace', () => {
+    expect(byokOpenCodeAgentDef).toMatchObject({ resumesSessionViaCli: true, capturesSessionIdFromStream: true });
+    const args = byokOpenCodeAgentDef.buildArgs('form answers', [], [], { model: 'model-a' }, {
+      cwd: '/project', resumeSessionId: 'ses_form', newSessionId: 'unused',
+    });
+    expect(args).toEqual(['run', '--format', 'json', '--dir', '/project', '-s', 'ses_form', '-m', 'open-design-byok/model-a']);
+  });
+
+  it('isolates native history across connections, resolved endpoints, protocols and inline accounts', () => {
+    const provider = { protocol: 'openai' as const, baseUrl: 'https://example.test/v1', apiKey: 'test-key' };
+    const identity = (overrides: Partial<typeof provider> = {}, id?: string) =>
+      buildOpenCodeByokProviderConfig({ ...provider, ...overrides }, 'model-a', id)?.sessionContextVersion;
+    const saved = identity({}, 'first');
+    expect(saved).toMatch(/^[a-f0-9]{64}$/);
+    expect(identity({}, 'second')).not.toBe(saved);
+    expect(identity({ baseUrl: 'https://other.example.test/v1' }, 'first')).not.toBe(saved);
+    expect(buildOpenCodeByokProviderConfig({ ...provider, protocol: 'anthropic' }, 'model-a', 'first')?.sessionContextVersion).not.toBe(saved);
+    expect(identity({ baseUrl: provider.baseUrl + '/', apiKey: 'rotated-key' }, 'first')).toBe(saved);
+    expect(identity({ apiKey: 'other-inline-account' })).not.toBe(identity());
+  });
+
   it('applies model-specific context and output limits', () => {
     const result = buildOpenCodeByokProviderConfig({ protocol: 'openai', apiKey: 'test-key', contextWindow: 1000000, maxTokens: 128000 }, 'custom');
     expect(result?.config).toMatchObject({ provider: { [BYOK_OPENCODE_PROVIDER_ID]: { models: { custom: { limit: { context: 1000000, output: 128000 } } } } } });

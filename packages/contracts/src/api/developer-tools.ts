@@ -33,6 +33,19 @@ export interface CompiledArtifactBuild {
 }
 
 export type DevelopmentAction = 'preview' | 'build';
+export interface RepresentativePageObservation {
+  state: 'observed' | 'empty' | 'render-error' | 'unverified';
+  /** Time of this read-only first viewport sample, not an acceptance of later edits. */
+  checkedAt: number;
+  visibleTextChars?: number;
+  visibleControls?: number;
+  visibleMedia?: number;
+  inspectedFrames?: number;
+  unreadableFrames?: number;
+  emptyFrames?: number;
+  runtimeErrors?: number;
+  nextCheck: string;
+}
 export type DevelopmentResult =
   | { kind: 'preview'; url: string; generation: number; ownership: 'managed' | 'external'; instanceId?: string }
   | { kind: 'build'; build: CompiledArtifactBuild };
@@ -49,6 +62,7 @@ export interface DeveloperToolsStatus {
     generation: number;
     ownership?: 'managed' | 'external';
     instanceId?: string;
+    representativePage?: RepresentativePageObservation & { runId: string };
   };
   build: CompiledArtifactBuild | null;
 }

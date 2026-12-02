@@ -67,6 +67,7 @@ export interface ConversationChatContext {
 
 export interface UseConversationChatResult {
   messages: ChatMessage[];
+  messagesConversationId: string | null;
   streaming: boolean;
   error: string | null;
   /** True until the initial message load resolves. */
@@ -401,6 +402,7 @@ export function useConversationChat(
 
   return {
     messages,
+    messagesConversationId: messagesReadyScopeKey === messageScopeKey ? conversationId : null,
     streaming,
     error,
     loading,
