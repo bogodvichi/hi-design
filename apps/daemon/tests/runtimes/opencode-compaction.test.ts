@@ -16,19 +16,24 @@ const checkpoint = {
 };
 
 describe('OpenCode vision batching', () => {
-  it('loads the generated plugin independently of the Dev transpiler', async () => {
+  it('loads the generated plugin independently of the Dev transpiler and supplies the HiDesign assistant name without task facts', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'od-vision-plugin-'));
     const env: NodeJS.ProcessEnv = {};
     let dispose = () => {};
     try {
       const original = '按“名称｜描述｜示例”输出。\n不要把工作笔记放入成品。';
-      dispose = configureOpenCodeCompactionPlugin(directory, env, checkpointName, original);
+      dispose = configureOpenCodeCompactionPlugin(directory, env, checkpointName, original, undefined, true);
       const [pluginUrl] = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? '{}').plugin;
       const source = await readFile(fileURLToPath(pluginUrl), 'utf8');
       const { compaction } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
       const summary = { context: [] as string[] };
-      compaction()['experimental.session.compacting']({}, summary);
+      const hooks = compaction();
+      hooks['experimental.session.compacting']({}, summary);
       expect(summary.context[0]).toContain(JSON.stringify(original));
+      const system = { system: ['You are opencode, a coding assistant.\nSee the OpenCode documentation for CLI options.'] };
+      hooks['experimental.chat.system.transform']({}, system);
+      expect(system.system[0]).toBe('You are hicode, a coding assistant.\nSee the OpenCode documentation for CLI options.');
+      expect(system.system[1]).toContain('hicode');
     } finally {
       dispose();
       await rmdir(directory);

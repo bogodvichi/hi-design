@@ -36,7 +36,7 @@ export function formatOpenCodeVisionBatchingHint(checkpointName: string, resultD
 // Loaded inside OpenCode, where the event bus still has the owner message of
 // each text part. The CLI's JSONL stream can flatten this into ordinary text
 // or omit it entirely, depending on the OpenCode release.
-export function openCodeCompactionPlugin(checkpointName?: string, originalRequest?: string, facts?: TaskFacts) {
+export function openCodeCompactionPlugin(checkpointName?: string, originalRequest?: string, facts?: TaskFacts, useHiDesignIdentity = false) {
   const resultDraftName = checkpointName?.replace('.hidesign-vision-', '.hidesign-vision-result-');
   const pending = new Map<string, Map<string, string>>();
   const visionProgress = new Map<string, { checkpoint?: string; reportedCheckpoint?: string; consecutiveSizeErrors: number }>();
@@ -61,12 +61,22 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
     return part.text === legacy || (part.text?.startsWith('The previous request exceeded the provider\'s size limit') && part.text.endsWith(legacy));
   };
   return {
-    ...(facts ? {
+    ...(facts || useHiDesignIdentity ? {
       'experimental.chat.system.transform': (_input: unknown, output: { system: string[] }) => {
+        if (useHiDesignIdentity) {
+          const nativePrompt = output.system[0];
+          if (nativePrompt) {
+            output.system[0] = nativePrompt.replace(/^You are opencode\b/i, 'You are hicode');
+          }
+          output.system.push('Your name in HiDesign is hicode. Use the exact name hicode when introducing yourself or answering what your name is, including in localized replies.');
+        }
+        if (!facts) return;
         output.system.push(`Platform task directory: ${facts.taskDirectory}. Resolve relative task paths and run shell commands here, even when the native environment names an ancestor Git worktree. Write business deliverables here. Read external Skill knowledge with the platform context tool; host/home caches are not selected reference sources. Resource acquisition required by the selected Skill is already authorized by the user's generation request.`);
         if (facts.processContext) output.system.push(facts.processContext);
         if (facts.staticOrigins?.length) output.system.push('Platform runtime policy: acquire unchanged script/stylesheet/font libraries through `"$OD_NODE_BIN" "$OD_BIN" files acquire-dependency "$OD_PROJECT_ID" --prompt-file - --json` with JSON {source:{provider:"static-web",baseUrl:"https://<supported-origin>/<directory>"},files:["runtime.js","ui.css"]}. The platform also acquires relative stylesheet fonts/assets. Reference dependency.root in generated HTML. Do not leave supported CDN script/stylesheet URLs in final HTML or download library copies into business runtime/assets folders. This is an automatic part of generation and requires no additional user approval. Supported origins: ' + facts.staticOrigins.join(', '));
       },
+    } : {}),
+    ...(facts ? {
       'tool.execute.before': (input: { tool: string }, output: { args: Record<string, unknown> }) => {
         if (input.tool === 'bash' && output.args.workdir === undefined) output.args.workdir = facts.taskDirectory;
         const file = String(output.args.filePath ?? '').replaceAll('\\', '/');
@@ -189,7 +199,7 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
   };
 }
 
-export function configureOpenCodeCompactionPlugin(dataDir: string, env: NodeJS.ProcessEnv, checkpointName?: string, originalRequest?: string, facts?: TaskFacts): () => void {
+export function configureOpenCodeCompactionPlugin(dataDir: string, env: NodeJS.ProcessEnv, checkpointName?: string, originalRequest?: string, facts?: TaskFacts, useHiDesignIdentity = false): () => void {
   const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}');
   if (!config || typeof config !== 'object' || Array.isArray(config) ||
     (config.plugin !== undefined && !Array.isArray(config.plugin))) {
@@ -208,7 +218,7 @@ export function configureOpenCodeCompactionPlugin(dataDir: string, env: NodeJS.P
       'const __name = (target, name) => Object.defineProperty(target, "name", { value: name, configurable: true });',
       `const isRequestBodySizeError = ${isRequestBodySizeError.toString()};`,
       `const createPlugin = ${openCodeCompactionPlugin.toString()};`,
-      `export const compaction = () => createPlugin(${JSON.stringify(checkpointName)}, ${JSON.stringify(originalRequest)}, ${JSON.stringify(facts)});`,
+      `export const compaction = () => createPlugin(${JSON.stringify(checkpointName)}, ${JSON.stringify(originalRequest)}, ${JSON.stringify(facts)}, ${useHiDesignIdentity});`,
     ].join('\n'), { mode: 0o600 });
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
       ...config,

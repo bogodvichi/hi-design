@@ -14832,10 +14832,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       if ((def.id === 'opencode' || def.id === 'byok-opencode') &&
         !run.cancelRequested && !design.runs.isTerminal(run.status)) {
         try {
-          const dispose = configureOpenCodeCompactionPlugin(RUNTIME_DATA_DIR, env, visionCheckpoint, visionOriginalRequest, taskProcessEnabled
-            ? { taskDirectory: effectiveCwd, currentUserRequest: message,
-              processContext: `${taskProcessPrompt()}\n${taskProcessRuntimeFact(effectiveCwd, run.id)}`,
-              ...(activeSkillDirs.length > 0 ? { staticOrigins: STATIC_WEB_RESOURCE_ORIGINS } : {}) } : undefined);
+          const dispose = configureOpenCodeCompactionPlugin(
+            RUNTIME_DATA_DIR, env, visionCheckpoint, visionOriginalRequest,
+            taskProcessEnabled
+              ? { taskDirectory: effectiveCwd, currentUserRequest: message,
+                processContext: `${taskProcessPrompt()}\n${taskProcessRuntimeFact(effectiveCwd, run.id)}`,
+                ...(activeSkillDirs.length > 0 ? { staticOrigins: STATIC_WEB_RESOURCE_ORIGINS } : {}) }
+              : undefined,
+            def.id === 'byok-opencode',
+          );
           const finalize = run.onFinalize;
           run.onFinalize = () => {
             try {
