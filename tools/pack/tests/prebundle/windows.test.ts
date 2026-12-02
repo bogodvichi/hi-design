@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES } from "@/prebundle-runtime-dependencies.js";
 import {
   WIN_DAEMON_PREBUNDLE_ESM_REQUIRE_BANNER,
   WIN_PREBUNDLE_ESBUILD_TARGET,
@@ -78,12 +79,14 @@ describe("win standalone prebundle policy", () => {
       "blake3-wasm",
       "hyperframes",
       "node-pty",
+      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ]);
     expect(WIN_PREBUNDLE_POLICIES.daemonSidecar.externals).toEqual([
       "better-sqlite3",
       "blake3-wasm",
       "hyperframes",
       "node-pty",
+      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ]);
     expect(WIN_PREBUNDLE_POLICIES.webSidecar.externals).toEqual([]);
     expect(WIN_DAEMON_PREBUNDLE_ESM_REQUIRE_BANNER).toContain("createRequire");
