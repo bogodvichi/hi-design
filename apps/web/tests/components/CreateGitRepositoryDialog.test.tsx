@@ -143,6 +143,29 @@ describe('CreateGitRepositoryDialog', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['GIT_HTTP_CREDENTIALS_REQUIRED', '本机 Git 缺少此仓库的 HTTPS 凭据。请配置凭据后重试。'],
+    ['GIT_HTTP_AUTH_FAILED', 'Git 服务器拒绝了 HTTPS 凭据。请检查凭据是否有效、是否有仓库读取权限。'],
+  ])('shows the HTTPS authentication error %s', async (error, message) => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
+      return Response.json({ ok: false, error }, { status: 502 });
+    }));
+
+    renderDialog();
+    fireEvent.click(await screen.findByRole('button', { name: '添加仓库' }));
+    vi.useFakeTimers();
+    fireEvent.change(screen.getByLabelText('仓库地址'), {
+      target: { value: 'https://gitlab.example.com/user/server.git' },
+    });
+
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(screen.getByText(message)).toBeTruthy();
+    expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('creates a personal repository without closing the picker dialog', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

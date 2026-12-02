@@ -1330,6 +1330,17 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'projectConfig.gitBranchLoading': string;
   'projectConfig.gitBranchEmptyManual': string;
   'projectConfig.gitBranchFetchFailed': string;
+  'projectConfig.gitBranchUnsupportedUrl': string;
+  'projectConfig.gitBranchGitMissing': string;
+  'projectConfig.gitBranchRequestDenied': string;
+  'projectConfig.gitBranchHttpsCredentialsRequired': string;
+  'projectConfig.gitBranchHttpsAuthFailed': string;
+  'projectConfig.gitBranchSshAuthFailed': string;
+  'projectConfig.gitBranchRepositoryUnavailable': string;
+  'projectConfig.gitBranchTlsFailed': string;
+  'projectConfig.gitBranchSshHostKeyFailed': string;
+  'projectConfig.gitBranchConnectionFailed': string;
+  'projectConfig.gitBranchTimedOut': string;
   'projectConfig.gitBranchRetry': string;
   'projectConfig.gitRefChecking': string;
   'projectConfig.gitRefAvailable': string;

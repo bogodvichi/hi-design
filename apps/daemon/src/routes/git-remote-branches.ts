@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { promisify } from 'node:util';
+import type { GitRemoteBranchesError, GitRemoteBranchesErrorCode } from '@open-design/contracts';
 import type { Express, RequestHandler } from 'express';
 
 const execFileAsync = promisify(execFile);
@@ -20,6 +21,53 @@ export function parseGitLsRemoteBranches(stdout: string): string[] {
   });
 }
 
+const errorMessages: Record<GitRemoteBranchesErrorCode, string> = {
+  UNSUPPORTED_GIT_URL: 'Only HTTP(S), SSH, and Git remote URLs are supported.',
+  GIT_NOT_FOUND: 'Git is not installed or is not available in PATH.',
+  GIT_HTTP_CREDENTIALS_REQUIRED: 'Git could not obtain HTTPS credentials for the repository.',
+  GIT_HTTP_AUTH_FAILED: 'The Git server rejected the HTTPS credentials.',
+  GIT_SSH_AUTH_FAILED: 'The Git server rejected SSH authentication.',
+  GIT_REPOSITORY_UNAVAILABLE: 'The repository was not found or is inaccessible.',
+  GIT_TLS_FAILED: 'Git could not verify the server TLS certificate.',
+  GIT_SSH_HOST_KEY_FAILED: 'Git could not verify the server SSH host key.',
+  GIT_REMOTE_CONNECTION_FAILED: 'Git could not connect to the repository server.',
+  GIT_REMOTE_TIMEOUT: 'The Git branch query timed out.',
+  GIT_COMMAND_FAILED: 'Git could not list remote branches.',
+};
+
+function branchError(error: GitRemoteBranchesErrorCode): GitRemoteBranchesError {
+  return { ok: false, error, message: errorMessages[error] };
+}
+
+function classifyGitError(error: ExecFileException & { stderr?: string }): GitRemoteBranchesErrorCode {
+  if (error.code === 'ENOENT') return 'GIT_NOT_FOUND';
+
+  const stderr = error.stderr ?? '';
+  if ((error.killed && error.signal === 'SIGTERM') || /timed out|timeout was reached/i.test(stderr)) {
+    return 'GIT_REMOTE_TIMEOUT';
+  }
+  if (/could not read (?:user ?name|password)/i.test(stderr)) return 'GIT_HTTP_CREDENTIALS_REQUIRED';
+  if (/HTTP Basic: Access denied|Authentication failed for|requested URL returned error: 401/i.test(stderr)) {
+    return 'GIT_HTTP_AUTH_FAILED';
+  }
+  if (/permission denied \((?:publickey|password|keyboard-interactive)|too many authentication failures/i.test(stderr)) {
+    return 'GIT_SSH_AUTH_FAILED';
+  }
+  if (/repository (?:not found|.*does not exist)|project .*could not be found|requested URL returned error: (?:403|404)/i.test(stderr)) {
+    return 'GIT_REPOSITORY_UNAVAILABLE';
+  }
+  if (/SSL certificate problem|certificate verification failed|certificate verify failed|unable to get local issuer certificate/i.test(stderr)) {
+    return 'GIT_TLS_FAILED';
+  }
+  if (/host key verification failed|remote host identification has changed/i.test(stderr)) {
+    return 'GIT_SSH_HOST_KEY_FAILED';
+  }
+  if (/could not resolve (?:host|hostname|proxy)|failed to connect|connection refused|no route to host|network is unreachable|connection reset/i.test(stderr)) {
+    return 'GIT_REMOTE_CONNECTION_FAILED';
+  }
+  return 'GIT_COMMAND_FAILED';
+}
+
 export function registerGitRemoteBranchRoutes(
   app: Express,
   deps: { http: { requireLocalDaemonRequest: RequestHandler } },
@@ -29,21 +77,28 @@ export function registerGitRemoteBranchRoutes(
   app.get('/api/git/remote-branches', requireLocalDaemonRequest, async (req, res) => {
     const url = String(req.query.url ?? '').trim();
     if (!isSupportedGitRemoteUrl(url)) {
-      return res.status(400).json({
-        ok: false,
-        error: 'UNSUPPORTED_GIT_URL',
-        message: 'Only HTTP(S), SSH, and Git remote URLs are supported.',
-      });
+      return res.status(400).json(branchError('UNSUPPORTED_GIT_URL'));
     }
 
     const controller = new AbortController();
-    req.on('close', () => controller.abort());
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
 
     try {
       const { stdout } = await execFileAsync(
         'git',
         ['ls-remote', '--heads', '--', url],
         {
+          env: {
+            ...process.env,
+            LC_ALL: 'C',
+            // Keep credential helpers and SSH keys available without prompting through the launcher.
+            GIT_ASKPASS: '',
+            GIT_TERMINAL_PROMPT: '0',
+            GCM_INTERACTIVE: 'never',
+            SSH_ASKPASS_REQUIRE: 'never',
+          },
           signal: controller.signal,
           timeout: 120_000,
           maxBuffer: 4 * 1024 * 1024,
@@ -55,24 +110,11 @@ export function registerGitRemoteBranchRoutes(
         branches: parseGitLsRemoteBranches(stdout),
       });
     } catch (error) {
-      const err = error as NodeJS.ErrnoException & { name?: string; stderr?: unknown };
-      if (err?.name === 'AbortError') return undefined;
-      if (err?.code === 'ENOENT') {
-        return res.status(400).json({
-          ok: false,
-          error: 'GIT_NOT_FOUND',
-          message: 'Git is not installed or is not available in PATH.',
-        });
-      }
+      if (controller.signal.aborted) return;
 
-      const message = typeof err?.stderr === 'string' && err.stderr.trim()
-        ? err.stderr.trim()
-        : err?.message ?? 'git ls-remote failed.';
-      return res.status(502).json({
-        ok: false,
-        error: 'GIT_COMMAND_FAILED',
-        message,
-      });
+      const code = classifyGitError(error as ExecFileException & { stderr?: string });
+      const status = code === 'GIT_NOT_FOUND' ? 400 : code === 'GIT_REMOTE_TIMEOUT' ? 504 : 502;
+      return res.status(status).json(branchError(code));
     }
   });
 }

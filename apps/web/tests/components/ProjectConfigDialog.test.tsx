@@ -363,7 +363,7 @@ describe('ProjectConfigDialog', () => {
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
   });
 
-  it('requires an existing branch when branch fetching fails', async () => {
+  it('shows a timeout and requires an existing branch before saving', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === '/api/hdw/api/team/team-1') {
@@ -376,7 +376,7 @@ describe('ProjectConfigDialog', () => {
         return Response.json({ code: 0, data: { repository_count: 0, git_refs: [] } });
       }
       if (url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git') {
-        return Response.json({ ok: false, error: 'GIT_COMMAND_FAILED' }, { status: 502 });
+        return Response.json({ ok: false, error: 'GIT_REMOTE_TIMEOUT' }, { status: 504 });
       }
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -387,11 +387,13 @@ describe('ProjectConfigDialog', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
     await screen.findByTestId('project-config-git-empty');
     fireEvent.click(screen.getByRole('button', { name: '添加仓库' }));
+    vi.useFakeTimers();
     fireEvent.change(screen.getByLabelText('仓库地址'), {
       target: { value: 'https://gitlab.example.com/team/server.git' },
     });
 
-    expect(await screen.findByText('获取分支失败，请检查仓库地址和访问权限。')).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(screen.getByText('查询 Git 分支超时，请检查网络后重试。')).toBeTruthy();
     const branchSelect = screen.getByLabelText('分支') as HTMLSelectElement;
     expect(branchSelect.disabled).toBe(true);
 
