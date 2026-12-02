@@ -3346,9 +3346,35 @@ function StatusPill({
   label: string;
   detail?: string | undefined;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const variant =
     label === "error" ? "error" : label === "warning" ? "warning" : undefined;
   const displayLabel = label === "context_compaction" ? "compacting context" : label;
+  if (variant === "warning") {
+    const accessibleLabel = detail?.trim() ? `${displayLabel}: ${detail}` : displayLabel;
+    return (
+      <div
+        className={`status-pill is-warning ${styles.warningStatusPill}`}
+        data-status={label}
+        data-expanded={expanded ? "true" : undefined}
+      >
+        <button
+          type="button"
+          className={styles.warningStatusToggle}
+          aria-expanded={expanded}
+          aria-label={accessibleLabel}
+          title={accessibleLabel}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <Icon name="alert-triangle" size={14} />
+          {expanded ? <span className="status-label">{displayLabel}</span> : null}
+        </button>
+        {expanded && detail ? (
+          <span className="status-detail">{renderStatusDetail(detail)}</span>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <div
       className={`status-pill ${styles.framedRegion} ${styles.statusPill}${variant ? ` is-${variant}` : ""}`}

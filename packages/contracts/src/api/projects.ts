@@ -272,6 +272,15 @@ export interface ProjectGitCommitMessageDraftResponse {
 }
 
 export interface ProjectMetadata {
+  /** Daemon-owned project framework classification, refreshed by project inspection. */
+  framework?: 'vue' | 'other';
+  /** Daemon-owned completion state for the first-turn Vue artifact inspection. */
+  vueArtifactCheck?: {
+    status: 'pending' | 'confirmed' | 'not-applicable' | 'unresolved';
+    checkedAt?: number;
+    source?: 'daemon';
+    message?: string;
+  };
   overviewFileMoves?: WorkspaceOverviewFileMove[];
   /** Source-tracked copies of project-library materials already brought into this session. */
   libraryReferences?: import('./workspace-library.js').WorkspaceLibraryReference[];

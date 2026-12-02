@@ -155,6 +155,13 @@ function formatElevenLabsVoiceOptionsErrorForPrompt(
 }
 
 type ProjectMetadata = {
+  framework?: 'vue' | 'other';
+  vueArtifactCheck?: {
+    status?: 'pending' | 'confirmed' | 'not-applicable' | 'unresolved';
+    checkedAt?: number;
+    source?: 'daemon';
+    message?: string;
+  };
   kind?: string;
   intent?: string | null;
   fidelity?: string | null;
@@ -1507,6 +1514,16 @@ function renderMetadataBlock(
     lines.push(
       '- **responsive web contract**: `responsive` means one web product experience that adapts across modern browser/device ranges, not only legacy desktop/tablet/mobile buckets. It is not an iOS app, Android app, or native tablet app target. Show responsive behavior through real product layout changes; do not render viewport labels as user-facing product content. Cover 2025–2026 breakpoints: mobile compact 360px, mobile standard 390–430px, foldable/small tablet 600–744px, tablet portrait 768–834px, tablet landscape/large tablet 1024–1180px, laptop 1280–1366px, desktop 1440–1536px, and wide 1920px. Use fluid `clamp()` scales, container queries where useful, and explicit layout changes at semantic thresholds. Verify no horizontal scroll at 360px, 390px, 430px, 600px, 768px, 820px, 1024px, 1366px, 1440px, and 1920px unless the brief explicitly asks for a pan/board canvas.',
     );
+  }
+  if (metadata.framework === 'vue' && metadata.vueArtifactCheck?.status === 'confirmed') {
+    lines.push(`- **framework**: vue`);
+    lines.push(
+      '- **Vue artifact boundary**: build outputs and cloud-syncable deliverables belong inside directories named `dist`, `build`, `output`, or `.output`, at any depth below the task directory. HDW/Vela transfer uses only those subtrees and preserves their task-relative paths; never place required deliverables outside them.',
+    );
+  } else if (metadata.vueArtifactCheck?.status === 'not-applicable') {
+    lines.push('- **framework**: not Vue');
+  } else if (metadata.vueArtifactCheck?.status) {
+    lines.push(`- **vueArtifactCheck**: ${metadata.vueArtifactCheck.status}`);
   }
   if (!factsOnly && (metadata.platformTargets?.length ?? 0) > 1) {
     lines.push(

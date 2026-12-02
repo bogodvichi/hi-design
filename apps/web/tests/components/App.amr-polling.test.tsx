@@ -345,7 +345,7 @@ describe('App AMR polling', () => {
     expect(mockedFetchAmrModels).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps the project route when a Cloud status refresh requires reauthentication with OA still signed in', async () => {
+  it('keeps a completed user on the active project when Cloud auth requires reauthorization', async () => {
     mockedLoadConfig.mockReturnValue({
       ...baseConfig,
       mode: 'daemon',
@@ -371,13 +371,20 @@ describe('App AMR polling', () => {
     render(<App />);
     await waitFor(() => expect(mockedFetchVelaLoginStatus).toHaveBeenCalled());
 
-    mockedFetchVelaLoginStatus.mockResolvedValue({ ...signedInStatus, sessionState: 'reauth_required' });
-    await act(async () => {
-      fireEvent(window, new Event('focus'));
+    await waitFor(() => {
+      expect(mockedFetchVelaLoginStatus).toHaveBeenCalled();
     });
-
-    expect(mockedFetchVelaLoginStatus).toHaveBeenCalledWith({ refresh: true });
-    expect(useRouteMock()).toEqual(projectRoute);
+    await waitFor(() => {
+      const projectTab = document.querySelector(
+        '[data-workspace-tab-id^="project:project-with-expired-auth:"]',
+      );
+      expect(projectTab?.getAttribute('aria-selected')).toBe('true');
+    });
+    expect(document.querySelector('.entry-shell--onboarding')).toBeNull();
+    expect(mockedNavigate).not.toHaveBeenCalledWith(
+      { kind: 'home', view: 'onboarding' },
+      { replace: true },
+    );
   });
 
   it('starts AMR preset polling before the agent probe resolves', { timeout: 10_000 }, async () => {

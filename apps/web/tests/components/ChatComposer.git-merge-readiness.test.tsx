@@ -143,7 +143,7 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   renderComposer(onSend);
   await flushMounts();
 
-  expect(screen.getByTestId('git-branch-more')).toBeTruthy();
+  expect(screen.queryByTestId('git-branch-more')).toBeNull();
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(await screen.findByTestId('git-branch-pull'));
   await waitFor(() => expect(onSend).toHaveBeenCalledWith(
@@ -181,12 +181,6 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
       + 'od project git pull project-1 --workspace workspace-1 --workspace-member member-1 --json\n'
       + '失败尝试解决；可按需运行其他 Git 命令，但不得违反上述限制。',
   );
-
-  fireEvent.click(screen.getByTestId('git-branch-trigger'));
-  fireEvent.click(await screen.findByTestId('git-branch-start-service'));
-  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(4));
-  expect(onSend.mock.calls[3]?.[0]).toContain('runners/project-1');
-  expect(onSend.mock.calls[3]?.[0]).toContain('保持与 daemon/web 的端口和进程隔离');
 });
 
 it('opens Git actions from the branch trigger for legacy workspace metadata', async () => {

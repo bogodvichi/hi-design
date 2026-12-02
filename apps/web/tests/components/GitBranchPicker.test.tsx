@@ -96,11 +96,10 @@ describe('GitBranchPicker', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/git/repository-options', expect.anything());
   });
 
-  it('shows prompt actions for a locked active workspace from the action button', async () => {
+  it('shows prompt actions for a locked active workspace without the more button', async () => {
     const onPull = vi.fn();
     const onOpenCommit = vi.fn();
     const onPush = vi.fn();
-    const onStartLocalService = vi.fn();
     const onChange = vi.fn();
     const fetchMock = vi.fn(async () => Response.json({
       code: 0,
@@ -126,35 +125,33 @@ describe('GitBranchPicker', () => {
           onPull={onPull}
           onOpenCommit={onOpenCommit}
           onPush={onPush}
-          onStartLocalService={onStartLocalService}
           onChange={onChange}
         />
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    expect(screen.queryByTestId('git-branch-more')).toBeNull();
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
 
     const actionsPanel = screen.getByTestId('git-branch-actions-panel');
     expect(actionsPanel).toBeTruthy();
     expect(Array.from(actionsPanel.querySelectorAll('[role="menuitem"]')).map((item) => (
       item.getAttribute('data-testid')
     ))).toEqual([
-      'git-branch-pull',
       'git-branch-commit',
+      'git-branch-pull',
       'git-branch-push',
-      'git-branch-start-service',
     ]);
-    expect(screen.getByTestId('git-branch-pull')).toBeTruthy();
     expect(screen.getByTestId('git-branch-commit')).toBeTruthy();
+    expect(screen.getByTestId('git-branch-pull')).toBeTruthy();
     expect(screen.getByTestId('git-branch-push')).toBeTruthy();
-    expect(screen.getByTestId('git-branch-start-service')).toBeTruthy();
+    expect(screen.queryByTestId('git-branch-start-service')).toBeNull();
     expect(screen.getByText('拉取更新 (pull)')).toBeTruthy();
 
     const hints = [
-      ['git-branch-pull-hint', '仅刷新关联分支引用和共享上下文，不覆盖任务文件'],
       ['git-branch-commit-hint', '提交前检查并整合关联分支更新，再提交任务成果物'],
+      ['git-branch-pull-hint', '仅刷新关联分支引用和共享上下文，不覆盖任务文件'],
       ['git-branch-push-hint', '先整合关联分支更新，再将当前 HEAD 非强制推送到关联分支'],
-      ['git-branch-start-service-hint', '在本任务独占的 runner 中启动本地开发服务'],
     ] as const;
     for (const [testId, hint] of hints) {
       const help = screen.getByTestId(testId);
@@ -166,15 +163,11 @@ describe('GitBranchPicker', () => {
     fireEvent.click(screen.getByTestId('git-branch-commit'));
     expect(onOpenCommit).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-push'));
     expect(onPush).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('git-branch-more'));
-    fireEvent.click(screen.getByTestId('git-branch-start-service'));
-    expect(onStartLocalService).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-pull'));
     expect(onPull).toHaveBeenCalledTimes(1);
     expect(onChange).not.toHaveBeenCalled();
@@ -248,10 +241,9 @@ describe('GitBranchPicker', () => {
     rerender(renderPicker(true));
 
     const actionIds = [
-      'git-branch-pull',
       'git-branch-commit',
+      'git-branch-pull',
       'git-branch-push',
-      'git-branch-start-service',
     ] as const;
     for (const testId of actionIds) {
       expect((screen.getByTestId(testId) as HTMLButtonElement).disabled).toBe(true);

@@ -637,6 +637,9 @@ import {
   reconcileHtmlArtifactManifest,
 } from './projects.js';
 import {
+  inspectProjectVueArtifacts,
+} from './projects/vue-artifact.js';
+import {
   settlePulledProjectGitWorktree,
 } from './git-workspace.js';
 import { validateArtifactManifestInput } from './artifacts/manifest.js';
@@ -925,7 +928,12 @@ import {
   SHARED_PROJECT_PLACEHOLDER_METADATA_KEY,
 } from './collab/shared-project-placeholder.js';
 import { recoverPersistedTeamShareOwnership } from './collab/persisted-team-share.js';
-import { resolveProjectShareDir } from './collab/project-share-dir.js';
+import {
+  resolveProjectPullTransferDir,
+  resolveProjectShareDir,
+} from './collab/project-share-dir.js';
+import { prepareVueProjectPublicationFiles } from './collab/vue-project-transfer.js';
+import { isConfirmedVueProjectMetadata } from './projects/vue-artifact.js';
 import { hasProjectContent } from './collab/project-content-probe.js';
 import { createTeamProjectsLister } from './collab/team-projects.js';
 import {
@@ -3929,10 +3937,36 @@ export async function startServer({
       if (project) await ensureProject(PROJECTS_DIR, projectId, project.metadata);
       return resolveProjectShareDir(PROJECTS_DIR, projectId, project, resolveProjectDir);
     },
-    resolvePullDir: (projectId) => resolveProjectDir(PROJECTS_DIR, projectId),
+    resolvePullDir: async (projectId, metadata) => {
+      const project = getProject(db, projectId);
+      const transferMetadata = metadata ?? project?.metadata ?? null;
+      if (!transferMetadata) throw new Error(`Project ${projectId} Vue inspection metadata is missing`);
+      const projectRoot = await ensureProject(
+        PROJECTS_DIR,
+        projectId,
+        transferMetadata ?? undefined,
+      );
+      return resolveProjectPullTransferDir(projectRoot, transferMetadata);
+    },
     prepareProjectFiles: async projectId => {
       const project = getProject(db, projectId);
       const metadata = project?.metadata;
+      if (isConfirmedVueProjectMetadata(metadata)) {
+        const projectRoot = await ensureProject(
+          PROJECTS_DIR,
+          projectId,
+          metadata,
+        );
+        const prepared = await prepareVueProjectPublicationFiles({
+          projectRoot,
+          metadata,
+          getMetadata: () => getProject(db, projectId)?.metadata,
+        });
+        if (!prepared) {
+          throw new Error('Vue artifact publication staging is unavailable');
+        }
+        return prepared;
+      }
       if (metadata?.baseDir || (metadata?.applicationPreviewVersion !== 1 && !metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime'))) return null;
       if (!prepareRuntimePublication) throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'Task publication preparation is not ready');
       try {
@@ -5044,7 +5078,17 @@ export async function startServer({
       if (project) await ensureProject(PROJECTS_DIR, projectId, project.metadata);
       return resolveProjectShareDir(PROJECTS_DIR, projectId, project, resolveProjectDir);
     },
-    resolvePullDir: (projectId) => resolveProjectDir(PROJECTS_DIR, projectId),
+    resolvePullDir: async (projectId, metadata) => {
+      const project = getProject(db, projectId);
+      const transferMetadata = metadata ?? project?.metadata ?? null;
+      if (!transferMetadata) throw new Error(`Project ${projectId} Vue inspection metadata is missing`);
+      const projectRoot = await ensureProject(
+        PROJECTS_DIR,
+        projectId,
+        transferMetadata ?? undefined,
+      );
+      return resolveProjectPullTransferDir(projectRoot, transferMetadata);
+    },
     settlePulledProjectGitWorktree: async (projectId) => {
       const project = getProject(db, projectId);
       if (!project || !hasGitWorktreeMetadata(project.metadata)) return;
@@ -10559,6 +10603,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const systemPromptInputs = {
         ...nativeSkill,
         skillName,
+        metadata,
         streamFormat,
         locale: typeof locale === 'string' ? locale : undefined,
         promptCoreVariant,
@@ -11603,7 +11648,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // systemPrompt. We also stitch in the cwd hint so the agent knows
     // where its file tools should write, and the attachment list so it
     // doesn't have to guess what the user just dropped in.
-    const projectRecord =
+    let projectRecord =
       typeof projectId === 'string' && projectId
         ? getProject(db, projectId)
         : null;
@@ -11618,6 +11663,36 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }));
       projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
     }
+    projectRecord = projectRecord
+      ? getProject(db, projectRecord.id) ?? projectRecord
+      : null;
+    const inspectProjectVue = async (force = false) => {
+      if (!projectRecord) return;
+      try {
+        const inspected = await inspectProjectVueArtifacts({
+          db,
+          projectId: projectRecord.id,
+          projectRoot: cwd ?? resolveProjectDir(
+            PROJECTS_DIR,
+            projectRecord.id,
+            projectRecord.metadata,
+          ),
+          ...(projectGitContextCheckoutPath
+            ? { contextRoot: projectGitContextCheckoutPath }
+            : {}),
+          gitBacked: usesProjectGitWorktree(projectRecord.metadata),
+          force,
+        });
+        projectRecord = inspected.project;
+        run.projectMetadata = projectRecord.metadata;
+      } catch (error) {
+        console.warn(
+          '[vue-artifact] project inspection failed:',
+          error instanceof Error ? error.message : error,
+        );
+      }
+    };
+    await inspectProjectVue();
     const projectGitWorktreeHint = projectRecord
       ? renderProjectGitWorktreeHint(
           projectRecord.metadata,
@@ -12316,18 +12391,32 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // direct cancellation, shutdown, and every explicit finish path all consume
     // their filesystem baseline before the terminal SSE frame is published.
     const previousOnFinalize = run.onFinalize;
-    run.onFinalize = () => {
+    run.onFinalize = null;
+    run.onPreFinish = async () => {
       try {
-        previousOnFinalize?.();
-      } finally {
-        if (projectOutputContainmentRoot && projectRecord) {
-          void stageProjectGitWorktreeOutput(
+        await previousOnFinalize?.();
+      } catch (error) {
+        console.warn('[runs] previous finalize hook failed:', error);
+      }
+      if (projectOutputContainmentRoot && projectRecord) {
+        try {
+          await stageProjectGitWorktreeOutput(
             PROJECTS_DIR,
             projectRecord.id,
             projectRecord.metadata,
           );
+        } catch (error) {
+          console.warn(
+            '[project-git-worktree] output staging failed:',
+            error instanceof Error ? error.message : error,
+          );
         }
+      }
+      await inspectProjectVue(true);
+      try {
         resolveRunArtifactOutcomeBeforeFinish();
+      } catch (error) {
+        console.warn('[runs] artifact outcome resolution failed:', error);
       }
     };
    const extraAllowedDirs = [

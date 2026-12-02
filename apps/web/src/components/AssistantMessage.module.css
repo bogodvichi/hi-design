@@ -322,6 +322,40 @@
   padding: 10px 12px;
 }
 
+:global(.status-pill.is-warning).warningStatusPill {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.warningStatusToggle {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--amber, #b26200) 12%, transparent);
+  color: var(--amber, #b26200);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.warningStatusToggle:hover {
+  background: color-mix(in srgb, var(--amber, #b26200) 18%, transparent);
+}
+
+.warningStatusToggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--amber, #b26200) 55%, transparent);
+  outline-offset: 2px;
+}
+
 .permissionRecoveryNotice {
   box-sizing: border-box;
   display: flex;

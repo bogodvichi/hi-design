@@ -69,6 +69,10 @@ import { listSkills } from '../../skills.js';
 import { isSafeId } from '../../projects.js';
 import { recoverManagedProjects } from '../../services/managed-project-recovery.js';
 import {
+  copyVueArtifactMetadata,
+  withoutVueArtifactMetadata,
+} from '../../projects/vue-artifact.js';
+import {
   getDefaultTeamId,
   getSharedSpaceMemberId,
   getSharedSpaceTeamId,
@@ -4936,14 +4940,14 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // the typed top-level fields, but cannot smuggle a different partition
       // inside the otherwise extensible project metadata object.
       const clientMetadata = metadata && typeof metadata === 'object'
-        ? Object.fromEntries(
+        ? withoutVueArtifactMetadata(Object.fromEntries(
             Object.entries(metadata).filter(([key]) => (
               key !== 'localCatalogScopes'
               && key !== 'scenarioBinding'
               && key !== 'strategyBinding'
               && key !== 'exampleBinding'
             )),
-          )
+          ))
         : null;
       const baseProjectMetadata =
         clientMetadata
@@ -6331,6 +6335,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // patching other metadata without ever losing their import root.
       if (patch.metadata === null) {
         const existing = getProject(db, req.params.id);
+        const preservedVueMetadata = copyVueArtifactMetadata(existing?.metadata);
         const lockedBranch = existing?.metadata?.defaultGitBranch;
         const lockedBranchState = lockedBranch?.worktreeState
           ?? (lockedBranch ? 'active' : undefined);
@@ -6370,12 +6375,38 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           );
         }
         if (existing?.metadata?.applicationPreviewVersion === 1) {
-          patch.metadata = { kind: existing.metadata.kind, applicationPreviewVersion: 1 };
+          patch.metadata = {
+            kind: existing.metadata.kind,
+            applicationPreviewVersion: 1,
+            ...preservedVueMetadata,
+          };
+        } else if (Object.keys(preservedVueMetadata).length > 0) {
+          patch.metadata = preservedVueMetadata;
         }
       }
       if (patch.metadata && typeof patch.metadata === 'object') {
         const existing = getProject(db, req.params.id);
         const existingMeta = existing?.metadata;
+        const preservedVueMetadata = copyVueArtifactMetadata(existingMeta);
+        for (const key of [
+          'framework',
+          'vueArtifactCheck',
+          'vueArtifactDir',
+          'vueArtifactDirCheck',
+        ] as const) {
+          if (
+            Object.prototype.hasOwnProperty.call(patch.metadata, key)
+            && JSON.stringify(patch.metadata[key])
+              !== JSON.stringify(existingMeta?.[key])
+          ) {
+            return sendApiError(
+              res,
+              400,
+              'BAD_REQUEST',
+              `${key} is daemon-owned`,
+            );
+          }
+        }
         if ('contextSources' in patch.metadata
           && JSON.stringify(patch.metadata.contextSources) !== JSON.stringify(existingMeta?.contextSources)) {
           return sendApiError(res, 400, 'BAD_REQUEST', 'contextSources is daemon-owned');
@@ -6445,6 +6476,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             'fromTrustedPicker can only be set via POST /api/import/folder',
           );
         }
+        patch.metadata = {
+          ...patch.metadata,
+          ...preservedVueMetadata,
+        };
         if ('orchestratorWorkspace' in patch.metadata) {
           const parsedOrchestratorWorkspace = parseOrchestratorWorkspace(
             patch.metadata.orchestratorWorkspace,

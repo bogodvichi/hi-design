@@ -38,8 +38,6 @@ interface Props {
   onOpenCommit?: () => void;
   /** Push the committed HEAD to the linked branch. */
   onPush?: () => void;
-  /** Submit a prompt to run a local dev service from the runner directory. */
-  onStartLocalService?: () => void;
   /**
    * Panel direction. `'down'` (default) suits the Home composer; `'up'`
    * suits the in-project composer whose trigger sits at the bottom of the
@@ -331,7 +329,6 @@ export function GitBranchPicker({
   onPullBranch,
   onOpenCommit,
   onPush,
-  onStartLocalService,
   placement = 'down',
   className,
 }: Props) {
@@ -471,7 +468,7 @@ export function GitBranchPicker({
         />
       </button>
 
-      {showGitActions && value ? (
+      {showGitActions && value && !gitWorkspaceReady ? (
         <button
           type="button"
           className={styles.more}
@@ -524,24 +521,6 @@ export function GitBranchPicker({
                   type="button"
                   role="menuitem"
                   className={styles.item}
-                  data-testid="git-branch-pull"
-                  disabled={gitActionsBusy}
-                  onClick={() => {
-                    setActionsOpen(false);
-                    onPull?.();
-                  }}
-                >
-                  <Icon name="refresh" size={14} className={styles.itemIcon} />
-                  <span className={styles.itemLabel}>{t('homeGitBranch.pull')}</span>
-                  <GitActionHint
-                    hint={t('homeGitBranch.pullHint')}
-                    testId="git-branch-pull-hint"
-                  />
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.item}
                   data-testid="git-branch-commit"
                   disabled={gitActionsBusy}
                   onClick={() => {
@@ -560,6 +539,24 @@ export function GitBranchPicker({
                   type="button"
                   role="menuitem"
                   className={styles.item}
+                  data-testid="git-branch-pull"
+                  disabled={gitActionsBusy}
+                  onClick={() => {
+                    setActionsOpen(false);
+                    onPull?.();
+                  }}
+                >
+                  <Icon name="refresh" size={14} className={styles.itemIcon} />
+                  <span className={styles.itemLabel}>{t('homeGitBranch.pull')}</span>
+                  <GitActionHint
+                    hint={t('homeGitBranch.pullHint')}
+                    testId="git-branch-pull-hint"
+                  />
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.item}
                   data-testid="git-branch-push"
                   disabled={gitActionsBusy}
                   onClick={() => {
@@ -572,25 +569,6 @@ export function GitBranchPicker({
                   <GitActionHint
                     hint={t('homeGitBranch.pushHint')}
                     testId="git-branch-push-hint"
-                  />
-                </button>
-                <span className={styles.divider} aria-hidden />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.item}
-                  data-testid="git-branch-start-service"
-                  disabled={gitActionsBusy}
-                  onClick={() => {
-                    setActionsOpen(false);
-                    onStartLocalService?.();
-                  }}
-                >
-                  <Icon name="play" size={14} className={styles.itemIcon} />
-                  <span className={styles.itemLabel}>{t('homeGitBranch.startService')}</span>
-                  <GitActionHint
-                    hint={t('homeGitBranch.startServiceHint')}
-                    testId="git-branch-start-service-hint"
                   />
                 </button>
               </>

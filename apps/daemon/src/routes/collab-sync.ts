@@ -60,6 +60,11 @@ import {
 import { readVelaControlApiContext } from '../integrations/vela.js';
 import { readProjectManifest } from '../project-locations.js';
 import { hasGitWorktreeMetadata } from '../projects.js';
+import {
+  copyVueArtifactMetadata,
+  isVueArtifactCheckComplete,
+  isConfirmedVueProjectMetadata,
+} from '../projects/vue-artifact.js';
 import { validateTaskRuntimeArchiveDeclaration } from '../artifacts/task-dependency-archive.js';
 import { redactSecrets } from '../redact.js';
 import { getDefaultTeamId, getTeamMemberId } from '../ids.js';
@@ -232,7 +237,10 @@ export interface RegisterCollabSyncRoutesDeps {
   settlePulledProjectGitWorktree?: (projectId: string) => Promise<void>;
   /** Durable publication metadata used to restore public links after restart. */
   publicFilePublicationStore?: PublicFilePublicationStore;
-  resolvePullDir?: (projectId: string) => string;
+  resolvePullDir?: (
+    projectId: string,
+    metadata?: Record<string, unknown> | null,
+  ) => string | Promise<string>;
   /** Read the durable local materialization cursor for this exact team mirror. */
   readMaterializedVersion?: (
     projectId: string,
@@ -718,6 +726,38 @@ function sendWorkspaceVerificationFailure(
   });
 }
 
+/**
+ * Pull cannot infer the transfer root from disk: an unmaterialized member
+ * copy has no trustworthy task tree yet. Use the daemon's completed local
+ * inspection first, otherwise the authoritative cloud catalog metadata.
+ */
+async function resolvePullTransferMetadata(
+  projectId: string,
+  localMetadata: unknown,
+  remoteMetadata: unknown,
+  resolveRemoteMetadata?: () => Promise<unknown>,
+): Promise<Record<string, unknown> | null> {
+  const canonicalize = (metadata: unknown): Record<string, unknown> | null => (
+    isVueArtifactCheckComplete(metadata)
+      ? copyVueArtifactMetadata(metadata)
+      : null
+  );
+  const local = canonicalize(localMetadata);
+  if (local) return local;
+
+  const remote = await (
+    resolveRemoteMetadata?.() ?? Promise.resolve(remoteMetadata)
+  );
+  return canonicalize(remote);
+}
+
+function samePullTransferMetadata(
+  first: Record<string, unknown> | null,
+  second: Record<string, unknown> | null,
+): boolean {
+  return JSON.stringify(first) === JSON.stringify(second);
+}
+
 export function registerCollabSyncRoutes(
   app: Express,
   deps: RegisterCollabSyncRoutesDeps,
@@ -1044,6 +1084,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     projectId: string,
     scope: TeamMirrorPullScope | null,
     projectDirOverride?: string,
+    transferMetadata?: Record<string, unknown> | null,
   ): Promise<PreparedPulledProjectRegistration | null> {
     if (!projectStore || !resolvePullDir) {
       if (scope) throw new Error('team mirror project store unavailable');
@@ -1054,7 +1095,8 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       if (!existing && projectStore.has(projectId)) return null;
       if (existing && ![PULLED_PROJECT_PLACEHOLDER_NAME, '共享项目'].includes(cleanPulledProjectName(existing.name) ?? '')) return null;
     }
-    const projectDir = projectDirOverride ?? resolvePullDir(projectId);
+    const projectDir = projectDirOverride
+      ?? await resolvePullDir(projectId, transferMetadata);
     let manifest: PulledProjectManifest | null = null;
     try {
       manifest = await readManifest(projectDir);
@@ -1786,7 +1828,31 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     ) {
       return complete({ status: 'register_failed' });
     }
-    const useAuthorizedStage = hasAuthorizedStageBrand;
+    let authorizedPullMetadata: Record<string, unknown> | null = null;
+    if (hasAuthorizedStageBrand && scope) {
+      authorizedPullMetadata = await resolvePullTransferMetadata(
+        projectId,
+        projectStore?.get?.(projectId)?.metadata,
+        null,
+        async () => {
+          if (!resolveSharedProject) return null;
+          const sharedProject = await resolveSharedProject(projectId, scope);
+          authoritativeSharedProject = sharedProject ?? authoritativeSharedProject;
+          return sharedProject?.metadata ?? null;
+        },
+      );
+      if (!authorizedPullMetadata) {
+        console.warn('[od] team pull rejected: Vue artifact metadata unavailable:', {
+          projectId,
+        });
+        return complete({ status: 'register_failed' });
+      }
+    }
+    // Authorized staging replaces the task root. That is safe only for a
+    // whole-project transfer; confirmed Vue resources transfer selected
+    // whitelist subtrees, so their ordinary pull/filter path must be used.
+    const useAuthorizedStage = hasAuthorizedStageBrand
+      && !isConfirmedVueProjectMetadata(authorizedPullMetadata);
     if (
       useAuthorizedStage &&
       scope &&
@@ -1858,7 +1924,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         try {
           staged = await (authorizedPull.stage ?? stageAuthorizedTeamProjectPull)({
             projectId,
-            liveDir: resolvePullDir(projectId),
+            liveDir: await resolvePullDir(projectId, authorizedPullMetadata),
             scope,
             expectedVersion,
             signal: authorizedStageInvocation.signal,
@@ -1917,7 +1983,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
               authorizedPull.promote ?? promoteAuthorizedTeamProjectStage
             )({
               receipt: staged.receipt,
-              liveDir: resolvePullDir(projectId),
+              liveDir: await resolvePullDir(projectId, authorizedPullMetadata),
               stageDir: staged.stageDir,
               expectedStageIdentity: staged.identity,
               journalDir: authorizedPull.journalDir,
@@ -2017,6 +2083,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     }
     const reuseInitialAuthorization = Boolean(
       scope &&
+      !isConfirmedVueProjectMetadata(authorizedPullMetadata) &&
       isFreshProactivePullAuthorizationWitness(authorizationWitness, {
         projectId,
         workspaceId: scope.workspaceId,
@@ -2086,9 +2153,20 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       projectId,
       atMs: Date.now(),
     });
+    const pullTransferMetadata = await resolvePullTransferMetadata(
+      projectId,
+      projectStore?.get?.(projectId)?.metadata,
+      authoritativeSharedProject?.metadata,
+    );
+    if (!pullTransferMetadata) {
+      console.warn('[od] team pull rejected: Vue artifact metadata unavailable:', {
+        projectId,
+      });
+      return complete({ status: 'register_failed' });
+    }
     let result: Awaited<ReturnType<typeof pullLatest>>;
     try {
-      result = await pullLatest(projectId, principal);
+      result = await pullLatest(projectId, principal, pullTransferMetadata);
     } catch (error) {
       reportPullTiming({
         phase: 'transport-done',
@@ -2113,7 +2191,12 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     if (materializedVersion !== null) {
       let prepared: PreparedPulledProjectRegistration | null = null;
       try {
-        prepared = await preparePulledProjectRegistration(projectId, scope);
+        prepared = await preparePulledProjectRegistration(
+          projectId,
+          scope,
+          undefined,
+          pullTransferMetadata,
+        );
       } catch (error) {
         console.warn('[od] failed to prepare pulled team project:', error);
         return complete({ status: 'register_failed' });
@@ -2172,6 +2255,20 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         } catch {
           authoritativeSharedProject = null;
         }
+      }
+      const postTransportTransferMetadata = await resolvePullTransferMetadata(
+        projectId,
+        projectStore?.get?.(projectId)?.metadata,
+        authoritativeSharedProject?.metadata,
+      );
+      if (
+        !postTransportTransferMetadata
+        || !samePullTransferMetadata(pullTransferMetadata, postTransportTransferMetadata)
+      ) {
+        console.warn('[od] team pull rejected: Vue artifact metadata changed during transfer:', {
+          projectId,
+        });
+        return complete({ status: 'register_failed' });
       }
 
       let localRecordChanged = false;

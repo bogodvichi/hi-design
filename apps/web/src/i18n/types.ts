@@ -1992,9 +1992,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.push': string;
   'homeGitBranch.pushHint': string;
   'homeGitBranch.pushPrompt': string;
-  'homeGitBranch.startService': string;
-  'homeGitBranch.startServiceHint': string;
-  'homeGitBranch.startServicePrompt': string;
   'homeGitBranch.commitTitle': string;
   'homeGitBranch.commitDescription': string;
   'homeGitBranch.commitMessageLabel': string;

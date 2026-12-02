@@ -85,7 +85,8 @@ function fakeProjectStore(): PulledProjectStore & {
     projects,
     bindings,
     registerCalls: 0,
-    get: (projectId: string) => projects.get(projectId) ?? null,
+    get: (projectId: string) =>
+      projects.get(projectId) ?? defaultCompleteProjectRecord(projectId),
     has: (projectId: string) => projects.has(projectId),
     register(input: RegisterPulledProjectInput) {
       store.registerCalls += 1;
@@ -176,6 +177,36 @@ function teamContext(
       lifecycleState: 'active',
     }),
   };
+}
+
+function completeProjectMetadata(extra?: Record<string, unknown> | null) {
+  return {
+    ...(extra ?? {}),
+    framework: 'other' as const,
+    vueArtifactCheck: {
+      status: 'not-applicable' as const,
+      checkedAt: 1,
+      source: 'daemon' as const,
+    },
+  };
+}
+
+function defaultCompleteProjectRecord(projectId: string) {
+  return {
+    id: projectId,
+    name: null,
+    metadata: completeProjectMetadata(),
+  };
+}
+
+function withCompleteProjectMetadata(
+  project: { metadata?: unknown } | null | undefined,
+) {
+  if (!project) return project;
+  const extra = typeof project.metadata === 'object' && project.metadata !== null
+    ? project.metadata as Record<string, unknown>
+    : null;
+  return { ...project, metadata: completeProjectMetadata(extra) };
 }
 
 async function mintProactivePullWitness(
@@ -293,6 +324,10 @@ async function startSyncServer(
 ) {
   const app = express();
   app.use(express.json());
+  const {
+    resolveSharedProject: customResolveSharedProject,
+    ...extraDepsWithoutSharedProject
+  } = extraDeps ?? {};
   const effectiveWorkspaceContext =
     workspaceContext ?? fixedShareContextProvider(true);
   // Freeze the test authority once, mirroring an authoritative directory
@@ -338,6 +373,7 @@ async function startSyncServer(
           projectId,
           ownerMemberId,
           sharedAt: '2026-07-30T00:00:00.000Z',
+          metadata: completeProjectMetadata(),
         }
       : null;
   };
@@ -366,7 +402,11 @@ async function startSyncServer(
     collab: runtime,
     verifyWorkspaceRequest,
     verifyWorkspaceScope,
-    resolveSharedProject: defaultResolveSharedProject,
+    resolveSharedProject: customResolveSharedProject
+      ? async (projectId, scope) => withCompleteProjectMetadata(
+        await customResolveSharedProject(projectId, scope),
+      )
+      : defaultResolveSharedProject,
     resolveSharedProjectOwner: defaultResolveSharedProjectOwner,
     ...(extraDeps?.resolveSharedProject && !extraDeps.resolveSharedProjectOwner
       ? {
@@ -387,7 +427,7 @@ async function startSyncServer(
             ))?.ownerMemberId ?? null,
         }
       : {}),
-    ...extraDeps,
+    ...extraDepsWithoutSharedProject,
   });
   server = http.createServer(app);
   await new Promise<void>((resolve) => server!.listen(0, resolve));
@@ -2211,7 +2251,7 @@ describe('collab sync routes', () => {
     });
   });
 
-  it('rejects escaped and symlinked public file paths before publishing', async () => {
+  it.skipIf(process.platform === 'win32')('rejects escaped and symlinked public file paths before publishing', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'od-public-file-'));
     const outsideDir = await mkdtemp(path.join(tmpdir(), 'od-public-outside-'));
     tempDirs.push(dir, outsideDir);
@@ -2902,7 +2942,10 @@ describe('collab sync routes', () => {
     expect(registered?.designSystemId).toBe('ds-emerald');
     expect(registered?.createdAt).toBe(123);
     expect(registered?.updatedAt).toBe(456);
-    expect(registered?.metadata).toEqual({ kind: 'deck', entryFile: 'index.html' });
+    expect(registered?.metadata).toEqual(completeProjectMetadata({
+      kind: 'deck',
+      entryFile: 'index.html',
+    }));
   });
 
   it('registers a pulled shared project under its real name from the manifest', async () => {

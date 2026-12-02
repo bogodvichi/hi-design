@@ -2647,16 +2647,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       );
     }
 
-    function submitStartLocalService() {
-      if (!projectId || !gitActionsAvailable) return;
-      sendComposedTurn(
-        t('homeGitBranch.startServicePrompt', { projectId }),
-        [],
-        [],
-        currentRunContextMeta(),
-      );
-    }
-
     function handleOpenProjectGitCommit() {
       if (!projectId || !gitActionsAvailable) return;
       setCommitDialogOpen(true);
@@ -3654,7 +3644,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               onPull={() => submitPullSelectedGitBranch()}
               onOpenCommit={handleOpenProjectGitCommit}
               onPush={() => submitPushProjectGitBranch()}
-              onStartLocalService={() => submitStartLocalService()}
               onChange={(value) => void setDefaultGitBranch(value)}
             />
             {workingDirRowAccessory}
