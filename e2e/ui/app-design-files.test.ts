@@ -190,7 +190,7 @@ test('[P1] shows business files in existing categories without extra file scopes
   await expect(panel.getByText('Runtime resources', { exact: true })).toHaveCount(0);
   await expect(panel.getByTestId('design-files-tab-cat:sketch')).toBeVisible();
   await panel.getByTestId('design-files-tab-cat:code').click();
-  await expect(panel.getByText('demo/main.js', { exact: true })).toBeVisible();
+  await expect(panel.getByText('demo/main', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('business-files.png') });
   const resource = await page.request.get(`/api/projects/${projectId}/raw/demo/main.js`);
   expect(await resource.text()).toContain('dataset.ready');
@@ -216,7 +216,7 @@ test('[P1] reopens a working preview while keeping bound resources out of the fi
   const panel = page.locator('.df-panel');
   await expect(panel.getByText('Runtime resources', { exact: true })).toHaveCount(0);
   await expect(panel.getByRole('button', { name: 'Pin resource', exact: true })).toHaveCount(0);
-  await expect(panel.getByText('app/index.html', { exact: true })).toBeVisible();
+  await expect(panel.getByText('app/index', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('design-files.png') });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expectWorkspaceReady(page);
@@ -660,7 +660,7 @@ async function runDesignFilesDeleteFlow(page: Page) {
     .toBe(true);
 }
 
-test('[P1] design files page keeps the current single-file menu actions', async ({ page }) => {
+test('[P1] design files page keeps its menu actions and preserves file format on rename', async ({ page }, testInfo) => {
   await routeMockAgents(page);
 
   await gotoEntryHome(page);
@@ -687,6 +687,24 @@ test('[P1] design files page keeps the current single-file menu actions', async 
   await expect(menu.getByRole('button', { name: /rename/i })).toBeVisible();
   await expect(menu.getByRole('button', { name: /download/i })).toBeVisible();
   await expect(menu.getByRole('button', { name: /delete/i })).toBeVisible();
+  await menu.getByRole('button', { name: /open in tab/i }).click();
+  await expect(page.getByRole('tab', { name: 'alpha.html' }).locator('.ws-tab-label')).toHaveText('alpha');
+  await openAllProjectFiles(page);
+  await expect(fileRow.locator('.df-card-name')).toHaveText('alpha');
+  await fileRow.locator('.df-card-name-btn').click();
+  const rename = fileRow.getByRole('textbox', { name: 'Rename' });
+  await expect(rename).toHaveValue('alpha');
+  await rename.fill('alpha.v2');
+  const renamed = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `/api/projects/${projectId}/files/rename`);
+  await rename.press('Enter');
+  expect((await renamed).ok()).toBe(true);
+  expect(await listProjectFilesFromApi(page, projectId)).toEqual([
+    expect.objectContaining({ name: 'alpha.v2.html', kind: 'html' }),
+  ]);
+  await expect(page.getByTestId('design-file-row-alpha.v2.html').locator('.df-card-name')).toHaveText('alpha.v2');
+  await expect(page.getByRole('tab', { name: 'alpha.v2.html' }).locator('.ws-tab-label')).toHaveText('alpha.v2');
+  await page.screenshot({ path: testInfo.outputPath('design-files-renamed.png') });
 });
 
 test('[P1] design files new sketch creates a persisted sketch tab and restores it after reload', async ({ page }) => {

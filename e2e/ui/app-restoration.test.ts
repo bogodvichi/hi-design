@@ -150,7 +150,7 @@ test('[P0] @critical workspace restores the last manually selected file tab afte
   await expectWorkspaceReady(page);
 
   await sendPrompt(page, 'Create a workspace persistence artifact');
-  await expect(page.getByText('workspace-artifact.html', { exact: true }).first()).toBeVisible();
+  await expect(tabBySuffix(page, 'workspace-artifact.html')).toBeVisible();
 
   const uploadResponse = page.waitForResponse(isDesignFileUploadResponse, {
     timeout: T.short,
@@ -1289,8 +1289,7 @@ test('[P0] a successful retry after a failed send restores the workspace to a fr
   await expect(runErrorCard(page)).toContainText('connection refused');
 
   await sendPrompt(page, 'retry prompt that succeeds');
-  await expect(page.getByText('retry-success-artifact.html', { exact: true }).first()).toBeVisible();
-  await expect(page.getByRole('tab', { name: /retry-success-artifact\.html/i })).toHaveAttribute(
+  await expect(tabBySuffix(page, 'retry-success-artifact.html')).toHaveAttribute(
     'aria-selected',
     'true',
   );
@@ -2615,8 +2614,7 @@ async function startNewConversation(page: Page) {
 
 function tabBySuffix(page: Page, name: string): Locator {
   return page
-    .locator('.ws-tab[role="tab"]')
-    .filter({ has: page.locator('.ws-tab-label', { hasText: name }) })
+    .locator(`.ws-tab[role="tab"][data-file-tab-id$=${JSON.stringify(name)}]`)
     .first();
 }
 

@@ -92,6 +92,7 @@ import {
   type BrowserPageInfo,
 } from './DesignBrowserPanel';
 import { DEVELOPMENT_PREVIEW_TAB_ID, type DevelopmentPreviewEditing } from './design-browser-tools';
+import { designFileNameParts } from './design-files/fileName';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { designSystemGithubEvidenceState, repoConnectCopy } from './design-system-github-evidence';
 import { APP_CHROME_FILE_ACTIONS_ID } from './AppChromeHeader';
@@ -3505,6 +3506,7 @@ export function FileWorkspace({
             const kind = liveArtifact ? 'live-artifact' : onDisk?.kind ?? (isSketchName(name) ? 'sketch' : 'text');
             const isTerminal = isTerminalTabId(name);
             const isSideChat = isSideChatTabId(name);
+            const fileName = !isTerminal && !isSideChat && !liveArtifact ? name : undefined;
             // Terminal and side-chat tabs are not files: give them a friendly
             // label + glyph instead of the raw `terminal:<id>` / `chat:<id>` id.
             let label: string;
@@ -3520,6 +3522,9 @@ export function FileWorkspace({
                 (c) => c.id === conversationIdFromSideChatTabId(name),
               );
               label = conv?.title?.trim() || t('workspace.sideChatDefaultTitle');
+            } else if (fileName) {
+              const { directory, baseName } = designFileNameParts(fileName);
+              label = `${directory}${baseName}${dirtyMark}`;
             } else {
               label = `${liveArtifact?.title ?? name}${dirtyMark}`;
             }
@@ -3542,6 +3547,8 @@ export function FileWorkspace({
                 key={name}
                 id={name}
                 label={label}
+                title={fileName ? `${fileName}${dirtyMark}` : undefined}
+                ariaLabel={fileName}
                 iconNameOverride={iconNameOverride}
                 syncBadge={tabSyncBadge}
                 active={activeTab === name}
@@ -6428,6 +6435,7 @@ const Tab = memo(function Tab({
   label,
   meta,
   title,
+  ariaLabel,
   active,
   onActivate,
   onClose,
@@ -6449,6 +6457,7 @@ const Tab = memo(function Tab({
   label: string;
   meta?: string;
   title?: string;
+  ariaLabel?: string;
   active: boolean;
   onActivate: () => void;
   onClose?: () => void;
@@ -6507,6 +6516,7 @@ const Tab = memo(function Tab({
       }}
       onMouseDown={event => { if (event.button === 1 && closable) event.preventDefault(); }}
       role="tab"
+      aria-label={ariaLabel && (syncBadgeLabel ? `${ariaLabel} · ${syncBadgeLabel}` : ariaLabel)}
       aria-selected={active}
       tabIndex={active ? 0 : -1}
       title={tabTooltip}

@@ -701,7 +701,7 @@ async function runGenerationDoesNotCreateExtraFileFlow(
 
   const reloadedFiles = await listProjectFilesFromApi(page, projectId);
   expect(reloadedFiles.map((file) => file.name)).toEqual(initialFiles.map((file) => file.name));
-  await expect(page.getByText(entry.mockArtifact!.fileName, { exact: true }).first()).toBeVisible();
+  await expect(tabBySuffix(page, entry.mockArtifact!.fileName)).toBeVisible();
   await expectScenarioProjectState(page, entry, projectId);
 }
 
@@ -1273,7 +1273,7 @@ async function runFileMentionFlow(
 
   await page.reload();
   await expect(page.getByTestId('chat-composer')).toBeVisible();
-  await expect(page.getByText('reference.txt', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('design-file-row-reference.txt').or(tabBySuffix(page, 'reference.txt')).first()).toBeVisible();
 
   await page.getByTestId('chat-composer-input').click();
   await page.getByTestId('chat-composer-input').pressSequentially('Review @ref');

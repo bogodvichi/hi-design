@@ -401,7 +401,7 @@ function renderWorkspace(element: React.ReactElement) {
 
 function getTabByName(container: HTMLElement, name: RegExp): HTMLElement {
   const tabs = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
-  const tab = tabs.find((node) => name.test(node.textContent ?? ''));
+  const tab = tabs.find((node) => name.test(node.getAttribute('aria-label') ?? node.textContent ?? ''));
   if (!tab) throw new Error(`Could not find tab matching ${name}`);
   return tab;
 }
@@ -1062,7 +1062,10 @@ describe('FileWorkspace launcher tab creation', () => {
 
   it('closes toward the right, reopens at the former position, and returns to Design Files after the final close', async () => {
     render(<TabInteractionHarness />);
-    fireEvent.click(within(screen.getByRole('tab', { name: /b\.html/ })).getByRole('button', { name: 'Close tab' }));
+    const fileTab = screen.getByRole('tab', { name: /b\.html/ });
+    expect(fileTab.querySelector('.ws-tab-label')?.textContent).toBe('b');
+    expect(fileTab.getAttribute('title')).toBe('b.html');
+    fireEvent.click(within(fileTab).getByRole('button', { name: 'Close tab' }));
     expect(screen.getByRole('tab', { name: /c\.html/ }).getAttribute('aria-selected')).toBe('true');
     fireEvent.keyDown(window, { key: 't', ctrlKey: true, shiftKey: true });
     expect(within(screen.getByRole('tablist', { name: 'Pages' })).getAllByRole('tab').map(tab => tab.dataset.fileTabId)).toEqual([DESIGN_FILES_TAB, 'a.html', 'b.html', 'c.html']);
@@ -2575,7 +2578,7 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(rootTab.title).toContain('Downloading from the project');
     expect(rootTab.getAttribute('aria-label')).toContain('Downloading from the project');
     expect(rootTab.querySelector('svg')).toBeTruthy();
-    expect(screen.getByText('notes.txt')).toBeTruthy();
+    expect(screen.getByText('notes')).toBeTruthy();
     expect(screen.queryByTestId('design-files-syncing')).toBeNull();
   });
 
