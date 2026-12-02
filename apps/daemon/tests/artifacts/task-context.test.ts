@@ -6,6 +6,7 @@ import type { TaskContextBinding, TaskContextRequest, EnterpriseGitTaskDependenc
 import { afterEach, expect, it, vi } from 'vitest';
 import { useTaskContext } from '../../src/artifacts/task-context.js';
 import { formatTaskContextOutput } from '../../src/artifacts/task-context-output.js';
+import { TaskDependencyError } from '../../src/artifacts/task-dependencies.js';
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -107,6 +108,48 @@ it('paginates large batch reads and withholds all results if repository access i
   });
   await expect(f.run({ operation: 'batch', items: [read, { operation: 'list' }] }))
     .rejects.toMatchObject({ code: 'DEPENDENCY_ACCESS_DENIED' });
+});
+
+it('offers the exact pinned runtime request for oversized and binary reads, including per-item failures', async () => {
+  const f = await fixture();
+  f.git.readContextFile
+    .mockRejectedValueOnce(new TaskDependencyError('DEPENDENCY_TOO_LARGE', 'The requested file exceeds the context read limit'))
+    .mockResolvedValueOnce(Buffer.from([0xff]))
+    .mockResolvedValueOnce(Buffer.from('a'.repeat(64_001)))
+    .mockResolvedValueOnce(Buffer.from([0]));
+  const file = 'dist/application bundle.js';
+  const expected = JSON.stringify({ source, files: [file] });
+  await expect(f.run({ operation: 'read', path: file })).rejects.toMatchObject({
+    code: 'DEPENDENCY_TOO_LARGE', message: expect.stringContaining(expected),
+  });
+  const paths = ['fonts/icon.woff2', file, '.private/config'];
+  const result = await f.run({ operation: 'batch', items: paths.map(path => ({ operation: 'read', path })) });
+  if (result.operation !== 'batch') throw new Error('Expected a batch');
+  for (const [i, item] of result.results.entries()) {
+    if (item.operation !== 'error') throw new Error('Expected a read error');
+    if (i === 2) expect(item.message).not.toContain('files acquire-dependency');
+    else {
+      expect(item.message).toContain('files acquire-dependency');
+      expect(item.message).toContain(JSON.stringify({ source, files: [paths[i]] }));
+    }
+  }
+});
+
+it('retries text that fits a single read without suggesting a runtime dependency', async () => {
+  const f = await fixture();
+  const file = 'reference.md';
+  const content = 'a'.repeat(32_001);
+  f.git.readContextFile.mockResolvedValue(Buffer.from(content));
+  const result = await f.run({ operation: 'batch', items: [
+    { operation: 'read', path: file },
+    { operation: 'list', path: '' },
+  ] });
+  if (result.operation !== 'batch') throw new Error('Expected a batch');
+  expect(result.results[0]).toEqual({
+    operation: 'error', code: 'DEPENDENCY_TOO_LARGE',
+    message: 'This result exceeds its batch allocation; request this item separately',
+  });
+  await expect(f.run({ operation: 'read', path: file })).resolves.toMatchObject({ content, nextLine: null });
 });
 
 it('rechecks authority on cache hits and refuses task removal and cross-account operations', async () => {

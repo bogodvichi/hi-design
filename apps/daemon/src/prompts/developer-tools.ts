@@ -73,7 +73,6 @@ export function developerToolsPrompt(input: {
     '安装缺失的必要依赖并准备 mock 模式。不要自行后台启动或使用 nohup/start 等脱离托管的方式；由 daemon 托管整个服务进程树。若 mock 服务也需常驻，用一个前台入口统一启动、监督并清理这些子进程。',
     '将可复用的启动配置写入任务根目录 preview.config.json。例如 {"command":"node","args":["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","{port}","--strictPort"],"cwd":".","path":"/"}。cwd 填写实际工程相对目录，args 必须包含 {port} 占位符。自定义服务使用真正的可执行文件和分开的参数。',
     `标准 Vite 配置就绪后执行 ${cli} prompt-preview，由平台分配端口并托管启动。自定义服务使用 ${cli} start --config-file preview.config.json。用返回的状态和 URL 验证页面；仍在启动或需要诊断时再执行 ${cli} status。启动失败时修复报错后重启。`,
-    '新建多页面且共享模板时，先完成入口和一个有实际数据的代表页，立即在预览里从入口走到代表页，再实现同模板的其它页面。按当前需求和已选规范核对共享布局，操作主控件并观察结果；发现共性问题先修模板。复用已有验收脚本或浏览器工具；已有通过的检查仅在对应实现或输入变化时重跑。单页和局部修改直接验证对应行为；独立流程、失败影响范围及用户或 Skill 要求的检查仍须覆盖。',
     '预览就绪后界面会自动在预览区域的浏览器页签打开；后续打开、停止和重启由界面直接管理。',
   ].join('\n\n');
   return [...shared,

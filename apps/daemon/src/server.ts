@@ -19,7 +19,7 @@ import { configureOpenCodeCompactionPlugin, formatOpenCodeVisionBatchingHint, op
 import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
 import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
 import { STRUCTURED_CLARIFICATION_PROMPT } from '@open-design/contracts';
-import { needsRepresentativePreview, renderDevelopmentContract, REPRESENTATIVE_PREVIEW_STAGE } from './prompts/development-contract.js';
+import { renderDevelopmentContract, shouldObserveFirstPreview } from './prompts/development-contract.js';
 import { codexRejectedPreviewStart, developmentDependencyFailure, developmentRunIsReady } from './services/development-run.js';
 import { developmentResultMessage } from './storage/development-results.js';
 import { listGitReferenceFiles } from './git-workspace.js';
@@ -12806,14 +12806,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         },
       })
       : '';
-    const representativePreview = !strategyTaskAtStart && runSessionMode === 'design' && !developmentAction
-      && cwd && run.conversationId && needsRepresentativePreview(taskBrief, previousTurn?.clarificationBrief ?? previousTurn?.prompt);
-    if (representativePreview) {
+    if (!strategyTaskAtStart && runSessionMode === 'design' && !developmentAction && cwd && run.conversationId
+      && shouldObserveFirstPreview(taskBrief, previousTurn?.clarificationBrief ?? previousTurn?.prompt)) {
       developerTools.expectRepresentativePage(run.conversationId, cwd, run.id);
     }
     const requestWithProcessContext = [
       userRequestPrompt, taskProcessEnabled ? taskProcessRuntimeFact(cwd, run.id) : '', reuseContext,
-      representativePreview ? REPRESENTATIVE_PREVIEW_STAGE : '',
     ].filter(Boolean).join('\n\n');
     const composedResult = strategyTaskAtStart
       ? {
@@ -14965,7 +14963,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             RUNTIME_DATA_DIR, env, visionCheckpoint, visionOriginalRequest,
             taskProcessEnabled
               ? { taskDirectory: effectiveCwd, currentUserRequest: message,
-                ...(representativePreview ? { representativePageRequired: true } : {}),
                 ...(managedOpenCode ? { projectsDirectory: PROJECTS_DIR, linkedDirectories: linkedDirs } : {}),
                 hostInstructions: [
                   'For interactive requests requiring user input, follow the host form protocol. Preserve any explicit unattended workflow.',

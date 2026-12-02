@@ -102,12 +102,11 @@ describe('composeSystemPrompt', () => {
     expect(baseline).not.toContain('# Plan mode');
   });
 
-  it('verifies shared pages early and bounds optional visual rechecks', () => {
+  it('injects the converged verification policy (no mid-build screenshot looping)', () => {
     const prompt = composeSystemPrompt({});
 
-    expect(prompt).toContain('before reusing its template');
-    expect(prompt).toContain("the user's requested audit scope");
-    expect(prompt).not.toContain('Build the whole thing first');
+    // Verification must read as an end-of-turn, single-pass step.
+    expect(prompt).toContain('## Verification — converge at the end, in one pass');
     // The hard cap on rendered visual checks — the lever against codex's
     // self-initiated 6-12x screenshot retry chains that balloon input tokens.
     expect(prompt).toContain('One render check is the budget');

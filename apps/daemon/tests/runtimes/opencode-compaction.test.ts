@@ -148,7 +148,7 @@ it('retains the original task request during compaction and keeps native tools i
   await hooks['experimental.session.compacting']!({}, compacting);
   expect(compacting.context.join('\n')).toContain(facts.currentUserRequest);
   expect(compacting.context.join('\n')).toContain(facts.taskDirectory);
-  expect(compacting.context.join('\n')).toContain('observed result and any remaining checks');
+  expect(compacting.context.join('\n')).toContain('explicit user choices and unresolved decisions');
   const system = { system: ['Native worktree: /fixture/ancestor'] };
   await hooks['experimental.chat.system.transform']!({}, system);
   expect(system.system.at(-1)).toContain('/fixture/task');
