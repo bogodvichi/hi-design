@@ -34,6 +34,27 @@ const otherMetadata = {
   },
 };
 
+const incompleteGitMetadata = {
+  defaultGitBranch: {
+    repositoryUrl: 'https://example.com/repo.git',
+    branch: 'main',
+    worktreeState: 'pending' as const,
+  },
+  vueArtifactCheck: {
+    status: 'pending' as const,
+    checkedAt: 1,
+    source: 'daemon' as const,
+  },
+};
+
+const incompleteNonGitMetadata = {
+  vueArtifactCheck: {
+    status: 'pending' as const,
+    checkedAt: 1,
+    source: 'daemon' as const,
+  },
+};
+
 describe('resolveProjectShareDir', () => {
   it('passes project metadata through when resolving a team-share source directory', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-vue-share-import-'));
@@ -78,9 +99,13 @@ describe('Vue project transfer boundary', () => {
       expect(path.relative(root, resolveProjectTransferDir(root, otherMetadata))).toBe('');
       expect(path.relative(root, resolveProjectPullTransferDir(root, vueMetadata))).toBe('');
       expect(() => resolveProjectTransferDir(root, {
+        defaultGitBranch: incompleteGitMetadata.defaultGitBranch,
         framework: 'vue',
         vueArtifactCheck: { status: 'pending' },
       })).toThrow(/inspection is pending/u);
+      expect(path.relative(root, resolveProjectTransferDir(root, incompleteNonGitMetadata))).toBe('');
+      expect(() => resolveProjectTransferDir(root, incompleteGitMetadata))
+        .toThrow(/inspection is pending/u);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -171,6 +196,28 @@ describe('Vue project transfer boundary', () => {
       await expect(lstat(path.join(root, 'readme.md'))).rejects.toMatchObject({
         code: 'ENOENT',
       });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(materialized, { recursive: true, force: true });
+    }
+  });
+
+  it('transfers an unclassified non-Git task root without filtering', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-non-git-pull-'));
+    const materialized = await mkdtemp(path.join(tmpdir(), 'od-non-git-pull-src-'));
+    try {
+      await mkdir(path.join(materialized, 'src'), { recursive: true });
+      await writeFile(path.join(materialized, 'readme.md'), 'task output');
+      await writeFile(path.join(materialized, 'src', 'app.js'), 'console.log(1)');
+
+      await materializeFilteredProjectPull({
+        projectRoot: root,
+        materializedRoot: materialized,
+        metadata: incompleteNonGitMetadata,
+      });
+
+      await expect(readFile(path.join(root, 'readme.md'), 'utf8')).resolves.toBe('task output');
+      await expect(readFile(path.join(root, 'src/app.js'), 'utf8')).resolves.toBe('console.log(1)');
     } finally {
       await rm(root, { recursive: true, force: true });
       await rm(materialized, { recursive: true, force: true });

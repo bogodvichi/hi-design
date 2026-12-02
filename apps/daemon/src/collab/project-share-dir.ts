@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
+import { hasGitWorktreeMetadata } from '../projects.js';
 import {
   copyVueArtifactMetadata,
   isConfirmedVueProjectMetadata,
@@ -21,6 +22,15 @@ function inspectionStatus(metadata: unknown): unknown {
 }
 
 /**
+ * A Git-backed task is a managed worktree whose artifact shape can depend on
+ * repository context. Plain task directories own their output directly and do
+ * not require a Vue classification before transfer.
+ */
+export function isVueArtifactInspectionRequired(metadata: unknown): boolean {
+  return hasGitWorktreeMetadata(metadata);
+}
+
+/**
  * Resolve the transfer root. A completed Vue classification still keeps the
  * task root as the pull destination; adapters select whitelist subtrees. This
  * function is the fail-closed gate for any transfer made before classification.
@@ -29,6 +39,9 @@ export function resolveProjectTransferDir(
   projectRoot: string,
   metadata: unknown,
 ): string {
+  if (!isVueArtifactInspectionRequired(metadata)) {
+    return resolveDirectoryInsideProject(projectRoot);
+  }
   if (!metadataRecord(metadata)) {
     throw new Error('Vue project inspection metadata is missing; refusing to transfer the project root');
   }

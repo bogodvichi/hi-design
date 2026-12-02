@@ -30,7 +30,11 @@ import { prepareApplicationExport, type ApplicationExport } from '../../artifact
 import type { ApplicationPreviews } from '../../artifacts/application-preview.js';
 import { findBufferedPreviewRuntimeFile, findPreviewModulePreloadDependencies, readPinnedPreviewRuntimeFile } from '../../artifacts/preview-module-dependencies.js';
 import { assertDependencyWritable, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, TaskDependencyError, type beginTaskDependencyAccess } from '../../artifacts/task-dependencies.js';
-import { copyPreparedApplicationBuilds, mimeFor } from '../../projects.js';
+import {
+  copyPreparedApplicationBuilds,
+  hasGitWorktreeMetadata,
+  mimeFor,
+} from '../../projects.js';
 import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
 import { renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
 import { createProjectCoverQueue } from '../../artifacts/project-cover-queue.js';
@@ -70,6 +74,8 @@ import { isSafeId } from '../../projects.js';
 import { recoverManagedProjects } from '../../services/managed-project-recovery.js';
 import {
   copyVueArtifactMetadata,
+  isVueArtifactCheckComplete,
+  inspectProjectVueArtifacts,
   withoutVueArtifactMetadata,
 } from '../../projects/vue-artifact.js';
 import {
@@ -97,6 +103,7 @@ import {
 import { parseOrchestratorWorkspace } from '../../workspace-contract.js';
 import {
   removeProjectGitWorktree,
+  prepareProjectGitWorktree,
 } from '../../git-workspace.js';
 import { registerProjectConversationRoutes } from './conversations.js';
 import { registerProjectDependencyRoutes, sendDependencyAccessFailure } from './dependencies.js';
@@ -281,6 +288,11 @@ export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | '
     ) => Promise<Parameters<typeof resolvePluginSnapshot>[0]['plugin'] | null>;
   };
   teamProjectCatalog?: VelaTeamProjectCatalogClient;
+  /**
+   * Injectable so route harnesses can assert the pre-team-move inspection
+   * seam without preparing a real Git worktree.
+   */
+  inspectProjectVueArtifacts?: typeof inspectProjectVueArtifacts;
   /** Bounded authoritative verifier for idempotent Workspace project reads. */
   verifyWorkspaceReadAuthority?: VerifyWorkspaceRequestAuthority;
   /** Authoritative verifier for every Workspace-bound project mutation. */
@@ -3872,6 +3884,44 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
         && ctx.memberStatus === 'active'
       );
   }
+
+  /**
+   * A Git-backed task may have selected its repository before its first run.
+   * Team publication needs a completed Vue classification, so repair a new
+   * task synchronously instead of letting the move fail at the adapter gate.
+   * Non-Git task directories are their own publication roots and skip this.
+   */
+  async function ensureGitProjectInspectionForTeamShare(projectId: string) {
+    const project = getProject(db, projectId);
+    if (!project || !hasGitWorktreeMetadata(project.metadata)) return;
+
+    const projectRoot = await ensureProject(
+      PROJECTS_DIR,
+      projectId,
+      project.metadata,
+    );
+    const preparedGitWorktree = await prepareProjectGitWorktree({
+      metadata: project.metadata,
+      projectId,
+      projectsRoot: PROJECTS_DIR,
+      dataDir: RUNTIME_DATA_DIR,
+      preferLocalReference: true,
+    });
+    const inspect = ctx.inspectProjectVueArtifacts ?? inspectProjectVueArtifacts;
+    const inspected = await inspect({
+      db,
+      projectId,
+      projectRoot,
+      ...(preparedGitWorktree?.contextCheckoutPath
+        ? { contextRoot: preparedGitWorktree.contextCheckoutPath }
+        : {}),
+      gitBacked: true,
+    });
+    if (!isVueArtifactCheckComplete(inspected.project.metadata)) {
+      throw new Error('Vue project inspection did not complete before team sharing');
+    }
+  }
+
 type WorkspaceProjectTransferMeta = { targetOwnerMemberId?: string; resourceId?: string; folderId?: string | null };
 async function requestTeamVisibility(projectIds: string[], ctx: WorkspaceProjectContext, visibility: 'personal' | 'team', targetWorkspaceId?: string | null, targetMemberId?: string | null, coverDigest?: string | null, targetFolderId?: string | null) {
   let transferMeta: WorkspaceProjectTransferMeta | undefined;
@@ -3882,6 +3932,9 @@ async function requestTeamVisibility(projectIds: string[], ctx: WorkspaceProject
     // HDW in sync with the locally captured cover screenshot without
     // requiring every web/CLI caller to thread the digest through.
     const effectiveCoverDigest = coverDigest ?? getProject(db, projectId)?.coverDigest ?? null;
+    if (visibility === 'team') {
+      await ensureGitProjectInspectionForTeamShare(projectId);
+    }
     // Ensure the cover blob actually exists on HDW before syncing the digest.
     // generateProjectCover only uploads blobs for projects that are already
     // team-visible; a cover captured while the project was personal has a

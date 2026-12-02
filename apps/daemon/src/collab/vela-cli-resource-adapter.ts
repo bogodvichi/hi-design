@@ -15,6 +15,7 @@ import {
   isConfirmedVueProjectMetadata,
   isVueArtifactCheckComplete,
 } from '../projects/vue-artifact.js';
+import { isVueArtifactInspectionRequired } from './project-share-dir.js';
 import type { PrepareProjectPublicationFiles, ResourcePublishAdapter } from './publish-scheduler.js';
 import {
   emitVelaResourcePullProfile,
@@ -222,6 +223,7 @@ export function createVelaCliResourceAdapter(
         const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
         if (
           kind === PROJECT_KIND
+         && isVueArtifactInspectionRequired(metadata?.metadata)
           && !isVueArtifactCheckComplete(metadata?.metadata)
         ) {
           throw new Error('Vue project inspection metadata is missing or incomplete');
@@ -275,7 +277,11 @@ export function createVelaCliResourceAdapter(
     async pull({ projectId, principal, metadata }) {
       return gated(principal, async () => {
         const projectPull = kind === PROJECT_KIND;
-        if (projectPull && !isVueArtifactCheckComplete(metadata)) {
+        if (
+          projectPull
+          && isVueArtifactInspectionRequired(metadata)
+          && !isVueArtifactCheckComplete(metadata)
+        ) {
           throw new Error('Vue project inspection metadata is missing or incomplete');
         }
         const dir = await resolvePullDir(projectId, metadata);

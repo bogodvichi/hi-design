@@ -60,6 +60,7 @@ import {
 import { readVelaControlApiContext } from '../integrations/vela.js';
 import { readProjectManifest } from '../project-locations.js';
 import { hasGitWorktreeMetadata } from '../projects.js';
+import { isVueArtifactInspectionRequired } from '../collab/project-share-dir.js';
 import {
   copyVueArtifactMetadata,
   isVueArtifactCheckComplete,
@@ -737,11 +738,12 @@ async function resolvePullTransferMetadata(
   remoteMetadata: unknown,
   resolveRemoteMetadata?: () => Promise<unknown>,
 ): Promise<Record<string, unknown> | null> {
-  const canonicalize = (metadata: unknown): Record<string, unknown> | null => (
-    isVueArtifactCheckComplete(metadata)
+  const canonicalize = (metadata: unknown): Record<string, unknown> | null => {
+    if (!isVueArtifactInspectionRequired(metadata)) return {};
+    return isVueArtifactCheckComplete(metadata)
       ? copyVueArtifactMetadata(metadata)
-      : null
-  );
+      : null;
+  };
   const local = canonicalize(localMetadata);
   if (local) return local;
 

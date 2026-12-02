@@ -182,6 +182,7 @@ function teamContext(
 function completeProjectMetadata(extra?: Record<string, unknown> | null) {
   return {
     ...(extra ?? {}),
+    kind: 'other' as const,
     framework: 'other' as const,
     vueArtifactCheck: {
       status: 'not-applicable' as const,
@@ -199,14 +200,14 @@ function defaultCompleteProjectRecord(projectId: string) {
   };
 }
 
-function withCompleteProjectMetadata(
-  project: { metadata?: unknown } | null | undefined,
-) {
-  if (!project) return project;
+function withCompleteProjectMetadata<T extends { metadata?: unknown }>(
+  project: T | null | undefined,
+): T | null {
+  if (!project) return null;
   const extra = typeof project.metadata === 'object' && project.metadata !== null
     ? project.metadata as Record<string, unknown>
     : null;
-  return { ...project, metadata: completeProjectMetadata(extra) };
+  return { ...project, metadata: completeProjectMetadata(extra) } as T;
 }
 
 async function mintProactivePullWitness(
