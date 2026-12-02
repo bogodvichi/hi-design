@@ -5201,6 +5201,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'assistant.feedbackReasonNegativeDesignSystem': string;
   'assistant.feedbackReasonOther': string;
   'assistant.feedbackReasonPlaceholder': string;
+  'assistant.feedbackHikkeNote': string;
+  'assistant.feedbackHikkeName': string;
+  'assistant.feedbackIssueTitle': string;
+  'assistant.feedbackIssueSubmitted': string;
   'assistant.feedbackReasonSubmit': string;
   'assistant.emptyResponseLabel': string;
   'assistant.emptyResponseMessage': string;

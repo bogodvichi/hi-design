@@ -9,6 +9,30 @@
   max-width: 100%;
 }
 
+.feedbackNote {
+  margin: 7px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.feedbackNote .feedbackNoteLink {
+  display: inline;
+  height: auto;
+  padding: 0;
+  border: 0;
+  color: var(--blue);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.feedbackNote .feedbackNoteLink:hover:not(:disabled) {
+  background: transparent;
+  color: color-mix(in srgb, var(--blue) 78%, var(--text-strong));
+}
+
 .footerControls {
   display: inline-flex;
   align-items: center;

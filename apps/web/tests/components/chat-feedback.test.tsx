@@ -15,6 +15,8 @@ if (typeof HTMLElement.prototype.scrollTo !== 'function') {
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatPane } from '../../src/components/ChatPane';
+import { I18nProvider } from '../../src/i18n';
+import type { Locale } from '../../src/i18n/types';
 import type { ChatMessage, ChatMessageFeedbackChange } from '../../src/types';
 
 const originalScrollIntoView = Element.prototype.scrollIntoView;
@@ -102,6 +104,7 @@ function renderChatPane({
   hasActiveDesignSystem = false,
   onForkFromMessage,
   viewerOnly = false,
+  locale = 'en',
 }: {
   messages: ChatMessage[];
   streaming?: boolean;
@@ -112,6 +115,7 @@ function renderChatPane({
   hasActiveDesignSystem?: boolean;
   onForkFromMessage?: (message: ChatMessage) => void;
   viewerOnly?: boolean;
+  locale?: Locale;
 }) {
   return {
     onAssistantFeedback,
@@ -135,6 +139,7 @@ function renderChatPane({
         onForkFromMessage={onForkFromMessage}
         viewerOnly={viewerOnly}
       />,
+      { wrapper: ({ children }) => <I18nProvider initial={locale}>{children}</I18nProvider> },
     ),
   };
 }
@@ -289,10 +294,8 @@ describe('chat assistant feedback', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Helpful' }));
     expect(screen.getByText('Tell us why')).toBeTruthy();
     expect(screen.getByText('😊')).toBeTruthy();
-    expect(
-      screen.getByTestId('assistant-feedback-discord-positive').getAttribute('href'),
-    ).toBe('https://discord.gg/mHAjSMV6gz');
-    expect(screen.getByText(/Share what you made with the/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Hikke' })).toBeTruthy();
+    expect(screen.getByText(/so we can investigate and follow up/i)).toBeTruthy();
 
     fireEvent.click(screen.getByLabelText('Understood my request'));
     fireEvent.click(screen.getByLabelText('Other'));
@@ -379,12 +382,30 @@ describe('chat assistant feedback', () => {
 
     expect(screen.getByText('Tell us why')).toBeTruthy();
     expect(screen.getByText('😔')).toBeTruthy();
-    expect(
-      screen.getByTestId('assistant-feedback-discord-negative').getAttribute('href'),
-    ).toBe('https://discord.gg/mHAjSMV6gz');
-    expect(
-      screen.getByText(/so the team can understand what went wrong/i),
-    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Hikke' })).toBeTruthy();
+  });
+
+  it.each(['有帮助', '没有帮助'])('opens the issue feedback dialog from %s', async (ratingLabel) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 401 }));
+    renderChatPane({ messages: [completedArtifactAssistant()], locale: 'zh-CN' });
+
+    fireEvent.click(screen.getByRole('button', { name: ratingLabel }));
+
+    const trigger = screen.getByRole('button', { name: '海客' });
+    expect(trigger.closest('p')?.textContent).toBe('欢迎在 海客 需求池补充问题细节，方便我们排查和跟进。');
+    expect(screen.queryByRole('dialog', { name: '问题反馈' })).toBeNull();
+    fireEvent.click(trigger);
+
+    const dialog = screen.getByRole('dialog', { name: '问题反馈' });
+    const close = within(dialog).getByRole('button', { name: '关闭' });
+    expect(within(dialog).getByRole('heading', { name: '问题反馈' })).toBeTruthy();
+    expect(await within(dialog).findByText('未登录海客，请先在设置中完成海客登录')).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith('/api/hik/hikke/session', { credentials: 'same-origin' });
+    expect(document.activeElement).toBe(close);
+    fireEvent.click(close);
+    expect(screen.queryByRole('dialog', { name: '问题反馈' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('scrolls the feedback reasons panel into view after selecting a rating', () => {

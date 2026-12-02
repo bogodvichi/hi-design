@@ -4525,6 +4525,10 @@ export const zhCN: Dict = {
   "assistant.feedbackReasonNegativeDesignSystem": "没有严格按照设计系统生成",
   "assistant.feedbackReasonOther": "其他",
   "assistant.feedbackReasonPlaceholder": "补充说明...",
+  "assistant.feedbackHikkeNote": "欢迎在 {hikke} 需求池补充问题细节，方便我们排查和跟进。",
+  "assistant.feedbackHikkeName": "海客",
+  "assistant.feedbackIssueTitle": "问题反馈",
+  "assistant.feedbackIssueSubmitted": "提交反馈成功，感谢您的反馈",
   "assistant.feedbackReasonSubmit": "提交",
   "assistant.emptyResponseLabel": "无输出",
   "assistant.emptyResponseMessage":

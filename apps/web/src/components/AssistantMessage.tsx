@@ -1,4 +1,5 @@
 import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Button } from "@open-design/components";
 import { TodoCard, ToolCard, TOOL_CATEGORY_ICON, summarizeToolActivity } from "./ToolCard";
 import { ChatDisclosure } from "./ChatDisclosure";
 import { FileOpsSummary } from "./FileOpsSummary";
@@ -82,6 +83,8 @@ import { UserActionCard } from "./UserActionCard";
 import { NextStepActions, type NextStepActionsVariant } from "./NextStepActions";
 import type { DesignToolboxActionId } from "../runtime/design-toolbox";
 import { MessageCopyButton } from "./MessageCopyButton";
+import { FeedbackDialog } from "./feedback/FeedbackDialog";
+import { notifyToast } from "./toast-context";
 import { useI18n, useT } from "../i18n";
 import { completionTime } from "../utils/chatTime";
 import { deriveFileOps, type FileOpEntry } from "../runtime/file-ops";
@@ -125,7 +128,6 @@ export type QuestionFormSubmitHandler = (
   sourceAssistantMessageId?: string,
 ) => boolean | void | Promise<boolean | void>;
 
-const DISCORD_INVITE_URL = "https://discord.gg/mHAjSMV6gz";
 const viewedInlineQuestionForms = new Set<string>();
 const QUESTION_FORM_DRAFT_STORAGE_PREFIX = "open-design:question-form-draft:";
 
@@ -1768,6 +1770,8 @@ function AssistantFeedback({
   const [burstKey, setBurstKey] = useState(0);
   const [reasonRating, setReasonRating] =
     useState<ChatMessageFeedbackRating | null>(null);
+  const [feedbackDialogOpen, setFeedbackDialogOpen] = useState(false);
+  const hikkeTriggerRef = useRef<HTMLButtonElement>(null);
   const reasonsRef = useRef<HTMLDivElement | null>(null);
   const [draftReasonCodes, setDraftReasonCodes] = useState<
     Set<ChatMessageFeedbackReasonCode>
@@ -2006,6 +2010,13 @@ function AssistantFeedback({
     ? feedbackReasonOptions(reasonRating, t, hasDesignSystemContext)
     : [];
   const reasonEmoji = reasonRating === "positive" ? "😊" : "😔";
+  const [feedbackNoteBefore, feedbackNoteAfter] = reasonRating
+    ? t("assistant.feedbackHikkeNote").split("{hikke}")
+    : [];
+  const closeFeedbackDialog = () => {
+    setFeedbackDialogOpen(false);
+    hikkeTriggerRef.current?.focus();
+  };
   const showOtherInput = draftReasonCodes.has("other");
   const canSubmit =
     draftReasonCodes.size > 0 || (showOtherInput && customReason.trim().length > 0);
@@ -2095,29 +2106,20 @@ function AssistantFeedback({
               onChange={(event) => setCustomReason(event.target.value)}
             />
           ) : null}
-          {reasonRating === "positive" ? (
-            <p className="assistant-feedback-discord-note">
-              Share what you made with the{" "}
-              <a
-                href={DISCORD_INVITE_URL}
-                data-testid="assistant-feedback-discord-positive"
-              >
-                Discord
-              </a>{" "}
-              community, or drop a screenshot and tell us what worked well.
-            </p>
-          ) : (
-            <p className="assistant-feedback-discord-note">
-              Share more context in{" "}
-              <a
-                href={DISCORD_INVITE_URL}
-                data-testid="assistant-feedback-discord-negative"
-              >
-                Discord
-              </a>{" "}
-              so the team can understand what went wrong and follow up directly.
-            </p>
-          )}
+          <p className={styles.feedbackNote}>
+            {feedbackNoteBefore}
+            <Button
+              ref={hikkeTriggerRef}
+              variant="link-text"
+              className={styles.feedbackNoteLink}
+              aria-haspopup="dialog"
+              aria-expanded={feedbackDialogOpen}
+              onClick={() => setFeedbackDialogOpen(true)}
+            >
+              {t("assistant.feedbackHikkeName")}
+            </Button>
+            {feedbackNoteAfter}
+          </p>
           <div className="assistant-feedback-actions">
             <button
               type="button"
@@ -2129,6 +2131,16 @@ function AssistantFeedback({
             </button>
           </div>
         </div>
+      ) : null}
+      {feedbackDialogOpen ? (
+        <FeedbackDialog
+          dialogTitle={t("assistant.feedbackIssueTitle")}
+          onClose={closeFeedbackDialog}
+          onSuccess={() => {
+            closeFeedbackDialog();
+            notifyToast({ message: t("assistant.feedbackIssueSubmitted"), tone: "success" });
+          }}
+        />
       ) : null}
     </div>
   );
