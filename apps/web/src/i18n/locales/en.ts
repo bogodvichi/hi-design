@@ -3626,6 +3626,7 @@ export const en: Dict = {
   'designFiles.openInTab': 'Open in tab',
   'designFiles.download': 'Download',
   'designFiles.downloadSelected': 'Download {n} as ZIP',
+  'designFiles.selectedCount': '{n} selected',
   'designFiles.deleteSelected': 'Delete {n}',
   'designFiles.clearSelection': 'Clear',
   'designFiles.selectPage': 'Select all on page',

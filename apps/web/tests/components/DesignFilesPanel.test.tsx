@@ -361,8 +361,8 @@ describe("DesignFilesPanel selection", () => {
     );
 
     expect(
-      container.querySelector('[data-testid="design-files-batch-bar"]'),
-    ).toBeTruthy();
+      screen.getByTestId("design-files-batch-bar").querySelector(".df-batch-count"),
+    ).toHaveTextContent(/^2 selected$/);
 
     fireEvent.click(
       container.querySelector('[data-testid="design-files-batch-delete"]')!,

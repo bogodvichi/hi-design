@@ -3820,6 +3820,7 @@ export const zhCN: Dict = {
   "designFiles.openInTab": "在标签页中打开",
   "designFiles.download": "下载",
   "designFiles.downloadSelected": "下载选中的 {n} 个文件为 ZIP",
+  "designFiles.selectedCount": "选中 {n} 个文件",
   "designFiles.deleteSelected": "删除 {n} 个",
   "designFiles.clearSelection": "取消选择",
   "designFiles.selectPage": "全选此页",

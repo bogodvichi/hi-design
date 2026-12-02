@@ -4349,6 +4349,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.openInTab': string;
   'designFiles.download': string;
   'designFiles.downloadSelected': string;
+  'designFiles.selectedCount': string;
   'designFiles.deleteSelected': string;
   'designFiles.clearSelection': string;
   'designFiles.selectPage': string;

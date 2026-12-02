@@ -1,4 +1,5 @@
-import { FilterChip, FilterChipCount } from '@open-design/components';
+import { Button, FilterChip, FilterChipCount } from '@open-design/components';
+import batchStyles from './DesignFilesBatchActions.module.css';
 import { FileViewerActionBar } from './FileViewerActionBar';
 import toolbarStyles from './FileViewerToolbar.module.css';
 import { notifyToast } from './toast-context';
@@ -1437,17 +1438,17 @@ export function DesignFilesPanel({
           {hasSelection ? (
             <div className="df-batch-bar" data-testid="design-files-batch-bar">
               <span className="df-batch-count">
-                {t('designFiles.downloadSelected', { n: selected.size })}
+                {t('designFiles.selectedCount', { n: selected.size })}
               </span>
-              <div className="df-batch-actions">
+              <div className={batchStyles.actions}>
                 {libraryCapture.available ? (
-                  <button type="button" disabled={libraryCapture.importing} onClick={() => void libraryCapture.importTaskFiles(projectId, [...selected])}>
-                    <Icon name="import" size={14} />
+                  <Button variant="ghost" disabled={libraryCapture.importing} onClick={() => void libraryCapture.importTaskFiles(projectId, [...selected])}>
+                    <Icon name="link" size={16} />
                     <span>{t('workspaceLibrary.saveToLibrary')}</span>
-                  </button>
+                  </Button>
                 ) : null}
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
                   onClick={() => {
                     trackFileManagerClick(analytics.track, {
                       page_name: 'file_manager',
@@ -1458,24 +1459,25 @@ export function DesignFilesPanel({
                   }}
                   title={t('designFiles.downloadSelected', { n: selected.size })}
                 >
-                  <Icon name="download" size={14} />
+                  <Icon name="download" size={16} />
                   <span>{t('designFiles.download')}</span>
-                </button>
+                </Button>
                 {viewerOnly ? null : (
-                  <button
-                    type="button"
-                    className="danger"
+                  <Button
+                    variant="ghost"
                     data-testid="design-files-batch-delete"
                     disabled={deleting}
                     onClick={() => void handleBatchDelete()}
                     title={t('designFiles.deleteSelected', { n: selected.size })}
                   >
+                    <Icon name="trash" size={16} />
                     <span>{t('designFiles.delete')}</span>
-                  </button>
+                  </Button>
                 )}
-                <button type="button" className="df-batch-clear" onClick={clearSelection}>
-                  {t('designFiles.clearSelection')}
-                </button>
+                <Button variant="ghost" onClick={clearSelection}>
+                  <Icon name="close" size={16} />
+                  <span>{t('designFiles.clearSelection')}</span>
+                </Button>
               </div>
             </div>
           ) : null}
