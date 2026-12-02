@@ -97,18 +97,3 @@
 
 .overview [aria-disabled="true"] { opacity: 0.5; }
 .previewMedia { display: block; max-width: 100%; max-height: 100%; margin-inline: auto; }
-
-.fullscreenCommentButton {
-  display: inline-flex;
-  min-width: 40px;
-  height: 40px;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 8px;
-  border-radius: 20px;
-}
-.fullscreenCommentButton svg {
-  width: 20px;
-  height: 20px;
-}

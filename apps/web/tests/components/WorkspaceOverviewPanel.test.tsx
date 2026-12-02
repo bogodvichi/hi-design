@@ -852,6 +852,58 @@ describe('connected project overview', () => {
     expect(toolbar.getByRole('button', { name: 'Open comments (4)' }).textContent).toBe('4');
   });
 
+  it('keeps comments closed when returning to a retained fullscreen preview', async () => {
+    const context = workspaceContextFixture({ workspaceId: 'overview-live', workspaceMemberId: 'overview-member' });
+    const details = { ...item, id: 'details', name: 'Details', sourceId: 'details-source' };
+    const detailsSource = { ...source, id: details.sourceId, name: 'details.html', path: 'pages/details.html' };
+    const html = '<html><body><h1>Home</h1></body></html>';
+    vi.mocked(fetch).mockImplementation(async input => {
+      const pathname = new URL(String(input), window.location.origin).pathname;
+      if (pathname === url) return Response.json({
+        items: [item, details], revision: 1, role: 'member', canEdit: false, folderSequence: 0,
+        sources: [{ ...source, publishedVersion: 3 }, detailsSource],
+      });
+      if (pathname === '/api/projects/task') return Response.json({ project: { id: 'task', name: source.conversation } });
+      if (pathname === '/api/projects/task/conversations') return Response.json({ conversations: [{ id: 'local-conversation' }] });
+      if (pathname === '/api/projects/task/files') return Response.json({
+        files: [{ name: source.path, kind: 'html', mime: 'text/html', size: html.length, mtime: source.updatedAt }],
+      });
+      if (pathname === '/api/projects/task/preview-url') return Response.json({
+        url: '/api/projects/task/preview/fullscreen-comment-scope/pages/index.html', file: source.path,
+        iframeSandbox: 'allow-scripts', expiresAt: Date.now() + 60_000,
+        publishedEntryRevision: { mtime: source.updatedAt, size: html.length }, publishedSource: html,
+      });
+      if (pathname.endsWith('/comments')) return Response.json({ comments: [] });
+      if (pathname.endsWith('.html')) return new Response(html);
+      return new Response(null, { status: 404 });
+    });
+
+    const header = document.createElement('header');
+    header.setAttribute('data-preview-header', '');
+    const actions = header.appendChild(document.createElement('div'));
+    render(<I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId={context.workspaceId} workspaceContext={context}
+      fullscreen commentActionsTarget={actions} /></I18nProvider>);
+    const toolbar = within(actions);
+    fireEvent.load(await screen.findByTitle('index.html'));
+    const initialToggle = toolbar.getByRole('button', { name: 'Open comments' });
+    const initialClassName = initialToggle.className;
+    fireEvent.click(initialToggle);
+    await screen.findByTestId('comment-side-panel');
+    expect(toolbar.getByRole('button', { name: 'Close comments' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(toolbar.getByRole('button', { name: 'Close comments' }));
+
+    select('Details');
+    expect(toolbar.getByRole('button', { name: 'Open comments' })).toHaveAttribute('aria-pressed', 'false');
+    select('Home page');
+    const returnedToggle = toolbar.getByRole('button', { name: 'Open comments' });
+    expect(returnedToggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('comment-side-panel')).toBeNull();
+    expect(returnedToggle.className).toBe(initialClassName);
+
+    fireEvent.click(returnedToggle);
+    expect(await screen.findByTestId('comment-side-panel')).toBeVisible();
+  });
+
   it('loads source content, uses the referenced file base, and persists a rename across remount', async () => {
     let items = [item];
     let revision = 1;

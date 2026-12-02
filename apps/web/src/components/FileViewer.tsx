@@ -14880,11 +14880,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   const enableOverviewComments = Boolean(overviewComments);
+  const openOverviewCommentsOnEntry = enableOverviewComments && (workspaceActive || overviewComments?.fullscreen === true);
   useEffect(() => {
-    if (enableOverviewComments && workspaceActive && !commentPanelOpen) toggleCommentMode();
-    // Open on entry. The shared toggle and dock own subsequent open/close actions.
+    if (openOverviewCommentsOnEntry && workspaceActive && !commentPanelOpen) toggleCommentMode();
+    // Keep the entry flag stable while fullscreen previews are parked and reselected.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enableOverviewComments, workspaceActive, projectId, file.name]);
+  }, [openOverviewCommentsOnEntry, projectId, file.name]);
 
   function activateManualEditTool() {
     if (viewerOnly || pagePilotOpen || pagePilotLoading || (!manualEditMode && !manualEditEntryAllowed)) return;

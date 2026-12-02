@@ -14,6 +14,7 @@ import { FileViewer } from './FileViewer';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
 import { sendOverviewComments } from './overview-comment-send';
 import { notifyToast } from './toast-context';
+import presentHeaderStyles from './FileViewerPresentHeader.module.css';
 import styles from './WorkspaceOverviewPanel.module.css';
 
 interface Props {
@@ -153,8 +154,9 @@ export function OverviewFileComments({ taskId, path, version, context, actionsTa
   if (!source || !conversationId) return <>
     {children}
     {active && actionsTarget && createPortal(<FileViewerCommentButton
-      className={fullscreen ? styles.fullscreenCommentButton : 'viewer-action viewer-comment-toggle od-tooltip'}
-      data-preview-overlay-button={fullscreen ? '' : undefined}
+      className={actionsTarget.closest('[data-preview-header]')
+        ? `${presentHeaderStyles.icon} od-tooltip`
+        : 'viewer-action viewer-comment-toggle od-tooltip'}
       count={count}
       aria-label={t('fileViewer.openComments')}
       aria-busy={requested || undefined} disabled={requested}
