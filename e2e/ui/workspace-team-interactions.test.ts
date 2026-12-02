@@ -213,6 +213,16 @@ test('[P2] opens the overview review and manuscript update inside the viewport',
   expect(request.postDataJSON()).toMatchObject({ overviewWorkspaceId: TEAM_OWNER.workspaceId, reviewId: 'original-review' });
   await expect(review).toBeHidden();
   await expect(opener).toBeFocused();
+
+  await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+  const header = page.locator('[data-preview-header]');
+  for (const label of ['Start review', 'Share', 'Exit fullscreen']) {
+    await header.getByRole('button', { name: label, exact: true }).hover();
+    await expect(page.getByRole('tooltip')).toHaveText(label);
+    await expect(page.getByRole('tooltip')).toBeInViewport();
+  }
+  await header.getByRole('button', { name: 'Exit fullscreen', exact: true }).click();
+  await expect(header).toBeHidden();
 });
 
 test('[P1] team navigation fits the window and long team pages scroll as a whole', async ({ page }) => {

@@ -39,12 +39,12 @@ export function PreviewHeader({ title, navigation, children, className, showAvat
   );
 }
 
-export function PreviewHeaderButton({ icon, label, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
+export function PreviewHeaderButton({ icon, label, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
   icon: IconName;
   label: string;
 }) {
   return (
-    <button {...props} type="button" className={styles.icon} title={label} aria-label={label}>
+    <button {...props} type="button" className={`${styles.icon} ${className}`} title={label} aria-label={label}>
       <Icon name={icon} size={18} />
     </button>
   );

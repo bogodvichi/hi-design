@@ -84,7 +84,7 @@ describe('project overview frontend', () => {
     const dialog = within(screen.getByRole('dialog'));
     await waitFor(() => expect(dialog.queryByRole('status')).toBeNull());
     expect(dialog.queryByText('Generate a link to share this overview.')).toBeNull();
-    fireEvent.click(dialog.getByRole('button', { name: en['workspaceOverview.shareGenerate'] }));
+    fireEvent.click(dialog.getByRole('button', { name: en['share.generateLink'] }));
 
     const preview = await dialog.findByRole('link', { name: 'Open preview' });
     const revoke = dialog.getByRole('button', { name: 'Revoke link' });

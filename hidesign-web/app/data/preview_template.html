@@ -39,23 +39,17 @@
     .preview-header button:disabled { cursor: default; }
     .preview-header button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
     .preview-header button svg { width: 18px; height: 18px; flex: none; }
-    .preview-header-avatar {
-      display: grid; place-items: center; position: relative; overflow: hidden;
-      width: 24px; height: 24px; border-radius: 50%; background: #3c3c3c; color: #fff; font-size: 12px;
+    .preview-header-divider { width: 1px; height: 16px; background: rgb(255 255 255 / 20%); }
+    .preview-header-actions > button { position: relative; }
+    .preview-header-actions > button:is(:hover, :focus-visible):not([hidden])::after {
+      content: attr(aria-label);
+      position: absolute; z-index: 1003; top: calc(100% + 7px); left: 50%; transform: translateX(-50%);
+      padding: 5px 8px; border-radius: 6px; background: #202020; color: #fff;
+      font: 500 12px/1.2 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      white-space: nowrap; pointer-events: none;
     }
-    .preview-header-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-    .preview-header-avatar svg { width: 16px; height: 16px; }
-    .preview-account { position: relative; }
-    .preview-account-panel {
-      position: absolute; z-index: 1002; top: calc(100% + 6px); inset-inline-end: 0;
-      min-width: 168px; max-width: calc(100vw - 32px); padding: 4px;
-      border: 1px solid #e5e5e5; border-radius: 8px; background: #fff; color: #252525;
-      box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
-    }
-    .preview-header .preview-account-panel button {
-      width: 100%; justify-content: flex-start; padding: 0 8px; font: inherit; font-size: 13px;
-    }
-    .preview-header .preview-account-panel button:not(:disabled):hover { background: #f2f2f2; }
+    .preview-header-actions > button#previewFullscreen::after { left: auto; right: 0; transform: none; }
+    body:has(.preview-copy-status:not(:empty)) #previewShare::after { display: none; }
     /*PREVIEW_DIALOG_STYLES*/
     #reviewIdentity {
       --color-text: #252525; --color-text-secondary: #5c5c5c; --color-border: #e5e5e5;
@@ -206,6 +200,22 @@
     [data-comment-card] > .comment-card-text + .comment-card-footer { margin-block-start: -4px; }
     .comment-card-location { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: #5c5c5c; white-space: nowrap; }
   </style>
+  <style id="previewAccountStyles">
+    .preview-account { position: relative; min-width: 0; margin-inline-start: auto; }
+    .preview-account button {
+      border: 0; border-radius: 6px; padding: 0 8px; min-height: 30px;
+      background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer;
+    }
+    .preview-account button:not(:disabled):hover { background: #f2f2f2; }
+    .preview-account button:disabled { color: #666; cursor: default; }
+    #previewAccount { display: block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .preview-account-panel {
+      position: absolute; z-index: 30; top: calc(100% + 6px); inset-inline-end: 0;
+      padding: 4px; white-space: nowrap;
+      border: 1px solid #e5e5e5; border-radius: 8px; background: #fff; color: #252525;
+      box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+    }
+  </style>
 </head>
 <body>
   <header class="preview-header" id="previewHeader" data-preview-header>
@@ -215,24 +225,15 @@
       <span class="preview-header-title" id="previewTitle">预览</span>
     </div>
     <div class="preview-header-actions">
-      <div class="preview-account" id="previewAccountArea">
-        <button id="previewAccount" type="button" title="未登录" aria-label="未登录" aria-controls="previewAccountPanel" disabled>
-          <span class="preview-header-avatar" id="previewAvatar">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
-          </span>
-        </button>
-        <div class="preview-account-panel" id="previewAccountPanel" hidden>
-          <button id="previewAccountAction" type="button"></button>
-        </div>
-      </div>
-      <button class="comment-fab" id="commentFab" type="button" title="打开评论" aria-label="打开评论" aria-expanded="false" aria-pressed="false" aria-controls="commentPopup">
+      <button class="comment-fab" id="commentFab" type="button" aria-label="打开评论" aria-expanded="false" aria-pressed="false" aria-controls="commentPopup">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg>
         <span class="comment-fab-badge" id="commentBadge"></span>
       </button>
-      <button id="previewShare" type="button" title="复制分享链接" aria-label="复制分享链接">
+      <button id="previewShare" type="button" aria-label="分享">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 14H11C7.54202 14 4.53953 15.9502 3.03239 18.8107C3.01093 18.5433 3 18.2729 3 18C3 12.4772 7.47715 8 13 8V2.5L23.5 11L13 19.5V14ZM11 12H15V15.3078L20.3214 11L15 6.69224V10H13C10.5795 10 8.41011 11.0749 6.94312 12.7735C8.20873 12.2714 9.58041 12 11 12Z"/></svg>
       </button>
-      <button id="previewFullscreen" type="button" title="全屏" aria-label="全屏" hidden>
+      <span id="previewFullscreenDivider" class="preview-header-divider" role="separator" aria-orientation="vertical" hidden></span>
+      <button id="previewFullscreen" type="button" aria-label="全屏" hidden>
         <svg class="fullscreen-enter" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 3V5H4V9H2V3H8ZM2 21V15H4V19H8V21H2ZM22 21H16V19H20V15H22V21ZM22 9H20V5H16V3H22V9Z"/></svg>
         <svg class="fullscreen-exit" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 7H22V9H16V3H18V7ZM8 9H2V7H6V3H8V9ZM18 17V21H16V15H22V17H18ZM8 15V21H6V17H2V15H8Z"/></svg>
       </button>
@@ -256,6 +257,12 @@
       <div class="comment-popup-header">
         <div><h3><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg>评论</h3>
         <div class="comment-popup-summary" id="reviewCommentSummary"></div></div>
+        <div class="preview-account" id="previewAccountArea" hidden>
+          <button id="previewAccount" type="button" disabled>未登录</button>
+          <div class="preview-account-panel" id="previewAccountPanel" hidden>
+            <button id="previewAccountAction" type="button"></button>
+          </div>
+        </div>
         <button data-comment-action="" id="closeCommentPopup" type="button" title="关闭评论" aria-label="关闭评论">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -769,7 +776,7 @@
           reviewRevision = '';
           reviewActor = null;
           sharedReviewSettings = null;
-          updatePreviewAvatar();
+          updatePreviewAccount();
           allComments = [];
           overviewCommentLayer.hidden = true;
           overviewCommentLayer.replaceChildren();
@@ -999,7 +1006,6 @@
         commentFab.setAttribute('aria-pressed', String(open));
         var action = open ? '关闭评论' : '打开评论';
         commentFab.setAttribute('aria-label', action);
-        commentFab.title = action;
         scheduleCommentPinSync();
       }
 
@@ -1034,7 +1040,7 @@
         sharedReviewSettings = data;
         previewReviewStatus.hidden = !data.reviewReadOnly;
         if (data.reviewReadOnly) cancelReviewIdentity();
-        updatePreviewAvatar();
+        updatePreviewAccount();
         if (data.autoDesktopLoginAvailable) void useCurrentDesktopAccount(endpoint);
         reviewAnchor.hidden = Boolean(data.reviewReadOnly || (OVERVIEW && !overviewScroll));
         if (!reviewPending && reviewIdentity.open && reviewActor && (!reviewUpgrading || !reviewActor.isGuest)) {
@@ -1246,7 +1252,7 @@
           if (body.action === 'logout' && !response.ok) throw new Error('退出登录失败，请重试');
           if (!identityAction && response.status === 401) {
             reviewActor = null;
-            updatePreviewAvatar();
+            updatePreviewAccount();
             reviewIntent = { body: body, note: body.note, resumeDraft: ['create', 'reply', 'edit'].includes(body.action) };
             showReviewIdentity();
             return;
@@ -1255,7 +1261,7 @@
           if (!identityAction) setReviewDraft(null);
           if (body.action === 'logout') {
             reviewActor = null;
-            updatePreviewAvatar();
+            updatePreviewAccount();
             postSharedCommentState();
           }
           await refreshReview();
@@ -1493,7 +1499,7 @@
           });
           if (response.status === 401) {
             reviewActor = null;
-            updatePreviewAvatar();
+            updatePreviewAccount();
             postSharedCommentState();
             if (operation.endpoint === reviewEndpoint()) {
               queueSharedReview(operation);
@@ -1541,7 +1547,13 @@
             || !message || message.token !== SHARED_COMMENTS.token || message.channel !== 'share-preview-comments') return;
           if (message.type === 'ready') {
             if (!sharedReady) {
-              sharedPreview = sharedFrame.contentDocument.getElementById('preview');
+              var sharedDocument = sharedFrame.contentDocument;
+              sharedPreview = sharedDocument.getElementById('preview');
+              if (LIVE_REVIEW) {
+                sharedDocument.head.appendChild(document.getElementById('previewAccountStyles').cloneNode(true));
+                sharedDocument.getElementById('panel-close').before(previewAccountArea);
+                sharedDocument.addEventListener('pointerdown', closePreviewAccountOnOutsidePointer);
+              }
               commentFab.removeAttribute('aria-controls');
               commentPopup.hidden = true;
               sharedReady = true;
@@ -2074,8 +2086,7 @@
       var previewAccountArea = document.getElementById('previewAccountArea');
       var previewAccountPanel = document.getElementById('previewAccountPanel');
       var previewAccountAction = document.getElementById('previewAccountAction');
-      var accountAvatar = document.getElementById('previewAvatar');
-      var anonymousAvatar = accountAvatar.firstElementChild.cloneNode(true);
+      previewAccountArea.hidden = !LIVE_REVIEW;
       previewAccount.addEventListener('click', function() {
         if (!reviewActor) showReviewIdentity();
         else setPreviewAccountPanel(previewAccountPanel.hidden);
@@ -2086,14 +2097,16 @@
         if (reviewActor?.isGuest) showReviewIdentity(true);
         else if (reviewActor) void sendReview({ action: 'logout' });
       });
-      document.addEventListener('pointerdown', function(event) {
+      document.addEventListener('pointerdown', closePreviewAccountOnOutsidePointer);
+      function closePreviewAccountOnOutsidePointer(event) {
         if (!previewAccountArea.contains(event.target)) setPreviewAccountPanel(false);
-      });
+      }
       previewAccountArea.addEventListener('focusout', function(event) {
         if (!previewAccountArea.contains(event.relatedTarget)) setPreviewAccountPanel(false);
       });
       previewAccountArea.addEventListener('keydown', function(event) {
         if (event.key === 'Escape' && !previewAccountPanel.hidden) {
+          event.stopPropagation();
           setPreviewAccountPanel(false);
           previewAccount.focus();
         }
@@ -2104,46 +2117,34 @@
         else previewAccount.removeAttribute('aria-expanded');
         if (open) previewAccountAction.focus();
       }
-      function updatePreviewAvatar() {
+      function updatePreviewAccount() {
         var name = reviewActor && reviewActor.displayName;
-        var url = reviewActor && reviewActor.avatarUrl;
         var canLogin = sharedReviewSettings?.accountLoginAvailable || sharedReviewSettings?.desktopLoginAvailable;
         previewAccount.disabled = reviewActor ? reviewActor.isGuest && !canLogin : !canLogin && !sharedReviewSettings?.guestAvailable;
         previewAccountAction.textContent = reviewActor?.isGuest ? '切换为 HiDesign 登录' : '退出登录';
-        previewAccount.setAttribute('aria-controls', reviewActor ? 'previewAccountPanel' : 'reviewIdentity');
+        if (reviewActor) previewAccount.setAttribute('aria-controls', 'previewAccountPanel');
+        else previewAccount.removeAttribute('aria-controls');
         if (reviewActor) previewAccount.removeAttribute('aria-haspopup');
         else previewAccount.setAttribute('aria-haspopup', 'dialog');
         if (!reviewActor || previewAccount.disabled) setPreviewAccountPanel(false);
         else previewAccount.setAttribute('aria-expanded', String(!previewAccountPanel.hidden));
-        var label = name || (sharedReviewSettings?.reviewReadOnly ? '此分享链接仅供查看'
-          : previewAccount.disabled ? '未登录' : '登录');
+        var label = name || (previewAccount.disabled ? '未登录' : '登录');
+        previewAccount.textContent = label;
         previewAccount.title = label;
-        previewAccount.setAttribute('aria-label', label);
-        if (accountAvatar.dataset.name === (name || '') && accountAvatar.dataset.url === (url || '')) return;
-        accountAvatar.dataset.name = name || '';
-        accountAvatar.dataset.url = url || '';
-        accountAvatar.replaceChildren(name ? document.createTextNode(Array.from(name)[0].toUpperCase()) : anonymousAvatar.cloneNode(true));
-        accountAvatar.style.background = name ? avatarColorForDisplayName(name) : '';
-        if (url) {
-          var image = document.createElement('img');
-          image.alt = '';
-          image.addEventListener('error', function() { image.remove(); });
-          image.src = url;
-          accountAvatar.appendChild(image);
-        }
+        previewAccountArea.hidden = Boolean(sharedReviewSettings?.reviewReadOnly);
       }
       var previewTitle = (OVERVIEW && OVERVIEW.title) || PREVIEW_TITLE || (HTML_FILES[0] && HTML_FILES[0].name) || '预览';
       document.getElementById('previewTitle').textContent = previewTitle;
       document.title = previewTitle;
       var fullscreenButton = document.getElementById('previewFullscreen');
       fullscreenButton.hidden = !document.fullscreenEnabled;
+      document.getElementById('previewFullscreenDivider').hidden = fullscreenButton.hidden;
       fullscreenButton.addEventListener('click', function() {
         var action = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
         action.catch(function() {});
       });
       document.addEventListener('fullscreenchange', function() {
         var label = document.fullscreenElement ? '退出全屏' : '全屏';
-        fullscreenButton.title = label;
         fullscreenButton.setAttribute('aria-label', label);
       });
       var copyStatus = document.getElementById('previewCopyStatus');

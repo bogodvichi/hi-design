@@ -7,6 +7,8 @@ const { makeShareCommentDocument, COMMENT_POINTER_FACTORY } = createRequire(impo
 
 const { injectOverviewReviewBridge } = createRequire(import.meta.url)('../../hidesign-web/app/utils/workspace-overview-share.ts') as
   { injectOverviewReviewBridge(html: string): string };
+const { previewNavigation } = createRequire(import.meta.url)('../../packages/components/src/preview-navigation.ts') as
+  typeof import('../../packages/components/src/preview-navigation.ts');
 
 for (const overview of [false, true]) {
   const title = overview ? 'Overview share' : 'Task share';
@@ -14,10 +16,16 @@ for (const overview of [false, true]) {
     await page.addInitScript((windows) => {
       Object.defineProperty(navigator, 'platform', { value: windows ? 'Win32' : 'MacIntel' });
       Object.defineProperty(navigator, 'userAgentData', { value: windows ? { platform: 'Windows' } : undefined });
+      if (navigator.clipboard) {
+        Object.defineProperty(navigator.clipboard, 'writeText', {
+          value: async (text: string) => { document.documentElement.dataset.copiedUrl = text; },
+        });
+      }
     }, overview);
-    const [shellTemplate, dialogCss] = await Promise.all([
+    const [shellTemplate, dialogCss, sidebarCss] = await Promise.all([
       readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8'),
       readFile(new URL('../../packages/components/src/dialog-chrome.css', import.meta.url), 'utf8'),
+      readFile(new URL('../../packages/components/src/preview-page-sidebar.css', import.meta.url), 'utf8'),
     ]);
     const shareToken = 'testsharecomment0001';
     const share = 'http://localhost/share/' + shareToken;
@@ -42,6 +50,10 @@ for (const overview of [false, true]) {
       });
     }
     const html = shellTemplate
+      .replace('/* PREVIEW_NAV_CSS */', () => sidebarCss + '\n' + previewNavigation.styles)
+      .replace('<!-- PREVIEW_NAV_OPEN -->', () => previewNavigation.openButton)
+      .replace('<!-- PREVIEW_NAV_SIDEBAR -->', () => previewNavigation.sidebar)
+      .replace('/* PREVIEW_NAV_SCRIPT */', () => previewNavigation.script)
       .replace('/*PREVIEW_DIALOG_STYLES*/', () => dialogCss)
       .replace('/*LIVE_REVIEW*/false', 'true')
       .replace("/*DESKTOP_REVIEW_BRIDGE*/''", () => scriptJson(SHARE_REVIEW_LOOPBACK))
@@ -156,13 +168,37 @@ for (const overview of [false, true]) {
     const popover = surface.locator('#comment-popover');
     const card = panel.locator('[data-comment-card][data-comment-id="thread"]');
     const identity = page.getByRole('dialog');
+    const actions = page.locator('.preview-header-actions');
+    const openComments = actions.getByRole('button', { name: '打开评论' });
+    const assertTip = async (button: typeof openComments, label: string) => {
+      await button.hover();
+      await expect.poll(() => button.evaluate(node => getComputedStyle(node, '::after').content)).toBe(JSON.stringify(label));
+    };
+    expect(await actions.locator(':scope > *').evaluateAll(elements => elements.map(element =>
+      element.getAttribute('aria-label') ?? element.getAttribute('role'),
+    ))).toEqual(['打开评论', '分享', 'separator', '全屏']);
+    await expect(actions.getByRole('separator')).toBeVisible();
+    await assertTip(openComments, '打开评论');
+    const shareAction = actions.getByRole('button', { name: '分享', exact: true });
+    await assertTip(shareAction, '分享');
+    await shareAction.click();
+    await expect(page.locator('#previewCopyStatus')).toHaveText('已复制分享链接');
+    await expect(page.locator('html')).toHaveAttribute('data-copied-url', page.url());
+    const fullscreen = actions.getByRole('button', { name: '全屏', exact: true });
+    await assertTip(fullscreen, '全屏');
+    await fullscreen.click();
+    const exitFullscreen = actions.getByRole('button', { name: '退出全屏', exact: true });
+    await assertTip(exitFullscreen, '退出全屏');
+    await exitFullscreen.click();
     if (overview) {
       await expect(page.getByRole('button', { name: '收起菜单', exact: true })).toBeVisible();
     } else {
       await expect(page.getByRole('button', { name: '展开菜单', exact: true })).toBeVisible();
     }
-    await page.getByRole('button', { name: '打开评论' }).click();
-    await expect(page.getByRole('button', { name: '关闭评论' })).toHaveAttribute('aria-expanded', 'true');
+    await openComments.click();
+    const closeComments = actions.getByRole('button', { name: '关闭评论' });
+    await expect(closeComments).toHaveAttribute('aria-expanded', 'true');
+    await assertTip(closeComments, '关闭评论');
     await expect(panel.locator('[data-comment-list]')).toHaveCSS('scrollbar-width', 'thin');
     await expect(panel.locator('.panel-head')).toHaveCSS('cursor', 'auto');
     await expect(panel.getByRole('separator')).toHaveCount(0);
@@ -176,7 +212,7 @@ for (const overview of [false, true]) {
       await identity.getByRole('button', { name: '关闭登录弹窗' }).click();
       await expect(identity).toBeHidden();
     } else {
-      await expect(page.getByRole('button', { name: 'Alice', exact: true })).toBeVisible();
+      await expect(panel.getByRole('button', { name: 'Alice', exact: true })).toBeVisible();
     }
     const sortAndFilter = panel.getByRole('button', { name: '排序与筛选' });
     await sortAndFilter.click();
@@ -280,8 +316,8 @@ for (const overview of [false, true]) {
     }).toBe(true);
 
     if (!overview) {
-      await page.getByRole('button', { name: guest.displayName, exact: true }).click();
-      await page.getByRole('button', { name: '切换为 HiDesign 登录' }).click();
+      await panel.getByRole('button', { name: guest.displayName, exact: true }).click();
+      await panel.getByRole('button', { name: '切换为 HiDesign 登录' }).click();
       await expect(page.getByRole('dialog', { name: 'HiDesign 登录' })).toBeVisible();
       await expect(identity.getByRole('button', { name: '游客登录' })).toBeHidden();
       await identity.getByRole('textbox', { name: 'HiDesign 账号' }).fill('alice');
@@ -296,34 +332,35 @@ for (const overview of [false, true]) {
       await expect(page.getByRole('dialog')).toBeHidden();
       await expect(page).toHaveURL(pageUrl);
     }
-    const memberAvatar = page.getByRole('button', { name: member.displayName, exact: true });
-    await memberAvatar.click();
-    await page.getByRole('button', { name: '退出登录' }).click();
-    await expect(page.getByRole('button', { name: '登录', exact: true })).toBeEnabled();
+    const memberAccount = panel.getByRole('button', { name: member.displayName, exact: true });
+    await memberAccount.click();
+    await panel.getByRole('button', { name: '退出登录' }).click();
+    const signIn = panel.getByRole('button', { name: '登录', exact: true });
+    await expect(signIn).toBeEnabled();
     await page.reload();
-    await expect(page.getByRole('button', { name: '登录', exact: true })).toBeEnabled();
+    await openComments.click();
+    await expect(signIn).toBeEnabled();
     if (overview) {
-      await page.getByRole('button', { name: '打开评论' }).click();
       await card.hover();
       await card.getByRole('button', { name: '解决' }).click();
       await expect(identity).toBeVisible();
       const marked = page.waitForResponse(response => response.url() === review
         && response.request().method() === 'POST' && response.request().postDataJSON().action === 'resolve');
       await page.goto(share + '?reference=reference#review_ticket=fixture-ticket');
-      await expect(memberAvatar).toBeEnabled();
       await expect(page).toHaveURL(share + '?reference=reference');
       expect((await marked).ok()).toBe(true);
       await expect(identity).toBeHidden();
       await page.getByRole('button', { name: 'Read-only notes', exact: true }).click();
       await expect(page).toHaveURL(share + '?reference=notes');
-      await memberAvatar.click();
-      await expect(page.getByRole('button', { name: '退出登录' })).toBeVisible();
+      await expect(panel).toBeVisible();
+      await memberAccount.click();
+      await expect(panel.getByRole('button', { name: '退出登录' })).toBeVisible();
     } else {
       reviewReadOnly = true;
       await page.reload();
       await expect(page.getByText('此分享链接仅供查看。请使用当前项目生成的分享链接参与评论。')).toBeVisible();
-      await expect(page.getByRole('button', { name: '此分享链接仅供查看' })).toBeDisabled();
-      await page.getByRole('button', { name: '打开评论' }).click();
+      await openComments.click();
+      await expect(signIn).toBeHidden();
       await card.click();
       await expect(popover.getByText('Existing thread')).toBeVisible();
       await expect(popover.getByRole('button', { name: '回复' })).toHaveCount(0);

@@ -5672,8 +5672,6 @@ export const en: Dict = {
   "workspaceOverview.adminRequired": "This action requires administrator permissions or higher.",
   "workspaceOverview.memberRequired": "This action requires member permissions or higher.",
   "workspaceOverview.shareTitle": "Share “{name}” deliverables overview",
-  'workspaceOverview.shareGenerate': 'Generate',
-  'workspaceOverview.shareRegenerate': 'Regenerate',
   "workspaceOverview.shareHint": "Anyone with the link can view the latest directory and deliverables.",
   "workspaceOverview.shareLoadFailed": "Could not load the share link. Try again.",
   "workspaceOverview.revokeShare": "Revoke link",

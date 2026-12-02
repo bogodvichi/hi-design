@@ -497,7 +497,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const overviewReviewLabel = t('fileViewer.startReview');
   const overviewReviewAction = (
     <Button ref={overviewReviewTrigger} variant="ghost" size="icon"
-      className={deliverablesFullscreen ? previewHeaderStyles.icon : 'od-tooltip'}
+      className={deliverablesFullscreen ? `${previewHeaderStyles.icon} od-tooltip` : 'od-tooltip'}
       aria-label={overviewReviewLabel} title={overviewReviewLabel}
       data-tooltip={overviewReviewLabel} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
       onClick={() => {
@@ -657,7 +657,8 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
               {teamId && active ? <WorkspaceOverviewShare workspaceId={teamId} workspaceName={title}
                 role={overviewRole} portalHost={deliverablesPanelRef.current} /> : null}
               <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
-              <PreviewHeaderButton icon="minimize" label={t('common.exitFullscreen')} onClick={toggleDeliverablesFullscreen} />
+              <PreviewHeaderButton icon="minimize" label={t('common.exitFullscreen')} className="od-tooltip"
+                data-tooltip={t('common.exitFullscreen')} data-tooltip-placement="bottom" onClick={toggleDeliverablesFullscreen} />
             </PreviewHeader> : null}
             {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
               key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}

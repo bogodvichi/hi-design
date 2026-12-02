@@ -5807,8 +5807,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.adminRequired': string;
   'workspaceOverview.memberRequired': string;
   'workspaceOverview.shareTitle': string;
-  'workspaceOverview.shareGenerate': string;
-  'workspaceOverview.shareRegenerate': string;
   'workspaceOverview.shareHint': string;
   'workspaceOverview.shareLoadFailed': string;
   'workspaceOverview.revokeShare': string;

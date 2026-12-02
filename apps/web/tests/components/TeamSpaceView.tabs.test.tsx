@@ -251,6 +251,11 @@ describe('team space tab navigation', () => {
     expect(Array.from(exit.parentElement!.querySelectorAll('button, [role="separator"]'), element =>
       element.getAttribute('aria-label') ?? element.getAttribute('role'),
     )).toEqual(['Open comments', 'Start review', 'Share', 'separator', 'Exit fullscreen']);
+    for (const button of within(exit.parentElement!).getAllByRole('button')) {
+      expect(button).toHaveClass('od-tooltip');
+      expect(button).toHaveAttribute('data-tooltip', button.getAttribute('aria-label'));
+      expect(button).toHaveAttribute('data-tooltip-placement', 'bottom');
+    }
 
     const surface = screen.getByTestId('workspace-overview-panel').parentElement!;
     const reviewTrigger = within(surface).getByRole('button', { name: 'Start review' });
@@ -390,7 +395,7 @@ describe('team space tab navigation', () => {
     const dialog = within(await screen.findByRole('dialog', { name: dialogTitle }));
     expect(dialog.queryByRole('tablist')).toBeNull();
     expect(dialog.getByText('Share link')).toBeTruthy();
-    const generate = dialog.getByRole('button', { name: /^Generate$/ });
+    const generate = dialog.getByRole('button', { name: /^Generate Link$/ });
     await waitFor(() => expect(generate).toBeEnabled());
     fireEvent.click(generate);
     expect(dialog.getByRole('status').textContent).toBe('Generating share link…');
@@ -403,7 +408,7 @@ describe('team space tab navigation', () => {
     }));
     expect(dialog.queryByRole('button', { name: 'Revoke link' })).toBeNull();
     expect(dialog.getByRole('link', { name: 'Open preview' }).getAttribute('href')).toBe(shareLink.url);
-    fireEvent.click(dialog.getByRole('button', { name: /^Regenerate$/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Regenerate Link' }));
     expect((await dialog.findByRole<HTMLInputElement>('textbox', { name: 'Share link' })).value).toBe(shareLink.url);
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === `${sharePath}/generate`)).toHaveLength(2);
     fireEvent.click(dialog.getByRole('button', { name: 'Copy link' }));
@@ -430,7 +435,7 @@ describe('team space tab navigation', () => {
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Revoke link' }));
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disable' }));
-    await screen.findByRole('button', { name: /^Generate$/ });
+    await screen.findByRole('button', { name: /^Generate Link$/ });
     expect(fetch).toHaveBeenCalledWith(`${sharePath}?target_type=workspace_overview&workspace_id=team-1`, expect.objectContaining({ method: 'DELETE' }));
     expect(screen.queryByRole('textbox', { name: 'Share link' })).toBeNull();
   });
@@ -467,6 +472,13 @@ describe('team space tab navigation', () => {
     const surface = panel.parentElement as HTMLDivElement;
     fireEvent.click(screen.getByRole('button', { name: 'Fullscreen' }));
     expect(screen.queryByRole('combobox', { name: 'Filter by source' })).toBeNull();
+    const share = within(surface).getByRole('button', { name: 'Share' });
+    fireEvent.click(share);
+    expect(await within(surface).findByRole('dialog', { name: 'Share “Design Team” deliverables overview' })).toBeInTheDocument();
+    await waitFor(() => expect(within(surface).getByRole('button', { name: /^Generate Link$/ })).toBeEnabled());
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(share).toHaveFocus();
+    expect(surface.className).toContain('deliverablesSurfaceFullscreen');
     fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
     expect(surface.contains(screen.getByRole('dialog'))).toBe(true);
     fireEvent.keyDown(document, { key: 'Escape' });

@@ -6106,8 +6106,6 @@ export const zhCN: Dict = {
   "workspaceOverview.adminRequired": "该操作需要管理员以上权限",
   "workspaceOverview.memberRequired": "该操作需要成员以上权限",
   "workspaceOverview.shareTitle": "分享“{name}”成果总览",
-  'workspaceOverview.shareGenerate': '生成',
-  'workspaceOverview.shareRegenerate': '重建',
   "workspaceOverview.shareHint": "任何持有链接的人都可以查看最新目录和成果物。",
   "workspaceOverview.shareLoadFailed": "分享链接加载失败，请重试。",
   "workspaceOverview.revokeShare": "撤销链接",

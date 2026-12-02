@@ -16544,6 +16544,7 @@ async function openReviewListModal() {
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
       {workspaceActive && commentActionsTarget && createPortal(
         <FileViewerCommentButton ref={commentPanelToggleRef}
+          data-tooltip-when-expanded={overviewComments?.fullscreen ? 'true' : undefined}
           className={commentActionsTarget.closest('[data-preview-header]')
             ? `${presentHeaderStyles.icon} od-tooltip`
             : 'viewer-action viewer-comment-toggle od-tooltip'}
