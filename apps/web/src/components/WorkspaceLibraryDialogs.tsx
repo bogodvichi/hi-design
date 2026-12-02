@@ -445,7 +445,6 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
         <div><p className={styles.hint}>{t('workspaceLibrary.pendingFiles', { count: taskFiles.length })}</p>
           <ul className={styles.fileList}>{taskFiles.map(file => <li key={file.id}>
             <Icon name="link" size={18} /><span title={file.taskFile.path}>{file.name}</span>
-            <Button size="icon" variant="ghost" disabled={busy} aria-label={t('workspaceLibrary.removeFile', { name: file.name })} onClick={() => setTaskFiles(current => current.filter(item => item.id !== file.id))}><Icon name="close" size={14} /></Button>
           </li>)}</ul>
         </div>
       </> : null}

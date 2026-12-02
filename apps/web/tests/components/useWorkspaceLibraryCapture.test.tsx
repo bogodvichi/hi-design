@@ -159,6 +159,7 @@ describe('project library capture shortcuts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText('design.png')).toBeTruthy();
+    expect(dialog.queryByRole('button', { name: 'Remove design.png' })).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(upload).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole('combobox', { name: 'Save to' }));
@@ -228,6 +229,7 @@ describe('project library capture shortcuts', () => {
     render(view(context, ['design.png', 'second.png']));
     fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
     const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.queryAllByRole('button', { name: /^Remove / })).toHaveLength(0);
     const add = dialog.getByRole('button', { name: 'Add' });
     fireEvent.click(add);
     expect((await dialog.findByRole('alert')).textContent).toContain('The operation failed');
