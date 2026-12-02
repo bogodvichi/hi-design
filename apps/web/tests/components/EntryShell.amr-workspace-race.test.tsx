@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   buildWorkspacePermissions,
   buildWorkspaceSeatSummary,
@@ -10,8 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { EntryShell } from '../../src/components/EntryShell';
 import * as oaAuth from '../../src/auth/LoginGate';
+import { ToastProvider } from '../../src/components/ToastProvider';
 import { OPERATION_TOAST_EVENT } from '../../src/components/toast-context';
 import {
+  lastResolvedWorkspaceContext,
   notifyWorkspaceContextRefresh,
   resetTeamProjectsCache,
   resetWorkspaceBillingCache,
@@ -31,20 +33,6 @@ vi.mock('../../src/runtime/amr-balance-gate', async (importOriginal) => {
     checkAmrBalanceGate: vi.fn(),
   };
 });
-
-vi.mock('../../src/components/AmrBalanceDialog', () => ({
-  AmrBalanceDialog: ({
-    reason,
-    onClose,
-  }: {
-    reason: 'insufficient' | 'signed_out';
-    onClose: () => void;
-  }) => (
-    <div data-testid="amr-balance-dialog" data-reason={reason}>
-      <button type="button" onClick={onClose}>Close gate</button>
-    </div>
-  ),
-}));
 
 const mockedCheckAmrBalanceGate = vi.mocked(checkAmrBalanceGate);
 const originalFetch = globalThis.fetch;
@@ -232,7 +220,7 @@ describe('EntryShell AMR workspace precheck race', () => {
     },
   );
 
-  it('opens the existing sign-in gate when the confirmed directory is empty', async () => {
+  it('blocks Home creation with a sign-in notice when the directory is empty', async () => {
     window.history.replaceState(null, '', '/');
     let directoryReads = 0;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -269,34 +257,36 @@ describe('EntryShell AMR workspace precheck race', () => {
 
     render(
       <I18nProvider initial="en">
-        <EntryShell
-          skills={[]}
-          designTemplates={[]}
-          projects={[]}
-          templates={[]}
-          promptTemplates={[]}
-          connectors={[]}
-          connectorsLoading={false}
-          config={amrConfig()}
-          agents={[amrAgent()]}
-          daemonLive
-          onModeChange={vi.fn()}
-          onAgentChange={vi.fn()}
-          onAgentModelChange={vi.fn()}
-          onApiProtocolChange={vi.fn()}
-          onApiModelChange={vi.fn()}
-          onConfigPersist={vi.fn()}
-          onRefreshAgents={vi.fn(() => [amrAgent()])}
-          onCreateProject={onCreateProject}
-          onCreatePluginShareProject={vi.fn()}
-          onOpenProject={vi.fn()}
-          onOpenLiveArtifact={vi.fn()}
-          onDeleteProject={vi.fn()}
-          onRenameProject={vi.fn()}
-          onPersistComposioKey={vi.fn()}
-          onOpenSettings={vi.fn()}
-          onCompleteOnboarding={vi.fn()}
-        />
+        <ToastProvider>
+          <EntryShell
+            skills={[]}
+            designTemplates={[]}
+            projects={[]}
+            templates={[]}
+            promptTemplates={[]}
+            connectors={[]}
+            connectorsLoading={false}
+            config={amrConfig()}
+            agents={[amrAgent()]}
+            daemonLive
+            onModeChange={vi.fn()}
+            onAgentChange={vi.fn()}
+            onAgentModelChange={vi.fn()}
+            onApiProtocolChange={vi.fn()}
+            onApiModelChange={vi.fn()}
+            onConfigPersist={vi.fn()}
+            onRefreshAgents={vi.fn(() => [amrAgent()])}
+            onCreateProject={onCreateProject}
+            onCreatePluginShareProject={vi.fn()}
+            onOpenProject={vi.fn()}
+            onOpenLiveArtifact={vi.fn()}
+            onDeleteProject={vi.fn()}
+            onRenameProject={vi.fn()}
+            onPersistComposioKey={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onCompleteOnboarding={vi.fn()}
+          />
+        </ToastProvider>
       </I18nProvider>,
     );
 
@@ -307,31 +297,30 @@ describe('EntryShell AMR workspace precheck race', () => {
     await waitFor(() => {
       expect(mockedCheckAmrBalanceGate).toHaveBeenCalledWith(undefined, 'glm-5');
     });
-    const dialog = await screen.findByTestId('amr-balance-dialog');
-    expect(dialog.getAttribute('data-reason')).toBe('signed_out');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Sign in to start creating');
     expect(onCreateProject).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByText('Close gate'));
-    await waitFor(() => expect(screen.queryByTestId('amr-balance-dialog')).toBeNull());
+    expect(window.location.pathname).toBe('/');
+    expect(screen.getByTestId('home-hero-input')).toHaveTextContent('Create a poster after I sign in.');
   });
 
   it('keeps the account-scoped gate when an unsupported daemon retains a team context', async () => {
     window.history.replaceState(null, '', '/');
     const workspace = teamContext('workspace-retained', 'member-retained');
+    let monotonicNow = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => monotonicNow);
     let directoryReads = 0;
+    let contextReads = 0;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith('/api/workspace/directory')) {
         directoryReads += 1;
-        if (directoryReads === 1) {
-          return jsonResponse(workspaceDirectoryFixture([workspace]));
-        }
-        return new Response(JSON.stringify({ error: 'not_found' }), {
-          status: 404,
-          headers: { 'content-type': 'application/json' },
-        });
+        return jsonResponse(workspaceDirectoryFixture([workspace]));
       }
       if (url.endsWith('/api/workspace/context')) {
-        return jsonResponse({ context: workspace });
+        contextReads += 1;
+        return contextReads === 1
+          ? jsonResponse({ context: workspace })
+          : new Response(null, { status: 404 });
       }
       if (url.endsWith('/api/workspace/projects/team')) {
         return jsonResponse({ projects: [] });
@@ -378,10 +367,16 @@ describe('EntryShell AMR workspace precheck race', () => {
       </I18nProvider>,
     );
 
-    await waitFor(() => expect(directoryReads).toBe(1));
-    await new Promise((resolve) => setTimeout(resolve, 1_050));
-    act(() => window.dispatchEvent(new Event('focus')));
-    await waitFor(() => expect(directoryReads).toBeGreaterThan(1));
+    await waitFor(() => expect(lastResolvedWorkspaceContext()?.workspaceId).toBe(workspace.workspaceId));
+    expect(contextReads).toBe(1);
+    // The directory stays warm. Revalidate the selected context after the GET coalescing window.
+    monotonicNow = 1_001;
+    await act(async () => {
+      window.dispatchEvent(new Event('pageshow'));
+    });
+    expect(contextReads).toBe(2);
+    expect(directoryReads).toBe(1);
+    expect(lastResolvedWorkspaceContext()?.workspaceId).toBe(workspace.workspaceId);
     setHomeHeroPrompt('Create through the old daemon compatibility lane.');
     fireEvent.click(await screen.findByTestId('home-hero-submit'));
 

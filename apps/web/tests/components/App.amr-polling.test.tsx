@@ -518,9 +518,10 @@ describe('App AMR polling', () => {
       configPath: '/tmp/amr-config.json',
     });
 
-    fireEvent.click(screen.getByText('open settings'));
-    expect(screen.getByText('mark amr signed in')).toBeTruthy();
-    fireEvent.click(screen.getByText('mark amr signed in'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('open settings'));
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'mark amr signed in' }));
     await advanceTestClock(0);
 
     // Settings is a full-page route now; return home so the EntryView

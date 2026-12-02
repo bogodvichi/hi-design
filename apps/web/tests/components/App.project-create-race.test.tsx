@@ -1069,7 +1069,7 @@ describe('App project creation routing', () => {
       ...directory.items![0]!,
       isDefaultTeam: true,
     };
-    let activeContext = personal;
+    let activeContext: WorkspaceCollabContext = personal;
     const activeRequests: Array<Record<string, unknown>> = [];
 
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
