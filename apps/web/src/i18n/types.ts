@@ -3660,6 +3660,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.conversationsHeading': string;
   'chat.new': string;
   'chat.emptyConversations': string;
+  'chat.searchConversations': string;
+  'chat.clearConversationSearch': string;
+  'chat.noMatchingConversations': string;
+  'chat.conversationChatCountOne': string;
+  'chat.conversationChatCount': string;
   'chat.deleteConversation': string;
   'chat.renameConversationLabel': string;
   'chat.deleteConversationConfirm': string;

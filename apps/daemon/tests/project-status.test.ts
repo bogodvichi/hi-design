@@ -342,12 +342,18 @@ test('conversation summaries expose cumulative completed run duration', () => {
     startedAt: 50_000,
     endedAt: 125_000,
   });
+  addMessage(db, 'project-duration-conversation', 'prompt-1', 'user', 'Start');
+  addMessage(db, 'project-duration-conversation', 'prompt-2', 'user', 'Continue');
 
-  const listed = listConversations(db, 'project-duration')[0] as { totalDurationMs?: number };
-  const fetched = getConversation(db, 'project-duration-conversation') as { totalDurationMs?: number } | null;
+  const listed = listConversations(db, 'project-duration')[0];
+  const fetched = getConversation(db, 'project-duration-conversation');
 
-  assert.equal(listed.totalDurationMs, 105_000);
+  assert.equal(listed?.totalDurationMs, 105_000);
   assert.equal(fetched?.totalDurationMs, 105_000);
+  assert.equal(listed?.messageCount, 5);
+  assert.equal(fetched?.messageCount, 5);
+  assert.equal(listed?.userMessageCount, 2);
+  assert.equal(fetched?.userMessageCount, 2);
 });
 
 test('conversation summaries include usage-only terminal run durations', () => {
@@ -447,6 +453,7 @@ test('conversation listing batches latest run summaries for large projects', () 
   assert.equal(conversations[0]?.latestRun?.status, 'failed');
   assert.equal(conversations[0]?.latestRun?.durationMs, 75);
   assert.equal(conversations[0]?.messageCount, 2);
+  assert.equal(conversations[0]?.userMessageCount, 0);
 });
 
 test('only succeeded statuses are overridden by awaiting input', () => {

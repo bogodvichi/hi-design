@@ -3103,7 +3103,8 @@ export function listConversations(db: SqliteDb, projectId: string) {
         ),
         message_counts AS (
           SELECT m.conversation_id AS conversationId,
-                 COUNT(*) AS messageCount
+                 COUNT(*) AS messageCount,
+                 COUNT(CASE WHEN m.role = 'user' THEN 1 END) AS userMessageCount
             FROM messages m
             JOIN project_conversations c ON c.id = m.conversation_id
            GROUP BY m.conversation_id
@@ -3119,6 +3120,7 @@ export function listConversations(db: SqliteDb, projectId: string) {
         )
         SELECT c.id, c.projectId, c.title, c.sessionMode, c.executionSelectionJson, c.createdAt, c.updatedAt,
                COALESCE(mc.messageCount, 0) AS messageCount,
+               COALESCE(mc.userMessageCount, 0) AS userMessageCount,
                lr.latestRunStatus, lr.latestRunStartedAt,
                lr.latestRunEndedAt, lr.latestRunMessageId,
                trd.totalDurationMs
@@ -3203,7 +3205,8 @@ export function getConversation(db: SqliteDb, id: string) {
     .prepare(
       `SELECT id, project_id AS projectId, title, session_mode AS sessionMode, execution_selection_json AS executionSelectionJson,
               created_at AS createdAt, updated_at AS updatedAt,
-              (SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id) AS messageCount
+              (SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id) AS messageCount,
+              (SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id AND role = 'user') AS userMessageCount
          FROM conversations WHERE id = ?`,
     )
     .get(id) as DbRow | undefined;
@@ -3229,6 +3232,7 @@ function normalizeConversation(r: DbRow) {
     sessionMode: normalizeConversationSessionMode(r.sessionMode),
     executionSelection: r.executionSelectionJson ? JSON.parse(r.executionSelectionJson) : null,
     messageCount: Number(r.messageCount ?? 0),
+    userMessageCount: Number(r.userMessageCount ?? 0),
     createdAt: Number(r.createdAt),
     updatedAt: Number(r.updatedAt),
     ...numberProperty('totalDurationMs', r.totalDurationMs),
