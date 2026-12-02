@@ -12,6 +12,7 @@ import {
   type WorkspaceOverviewSourceNode,
 } from '@open-design/contracts';
 import { fetchHdwSharePublicBase } from '../lib/hdw-share';
+import { sharedProjectCoverUrl } from '../lib/project-cover-refresh';
 import type { OverviewSource } from './workspace-overview-model';
 
 async function overviewRequest<T>(url: string, init?: RequestInit): Promise<T> {
@@ -48,8 +49,13 @@ export const saveOverview = (workspaceId: string, body: WorkspaceOverviewSaveReq
     body: JSON.stringify(body),
   });
 
-export const loadOverviewSourceNodes = (workspaceId: string, signal: AbortSignal) =>
-  overviewRequest<{ nodes: WorkspaceOverviewSourceNode[] }>(`${workspaceOverviewApiPath(workspaceId)}/sources`, { signal });
+export async function loadOverviewSourceNodes(workspaceId: string, signal: AbortSignal) {
+  const { nodes } = await overviewRequest<{ nodes: WorkspaceOverviewSourceNode[] }>(`${workspaceOverviewApiPath(workspaceId)}/sources`, { signal });
+  return { nodes: nodes.map(node => {
+    const coverUrl = sharedProjectCoverUrl(null, node.coverDigest);
+    return coverUrl ? { ...node, coverUrl: `${coverUrl}?variant=thumbnail` } : node;
+  }) };
+}
 
 export const loadOverviewFiles = (workspaceId: string, taskId: string, signal: AbortSignal) =>
   overviewRequest<{ sources: WorkspaceOverviewSource[] }>(`${workspaceOverviewApiPath(workspaceId)}/sources/${encodeURIComponent(taskId)}`, { signal });

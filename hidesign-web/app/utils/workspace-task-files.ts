@@ -1,7 +1,7 @@
 import type { Knex } from 'knex';
 import { validOverviewPath, workspaceOverviewPreparedHtmlPath, type WorkspaceOverviewFileMove } from '../../../packages/contracts/src/api/workspace-overview.ts';
 
-export interface TaskRow { project_id: string; resource_id: string; display_name: string | null; folder_id: string | null; owner_member_id: string }
+export interface TaskRow { project_id: string; resource_id: string; display_name: string | null; folder_id: string | null; owner_member_id: string; cover_digest: string | null }
 interface Version { resource_id: string; version: number; manifest_digest: string; created_at: Date }
 export interface Entry { path: string; digest: string; size: number }
 export interface WorkspaceTaskFileBinding { resourceId: string; version: number; path: string }
@@ -42,7 +42,7 @@ export function workspaceTaskFileCatalog(db: Knex, workspaceId: string, readBlob
   const tasks = db('team_projects as t').join('resources as r', function () {
     this.on('r.id', '=', 't.resource_id').andOn('r.workspace_id', '=', 't.workspace_id');
   }).where({ 't.workspace_id': workspaceId, 'r.kind': 'project' }).whereNull('r.deleted_at')
-    .select<TaskRow[]>('t.project_id', 't.resource_id', 't.display_name', 't.folder_id', 'r.owner_member_id');
+    .select<TaskRow[]>('t.project_id', 't.resource_id', 't.display_name', 't.folder_id', 'r.owner_member_id', 't.cover_digest');
   const versions = (resourceId: string) => db<Version>('resource_versions').where({ resource_id: resourceId });
   const manifests = new Map<string, Promise<{ files: Entry[]; preparedHtml: Map<string, Entry>; moves: WorkspaceOverviewFileMove[] }>>();
   function manifestFor(version: Version) {

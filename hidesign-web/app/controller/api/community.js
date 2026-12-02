@@ -391,8 +391,12 @@ class CommunityController extends Controller {
         ctx.body = { error: 'not_found', message: 'Cover blob not found on disk' };
         return;
       }
-      const data = await blobStore.readBlob(digest);
-      ctx.set('content-type', 'image/png');
+      const original = await blobStore.readBlob(digest);
+      const thumbnail = ctx.query.variant === 'thumbnail';
+      const data = thumbnail
+        ? await require('sharp')(original).resize(120, 90, { fit: 'inside', withoutEnlargement: true }).webp().toBuffer()
+        : original;
+      ctx.set('content-type', thumbnail ? 'image/webp' : 'image/png');
       ctx.set('content-length', String(data.length));
       ctx.set('cache-control', 'public, max-age=86400');
       ctx.body = data;

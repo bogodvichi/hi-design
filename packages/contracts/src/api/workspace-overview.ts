@@ -21,7 +21,7 @@ export type WorkspaceOverviewItem = OverviewNode & (
   | { kind: 'reference'; sourceId: string; linkedAt: number }
 );
 
-export type WorkspaceOverviewSourceNode = OverviewNode & { kind: 'folder' | 'conversation'; taskId?: string };
+export type WorkspaceOverviewSourceNode = OverviewNode & { kind: 'folder' | 'conversation'; taskId?: string; coverDigest?: string | null };
 
 export interface WorkspaceOverviewSource {
   id: string;

@@ -925,6 +925,32 @@ describe('connected project overview', () => {
     await expectOverview('other account', url);
   });
 
+  it('shows the stored task thumbnail in the replace deliverable dialog', async () => {
+    const coverDigest = 'a'.repeat(64);
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (input === url) return Response.json({ items: [item], revision: 1, role: 'admin', canEdit: true, folderSequence: 0, sources: [source] });
+      if (input === `${url}/sources`) return Response.json({ nodes: [
+        { id: 'task', name: 'Homepage task', kind: 'conversation', parentId: null, coverDigest },
+        { id: 'notes', name: 'Notes task', kind: 'conversation', parentId: null, coverDigest: null },
+      ] });
+      if (input === `${url}/sources/task`) return Response.json({ sources: [source] });
+      if (input === `${url}/references/ref/content/pages/index.html`) return new Response('<main>Homepage</main>');
+      throw new Error(String(input));
+    });
+
+    render(connected());
+    await screen.findByRole('treeitem', { name: 'Home page' });
+    menu('Home page', 'Replace deliverable');
+    await screen.findByRole('radio', { name: /index.html/ });
+    const tree = within(screen.getByRole('tree', { name: 'Project folders and tasks' }));
+    const task = tree.getByRole('treeitem', { name: 'Homepage task' });
+    const cover = task.querySelector('img');
+    expect(cover?.getAttribute('src')).toBe(`/api/hdw/api/community/cover/${coverDigest}?variant=thumbnail`);
+    expect(tree.getByRole('treeitem', { name: 'Notes task' }).querySelector('img')).toBeNull();
+    fireEvent.error(cover!);
+    expect(task.querySelector('img')).toBeNull();
+  });
+
   it('previews a newly linked HTML file after the reference is saved', async () => {
     const state = { items: [], revision: 0, role: 'admin', canEdit: true, folderSequence: 0, sources: [] };
     let finishSave!: (response: Response) => void;

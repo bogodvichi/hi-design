@@ -411,7 +411,8 @@ export function registerWorkspaceOverviewRoutes(
       ...folders.map(folder => ({ id: `folder:${folder.folder_id}`, name: folder.folder_name,
         parentId: folderIds.has(folder.folder_pid) ? `folder:${folder.folder_pid}` : null, kind: 'folder' as const })),
       ...tasks.map(task => ({ id: task.project_id, name: task.display_name ?? task.project_id, taskId: task.project_id,
-        parentId: folderIds.has(task.folder_id) ? `folder:${task.folder_id}` : null, kind: 'conversation' as const })),
+        parentId: folderIds.has(task.folder_id) ? `folder:${task.folder_id}` : null, kind: 'conversation' as const,
+        coverDigest: task.cover_digest ?? null })),
     ];
     ctx.body = { nodes };
   }));

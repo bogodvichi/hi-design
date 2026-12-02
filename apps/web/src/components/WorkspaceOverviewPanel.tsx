@@ -683,11 +683,15 @@ function OverviewActionDialog({ action, session, loadCatalog, workspaceId, works
 }
 
 function OverviewSourceIcon({ node }: { node: OverviewSourceNode }) {
+  const [failedCoverUrl, setFailedCoverUrl] = useState<string>();
   if (node.kind === 'folder') return <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
     <path d="M1.5 1L7.11362 1C7.75952 1 8.36567 1.31193 8.74109 1.83752L11 5L0 5L0 2.5C0 1.67157 0.671573 1 1.5 1Z" fill="rgb(253,153,52)" fillRule="evenodd" />
     <path d="M0 3L14 3C15.1046 3 16 3.89543 16 5L16 13C16 14.1046 15.1046 15 14 15L2 15C0.89543 15 0 14.1046 0 13L0 3Z" fill="rgb(255,197,15)" fillRule="evenodd" />
   </svg>;
-  return node.coverUrl ? <img className={styles.sourceTaskCover} src={node.coverUrl} alt="" /> : <Icon name="image" size={16} />;
+  const coverUrl = node.coverUrl;
+  return coverUrl && coverUrl !== failedCoverUrl
+    ? <img className={styles.sourceTaskCover} src={coverUrl} alt="" loading="lazy" onError={() => setFailedCoverUrl(coverUrl)} />
+    : <Icon name="image" size={16} />;
 }
 
 function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKind, sourceIds, multiple, onChange, loadCatalog, onFiles }: { session: OverviewSession; workspaceId: string; workspaceName?: string; workspaceKind?: WorkspaceKind; sourceIds: string[]; multiple: boolean; onChange: (ids: string[]) => void; loadCatalog?: boolean; onFiles: (files: OverviewSource[]) => void }) {
