@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 
+import { PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES } from "../prebundle-runtime-dependencies.js";
 import type { ToolPackConfig } from "../config/index.js";
 
 export const WIN_PREBUNDLED_APP_DIR_NAME = "prebundled";
@@ -55,7 +56,13 @@ export const WIN_PREBUNDLE_POLICIES = {
     label: "packaged main",
   },
   daemonCli: {
-    externals: ["better-sqlite3", "blake3-wasm", "hyperframes", "node-pty"],
+    externals: [
+      "better-sqlite3",
+      "blake3-wasm",
+      "hyperframes",
+      "node-pty",
+      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
+    ],
     forbiddenInputs: [
       "/node_modules/@open-design/daemon/",
       "/node_modules/better-sqlite3/",
@@ -71,7 +78,13 @@ export const WIN_PREBUNDLE_POLICIES = {
     label: "daemon cli",
   },
   daemonSidecar: {
-    externals: ["better-sqlite3", "blake3-wasm", "hyperframes", "node-pty"],
+    externals: [
+      "better-sqlite3",
+      "blake3-wasm",
+      "hyperframes",
+      "node-pty",
+      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
+    ],
     forbiddenInputs: [
       "/node_modules/@open-design/daemon/",
       "/node_modules/better-sqlite3/",
