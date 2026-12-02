@@ -647,8 +647,12 @@ const amrAuthRequired =
    // source and Home's locally persisted, not-yet-sent draft.
    const selectedCloudIdentityRejected = usesOpenDesignCloud && amrLoggedIn === false;
    if ((!selectedCloudIdentityRejected && !amrAuthRequired) || view === 'onboarding') return;
+   // Completed users keep the active workspace mounted. Explicit sign-out
+   // navigates to onboarding separately, while passive expiry can recover from
+   // the existing account control without discarding this screen.
+   if (config.onboardingCompleted === true) return;
    navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
- }, [amrAuthRequired, amrLoggedIn, usesOpenDesignCloud, view]);
+ }, [amrAuthRequired, amrLoggedIn, config.onboardingCompleted, usesOpenDesignCloud, view]);
  // Context switching for /team/xxx and personal routes is handled at the
  // app level (App.tsx) so it also fires for non-home routes like /community.
  let accountFooterNotice: ReactNode = null;

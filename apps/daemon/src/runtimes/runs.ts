@@ -1335,66 +1335,89 @@ export function createChatRunService({
   });
 
   const finish = (run, status, code: number | null = null, signal: string | null = null) => {
+    if (run.finishPromise) return run.finishPromise;
     if (TERMINAL_RUN_STATUSES.has(run.status)) return;
-    if (beforeFinish) beforeFinish(run, status, code, signal);
-    run.status = status;
-    run.exitCode = code;
-    run.signal = signal;
-    run.updatedAt = Date.now();
-    // Derive the work-completeness flag once, at the single terminal choke point,
-    // from the signals the agent-event handler folded onto the run. Uses the
-    // canonical predicate so it can never diverge from the web chat footer
-    // (#1247 / #1060). A truncated turn (max_tokens) counts as unfinished even
-    // if the last TodoWrite looked done. A failed final file mutation is also
-    // evidence of unfinished work when the run has no delivered artifacts.
-    //
-    // A settled strategy verdict outranks the TodoWrite narration: the task
-    // reaches `completed` only once the deliverable was verified on disk, and
-    // the agent's own checklist is routinely left with a stale `pending` item.
-    // Truncation stays an independent term — a cut-off generation is unfinished
-    // whatever verdict was recorded.
-    run.endedWithUnfinishedWork =
-      Boolean(run.truncatedMidTurn)
-      || (!strategyTaskProvesDelivery(run.strategyTask)
-        && (
-          todoSnapshotHasUnfinishedWork(run.lastTodoSnapshot)
-          || (run.latestFileWrite?.failed === true && (run.artifactCount ?? 0) === 0)
-          || (run.latestToolPermissionDenied && (run.artifactCount ?? 0) === 0)
-        ));
-    // Release run-scoped resources the starter registered (e.g. the minted
-    // tool-token grant + agent event-sink entries). This runs on EVERY
-    // terminal path — including a startup throw that never reached the child
-    // lifecycle cleanup — so a failed run can never leave its capability token
-    // live for the token TTL. Best-effort + one-shot.
-    if (typeof run.onFinalize === 'function') {
-      const finalize = run.onFinalize;
-      run.onFinalize = null;
-      try { finalize(); } catch { /* best-effort */ }
+
+    const completeFinish = () => {
+      if (TERMINAL_RUN_STATUSES.has(run.status)) return;
+      if (beforeFinish) beforeFinish(run, status, code, signal);
+      run.status = status;
+      run.exitCode = code;
+      run.signal = signal;
+      run.updatedAt = Date.now();
+      // Derive the work-completeness flag once, at the single terminal choke point,
+      // from the signals the agent-event handler folded onto the run. Uses the
+      // canonical predicate so it can never diverge from the web chat footer
+      // (#1247 / #1060). A truncated turn (max_tokens) counts as unfinished even
+      // if the last TodoWrite looked done. A failed final file mutation is also
+      // evidence of unfinished work when the run has no delivered artifacts.
+      //
+      // A settled strategy verdict outranks the TodoWrite narration: the task
+      // reaches `completed` only once the deliverable was verified on disk, and
+      // the agent's own checklist is routinely left with a stale `pending` item.
+      // Truncation stays an independent term — a cut-off generation is unfinished
+      // whatever verdict was recorded.
+      run.endedWithUnfinishedWork =
+        Boolean(run.truncatedMidTurn)
+        || (!strategyTaskProvesDelivery(run.strategyTask)
+          && (
+            todoSnapshotHasUnfinishedWork(run.lastTodoSnapshot)
+            || (run.latestFileWrite?.failed === true && (run.artifactCount ?? 0) === 0)
+            || (run.latestToolPermissionDenied && (run.artifactCount ?? 0) === 0)
+          ));
+      // Release run-scoped resources the starter registered (e.g. the minted
+      // tool-token grant + agent event-sink entries). This runs on EVERY
+      // terminal path — including a startup throw that never reached the child
+      // lifecycle cleanup — so a failed run can never leave its capability token
+      // live for the token TTL. Best-effort + one-shot.
+      if (typeof run.onFinalize === 'function') {
+        const finalize = run.onFinalize;
+        run.onFinalize = null;
+        try { finalize(); } catch { /* best-effort */ }
+      }
+      emit(run, 'end', {
+        code,
+        signal,
+        status,
+        resumable: run.resumable ?? false,
+        endedWithUnfinishedWork: run.endedWithUnfinishedWork,
+        ...(Number.isFinite(run.artifactCount) ? { artifactCount: run.artifactCount } : {}),
+        ...(Array.isArray(run.artifactPaths) ? { artifactPaths: run.artifactPaths } : {}),
+        ...(run.gitInputPaths ? { gitInputPaths: run.gitInputPaths } : {}),
+        failureCategory: run.failureCategory ?? null,
+        failureDetail: run.failureDetail ?? null,
+        ...(run.strategyTask ? { strategyTask: run.strategyTask } : {}),
+      });
+      for (const sse of run.clients) sse.end();
+      run.clients.clear();
+      for (const waiter of run.waiters) waiter(statusBody(run));
+      run.waiters.clear();
+      // Close the event log stream now that no more events will be
+      // emitted for this run. The file stays on disk for tail/grep.
+      try { run.eventsLogStream?.end(); } catch { /* ignore */ }
+      run.eventsLogStream = null;
+      // Any event emitted after this point must not lazily re-open the log.
+      run.eventsLogClosed = true;
+      scheduleCleanup(run);
+    };
+
+    if (typeof run.onPreFinish !== 'function') {
+      completeFinish();
+      return;
     }
-    emit(run, 'end', {
-      code,
-      signal,
-      status,
-      resumable: run.resumable ?? false,
-      endedWithUnfinishedWork: run.endedWithUnfinishedWork,
-      ...(Number.isFinite(run.artifactCount) ? { artifactCount: run.artifactCount } : {}),
-      ...(Array.isArray(run.artifactPaths) ? { artifactPaths: run.artifactPaths } : {}),
-      ...(run.gitInputPaths ? { gitInputPaths: run.gitInputPaths } : {}),
-      failureCategory: run.failureCategory ?? null,
-      failureDetail: run.failureDetail ?? null,
-      ...(run.strategyTask ? { strategyTask: run.strategyTask } : {}),
-    });
-    for (const sse of run.clients) sse.end();
-    run.clients.clear();
-    for (const waiter of run.waiters) waiter(statusBody(run));
-    run.waiters.clear();
-    // Close the event log stream now that no more events will be
-    // emitted for this run. The file stays on disk for tail/grep.
-    try { run.eventsLogStream?.end(); } catch { /* ignore */ }
-    run.eventsLogStream = null;
-    // Any event emitted after this point must not lazily re-open the log.
-    run.eventsLogClosed = true;
-    scheduleCleanup(run);
+
+    const preFinish = run.onPreFinish;
+    run.onPreFinish = null;
+    run.finishPromise = Promise.resolve()
+      .then(() => preFinish())
+      .catch((error) => {
+        console.warn('[runs] pre-finish hook failed:', error);
+      })
+      .then(() => {
+        completeFinish();
+        return statusBody(run);
+      });
+    return run.finishPromise;
   };
 
   const fail = (run, code, message, init = {}) => {
@@ -1569,10 +1592,10 @@ export function createChatRunService({
     return true;
   };
 
-  const finishCanceledFromChildState = (run, fallbackSignal = 'SIGTERM') => {
+  const finishCanceledFromChildState = async (run, fallbackSignal = 'SIGTERM') => {
     const child = run.child;
     if (childHasExited(child)) recordChildExitObserved(run);
-    finish(
+    await finish(
       run,
       'canceled',
       child?.exitCode ?? null,
@@ -1605,6 +1628,10 @@ export function createChatRunService({
   };
 
   const cancel = async (run, origin = 'unknown') => {
+    if (run.finishPromise) {
+      await run.finishPromise;
+      return statusBody(run);
+    }
     if (TERMINAL_RUN_STATUSES.has(run.status)) return statusBody(run);
     const traceFile = process.env.OD_CODEX_RESUME_TRACE_FILE;
     if (traceFile) {
@@ -1616,7 +1643,7 @@ export function createChatRunService({
     clearPendingRetryRestart(run);
     if (!run.child) {
       closeRunStdin(run);
-      finish(run, 'canceled', null, 'SIGTERM');
+      await finish(run, 'canceled', null, 'SIGTERM');
       return statusBody(run);
     }
 
@@ -1669,7 +1696,7 @@ export function createChatRunService({
       }
       closeRunStdin(run);
       killChild(run, 'SIGTERM');
-      finish(run, 'canceled', null, 'SIGTERM');
+      await finish(run, 'canceled', null, 'SIGTERM');
       if (run.child && !(await waitForChildExit(run.child, graceMs))) {
         killChild(run, 'SIGKILL');
         await waitForChildExit(run.child, 500);
@@ -1678,6 +1705,9 @@ export function createChatRunService({
   };
 
   const wait = (run) => {
+    if (run.finishPromise) {
+      return run.finishPromise.then(() => statusBody(run));
+    }
     if (TERMINAL_RUN_STATUSES.has(run.status)) return Promise.resolve(statusBody(run));
     return new Promise((resolve) => run.waiters.add(resolve));
   };
@@ -1690,6 +1720,7 @@ export function createChatRunService({
   // and would already have notified any subscribers.
   const drop = (run) => {
     if (!run) return;
+    if (run.finishPromise) return;
     if (TERMINAL_RUN_STATUSES.has(run.status)) return;
     if (typeof run.onFinalize === 'function') {
       const finalize = run.onFinalize;

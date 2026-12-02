@@ -908,6 +908,44 @@ describe('AssistantMessage tool status', () => {
     expect(within(panel).getByText('Stopped after repeated tool failures')).toBeTruthy();
   });
 
+  it('keeps warning status pills collapsed to an icon and resets expansion on remount', () => {
+    const detail = 'The model echoed a system reminder';
+    const view = () => (
+      <AssistantMessage
+        message={messageWithEvents([
+          { kind: 'status', label: 'warning', detail },
+        ])}
+        streaming={false}
+        projectId="project-1"
+      />
+    );
+
+    const first = render(view());
+    const firstPill = first.container.querySelector('[data-status="warning"]') as HTMLElement;
+    const firstToggle = within(firstPill).getByRole('button', {
+      name: `warning: ${detail}`,
+    });
+    expect(firstToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(firstToggle.querySelector('svg.od-icon')).not.toBeNull();
+    expect(firstPill.querySelector('.status-label')).toBeNull();
+    expect(within(firstPill).queryByText(detail)).toBeNull();
+
+    fireEvent.click(firstToggle);
+    expect(firstToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(within(firstPill).getByText('warning')).toBeTruthy();
+    expect(within(firstPill).getByText(detail)).toBeTruthy();
+
+    first.unmount();
+    const second = render(view());
+    const secondPill = second.container.querySelector('[data-status="warning"]') as HTMLElement;
+    const secondToggle = within(secondPill).getByRole('button', {
+      name: `warning: ${detail}`,
+    });
+    expect(secondToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(secondToggle.querySelector('svg.od-icon')).not.toBeNull();
+    expect(secondPill.querySelector('.status-label')).toBeNull();
+  });
+
   it('keeps distinct, collapsed compaction nodes in their original timeline positions', () => {
     const before: AgentEvent = { kind: 'text', text: 'Starting verification.' };
     const tool: AgentEvent = { kind: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/repo/theme.css' } };

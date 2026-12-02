@@ -19,6 +19,17 @@ describe('HDW resource blob uploads', () => {
       await writeFile(join(dir, 'vue-app/dist/assets/main.js'), 'console.log("prepared")');
       await writeFile(join(dir, 'vue-app/dist/assets/build/theme.css'), 'body{color:red}');
       const adapter = createHdwHttpResourceAdapter({
+        describeProject: () => ({
+          name: 'Prepared Vue App',
+          metadata: {
+            framework: 'vue',
+            vueArtifactCheck: {
+              status: 'confirmed',
+              checkedAt: 1,
+              source: 'daemon',
+            },
+          },
+        }),
         resolveProjectDir: () => { throw new Error('Prepared publication must use its own snapshot'); },
         resourceIdFor: () => 'prepared',
         prepareProjectFiles: async () => ({ dir, check, dispose }),

@@ -2165,12 +2165,17 @@ function AppInner() {
         )
       );
     if (!cloudIdentityRejected) return;
+    // Onboarding is the entry flow, not a passive reauthentication surface.
+    // Keep completed users on their current workspace so an expired credential
+    // can recover inline instead of replacing a running project with onboarding.
+    if (config.onboardingCompleted === true) return;
     if (route.kind === 'home' && route.view === 'onboarding') return;
     navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
   }, [
     amrLoginStatus,
     config.agentId,
     config.mode,
+    config.onboardingCompleted,
     route,
     workspaceContextState.failure,
   ]);
