@@ -370,15 +370,11 @@ export function isCodexResumeFailure(text: string): boolean {
 // not found` to stderr (and the HTTP path returns a `NotFoundError`). Like the
 // other CLIs this fails before any model call, so clearing the stale handle and
 // re-seeding the transcript next turn is the correct, lossless recovery.
-const OPENCODE_RESUME_FAILURE_PATTERNS: RegExp[] = [
-  /session not found/i,
-  /NotFoundError/,
-];
-
 /** True when OpenCode CLI output indicates a resume target session is missing. */
 export function isOpencodeResumeFailure(text: string): boolean {
-  if (!text) return false;
-  return OPENCODE_RESUME_FAILURE_PATTERNS.some((re) => re.test(text));
+  // Providers and tools also return NotFoundError. Only a missing session
+  // warrants replaying the turn through a fresh upstream conversation.
+  return /session not found/i.test(text);
 }
 
 /**
@@ -402,7 +398,7 @@ export function isAgentResumeFailure(
     return /DSH_PROFILE_RESUME_(?:REJECTED|MISMATCH)/.test(`${stderr}\n${stdout}`);
   }
   if (agentId === 'codex') return isCodexResumeFailure(stderr);
-  if (agentId === 'opencode') return isOpencodeResumeFailure(stderr);
+  if (agentId === 'opencode' || agentId === 'byok-opencode') return isOpencodeResumeFailure(stderr);
   if (agentId === 'amr') {
     return (
       isAmrResumeFailure(stdout) ||

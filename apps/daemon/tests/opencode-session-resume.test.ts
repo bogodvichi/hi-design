@@ -143,7 +143,7 @@ describe('opencode native session resume', () => {
     expect(events.at(-1)).toMatchObject({ event: 'end', data: { status: 'failed', code: 0 } });
   });
 
-  it('captures the session id on turn 1 and resumes it (without resending history) on turn 2', async () => {
+  it.each(['opencode', 'byok-opencode'] as const)('%s captures the session and continues it on form submission without resending history', async (agentId) => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-opencode-resume-bin-'));
     const { bin, logPath } = await writeCapturingOpencode(binDir, 'opencode-capture');
 
@@ -158,10 +158,11 @@ describe('opencode native session resume', () => {
 
     const conversationId = await createConversation(started.url);
 
-    const turn1 = await sendRunAndWait(started.url, conversationId, 'first user request');
+    const turn1 = await sendRunAndWait(started.url, conversationId, 'first user request', undefined, agentId);
     expect(turn1.status).toBe('succeeded');
 
-    const turn2 = await sendRunAndWait(started.url, conversationId, 'second user request please');
+    const answer = '[form answers — workspace-scope]\n- Shell: Top navigation';
+    const turn2 = await sendRunAndWait(started.url, conversationId, answer, undefined, agentId);
     expect(turn2.status).toBe('succeeded');
 
     const runs = await readChatTurnRuns(logPath, conversationId);
@@ -180,7 +181,7 @@ describe('opencode native session resume', () => {
     // The turn-2 prompt must NOT re-send turn-1's assistant reply (history is
     // carried by the resumed session), but must carry the new user message.
     expect(resume.stdin).not.toContain(FIRST_REPLY_SENTINEL);
-    expect(resume.stdin).toContain('second user request please');
+    expect(resume.stdin).toContain(answer);
   });
 
   it('transparently auto-reseeds within the same turn on `Session not found`', async () => {
@@ -282,7 +283,7 @@ async function writeCapturingOpencode(
     'utf8',
   );
   await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: await nodeCommand(bin), logPath };
 }
 
 // Fake opencode CLI: succeeds on a create turn (persisting the session), but a
@@ -312,7 +313,7 @@ async function writeMissingSessionOpencode(
     'utf8',
   );
   await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: await nodeCommand(bin), logPath };
 }
 
 // Fake opencode CLI: succeeds but never stamps `sessionID` on stream events.
@@ -336,7 +337,14 @@ async function writeNoHandleOpencode(
     'utf8',
   );
   await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: await nodeCommand(bin), logPath };
+}
+
+async function nodeCommand(script: string): Promise<string> {
+  if (process.platform !== 'win32') return script;
+  const command = script + '.cmd';
+  await writeFile(command, `@"${process.execPath}" "${script}" %*\r\n`);
+  return command;
 }
 
 function fakeOpencodeSource(opts: { logPath: string; body: string }): string {
@@ -426,6 +434,7 @@ async function sendRunAndWait(
   encoded: string,
   message: string,
   developmentAction?: DevelopmentAction,
+  agentId: 'opencode' | 'byok-opencode' = 'opencode',
 ): Promise<RunStatus> {
   const [projectId, conversationId] = encoded.split('::');
   const assistantMessageId = `assistant_opencode_${randomUUID()}`;
@@ -442,7 +451,11 @@ async function sendRunAndWait(
       conversationId,
       assistantMessageId,
       clientRequestId: `client_opencode_${randomUUID()}`,
-      agentId: 'opencode',
+      agentId,
+      ...(agentId === 'byok-opencode' ? {
+        model: 'fixture-model',
+        byokProvider: { protocol: 'openai', baseUrl: 'https://fixture.invalid/v1', apiKey: 'fixture-key' },
+      } : {}),
       message,
       currentPrompt: message,
       developmentAction,

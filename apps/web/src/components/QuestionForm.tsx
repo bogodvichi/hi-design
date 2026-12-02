@@ -20,6 +20,7 @@ import {
   type VisualStyleVariant,
 } from '../runtime/visual-style-catalog';
 import { Icon } from './Icon';
+import styles from './QuestionForm.module.css';
 
 export type QuestionFormInteraction =
   | {
@@ -443,7 +444,7 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
   }, [answers, autoContinueEnabled, autoContinueRemaining, fileAnswers, form, onSubmit]);
 
   return (
-    <div className={`question-form${locked ? ' question-form-locked' : ''}`} data-form-id={form.id}>
+    <div className={`question-form ${styles.form}${locked ? ' question-form-locked' : ''}`} data-form-id={form.id}>
       <div className="question-form-head">
         <span className="question-form-icon" aria-hidden>?</span>
         <div className="question-form-titles">
@@ -481,7 +482,7 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
                     <label
                       key={opt.value}
                       className={`qf-chip${value === opt.value ? ' qf-chip-on' : ''}`}
-                      title={opt.description}
+                      title={[opt.label, opt.description].filter(Boolean).join(' · ')}
                     >
                       <input
                         type="radio"
@@ -521,7 +522,7 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
                     return (
                       <label
                         key={opt.value}
-                        title={opt.description}
+                        title={[opt.label, opt.description].filter(Boolean).join(' · ')}
                         className={`qf-chip${on ? ' qf-chip-on' : ''}${maxed ? ' qf-chip-disabled' : ''}`}
                       >
                         <input

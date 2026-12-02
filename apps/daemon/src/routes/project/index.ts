@@ -7220,6 +7220,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
           sendApiError(res, 403, 'FORBIDDEN', 'tool token belongs to a different task');
           return false;
         }
+        if (operation === 'project:context' && req.body?.operation === 'release-pack' && req.body.runId !== grant.runId) {
+          sendApiError(res, 403, 'DEPENDENCY_ACCESS_DENIED', 'Release packs must be staged in the calling run');
+          return false;
+        }
         const allowed = Boolean(await ctx.authorizeProjectToolRequest?.(res, taskId, { mode: 'write', capability: 'writeFiles' }));
         if (allowed && grant.actorIdentity !== ctx.dependencyActorIdentity?.()) {
           sendApiError(res, 403, 'DEPENDENCY_ACCESS_DENIED', 'The generation account changed');

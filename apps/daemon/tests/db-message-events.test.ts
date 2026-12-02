@@ -93,6 +93,13 @@ describe('message event persistence', () => {
     });
     expect(previousTurnReference(db, 'c', 'future')).toEqual(previousTurnReference(db, 'c', 'reply'));
     expect(previousTurnReference(db, 'other', 'reply')).toBeNull();
+    upsertMessage(db, 'c', { id: 'first-answer', role: 'user', content: '[form answers — layout]\n- Layout: three pages' });
+    upsertMessage(db, 'c', { id: 'next-form', role: 'assistant', runId: 'run-theme', content: 'Choose a theme.' });
+    upsertMessage(db, 'c', { id: 'second-answer', role: 'user', content: '[form answers — theme]\n- Theme: blue' });
+    expect(previousTurnReference(db, 'c', 'second-answer')).toMatchObject({
+      runId: 'run-theme', prompt: '[form answers — layout]\n- Layout: three pages',
+      clarificationBrief: 'side navigation\nthree pages',
+    });
   });
 
   it('persists explicit message createdAt values on insert', () => {

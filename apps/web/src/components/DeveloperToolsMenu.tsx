@@ -80,6 +80,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       if (controller.signal.aborted) return;
       acceptStatus.current(result.status);
       if (result.prompt) {
+        if (props.aiDisabled && action.action === 'prompt-preview') {
+          props.onError(result.status.preview.error || t('developerTools.previewNeedsAgent'));
+          return;
+        }
         pending.current = { action: action.action === 'prompt-build' ? 'build' : 'preview', since: Date.now(),
           generation: result.status.preview.generation, buildId: result.status.build?.id };
         const outcome = await props.onPrompt(result.prompt, action.action === 'prompt-build' ? 'build' : 'preview');
@@ -97,19 +101,22 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   }
 
   const preview = status?.preview;
+  const observation = preview?.state === 'running' ? preview.representativePage : undefined;
   const active = preview?.state === 'running' || preview?.state === 'starting';
   const writesDisabled = Boolean(props.disabled || busy || !status || unavailable);
   const buildLabel = status?.build ? t(`developerTools.build.${status.build.status}`) : t('developerTools.build.none');
   const previewEntries: ActionMenuEntry[] = active ? [
     { id: 'open', label: t('developerTools.open'), icon: <Icon name="eye" size={16} />,
       disabled: !preview?.url, onSelect: () => { if (preview?.url) props.onOpenPreview(preview.url); } },
+    ...(observation ? [{ id: 'page-observation', label: t(`developerTools.pageObservation.${observation.state}`),
+      content: <span role="status" className={styles.record}>{t(`developerTools.pageObservation.${observation.state}`)}</span> }] : []),
     { id: 'stop', label: t(preview?.ownership === 'external' ? 'developerTools.disconnect' : 'developerTools.stop'), icon: <Icon name="stop" size={16} />,
       disabled: writesDisabled, onSelect: () => { pending.current = null; void run({ action: 'stop' }); } },
     ...(preview?.canRestart ? [{ id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={16} />,
       disabled: writesDisabled, onSelect: () => void run({ action: 'restart' }) }] : []),
   ] : [
     { id: 'start', label: t('developerTools.start'), icon: <Icon name="play" size={16} />,
-      disabled: writesDisabled || props.streaming || props.aiDisabled, onSelect: () => void run({ action: 'prompt-preview' }) },
+      disabled: writesDisabled || props.streaming, onSelect: () => void run({ action: 'prompt-preview' }) },
     ...(preview?.canRestart ? [{ id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={16} />,
       disabled: writesDisabled, onSelect: () => void run({ action: 'restart' }) }] : []),
   ];

@@ -1,6 +1,12 @@
 import type { DevelopmentAction, DevelopmentResult } from '@open-design/contracts';
 import type { DeveloperToolsService } from './developer-tools.js';
 
+/** Match the rejected preview launch, excluding unrelated shell commands in the same turn. */
+export function codexRejectedPreviewStart(stderr: string): boolean {
+  return stderr.split(/\r?\n/).some(line => line.includes('codex_core::tools::router') &&
+    /exec_command failed:.*\bdev-tools\b.*\b(?:prompt-preview|start\s+--config-file)\b.*rejected: blocked by policy/i.test(line));
+}
+
 /** Extract the actionable error without copying URLs, credentials or arbitrary tool output to chat. */
 export function developmentDependencyFailure(output: string): string | undefined {
   const download = /ERR_PNPM_FETCH_(\d{3})\s+(?:GET\s+)?(https?:\/\/[^\s<>"']+)/i.exec(output);

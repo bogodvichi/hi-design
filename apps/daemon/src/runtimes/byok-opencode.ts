@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { LANZ_DEFAULT_MODEL, LANZ_OPENAI_BASE_URL, type ByokChatProviderConfig } from '@open-design/contracts';
 import { resolveModelTokenLimits, type ModelTokenLimits } from './model-token-limits.js';
 
@@ -29,6 +30,7 @@ type ProviderPackage =
 
 export interface OpenCodeByokProviderConfig {
   providerId: string;
+  sessionContextVersion: string;
   modelId: string;
   limits: ModelTokenLimits;
   supportsImageInput: boolean;
@@ -48,6 +50,7 @@ export function opencodeByokModelId(
 export function buildOpenCodeByokProviderConfig(
   provider: ByokChatProviderConfig | null | undefined,
   model: string | null | undefined,
+  connectionId?: string,
 ): OpenCodeByokProviderConfig | null {
   if (!provider || typeof provider !== 'object') return null;
   const protocol = provider.protocol;
@@ -105,8 +108,15 @@ export function buildOpenCodeByokProviderConfig(
     },
   };
 
+  const inlineCredential = !connectionId && needsApiKey ? apiKey : null;
   return {
     providerId: BYOK_OPENCODE_PROVIDER_ID,
+    // All BYOK providers share the same OpenCode provider alias. Bind native
+    // history to the resolved endpoint and connection. Legacy inline providers
+    // have no connection ID, so distinguish accounts without storing credentials.
+    sessionContextVersion: createHash('sha256')
+      .update(JSON.stringify([protocol, providerEntry, connectionId ?? null, inlineCredential]))
+      .digest('hex'),
     modelId,
     limits,
     supportsImageInput,

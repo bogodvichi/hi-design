@@ -40,6 +40,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             || status.preview.state === 'running' && preview.url !== status.preview.url) {
             Object.assign(status.preview, { state: 'stopped', url: null, canRestart: false });
           }
+          if (status.preview.state !== 'running' || status.preview.representativePage?.runId !== req.query.runId) delete status.preview.representativePage;
         }
         return res.json({ status });
       }
@@ -48,12 +49,15 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         if (typeof body.runId !== 'string' || !body.runId || body.runId.length > 128) throw new Error('Invalid runId');
         developmentResultMessage(ctx.db, key, body.runId);
       }
-      const finish = (status: DeveloperToolsStatus, kind?: 'preview' | 'build') => {
+      const finish = async (status: DeveloperToolsStatus, kind?: 'preview' | 'build') => {
         if (body?.runId) {
           if (kind === 'preview' && status.preview.state === 'running' && status.preview.url) {
-            recordDevelopmentResult(ctx.db, key, body.runId, { kind, url: status.preview.url,
-              generation: status.preview.generation, ownership: status.preview.ownership ?? 'managed',
-              ...(status.preview.instanceId ? { instanceId: status.preview.instanceId } : {}) });
+            status = await ctx.developerTools.observeExpectedPage(key, root, body.runId, status, body.action === 'prompt-preview');
+            if (status.preview.state === 'running' && status.preview.url) {
+              recordDevelopmentResult(ctx.db, key, body.runId, { kind, url: status.preview.url,
+                generation: status.preview.generation, ownership: status.preview.ownership ?? 'managed',
+                ...(status.preview.instanceId ? { instanceId: status.preview.instanceId } : {}) });
+            }
           }
           if (kind === 'build' && status.build) recordDevelopmentResult(ctx.db, key, body.runId, { kind, build: status.build });
         }
@@ -69,7 +73,8 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             const prepared = await ctx.developerTools.preparePreview(key, root);
             status = prepared.status;
             previewConfig = prepared.config;
-            if (status.preview.state === 'running') return finish(status, 'preview');
+            if (status.preview.state === 'running') return await finish(status, 'preview');
+            if (prepared.attemptedProjectConfig && status.preview.state === 'failed') return await finish(status);
           } else {
             lastRecipe = await previousBuildRecipe(root, key);
             if (previousBuild?.status !== 'ready') status = await ctx.developerTools.beginBuild(key, root);
@@ -86,25 +91,25 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         }
         case 'begin-build':
           if (typeof body.file !== 'string' || typeof body.sourceFile !== 'string') throw new Error('file and sourceFile are required');
-          return finish(await ctx.developerTools.beginBuild(key, root, { file: body.file, sourceFile: body.sourceFile,
+          return await finish(await ctx.developerTools.beginBuild(key, root, { file: body.file, sourceFile: body.sourceFile,
             ...(typeof body.buildId === 'string' ? { buildId: body.buildId } : {}) }), 'build');
         case 'use-build': {
           const status = await ctx.developerTools.status(key, root);
           if (status.build?.status !== 'ready') throw new Error('No matching ready compiled artifact; verify or compile it first');
-          return finish(status, 'build');
+          return await finish(status, 'build');
         }
         case 'attach-preview':
           if (typeof body.url !== 'string') throw new Error('url is required');
-          return finish(await ctx.developerTools.attach(key, root, body.url), 'preview');
-        case 'start': return finish(await ctx.developerTools.start(key, root, body.config), 'preview');
+          return await finish(await ctx.developerTools.attach(key, root, body.url), 'preview');
+        case 'start': return await finish(await ctx.developerTools.start(key, root, body.config), 'preview');
         case 'stop': return res.json({ status: await ctx.developerTools.stop(key, root, body.instanceId) });
-        case 'restart': return finish(await ctx.developerTools.restart(key, root, body.instanceId), 'preview');
+        case 'restart': return await finish(await ctx.developerTools.restart(key, root, body.instanceId), 'preview');
         case 'build-complete':
           if (typeof body.file !== 'string' || typeof body.buildId !== 'string') throw new Error('file and buildId are required');
-          return finish(await ctx.developerTools.completeBuild(key, root, body.file, body.buildId, body.sourceFile, body.recipe), 'build');
+          return await finish(await ctx.developerTools.completeBuild(key, root, body.file, body.buildId, body.sourceFile, body.recipe), 'build');
         case 'build-failed':
           if (typeof body.buildId !== 'string' || typeof body.error !== 'string') throw new Error('buildId and error are required');
-          return finish(await ctx.developerTools.failBuild(key, root, body.buildId, body.error), 'build');
+          return await finish(await ctx.developerTools.failBuild(key, root, body.buildId, body.error), 'build');
         default: return ctx.http.sendApiError(res, 400, 'BAD_REQUEST', 'Unknown developer-tools action');
       }
     } catch (error) {

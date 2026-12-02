@@ -162,5 +162,6 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
   const result = await response.json() as DeveloperToolsResponse & { error?: string | { message?: string } };
   if (!response.ok) throw new Error(typeof result.error === 'string' ? result.error : result.error?.message ?? `HTTP ${response.status}`);
   console.log(values.json ? JSON.stringify(result, null, 2) : result.prompt ?? JSON.stringify(result.status, null, 2));
-  if (result.status.preview.state === 'failed' && (action === 'start' || action === 'restart')) process.exitCode = 1;
+  if (result.status.preview.state === 'failed' &&
+      (action === 'start' || action === 'restart' || (action === 'prompt-preview' && !result.prompt))) process.exitCode = 1;
 }

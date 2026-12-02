@@ -41,6 +41,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.build.stale': string;
   'developerTools.failed': string;
   'developerTools.unavailable': string;
+  'developerTools.previewNeedsAgent': string;
+  'developerTools.pageObservation.observed': string;
+  'developerTools.pageObservation.empty': string;
+  'developerTools.pageObservation.render-error': string;
+  'developerTools.pageObservation.unverified': string;
   'developerTools.preparationTimeout': string;
   'modelConnections.defaultModel': string;
   'modelConnections.reorderModel': string;
@@ -3525,7 +3530,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.runError.title.partialDelivery': string;
   'chat.runRecovery.requestSizeRecovered': string;
   'chat.runRecovery.contextSizeRecovered': string;
-  'chat.execution.noUpdate': string;
   'chat.execution.toolLoop.consecutive': string;
   'chat.execution.toolLoop.repeated': string;
   'chat.execution.toolLoop.stopped': string;

@@ -1,6 +1,8 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { resolveAppIpcPath } from '@open-design/sidecar';
+import { OPEN_DESIGN_SIDECAR_CONTRACT } from '@open-design/sidecar-proto';
 
 import { describe, expect, it } from 'vitest';
 
@@ -15,6 +17,12 @@ import {
   resolveStandaloneServerEntry,
   startWebSidecar,
 } from '../sidecar/server';
+
+function fixtureIpc(runtimeRoot: string): string {
+  return process.platform === 'win32'
+    ? resolveAppIpcPath({ app: 'web', namespace: basename(runtimeRoot).toLowerCase(), contract: OPEN_DESIGN_SIDECAR_CONTRACT })
+    : join(runtimeRoot, 'web.sock');
+}
 
 describe('resolveDaemonProxyTarget', () => {
   it('proxies allowlisted relative paths to the daemon origin', () => {
@@ -173,7 +181,7 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
       const handle = await startWebSidecar({
         app: 'web',
         base: runtimeRoot,
-        ipc: join(runtimeRoot, 'web.sock'),
+        ipc: fixtureIpc(runtimeRoot),
         mode: 'runtime',
         namespace: 'slow-http',
         source: 'tools-pack',
@@ -245,7 +253,7 @@ process.on('SIGTERM', () => dummyServer.close(() => process.exit(0)));
         handle = await startWebSidecar({
           app: 'web',
           base: runtimeRoot,
-          ipc: join(runtimeRoot, 'web.sock'),
+          ipc: fixtureIpc(runtimeRoot),
           mode: 'runtime',
           namespace: 'hijacked-port',
           source: 'tools-pack',

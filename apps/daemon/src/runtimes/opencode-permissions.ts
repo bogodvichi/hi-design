@@ -45,3 +45,8 @@ export function appendOpenCodeWorkspaceDir(
   if (typeof cwd !== 'string' || cwd.length === 0) return;
   args.push(OPENCODE_WORKSPACE_DIR_FLAG, cwd);
 }
+
+/** OpenCode assigns the handle on creation. Only a validated, captured handle can be continued. */
+export function appendOpenCodeResumeSession(args: string[], sessionId?: string | null): void {
+  if (typeof sessionId === 'string' && sessionId.length > 0) args.push('-s', sessionId);
+}

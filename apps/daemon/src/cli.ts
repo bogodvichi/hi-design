@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // @ts-nocheck
 import { hdwTaskShareLinkPath, isCommunityPublicationScope, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB } from '@open-design/contracts';
+import { formatTaskContextOutput } from './artifacts/task-context-output.js';
 import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
@@ -8667,8 +8668,10 @@ async function runFiles(args) {
   od files context <taskId> --prompt-file <path|-> [--json]
                                                Acquire, browse or read external Skill knowledge without local paths.
       Acquire JSON: {operation:"acquire",source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",ref:"HEAD"}}
+      Release ZIP and manifest: {operation:"release-pack",id:"<context.id>",path:"releases/latest.json",runId:"<active run>"}
       Browse JSON: {operation:"list",id:"<context.id>",path:"",page:1}
       Read JSON: {operation:"read",id:"<context.id>",path:"manifest.yaml",startLine:1,lineCount:200}
+      Batch JSON: {"operation":"batch","items":[{"operation":"list","path":"examples"},{"operation":"read","path":"README.md","lineCount":20}]}
   od files acquire-dependency <taskId> --prompt-file <path|-> [--json]
                                                Prepare fixed runtime files and return their immutable reference root.
       JSON: {source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",revision:"<40-character commit>"},files:["path/to/runtime.js"]}
@@ -8727,6 +8730,9 @@ Common options:
         process.exit(2);
       }
       const request = safeReadJsonFile(flags['prompt-file']);
+      if (request?.operation === 'release-pack' && request.runId === undefined && process.env.OD_DEVTOOLS_CONTEXT) {
+        request.runId = JSON.parse(process.env.OD_DEVTOOLS_CONTEXT).runId;
+      }
       const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/context`, {
         method: 'POST', headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) }, body: JSON.stringify(request),
       });
@@ -8734,7 +8740,7 @@ Common options:
       const result = await response.json();
       // The subcommand dispatcher exits explicitly. Drain long UTF-8 output
       // before it exits, including when this command is piped into a parser.
-      const output = !flags.json && result.operation === 'read' ? result.content + '\n' : JSON.stringify(result, null, 2) + '\n';
+      const output = formatTaskContextOutput(result, Boolean(flags.json));
       await new Promise<void>((resolve, reject) => process.stdout.write(output, error => error ? reject(error) : resolve()));
       return;
     }

@@ -10,6 +10,29 @@ import { configureOpenCodeCompactionPlugin, openCodeCompactionPlugin } from '../
 import { taskProcessPrompt, taskProcessRuntimeFact } from '../../src/runtimes/task-process-context.js';
 
 const checkpointName = '.hidesign-vision-test.md';
+it('keeps host protocols after compaction and redirects cross-task reads and detached Vite launches', () => {
+  const root = path.resolve('projects');
+  const task = path.join(root, 'alarm');
+  const other = path.join(root, 'attendance', 'src');
+  const hooks = openCodeCompactionPlugin(undefined, undefined, {
+    taskDirectory: task, currentUserRequest: 'A', hostInstructions: '<question-form> managed preview',
+    projectsDirectory: root, linkedDirectories: [path.join(root, 'selected')],
+  });
+  const system = { system: [] as string[] };
+  hooks['experimental.chat.system.transform']!({}, system);
+  expect(system.system).toContain('<question-form> managed preview');
+  const call = (tool: string, args: Record<string, unknown>) => hooks['tool.execute.before']!({ tool }, { args });
+  expect(() => call('read', { filePath: other })).toThrow(/managed task/);
+  expect(() => call('bash', { command: 'Get-ChildItem -LiteralPath "' + other + '"' })).toThrow(/managed task/);
+  expect(() => call('read', { filePath: '../selected/page.md' })).not.toThrow();
+  expect(() => call('bash', { command: "if ($entry.FullName.EndsWith('/')) { Write-Output $entry }; Get-ChildItem -LiteralPath $dest -Recurse" })).not.toThrow();
+  expect(() => call('bash', { command: 'Get-ChildItem -Path "' + path.dirname(root) + '" -Recurse -Filter release-manifest.json' })).toThrow(/managed task/);
+  const failedDownload = { output: '[SSL: CERTIFICATE_VERIFY_FAILED] Missing Authority Key Identifier' };
+  hooks['tool.execute.after']!({ tool: 'bash' }, failedDownload);
+  expect(failedDownload.output).toContain('release-pack');
+  expect(() => call('bash', { command: 'if ($free) { $p=Start-Process node -ArgumentList vite.js }' })).toThrow(/dev-tools/);
+  expect(() => call('bash', { command: 'node node_modules/vite/bin/vite.js build' })).not.toThrow();
+});
 const checkpoint = {
   type: 'tool', id: 'checkpoint', sessionID: 'root', tool: 'write',
   state: { status: 'completed', input: { filePath: `C:/project/${checkpointName}` } },
@@ -125,6 +148,7 @@ it('retains the original task request during compaction and keeps native tools i
   await hooks['experimental.session.compacting']!({}, compacting);
   expect(compacting.context.join('\n')).toContain(facts.currentUserRequest);
   expect(compacting.context.join('\n')).toContain(facts.taskDirectory);
+  expect(compacting.context.join('\n')).toContain('observed result and any remaining checks');
   const system = { system: ['Native worktree: /fixture/ancestor'] };
   await hooks['experimental.chat.system.transform']!({}, system);
   expect(system.system.at(-1)).toContain('/fixture/task');

@@ -2,6 +2,7 @@ import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo,
 import { Button } from "@open-design/components";
 import { TodoCard, ToolCard, TOOL_CATEGORY_ICON, summarizeToolActivity } from "./ToolCard";
 import { ChatDisclosure } from "./ChatDisclosure";
+import questionFormStyles from "./QuestionForm.module.css";
 import { FileOpsSummary } from "./FileOpsSummary";
 import {
   renderMarkdown,
@@ -626,20 +627,6 @@ function AssistantMessageImpl({
     () => splitTaskActivity(blocks, streaming, message.sessionMode === "chat"),
     [blocks, message.sessionMode, streaming],
   );
-  const lastNarrationIndex = streaming ? lastMatchingIndex(blocks, isActivityNarration) : -1;
-  const lastNarration = blocks[lastNarrationIndex];
-  const lastLiveTool = liveCodeBlocks.at(-1);
-  const lastToolActivity = useMemo(() => {
-    if (!streaming) return undefined;
-    const index = lastMatchingIndex(displayEvents, (event) =>
-      event.kind === "tool_use" || event.kind === "tool_result" || event.kind === "context_compaction",
-    );
-    const event = displayEvents[index];
-    if (event?.kind === "tool_use") return `use:${index}:${event.id}`;
-    if (event?.kind === "tool_result") return `result:${index}:${event.toolUseId}`;
-    if (event?.kind === "context_compaction") return `${index}:${event.id}:${event.phase}`;
-    return undefined;
-  }, [displayEvents, streaming]);
   const fileOps = useMemo(() => deriveFileOps(displayEvents), [displayEvents]);
   const isOutputFile = useMemo(() => {
     const inputs = new Set((inputPaths ?? []).map(normalizeTouchedPath));
@@ -980,9 +967,6 @@ function AssistantMessageImpl({
             key={message.id}
             entries={taskActivity?.entries ?? []}
             trailingBlockKind={taskActivity?.trailingBlockKind}
-            lastNarration={lastNarration?.kind === "text" ? `${lastNarrationIndex}:${lastNarration.text}` : undefined}
-            lastToolActivity={lastToolActivity}
-            liveToolActivity={lastLiveTool?.kind === "live-tool" ? `${lastLiveTool.id}:${lastLiveTool.raw.length}` : undefined}
             runStreaming={streaming}
             runSucceeded={runSucceeded}
             runStatus={message.runStatus}
@@ -3049,7 +3033,7 @@ function FormBlock({
   if (submittedFromHistory) {
     return (
       <div
-        className="question-form-summary"
+        className={`question-form-summary ${questionFormStyles.summary}`}
         data-testid="question-form-summary"
         data-form-id={form.id}
         data-message-id={assistantMessageId}
@@ -3078,8 +3062,10 @@ function FormBlock({
                 <div className="question-form-summary-items">
                   {submittedSummary.items.map((item) => (
                     <span key={item.label} className="question-form-summary-item">
-                      <span>{item.label}</span>
-                      <strong>{item.value}</strong>
+                      <span className={questionFormStyles.summaryText} title={`${item.label} ${item.value}`}>
+                        <span className={questionFormStyles.summaryQuestion}>{item.label}</span>{" "}
+                        <strong className={questionFormStyles.summaryAnswer}>{item.value}</strong>
+                      </span>
                     </span>
                   ))}
                 </div>
@@ -3220,7 +3206,7 @@ function clearInlineQuestionFormDraft(formKey: string | null): void {
 
 function QuestionFormLoading() {
   return (
-    <div className="question-form question-form-loading" aria-hidden data-testid="question-form-loading">
+    <div className={`question-form question-form-loading ${questionFormStyles.form}`} aria-hidden data-testid="question-form-loading">
       <div className="question-form-head">
         <span className="question-form-icon">?</span>
         <div className="question-form-loading-lines">
@@ -3757,9 +3743,6 @@ function ToolGroupCard({
 function TaskActivityCard({
   entries,
   trailingBlockKind,
-  lastNarration,
-  lastToolActivity,
-  liveToolActivity,
   runStreaming,
   runSucceeded,
   runStatus,
@@ -3776,9 +3759,6 @@ function TaskActivityCard({
 }: {
   entries: TaskActivityEntry[];
   trailingBlockKind: Block["kind"] | undefined;
-  lastNarration: string | undefined;
-  lastToolActivity: string | undefined;
-  liveToolActivity: string | undefined;
   runStreaming: boolean;
   runSucceeded: boolean;
   runStatus: ChatMessage["runStatus"];
@@ -3811,11 +3791,9 @@ function TaskActivityCard({
   const steps = groupTaskActivity(visibleEntries);
   const currentEntry = visibleEntries.at(-1);
   const running = runStreaming;
-  const quiet = useTaskActivitySilence(running, startedAt, lastNarration, lastToolActivity, liveToolActivity);
   const latestUpdate = visibleEntries[lastMatchingIndex(visibleEntries, (entry) => entry.kind === "tool-loop" || entry.kind === "text")];
   const previewWarning = running && latestUpdate?.kind === "tool-loop" ? latestUpdate.warning : undefined;
-  const fallbackNotice = quiet && !previewWarning ? <TaskActivityNotice text={t("chat.execution.noUpdate")} /> : null;
-  const hasActivity = visibleEntries.length > 0 || !!fallbackNotice;
+  const hasActivity = visibleEntries.length > 0;
   let previewNarration: Extract<TaskActivityEntry, { kind: "text" }> | undefined;
   let previewActions: TaskActivityAction[] | undefined;
   if (running && !open) {
@@ -3926,7 +3904,6 @@ function TaskActivityCard({
                     {rows.map(renderRow)}
                   </div>
                 ))}
-              {open ? fallbackNotice : null}
             </div>
           )}
         </ChatDisclosure>
@@ -3937,10 +3914,10 @@ function TaskActivityCard({
   return (
     <>
       {activity}
-      {running && !open && (previewNarration || previewActions || fallbackNotice || previewWarning) ? (
+      {running && !open && (previewNarration || previewActions || previewWarning) ? (
         <div className={styles.activityPreview} data-testid="task-activity-preview">
-          {previewWarning ? <TaskActivityNotice warning={previewWarning} stopped={false} /> : fallbackNotice}
-          {previewNarration && !previewWarning && !fallbackNotice ? (
+          {previewWarning ? <TaskActivityNotice warning={previewWarning} stopped={false} /> : null}
+          {previewNarration && !previewWarning ? (
             <div className={styles.activityNarration}>
               {renderNarration(previewNarration.text, showNarrationCursor && previewNarration === currentEntry)}
             </div>
@@ -3952,61 +3929,16 @@ function TaskActivityCard({
   );
 }
 
-const ACTIVITY_UPDATE_DELAY_MS = 60_000;
-
-function useTaskActivitySilence(
-  running: boolean,
-  startedAt: number | undefined,
-  narration: string | undefined,
-  toolActivity: string | undefined,
-  liveToolActivity: string | undefined,
-) {
-  const clock = useRef<{
-    startedAt: number | undefined;
-    narration: string | undefined;
-    toolActivity: string | undefined;
-    liveToolActivity: string | undefined;
-    lastUpdateAt: number;
-  } | null>(null);
-  const [quiet, setQuiet] = useState(false);
-  useEffect(() => {
-    if (!running) {
-      clock.current = null;
-      setQuiet(false);
-      return;
-    }
-    const now = Date.now();
-    const start = Math.min(startedAt ?? now, now);
-    const previous = clock.current?.startedAt === startedAt ? clock.current : null;
-    // Only a new observation can refresh the activity clock. A history snapshot
-    // may contain old actions without event timestamps.
-    const observedUpdate = (narration !== undefined && narration !== previous?.narration) ||
-      (previous && toolActivity !== undefined && toolActivity !== previous.toolActivity) ||
-      (liveToolActivity !== undefined && liveToolActivity !== previous?.liveToolActivity);
-    const lastUpdateAt = observedUpdate ? now : previous?.lastUpdateAt ?? start;
-    clock.current = { startedAt, narration, toolActivity, liveToolActivity, lastUpdateAt };
-
-    const remaining = lastUpdateAt + ACTIVITY_UPDATE_DELAY_MS - now;
-    setQuiet(remaining <= 0);
-    if (remaining <= 0) return;
-    const timer = window.setTimeout(() => setQuiet(true), remaining);
-    return () => window.clearTimeout(timer);
-  }, [running, startedAt, narration, toolActivity, liveToolActivity]);
-  return running && quiet;
-}
-
-function TaskActivityNotice(props: { text: string } | { warning: ToolLoopWarning; stopped: boolean }) {
+function TaskActivityNotice({ warning, stopped }: { warning: ToolLoopWarning; stopped: boolean }) {
   const t = useT();
-  const warning = "warning" in props ? props.warning : undefined;
-  const text = "text" in props ? props.text
-    : props.warning.action === "halt" && props.stopped ? t("chat.execution.toolLoop.stopped")
-    : t(props.warning.reason === "consecutive-errors" ? "chat.execution.toolLoop.consecutive" : "chat.execution.toolLoop.repeated", {
-      count: props.warning.count,
-      action: t(summarizeToolActivity(props.warning.toolName).labels[0]!),
+  const text = warning.action === "halt" && stopped ? t("chat.execution.toolLoop.stopped")
+    : t(warning.reason === "consecutive-errors" ? "chat.execution.toolLoop.consecutive" : "chat.execution.toolLoop.repeated", {
+      count: warning.count,
+      action: t(summarizeToolActivity(warning.toolName).labels[0]!),
     });
   return (
     <div className={styles.activityNotice} role="status">
-      {warning ? <Icon name="alert-triangle" size={14} /> : null}
+      <Icon name="alert-triangle" size={14} />
       <span>{text}</span>
     </div>
   );

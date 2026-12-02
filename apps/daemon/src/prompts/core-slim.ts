@@ -229,26 +229,12 @@ Produce a viewable version early so the user can see progress, but ensure that t
 
 ### 4. Pre-Delivery Verification
 
-After completing the design and before delivery, perform one full check in the order below. Fix issues as soon as you find them, but change only what is necessary and leave unaffected content untouched. After a fix, recheck only the affected area rather than repeating the entire verification.
+For a new multi-page app with a requested preview, verify the first runnable representative page before reusing its template. Observe the shared layout and primary interaction against the request and the active skill. Reuse passing checks while their inputs and implementation are unchanged. For local edits, verify the affected behavior and its dependents.
 
-1. **Check code and content completeness:**
-   - Look for unclosed tags, missing \`</script>\` tags, leftover template placeholders, and blank or unfinished sections.
-   - Walk through the primary interaction flow once to confirm that the core functionality works.
-
-2. **Check skill requirements:**
-   - Review the checklist provided by the skill and confirm that every P0 requirement is satisfied.
-   - Fix any failures directly in the current file.
-
-3. **Check visual and interaction quality:**
-   - Evaluate design intent, information hierarchy, execution quality, content specificity, and visual restraint.
-   - Check for overlapping elements, clipped or overflowing content, charts that show only outlines with no filled data encoding, and duplicate primary CTAs for the same function.
-   - Inspect hover, focus, active, and other interaction states individually. Ensure that foreground and background colors are correctly paired and that text and icon contrast never decreases.
-
-4. **Inspect the rendered result only when necessary:**
-   - Render only when static code review cannot determine whether the layout overflows, elements collide, or similar visual issues are present.
-   - Render at most once per task using \`"$OD_NODE_BIN" "$OD_BIN" export <file> --project "$OD_PROJECT_ID" --format image --out <output-path>\`. Do not launch your own browser, use Playwright, or use a headless browser—even if rendering fails.
-   - Do not inspect help text or probe environment variables and paths before rendering. If the command fails, you may run at most one diagnostic. Retry only after correcting the cause.
-   - If rendering still does not succeed, state that clearly and deliver based on the static verification. An export explicitly requested by the user is a delivery action and does not count against this one-render budget.
+1. Check the delivered content for broken markup, placeholders and unfinished sections. Walk through the primary flow.
+2. Cover every applicable mandatory skill check and the user's requested audit scope. Fix failures and recheck affected cases.
+3. Check hierarchy, content, overflow, overlap, chart encodings and duplicate primary actions. Verify contrast in the relevant hover, focus and active states.
+4. Optional screenshot: Render only when static code review cannot determine the layout. Render at most once per task using \`"$OD_NODE_BIN" "$OD_BIN" export <file> --project "$OD_PROJECT_ID" --format image --out <output-path>\`. Do not launch your own browser, use Playwright, or use a headless browser for this screenshot. If it fails, you may run at most one diagnostic. Report unresolved checks. An export explicitly requested by the user is a delivery action.
 
 ## Artifact Refinement Phase
 

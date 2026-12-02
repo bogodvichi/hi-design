@@ -16,7 +16,7 @@ import type {
   PreviewCommentPosition,
   SharedGitRepositoryOption,
 } from '@open-design/contracts';
-import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor } from '@open-design/contracts';
+import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, parseFormAnswers } from '@open-design/contracts';
 import { migrateCollabSyncSnapshots } from './collab/sync-snapshot-store.js';
 import { migrateCommentRelayOutbox } from './collab/comment-relay-outbox.js';
 import { migratePublicFilePublications } from './collab/public-file-publication-store.js';
@@ -3688,7 +3688,7 @@ export function previousTurnReference(db: SqliteDb, conversationId: string, boun
       AND prior.role = 'assistant' AND prior.run_id IS NOT NULL AND prior.run_id != ''
     ORDER BY prior.position DESC LIMIT 1`).get(conversationId, boundaryMessageId) as DbRow | undefined;
   if (typeof prior?.runId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(prior.runId)) return null;
-  const user = db.prepare(`SELECT attachments_json AS attachmentsJson, content FROM messages
+  const user = db.prepare(`SELECT attachments_json AS attachmentsJson, content, position FROM messages
     WHERE conversation_id = ? AND role = 'user' AND position < ?
     ORDER BY position DESC LIMIT 1`).get(conversationId, prior.position) as DbRow | undefined;
   const attachments = parseJsonOrUndef(user?.attachmentsJson);
@@ -3696,7 +3696,26 @@ export function previousTurnReference(db: SqliteDb, conversationId: string, boun
     ? attachments.map(item => typeof item === 'string' ? item : item?.path)
       .filter((value): value is string => typeof value === 'string')
     : [];
-  return { runId: prior.runId, prompt: typeof user?.content === 'string' ? user.content : '', attachments: paths };
+  const prompt = typeof user?.content === 'string' ? user.content : '';
+  const previousAnswers = parseFormAnswers(prompt);
+  let clarificationBrief: string | undefined;
+  if (user && previousAnswers) {
+    // A second form may ask about a different choice. Keep the original scope
+    // and all consecutive choices, stopping at the first ordinary user turn.
+    const choices = [previousAnswers.pairs.map(pair => pair.value).join(' ')];
+    const earlier = db.prepare(`SELECT content FROM messages
+      WHERE conversation_id = ? AND role = 'user' AND position < ? ORDER BY position DESC`);
+    for (const content of earlier.pluck().iterate(conversationId, user.position)) {
+      if (typeof content !== 'string') break;
+      const answers = parseFormAnswers(content);
+      if (!answers) {
+        clarificationBrief = [content, ...choices.reverse()].join('\n');
+        break;
+      }
+      choices.push(answers.pairs.map(pair => pair.value).join(' '));
+    }
+  }
+  return { runId: prior.runId, prompt, attachments: paths, ...(clarificationBrief ? { clarificationBrief } : {}) };
 }
 
 export function listMessages(db: SqliteDb, conversationId: string) {

@@ -62,6 +62,20 @@ export function emittedRenderableQuestionForm(text: unknown): boolean {
   return countRenderableQuestionForms(text) > 0;
 }
 
+/** Recover an explicit lettered choice at turn close. Keep compound answers
+ * (e.g. "B + navigation type") and option descriptions exactly as presented. */
+export function recoverExplicitChoiceForm(text: string): string | null {
+  const tail = text.trimEnd().slice(-8000);
+  if (tail.includes('```') || QUESTION_FORM_OPEN_RE.test(text)) return null;
+  const last = tail.slice(tail.lastIndexOf('\n') + 1).replace(/\*\*|`/g, '').trim();
+  if (last.length > 500 || !/^(?:请(?:回复|选择)|please (?:reply|choose)|reply with|choose between)/i.test(last)) return null;
+  const choices = [...tail.matchAll(/^\s*[-*]\s+(?:\*\*)?([A-Z])[.、)]\s*\S/gm)].map(match => match[1]!);
+  if (choices.length < 2 || new Set(choices).size !== choices.length ||
+    !choices.every(choice => new RegExp('\\b' + choice + '\\b').test(last))) return null;
+  const body = JSON.stringify({ questions: [{ id: 'decision', label: last, type: 'text', required: true }] }).replaceAll('<', '\\u003c');
+  return '\n\n<question-form id="skill-decision">\n' + body + '\n</question-form>';
+}
+
 /**
  * What a text actually did with the `<question-form>` markup.
  *

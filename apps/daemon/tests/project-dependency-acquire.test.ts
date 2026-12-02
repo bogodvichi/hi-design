@@ -148,6 +148,11 @@ it('scopes knowledge tools to the run account and task, and rejects forged conte
     body: JSON.stringify({ operation: 'acquire', source }) });
   try {
     expect((await call(id)).status).toBe(200);
+    const wrongRun = await fetch(`${baseUrl}/api/projects/${id}/context`, { method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${grant.token}` },
+      body: JSON.stringify({ operation: 'release-pack', runId: 'another-run', path: 'latest.json' }) });
+    expect(wrongRun.status).toBe(403);
+    expect(await wrongRun.json()).toMatchObject({ error: { code: 'DEPENDENCY_ACCESS_DENIED' } });
     expect((await call(other)).status).toBe(403);
     state.account = 'different-account';
     expect((await call(id)).status).toBe(403);
@@ -270,7 +275,7 @@ it('prepares a fixed source through the real API, reuses and recovers it, and re
   expect(await missingVersion.json()).toMatchObject({ error: { code: 'DEPENDENCY_VERSION_UNAVAILABLE' } });
   expect(state.rawReads).toBe(before);
   const first = await acquire(id);
-  expect(first.status).toBe(200);
+  if (!first.ok) throw new Error(`Acquisition failed (${first.status}): ${await first.text()}`);
   const { dependency } = await first.json() as AcquireTaskDependencyResponse;
   expect(dependency.source).toEqual(source);
   expect(dependency.root).toMatch(/^\.od-resources\/git-[a-f0-9]{64}$/);

@@ -1,0 +1,122 @@
+.form.form {
+  --qf-answer-height: 28px;
+  --qf-answer-font-size: 13px;
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+}
+
+.form.form :global(.question-form-head),
+.form.form :global(.question-form-foot) { background: var(--bg); }
+
+.form :global(.qf-label) { font-size: var(--qf-answer-font-size); }
+.form :global(.qf-required) {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+/* Labels and the native Other button share one compact answer geometry. */
+.form.form :global(.qf-chip) {
+  box-sizing: border-box;
+  height: var(--qf-answer-height);
+  min-height: var(--qf-answer-height);
+  max-width: 100%;
+  padding: 0 12px;
+  font-size: var(--qf-answer-font-size);
+  line-height: 16px;
+}
+.form :global(.qf-chip-copy) {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.form :global(.qf-chip-copy > span) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.form :global(.qf-chip-desc) { font-size: inherit; }
+
+/* This field occupies its own accordion row: let the outer label own the
+   single border and use all available width instead of sizing to the text. */
+.form.form :global(.qf-custom) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: var(--qf-answer-height);
+  min-height: var(--qf-answer-height);
+  padding: 0 12px;
+  font-size: var(--qf-answer-font-size);
+}
+.form.form :global(.qf-custom .qf-input) {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: inherit;
+  outline: none;
+  box-shadow: none;
+}
+.form :global(.qf-custom > span) {
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.form.form :global(.qf-custom:focus-within) {
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+
+.summary.summary {
+  --qf-answer-height: 28px;
+  --qf-answer-font-size: 13px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-fill-tertiary);
+}
+.summary :global(.question-form-summary-items) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.summary :global(.question-form-summary-item) {
+  box-sizing: border-box;
+  display: block;
+  width: fit-content;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--qf-answer-height);
+  padding: 5px 12px;
+  border-radius: calc(var(--qf-answer-height) / 2);
+  background: var(--bg);
+  font-size: var(--qf-answer-font-size);
+  line-height: 18px;
+}
+
+/* Question and answer stay in one inline flow, clamped as a single passage. */
+.summaryText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.summary :is(.summaryQuestion, .summaryAnswer) {
+  display: inline;
+  font-size: var(--qf-answer-font-size);
+  line-height: inherit;
+  white-space: normal;
+}

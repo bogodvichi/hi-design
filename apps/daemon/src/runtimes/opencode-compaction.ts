@@ -4,7 +4,16 @@ import { pathToFileURL } from 'node:url';
 import { isRequestBodySizeError } from '@open-design/contracts';
 
 type OpenCodeEvent = { type: string; properties: Record<string, unknown> };
-interface TaskFacts { taskDirectory: string; currentUserRequest: string; processContext?: string; staticOrigins?: readonly string[] }
+interface TaskFacts {
+  taskDirectory: string;
+  currentUserRequest: string;
+  representativePageRequired?: boolean;
+  processContext?: string;
+  staticOrigins?: readonly string[];
+  hostInstructions?: string;
+  projectsDirectory?: string;
+  linkedDirectories?: readonly string[];
+}
 type VisionToolPart = {
   id: string;
   sessionID: string;
@@ -36,9 +45,10 @@ export function formatOpenCodeVisionBatchingHint(checkpointName: string, resultD
 // Loaded inside OpenCode, where the event bus still has the owner message of
 // each text part. The CLI's JSONL stream can flatten this into ordinary text
 // or omit it entirely, depending on the OpenCode release.
-export function openCodeCompactionPlugin(checkpointName?: string, originalRequest?: string, facts?: TaskFacts, useHiDesignIdentity = false) {
+export function openCodeCompactionPlugin(checkpointName?: string, originalRequest?: string, facts?: TaskFacts, useHiDesignIdentity = false, paths = path) {
   const resultDraftName = checkpointName?.replace('.hidesign-vision-', '.hidesign-vision-result-');
   const pending = new Map<string, Map<string, string>>();
+  const activeShellCalls = new Set<string>();
   const visionProgress = new Map<string, { checkpoint?: string; reportedCheckpoint?: string; consecutiveSizeErrors: number }>();
   const getProgress = (sessionId: string) => {
     let progress = visionProgress.get(sessionId);
@@ -71,6 +81,7 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
           output.system.push('Your name in HiDesign is hicode. Use the exact name hicode when introducing yourself or answering what your name is, including in localized replies.');
         }
         if (!facts) return;
+        if (facts.hostInstructions) output.system.push(facts.hostInstructions);
         output.system.push(`Platform task directory: ${facts.taskDirectory}. Resolve relative task paths and run shell commands here, even when the native environment names an ancestor Git worktree. Write business deliverables here. Read external Skill knowledge with the platform context tool; host/home caches are not selected reference sources. Resource acquisition required by the selected Skill is already authorized by the user's generation request.`);
         if (facts.processContext) output.system.push(facts.processContext);
         if (facts.staticOrigins?.length) output.system.push('Platform runtime policy: acquire unchanged script/stylesheet/font libraries through `"$OD_NODE_BIN" "$OD_BIN" files acquire-dependency "$OD_PROJECT_ID" --prompt-file - --json` with JSON {source:{provider:"static-web",baseUrl:"https://<supported-origin>/<directory>"},files:["runtime.js","ui.css"]}. The platform also acquires relative stylesheet fonts/assets. Reference dependency.root in generated HTML. Do not leave supported CDN script/stylesheet URLs in final HTML or download library copies into business runtime/assets folders. This is an automatic part of generation and requires no additional user approval. Supported origins: ' + facts.staticOrigins.join(', '));
@@ -79,6 +90,38 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
     ...(facts ? {
       'tool.execute.before': (input: { tool: string }, output: { args: Record<string, unknown> }) => {
         if (input.tool === 'bash' && output.args.workdir === undefined) output.args.workdir = facts.taskDirectory;
+        const args = output.args;
+        const cwd = typeof args.workdir === 'string' ? paths.resolve(facts.taskDirectory, args.workdir) : facts.taskDirectory;
+        const command = input.tool === 'bash' && typeof args.command === 'string' ? args.command : '';
+        if (command && /(?:^|[;|{\n])\s*(?:\$\w+\s*=\s*)?(?:Start-Process|nohup)\b[^;\n]*(?:\bvite(?:\.js)?\b|\bnext\s+dev\b|\brun\s+dev\b)/i.test(command)) {
+          throw new Error('Start this preview through dev-tools prompt-preview and start --config-file, or attach-preview for an existing service.');
+        }
+        if (facts.projectsDirectory) {
+          const within = (parent: string, target: string) => {
+            const relative = paths.relative(parent, target);
+            return relative !== '..' && !relative.startsWith('..' + paths.sep) && !paths.isAbsolute(relative);
+          };
+          const checkPath = (value: unknown, recursiveList = false) => {
+            if (typeof value !== 'string' || !value) return;
+            const target = paths.resolve(cwd, value);
+            const scansAncestor = recursiveList && within(target, facts.projectsDirectory!);
+            if ((scansAncestor || within(facts.projectsDirectory!, target)) && !within(facts.taskDirectory, target)
+              && !facts.linkedDirectories?.some(dir => within(dir, target))) {
+              throw new Error('This directory belongs to the managed task collection. Use the current task, its selected references or the declared Skill knowledge pack.');
+            }
+          };
+          for (const value of [cwd, args.path, args.filePath, args.file_path, args.searchPath]) checkPath(value);
+          // Check literal shell paths as well as the structured read/glob tools.
+          // This catches accidental cross-task references; arbitrary shell code requires OS isolation.
+          for (const segment of command.split(/[;|\n]/)) {
+            const recursiveList = /(?:^|[{}])\s*(?:Get-ChildItem|gci)\b/i.test(segment) && /\s-(?:Recurse|Depth)\b/i.test(segment);
+            if (recursiveList) checkPath(cwd, true);
+            for (const match of segment.matchAll(/"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s;|(){}"']+)/g)) {
+              const value = match[1] ?? match[2] ?? match[3]!;
+              if (paths.isAbsolute(value) || /^\.\.(?:[/\\]|$)/.test(value)) checkPath(value, recursiveList);
+            }
+          }
+        }
         const file = String(output.args.filePath ?? '').replaceAll('\\', '/');
         const root = facts.taskDirectory.replaceAll('\\', '/') + '/';
         const content = input.tool === 'write' ? output.args.content : input.tool === 'edit' ? output.args.newString : undefined;
@@ -97,6 +140,12 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
           throw new Error('UNPINNED_RUNTIME_RESOURCE: acquire the supported static library with files acquire-dependency, then use dependency.root in the HTML. The acquisition is already authorized; do not ask the user for permission or copy libraries into business folders.');
         }
       },
+      'tool.execute.after': (input: { tool: string }, output: { output: string }) => {
+        if (facts.projectsDirectory && input.tool === 'bash' && typeof output.output === 'string' &&
+          /CERTIFICATE_VERIFY_FAILED|Missing Authority Key Identifier/i.test(output.output)) {
+          output.output += '\nHiDesign: If this was a Skill knowledge download, switch to the platform files context command. Acquire the repository/ref declared by the Skill, read its channel index, stage its manifest with release-pack, then run the offline installer on the returned manifest. Do not search local checkouts or request external_directory. If the platform request fails, report that specific error.';
+        }
+      },
     } : {}),
     event: ({ event }: { event: OpenCodeEvent }) => {
       if (checkpointName && event.type === 'session.error' &&
@@ -105,7 +154,15 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
         getProgress(event.properties.sessionID).consecutiveSizeErrors++;
       }
       if (event.type === 'message.part.updated') {
-        const part = event.properties.part as VisionToolPart & { messageID: string; text?: string };
+        const part = event.properties.part as VisionToolPart & { messageID: string; callID?: string; text?: string };
+        if (part?.type === 'tool' && part.tool === 'bash' && part.callID) {
+          const key = part.sessionID + ':' + part.callID;
+          if (part.state?.status === 'running' && !activeShellCalls.has(key)) {
+            activeShellCalls.add(key);
+            process.stdout.write(JSON.stringify({ type: 'od_tool_running', sessionID: part.sessionID,
+              part: { tool: part.tool, callID: part.callID, state: { input: part.state.input } } }) + '\n');
+          } else if (part.state?.status !== 'running') activeShellCalls.delete(key);
+        }
         if (isCheckpoint(part)) {
           const progress = getProgress(part.sessionID);
           if (progress.checkpoint !== part.id) {
@@ -141,7 +198,10 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
     },
     ...(facts || checkpointName ? {
       'experimental.session.compacting': (_input: unknown, output: { context: string[] }) => {
-        if (facts) output.context.push(`Preserve these authoritative current-turn facts verbatim in the summary. Keep working on this request; do not ask the user to reconfirm it after compaction:\n${JSON.stringify(facts)}`);
+        if (facts) {
+          const { hostInstructions, ...taskFacts } = facts;
+          output.context.push(`Preserve the task, explicit user choices and unresolved decisions. Only carry forward knowledge sources selected for this task. If acceptance checks have already run, retain their target, applicable rule, observed result and any remaining checks so unchanged work can reuse that evidence.\n${JSON.stringify(taskFacts)}`);
+        }
         if (checkpointName && originalRequest) output.context.push(`Keep these original user requirements in the handoff: ${JSON.stringify(originalRequest)}. Checkpoint entries and crop order describe working progress. Preserve the requested output format and any source fields the final answer must cover.`);
       },
     } : {}),
@@ -218,7 +278,8 @@ export function configureOpenCodeCompactionPlugin(dataDir: string, env: NodeJS.P
       'const __name = (target, name) => Object.defineProperty(target, "name", { value: name, configurable: true });',
       `const isRequestBodySizeError = ${isRequestBodySizeError.toString()};`,
       `const createPlugin = ${openCodeCompactionPlugin.toString()};`,
-      `export const compaction = () => createPlugin(${JSON.stringify(checkpointName)}, ${JSON.stringify(originalRequest)}, ${JSON.stringify(facts)}, ${useHiDesignIdentity});`,
+      'import paths from "node:path";',
+      `export const compaction = () => createPlugin(${JSON.stringify(checkpointName)}, ${JSON.stringify(originalRequest)}, ${JSON.stringify(facts)}, ${useHiDesignIdentity}, paths);`,
     ].join('\n'), { mode: 0o600 });
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
       ...config,
