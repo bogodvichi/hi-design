@@ -345,36 +345,39 @@ describe('App AMR polling', () => {
     expect(mockedFetchAmrModels).toHaveBeenCalledTimes(2);
   });
 
-  it('returns every authenticated surface to onboarding when Cloud auth definitively expires', async () => {
+  it('keeps the project route when a Cloud status refresh requires reauthentication with OA still signed in', async () => {
     mockedLoadConfig.mockReturnValue({
       ...baseConfig,
       mode: 'daemon',
       agentId: 'amr',
     });
-    useRouteMock.mockReturnValue({
+    const projectRoute = {
       kind: 'project',
       projectId: 'project-with-expired-auth',
       conversationId: null,
       fileName: null,
-    });
-    mockedFetchVelaLoginStatus.mockResolvedValue({
+    } as const;
+    useRouteMock.mockReturnValue(projectRoute);
+    const signedInStatus = {
       loggedIn: true,
       loginInFlight: false,
       profile: 'local',
       user: { id: 'expired-user', email: 'expired@example.com' },
       configPath: '/tmp/amr-config.json',
-      sessionState: 'reauth_required',
       credentialRevision: 'expired-revision',
-    });
+    };
+    mockedFetchVelaLoginStatus.mockResolvedValue({ ...signedInStatus, sessionState: 'authenticated' });
 
     render(<App />);
+    await waitFor(() => expect(mockedFetchVelaLoginStatus).toHaveBeenCalled());
 
-    await waitFor(() => {
-      expect(mockedNavigate).toHaveBeenCalledWith(
-        { kind: 'home', view: 'onboarding' },
-        { replace: true },
-      );
+    mockedFetchVelaLoginStatus.mockResolvedValue({ ...signedInStatus, sessionState: 'reauth_required' });
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
     });
+
+    expect(mockedFetchVelaLoginStatus).toHaveBeenCalledWith({ refresh: true });
+    expect(useRouteMock()).toEqual(projectRoute);
   });
 
   it('starts AMR preset polling before the agent probe resolves', { timeout: 10_000 }, async () => {

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { EntryShell } from '../../src/components/EntryShell';
 import * as oaAuth from '../../src/auth/LoginGate';
+import { OPERATION_TOAST_EVENT } from '../../src/components/toast-context';
 import {
   notifyWorkspaceContextRefresh,
   resetTeamProjectsCache,
@@ -556,7 +557,7 @@ describe('EntryShell AMR workspace precheck race', () => {
     expect(onCreateProject).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a verified OA account visible while workspace loading fails independently', async () => {
+  it.each([401, 403, 503])('keeps a verified OA account and Home draft when workspace context returns %i', async (status) => {
     vi.spyOn(oaAuth, 'useAuth').mockReturnValue({ username: 'oa-user', userInfo: { displayName: 'OA User' } });
     window.history.replaceState(null, '', '/');
     const workspace = teamContext('workspace-a', 'member-a');
@@ -615,13 +616,17 @@ describe('EntryShell AMR workspace precheck race', () => {
     expect(await screen.findByRole('button', { name: 'OA User' })).toBeTruthy();
     expect(screen.queryByTestId('entry-rail-account-sync-tip')).toBeNull();
     expect(contextReads).toBe(1);
+    setHomeHeroPrompt('Keep editing this Home draft');
 
     await act(async () => {
-      contextFailure.resolve(new Response(null, { status: 503 }));
+      contextFailure.resolve(new Response(null, { status }));
       await contextFailure.promise;
       await Promise.resolve();
     });
 
+    expect(window.location.pathname).toBe('/');
+    expect(screen.queryByRole('heading', { name: 'Sign in to HiDesign' })).toBeNull();
+    expect(screen.getByTestId('home-hero-input').textContent).toContain('Keep editing this Home draft');
     expect(screen.queryByTestId('entry-cloud-signin-tip')).toBeNull();
     expect(screen.queryByTestId('entry-rail-account-recovery-tip')).toBeNull();
     expect(screen.getByRole('button', { name: 'OA User' })).toBeTruthy();
@@ -687,7 +692,8 @@ describe('EntryShell AMR workspace precheck race', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
-  it('returns a submit-time auth rejection to sign-in without losing the Home draft', async () => {
+  it('reports a submit-time Cloud auth rejection in place while OA is signed in', async () => {
+    vi.spyOn(oaAuth, 'useAuth').mockReturnValue({ username: 'oa-user', userInfo: null });
     window.history.replaceState(null, '', '/');
     const workspace = teamContext('workspace-auth', 'member-auth');
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -764,16 +770,20 @@ describe('EntryShell AMR workspace precheck race', () => {
     setHomeHeroPrompt('Keep this draft through Cloud reauthentication');
     const submitButton = await screen.findByTestId('home-hero-submit');
     await waitFor(() => expect((submitButton as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(submitButton);
+    const toast = vi.fn();
+    window.addEventListener(OPERATION_TOAST_EVENT, toast, { once: true });
+    try {
+      fireEvent.click(submitButton);
 
-    await waitFor(() => expect(onCreateProject).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(window.location.pathname).toBe('/onboarding'));
-    expect(
-      await screen.findByRole('heading', { name: 'Sign in to HiDesign' }),
-    ).toBeTruthy();
-    expect(window.localStorage.getItem('open-design:home-composer:prompt')).toBe(
-      'Keep this draft through Cloud reauthentication',
-    );
+      await waitFor(() => expect(onCreateProject).toHaveBeenCalledTimes(1));
+      expect(window.location.pathname).toBe('/');
+      expect(toast.mock.calls[0]?.[0].detail.message).toBe('Sign in to start creating');
+      expect(screen.getByTestId('home-hero-input').textContent).toContain(
+        'Keep this draft through Cloud reauthentication',
+      );
+    } finally {
+      window.removeEventListener(OPERATION_TOAST_EVENT, toast);
+    }
   });
 
   it('rechecks workspace B when the workspace switches after workspace A passes the gate', async () => {
