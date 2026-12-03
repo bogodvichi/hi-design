@@ -716,6 +716,7 @@ export function lastResolvedWorkspaceContext(): WorkspaceContextState['context']
 // means "never loaded", which is NOT the same as "nothing is shared" —
 // consumers that relax a fail-closed gate on this must treat it as "unknown".
 const cachedTeamProjects = new Map<string, TeamProject[]>();
+const teamProjectCatalogListeners = new Set<() => void>();
 const MAX_CACHED_TEAM_PROJECT_CATALOGS = 24;
 
 function teamProjectsIdentity(
@@ -728,6 +729,7 @@ function teamProjectsIdentity(
 }
 
 function cacheTeamProjects(identity: string, projects: TeamProject[]): void {
+  const previous = cachedTeamProjects.get(identity);
   cachedTeamProjects.delete(identity);
   cachedTeamProjects.set(identity, projects);
   while (cachedTeamProjects.size > MAX_CACHED_TEAM_PROJECT_CATALOGS) {
@@ -735,12 +737,19 @@ function cacheTeamProjects(identity: string, projects: TeamProject[]): void {
     if (!oldest) break;
     cachedTeamProjects.delete(oldest);
   }
+  if (previous !== projects) teamProjectCatalogListeners.forEach((listener) => listener());
 }
 
 /** Test seam: clear the module-level team-project cache between tests. */
 export function resetTeamProjectsCache(): void {
   cachedTeamProjects.clear();
   resetTeamProjectMetadataRefreshOrdering();
+  teamProjectCatalogListeners.forEach((listener) => listener());
+}
+
+export function subscribeTeamProjectCatalog(listener: () => void): () => void {
+  teamProjectCatalogListeners.add(listener);
+  return () => { teamProjectCatalogListeners.delete(listener); };
 }
 
 /**

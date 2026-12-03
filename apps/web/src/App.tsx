@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
@@ -122,12 +122,14 @@ import { workspaceProjectHeaders } from './collab/workspace-identity';
 import {
   beginWorkspaceScopedRead,
   currentWorkspaceAccountGeneration,
+  lastResolvedTeamProjects,
   notifyTeamProjectsChanged,
   notifyWorkspaceContextRefresh,
   readCachedBoundProjectWorkspaceContext,
   readWorkspaceDirectoryForCurrentGeneration,
   resolveBoundProjectWorkspaceContext,
   resolveCurrentWorkspaceContextReadWitness,
+  subscribeTeamProjectCatalog,
   useWorkspaceBilling,
   useWorkspaceContext,
   workspaceIdentityCacheKey,
@@ -5001,6 +5003,13 @@ if (fetchedProject) {
     identityScopeKey === null || nextTabScopeAccountId === UNSET_ACCOUNT_BUCKET
       ? null
       : `${nextTabScopeAccountId}::global`;
+  const teamProjectTitles = useSyncExternalStore(
+    subscribeTeamProjectCatalog,
+    () => workspaceTabsIdentityScopeKey === null
+      ? null
+      : lastResolvedTeamProjects(workspaceResourceReadContext(workspaceContextState)),
+    () => null,
+  );
   const loadWorkspaceTabProjectName = useCallback(async (projectId: string) => {
     const accountGeneration = currentWorkspaceAccountGeneration();
     const result = await bootstrapProjectRoute(projectId, { accountGeneration });
@@ -5865,6 +5874,7 @@ if (fetchedProject) {
       >
         <WorkspaceTabsBar
           route={route}
+          teamProjectTitles={teamProjectTitles}
           // The ambient list may still be loading (or belong to a different
           // selected Workspace) while a deep-linked project is already open.
           // Supply only that route-owned row to chrome; never insert it into
