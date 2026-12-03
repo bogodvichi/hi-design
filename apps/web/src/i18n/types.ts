@@ -1284,6 +1284,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'newTeam.descriptionLabel': string;
   'newTeam.descriptionPlaceholder': string;
   'newTeam.inviteLabel': string;
+  'newTeam.mutationMembersLabel': string;
   'newTeam.emailPlaceholder': string;
   'newTeam.inviteHint': string;
   'newTeam.emailInvalid': string;

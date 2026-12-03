@@ -626,6 +626,8 @@ describe('NewTeamModal IRDMS picker', () => {
       expect(description.value).toBe('');
       expect(screen.getByTestId('member-picker').textContent).toContain('Bob');
     });
+    expect(screen.getByText('本次导入名单 (1)')).toBeVisible();
+    expect(screen.getByText('保留现有成员及其角色，只添加尚未加入的人。')).toBeVisible();
     expect(changeButton).toBeDisabled();
 
     resolveChangedDescription(Response.json({ ok: true, data: { introDuction: '' } }));
@@ -779,6 +781,7 @@ describe('NewTeamModal IRDMS picker', () => {
 
     const linkButton = screen.getByRole('button', { name: '关联' });
     await waitFor(() => expect(linkButton).not.toBeDisabled());
+    expect(screen.getByText('本次导入名单 (0)')).toBeVisible();
     fireEvent.click(linkButton);
 
     const linkCall = await waitFor(() => {

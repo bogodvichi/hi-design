@@ -171,7 +171,7 @@ describe('ProjectConfigDialog', () => {
     const confirmDialog = await screen.findByTestId('change-irdms-confirm-dialog');
     expect(within(confirmDialog).getByText('更换 IRDMS 项目')).toBeTruthy();
     expect(within(confirmDialog).getByText(
-      '更换后，源项目信息和成员配置将被新项目对应内容替换；项目内容、Git 配置和已保存设置会保留。确定继续吗？',
+      '更换后，项目的 IRDMS 编号和描述将更新。',
     )).toBeTruthy();
     expect((screen.getByRole('button', { name: '关闭' }) as HTMLButtonElement).disabled).toBe(true);
     expect(onChangeProject).not.toHaveBeenCalled();

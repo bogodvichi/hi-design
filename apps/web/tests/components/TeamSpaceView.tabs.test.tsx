@@ -210,18 +210,22 @@ describe('team space tab navigation', () => {
     window.history.replaceState(null, '', '/team/team-1');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
 
-    await screen.findByRole('button', { name: 'New task' });
-    expect(screen.getByRole('button', { name: 'New group' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Project settings' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Invite member' })).toBeNull();
+    const newTask = await screen.findByRole('button', { name: 'New task' });
+    const actions = newTask.parentElement!;
+    expect(within(actions).getByRole('button', { name: 'New group' })).toBeVisible();
+    expect(within(actions).queryByRole('button', { name: 'Invite member' })).toBeNull();
+    const heading = screen.getByRole('heading', { name: 'Design Team' });
+    const settings = within(heading.parentElement!).getByRole('button', { name: 'Project settings' });
+    expect(settings).toHaveAttribute('data-tooltip', 'Project settings');
 
     await act(async () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
     });
 
-    expect(screen.getByRole('button', { name: 'Invite member' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Project settings' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'New task' })).toBeNull();
+    expect(within(actions).getAllByRole('button')).toEqual([
+      screen.getByRole('button', { name: 'Invite member' }),
+    ]);
+    expect(within(heading.parentElement!).getByRole('button', { name: 'Project settings' })).toBe(settings);
   });
 
   it('orders comments, review and share before the fullscreen divider', async () => {

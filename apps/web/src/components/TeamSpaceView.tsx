@@ -496,6 +496,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
 
   const scrollsBelowHeader = activeTab === 'projects' || activeTab === 'members';
   const layoutClass = activeTab === 'deliverables' ? styles.overviewView : scrollsBelowHeader ? styles.scrollView : '';
+  const projectSettingsLabel = t('teamSpace.projectSettings');
   const overviewReviewLabel = t('fileViewer.startReview');
   const overviewReviewAction = (
     <Button ref={overviewReviewTrigger} variant="ghost" size="icon"
@@ -515,7 +516,23 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
      <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : scrollsBelowHeader ? styles.scrollHeader : styles.headerGroup}>
      <header className={styles.header}>
        <div className={styles.titleBlock}>
-          <h1 id="team-space-title" className={styles.title} title={title}>{title}</h1>
+         <div className={styles.titleRow}>
+           <h1 id="team-space-title" className={styles.title} title={title}>{title}</h1>
+           {canViewProjectConfig ? (
+             <Button
+               variant="ghost"
+               size="icon"
+               className={`${styles.projectSettingsButton} od-tooltip`}
+               aria-label={projectSettingsLabel}
+               aria-haspopup="dialog"
+               data-tooltip={projectSettingsLabel}
+               data-tooltip-placement="bottom"
+               onClick={() => setShowProjectSettings(true)}
+             >
+               <RemixIcon name="settings-line" size={16} />
+             </Button>
+           ) : null}
+         </div>
          <span className={styles.subtitle}>
            <span className={styles.dot} aria-hidden />
            {t(workspaceSubtitleKey)}
@@ -579,17 +596,6 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
             <span>{t('teamSpace.inviteMember')}</span>
           </button>
         ) : null}
-        {canViewProjectConfig ? (
-          <button
-            type="button"
-            className={styles.outlineBtn}
-            onClick={() => setShowProjectSettings(true)}
-          >
-            <RemixIcon name="settings-line" size={16} />
-            <span>{t('teamSpace.projectSettings')}</span>
-          </button>
-        ) : null}
-
        </div>
      </header>
 
