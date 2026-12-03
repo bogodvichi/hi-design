@@ -130,6 +130,7 @@ import {
   resolveBoundProjectWorkspaceContext,
   resolveCurrentWorkspaceContextReadWitness,
   subscribeTeamProjectCatalog,
+  useTeamProjects,
   useWorkspaceBilling,
   useWorkspaceContext,
   workspaceIdentityCacheKey,
@@ -5003,13 +5004,59 @@ if (fetchedProject) {
     identityScopeKey === null || nextTabScopeAccountId === UNSET_ACCOUNT_BUCKET
       ? null
       : `${nextTabScopeAccountId}::global`;
+  const tabCatalogContext = workspaceResourceReadContext(workspaceContextState);
+  const tabCatalogScopeKey = projectListScopeKey(tabCatalogContext);
+  // An open task retains its bound Workspace while the rail selects another.
+  const activeTabCatalogContext = projectRouteWorkspaceContext.context?.workspaceType === 'team'
+    ? projectRouteWorkspaceContext.context
+    : null;
+  const activeTabCatalogScopeKey = projectListScopeKey(activeTabCatalogContext);
+  const entryAlreadyReadsCatalog = entryKeepAliveMountedRef.current
+    && activeTabCatalogScopeKey === tabCatalogScopeKey;
+  const { projects: activeTabTeamProjects } = useTeamProjects(
+    entryAlreadyReadsCatalog ? null : activeTabCatalogContext,
+  );
+  const activeTabCatalogProject = activeTabTeamProjects.find((project) =>
+    project.projectId === activeProject?.id
+  );
   const teamProjectTitles = useSyncExternalStore(
     subscribeTeamProjectCatalog,
     () => workspaceTabsIdentityScopeKey === null
       ? null
-      : lastResolvedTeamProjects(workspaceResourceReadContext(workspaceContextState)),
+      : lastResolvedTeamProjects(tabCatalogContext),
     () => null,
   );
+  const tabCatalogProjectsById = useMemo(
+    () => new Map(teamProjectTitles?.map((project) => [project.projectId, project])),
+    [teamProjectTitles],
+  );
+  const resolveProjectDisplayName = (project: Project, context: WorkspaceCollabContext | null) => {
+    if (!context || project.workspaceId !== context.workspaceId) return undefined;
+    const authoritativeName = authoritativeProjectNames[
+      projectViewAuthorizationLifetimeKey(project.id, context)
+    ];
+    if (authoritativeName) return authoritativeName;
+
+    const scopeKey = projectListScopeKey(context);
+    const catalogProject = (
+      project.id === activeProject?.id && scopeKey === activeTabCatalogScopeKey
+        ? activeTabCatalogProject
+        : undefined
+    ) ?? (scopeKey === tabCatalogScopeKey ? tabCatalogProjectsById.get(project.id) : undefined);
+    const catalogName = catalogProject?.name?.trim();
+    const catalogIsNewer = (catalogProject?.updatedAt ?? 0) > project.updatedAt;
+    if (!catalogName || !catalogIsNewer) return undefined;
+
+    // Another client can rename the owner's task while this local
+    // copy lags. An in-flight local rename still owns its preview.
+    const pending = pendingProjectNameProjectionsRef.current.get(
+      JSON.stringify([workspaceAccountGeneration, scopeKey, project.id]),
+    );
+    return pending?.confirmed === false ? undefined : catalogName;
+  };
+  const activeProjectDisplayName = activeProject
+    ? resolveProjectDisplayName(activeProject, activeProjectWorkspaceContext)
+    : undefined;
   const loadWorkspaceTabProjectName = useCallback(async (projectId: string) => {
     const accountGeneration = currentWorkspaceAccountGeneration();
     const result = await bootstrapProjectRoute(projectId, { accountGeneration });
@@ -5803,7 +5850,7 @@ if (fetchedProject) {
           onArmAmrAuthRetryContinuation={armAmrAuthRetryContinuation}
           onConsumeAmrAuthRetryContinuation={consumeAmrAuthRetryContinuation}
           onDiscardAmrAuthRetryContinuation={clearAmrAuthRetryContinuation}
-          authoritativeProjectName={activeAuthoritativeProjectName}
+          authoritativeProjectName={activeProjectDisplayName}
           resolveAuthoritativeProjectName={resolveAuthoritativeProjectName}
           routeFileName={route.fileName}
           routeConversationId={route.conversationId ?? null}
@@ -5883,14 +5930,9 @@ if (fetchedProject) {
             (activeProject && !projects.some((project) => project.id === activeProject.id)
               ? [...projects, activeProject]
               : projects).map((project) => {
-              const context = project.id === activeProject?.id
-                ? activeProjectWorkspaceContext
-                : workspaceContext;
-              const name = context && project.workspaceId === context.workspaceId
-                ? authoritativeProjectNames[projectViewAuthorizationLifetimeKey(project.id, context)]
-                : undefined;
-              // Local list/snapshot refreshes may lag a verified catalog rename.
-              // Chrome must use the same scoped title authority as ProjectView.
+              const name = project.id === activeProject?.id
+                ? activeProjectDisplayName
+                : resolveProjectDisplayName(project, workspaceContext);
               return name ? { ...project, name } : project;
             })
           }

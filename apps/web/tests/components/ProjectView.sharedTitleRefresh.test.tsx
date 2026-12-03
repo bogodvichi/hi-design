@@ -593,6 +593,27 @@ describe('ProjectView shared-project title refresh on project-metadata-changed',
     expect(onProjectChange).toHaveBeenLastCalledWith(persisted);
   });
 
+  it('does not write a rename when the visible catalog title loses focus unchanged', async () => {
+    const workspace = teamWorkspaceContext();
+    mockedUseProjectCollab.mockReturnValue(sharedMemberCollab({
+      viewerOnly: false,
+      writerAuthority: 'allowed',
+      isOwner: true,
+      isEffectiveOwner: true,
+      isSharedNonOwner: false,
+    }));
+    renderProjectView({ ...project, workspaceId: workspace.workspaceId }, {
+      workspaceContextOverride: workspace,
+      authoritativeProjectName: 'Title from another client',
+    });
+    const title = await screen.findByTestId('project-title');
+    expect(title).toHaveAttribute('contenteditable', 'true');
+    expect(title).toHaveTextContent('Title from another client');
+    fireEvent.blur(title);
+    expect(onProjectChangeMock).not.toHaveBeenCalled();
+    expect(mockedPatchProject).not.toHaveBeenCalled();
+  });
+
   it('settles the exact rename fence after the view switches to another Workspace project', async () => {
     const workspaceA = teamWorkspaceContext();
     const workspaceB = {

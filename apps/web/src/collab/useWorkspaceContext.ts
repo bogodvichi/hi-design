@@ -2134,25 +2134,34 @@ export function notifyTeamProjectsChanged(
   }
 }
 
-export function useTeamProjects(): TeamProjectsState {
+export function useTeamProjects(workspaceOverride?: WorkspaceCollabContext | null): TeamProjectsState {
   const workspaceState = useWorkspaceContext();
   const {
-    context: workspaceContext,
+    context: selectedWorkspaceContext,
     loading: workspaceContextLoading,
     identityChangePending,
   } = workspaceState;
+  const workspaceContext = workspaceOverride === undefined
+    ? selectedWorkspaceContext
+    : identityChangePending ? null : workspaceOverride;
   // Older test doubles predate resourceReadIdentity. Production state always
   // defines it; the fallback keeps those tests describing the verified-context
   // path without granting a runtime fallback to ambient/default/current state.
-  const resourceReadIdentity = workspaceState.resourceReadIdentity === undefined
-    ? workspaceContext
-      ? { context: workspaceContext, generation: 'verified-context' }
+  const ambientReadIdentity = workspaceState.resourceReadIdentity === undefined
+    ? selectedWorkspaceContext
+      ? { context: selectedWorkspaceContext, generation: 'verified-context' }
       : null
     : workspaceState.resourceReadIdentity;
+  const catalogAccountGeneration = currentWorkspaceAccountGeneration();
+  const resourceReadIdentity = workspaceOverride === undefined
+    ? ambientReadIdentity
+    : workspaceContext
+      ? { context: workspaceContext, generation: `bound-project:${catalogAccountGeneration}` }
+      : null;
+  const disabled = workspaceOverride !== undefined && !resourceReadIdentity;
   const catalogContext = resourceReadIdentity?.context ?? null;
   const catalogGeneration = resourceReadIdentity?.generation ?? null;
   const catalogContextIdentity = workspaceIdentityCacheKey(catalogContext);
-  const catalogAccountGeneration = currentWorkspaceAccountGeneration();
   const catalogScopeKey = catalogGeneration
     ? JSON.stringify([catalogAccountGeneration, catalogGeneration, catalogContextIdentity])
     : null;
@@ -2376,8 +2385,7 @@ export function useTeamProjects(): TeamProjectsState {
   // Initial load + manual reload (nonce bump).
   useEffect(() => {
     if (
-      (workspaceContextLoading || identityChangePending)
-      && !resourceReadIdentity
+      disabled || ((workspaceContextLoading || identityChangePending) && !resourceReadIdentity)
     ) return;
     const cached = teamCatalogIdentity
       ? cachedTeamProjects.get(teamCatalogIdentity) ?? null
@@ -2391,6 +2399,7 @@ export function useTeamProjects(): TeamProjectsState {
     void loadFull();
   }, [
     catalogScopeKey,
+    disabled,
     nonce,
     loadFull,
     teamCatalogIdentity,
@@ -2415,7 +2424,7 @@ export function useTeamProjects(): TeamProjectsState {
     },
     {
       workspaceContext,
-      onActive: () => void loadFull(),
+      ...(!disabled ? { onActive: () => void loadFull() } : {}),
     },
   );
 
@@ -2425,6 +2434,7 @@ export function useTeamProjects(): TeamProjectsState {
   // is delivering, run it at full cadence when the stream is unavailable so a
   // client whose SSE never connects has zero regression.
   useEffect(() => {
+    if (disabled) return;
     const intervalMs = sseConnected ? TEAM_PROJECTS_SSE_FLOOR_MS : TEAM_PROJECTS_POLL_MS;
     const interval = setInterval(() => {
       // Only poll while the tab is actually visible — an idle/backgrounded tab
@@ -2434,12 +2444,13 @@ export function useTeamProjects(): TeamProjectsState {
       if (document.visibilityState === 'visible') void loadFull();
     }, intervalMs);
     return () => clearInterval(interval);
-  }, [loadFull, sseConnected]);
+  }, [disabled, loadFull, sseConnected]);
 
   // Demo and real team usage often switch between two browser windows after a
   // teammate shares a project. Refresh immediately on focus/visibility instead
   // of making the member wait for the next poll tick.
   useEffect(() => {
+    if (disabled) return;
     const onFocus = () => {
       void loadFull();
     };
@@ -2478,7 +2489,7 @@ export function useTeamProjects(): TeamProjectsState {
       window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [handleTeamProjectsChanged, loadFull, workspaceContext]);
+  }, [disabled, handleTeamProjectsChanged, loadFull, workspaceContext]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   const catalogMatchesIdentity = catalog.identity === catalogScopeKey;

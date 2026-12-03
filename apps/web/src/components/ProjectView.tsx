@@ -10402,7 +10402,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     (newName: string) => {
       if (projectMutationReadOnly) return;
       const trimmed = newName.trim();
-      if (!trimmed || trimmed === project.name) return;
+      if (!trimmed || trimmed === currentProject.name) return;
       const previousName = project.name;
       const renameContext = projectRunWorkspaceContextRef.current;
       const renameWorkspaceIdentity = workspaceIdentityCacheKey(renameContext);
@@ -10504,6 +10504,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       });
     },
     [
+      currentProject.name,
       onProjectChange,
       onProjectRenameSettled,
       onProjectRenameStarted,
