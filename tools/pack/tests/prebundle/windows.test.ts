@@ -79,6 +79,7 @@ describe("win standalone prebundle policy", () => {
       "blake3-wasm",
       "hyperframes",
       "node-pty",
+      "sharp",
       ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ]);
     expect(WIN_PREBUNDLE_POLICIES.daemonSidecar.externals).toEqual([
@@ -86,6 +87,7 @@ describe("win standalone prebundle policy", () => {
       "blake3-wasm",
       "hyperframes",
       "node-pty",
+      "sharp",
       ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ]);
     expect(WIN_PREBUNDLE_POLICIES.webSidecar.externals).toEqual([]);
@@ -191,6 +193,25 @@ describe("assertWinPrebundleMetafile", () => {
       await writeFile(
         metafilePath,
         JSON.stringify({ inputs: { "/repo/node_modules/node-pty/lib/index.js": {} } }),
+        "utf8",
+      );
+
+      await expect(
+        assertWinPrebundleMetafile({ metafilePath, policyName: "daemonSidecar" }),
+      ).rejects.toThrow(/daemon sidecar prebundle included forbidden inputs/);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects a daemon metafile that bundled sharp", async () => {
+    const root = await mkdtemp(join(tmpdir(), "hi-design-team-win-prebundle-"));
+    const metafilePath = join(root, "unsafe-sharp-daemon.json");
+
+    try {
+      await writeFile(
+        metafilePath,
+        JSON.stringify({ inputs: { "/repo/node_modules/sharp/lib/utility.js": {} } }),
         "utf8",
       );
 

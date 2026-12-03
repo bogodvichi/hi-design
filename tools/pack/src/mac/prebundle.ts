@@ -70,6 +70,7 @@ export const MAC_PREBUNDLE_POLICIES = {
       "fsevents",
       "hyperframes",
       "node-pty",
+      "sharp",
       ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ],
     forbiddenInputs: [
@@ -84,6 +85,7 @@ export const MAC_PREBUNDLE_POLICIES = {
       "/node_modules/openai/",
       "/node_modules/react/",
       "/node_modules/react-dom/",
+      "/node_modules/sharp/",
     ],
     label: "daemon cli",
   },
@@ -94,6 +96,7 @@ export const MAC_PREBUNDLE_POLICIES = {
       "fsevents",
       "hyperframes",
       "node-pty",
+      "sharp",
       ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ],
     forbiddenInputs: [
@@ -108,6 +111,7 @@ export const MAC_PREBUNDLE_POLICIES = {
       "/node_modules/openai/",
       "/node_modules/react/",
       "/node_modules/react-dom/",
+      "/node_modules/sharp/",
     ],
     label: "daemon sidecar",
   },

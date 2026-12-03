@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ToolPackConfig } from "@/config/index.js";
 import { INTERNAL_PACKAGES } from "@/win/constants.js";
+import { WIN_PREBUNDLE_POLICIES, WIN_PREBUNDLE_RUNTIME_DEPENDENCIES } from "@/win/prebundle.js";
 import { createWinPackagedAppCacheKey, createWorkspaceTarballsCacheKey } from "@/win/app.js";
 import type { PackedTarballInfo } from "@/win/types.js";
 
@@ -181,6 +182,19 @@ describe("createWinPackagedAppCacheKey", () => {
         "hyperframes": "0.8.1",
         "sharp": "0.35.4",
       })).resolves.not.toBe(baseline);
+      await expect(createWinPackagedAppCacheKey(
+        config,
+        "tarballs-a",
+        packedTarballs,
+        WIN_PREBUNDLE_RUNTIME_DEPENDENCIES,
+        {
+          ...WIN_PREBUNDLE_POLICIES,
+          daemonSidecar: {
+            ...WIN_PREBUNDLE_POLICIES.daemonSidecar,
+            externals: ["sharp"],
+          },
+        },
+      )).resolves.not.toBe(baseline);
       await expect(createWinPackagedAppCacheKey(
         createConfig(root, "server"),
         "tarballs-a",
