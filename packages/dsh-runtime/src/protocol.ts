@@ -4,6 +4,8 @@ export const CAPABILITIES = {
   session_resume: true,
   session_cancel: true,
   structured_events: true,
+  model_profiles: true,
+  assistant_stream: true,
 } as const;
 
 export type ModelCatalogEntry = {

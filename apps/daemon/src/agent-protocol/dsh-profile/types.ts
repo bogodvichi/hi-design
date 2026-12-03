@@ -12,6 +12,8 @@ export type DshProfileCapabilities = {
   session_resume: true;
   session_cancel: true;
   structured_events: true;
+  model_profiles?: boolean;
+  assistant_stream?: boolean;
 };
 
 export type DshProfileModelSelection = {

@@ -19,11 +19,11 @@ import type { ProjectMetadata } from '@open-design/contracts';
 //   3. Write files to the local pull directory based on the manifest.
 
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { createReadStream, lstatSync, mkdirSync, renameSync } from 'node:fs';
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import type { HdwCloudClient, HdwManifest, HdwManifestEntry } from '../integrations/hdw-cloud.js';
-import type { PrepareProjectPublicationFiles, ResourcePublishAdapter } from './publish-scheduler.js';
+import type { PrepareProjectPublicationFiles, PublishedResourceVersion, ResourcePublishAdapter } from './publish-scheduler.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
 import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
 import { IGNORED_PROJECT_DIR_NAMES } from '../project-ignored-dirs.js';
@@ -31,6 +31,7 @@ import {
   isConfirmedVueProjectMetadata,
 } from '../projects/vue-artifact.js';
 import { isAllowedTransferPath } from './vue-project-transfer.js';
+import type { TeamResourceVersionStore } from './team-resource-version-store.js';
 import { ConcurrencyGate } from './concurrency-gate.js';
 
 const PUBLISHED_REF = 'published';
@@ -117,6 +118,41 @@ async function collectManifestEntries(
   return out;
 }
 
+const OWNER_CONTENT = 'owner-project-content';
+
+type OwnerContent = PublishedResourceVersion & {
+  files: Record<string, string>;
+};
+
+function contentDigests(entries: HdwManifestEntry[]): Record<string, string> {
+  return Object.fromEntries(entries.map(entry => [entry.path, entry.digest]));
+}
+
+function sameContent(left: Record<string, string>, right: Record<string, string>): boolean {
+  return Object.keys(left).length === Object.keys(right).length
+    && Object.entries(left).every(([path, digest]) => Object.hasOwn(right, path) && right[path] === digest);
+}
+
+function canTransferOwnerFile(path: string, metadata: unknown): boolean {
+  return !path.includes('\\') && isAllowedTransferPath(path, metadata)
+    && !path.endsWith('.artifact.json')
+    && path.split('/').every(part => !part.startsWith('.') && !shouldSkipEntry(part, false));
+}
+
+/** Check every existing component before creating any destination directories. */
+function assertRegularOwnerDestination(root: string, relative: string): void {
+  const components = relative.split('/');
+  let target = root;
+  for (const [index, component] of components.entries()) {
+    target = join(target, component);
+    const entry = lstatSync(target, { throwIfNoEntry: false });
+    if (!entry) return;
+    if (index === components.length - 1 ? !entry.isFile() : !entry.isDirectory()) {
+      throw new Error('owner content destination contains an unsupported entry');
+    }
+  }
+}
+
 export interface HdwHttpResourceAdapterOptions {
   /** The project's source directory to publish (managed-project root). */
   resolveProjectDir: (projectId: string) => string | Promise<string>;
@@ -142,6 +178,7 @@ export interface HdwHttpResourceAdapterOptions {
   ) => boolean | Promise<boolean>;
   /** The hdw cloud client. */
   client: HdwCloudClient;
+  ownerContentVersions?: TeamResourceVersionStore;
 }
 
 export function createHdwHttpResourceAdapter(
@@ -159,6 +196,24 @@ export function createHdwHttpResourceAdapter(
     return resourceIdFor(projectId, principal);
   }
 
+  const ownerVersions = options.ownerContentVersions;
+  const ownerContentKey = (projectId: string, resourceId: string, principal: ResourceHubPrincipal) =>
+    JSON.stringify([projectId, resourceId, principal.memberId]);
+
+  function readOwnerContent(workspaceId: string, key: string): OwnerContent | null {
+    const stored = ownerVersions?.get(workspaceId, OWNER_CONTENT, key);
+    return stored ? JSON.parse(stored) as OwnerContent : null;
+  }
+
+  async function recordOwnerContent(
+    workspaceId: string,
+    key: string,
+    result: PublishedResourceVersion,
+    files: Record<string, string>,
+  ): Promise<void> {
+    await ownerVersions?.set(workspaceId, OWNER_CONTENT, key, JSON.stringify({ ...result, files }));
+  }
+
   async function gated<T>(
     principal: ResourceHubPrincipal | null | undefined,
     fn: () => Promise<T>,
@@ -168,7 +223,7 @@ export function createHdwHttpResourceAdapter(
   }
 
   return {
-   async publish({ projectId, principal, resourceScope, metadata: metadataOverride }) {
+   async publish({ projectId, principal, reason, resourceScope, metadata: metadataOverride }) {
       return gated(principal, async () => {
        const describedMetadata = await options.describeProject?.(projectId);
        const moves = kind === PROJECT_KIND ? (describedMetadata?.metadata as ProjectMetadata | undefined)?.overviewFileMoves : undefined;
@@ -185,6 +240,17 @@ export function createHdwHttpResourceAdapter(
        const resourceId = await resolveResourceId(projectId, principal);
        const workspaceId = principal!.teamId;
        const entries = await collectManifestEntries(dir, '', [], Boolean(prepared));
+       const ownerKey = kind === PROJECT_KIND && !prepared && ownerVersions
+         ? ownerContentKey(projectId, resourceId, principal!)
+         : null;
+       const files = ownerKey ? contentDigests(entries) : null;
+       if (ownerKey && files && reason === 'file-change') {
+         const baseline = readOwnerContent(workspaceId, ownerKey);
+         if (baseline && sameContent(files, baseline.files)) {
+           const { version, versionId } = baseline;
+           return { resourceId, version, ...(versionId ? { versionId } : {}) };
+         }
+       }
        const manifest: HdwManifest = { entries, ...(moves?.length ? { overviewFileMoves: moves } : {}) };
        const metadata = {
          ...(describedMetadata ?? {}),
@@ -231,11 +297,16 @@ export function createHdwHttpResourceAdapter(
         }
 
         await prepared?.check();
-        return {
+        const published = {
           resourceId,
-         version: result.version,
+          version: result.version,
           ...(result.versionId ? { versionId: result.versionId } : {}),
         };
+        if (ownerKey && files) {
+          // The head is already committed even when local bookkeeping fails.
+          await recordOwnerContent(workspaceId, ownerKey, published, files).catch(() => {});
+        }
+        return published;
        } finally { await prepared?.dispose(); }
       }, null);
     },
@@ -296,6 +367,88 @@ export function createHdwHttpResourceAdapter(
          version: result.version,
           ...(result.versionId ? { versionId: result.versionId } : {}),
         };
+      }, null);
+    },
+
+    async pullOwned({ projectId, principal, metadata, canApply }) {
+      if (!ownerVersions || kind !== PROJECT_KIND || !principal || !canApply()) return null;
+      return gated(principal, async () => {
+        const workspaceId = principal.teamId;
+        const record = await options.client.getTeamProject(workspaceId, projectId);
+        if (!record || record.ownerMemberId !== principal.memberId) return null;
+        const resourceId = record.resourceId;
+        const key = ownerContentKey(projectId, resourceId, principal);
+        const baseline = readOwnerContent(workspaceId, key);
+        if (baseline) {
+          const head = await options.client.getPublishedHead(workspaceId, resourceId, PUBLISHED_REF);
+          if (!head) return null;
+          if (head.version === baseline.version) {
+            return { resourceId, ...head, filesChanged: false };
+          }
+          if (head.version < baseline.version) return null;
+        }
+        const result = await options.client.pullResource(workspaceId, resourceId, PUBLISHED_REF);
+        if (!result || (baseline && result.version <= baseline.version)) return null;
+        const dir = await resolvePullDir(projectId, metadata);
+        const localEntries = await collectManifestEntries(dir);
+        const local = contentDigests(localEntries);
+        const entries = result.manifest.entries.filter(entry => canTransferOwnerFile(entry.path, metadata));
+        const incoming = contentDigests(entries);
+        if (baseline) {
+          // Accept incoming files already landed by an interrupted application.
+          // Any other change, including a local deletion, belongs to the user.
+          if (Object.keys(baseline.files).some(path => !Object.hasOwn(local, path))
+            || Object.entries(local).some(([path, digest]) =>
+              baseline.files[path] !== digest && incoming[path] !== digest)) return null;
+        } else {
+          // An older client never recorded a baseline. Only replace bytes the
+          // hub already knows, and leave locally added files alone.
+          for (const entry of localEntries) {
+            if (!Object.hasOwn(incoming, entry.path)) return null;
+            if (incoming[entry.path] === entry.digest) continue;
+            const previous = await options.client.downloadBlob(workspaceId, entry.digest).catch(() => null);
+            if (!previous || createHash('sha256').update(previous).digest('hex') !== entry.digest) {
+              return null;
+            }
+          }
+        }
+        const changed = entries.filter(entry => local[entry.path] !== entry.digest);
+        const published = { resourceId, version: result.version, versionId: result.versionId };
+        if (!canApply()) return null;
+        if (changed.length === 0) {
+          await recordOwnerContent(workspaceId, key, published, local);
+          return { ...published, filesChanged: false };
+        }
+
+        // Fetch everything before touching the working copy. Atomic per-file
+        // replacements keep readers from ever seeing a partial HTML file.
+        const stage = await mkdtemp(join(dir, '.od-owner-sync-'));
+        try {
+          for (const [index, entry] of changed.entries()) {
+            const bytes = await options.client.downloadBlob(workspaceId, entry.digest);
+            if (createHash('sha256').update(bytes).digest('hex') !== entry.digest) {
+              throw new Error('published project blob digest does not match its manifest');
+            }
+            await writeFile(join(stage, String(index)), bytes, { mode: entry.mode ?? 0o644 });
+          }
+          const latestOwner = await options.client.getTeamProject(workspaceId, projectId);
+          if (latestOwner?.ownerMemberId !== principal.memberId || latestOwner.resourceId !== resourceId) {
+            return null;
+          }
+          if (!sameContent(local, contentDigests(await collectManifestEntries(dir))) || !canApply()) {
+            return null;
+          }
+          for (const entry of changed) assertRegularOwnerDestination(dir, entry.path);
+          for (const [index, entry] of changed.entries()) {
+            const target = join(dir, entry.path);
+            mkdirSync(dirname(target), { recursive: true });
+            renameSync(join(stage, String(index)), target);
+          }
+          await recordOwnerContent(workspaceId, key, published, { ...local, ...incoming });
+          return { ...published, filesChanged: true };
+        } finally {
+          await rm(stage, { recursive: true, force: true });
+        }
       }, null);
     },
 

@@ -15,8 +15,9 @@
 
 import { useSyncExternalStore } from 'react';
 
-/** projectId -> authoritative cover digest; `null` means "no cover". */
-const coverDigests = new Map<string, string | null>();
+export type LocalCoverSource = 'save' | 'local-read';
+
+const coverDigests = new Map<string, { digest: string | null; source: LocalCoverSource }>();
 /** Per-project bump used to cache-bust local cover URLs without a digest. */
 const coverVersions = new Map<string, number>();
 const subscribers = new Set<() => void>();
@@ -26,11 +27,23 @@ let revision = 0;
 export function publishProjectCoverDigest(
   projectId: string,
   coverDigest: string | null,
+  source: LocalCoverSource = 'save',
 ): void {
   if (!projectId) return;
-  if (coverDigests.has(projectId) && coverDigests.get(projectId) === coverDigest) return;
-  coverDigests.set(projectId, coverDigest);
+  const current = coverDigests.get(projectId);
+  if (current?.source === 'save' && source === 'local-read') return;
+  if (current?.digest === coverDigest && current.source === source) return;
+  coverDigests.set(projectId, { digest: coverDigest, source });
   coverVersions.set(projectId, (coverVersions.get(projectId) ?? 0) + 1);
+  revision += 1;
+  for (const listener of subscribers) listener();
+}
+
+/** Once a newer catalog cover arrives, use it for team cards. */
+export function acknowledgeTeamProjectCover(projectId: string): void {
+  const current = coverDigests.get(projectId);
+  if (current?.source !== 'save') return;
+  coverDigests.set(projectId, { ...current, source: 'local-read' });
   revision += 1;
   for (const listener of subscribers) listener();
 }
@@ -52,9 +65,8 @@ export function projectCoverDigestFor(
   projectId: string,
   rowDigest: string | null | undefined,
 ): string | null {
-  return coverDigests.has(projectId)
-    ? coverDigests.get(projectId)!
-    : (rowDigest ?? null);
+  const override = coverDigests.get(projectId);
+  return override ? override.digest : (rowDigest ?? null);
 }
 
 export function projectCoverVersionFor(projectId: string): number {
@@ -97,25 +109,22 @@ export function sharedProjectCoverUrl(
  *
  * A digest produced by a local edit (or by the local project read) is the
  * daemon's SHA-256 of `.cover.png`. HDW assigns its own blob digest when the
- * cover is synced, and that sync is asynchronous, so feeding the local digest
- * into the HDW path would 404. An edited card therefore reads the PNG that was
- * just written from the local daemon; every other card keeps its original URL.
+ * cover is synced. An edited card reads the PNG just written by the local
+ * daemon until the catalog supplies its updated cover. A digest read from
+ * local storage or task details can be older than the catalog cover.
  */
 export function projectCardCoverUrl(
   projectId: string | null | undefined,
   rowDigest: string | null | undefined,
   isPersonal: boolean,
 ): string | null {
-  // Without a digest the card keeps its original iframe/entry-file/glyph
-  // fallback; inventing a cover URL here would short-circuit that path.
-  const digest = projectId
-    ? projectCoverDigestFor(projectId, rowDigest)
-    : (rowDigest ?? null);
-  if (!digest) return null;
-  if (projectId && (isPersonal || hasProjectCoverOverride(projectId))) {
-    return localProjectCoverUrl(projectId, rowDigest);
+  const local = projectId ? coverDigests.get(projectId) : undefined;
+  if (projectId && (isPersonal || local?.source === 'save')) {
+    return projectCoverDigestFor(projectId, rowDigest)
+      ? localProjectCoverUrl(projectId, rowDigest)
+      : null;
   }
-  return sharedProjectCoverUrl(projectId, rowDigest);
+  return sharedProjectCoverUrl(null, rowDigest);
 }
 
 /** Test-only: clear the in-memory overrides between cases. */

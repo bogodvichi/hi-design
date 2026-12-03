@@ -26,6 +26,8 @@ describe('@open-design/dsh-runtime protocol', () => {
         session_resume: true,
         session_cancel: true,
         structured_events: true,
+        model_profiles: true,
+        assistant_stream: true,
       },
     });
   });
@@ -279,6 +281,39 @@ describe('@open-design/dsh-runtime protocol', () => {
         resume_rejected: false,
       },
     ]);
+  });
+
+  test('forwards Harness 0.2 live chunks for the active session and includes its reply in the result', async () => {
+    const session = { id: 'session-1', seq: 0 };
+    const listeners = new Map<string, (...args: any[]) => void>();
+    const agent = {
+      session,
+      whenIdle: async () => {},
+      followup: async () => {
+        const stream = listeners.get('agent/assistant-stream')!;
+        const frame = { type: 'chunk', chunk: { type: 'text-delta', text: 'ok' } };
+        stream({ agent: { session: { id: 'other' } }, frame });
+        stream({ agent: { session }, frame });
+        listeners.get('session/event')!(session, { seq: 1, type: 'turn/end', data: { reason: { kind: 'completed' } } });
+      },
+    };
+    const ctx = {
+      agents: { resume: async () => ({ agent, dispose: async () => {} }) },
+      on: (name: string, listener: (...args: any[]) => void) => {
+        listeners.set(name, listener);
+        return () => listeners.delete(name);
+      },
+      sessions: { flush: async () => {} },
+    };
+    const chunks: string[] = [];
+    await internals.execute(ctx as never, {
+      v: 1, type: 'execute', request_id: 'smoke', resume_session_id: session.id,
+      model: { provider: 'test', id: 'test' }, cwd: '/project', prompt: 'Reply ok', mcp_servers: [],
+    }, { write: (chunk) => chunks.push(chunk) }, () => {}, new AbortController().signal);
+    const frames = chunks.map((chunk) => JSON.parse(chunk));
+    assert.deepEqual(frames.filter(frame => frame.type === 'text').map(frame => frame.content), ['ok']);
+    assert.equal(frames.at(-1)?.output, 'ok');
+    assert.equal(listeners.size, 0);
   });
 
   test('cancellation remains authoritative while the active turn is being flushed', async () => {

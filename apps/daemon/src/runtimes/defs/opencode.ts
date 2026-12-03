@@ -1,4 +1,6 @@
 import { DEFAULT_MODEL_OPTION } from './shared.js';
+import { agentCapabilities } from '../capabilities.js';
+import { execAgentFile } from '../invocation.js';
 import {
   OPENCODE_PERMISSION_CAPABILITY,
   appendOpenCodePermissionBypass,
@@ -6,7 +8,7 @@ import {
   appendOpenCodeWorkspaceDir,
 } from '../opencode-permissions.js';
 import { getRememberedLiveModels } from '../models.js';
-import type { RuntimeAgentDef, RuntimeModelOption } from '../types.js';
+import type { RuntimeAgentDef, RuntimeEnv, RuntimeModelOption } from '../types.js';
 import { parseModelTokenLimit } from '../model-token-limits.js';
 
 const OPENCODE_VARIANT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
@@ -112,24 +114,39 @@ function supportsOpenCodeVariant(
   return Boolean(live?.reasoningOptions?.some((option) => option.id === variant));
 }
 
+async function fetchOpenCodeModels(bin: string, env: RuntimeEnv) {
+  const options = { env, timeout: 15_000, maxBuffer: 8 * 1024 * 1024 };
+  try {
+    const { stdout } = await execAgentFile(bin, ['models', '--verbose'], options);
+    return parseOpenCodeModels(String(stdout));
+  } catch {
+    // V2 removed --verbose. Its standalone mode loads this invocation's
+    // provider config and credentials even when a background service is up.
+    const { stdout } = await execAgentFile(bin, ['models', '--standalone'], options);
+    return parseOpenCodeModels(String(stdout));
+  }
+}
+
 export const opencodeAgentDef = {
     id: 'opencode',
     name: 'OpenCode',
     bin: 'opencode-cli',
     fallbackBins: ['opencode'],
     versionArgs: ['--version'],
+    versionProbeTimeoutMs: 10_000,
     ...OPENCODE_PERMISSION_CAPABILITY,
+    capabilityFlags: {
+      ...OPENCODE_PERMISSION_CAPABILITY.capabilityFlags,
+      '--standalone': 'standalone',
+      '--auto': 'autoPermissions',
+    },
     // `opencode models` prints `provider/model` per line. Real-world
     // `opencode models` calls can take >8s (network round-trip to the
     // provider registry), so the previous 8s budget timed out and fell back
     // to the hardcoded `fallbackModels`, hiding the user's actual catalog.
     // 15s matches the listModels budget the rest of the agent defs use
     // (devin, hermes, kiro, kilo, kimi, trae-cli, vibe, reasonix).
-    listModels: {
-      args: ['models', '--verbose'],
-      parse: parseOpenCodeModels,
-      timeoutMs: 15_000,
-    },
+    fetchModels: fetchOpenCodeModels,
     fallbackModels: OPENCODE_FALLBACK_MODELS,
     // OpenCode 1.18.x exposes provider/model-specific variants. Detection
     // reads the exact live variant keys from `models --verbose`. The fallback
@@ -148,8 +165,14 @@ export const opencodeAgentDef = {
         '--format',
         'json',
       ];
-      appendOpenCodePermissionBypass(args, 'opencode');
-      appendOpenCodeWorkspaceDir(args, runtimeContext.cwd);
+      const caps = runtimeContext.capabilities ?? agentCapabilities.get('opencode');
+      if (caps?.standalone) {
+        args.push('--standalone');
+        if (caps.autoPermissions) args.push('--auto');
+      } else {
+        appendOpenCodePermissionBypass(args, 'opencode', caps);
+        appendOpenCodeWorkspaceDir(args, runtimeContext.cwd);
+      }
       // Capture-style resume: OpenCode mints its own session id (reported on
       // the stream as `sessionID`, e.g. `ses_...`). On a follow-up turn the
       // daemon continues that session with `-s <id>` instead of re-sending the
@@ -158,10 +181,12 @@ export const opencodeAgentDef = {
       // and we capture the one OpenCode generated), mirroring codex.
       appendOpenCodeResumeSession(args, runtimeContext.resumeSessionId);
       if (options.model && options.model !== 'default') {
-        args.push('-m', options.model);
-      }
-      if (supportsOpenCodeVariant(options.model, options.reasoning)) {
-        args.push('--variant', options.reasoning);
+        const knownVariant = supportsOpenCodeVariant(options.model, options.reasoning)
+          ? options.reasoning : null;
+        const model = caps?.standalone && knownVariant
+          ? `${options.model}#${knownVariant}` : options.model;
+        args.push('-m', model);
+        if (!caps?.standalone && knownVariant) args.push('--variant', knownVariant);
       }
       return args;
     },

@@ -129,9 +129,30 @@ describe('targeted project cover refresh', () => {
     // Home's digest sync can transiently write the pre-upload value back.
     seedRecent('project-1', 'digest-old');
 
+    updateRecentlyOpenedProjectCover('project-1', 'digest-old', 'local-read');
     republishRecentlyOpenedProjectCover('project-1');
     expect(projectCoverDigestFor('project-1', 'digest-old')).toBe('digest-new');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('uses the published team cover after opening and returning from a task with an old local PNG', () => {
+    seedRecent('project-1', 'local-old');
+    updateRecentlyOpenedProjectCover('project-1', 'local-old', 'local-read');
+    republishRecentlyOpenedProjectCover('project-1');
+
+    expect(projectCardCoverUrl('project-1', 'cloud-new', false))
+      .toBe('/api/hdw/api/community/cover/cloud-new');
+    expect(projectCardCoverUrl('project-1', 'local-earlier', true))
+      .toContain('digest=local-old');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not use a persisted cover digest as proof of a local save', () => {
+    seedRecent('project-1', 'local-old');
+    republishRecentlyOpenedProjectCover('project-1');
+
+    expect(projectCardCoverUrl('project-1', 'cloud-new', false))
+      .toBe('/api/hdw/api/community/cover/cloud-new');
   });
 
   it('does not invent a digest when none was saved', () => {

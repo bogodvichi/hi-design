@@ -360,7 +360,7 @@ export function registerChatRoutes(app: Express, ctx: RegisterChatRoutesDeps) {
             def && typeof requestedModel === 'string'
               ? isKnownModel(def, requestedModel)
                 ? requestedModel
-                : sanitizeCustomModel(requestedModel)
+                : sanitizeCustomModel(requestedModel, def.id)
               : undefined;
           if (def && typeof body.model === 'string' && body.model.trim() && !safeModel) {
             return res.json({

@@ -97,4 +97,20 @@ describe('Toast', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open file' }));
     expect(onAction).toHaveBeenCalledTimes(1);
   });
+
+  it('renders an icon-only action inline with the message', () => {
+    const { container } = render(
+      <Toast
+        message="The task list could not be updated."
+        actionLabel="Retry updating tasks"
+        actionIcon="refresh"
+        onAction={() => {}}
+      />,
+    );
+    const action = screen.getByRole('button', { name: 'Retry updating tasks' });
+    expect(action.textContent).toBe('');
+    expect(action.querySelector('svg')).not.toBeNull();
+    expect(action.closest('.od-toast-body')).not.toBeNull();
+    expect(container.querySelector('.od-toast-message + .od-toast-action')).toBe(action);
+  });
 });

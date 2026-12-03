@@ -22,9 +22,10 @@ for (const overview of [false, true]) {
         });
       }
     }, overview);
-    const [shellTemplate, dialogCss, sidebarCss, tooltipCss, toastCss] = await Promise.all([
+    const [shellTemplate, loginCss, primaryCss, sidebarCss, tooltipCss, toastCss] = await Promise.all([
       readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8'),
-      readFile(new URL('../../packages/components/src/dialog-chrome.css', import.meta.url), 'utf8'),
+      readFile(new URL('../../packages/components/src/login-card.css', import.meta.url), 'utf8'),
+      readFile(new URL('../../packages/components/src/primary-button.css', import.meta.url), 'utf8'),
       readFile(new URL('../../packages/components/src/preview-page-sidebar.css', import.meta.url), 'utf8'),
       readFile(new URL('../../packages/components/src/tooltip.css', import.meta.url), 'utf8'),
       readFile(new URL('../../packages/components/src/operation-toast.css', import.meta.url), 'utf8'),
@@ -34,7 +35,9 @@ for (const overview of [false, true]) {
     const review = share + '/review' + (overview ? '?reference=reference' : '');
     const scriptJson = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
     const member = { id: 'reviewer', displayName: 'Alice', isGuest: false };
-    const guest = { id: 'guest', displayName: '体验访客', isGuest: true };
+    let guest = { id: 'guest', displayName: '体验访客', isGuest: true };
+    let lastGuestName: string | null = null;
+    const renamedGuest = '修改后的游客';
     let actor: typeof member | null = null;
     let autoDesktopAvailable = true;
     let reviewReadOnly = false;
@@ -56,7 +59,7 @@ for (const overview of [false, true]) {
       .replace('<!-- PREVIEW_NAV_OPEN -->', () => previewNavigation.openButton)
       .replace('<!-- PREVIEW_NAV_SIDEBAR -->', () => previewNavigation.sidebar)
       .replace('/* PREVIEW_NAV_SCRIPT */', () => previewNavigation.script)
-      .replace('/*PREVIEW_DIALOG_STYLES*/', () => dialogCss)
+      .replace('/*PREVIEW_LOGIN_STYLES*/', () => loginCss + '\n' + primaryCss)
       .replace('/*PREVIEW_TOOLTIP_STYLES*/', () => tooltipCss)
       .replace('/*PREVIEW_TOAST_STYLES*/', () => toastCss)
       .replace('/*LIVE_REVIEW*/false', 'true')
@@ -120,7 +123,9 @@ for (const overview of [false, true]) {
             comments.push({ ...comments[0]!, id: 'new', filePath, selector, elementId, position, note });
             await route.fulfill({ json: { id: 'new', seq: 3 } });
           } else if (operation.action === 'guest') {
-            expect(operation).toMatchObject({ nickname: '体验访客' });
+            expect(operation).toMatchObject({ nickname: lastGuestName ? renamedGuest : '体验访客' });
+            lastGuestName = operation.nickname;
+            guest = { ...guest, displayName: operation.nickname };
             actor = guest;
             autoDesktopAvailable = false;
             await route.fulfill({ json: { ok: true } });
@@ -154,7 +159,7 @@ for (const overview of [false, true]) {
         } else {
           await route.fulfill({ json: {
             comments: comments.map(comment => ({ ...comment, canChangeStatus: actor === member && !comment.parentId })),
-            actor, reviewReadOnly, guestAvailable: !reviewReadOnly, accountLoginAvailable: !reviewReadOnly,
+            actor, guestDisplayName: lastGuestName, reviewReadOnly, guestAvailable: !reviewReadOnly, accountLoginAvailable: !reviewReadOnly,
             desktopLoginAvailable: !reviewReadOnly, autoDesktopLoginAvailable: autoDesktopAvailable && !reviewReadOnly,
           } });
         }
@@ -189,9 +194,9 @@ for (const overview of [false, true]) {
       ]);
     };
     expect(await actions.locator(':scope > *').evaluateAll(elements => elements.map(element =>
-      element.getAttribute('aria-label') ?? element.getAttribute('role'),
-    ))).toEqual(['打开评论', '分享', 'separator', '全屏']);
-    await expect(actions.getByRole('separator')).toBeVisible();
+      element.getAttribute('aria-label') ?? element.getAttribute('role') ?? element.id,
+    ))).toEqual(['打开评论', '分享', 'separator', '全屏', 'separator', 'previewAccountArea']);
+    await expect(actions.getByRole('separator')).toHaveCount(2);
     await assertTip(openComments, '打开评论');
     const shareAction = actions.getByRole('button', { name: '分享', exact: true });
     await assertTip(shareAction, '分享');
@@ -230,11 +235,15 @@ for (const overview of [false, true]) {
       await card.hover();
       await card.getByRole('button', { name: '解决' }).click();
       await expect(page.getByRole('dialog', { name: 'HiDesign 登录' })).toBeVisible();
-      await expect(identity.getByRole('textbox', { name: 'HiDesign 账号' })).toBeFocused();
-      await identity.getByRole('button', { name: '关闭登录弹窗' }).click();
+      await expect(identity.getByRole('textbox', { name: '用户名', exact: true })).toBeFocused();
+      const closeLogin = identity.getByRole('button', { name: '关闭登录弹窗' });
+      await expect(closeLogin).toHaveCSS('width', '36px');
+      await expect(closeLogin).toHaveCSS('height', '36px');
+      await expect(closeLogin.locator('svg')).toHaveCSS('width', '18px');
+      await closeLogin.click();
       await expect(identity).toBeHidden();
     } else {
-      await expect(panel.getByRole('button', { name: 'Alice', exact: true })).toBeVisible();
+      await expect(actions.getByRole('button', { name: 'Alice', exact: true })).toBeVisible();
     }
     const sortAndFilter = panel.getByRole('button', { name: '排序与筛选' });
     await sortAndFilter.click();
@@ -277,10 +286,9 @@ for (const overview of [false, true]) {
     await popover.getByRole('button', { name: '回复' }).click();
     if (!overview) {
       await expect(page.getByRole('dialog', { name: 'HiDesign 登录' })).toBeVisible();
-      await expect(identity.getByRole('textbox', { name: '用户名', exact: true })).toBeHidden();
-      await identity.getByRole('button', { name: '游客登录', exact: true }).click();
+      await identity.getByRole('button', { name: '通过游客登录', exact: true }).click();
       await expect(page.getByRole('dialog', { name: '游客登录' })).toBeVisible();
-      const nickname = identity.getByRole('textbox', { name: '用户名' });
+      const nickname = identity.getByRole('textbox', { name: '游客用户名' });
       await expect(nickname).toBeFocused();
       await nickname.press('Enter');
       await expect(identity.getByText('请输入用户名', { exact: true })).toBeVisible();
@@ -338,27 +346,56 @@ for (const overview of [false, true]) {
     }).toBe(true);
 
     if (!overview) {
-      await panel.getByRole('button', { name: guest.displayName, exact: true }).click();
-      await panel.getByRole('button', { name: '切换为 HiDesign 登录' }).click();
+      const guestAccount = actions.getByRole('button', { name: guest.displayName, exact: true });
+      const switchToAccount = actions.getByRole('menuitem', { name: '使用 Hi Design 登录' });
+      await guestAccount.click();
+      await expect(actions.getByRole('menu', { name: '登录选项' })).toHaveCSS('background-color', 'rgb(53, 53, 53)');
+      await switchToAccount.press('Escape');
+      await expect(guestAccount).toBeFocused();
+      await expect(switchToAccount).toBeHidden();
+      await guestAccount.click();
+      await switchToAccount.click();
       await expect(page.getByRole('dialog', { name: 'HiDesign 登录' })).toBeVisible();
-      await expect(identity.getByRole('button', { name: '游客登录' })).toBeHidden();
-      await identity.getByRole('textbox', { name: 'HiDesign 账号' }).fill('alice');
-      await identity.getByLabel('密码', { exact: true }).fill('fixture-password');
+      await page.setViewportSize({ width: 500, height: 365 });
+      const guestOption = identity.getByRole('button', { name: '通过游客登录' });
+      await expect(guestOption).toBeInViewport({ ratio: 1 });
+      await guestOption.click();
+      const nickname = identity.getByRole('textbox', { name: '游客用户名' });
+      await expect(nickname).toHaveValue(guest.displayName);
+      await nickname.fill(renamedGuest);
+      await identity.getByRole('button', { name: '登录', exact: true }).click();
+      await expect(identity).toBeHidden();
+      const renamedAccount = actions.getByRole('button', { name: renamedGuest, exact: true });
+      await expect(renamedAccount).toBeVisible();
+
+      await page.setViewportSize({ width: 500, height: 740 });
+      await renamedAccount.click();
+      await switchToAccount.click();
+      const desktopLogin = identity.getByRole('button', { name: '使用已登录的 HiDesign 客户端' });
+      await expect(desktopLogin).toBeHidden();
+      await identity.getByRole('textbox', { name: '用户名', exact: true }).fill('alice');
+      const password = identity.getByLabel('密码', { exact: true });
+      await password.fill('fixture-password');
+      await identity.getByRole('button', { name: '显示密码' }).click();
+      await expect(password).toHaveAttribute('type', 'text');
+      await identity.getByRole('button', { name: '隐藏密码' }).click();
+      await expect(password).toHaveAttribute('type', 'password');
       await identity.getByRole('button', { name: '登录', exact: true }).click();
       await expect(identity.getByText('请检查 HiDesign 账号和密码')).toBeVisible();
       const manualFinish = page.waitForResponse(response => response.url() === review
         && response.request().method() === 'POST' && response.request().postDataJSON().action === 'desktopFinish');
       const pageUrl = page.url();
-      await identity.getByRole('button', { name: '使用已登录的 HiDesign 客户端' }).click();
+      await desktopLogin.click();
       expect((await manualFinish).ok()).toBe(true);
       await expect(page.getByRole('dialog')).toBeHidden();
       await expect(page).toHaveURL(pageUrl);
     }
-    const memberAccount = panel.getByRole('button', { name: member.displayName, exact: true });
+    const memberAccount = actions.getByRole('button', { name: member.displayName, exact: true });
     await memberAccount.click();
-    await panel.getByRole('button', { name: '退出登录' }).click();
-    const signIn = panel.getByRole('button', { name: '登录', exact: true });
+    await actions.getByRole('menuitem', { name: '退出登录' }).click();
+    const signIn = actions.getByRole('button', { name: '登录', exact: true });
     await expect(signIn).toBeEnabled();
+    if (!overview) lastGuestName = null;
     await page.reload();
     await openComments.click();
     await expect(signIn).toBeEnabled();
@@ -376,8 +413,12 @@ for (const overview of [false, true]) {
       await expect(page).toHaveURL(share + '?reference=notes');
       await expect(panel).toBeVisible();
       await memberAccount.click();
-      await expect(panel.getByRole('button', { name: '退出登录' })).toBeVisible();
+      await expect(actions.getByRole('menuitem', { name: '退出登录' })).toBeVisible();
     } else {
+      await signIn.click();
+      await identity.getByRole('button', { name: '通过游客登录' }).click();
+      await expect(identity.getByRole('textbox', { name: '游客用户名' })).toHaveValue(renamedGuest);
+      await identity.getByRole('button', { name: '关闭登录弹窗' }).click();
       reviewReadOnly = true;
       await page.reload();
       await expect(page.getByText('此分享链接仅供查看。请使用当前项目生成的分享链接参与评论。')).toBeVisible();

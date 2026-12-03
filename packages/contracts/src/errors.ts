@@ -141,6 +141,7 @@ export const API_ERROR_CODES = [
   // registered owner unshares the project, so clients must not render it as
   // a "try again later" error.
   'TEAM_PROJECT_OWNER_CONFLICT',
+  'PROJECT_AUTHOR_TARGET_ACCESS_DENIED',
   // A design-system enrichment ("AI Optimize") run was requested while the
   // same conversation already has a non-terminal run. The enrichment turn is
   // a hidden seeded prompt that refines the registered design system in

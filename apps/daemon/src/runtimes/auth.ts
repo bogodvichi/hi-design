@@ -1,5 +1,9 @@
+import { homedir } from 'node:os';
+import path from 'node:path';
+
 import { execAgentFile } from './invocation.js';
-import { readCodexProviderEnvKey } from '../codex-config-normalize.js';
+import { asModelConfig, readModelConfig } from './local-model-config.js';
+import { hasCodexCustomProviderAuth } from '../codex-config-normalize.js';
 import type { RuntimeAgentDef, RuntimeEnv } from './types.js';
 
 export type AgentAuthProbeResult = {
@@ -21,7 +25,7 @@ const CURSOR_AUTH_GUIDANCE =
   'Cursor Agent is not authenticated. Run `cursor-agent login`, then `cursor-agent status`, and retry. For automation, ensure CURSOR_API_KEY is set in the HiDesign process environment.';
 
 const DEEPSEEK_AUTH_GUIDANCE =
-  'DeepSeek TUI is installed but is not authenticated. Add or verify your API key in `~/.deepseek/config.toml` as `api_key = "..."`, or expose DEEPSEEK_API_KEY to the HiDesign daemon process, then retry. If HiDesign is launched outside an interactive shell, shell rc files such as ~/.zshrc may not be loaded.';
+  'CodeWhale is installed but is not authenticated. Add or verify your API key in `~/.deepseek/config.toml` as `api_key = "..."`, or expose DEEPSEEK_API_KEY to the HiDesign daemon process, then retry. If HiDesign is launched outside an interactive shell, shell rc files such as ~/.zshrc may not be loaded.';
 
 const DEEPSEEK_HARNESS_AUTH_GUIDANCE =
   'DeepSeek Harness has no model API key configured. Open a terminal and run `dsh web`, then open Settings → Models and add your DeepSeek API key. Return to HiDesign and retry. For automation, expose DEEPSEEK_API_KEY to the HiDesign process.';
@@ -58,6 +62,9 @@ const REASONIX_AUTH_GUIDANCE =
 
 const CLAUDE_AUTH_GUIDANCE =
   'Claude Code is installed but is not authenticated. Run `claude auth login` or open `claude` and complete login in a terminal, then rescan. If HiDesign was launched outside an interactive shell, your shell rc files (e.g. ~/.zshrc) may not be loaded into its environment.';
+
+const TRAE_AUTH_GUIDANCE =
+  'Open `traecli` to sign in, or run `traecli login --with-trae-pat` after setting TRAECLI_PERSONAL_ACCESS_TOKEN. Check `traecli login status` using the same TRAE_HOME as HiDesign.';
 
 export function cursorAuthGuidance(): string {
   return CURSOR_AUTH_GUIDANCE;
@@ -223,6 +230,10 @@ export function classifyAgentAuthFailure(
   agentId: string,
   text: string,
 ): AgentAuthProbeResult | null {
+  if (agentId === 'trae-cli') {
+    if (!/not (?:authenticated|logged[ _-]?in)|authentication required|unauthorized|please (?:sign|log)[ _-]?in|未登录|请先登录/iu.test(text)) return null;
+    return { status: 'missing', message: TRAE_AUTH_GUIDANCE };
+  }
   if (agentId === 'claude') {
     if (!isClaudeAuthFailureText(text)) return null;
     return {
@@ -378,6 +389,7 @@ const TAILORED_AUTH_AGENTS = new Set([
   'deepseek-harness',
   'antigravity',
   'reasonix',
+  'trae-cli',
 ]);
 
 function hasNonEmptyEnv(env: RuntimeEnv, keys: string[]): boolean {
@@ -390,7 +402,18 @@ function hasNonEmptyEnv(env: RuntimeEnv, keys: string[]): boolean {
 const CLAUDE_ENTERPRISE_PROVIDER_FLAGS = [
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
 ] as const;
+
+async function hasClaudeUserSettingsAuth(env: RuntimeEnv): Promise<boolean> {
+  const configDir = env.CLAUDE_CONFIG_DIR?.trim() || path.join(homedir(), '.claude');
+  const settings = await readModelConfig(path.join(configDir, 'settings.json'));
+  const configuredEnv = asModelConfig(settings?.env);
+  const hasValue = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
+  return hasValue(settings?.apiKeyHelper) ||
+    ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'].some(key => hasValue(configuredEnv?.[key])) ||
+    CLAUDE_ENTERPRISE_PROVIDER_FLAGS.some(key => configuredEnv?.[key] === '1');
+}
 
 // `claude auth status` reports Claude.ai credentials only. An explicitly
 // enabled enterprise provider is therefore the authoritative authentication
@@ -450,16 +473,10 @@ export async function probeAgentAuthStatus(
   const classifierId = probe.classifierAgentId ?? def.id;
   const agentName = def.name || def.id;
   if (hasProbeSatisfyingAuth(classifierId, env)) return { status: 'ok' };
-  // Codex custom providers authenticate via a provider-specific `env_key` (e.g.
-  // AZURE_OPENAI_API_KEY) declared in config.toml, even when `codex login
-  // status` (a ChatGPT/OpenAI-login check) exits non-zero. Honor that key so a
-  // working custom-provider install isn't misreported as missing auth (#4456).
-  if (classifierId === 'codex') {
-    const providerEnvKey = await readCodexProviderEnvKey(env);
-    if (providerEnvKey && hasNonEmptyEnv(env, [providerEnvKey])) {
-      return { status: 'ok' };
-    }
-  }
+  // The smoke request validates credentials supplied by local provider
+  // settings, including endpoints that use no ChatGPT login.
+  if (classifierId === 'codex' && await hasCodexCustomProviderAuth(env)) return { status: 'ok' };
+  if (classifierId === 'claude' && await hasClaudeUserSettingsAuth(env)) return { status: 'ok' };
   try {
     const { stdout, stderr } = await execAgentFile(resolvedBin, probe.args, {
       env,

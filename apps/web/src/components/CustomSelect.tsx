@@ -284,7 +284,9 @@ export function CustomSelect({
         </span>
         <Icon name="chevron-down" size={14} />
       </button>
-      {open ? (portal ? (position ? createPortal(menu, document.body) : null) : menu) : null}
+      {open && (portal ? (
+        position && createPortal(menu, buttonRef.current?.closest('dialog[open]') ?? document.body)
+      ) : menu)}
     </div>
   );
 }

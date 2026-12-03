@@ -91,7 +91,7 @@ const FALLBACK_CLI_TARGETS: CliTarget[] = [
   { id: 'qoder', name: 'Qoder CLI', bin: 'qodercli', available: false },
   { id: 'copilot', name: 'GitHub Copilot CLI', bin: 'copilot', available: false },
   { id: 'grok-build', name: 'Grok Build', bin: 'grok', available: false },
-  { id: 'deepseek', name: 'DeepSeek TUI', bin: 'deepseek', available: false },
+  { id: 'deepseek', name: 'CodeWhale', bin: 'deepseek', available: false },
   { id: 'kimi', name: 'Kimi CLI', bin: 'kimi', available: false },
   { id: 'hermes', name: 'Hermes', bin: 'hermes', available: false },
   { id: 'devin', name: 'Devin for Terminal', bin: 'devin', available: false },

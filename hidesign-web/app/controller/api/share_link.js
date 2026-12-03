@@ -351,8 +351,7 @@ class ShareLinkController extends Controller {
   }
 
   async _livePreview({ files, comments = [], overview, title = '' }) {
-    let html = await readPreviewTemplate(path.join(this.app.baseDir, 'app', 'data', 'preview_template.html'));
-    html = this._replaceTemplateMarker(html, /\/\*LIVE_REVIEW\*\/false/, 'true');
+    let html = await readPreviewTemplate(path.join(this.app.baseDir, 'app', 'data', 'preview_template.html'), { liveReview: true });
     const { makeShareCommentDocument, COMMENT_POINTER_FACTORY } = require('../../utils/share-preview-comments.ts');
     html = this._replaceTemplateMarker(html, /\/\*SHARED_COMMENTS\*\/null/, scriptJson(makeShareCommentDocument()));
     html = this._replaceTemplateMarker(html, /\/\*SHARE_COMMENT_POINTER\*\/null/, COMMENT_POINTER_FACTORY);

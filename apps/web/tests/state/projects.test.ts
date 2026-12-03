@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { zhCN } from '../../src/i18n/locales/zh-CN';
+import { userFacingError } from '../../src/utils/userFacingError';
 import {
   applyPlugin,
   cacheTabsLocally,

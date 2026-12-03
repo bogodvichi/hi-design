@@ -177,6 +177,7 @@ import type { ModelCapabilityTag } from './modelCapabilityTags';
 import { LanguageMenu } from './LanguageMenu';
 import { IntegrationsView, type IntegrationTab } from './IntegrationsView';
 import { InlineModelSwitcher } from './InlineModelSwitcher';
+import { isSameVerifiedCliModel, type WaitForModelCheck } from '../state/model-connections';
 import { type EntrySettingsSection } from './EntrySettingsMenu';
 import { ExtensionsMarketplace } from './PluginsView';
 import type { CreateInput } from '../types';
@@ -401,6 +402,8 @@ interface Props {
  // uses this to show the AMR cloud card in a detecting/skeleton state
  // instead of hiding it during the seconds AMR's probe takes to settle.
  agentsLoading?: boolean;
+ restoredAgents?: AgentInfo[];
+ waitForModelCheck?: WaitForModelCheck;
  // Local credential state is independent from the remote workspace read.
  // During a transient Cloud outage it prevents the rail from presenting a
  // still-signed-in user as signed out.
@@ -544,6 +547,8 @@ export function EntryShell({
  onProviderModelsCacheChange,
  agents,
  agentsLoading = false,
+ restoredAgents,
+ waitForModelCheck,
  amrLoggedIn = null,
  amrSessionState,
  amrAccountPlan = null,
@@ -1451,6 +1456,17 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    if (config.mode === 'daemon' && !config.agentId && agentsLoading) {
      return 'blocked' as const;
    }
+   let runAgents = agents;
+   if (config.mode === 'daemon' && restoredAgents && waitForModelCheck) {
+     const accountGeneration = currentWorkspaceAccountGeneration();
+     const checked = await waitForModelCheck();
+     if (!checked || currentWorkspaceAccountGeneration() !== accountGeneration) return 'blocked' as const;
+     if (!isSameVerifiedCliModel({ config, agents: restoredAgents }, checked)) {
+       notifyToast({ message: t('chat.runError.modelUnavailableMessage'), tone: 'error' });
+       return 'blocked' as const;
+     }
+     runAgents = checked.agents;
+   }
    // HiDesign Cloud pre-run balance gate: hard blocks (empty wallet or
    // signed out) and the soft low-balance reminder both fire BEFORE the
    // project is created, so the dialog appears right here on the home page
@@ -1460,7 +1476,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    let amrGatePrecheckPassed = false;
    if (config.mode === 'daemon' && config.agentId === 'amr') {
      const amrModelId = effectiveAgentModelId(
-       agents.find((agent) => agent.id === 'amr'),
+       runAgents.find((agent) => agent.id === 'amr'),
        config.agentModels?.amr,
      );
      // PRODUCT INVARIANT: Send never starts Workspace identity discovery.
@@ -1702,7 +1718,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    <InlineModelSwitcher
      compact
      config={config}
-     agents={agents}
+     agents={restoredAgents ?? agents}
      providerModelsCache={activeProviderModelsCache}
      onProviderModelsCacheChange={activeSetProviderModelsCache}
      daemonLive={daemonLive}

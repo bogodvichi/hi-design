@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -122,6 +122,7 @@ describe('runtime version policy', () => {
     ['0.1.1-rc.2', undefined],
     // A stable release on a line we support should not read as untested.
     ['0.1.1', undefined],
+    ['0.2.2-rc.5', undefined],
     // Still off the line, still warns. The point is to stop pinning, not to
     // stop checking.
     ['0.2.0-rc.1', 'untested-version'],
@@ -182,5 +183,65 @@ describe('runtime version policy', () => {
       reason: 'runtime-profile-incompatible',
       severity: 'error',
     });
+  });
+
+  it('reads the version of the official package targeted by an npm launcher', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'od-dsh-package-version-'));
+    try {
+      const pkg = path.join(dir, 'node_modules', '@deepseek-ai', 'dsh');
+      mkdirSync(path.join(pkg, 'lib'), { recursive: true });
+      const entry = path.join(pkg, 'lib', 'bin.js');
+      writeFileSync(entry, '');
+      writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+        name: '@deepseek-ai/dsh', bin: { dsh: 'lib/bin.js' }, version: '0.2.2-rc.5',
+      }));
+      const launcher = path.join(dir, 'dsh.cmd');
+      writeFileSync(launcher, '@node "%dp0%/node_modules/@deepseek-ai/dsh/lib/bin.js" %*');
+      const read = deepseekHarnessAgentDef.versionPolicy.readInstalledVersion;
+      expect(await read(launcher)).toBe('0.2.2-rc.5');
+      expect(await read(entry)).toBe('0.2.2-rc.5');
+      writeFileSync(launcher, '@node some-other-cli.js %*');
+      expect(await read(launcher)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('offers a rescan when the installed companion cannot start its probe', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'od-installed-profile-'));
+    try {
+      const detected = await detectAgent({
+        ...versionedDef,
+        compatibilityProbe: {
+          args: ['--probe'], isInstalled: () => true, parse: () => 'unreachable',
+        },
+      }, { DSH_BIN: writeProfileBin(dir, false) });
+      expect(detected.diagnostics?.[0]).toMatchObject({
+        reason: 'runtime-profile-probe-failed', fixActions: [{ kind: 'rescan' }],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers from a transient profile startup failure within the same scan', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'od-recovering-profile-'));
+    try {
+      const bin = writeProfileBin(dir, false);
+      const result = await detectAgent({
+        ...versionedDef,
+        compatibilityProbe: {
+          args: ['--probe'],
+          isInstalled: () => {
+            writeProfileBin(dir, true);
+            return true;
+          },
+          parse: (stdout) => JSON.parse(stdout).plugin_version,
+        },
+      }, { DSH_BIN: bin });
+      expect(result.available).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

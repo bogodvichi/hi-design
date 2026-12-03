@@ -5,7 +5,7 @@ import type {
   SaveModelConnectionRequest,
   ModelConnectionHealthResponse,
 } from '@open-design/contracts';
-import { defaultAgentModelId } from '../components/agentModelSelection';
+import { defaultAgentModelId, effectiveAgentModelId } from '../components/agentModelSelection';
 import type { AgentInfo, AppConfig } from '../types';
 import { isVisibleLocalCliAgent } from '../utils/visibleAgents';
 import { KNOWN_PROVIDERS } from './config';
@@ -237,6 +237,27 @@ export function configWithDefaultCli(config: AppConfig, agents: AgentInfo[]): Ap
       ? { ...config.agentModels, [agent.id]: { ...choice, model } }
       : config.agentModels,
   };
+}
+
+export type ModelCheckResult = { config: AppConfig; agents: AgentInfo[] };
+export type WaitForModelCheck = () => Promise<ModelCheckResult | null>;
+
+export function amrProfileForConfig(config: AppConfig): string | null {
+  const profile = config.agentCliEnv?.amr?.OPEN_DESIGN_AMR_PROFILE;
+  return typeof profile === 'string' && profile ? profile : null;
+}
+
+export function isSameVerifiedCliModel(before: ModelCheckResult, after: ModelCheckResult): boolean {
+  const id = before.config.agentId;
+  if (!id || after.config.mode !== 'daemon' || after.config.agentId !== id) return false;
+  if (amrProfileForConfig(before.config) !== amrProfileForConfig(after.config)) return false;
+  const agent = after.agents.find((candidate) => candidate.id === id);
+  if (!agent?.available || agent.authStatus === 'missing') return false;
+  const previous = before.agents.find((candidate) => candidate.id === id);
+  const model = effectiveAgentModelId(previous, before.config.agentModels?.[id]);
+  if (model !== effectiveAgentModelId(agent, after.config.agentModels?.[id])) return false;
+  return !previous?.models?.some((option) => option.id === model)
+    || agent.models?.some((option) => option.id === model && option.enabled !== false) === true;
 }
 
 export function selectionForConfig(

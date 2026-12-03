@@ -197,6 +197,19 @@ describe('project library capture shortcuts', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('shows the specific message when the design file is already in the library folder', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ items: [] }));
+    vi.mocked(fetch).mockImplementationOnce(async (_url, options) => {
+      const [operation] = batchOperations(options?.body as FormData);
+      return Response.json({ items: [], results: [{ id: operation?.id, ok: false, error: 'DUPLICATE_SOURCE' }] });
+    });
+    render(<I18nProvider initial="zh-CN"><Harness context={workspace()} /></I18nProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: '添加' }));
+    expect((await dialog.findByRole('alert')).textContent).toBe('该文件已被添加到资料库，请勿重复添加');
+  });
+
   it('keeps files after a failed request and retries only the failed items after a partial save', async () => {
     const context = workspace();
     const libraryUrl = workspaceLibraryUrl(context.workspaceId);

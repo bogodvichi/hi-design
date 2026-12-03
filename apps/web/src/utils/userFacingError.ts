@@ -27,6 +27,7 @@ const CODE_KEYS: Record<string, FeedbackKey> = {
   RESOURCE_ACCESS_DENIED: 'feedback.accessDenied',
   WORKSPACE_ACCESS_DENIED: 'feedback.accessDenied',
   WORKSPACE_PROJECT_PERMISSION_DENIED: 'feedback.accessDenied',
+  PROJECT_AUTHOR_TARGET_ACCESS_DENIED: 'feedback.projectAuthorTargetAccessDenied',
   PROJECT_ACCESS_DENIED: 'feedback.accessDenied',
   NOT_RESOURCE_OWNER: 'feedback.operationDenied',
   DEPARTMENT_SCOPE_FORBIDDEN: 'feedback.operationDenied',

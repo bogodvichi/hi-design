@@ -133,6 +133,7 @@ function peerCanInstall(ranges: Record<string, string>, version: string): boolea
   const entries = Object.values(ranges);
   if (entries.length === 0) return false;
   return entries.every((range) => {
+    if (range.split('||').some((part) => part.trim() === version)) return true;
     const floor = prereleaseFloor(range, tuple);
     return floor !== undefined && candidate >= floor;
   });
@@ -159,6 +160,7 @@ describe('accepted DeepSeek Harness versions can actually install their companio
     '0.1.2',
     '0.1.2-rc.1',
     '0.2.0-rc.1',
+    '0.2.2-rc.5',
   ];
 
   it('never claims support for a version the peer ranges reject', async () => {
@@ -187,6 +189,8 @@ describe('accepted DeepSeek Harness versions can actually install their companio
 
     expect(accepts(def, '0.1.1-rc.2')).toBe(true);
     expect(peerCanInstall(ranges, '0.1.1-rc.2')).toBe(true);
+    expect(accepts(def, '0.2.2-rc.5')).toBe(true);
+    expect(peerCanInstall(ranges, '0.2.2-rc.5')).toBe(true);
 
     expect(peerCanInstall(ranges, '0.1.2-rc.1')).toBe(false);
     expect(accepts(def, '0.1.2-rc.1')).toBe(false);

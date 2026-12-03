@@ -14,10 +14,12 @@ import {
 import {
   CollabPublishScheduler,
   type CollabPublishSchedulerOptions,
+  type OwnedContentPullResult,
   type PublishedResourceVersion,
   type PrepareProjectPublicationFiles,
   type ResourcePublishAdapter,
 } from './publish-scheduler.js';
+import type { TeamResourceVersionStore } from './team-resource-version-store.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
 import { createStubResourcePublishAdapter } from './stub-resource-adapter.js';
 import {
@@ -143,6 +145,12 @@ export interface CollabRuntime {
     principal?: ResourceHubPrincipal | null,
     metadata?: Record<string, unknown> | null,
   ): Promise<{ version: number | null }>;
+  pullOwned(
+    projectId: string,
+    principal: ResourceHubPrincipal,
+    metadata: Record<string, unknown> | null,
+    canApply: () => boolean,
+  ): Promise<OwnedContentPullResult | null>;
   dispose(): void;
 }
 
@@ -168,6 +176,7 @@ export interface CreateCollabRuntimeOptions {
    *  inside the runtime). When set and the HDW transport is active, the
    *  runtime uses this client instead of calling `createHdwCloudClientFromEnv`. */
   hdwClient?: HdwCloudClient | null;
+  ownerContentVersions?: TeamResourceVersionStore;
   /** Fired after a project is published so the caller can notify online members. */
   onPublished?: (result: {
     projectId: string;
@@ -221,6 +230,7 @@ function selectResourcePublishAdapter(
   describeProject: ((projectId: string) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>) | undefined,
   hdwClient?: HdwCloudClient | null,
   prepareProjectFiles?: PrepareProjectPublicationFiles,
+  ownerContentVersions?: TeamResourceVersionStore,
 ): ResourcePublishAdapter | null {
   if (!resolveProjectDir) return null;
   if (shouldUseHdwHttpResourceTransport()) {
@@ -233,6 +243,7 @@ function selectResourcePublishAdapter(
         ...(describeProject ? { describeProject } : {}),
         hasTeamIdentity: (principal) => principal != null,
         client,
+        ...(ownerContentVersions ? { ownerContentVersions } : {}),
       });
     }
   }
@@ -312,6 +323,7 @@ export function createCollabRuntime(options: CreateCollabRuntimeOptions = {}): C
      options.describeProject,
      options.hdwClient,
      options.prepareProjectFiles,
+     options.ownerContentVersions,
    ) ??
    createStubResourcePublishAdapter();
 
@@ -1011,6 +1023,17 @@ export function createCollabRuntime(options: CreateCollabRuntimeOptions = {}): C
         ? await baseAdapter.syncLatest({ projectId, ...(principal ? { principal } : {}) })
         : { version: principal ? published.get(scopedProjectKey(projectId, principal)) ?? null : published.get(projectId) ?? null };
       return { version: head?.version ?? null };
+    },
+    async pullOwned(projectId, principal, metadata, canApply) {
+      const key = scopedProjectKey(projectId, principal);
+      const canReceive = () =>
+        syncStates.get(key) === 'synced' && !wasTransferred(projectId, principal) && canApply();
+      if (!canReceive()) return null;
+      const result = await baseAdapter.pullOwned?.({
+        projectId, principal, ...(metadata ? { metadata } : {}), canApply: canReceive,
+      });
+      if (result) published.set(key, Math.max(published.get(key) ?? 0, result.version));
+      return result ?? null;
     },
     dispose() {
       for (const pending of pendingMetadataRefreshes.values()) {

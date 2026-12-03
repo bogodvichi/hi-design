@@ -524,11 +524,7 @@ function TeamNode({
       ) : null}
       {expanded && foldersLoading ? (
         <div className={styles.folderList} role="group">
-          <div className={styles.skeletonRow} aria-hidden>
-            <span className={styles.skeletonChevron} />
-            <Skeleton width={16} height={16} radius={4} />
-            <Skeleton width="40%" height={13} radius={6} />
-          </div>
+          <SkeletonRow folder />
        </div>
       ) : expanded && folders !== null && folders.length > 0 ? (
         <div className={styles.folderList} role="group">
@@ -624,14 +620,12 @@ function TeamNode({
   );
 }
 
-/** Shimmer placeholder mirroring a team row's layout (chevron gap + folder
- *  icon + name bar) while the directory is still loading. */
-function SkeletonRow() {
+/** Match each row's actual icon and name positions without a hidden chevron column. */
+function SkeletonRow({ folder = false }: { folder?: boolean } = {}) {
   return (
-    <div className={styles.skeletonRow} aria-hidden>
-      <span className={styles.skeletonChevron} />
+    <div className={`${styles.skeletonRow}${folder ? ` ${styles.folderSkeletonRow}` : ''}`} aria-hidden>
       <Skeleton width={16} height={16} radius={4} />
-      <Skeleton width="55%" height={13} radius={6} />
+      <Skeleton width={folder ? '40%' : '55%'} height={13} radius={6} />
     </div>
   );
 }
