@@ -598,7 +598,7 @@ export function EntryTopRightCluster({
   const workspaceDimensions = workspaceAnalyticsDimensions(context);
   const clusterRef = useRef<HTMLDivElement | null>(null);
   const tabsSafeAreaOwnerRef = useRef<symbol | null>(null);
-  const { username: oaUsername, userInfo: oaUserInfo, accountAvatarUrl: oaAvatarUrl } = useAuth();
+  const { username: oaUsername, userInfo: oaUserInfo, accountAvatarUrl: oaAvatarUrl, signOut } = useAuth();
   const hasAccount = Boolean(oaUsername || context);
   const clusterVisible = Boolean(leadingSlot || hasAccount);
 
@@ -1102,12 +1102,10 @@ export function EntryTopRightCluster({
               {confirmSignOut ? (
                 <SignOutConfirmDialog
                   onCancel={() => setConfirmSignOut(false)}
-                 onConfirm={() => {
-                   setConfirmSignOut(false);
-                    void fetch('/api/auth/logout', { method: 'POST' }).finally(() => {
-                      window.location.reload();
-                    });
-                 }}
+                  onConfirm={() => {
+                    setConfirmSignOut(false);
+                    signOut?.();
+                  }}
                 />
               ) : null}
               </div>
