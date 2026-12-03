@@ -359,7 +359,7 @@ function LoginScreen({ onAuthed, signOutStatus, onRetrySignOut, fingerprint }: {
         >
           <motion.span className="od-login-brand-mark" variants={itemVariants} aria-hidden>
             <span className="od-login-brand-ring" aria-hidden />
-            <Icon name="lock" size={20} />
+            <img className={styles.brandLogo} src="/logo.svg" width={56} height={56} alt="" />
           </motion.span>
           <motion.h1 className="od-login-title" variants={itemVariants}>Hi Design</motion.h1>
           <motion.p className="od-login-subtitle" variants={itemVariants}>请用OA账号登录</motion.p>

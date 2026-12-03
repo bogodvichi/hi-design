@@ -5,6 +5,10 @@
  * mark, staggered entrance. Motion respects prefers-reduced-motion.
  */
 
+.brandLogo {
+  border-radius: inherit;
+}
+
 .appLocked {
   /* Locked state: the app stays mounted underneath so the desktop splash
      reveal (`data-od-app-mounted`), theme application and white-screen
