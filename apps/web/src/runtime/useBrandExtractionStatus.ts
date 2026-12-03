@@ -1,23 +1,6 @@
-// `useBrandReadyPrompt` — surface a one-shot "your design system is ready"
-// prompt when a brand-extraction project finishes.
-//
-// Brand extraction runs as an agent inside a backing `brand-extraction` project
-// (see apps/daemon/src/brands/index.ts). When the agent calls `od brand
-// finalize`, the brand's `meta.status` flips to `ready` and a `user:<id>` design
-// system is registered — but that happens out of band and there is no SSE
-// channel for brand status. Without a nudge the user is left in the project view
-// with no idea the extracted design system is now waiting in the Design systems
-// tab. This hook watches for that completion and hands ProjectView a prompt to
-// guide the user there.
-//
-// We poll `/api/brands` while the backing project is a brand-extraction project
-// and stop when it reaches `ready` or the bounded polling window expires. A
-// failed extraction may be retried against the same brand id, so `failed` keeps
-// watching for a later ready transition. The ready prompt stays visible until
-// the user dismisses or acts on it; that manual action sets a sessionStorage
-// flag so a later visit does not nag again. Browser assist is deliberately not
-// session-latched: when anti-bot extraction remains blocked, the recovery entry
-// needs to stay discoverable.
+// Poll brand extraction because status changes are delivered outside SSE.
+// A failed extraction can be retried against the same brand, so keep polling
+// until the design system is ready or the polling window expires.
 
 import { useCallback, useEffect, useState } from 'react';
 import type { BrandMeta, BrandStatus, ProjectMetadata } from '@open-design/contracts';
@@ -34,35 +17,6 @@ const MAX_POLLS = 300;
 // the daemon-side stall checkpoint that posts the "needs a hand" transcript card.
 const ASSIST_TIMEOUT_MS = 30_000;
 
-function shownStorageKey(brandId: string): string {
-  return `od:brand-ready-prompt:${brandId}`;
-}
-
-function readFlag(key: string): boolean {
-  try {
-    return window.sessionStorage.getItem(key) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writeFlag(key: string): void {
-  try {
-    window.sessionStorage.setItem(key, '1');
-  } catch {
-    // sessionStorage unavailable — the prompt may re-show on a later visit,
-    // which is a far smaller problem than never showing it at all.
-  }
-}
-
-function alreadyShown(brandId: string): boolean {
-  return readFlag(shownStorageKey(brandId));
-}
-
-function markShown(brandId: string): void {
-  writeFlag(shownStorageKey(brandId));
-}
-
 function finiteTimestamp(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
@@ -75,11 +29,9 @@ function extractionAttemptStallBaseline(meta: BrandMeta): { key: string; started
   };
 }
 
-export interface BrandReadyPromptState {
+interface BrandExtractionReadyState {
   /** The registered `user:<id>` design system to preview. */
   designSystemId: string;
-  /** Display name for the prompt copy; null falls back to a generic title. */
-  brandName: string | null;
 }
 
 /** A one-shot signal that ProjectView should post the "solve the wall in the
@@ -92,42 +44,30 @@ export interface BrandBrowserAssistState {
   reason: string;
 }
 
-export interface UseBrandReadyPrompt {
+interface UseBrandExtractionStatus {
   /** Current lifecycle for the backing brand. Null while the first poll is pending. */
   status: BrandStatus | null;
-  /** Current ready state for the brand, even if the user dismissed the prompt. */
-  ready: BrandReadyPromptState | null;
-  prompt: BrandReadyPromptState | null;
-  dismiss: () => void;
+  ready: BrandExtractionReadyState | null;
   /** Set once when extraction is blocked by an anti-bot wall OR has stalled past
    *  the timeout; null otherwise. ProjectView injects the assist card on it. */
   browserAssist: BrandBrowserAssistState | null;
   dismissBrowserAssist: () => void;
 }
 
-/**
- * Watch a project's metadata; when it is a brand-extraction project whose brand
- * has reached `ready`, expose a one-shot ready prompt. While it is still
- * extracting, also expose a one-shot browser-assist signal when an anti-bot wall
- * is detected or extraction stalls past the timeout. No-op for every other project.
- */
-export function useBrandReadyPrompt(
+export function useBrandExtractionStatus(
   metadata: ProjectMetadata | null | undefined,
-): UseBrandReadyPrompt {
+): UseBrandExtractionStatus {
   const brandId =
     metadata?.importedFrom === 'brand-extraction' ? metadata?.brandId ?? null : null;
-  const [ready, setReady] = useState<BrandReadyPromptState | null>(null);
-  const [prompt, setPrompt] = useState<BrandReadyPromptState | null>(null);
+  const [ready, setReady] = useState<BrandExtractionReadyState | null>(null);
   const [status, setStatus] = useState<BrandStatus | null>(null);
   const [browserAssist, setBrowserAssist] = useState<BrandBrowserAssistState | null>(null);
 
   useEffect(() => {
     setReady(null);
-    setPrompt(null);
     setStatus(null);
     setBrowserAssist(null);
     if (!brandId) return undefined;
-    const suppressPrompt = alreadyShown(brandId);
 
     let cancelled = false;
     let timer: number | undefined;
@@ -155,9 +95,7 @@ export function useBrandReadyPrompt(
       lastStatus = status ?? null;
       const designSystemId = summary?.meta.designSystemId;
       if (status === 'ready' && designSystemId) {
-        const next = { designSystemId, brandName: summary?.brand?.name ?? null };
-        setReady(next);
-        if (!suppressPrompt) setPrompt(next);
+        setReady({ designSystemId });
         return; // terminal — stop polling
       }
 
@@ -200,17 +138,11 @@ export function useBrandReadyPrompt(
     };
   }, [brandId]);
 
-  const dismiss = useCallback(() => {
-    if (brandId) markShown(brandId);
-    setPrompt(null);
-  }, [brandId]);
   const dismissBrowserAssist = useCallback(() => setBrowserAssist(null), []);
 
   return {
     status,
     ready,
-    prompt,
-    dismiss,
     browserAssist,
     dismissBrowserAssist,
   };

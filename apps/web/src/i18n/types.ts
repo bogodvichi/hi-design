@@ -3459,14 +3459,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 
   // Project view / chat pane / composer
   'project.backToProjects': string;
-  'project.brandReadyTitle': string;
-  'project.brandReadyTitleGeneric': string;
-  'project.brandReadyCta': string;
-  'project.brandReadyDismiss': string;
-  'project.brandReadyRefineHint': string;
-  'project.brandReadyAiOptimize': string;
-  'project.brandReadyEditManually': string;
-  'project.brandReadyPreviewOpened': string;
   'project.previewCommentSaveFailed': string;
   'project.previewCommentReorderFailed': string;
   'project.metaFreeform': string;

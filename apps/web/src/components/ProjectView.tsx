@@ -180,7 +180,7 @@ import {
   isProgrammaticBrandExtractionProject,
 } from '../runtime/brand-enrichment';
 import { useSingleFlightCallback } from '../runtime/useSingleFlightCallback';
-import { useBrandReadyPrompt } from '../runtime/useBrandReadyPrompt';
+import { useBrandExtractionStatus } from '../runtime/useBrandExtractionStatus';
 import { isLiveArtifactTabId, liveArtifactTabId } from '../types';
 import {
   DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE,
@@ -303,7 +303,6 @@ import {
 import { producedPreviewableArtifact } from '../onboarding/first-generation';
 import { sentPrefilledPrompt } from '../onboarding/first-prompt';
 import { beginFirstLoop, recordFirstLoopStep } from '../onboarding/first-loop';
-import { BrandReadyPrompt } from './BrandReadyPrompt';
 import { useDesignMdState } from '../hooks/useDesignMdState';
 import { useFinalizeProject } from '../hooks/useFinalizeProject';
 import {
@@ -2850,18 +2849,12 @@ export function ProjectView({
     ttlMs?: number;
     scope?: 'chat-pane';
   } | null>(null);
-  // Brand extraction has no SSE; this polls the brand's status and, once the
-  // backing extraction finalizes a `user:<id>` design system, surfaces a
-  // one-shot "ready — preview it" prompt so the user knows to open the Design
-  // systems tab. A no-op for every non-brand-extraction project.
   const {
     status: polledBrandExtractionStatus,
     ready: brandReady,
-    prompt: brandReadyPrompt,
-    dismiss: dismissBrandReady,
     browserAssist: brandBrowserAssist,
     dismissBrowserAssist: dismissBrandBrowserAssist,
-  } = useBrandReadyPrompt(undefined);
+  } = useBrandExtractionStatus(undefined);
   const currentBrandExtractionId = projectIsProgrammaticBrandExtraction
     ? currentProject.metadata?.brandId?.trim() || null
     : null;
@@ -3009,8 +3002,6 @@ export function ProjectView({
   const [shareRequest, setShareRequest] = useState<{ name: string; nonce: number } | null>(null);
   // Parallel to shareRequest, but opens the workspace's Download/Export menu.
   const [downloadRequest, setDownloadRequest] = useState<{ name: string; nonce: number } | null>(null);
-  const [designSystemEditRequest, setDesignSystemEditRequest] =
-    useState<{ module: 'logo'; nonce: number } | null>(null);
   // When a queued chat send starts processing, ask the workspace to flip the
   // deck preview to the slide its marked element lives on, so the user watches
   // the edit land in context instead of staying parked on slide 1. Mirrors the
@@ -12253,7 +12244,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onDesignSystemNeedsWork={sendDesignSystemFeedback}
           designSystemReview={currentProject.metadata?.designSystemReview}
           onDesignSystemReviewDecision={persistDesignSystemReviewDecision}
-          designSystemEditRequest={designSystemEditRequest}
           onConnectRepo={handleConnectRepo}
           githubConnected={githubConnected}
           commentPortalId={commentInspectorPortalId}
@@ -12302,34 +12292,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
       ) : null}
       <AnimatePresence>
         {projectActionsToast && !projectActionsToastInChatPane ? projectActionsToastNode : null}
-        {brandReadyPrompt ? (
-          <BrandReadyPrompt
-            key="brand-ready-prompt"
-            brandName={brandReadyPrompt.brandName}
-            workspaceOffsetPx={workspaceFocused ? 0 : splitLeftPanelWidth + SPLIT_RESIZE_HANDLE_WIDTH}
-            onPreview={() => {
-              requestOpenFile(DESIGN_SYSTEM_TAB);
-              setProjectActionsToast({
-                message: t('project.brandReadyPreviewOpened'),
-                details: null,
-                tone: 'success',
-                ttlMs: 3000,
-              });
-              dismissBrandReady();
-            }}
-            // Programmatic extraction can miss details — nudge toward refining it.
-            showRefinement={projectIsProgrammaticBrandExtraction}
-            onAiOptimize={() => {
-              handleBrandEnrichment();
-              dismissBrandReady();
-            }}
-            onEditManually={() => {
-              setDesignSystemEditRequest({ module: 'logo', nonce: Date.now() });
-              dismissBrandReady();
-            }}
-            onDismiss={dismissBrandReady}
-          />
-        ) : null}
       </AnimatePresence>
     </CollabProvider>
   );
