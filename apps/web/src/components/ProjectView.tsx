@@ -12070,6 +12070,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               composerWorkingDirRowAccessory={activeConversationId ? <DeveloperToolsMenu
                 key={`${project.id}:${activeConversationId}:${projectRunAuthorityKey}`}
                 taskId={project.id} conversationId={activeConversationId}
+                refreshKey={JSON.stringify([committedFilesRefreshKey, project.metadata?.defaultGitBranch])}
                 workspaceContext={projectRunWorkspaceContext}
                 disabled={projectMutationReadOnly}
                 aiDisabled={currentConversationSendDisabled}

@@ -1758,45 +1758,6 @@
   border-color: transparent;
   background: var(--bg-panel);
 }
-.app .thinking-block {
-  background: none;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-}
-.app .thinking-toggle {
-  min-height: 36px;
-  padding: 4px;
-  gap: 6px;
-  border-radius: var(--radius);
-  font-size: 13px;
-}
-.app .thinking-toggle:hover {
-  background: var(--bg-fill-tertiary);
-}
-.app .thinking-status {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border-soft);
-  background: var(--bg-panel);
-}
-.app .task-activity .thinking-status {
-  border-color: transparent;
-  background: var(--bg-panel);
-}
-.app .thinking-label {
-  font-size: 13px;
-}
-.app .thinking-body {
-  padding: 4px 8px 8px 32px;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--text-muted);
-  border-top: none;
-  max-height: min(40vh, 320px);
-  overflow-y: auto;
-}
 .app .produced-files {
   background: none;
   box-shadow: none;

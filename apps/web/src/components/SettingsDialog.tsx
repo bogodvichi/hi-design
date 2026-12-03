@@ -73,6 +73,9 @@ import { amrProfileBadgeLabel } from '../runtime/amr-guidance';
 import {
   availableVisibleAgentCount,
   deepSeekHarnessNeedsSetup,
+  isInstalledLocalCliAgent,
+  listInstallableLocalCliAgents,
+  readInstalledCliNames,
   isVisibleLocalCliAgent,
 } from '../utils/visibleAgents';
 import { ExportDiagnosticsRow } from './ExportDiagnosticsButton';
@@ -790,7 +793,7 @@ const AGENT_SHORT_DESCRIPTIONS: Record<string, string> = {
   kiro: 'Kiro agent CLI',
   kilo: 'Kilo Code CLI',
   vibe: 'Mistral open-source CLI',
-  deepseek: 'DeepSeek terminal UI',
+  deepseek: 'Formerly DeepSeek TUI',
   hermes: 'ACP agent CLI',
   'grok-build': 'xAI coding CLI',
   reasonix: 'DeepSeek native coding CLI',
@@ -3460,12 +3463,12 @@ export function SettingsDialog({
   const activeHeader = sectionHeader[activeSection];
   const visibleAgents = agents.filter(isVisibleLocalCliAgent);
   const installedAgents = orderAgentsWithOpenDesignFirst(
-    visibleAgents.filter((agent) => agent.available || deepSeekHarnessNeedsSetup(agent)),
+    visibleAgents.filter(isInstalledLocalCliAgent),
   );
-  const unavailableAgents = visibleAgents.filter(
-    (agent) => !agent.available && !deepSeekHarnessNeedsSetup(agent),
-  );
-  const initialAgentScanRunning = agentsLoading && agents.length === 0;
+  const unavailableAgents = listInstallableLocalCliAgents(visibleAgents);
+  const lastInstalled = useMemo(() => agentsLoading ? readInstalledCliNames() : [], [agentsLoading]);
+  const pendingAgents = lastInstalled.filter(({ id }) => !agents.some((agent) => agent.id === id));
+  const initialAgentScanRunning = agentsLoading && agents.length === 0 && pendingAgents.length === 0;
 
   const openCliConfiguration = (agent: AgentInfo) => {
     if (cliSaving) return;
@@ -3486,7 +3489,7 @@ export function SettingsDialog({
       autosaveLastSavedRef.current = mergeCliConfiguration(autosaveLastSavedRef.current, draft.config, draft.agentId);
       if (draft.memoryModel !== undefined) await saveConnectionMemoryModel('cli', draft.agentId, draft.memoryModel);
       setCliDraft(null);
-      void Promise.resolve(onRefreshAgents()).catch(() => undefined);
+      void Promise.resolve(onRefreshAgents(agentRefreshOptionsForConfig(next))).catch(() => undefined);
     } catch (error) {
       setCliSaveError(error instanceof Error ? error.message : t('modelConnections.saveFailed'));
     } finally { setCliSaving(false); }
@@ -3831,7 +3834,7 @@ export function SettingsDialog({
                     <span><i /><b /><em /></span>
                   </div>
                 </div>
-              ) : agents.length === 0 ? (
+              ) : agents.length === 0 && pendingAgents.length === 0 ? (
                 <div className="empty-card">
                   {t('settings.noAgentsDetected')}
                 </div>
@@ -3841,7 +3844,7 @@ export function SettingsDialog({
                     <div className="agent-group-head">
                       <h4>
                         {t('settings.agentInstalledGroup', {
-                          count: installedAgents.length,
+                          count: installedAgents.length + pendingAgents.length,
                         })}
                       </h4>
                       <div className="agent-group-head-actions">
@@ -3867,25 +3870,25 @@ export function SettingsDialog({
                         <Button
                           className={configurationStyles.actionButton}
                           onClick={() => void handleRefreshAgents()}
-                          disabled={agentRescanRunning}
+                          disabled={agentRescanRunning || agentsLoading}
                           title={t('settings.rescanTitle')}
                         >
                           <Icon
-                            name={agentRescanRunning ? 'spinner' : 'refresh'}
+                            name={agentRescanRunning || agentsLoading ? 'spinner' : 'refresh'}
                             size={14}
                             className={
-                              agentRescanRunning ? 'icon-spin' : undefined
+                              agentRescanRunning || agentsLoading ? 'icon-spin' : undefined
                             }
                           />
                           {t(
-                            agentRescanRunning
+                            agentRescanRunning || agentsLoading
                               ? 'settings.rescanRunning'
                               : 'settings.rescanButton',
                           )}
                         </Button>
                       </div>
                     </div>
-                    {installedAgents.length > 0 ? (
+                    {installedAgents.length > 0 || pendingAgents.length > 0 ? (
                       <div className="agent-grid agent-grid-installed">
                         {installedAgents.map((a) => {
                           const needsSetup = deepSeekHarnessNeedsSetup(a);
@@ -4206,7 +4209,11 @@ export function SettingsDialog({
                                 <Button className={cliCardStyles.configure} disabled={cliSaving || active}
                                   data-testid={`settings-agent-configure-${a.id}`} aria-expanded={active}
                                   onClick={() => openCliConfiguration(a)}>{t('modelConnections.configure')}</Button>
-                                {needsSetup && <Button onClick={() => setDshSetup({ busy: false, error: null })}>{t('settings.dshSetupRequired')}</Button>}
+                                {needsSetup && (
+                                  <Button className={cliCardStyles.configure} onClick={() => setDshSetup({ busy: false, error: null })}>
+                                    {t('settings.dshSetupRequired')}
+                                  </Button>
+                                )}
                                 {!isAmrAgent ? (
                                   <Button
                                     className={cliCardStyles.configure}
@@ -4335,6 +4342,17 @@ export function SettingsDialog({
                           }
                           return [cardEl];
                         })}
+                        {pendingAgents.map(({ id, name }) => (
+                          <ConfigurationCard key={id} className={`agent-card ${cliCardStyles.card}`} aria-busy="true">
+                            <div className={cliCardStyles.identity}>
+                              <AgentIcon id={id} size={32} />
+                              <div className="agent-card-body">
+                                <span className="agent-card-title">{name}</span>
+                                <div className="agent-card-meta">{t('modelConnections.checking')}</div>
+                              </div>
+                            </div>
+                          </ConfigurationCard>
+                        ))}
                       </div>
                     ) : (
                       <div className="empty-card">

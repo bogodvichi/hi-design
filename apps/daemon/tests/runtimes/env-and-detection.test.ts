@@ -565,7 +565,7 @@ test('detectAgents includes sanitized install and docs metadata from split runti
       assert.ok(kimi);
       assert.equal(
         kimi.docsUrl,
-        'https://www.kimi.com/code/docs/en/kimi-cli/guides/getting-started.html?aff=open-design',
+        'https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/providers',
       );
     });
   } finally {
@@ -607,10 +607,7 @@ fsTest('detectAgents keeps Kimi available when ACP model discovery fails', async
       assert.ok(kimi);
       assert.equal(kimi.available, true);
       assert.equal(kimi.version, 'kimi 0.6.0');
-      assert.equal(kimi.models[0]?.id, 'default');
-      assert.equal(kimi.models[1]?.id, 'kimi-k2-turbo-preview');
-      assert.equal(kimi.models[2]?.id, 'moonshot-v1-8k');
-      assert.equal(kimi.models[3]?.id, 'moonshot-v1-32k');
+      assert.deepEqual(kimi.models.map((model) => model.id), ['default']);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -1,7 +1,11 @@
+import { homedir } from 'node:os';
+import path from 'node:path';
+
 import { agentCapabilities } from '../capabilities.js';
 import { DEFAULT_MODEL_OPTION } from './shared.js';
 import { loadMmdRouteModels } from '../mmd-routes.js';
-import type { RuntimeAgentDef } from '../types.js';
+import { asModelConfig, configuredModel, readModelConfig } from '../local-model-config.js';
+import type { RuntimeAgentDef, RuntimeEnv, RuntimeModelOption } from '../types.js';
 
 const CLAUDE_FALLBACK_MODELS = [
   DEFAULT_MODEL_OPTION,
@@ -13,6 +17,51 @@ const CLAUDE_FALLBACK_MODELS = [
   { id: 'claude-haiku-4-5', label: 'claude-haiku-4-5' },
 ];
 
+async function fetchClaudeModels(_bin: string, env: RuntimeEnv) {
+  const userConfig = env.CLAUDE_CONFIG_DIR?.trim() || path.join(homedir(), '.claude');
+  const [settings, routes] = await Promise.all([
+    readModelConfig(path.join(userConfig, 'settings.json')),
+    loadMmdRouteModels(env, []),
+  ]);
+  const settingsEnv = asModelConfig(settings?.env);
+  const picker = asModelConfig(settings?.modelPicker);
+  const configured = new Map<string, RuntimeModelOption>();
+  function add(id: unknown, name?: unknown) {
+    const model = configuredModel(id, name, 'claude');
+    if (model && !configured.has(model.id)) configured.set(model.id, model);
+  }
+  for (const row of Array.isArray(picker?.options) ? picker.options : []) {
+    const entry = asModelConfig(row);
+    add(entry?.model, entry?.label);
+  }
+  add(env.ANTHROPIC_MODEL ?? settingsEnv?.ANTHROPIC_MODEL ?? settings?.model ??
+    env.ANTHROPIC_DEFAULT_MODEL ?? settingsEnv?.ANTHROPIC_DEFAULT_MODEL);
+  const replaceBuiltIn = picker?.replaceBuiltInOptions === true && Array.isArray(picker.options);
+  if (!replaceBuiltIn) {
+    add(env.ANTHROPIC_CUSTOM_MODEL_OPTION ?? settingsEnv?.ANTHROPIC_CUSTOM_MODEL_OPTION,
+      env.ANTHROPIC_CUSTOM_MODEL_OPTION_NAME ?? settingsEnv?.ANTHROPIC_CUSTOM_MODEL_OPTION_NAME);
+    for (const model of routes ?? []) add(model.id, model.label);
+  }
+  const allowed = Array.isArray(settings?.availableModels)
+    ? settings.availableModels.flatMap(id => {
+        const model = configuredModel(id, undefined, 'claude');
+        return model ? [model] : [];
+      })
+    : [];
+  if (allowed.length > 0 && !replaceBuiltIn) {
+    // Surface the declared selections. The CLI enforces model families and
+    // organization policy when it resolves a specific model.
+    return [DEFAULT_MODEL_OPTION, ...new Map(allowed.map(model => [
+      model.id, configured.get(model.id) ?? model,
+    ])).values()];
+  }
+  if (configured.size === 0 && !replaceBuiltIn) return null;
+  const fallback = replaceBuiltIn ? [] : CLAUDE_FALLBACK_MODELS.filter(
+    model => model.id !== DEFAULT_MODEL_OPTION.id && !configured.has(model.id),
+  );
+  return [DEFAULT_MODEL_OPTION, ...configured.values(), ...fallback];
+}
+
 export const claudeAgentDef = {
     id: 'claude',
     name: 'Claude Code',
@@ -23,6 +72,7 @@ export const claudeAgentDef = {
     // — issue #235) get auto-detected without writing wrapper scripts.
     fallbackBins: ['openclaude'],
     versionArgs: ['--version'],
+    versionProbeTimeoutMs: 10_000,
     authProbe: {
       args: ['auth', 'status'],
       timeoutMs: 5000,
@@ -39,11 +89,8 @@ export const claudeAgentDef = {
       '--agents': 'customAgents',
       '--add-dir': 'addDir',
     },
-    // `claude` has no list-models subcommand. Prefer local mmd/MMS routes
-    // when present so proxy-backed Claude-compatible models appear in the
-    // picker, then keep the built-in aliases as fallback hints.
     fallbackModels: CLAUDE_FALLBACK_MODELS,
-    fetchModels: async (_resolvedBin, env) => loadMmdRouteModels(env, CLAUDE_FALLBACK_MODELS),
+    fetchModels: fetchClaudeModels,
     // Prompt delivered via stdin to avoid both Linux `spawn E2BIG`
     // (MAX_ARG_STRLEN caps a single argv entry at ~128 KB) and Windows
     // `spawn ENAMETOOLONG` (CreateProcess caps the full command line at

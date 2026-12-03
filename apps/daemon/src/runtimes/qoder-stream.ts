@@ -42,6 +42,12 @@ function messageFromError(error: unknown): string {
 }
 
 function messageFromResult(obj: JsonRecord): string {
+  if (['110', '112', '113', '114', '115', '116', '117', '118', '119', '122'].includes(String(obj.error_code))) {
+    return 'Qoder account usage limit reached or this model requires a different plan. Check your quota and model access in Qoder.';
+  }
+  if (['105', '100401', '100403'].includes(String(obj.error_code))) {
+    return 'Qoder authentication failed. Sign in again or check the API key for the selected custom model.';
+  }
   if (typeof obj.error === 'string' && obj.error.length > 0) return obj.error;
   if (
     isRecord(obj.error) &&
@@ -53,6 +59,7 @@ function messageFromResult(obj: JsonRecord): string {
   if (typeof obj.message === 'string' && obj.message.length > 0) {
     return obj.message;
   }
+  if (typeof obj.error_message === 'string' && obj.error_message.length > 0) return obj.error_message;
   if (typeof obj.stop_reason === 'string' && obj.stop_reason.length > 0) {
     return `Qoder run failed: ${obj.stop_reason}`;
   }
@@ -62,6 +69,7 @@ function messageFromResult(obj: JsonRecord): string {
 export function createQoderStreamHandler(onEvent: QoderEventSink) {
   let buffer = '';
   let emittedThinkingStart = false;
+  let emittedAssistantText = false;
 
   function handleObject(obj: unknown, rawLine: string) {
     if (!isRecord(obj)) return;
@@ -89,6 +97,7 @@ export function createQoderStreamHandler(onEvent: QoderEventSink) {
         const text = textFromContentBlock(block);
         if (text.length > 0) {
           emittedText = true;
+          emittedAssistantText = true;
           onEvent({ type: 'text_delta', delta: text });
           continue;
         }
@@ -108,6 +117,7 @@ export function createQoderStreamHandler(onEvent: QoderEventSink) {
       if (!emittedText && typeof obj.message.content === 'string') {
         onEvent({ type: 'text_delta', delta: obj.message.content });
         emittedText = true;
+        emittedAssistantText = true;
       }
       if (obj.error && !emittedText) {
         onEvent({
@@ -136,6 +146,8 @@ export function createQoderStreamHandler(onEvent: QoderEventSink) {
           message: messageFromResult(obj),
           raw: rawLine,
         });
+      } else if (!emittedAssistantText && typeof obj.result === 'string' && obj.result.trim()) {
+        onEvent({ type: 'text_delta', delta: obj.result });
       }
       return;
     }

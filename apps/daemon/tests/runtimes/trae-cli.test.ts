@@ -34,7 +34,7 @@ describe('Trae CLI runtime adapter', () => {
     expect(traeCliAgentDef.id).toBe('trae-cli');
     expect(traeCliAgentDef.name).toBe('Trae CLI');
     expect(traeCliAgentDef.bin).toBe('traecli');
-    expect(runtimeDef.fallbackBins).toBeUndefined();
+    expect(runtimeDef.fallbackBins).toEqual(['traex']);
     expect(traeCliAgentDef.versionArgs).toEqual(['--version']);
     expect(traeCliAgentDef.versionProbeTimeoutMs).toBeGreaterThan(3000);
     expect(traeCliAgentDef.streamFormat).toBe('acp-json-rpc');
@@ -75,10 +75,10 @@ describe('Trae CLI runtime adapter', () => {
   it('exposes public install metadata and docs without internal COCO leakage', async () => {
     const meta = installMetaForAgent('trae-cli');
     expect(meta.installUrl).toBe(
-      'https://www.volcengine.com/docs/86677/2227861?lang=zh',
+      'https://docs.trae.cn/cli_get-started-with-trae-cli-2?lang=zh',
     );
     expect(meta.docsUrl).toBe(
-      'https://www.volcengine.com/docs/86677/2227861?lang=zh',
+      'https://docs.trae.cn/cli_agent-client-protocol?lang=zh',
     );
 
     const publicSurface = [

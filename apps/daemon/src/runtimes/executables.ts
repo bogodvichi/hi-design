@@ -23,6 +23,7 @@ const AGENT_BIN_ENV_KEYS = new Map<string, string>([
   ['cursor-agent', 'CURSOR_AGENT_BIN'],
   ['deepseek', 'DEEPSEEK_BIN'],
   ['deepseek-harness', 'DSH_BIN'],
+  ['grok-build', 'GROK_BIN'],
   ['devin', 'DEVIN_BIN'],
   ['hermes', 'HERMES_BIN'],
   ['kimi', 'KIMI_BIN'],
@@ -454,6 +455,18 @@ export function inspectAgentExecutableResolution(
     for (const resolved of resolveAllOnPath(bin)) {
       if (skip.has(resolved) || pathCandidates.includes(resolved)) continue;
       pathCandidates.push(resolved);
+    }
+  }
+  if (def.id === 'trae-cli' && process.platform === 'win32') {
+    // The official Windows installer uses a per-user path that an already
+    // running desktop process may not have inherited.
+    const { home, hasOverride } = resolveDetectionHome();
+    const localAppData = (!hasOverride && process.env.LOCALAPPDATA) || path.join(home, 'AppData', 'Local');
+    const installDir = (!hasOverride && process.env.TRAECLI_INSTALL_DIR) ||
+      path.join(localAppData, 'Programs', 'TraeCLI', 'bin');
+    for (const name of ['traecli.cmd', 'traecli.exe', 'traex.exe']) {
+      const resolved = executableFilePath(path.join(installDir, name));
+      if (resolved && !skip.has(resolved) && !pathCandidates.includes(resolved)) pathCandidates.push(resolved);
     }
   }
   // First hit among what is left. Plain order is not enough on its own — the

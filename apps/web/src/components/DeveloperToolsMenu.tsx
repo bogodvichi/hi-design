@@ -11,6 +11,7 @@ export interface DeveloperToolsMenuProps {
   taskId: string;
   conversationId: string;
   workspaceContext?: WorkspaceCollabContext | null;
+  refreshKey?: string;
   disabled?: boolean;
   aiDisabled?: boolean;
   streaming: boolean;
@@ -25,6 +26,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<DeveloperToolsStatus | null>(null);
+  const [capabilities, setCapabilities] = useState<DeveloperToolsStatus['capabilities']>();
   const [busy, setBusy] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -34,6 +36,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const acceptStatus = useRef<(next: DeveloperToolsStatus) => void>(() => {});
   acceptStatus.current = next => {
     setStatus(next); setUnavailable(false);
+    if (next.capabilities) setCapabilities(next.capabilities);
     const request = pending.current;
     if (!request) return;
     if (request.action === 'preview' && next.preview.generation > request.generation && next.preview.state === 'running' && next.preview.url) {
@@ -53,6 +56,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   };
   useEffect(() => {
     const controller = new AbortController(); lifecycle.current = controller;
+    return () => { controller.abort(); pending.current = null; };
+  }, [props.taskId, props.conversationId, props.workspaceContext]);
+  useEffect(() => {
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
@@ -65,8 +72,8 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       }
     };
     void poll();
-    return () => { controller.abort(); clearTimeout(timer); pending.current = null; };
-  }, [props.taskId, props.conversationId, props.workspaceContext]);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [props.taskId, props.conversationId, props.workspaceContext, props.refreshKey]);
 
   async function run(action: DeveloperToolsAction) {
     const controller = lifecycle.current;
@@ -103,41 +110,58 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const preview = status?.preview;
   const observation = preview?.state === 'running' ? preview.representativePage : undefined;
   const active = preview?.state === 'running' || preview?.state === 'starting';
-  const writesDisabled = Boolean(props.disabled || busy || !status || unavailable);
-  const buildLabel = status?.build ? t(`developerTools.build.${status.build.status}`) : t('developerTools.build.none');
+  const writeReason = props.disabled ? t('developerTools.readOnly') : capabilities?.checkoutPending ? t('developerTools.checkoutPending')
+    : unavailable ? t('developerTools.unavailable') : undefined;
+  const writesDisabled = Boolean(writeReason || busy || !status);
+  const chatReason = writeReason ?? (props.streaming ? t('developerTools.chatBusy') : undefined);
+  const build = status?.build;
+  const buildLabel = build ? t(`developerTools.build.${build.status}`) : t('developerTools.build.none');
+  const canStart = capabilities?.preview ?? Boolean(status);
+  const canBuild = capabilities?.build ?? Boolean(status);
+  const building = build?.status === 'building';
+  const showBuildRecord = build && (canBuild || building || build.status === 'ready');
+  const hasActions = Boolean(active || canStart || preview?.canRestart || canBuild || showBuildRecord);
+  useEffect(() => { if (!hasActions) setOpen(false); }, [hasActions]);
+  if (!hasActions && !capabilities?.checkoutPending) return null;
   const previewEntries: ActionMenuEntry[] = active ? [
     { id: 'open', label: t('developerTools.open'), icon: <Icon name="eye" size={16} />,
       disabled: !preview?.url, onSelect: () => { if (preview?.url) props.onOpenPreview(preview.url); } },
     ...(observation ? [{ id: 'page-observation', label: t(`developerTools.pageObservation.${observation.state}`),
       content: <span role="status" className={styles.record}>{t(`developerTools.pageObservation.${observation.state}`)}</span> }] : []),
     { id: 'stop', label: t(preview?.ownership === 'external' ? 'developerTools.disconnect' : 'developerTools.stop'), icon: <Icon name="stop" size={16} />,
-      disabled: writesDisabled, onSelect: () => { pending.current = null; void run({ action: 'stop' }); } },
+      disabled: writesDisabled, title: writeReason, onSelect: () => { pending.current = null; void run({ action: 'stop' }); } },
     ...(preview?.canRestart ? [{ id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={16} />,
-      disabled: writesDisabled, onSelect: () => void run({ action: 'restart' }) }] : []),
+      disabled: writesDisabled, title: writeReason, onSelect: () => void run({ action: 'restart' }) }] : []),
   ] : [
-    { id: 'start', label: t('developerTools.start'), icon: <Icon name="play" size={16} />,
-      disabled: writesDisabled || props.streaming, onSelect: () => void run({ action: 'prompt-preview' }) },
+    ...(canStart || preview?.canRestart ? [{ id: 'start', label: t('developerTools.start'), icon: <Icon name="play" size={16} />,
+      disabled: writesDisabled || props.streaming, title: chatReason, onSelect: () => void run({ action: 'prompt-preview' }) }] : []),
     ...(preview?.canRestart ? [{ id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={16} />,
-      disabled: writesDisabled, onSelect: () => void run({ action: 'restart' }) }] : []),
+      disabled: writesDisabled, title: writeReason, onSelect: () => void run({ action: 'restart' }) }] : []),
   ];
+  const buildEntries: ActionMenuEntry[] = [];
+  if (canBuild) buildEntries.push({
+    id: 'build', label: t('developerTools.build'), icon: <Icon name="hammer" size={16} />,
+    value: buildLabel, disabled: writesDisabled || props.streaming || props.aiDisabled || building,
+    title: chatReason ?? (building ? buildLabel : props.aiDisabled ? t('developerTools.chatUnavailable') : undefined),
+    onSelect: () => void run({ action: 'prompt-build' }),
+  });
+  if (showBuildRecord) buildEntries.push({
+    id: 'open-build', label: t('developerTools.openBuild'), icon: <Icon name="file-code" size={16} />,
+    disabled: build.status !== 'ready', title: build.status !== 'ready' ? buildLabel : undefined,
+    onSelect: () => void Promise.resolve(props.onOpenBuild(build.outputFile)).catch(error => props.onError(String(error))),
+  }, {
+    id: 'build-record', label: buildLabel, content: <div className={styles.record} data-testid="compiled-artifact-record">
+      <span role="status">{buildLabel}</span><code title={build.outputFile}>{build.outputFile}</code>
+      {build.error ? <span>{build.error}</span> : null}
+    </div>,
+  });
   return <span className={styles.root}>
     <Button ref={anchor} variant="ghost" data-composer-directory-trigger aria-haspopup="menu" aria-expanded={open}
-      aria-label={t('developerTools.label')} title={unavailable ? t('developerTools.unavailable') : preview?.error ?? t('developerTools.label')}
+      disabled={!hasActions} aria-label={t('developerTools.label')} title={writeReason ?? preview?.error ?? t('developerTools.label')}
       onClick={() => setOpen(value => !value)}>
       <Icon name="terminal" size={14} /><span>{t('developerTools.label')}</span><Icon name="chevron-down" size={12} />
     </Button>
     {createPortal(<ActionMenu label={t('developerTools.label')} anchorRef={anchor} open={open} onClose={() => setOpen(false)}
-      submenuId={null} onSubmenuChange={() => {}} groups={[previewEntries, [{
-        id: 'build', label: t('developerTools.build'), icon: <Icon name="hammer" size={16} />,
-        value: buildLabel, disabled: writesDisabled || props.streaming || props.aiDisabled,
-        onSelect: () => void run({ action: 'prompt-build' }),
-      }, ...(status?.build ? [{ id: 'open-build', label: t('developerTools.openBuild'), icon: <Icon name="file-code" size={16} />,
-        disabled: status.build.status !== 'ready', onSelect: () => {
-          if (status.build) void Promise.resolve(props.onOpenBuild(status.build.outputFile)).catch(error => props.onError(String(error)));
-        },
-      }, { id: 'build-record', label: buildLabel, content: <div className={styles.record} data-testid="compiled-artifact-record">
-        <span role="status">{buildLabel}</span><code title={status.build.outputFile}>{status.build.outputFile}</code>
-        {status.build.error ? <span>{status.build.error}</span> : null}
-      </div> }] : [])]]} />, document.body)}
+      submenuId={null} onSubmenuChange={() => {}} groups={[previewEntries, buildEntries]} />, document.body)}
   </span>;
 }

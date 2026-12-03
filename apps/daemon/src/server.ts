@@ -367,6 +367,7 @@ import {
 } from './memory.js';
 import { runAutoExtractionCleanup } from './memory-cleanup.js';
 import { attachAcpSession, attachDshProfileSession, attachPiRpcSession } from './agent-protocol/index.js';
+import { prepareDshWindowsWorkspace } from './agent-protocol/dsh-profile/windows-workspace.js';
 import { stageAmrImagePaths } from './media/amr-image-staging.js';
 import { ingestRoutineConnectorEvolution } from './automation-routine-evolution.js';
 import { createClaudeStreamHandler } from './runtimes/claude-stream.js';
@@ -11645,6 +11646,19 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         cwd = null;
       }
       if (cwd) {
+        if (
+          process.platform === 'win32'
+          && def.id === 'deepseek-harness'
+          && !chatMeta?.baseDir
+          && cwd === path.join(PROJECTS_DIR, projectId)
+        ) {
+          // Harness owns the sandbox policy. This only prepares the daemon-owned
+          // directory for its Windows workspace-write backend.
+          await prepareDshWindowsWorkspace(cwd).catch((error: unknown) => {
+            console.warn('[deepseek-harness] Could not prepare the task directory ACL:',
+              error instanceof Error ? error.message : String(error));
+          });
+        }
         try {
           existingProjectFiles = await listFiles(PROJECTS_DIR, projectId, { metadata: chatMeta });
         } catch {
@@ -12583,7 +12597,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       typeof requestedRuntimeModel === 'string'
         ? isKnownModel(def, requestedRuntimeModel, requestedLiveModelScope)
           ? requestedRuntimeModel
-          : sanitizeCustomModel(requestedRuntimeModel)
+          : sanitizeCustomModel(requestedRuntimeModel, def.id)
         : configuredModel,
       process.env,
       requestedLiveModelScope,
@@ -14337,7 +14351,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         args = [];
       } else {
         traceCodexResumeStart('before_runtime_capabilities');
-        await ensureDetectedRuntimeCapabilities(def.id, configuredAgentEnv);
+        const capabilities = await ensureDetectedRuntimeCapabilities(def.id, configuredAgentEnv);
         traceCodexResumeStart('after_runtime_capabilities');
         args = def.buildArgs(
           composed,
@@ -14346,6 +14360,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           agentOptions,
           {
             cwd: effectiveCwd,
+            ...(capabilities ? { capabilities } : {}),
             codexModelCatalogPath,
             hasPriorAssistantTurn,
             agentLogFilePath,
@@ -16233,6 +16248,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         prompt: composed,
         cwd: effectiveCwd,
         model: safeModel,
+        requireSelectedModel: def.id === 'kimi' || def.id === 'trae-cli',
         imagePaths: def.supportsImagePaths ? acpPromptImagePaths : [],
         resourcePaths: odNextTaskInputSnapshot?.attachmentPaths ?? [],
         mcpServers,

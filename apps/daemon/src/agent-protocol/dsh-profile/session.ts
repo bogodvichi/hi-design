@@ -75,6 +75,7 @@ export function attachDshProfileSession({
   let aborted = false;
   let finished = false;
   let thinkingStarted = false;
+  let receivedText = false;
   let ignoredRequestFrames = 0;
 
   const sendCommand = (command: unknown): boolean => {
@@ -161,7 +162,10 @@ export function attachDshProfileSession({
         return;
       case 'text':
         if (!requireSession()) return;
-        if (frame.content) send('agent', { type: 'text_delta', delta: frame.content });
+        if (frame.content) {
+          receivedText = true;
+          send('agent', { type: 'text_delta', delta: frame.content });
+        }
         return;
       case 'tool_call':
         if (!requireSession()) return;
@@ -224,6 +228,9 @@ export function attachDshProfileSession({
         if (frame.status === 'cancelled' && !aborted) {
           fail('DeepSeek Harness profile cancelled a run that HiDesign did not cancel.');
           return;
+        }
+        if (frame.status === 'completed' && !receivedText && typeof frame.output === 'string' && frame.output) {
+          send('agent', { type: 'text_delta', delta: frame.output });
         }
         finish(frame.status);
         return;

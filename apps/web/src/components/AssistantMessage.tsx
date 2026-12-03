@@ -3294,7 +3294,6 @@ function ThinkingBlock({
   onLinkClick?: MarkdownLinkClickHandler;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
   const isThinking = streaming === true;
   // Thinking events carry no server timestamps, so the "用时 X 秒" duration is
   // measured client-side: stamp the start when streaming begins and freeze the
@@ -3317,25 +3316,13 @@ function ThinkingBlock({
       ? t("assistant.thoughtFor", { s: elapsedSec })
       : t("assistant.thought");
   return (
-    <div className="thinking-block">
-      <button type="button" className="thinking-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <span className={`thinking-status${isThinking ? ' op-status-running' : open ? ' thinking-status-active' : ''}`} aria-hidden>
-          {isThinking
-            ? <Icon name="spinner" size={14} />
-            : <Icon name="sparkles" size={14} />
-          }
-        </span>
-        <span className={`thinking-label${isThinking ? ' shimmer-text' : ''}`}>
-          {label}
-        </span>
-        <span className="thinking-chev">
-          <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
-        </span>
-      </button>
-      <ChatDisclosure open={open}>
-        {() => <div className="thinking-body">{renderMarkdown(text, { onLinkClick })}</div>}
-      </ChatDisclosure>
-    </div>
+    <TaskActivitySummary
+      icon={isThinking ? "spinner" : "sparkles"}
+      title={isThinking ? <span className="shimmer-text">{label}</span> : label}
+      className="thinking-block"
+      toggleClassName="thinking-toggle"
+      renderDetails={() => <div className={styles.thinkingBody}>{renderMarkdown(text, { onLinkClick })}</div>}
+    />
   );
 }
 
@@ -3979,12 +3966,16 @@ function TaskActivitySummary({
   title,
   meta,
   testId,
+  className,
+  toggleClassName,
   renderDetails,
 }: {
   icon: React.ComponentProps<typeof Icon>["name"];
-  title: string;
+  title: ReactNode;
   meta?: string | undefined;
-  testId: string;
+  testId?: string;
+  className?: string;
+  toggleClassName?: string;
   renderDetails?: (() => ReactNode) | undefined;
 }) {
   const panelId = useId();
@@ -3997,12 +3988,12 @@ function TaskActivitySummary({
     </>
   );
   return (
-    <div className={styles.activityActions}>
+    <div className={className ? `${styles.activityActions} ${className}` : styles.activityActions}>
       {renderDetails ? (
         <>
           <button
             type="button"
-            className={styles.activityActionsToggle}
+            className={toggleClassName ? `${styles.activityActionsToggle} ${toggleClassName}` : styles.activityActionsToggle}
             aria-expanded={open}
             aria-controls={panelId}
             data-testid={testId}

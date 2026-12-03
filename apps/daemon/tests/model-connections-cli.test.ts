@@ -4,6 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { runModelConnectionCommand } from '../src/services/model-connections-cli.js';
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+it('lists the selected local CLI catalog from agent detection', async () => {
+  const agent = { id: 'deepseek-harness', available: true, modelsSource: 'live', models: [{ id: 'provider/model', label: 'Model' }] };
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ agents: [{ id: 'other' }, agent] }) });
+  vi.stubGlobal('fetch', fetchMock);
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  await runModelConnectionCommand('list', undefined, { agent: agent.id }, async () => 'http://localhost');
+  expect(fetchMock).toHaveBeenCalledWith('http://localhost/api/agents', expect.objectContaining({ method: 'GET' }));
+  expect(JSON.parse(log.mock.calls[0]![0])).toEqual(agent);
+});
+
 it('sends model catalogues and Memory overrides to their own endpoints', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'model-command-'));
   const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });

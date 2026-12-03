@@ -200,7 +200,7 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   ]) {
     expect(instructions).toContain('sandbox="allow-scripts allow-downloads"');
   }
-  expect(build).toContain('Vue 已挂载');
+  expect(build).toContain('页面已初始化');
   expect(build).toContain('run-logged --json --');
   expect(build).toContain('2>&1');
   expect(build).toContain('build-complete --build-id');

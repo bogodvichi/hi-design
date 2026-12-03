@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import type { ConversationExecutionSelection } from '@open-design/contracts';
+import type { AgentsResponse, ConversationExecutionSelection } from '@open-design/contracts';
 
 interface ModelCommandFlags {
   file?: string;
@@ -67,10 +67,12 @@ export async function runModelConnectionCommand(
     method = 'PATCH';
     body = { executionSelection: selection };
   } else if (subcommand === 'list') {
-    if (id) route += `/${encodeURIComponent(id)}/models`;
+    if (id && flags.agent) throw new Error('Choose either a connection ID or --agent.');
+    if (flags.agent) route = '/api/agents';
+    else if (id) route += `/${encodeURIComponent(id)}/models`;
   } else {
     console.log(
-      'od models memory [--file <json>] | list [connection-id] | preset <provider-id> | key <connection-id> | test <id> | save <id> --file <json> | remove <id> | select --task <id> --conversation <id> (--agent <id> | --connection <id> --model <id>) [--json]',
+      'od models memory [--file <json>] | list [connection-id | --agent <id>] | preset <provider-id> | key <connection-id> | test <id> | save <id> --file <json> | remove <id> | select --task <id> --conversation <id> (--agent <id> [--model <id>] | --connection <id> --model <id>) [--json]',
     );
     return;
   }
@@ -82,5 +84,12 @@ export async function runModelConnectionCommand(
   });
   const data = await response.json();
   if (!response.ok) throw new Error(JSON.stringify(data));
+  if (subcommand === 'list' && flags.agent) {
+    const agent = (data as AgentsResponse).agents.find(candidate => candidate.id === flags.agent);
+    if (!agent) throw new Error(`Unknown local CLI: ${flags.agent}`);
+    const { id, available, models, modelsSource, diagnostics } = agent;
+    console.log(JSON.stringify({ id, available, models, modelsSource, diagnostics }, null, 2));
+    return;
+  }
   console.log(JSON.stringify(data, null, 2));
 }

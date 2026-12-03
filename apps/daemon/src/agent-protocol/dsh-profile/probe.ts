@@ -85,5 +85,5 @@ export function parseDshProfileModelsOutput(stdout: string): DshProfileModelCata
       ...(reasoningOptions?.length ? { reasoning_options: reasoningOptions } : {}),
     });
   }
-  return models.length > 0 ? models : null;
+  return models;
 }
