@@ -3,7 +3,8 @@ import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
 import { useAuth } from './auth/LoginGate';
-import { configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
+import { amrProfileForConfig, configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
+import type { ModelCheckResult } from './state/model-connections';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
 import { applyLanzAccountConfig, scopeLanzAccountConfig } from './state/lanz-account';
 import { reportAgentDetectDiagnostics } from './analytics/agent-detect';
@@ -271,7 +272,6 @@ const ProjectView = lazy(() => import('./components/ProjectView').then((module) 
 
 const APP_CONFIG_CHANGED_EVENT = 'open-design:app-config-changed';
 const AMR_AGENT_ID = 'amr';
-const AMR_PROFILE_ENV_KEY = 'OPEN_DESIGN_AMR_PROFILE';
 const AGENT_FOCUS_REFRESH_THROTTLE_MS = 10_000;
 
 /**
@@ -353,10 +353,9 @@ function normalizeSavedComposioConfig(config: AppConfig['composio']): AppConfig[
   return { ...(config ?? {}) };
 }
 
-function amrProfileForConfig(config: AppConfig): string | null {
-  const profile = config.agentCliEnv?.[AMR_AGENT_ID]?.[AMR_PROFILE_ENV_KEY];
-  return typeof profile === 'string' && profile ? profile : null;
-}
+// The workbench unmounts on sign-out. Keep its last catalogue in this page,
+// scoped to the authenticated account and the local CLI profile.
+let lastComposerAgents: { username: string; profile: string | null; agents: AgentInfo[] } | undefined;
 
 function mergeLinkedDirsIntoMetadata(
   metadata: ProjectMetadata | undefined,
@@ -1149,6 +1148,21 @@ function AppInner() {
   const [integrationInitialTab, setIntegrationInitialTab] = useState<IntegrationTab>('mcp');
   const [daemonLive, setDaemonLive] = useState(false);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [restoredComposerAgents, setRestoredComposerAgents] = useState(() => lastComposerAgents);
+  const modelCheckRef = useRef<{
+    promise: Promise<ModelCheckResult | null>;
+    resolve: (result: ModelCheckResult | null) => void;
+  } | null>(null);
+  useLayoutEffect(() => {
+    let resolve!: (result: ModelCheckResult | null) => void;
+    const promise = new Promise<ModelCheckResult | null>((settle) => { resolve = settle; });
+    modelCheckRef.current = { promise, resolve };
+    return () => {
+      modelCheckRef.current = null;
+      resolve(null);
+    };
+  }, []);
+  const waitForModelCheck = useCallback(() => modelCheckRef.current?.promise ?? Promise.resolve(null), []);
   const amrModelsRef = useRef<AmrModelsResponse | null>(null);
   const amrPollGenerationRef = useRef(0);
   const agentStreamRequestSeqRef = useRef(0);
@@ -2508,10 +2522,27 @@ function AppInner() {
     workspaceContext,
   ]);
 
+  const agentProfile = amrProfileForConfig(config);
+  const composerModelReady = daemonConfigLoaded && !agentsLoading;
+  const restoredAgents = !composerModelReady && restoredComposerAgents
+    && restoredComposerAgents.username === username
+    && restoredComposerAgents.profile === agentProfile
+    ? restoredComposerAgents.agents
+    : undefined;
   const composerConfig = useMemo(
-    () => daemonConfigLoaded && !agentsLoading ? configWithDefaultCli(config, agents) : config,
-    [config, agents, agentsLoading, daemonConfigLoaded],
+    () => composerModelReady || restoredAgents
+      ? configWithDefaultCli(config, restoredAgents ?? agents)
+      : config,
+    [config, agents, restoredAgents, composerModelReady],
   );
+  useLayoutEffect(() => {
+    if (!composerModelReady) return;
+    modelCheckRef.current?.resolve({ config: composerConfig, agents });
+    setRestoredComposerAgents(undefined);
+    if (username && agents.length > 0) {
+      lastComposerAgents = { username, profile: agentProfile, agents };
+    }
+  }, [agentProfile, agents, composerConfig, composerModelReady, username]);
 
   const refreshProjects = useCallback(async () => {
     const request = beginProjectListRequest(workspaceProjectView);
@@ -5464,6 +5495,8 @@ if (fetchedProject) {
       promptTemplates={promptTemplates}
       agents={agents}
       agentsLoading={agentsLoading || !daemonConfigLoaded}
+      restoredAgents={restoredAgents}
+      waitForModelCheck={restoredAgents ? waitForModelCheck : undefined}
       amrLoggedIn={amrLoginStatus?.loggedIn ?? null}
       amrSessionState={amrLoginStatus?.sessionState}
       amrAccountPlan={
@@ -5768,6 +5801,8 @@ if (fetchedProject) {
           config={composerConfig}
           agents={agents}
           agentsLoading={agentsLoading || !daemonConfigLoaded}
+          restoredAgents={restoredAgents}
+          waitForModelCheck={restoredAgents ? waitForModelCheck : undefined}
          skills={enabledFunctionalSkills}
           onSkillsRefresh={refreshSkills}
          designTemplates={designTemplates}

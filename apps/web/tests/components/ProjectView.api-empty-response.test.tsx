@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useLayoutEffect, type ReactNode } from 'react';
+import { cloneElement, useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProjectView } from '../../src/components/ProjectView';
@@ -15,6 +15,7 @@ import {
   writeProjectTextFile,
 } from '../../src/providers/registry';
 import { listMessages, saveMessage } from '../../src/state/projects';
+import type { ModelCheckResult } from '../../src/state/model-connections';
 import { playSound } from '../../src/utils/notifications';
 import { liveArtifactTabId } from '../../src/types';
 import type {
@@ -637,6 +638,50 @@ describe('ProjectView API empty response handling', () => {
     expect(userMessage?.content).toContain('### Attachment 1: brief.docx');
     expect(userMessage?.content).toContain('Hello world');
     expect(userMessage?.content).toContain('Second line');
+  });
+
+  it.each(['available', 'unavailable', 'removed model'] as const)('waits to start a send during sign-in until the same CLI model is verified (%s)', async (result) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
+    const agent: AgentInfo = {
+      id: 'claude',
+      name: 'Claude Code',
+      bin: 'claude',
+      available: true,
+      models: [{ id: 'sonnet', label: 'Sonnet' }],
+    };
+    const cliConfig: AppConfig = { ...config, mode: 'daemon', agentId: agent.id, agentModels: { claude: { model: 'sonnet' } } };
+    let finishCheck!: (result: ModelCheckResult) => void;
+    const check = new Promise<ModelCheckResult>((resolve) => { finishCheck = resolve; });
+    const waitForModelCheck = vi.fn(() => check);
+    mockedStreamViaDaemon.mockImplementation(async ({ handlers }) => { handlers.onDone('Ready'); });
+    const view = render(cloneElement(projectViewElement(project, [], false, true), {
+      config: cliConfig, restoredAgents: [agent], waitForModelCheck,
+    }));
+    await sendTestPrompt();
+    expect(waitForModelCheck).toHaveBeenCalledTimes(1);
+    expect(mockedStreamViaDaemon).not.toHaveBeenCalled();
+    expect(mockedSaveMessage).not.toHaveBeenCalled();
+
+    const checkedAgents = [{
+      ...agent,
+      available: result !== 'unavailable',
+      models: result === 'removed model' ? [{ id: 'opus', label: 'Opus' }] : agent.models,
+    }];
+    view.rerender(cloneElement(projectViewElement(project, checkedAgents), { config: cliConfig }));
+    await act(async () => { finishCheck({ config: cliConfig, agents: checkedAgents }); });
+
+    if (result === 'available') {
+      expect(mockedStreamViaDaemon).toHaveBeenCalledTimes(1);
+      expect(mockedStreamViaDaemon).toHaveBeenCalledWith(expect.objectContaining({
+        agentId: 'claude',
+        model: 'sonnet',
+        history: expect.arrayContaining([expect.objectContaining({ content: 'Create a login page' })]),
+      }));
+    } else {
+      expect(mockedStreamViaDaemon).not.toHaveBeenCalled();
+      expect(mockedSaveMessage).not.toHaveBeenCalled();
+      expect(screen.getByText(/selected model is unavailable/i)).toBeInTheDocument();
+    }
   });
 
   it('keeps the Home BYOK first message pending until OpenCode is detected, then sends it once', async () => {

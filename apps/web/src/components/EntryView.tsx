@@ -1,4 +1,5 @@
 import type { ConversationExecutionSelection } from '@open-design/contracts';
+import type { WaitForModelCheck } from '../state/model-connections';
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 import type { ChatSessionMode, ConnectorDetail } from '@open-design/contracts';
 import {
@@ -72,6 +73,8 @@ interface Props {
   // Forwarded to EntryShell → OnboardingView so the AMR cloud card can show a
   // detecting/skeleton state while the cold-start agent stream is in flight.
   agentsLoading?: boolean;
+  restoredAgents?: AgentInfo[];
+  waitForModelCheck?: WaitForModelCheck;
   amrLoggedIn?: boolean | null;
   amrSessionState?: import('@open-design/contracts').AmrSessionState;
   /** Forwarded to EntryShell for personal free campaign audience resolution. */
@@ -250,6 +253,8 @@ export function EntryView({
   promptTemplates,
   agents,
   agentsLoading,
+  restoredAgents,
+  waitForModelCheck,
   amrLoggedIn,
   amrSessionState,
   amrAccountPlan,
@@ -374,6 +379,8 @@ export function EntryView({
       onProviderModelsCacheChange={onProviderModelsCacheChange}
       agents={agents}
       {...(agentsLoading !== undefined ? { agentsLoading } : {})}
+      restoredAgents={restoredAgents}
+      waitForModelCheck={waitForModelCheck}
       {...(amrLoggedIn !== undefined ? { amrLoggedIn } : {})}
       {...(amrSessionState !== undefined ? { amrSessionState } : {})}
       {...(amrAccountPlan !== undefined ? { amrAccountPlan } : {})}

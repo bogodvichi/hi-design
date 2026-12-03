@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 
-vi.mock('../../src/auth/LoginGate', () => import('../helpers/auth-gate'));
+vi.mock('../../src/auth/LoginGate', async () => ({
+  ...await import('../helpers/auth-gate'),
+  useAuth: vi.fn(),
+}));
 
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from '../../src/App';
+import { useAuth } from '../../src/auth/LoginGate';
 import { UnifiedModelPicker } from '../../src/components/UnifiedModelPicker';
 import type { AgentInfo, AppConfig } from '../../src/types';
 import { loadConfig, mergeDaemonConfig, fetchDaemonConfig } from '../../src/state/config';
@@ -29,10 +33,11 @@ vi.mock('../../src/router', async (importOriginal) => ({
 // Minimal EntryView that surfaces the agent selection + onboarding state so
 // the test can observe whether the App-level auto-select fired.
 vi.mock('../../src/components/EntryView', () => ({
-  EntryView: ({ config, agents, agentsLoading }: {
+  EntryView: ({ config, agents, agentsLoading, restoredAgents }: {
     config: AppConfig;
     agents: AgentInfo[];
     agentsLoading: boolean;
+    restoredAgents?: AgentInfo[];
   }) => (
     <>
       <div data-testid="agent-id">{config.agentId ?? 'none'}</div>
@@ -41,7 +46,7 @@ vi.mock('../../src/components/EntryView', () => ({
       </div>
       <UnifiedModelPicker
         config={config}
-        agents={agents}
+        agents={restoredAgents ?? agents}
         agentsLoading={agentsLoading}
         onChange={() => {}}
         onOpenSettings={() => {}}
@@ -167,7 +172,9 @@ const claudeOnly = [
 ];
 
 describe('App first-run agent auto-select', () => {
+  let accountId = 0;
   beforeEach(() => {
+    vi.mocked(useAuth).mockReturnValue({ username: `fixture-account-${++accountId}`, userInfo: null });
     mockedDaemonIsLive.mockResolvedValue(true);
     mockedFetchAgentsStream.mockResolvedValue([...claudeOnly]);
     mockedFetchSkills.mockResolvedValue([]);
@@ -257,6 +264,40 @@ describe('App first-run agent auto-select', () => {
     await waitFor(() => {
       expect(screen.getByTestId('agent-id').textContent).toBe('claude');
     });
+  });
+
+  it.each(['same account and profile', 'different account', 'different profile'] as const)('restores the last model only when signing in with the same account and profile (%s)', async (scenario) => {
+    const loginConfig = { ...firstRunConfig(), onboardingCompleted: true, agentId: 'mock' };
+    mockedLoadConfig.mockReturnValue(loginConfig);
+    mockedFetchDaemonConfig.mockResolvedValue({ onboardingCompleted: true, agentId: 'mock' });
+    let finishDetection!: (agents: AgentInfo[]) => void;
+    const detection = new Promise<AgentInfo[]>((resolve) => { finishDetection = resolve; });
+    mockedFetchAgentsStream.mockResolvedValueOnce(claudeOnly).mockReturnValueOnce(detection);
+
+    const { rerender } = render(<App />);
+    await screen.findByRole('button', { name: 'Sonnet' });
+
+    // LoginGate unmounts the workbench on sign-out and mounts it on sign-in.
+    rerender(null);
+    if (scenario === 'different account') {
+      vi.mocked(useAuth).mockReturnValue({ username: 'another-account', userInfo: null });
+    } else if (scenario === 'different profile') {
+      const agentCliEnv = { amr: { OPEN_DESIGN_AMR_PROFILE: 'feature-test' } };
+      mockedLoadConfig.mockReturnValue({ ...loginConfig, agentCliEnv });
+      mockedFetchDaemonConfig.mockResolvedValue({ onboardingCompleted: true, agentId: 'mock', agentCliEnv });
+    }
+    rerender(<App />);
+
+    const picker = await screen.findByTestId('unified-model-picker');
+    expect(mockedFetchAgentsStream).toHaveBeenCalledTimes(2);
+    const restored = scenario === 'same account and profile';
+    expect(screen.getByRole('button', { name: restored ? 'Sonnet' : 'Checking…' })).toBeInTheDocument();
+    expect(picker.querySelector('.agent-icon-fallback')).toBeNull();
+    expect(picker.querySelector('.inline-switcher__chip-conn')).toHaveAttribute('data-availability', restored ? 'available' : 'checking');
+
+    await act(async () => { finishDetection(claudeOnly); });
+    expect(screen.getByRole('button', { name: 'Sonnet' })).toBeInTheDocument();
+    expect(picker.querySelector('.inline-switcher__chip-conn')).toHaveAttribute('data-availability', 'available');
   });
 
   it('keeps the last detected model until a focus refresh succeeds', async () => {

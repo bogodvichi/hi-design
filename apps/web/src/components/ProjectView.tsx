@@ -321,7 +321,7 @@ import { effectiveAgentModelChoice, effectiveAgentModelId } from './agentModelSe
 import { projectSkillForTurn } from '../runtime/project-skill-selection';
 import { mediaExecutionPolicyForProjectMetadata } from '../media/execution-policy';
 import { mediaModelProviderId } from '../media/models';
-import { configForExecution, selectionForConfig, useModelConnections } from '../state/model-connections';
+import { configForExecution, isSameVerifiedCliModel, selectionForConfig, useModelConnections, type WaitForModelCheck } from '../state/model-connections';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
 import { byokProviderRequiresApiKey } from '../utils/byokProvider';
 import {
@@ -367,11 +367,9 @@ type ProjectChatSendMeta = ChatSendMeta & {
    *  the home submit (with any soft warning answered there); skip re-gating
    *  so the user is never double-prompted for one task. */
   amrGatePrechecked?: boolean;
-  /** The Home handoff owns a separately persisted prompt. Once that payload is
-   *  durably queued, report it as accepted so the handoff is consumed instead
-   *  of replaying a second copy when the queue later drains. This flag is
-   *  transport-only and is stripped before queue persistence. */
-  acceptQueuedHomeHandoff?: boolean;
+  /** Report a durably queued send as accepted so its original draft can be
+   *  cleared. This flag is stripped before queue persistence. */
+  acceptQueuedSend?: boolean;
   /** Stable task lineage for retries, resumes and clarification answers. */
   taskAnalytics?: ChatTaskExecutionAnalytics;
   /** Explicit daemon-issued OD Next continuation handle. */
@@ -650,6 +648,8 @@ interface Props {
   config: AppConfig;
   agents: AgentInfo[];
   agentsLoading?: boolean;
+  restoredAgents?: AgentInfo[];
+  waitForModelCheck?: WaitForModelCheck;
   // Mentionable functional skills — already filtered by config.disabledSkills
   // upstream, so this drives only the chat composer's @-picker scope. For
   // resolving an existing project's `skillId` (which can also point at a
@@ -2063,6 +2063,8 @@ export function ProjectView({
   config: defaultConfig,
   agents,
   agentsLoading,
+  restoredAgents,
+  waitForModelCheck,
  skills,
   onSkillsRefresh,
  designTemplates,
@@ -2106,6 +2108,7 @@ export function ProjectView({
     (config.mode === 'daemon' && config.agentId === 'byok-opencode');
   const byokOpenCodeAgent = agents.find((agent) => agent.id === 'byok-opencode');
   const byokOpenCodeDetecting = usesByokOpenCode && agentsLoading === true && !byokOpenCodeAgent?.available;
+  const executionDetecting = byokOpenCodeDetecting || Boolean(waitForModelCheck && config.mode === 'daemon');
   const { locale, t } = useI18n();
   const amrAuthRetryMountIdRef = useRef<string | null>(null);
   if (amrAuthRetryMountIdRef.current === null) {
@@ -7345,7 +7348,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       if (projectMutationReadOnly) return false;
       if (!activeConversationId) return false;
       if (messagesConversationIdRef.current !== activeConversationId) return false;
-      if (byokOpenCodeDetecting && !meta?.queueOnly) return false;
+      if (executionDetecting && !meta?.queueOnly) return false;
       const clientRequestId = meta?.clientRequestId ?? randomUUID();
       meta = {
         ...(meta ?? {}),
@@ -7462,7 +7465,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           commentAttachments,
           meta: { ...(meta ?? {}), sessionMode: runSessionMode, taskAnalytics },
         });
-        return meta?.acceptQueuedHomeHandoff === true;
+        return meta?.acceptQueuedSend === true;
       }
       // HiDesign Cloud pre-run balance gate: a definitively insufficient
       // wallet blocks the run BEFORE any message is persisted or a daemon run
@@ -7483,7 +7486,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             commentAttachments,
             meta: { ...(meta ?? {}), sessionMode: runSessionMode, taskAnalytics },
           });
-          return meta?.acceptQueuedHomeHandoff === true;
+          return meta?.acceptQueuedSend === true;
         }
         amrGateInFlightConversationsRef.current.add(gateConversationId);
         try {
@@ -7552,8 +7555,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
             amrGatePausedQueueConversationsRef.current.add(gateConversationId);
             return queued;
           };
-          const acceptedQueuedHomeHandoff = (queued: boolean): boolean => {
-            return queued && meta?.acceptQueuedHomeHandoff === true;
+          const acceptedQueuedSend = (queued: boolean): boolean => {
+            return queued && meta?.acceptQueuedSend === true;
           };
           // The await may have raced a conversation switch; re-run the entry
           // guard before touching any state so this stale closure can't write
@@ -7561,7 +7564,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           // composer has already cleared, so keep the full payload queued for
           // the original conversation instead of dropping it.
           if (messagesConversationIdRef.current !== activeConversationId) {
-            return acceptedQueuedHomeHandoff(queueGateSend());
+            return acceptedQueuedSend(queueGateSend());
           }
           if (gate.kind === 'hard') {
             const recoveryActionInstanceId = `blocked:${taskAnalytics.taskExecutionId}`;
@@ -7584,10 +7587,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
               ? t('chat.amrBalanceGate.signedOutTitle')
               : t('chat.amrBalanceGate.message', { balance: gate.snapshot.balanceUsd ?? '0' });
             notifyToast({ message, tone: 'error' });
-            return acceptedQueuedHomeHandoff(parkBlockedSend());
+            return acceptedQueuedSend(parkBlockedSend());
           }
           if (gate.kind === 'unavailable') {
-            return acceptedQueuedHomeHandoff(parkBlockedSend());
+            return acceptedQueuedSend(parkBlockedSend());
           }
           amrGatePausedQueueConversationsRef.current.delete(gateConversationId);
         } finally {
@@ -9119,7 +9122,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       agentsById,
       usesByokOpenCode,
       byokOpenCodeAgent,
-      byokOpenCodeDetecting,
+      executionDetecting,
       onTouchProject,
       project.id,
       project.workspaceId,
@@ -9160,6 +9163,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
     ],
   );
 
+  const latestComposerSendRef = useRef({ config, handleSend });
+  latestComposerSendRef.current = { config, handleSend };
   const handleComposerSend = useCallback(
     async (
       prompt: string,
@@ -9168,9 +9173,27 @@ const coalescedCoverRefresh = useCoalescedCallback(
       meta?: ChatSendMeta,
     ): Promise<ChatSendOutcome> => {
       if (byokOpenCodeDetecting && !meta?.queueOnly) return 'restore-draft';
+      if (config.mode === 'daemon' && restoredAgents && waitForModelCheck && !meta?.queueOnly) {
+        const checked = await waitForModelCheck();
+        if (activeAuthorizationLifetimeRef.current !== projectAuthorizationKey
+          || activeConversationIdRef.current !== activeConversationId) return 'restore-draft';
+        const current = latestComposerSendRef.current;
+        if (!checked || !isSameVerifiedCliModel(
+          { config, agents: restoredAgents },
+          { config: current.config, agents: checked.agents },
+        )) {
+          setError(t('chat.runError.modelUnavailableMessage'));
+          return 'restore-draft';
+        }
+        const accepted = await current.handleSend(prompt, attachments, commentAttachments, {
+          ...meta,
+          acceptQueuedSend: true,
+        });
+        return accepted ? undefined : 'restore-draft';
+      }
       void handleSend(prompt, attachments, commentAttachments, meta);
     },
-    [byokOpenCodeDetecting, handleSend],
+    [activeConversationId, byokOpenCodeDetecting, config, handleSend, projectAuthorizationKey, restoredAgents, t, waitForModelCheck],
   );
 
   // Cancel every in-flight run for the current conversation (the user's own
@@ -9251,7 +9274,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, []);
 
   const sendQueuedChatSendNow = useCallback((id: string) => {
-    if (byokOpenCodeDetecting) return;
+    if (executionDetecting) return;
     const item = queuedChatSendsRef.current.find((candidate) => candidate.id === id);
     if (!item) return;
     if (currentConversationBusy) {
@@ -9320,14 +9343,14 @@ const coalescedCoverRefresh = useCoalescedCallback(
       );
       if (started) removeQueuedChatSend(id);
     })();
-  }, [armSlideNavForQueuedSend, byokOpenCodeDetecting, commitPreviewComments, currentConversationBusy, handleSend, handleStop, prioritizeQueuedChatSend, project.id, removeQueuedChatSend, projectRunWorkspaceContext]);
+  }, [armSlideNavForQueuedSend, executionDetecting, commitPreviewComments, currentConversationBusy, handleSend, handleStop, prioritizeQueuedChatSend, project.id, removeQueuedChatSend, projectRunWorkspaceContext]);
 
   useEffect(() => {
     if (currentConversationBusy) {
       startingQueuedChatSendIdRef.current = null;
       return;
     }
-    if (byokOpenCodeDetecting || startingQueuedChatSendIdRef.current) return;
+    if (executionDetecting || startingQueuedChatSendIdRef.current) return;
     if (!activeConversationId) return;
     if (messagesConversationIdRef.current !== activeConversationId) return;
     // Queue paused by the balance gate: don't re-drain (and re-pop the
@@ -9370,7 +9393,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, [
     activeConversationId,
     armSlideNavForQueuedSend,
-    byokOpenCodeDetecting,
+    executionDetecting,
     config.mode,
     config.agentId,
     currentConversationBusy,
@@ -11631,7 +11654,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       autoSentRef.current = true;
       return;
     }
-    if (byokOpenCodeDetecting || messages.length > 0) return;
+    if (executionDetecting || messages.length > 0) return;
     let flag: string | null = null;
     try {
       flag = window.sessionStorage.getItem(autoSendFirstMessageKey(project.id));
@@ -11664,7 +11687,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     void handleSend(seed, attachments, [], {
         ...(context ? { context } : {}),
         ...homeAutoSendIdentity(project.id),
-        acceptQueuedHomeHandoff: true,
+        acceptQueuedSend: true,
         // Only reuse Home's decision for the exact persisted project scope.
         // A workspace/member mismatch falls through to handleSend's normal gate.
         ...(autoSendGateStillMatches ? { amrGatePrechecked: true } : {}),
@@ -11695,7 +11718,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, [
     activeConversationId,
     messagesInitialized,
-    byokOpenCodeDetecting,
+    executionDetecting,
     streaming,
     messages.length,
     project.id,
@@ -11744,7 +11767,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         onExecutionSelectionChange={changeConversationExecution}
         agentsLoading={agentsLoading}
         config={config}
-        agents={agents}
+        agents={restoredAgents ?? agents}
         providerModelsCache={providerModelsCache}
         onProviderModelsCacheChange={onProviderModelsCacheChange}
         daemonLive={daemonLive}
@@ -12738,7 +12761,7 @@ function stripQueueOnlyFromMeta(
   if (!meta) return undefined;
   const {
     queueOnly: _queueOnly,
-    acceptQueuedHomeHandoff: _acceptQueuedHomeHandoff,
+    acceptQueuedSend: _acceptQueuedSend,
     ...rest
   } = meta as ProjectChatSendMeta;
   return Object.keys(rest).length > 0 ? rest : undefined;
