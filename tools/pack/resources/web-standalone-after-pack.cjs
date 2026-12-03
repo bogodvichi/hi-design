@@ -371,10 +371,14 @@ async function pruneImgScope(scopePath, reason, removedPaths) {
   }
 }
 
-async function pruneCopiedSharp(destinationRoot) {
+async function pruneCopiedSharp(destinationRoot, destinationWebRoot) {
   const nodeModulesRoot = path.join(destinationRoot, "node_modules");
   const pnpmRoot = path.join(nodeModulesRoot, ".pnpm");
   const removedPaths = [];
+  const nextNodeModulesRoots = [
+    path.join(nodeModulesRoot, "next", "node_modules"),
+    path.join(destinationWebRoot, "node_modules", "next", "node_modules"),
+  ];
 
   await removePathAndRecord(path.join(nodeModulesRoot, "sharp"), "copied top-level sharp symlink", removedPaths);
   await pruneImgScope(path.join(nodeModulesRoot, "@img"), "copied top-level @img sharp symlink", removedPaths);
@@ -393,6 +397,19 @@ async function pruneCopiedSharp(destinationRoot) {
     }
   }
 
+  for (const nextNodeModulesRoot of nextNodeModulesRoots) {
+    await removePathAndRecord(
+      path.join(nextNodeModulesRoot, "sharp"),
+      "copied next nested sharp package",
+      removedPaths,
+    );
+    await pruneImgScope(
+      path.join(nextNodeModulesRoot, "@img"),
+      "copied next nested @img sharp package",
+      removedPaths,
+    );
+  }
+
   return removedPaths;
 }
 
@@ -404,25 +421,32 @@ async function dedupeCopiedStandaloneNext(destinationRoot, destinationWebRoot, p
   const pnpmHoistedNextRoot = path.join(nodeModulesRoot, ".pnpm", "node_modules", "next");
   const webNextRoot = path.join(destinationWebRoot, "node_modules", "next");
   const removedPaths = [];
+  const webNextPackagePath = path.join(webNextRoot, "package.json");
+  const rootNextPackagePath = path.join(rootNextRoot, "package.json");
+  const hasWebNext = await pathExists(webNextPackagePath);
+  const hasRootNext = await pathExists(rootNextPackagePath);
 
-  if (!(await pathExists(path.join(webNextRoot, "package.json")))) {
-    throw new Error(`[tools-pack web-standalone] copied standalone app-local Next package missing: ${webNextRoot}`);
+  if (!hasWebNext && !hasRootNext) {
+    throw new Error(`[tools-pack web-standalone] copied standalone Next package missing: ${webNextRoot}`);
   }
 
-  await removePathAndRecord(
-    rootNextRoot,
-    "copied standalone root next public-hoist duplicate",
-    removedPaths,
-  );
+  const retainedNextRoot = hasWebNext ? webNextRoot : rootNextRoot;
+  if (hasWebNext) {
+    await removePathAndRecord(
+      rootNextRoot,
+      "copied standalone root next public-hoist duplicate",
+      removedPaths,
+    );
+  }
   await removePathAndRecord(
     pnpmHoistedNextRoot,
-    "copied standalone pnpm-hoisted next duplicate superseded by app-local next",
+    "copied standalone pnpm-hoisted next duplicate",
     removedPaths,
   );
 
   return {
     removedPaths,
-    retainedPath: webNextRoot,
+    retainedPath: retainedNextRoot,
   };
 }
 
@@ -762,16 +786,23 @@ async function auditCopiedStandalone(config, installResult, platformName) {
   };
 }
 
-async function auditCopiedStandaloneNextDedupe(installResult, platformName) {
-  if (platformName !== "win32") return null;
+async function auditCopiedStandaloneNextDedupe(installResult, platformName, copiedNextDedupe) {
+  if (platformName !== "win32" || copiedNextDedupe == null) return null;
 
   const serverPath = path.join(installResult.destinationWebRoot, "server.js");
-  const retainedNextRoot = path.join(installResult.destinationWebRoot, "node_modules", "next");
+  const retainedNextRoot = copiedNextDedupe.retainedPath;
   const retainedNextPackagePath = path.join(retainedNextRoot, "package.json");
-  const checkedPaths = [
-    path.join(installResult.destinationRoot, "node_modules", "next"),
-    path.join(installResult.destinationRoot, "node_modules", ".pnpm", "node_modules", "next"),
-  ];
+  const rootNextRoot = path.join(installResult.destinationRoot, "node_modules", "next");
+  const pnpmHoistedNextRoot = path.join(
+    installResult.destinationRoot,
+    "node_modules",
+    ".pnpm",
+    "node_modules",
+    "next",
+  );
+  const checkedPaths = retainedNextRoot === rootNextRoot
+    ? [pnpmHoistedNextRoot]
+    : [rootNextRoot, pnpmHoistedNextRoot];
   const remainingPaths = [];
 
   for (const checkedPath of checkedPaths) {
@@ -1018,7 +1049,9 @@ async function runWebStandaloneAfterPack(context) {
 
   const appNodeModulesRoot = resolveRootAppNodeModulesRoot(resourcesRoot);
   const installResult = await installStandaloneResource(config, resourcesRoot, context.electronPlatformName);
-  const copiedPrune = config.pruneCopiedSharp ? await pruneCopiedSharp(installResult.destinationRoot) : [];
+  const copiedPrune = config.pruneCopiedSharp
+    ? await pruneCopiedSharp(installResult.destinationRoot, installResult.destinationWebRoot)
+    : [];
   const copiedNextDedupe = await dedupeCopiedStandaloneNext(
     installResult.destinationRoot,
     installResult.destinationWebRoot,
@@ -1036,6 +1069,7 @@ async function runWebStandaloneAfterPack(context) {
   const copiedNextDedupeAudit = await auditCopiedStandaloneNextDedupe(
     installResult,
     context.electronPlatformName,
+    copiedNextDedupe,
   );
   const copiedAudit = await auditCopiedStandalone(config, installResult, context.electronPlatformName);
   const rootPrune = config.pruneRootNext ? await pruneRootNext(appNodeModulesRoot, context.electronPlatformName) : [];
