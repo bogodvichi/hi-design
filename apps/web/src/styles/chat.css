@@ -2463,7 +2463,7 @@
   width: 10px;
   height: 10px;
 }
-.staged-remove:hover { color: var(--red); background: var(--red-bg); }
+.staged-remove:hover { color: var(--text); background: var(--bg-subtle); }
 
 .linked-dirs-row {
   display: flex;
