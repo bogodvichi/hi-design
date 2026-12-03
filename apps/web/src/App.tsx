@@ -2908,7 +2908,7 @@ function AppInner() {
   );
 
   const refreshAgents = useCallback(
-    async (options?: { throwOnError?: boolean; agentCliEnv?: AppConfig['agentCliEnv'] }) => {
+    async (options?: { throwOnError?: boolean; agentCliEnv?: AppConfig['agentCliEnv']; background?: boolean }) => {
       if (options && Object.prototype.hasOwnProperty.call(options, 'agentCliEnv')) {
         const current = latestPersistedConfigRef.current;
         const nextConfig = clearStaleAmrModelChoiceOnProfileChange(current, {
@@ -2922,12 +2922,13 @@ function AppInner() {
         await syncConfigToDaemon(nextConfig);
       }
       const agentRequestId = beginAgentStreamRequest();
-      setAgentsLoading(true);
+      if (!options?.background) setAgentsLoading(true);
       try {
         const next = await fetchAgentsStream({
           signal: agentStreamAbortRef.current?.signal,
           onAgent: (agent) => {
-            if (!isCurrentAgentStreamRequest(agentRequestId)) return;
+            // A focus refresh keeps the last complete catalogue until the new probe finishes.
+            if (options?.background || !isCurrentAgentStreamRequest(agentRequestId)) return;
             setAgents((current) =>
               mergeAmrModelsIntoAgents(
                 upsertAgent(current, agent),
@@ -2947,7 +2948,7 @@ function AppInner() {
         if (!isCurrentAgentStreamRequest(agentRequestId)) return [];
         setAgentsLoading(false);
         if (options?.throwOnError) throw err;
-        setAgents([]);
+        if (!options?.background) setAgents([]);
         return [];
       }
     },
@@ -2957,12 +2958,14 @@ function AppInner() {
   useEffect(() => {
     if (!daemonLive || agentsLoading) return;
 
+    let refreshing = false;
     const refreshIfDue = () => {
-      if (document.visibilityState === 'hidden') return;
+      if (refreshing || document.visibilityState === 'hidden') return;
       const now = Date.now();
       if (now - agentFocusRefreshLastRunRef.current < AGENT_FOCUS_REFRESH_THROTTLE_MS) return;
       agentFocusRefreshLastRunRef.current = now;
-      void refreshAgents();
+      refreshing = true;
+      void refreshAgents({ background: true }).finally(() => { refreshing = false; });
     };
 
     const handleVisibilityChange = () => {

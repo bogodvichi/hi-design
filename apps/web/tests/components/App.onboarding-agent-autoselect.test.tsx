@@ -2,11 +2,12 @@
 
 vi.mock('../../src/auth/LoginGate', () => import('../helpers/auth-gate'));
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from '../../src/App';
-import type { AppConfig } from '../../src/types';
+import { UnifiedModelPicker } from '../../src/components/UnifiedModelPicker';
+import type { AgentInfo, AppConfig } from '../../src/types';
 import { loadConfig, mergeDaemonConfig, fetchDaemonConfig } from '../../src/state/config';
 import {
   daemonIsLive,
@@ -28,12 +29,23 @@ vi.mock('../../src/router', async (importOriginal) => ({
 // Minimal EntryView that surfaces the agent selection + onboarding state so
 // the test can observe whether the App-level auto-select fired.
 vi.mock('../../src/components/EntryView', () => ({
-  EntryView: ({ config }: { config: AppConfig }) => (
+  EntryView: ({ config, agents, agentsLoading }: {
+    config: AppConfig;
+    agents: AgentInfo[];
+    agentsLoading: boolean;
+  }) => (
     <>
       <div data-testid="agent-id">{config.agentId ?? 'none'}</div>
       <div data-testid="onboarding-completed">
         {String(config.onboardingCompleted)}
       </div>
+      <UnifiedModelPicker
+        config={config}
+        agents={agents}
+        agentsLoading={agentsLoading}
+        onChange={() => {}}
+        onOpenSettings={() => {}}
+      />
     </>
   ),
 }));
@@ -178,6 +190,7 @@ describe('App first-run agent auto-select', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -244,5 +257,36 @@ describe('App first-run agent auto-select', () => {
     await waitFor(() => {
       expect(screen.getByTestId('agent-id').textContent).toBe('claude');
     });
+  });
+
+  it('keeps the last detected model until a focus refresh succeeds', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    mockedLoadConfig.mockReturnValue({ ...firstRunConfig(), onboardingCompleted: true, agentId: 'mock' });
+    mockedFetchDaemonConfig.mockResolvedValue({ onboardingCompleted: true, agentId: 'mock' });
+    let failRefresh!: (error: Error) => void;
+    const refresh = new Promise<AgentInfo[]>((_, reject) => { failRefresh = reject; });
+    mockedFetchAgentsStream.mockResolvedValueOnce(claudeOnly).mockReturnValueOnce(refresh);
+
+    const { container } = render(<App />);
+    await screen.findByRole('button', { name: 'Sonnet' });
+
+    clock.mockReturnValue(now + 10_000);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(mockedFetchAgentsStream).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: 'Sonnet' })).toBeInTheDocument();
+    expect(container.querySelector('.inline-switcher__chip-conn')).toHaveAttribute('data-availability', 'available');
+
+    await act(async () => { failRefresh(new Error('agents stream ended before done')); });
+    expect(screen.getByRole('button', { name: 'Sonnet' })).toBeInTheDocument();
+    expect(container.querySelector('.inline-switcher__chip-conn')).toHaveAttribute('data-availability', 'available');
+
+    mockedFetchAgentsStream.mockResolvedValueOnce([
+      { ...claudeOnly[0]!, models: [{ id: 'opus', label: 'Opus' }] },
+    ]);
+    clock.mockReturnValue(now + 20_000);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(screen.getByRole('button', { name: 'Opus' })).toBeInTheDocument();
   });
 });
