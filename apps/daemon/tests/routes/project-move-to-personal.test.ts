@@ -2217,7 +2217,7 @@ describe('project move to personal on an unbound (never-locally-shared) project'
   });
 
   describe.each(['single', 'batch'] as const)('cross-team manager transfer (%s)', (mode) => {
-    it.each([['owner', 'local'], ['admin', 'local'], ['member', 'local'], ['owner', 'catalog'], ['admin', 'catalog'], ['owner', 'placeholder'], ['admin', 'placeholder'], ['owner', 'stale'], ['admin', 'stale']] as const)('checks source role %s with %s content without granting edits', async (role, state) => {
+    it.each([['owner', 'local'], ['admin', 'local'], ['member', 'local'], ['owner', 'catalog'], ['admin', 'catalog'], ['owner', 'placeholder'], ['admin', 'placeholder'], ['owner', 'stale'], ['admin', 'stale'], ['admin', 'author-denied']] as const)('checks source role %s with %s without granting edits', async (role, state) => {
       const projectId = `manager-transfer-${mode}-${role}`;
       const createLocalProject = () => insertProject(db, { id: projectId, name: 'Teammate project', skillId: null, designSystemId: null,
         pendingPrompt: null, metadata: state === 'placeholder' ? { sharedProjectPlaceholderAt: 1 } : null, customInstructions: null, createdAt: 1, updatedAt: 1 });
@@ -2228,6 +2228,9 @@ describe('project move to personal on an unbound (never-locally-shared) project'
       const requestTeamTransfer = vi.fn(async () => ({ targetOwnerMemberId: 'target-author', resourceId: 'transferred-resource',
         ...(state === 'catalog' ? { folderId: null } : {}),
       }));
+      if (state === 'author-denied') {
+        requestTeamTransfer.mockRejectedValueOnce(new HdwCloudError(403, 'project_author_target_access_denied'));
+      }
       const moveProjectFolder = vi.fn();
       const authority = verifiedTeamAuthority({ memberId: OWNER_MEMBER_ID, role });
       const target = { ...(await authority()).context, role: 'member', workspaceId: 'target-team', workspaceMemberId: 'target-member', teamId: 'target-team' };
@@ -2254,6 +2257,14 @@ describe('project move to personal on an unbound (never-locally-shared) project'
           method: 'POST', headers: ownerTeamHeaders(), body: JSON.stringify({ visibility: 'team', targetWorkspaceId: 'target-team', targetFolderId: null,
             ...(mode === 'batch' ? { projectIds: [projectId] } : {}) }),
         });
+        if (state === 'author-denied') {
+          expect(requestTeamTransfer).toHaveBeenCalledOnce();
+          expect(response.status).toBe(403);
+          expect(await response.json()).toMatchObject({ error: { code: 'PROJECT_AUTHOR_TARGET_ACCESS_DENIED' } });
+          expect(getWorkspaceProjectByProjectId(db, projectId)?.workspaceId).toBe(TEAM_WORKSPACE_ID);
+          expect(moveProjectFolder).not.toHaveBeenCalled();
+          return;
+        }
         expect(response.status, await response.clone().text()).toBe(role === 'member' ? 403 : 200);
         expect(requestTeamTransfer).toHaveBeenCalledTimes(role === 'member' ? 0 : 1);
         expect(getWorkspaceProjectByProjectId(db, projectId)?.workspaceId).toBe(role === 'member' ? TEAM_WORKSPACE_ID : 'target-team');

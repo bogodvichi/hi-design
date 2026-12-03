@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { zhCN } from '../../src/i18n/locales/zh-CN';
+import { userFacingError } from '../../src/utils/userFacingError';
 import {
   applyPlugin,
   cacheTabsLocally,
@@ -2156,6 +2158,24 @@ describe('moveWorkspaceProject error surfaces (recvqzjnshIlOe)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     resetProjectDisplaySnapshots();
+  });
+
+  it('localizes a move refused because the original author cannot write to the destination', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      error: {
+        code: 'PROJECT_AUTHOR_TARGET_ACCESS_DENIED',
+        message: 'The original author must have write access to the destination project',
+      },
+    }, { status: 403 })));
+
+    const error = await moveWorkspaceProject({
+      projectId: 'p1',
+      visibility: 'team',
+      workspaceContext: teamWorkspaceContext(),
+    }).catch((error: unknown) => error);
+
+    expect(userFacingError(error, (key) => zhCN[key], 'recentProjects.moveFailed'))
+      .toBe('移动失败，原作者未加入目标项目或没有写入权限。');
   });
 
   it('preserves the committed destination when the folder assignment fails after transfer', async () => {

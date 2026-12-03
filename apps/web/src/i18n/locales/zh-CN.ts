@@ -6287,6 +6287,7 @@ export const zhCN: Dict = {
   'workspaceLibrary.deleteTitle': "删除所选资料？",
   'workspaceLibrary.deleteHint': "确定永久删除 {count} 项资料及所含内容？删除后无法恢复。",
   'workspaceLibrary.issue.duplicate': "同一目录下已存在同名资料，请更换名称或位置。",
+  'workspaceLibrary.issue.duplicateSource': "该文件已被添加到资料库，请勿重复添加",
   'workspaceLibrary.issue.invalidName': "请输入有效名称，不能包含斜杠或控制字符。",
   'workspaceLibrary.issue.sizeLimit': "本次上传文件总大小不能超过 100 MB。",
   'workspaceLibrary.issue.invalidMove': "不能将文件夹移动到自身或其子文件夹。",

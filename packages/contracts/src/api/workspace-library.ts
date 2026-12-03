@@ -47,7 +47,7 @@ export type WorkspaceLibraryOperation =
   | { action: 'rename'; id: string; name: string }
   | { action: 'move'; id: string; parentId: string | null }
   | { action: 'delete'; id: string };
-export type WorkspaceLibraryErrorCode = 'INVALID_NAME' | 'DUPLICATE_NAME' | 'INVALID_PARENT' | 'INVALID_MOVE' | 'INVALID_URL' | 'FORBIDDEN' | 'NOT_FOUND' | 'SIZE_LIMIT' | 'INVALID_REQUEST' | 'UNAVAILABLE' | 'SOURCE_UNAVAILABLE';
+export type WorkspaceLibraryErrorCode = 'INVALID_NAME' | 'DUPLICATE_NAME' | 'DUPLICATE_SOURCE' | 'INVALID_PARENT' | 'INVALID_MOVE' | 'INVALID_URL' | 'FORBIDDEN' | 'NOT_FOUND' | 'SIZE_LIMIT' | 'INVALID_REQUEST' | 'UNAVAILABLE' | 'SOURCE_UNAVAILABLE';
 export interface WorkspaceLibraryOperationResult { id: string; ok: boolean; error?: WorkspaceLibraryErrorCode }
 export interface WorkspaceLibraryBatchResponse { results: WorkspaceLibraryOperationResult[]; items: WorkspaceLibraryMaterial[] }
 export interface WorkspaceLibraryReference { workspaceId: string; materialId: string; digest?: string; name: string; path: string }
