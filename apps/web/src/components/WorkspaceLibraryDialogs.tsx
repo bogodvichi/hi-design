@@ -456,8 +456,9 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
 
       {action.kind === 'capture' ? <>
         <WorkspaceLibraryLocationPicker items={folderItems} value={destination} disabled={busy} onChange={setDestination} onCreate={createFolder} onEditingChange={setCreatingFolder} />
-        <div><p className={styles.hint}>{t('workspaceLibrary.pendingFiles', { count: taskFiles.length })}</p>
-          <ul className={styles.fileList}>{taskFiles.map(file => <li key={file.id}>
+        <div className={styles.field}>
+          <span>{t('workspaceLibrary.pendingFiles', { count: taskFiles.length })}</span>
+          <ul className={`${styles.fileList} ${styles.captureFileList}`}>{taskFiles.map(file => <li key={file.id}>
             <Icon name="link" size={18} /><span title={file.taskFile.path}>{file.name}</span>
           </li>)}</ul>
         </div>
