@@ -1327,7 +1327,7 @@ export const en: Dict = {
 'teamSpace.defaultTitle': 'Untitled project',
   'teamSpace.subtitle': 'Project',
   'teamSpace.projectNumber': 'Project number',
-  'teamSpace.copyProjectNumber': 'Copy project number',
+  'teamSpace.copyProjectNumber': 'Copy number',
   'teamSpace.projectNumberCopied': 'Project number copied.',
   'teamSpace.projectNumberCopyFailed': 'Unable to copy the project number.',
   'teamSpace.tabTasks': 'Tasks',

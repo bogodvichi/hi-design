@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TeamSpaceView } from '../../src/components/TeamSpaceView';
 import { I18nProvider } from '../../src/i18n';
 import { ToastProvider } from '../../src/components/ToastProvider';
+import { TooltipLayer } from '../../src/components/TooltipLayer';
 import type { WorkspaceKind } from '@open-design/contracts';
 
 vi.mock('../../src/components/CloudSkillList', () => ({ CloudSkillList: () => <div>Skill content</div> }));
@@ -49,6 +50,7 @@ function renderTeamSpace(workspaceKind?: WorkspaceKind) {
       <ToastProvider>
         <TeamSpaceView teamId="team-1" />
       </ToastProvider>
+      <TooltipLayer />
     </I18nProvider>,
   );
 }
@@ -66,7 +68,7 @@ describe('TeamSpaceView workspace subtitle', () => {
     expect(screen.getByText('IRDMS项目')).toBeInTheDocument();
   });
 
-  it('copies an IRDMS project number and reports success', async () => {
+  it('shows the copy tooltip and copies the IRDMS project number', async () => {
     const writeText = vi.fn(async () => undefined);
     vi.stubGlobal('navigator', {
       ...window.navigator,
@@ -75,7 +77,12 @@ describe('TeamSpaceView workspace subtitle', () => {
     renderTeamSpace('irdms');
 
     await screen.findByText('Design Team');
-    fireEvent.click(await screen.findByRole('button', { name: '复制项目编号' }));
+    const copyButton = await screen.findByRole('button', { name: '复制编号' });
+    fireEvent.pointerOver(copyButton);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('复制编号');
+
+    fireEvent.click(copyButton);
+    expect(screen.queryByRole('tooltip')).toBeNull();
 
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('IRDMS-001'));
     expect(await screen.findByText('项目编号已复制。')).toBeInTheDocument();

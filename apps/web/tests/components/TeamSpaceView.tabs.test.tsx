@@ -370,7 +370,7 @@ describe('team space tab navigation', () => {
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
     const start = await screen.findByRole('button', { name: 'Start review' });
     await waitFor(() => expect(start.getAttribute('aria-disabled')).toBe('false'));
-    await screen.findByRole('button', { name: 'Copy project number' });
+    await screen.findByRole('button', { name: 'Copy number' });
 
     fireEvent.click(start);
 

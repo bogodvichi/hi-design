@@ -1330,7 +1330,7 @@ export const zhCN: Dict = {
 "teamSpace.defaultTitle": "未命名项目",
   "teamSpace.subtitle": "项目",
   "teamSpace.projectNumber": "项目编号",
-  "teamSpace.copyProjectNumber": "复制项目编号",
+  "teamSpace.copyProjectNumber": "复制编号",
   "teamSpace.projectNumberCopied": "项目编号已复制。",
   "teamSpace.projectNumberCopyFailed": "无法复制项目编号。",
   "teamSpace.tabTasks": "任务",

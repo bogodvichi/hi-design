@@ -497,6 +497,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const scrollsBelowHeader = activeTab === 'projects' || activeTab === 'members';
   const layoutClass = activeTab === 'deliverables' ? styles.overviewView : scrollsBelowHeader ? styles.scrollView : '';
   const projectSettingsLabel = t('teamSpace.projectSettings');
+  const copyProjectNumberLabel = t('teamSpace.copyProjectNumber');
   const overviewReviewLabel = t('fileViewer.startReview');
   const overviewReviewAction = (
     <Button ref={overviewReviewTrigger} variant="ghost" size="icon"
@@ -549,10 +550,11 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
                </button>
                <button
                  type="button"
-                 className={styles.projectNumberCopyButton}
+                 className={`${styles.projectNumberCopyButton} od-tooltip`}
                  onClick={() => void copyProjectNumber()}
-                 aria-label={t('teamSpace.copyProjectNumber')}
-                 title={t('teamSpace.copyProjectNumber')}
+                 aria-label={copyProjectNumberLabel}
+                 data-tooltip={copyProjectNumberLabel}
+                 data-tooltip-placement="bottom"
                >
                  <Icon name="copy" size={14} aria-hidden />
                </button>
