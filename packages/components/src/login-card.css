@@ -1,0 +1,221 @@
+/* Shared login card for the app login gate and the server-rendered share page. */
+.od-login-card {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 400px;
+  padding: 40px 32px 28px;
+  border: 1px solid color-mix(in srgb, var(--glass-edge-highlight) 40%, var(--border-soft));
+  border-radius: var(--radius-lg);
+  background: var(--glass-regular);
+  backdrop-filter: blur(var(--glass-regular-blur));
+  -webkit-backdrop-filter: blur(var(--glass-regular-blur));
+  box-shadow:
+    var(--shadow-lg),
+    inset 0 1px 0 var(--glass-edge-highlight);
+}
+
+/* Top-edge sheen line on the card for glass thickness effect. */
+.od-login-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 10%;
+  right: 10%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--glass-edge-highlight), transparent);
+  border-radius: var(--radius-pill);
+}
+
+
+.od-login-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 32px;
+  text-align: center;
+}
+
+.od-login-brand-mark {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  margin-bottom: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  box-shadow:
+    0 4px 14px color-mix(in srgb, var(--accent) 30%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #fff 20%, transparent);
+}
+
+/* Rotating conic-gradient ring around the brand mark. */
+.od-login-brand-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0%,
+    color-mix(in srgb, var(--brand) 80%, transparent) 25%,
+    transparent 50%,
+    color-mix(in srgb, var(--accent) 50%, transparent) 75%,
+    transparent 100%
+  );
+  animation: brand-ring-spin 4s linear infinite;
+  z-index: -1;
+}
+
+/* Keep the colored rim visible around the lock mark. */
+.od-login-brand-ring::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--bg-app);
+}
+
+@keyframes brand-ring-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .od-login-brand-ring {
+    animation: none;
+    opacity: 0.4;
+  }
+}
+
+.od-login-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-strong);
+}
+
+.od-login-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.od-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.od-login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.od-login-field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.od-login-input-wrap {
+  position: relative;
+  display: block;
+}
+
+.od-login-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--bg-app) 50%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  transition:
+    border-color 150ms var(--ease-out),
+    box-shadow 150ms var(--ease-out),
+    background-color 150ms var(--ease-out);
+}
+
+.od-login-input-wrap .od-login-input {
+  padding-right: 40px;
+}
+
+.od-login-input::placeholder {
+  color: var(--text-faint);
+}
+
+.od-login-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+  background: color-mix(in srgb, var(--bg-app) 80%, transparent);
+}
+
+.od-login-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background-color 120ms var(--ease-out),
+    color 120ms var(--ease-out);
+}
+
+.od-login-icon-button:hover:not(:disabled) {
+  background: var(--bg-fill-tertiary);
+  color: var(--text-strong);
+}
+
+.od-login-icon-button:active:not(:disabled) {
+  background: var(--bg-fill-secondary);
+  color: var(--text-strong);
+}
+
+.od-login-icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.od-login-icon-button:disabled { cursor: default; opacity: .56; }
+
+.od-login-password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  width: 30px;
+  height: 30px;
+  transform: translateY(-50%);
+}
+
+.od-login-error {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--red-border);
+  border-radius: var(--radius);
+  background: var(--red-bg);
+  color: var(--red);
+  font-size: 12.5px;
+}
+
+.od-login-submit {
+  width: 100%;
+  position: relative;
+  height: 44px;
+  margin-top: 4px;
+  border-radius: var(--radius);
+  overflow: hidden;
+}

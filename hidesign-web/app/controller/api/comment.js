@@ -15,6 +15,7 @@ const reviewScopes = new Map();
 const loginAttempts = new Map();
 const HANDOFF_CODE = /^[A-Za-z0-9_-]{43}$/;
 const LOCAL_REVIEW_ORIGIN = 'http://127.0.0.1:7002';
+const REVIEW_GUEST_MAX_AGE = 30 * 24 * 60 * 60;
 
 function isShareReviewOrigin(origin) {
   return /^https:\/\//i.test(origin) || origin === LOCAL_REVIEW_ORIGIN;
@@ -91,34 +92,36 @@ class CommentController extends Controller {
     ctx.body = { ticket: payload + '.' + signature };
   }
 
-  reviewAccount(link, username) {
+  reviewAccount(link, username, { automatic = false } = {}) {
     const secret = process.env.HDW_SHARE_REVIEW_SECRET;
     if (!secret || Buffer.byteLength(secret) < 32) return null;
-    const sign = payload => crypto.createHmac('sha256', secret).update('review-account:').update(payload).digest('hex');
+    const cookieName = automatic ? 'hdw_review_desktop' : 'hdw_review_account';
+    const scope = automatic ? 'review-desktop:' : 'review-account:';
+    const sign = payload => crypto.createHmac('sha256', secret).update(scope).update(payload).digest('hex');
     if (username) {
       const maxAge = 30 * 60;
       const payload = Buffer.from(JSON.stringify({ link: link.id, username, expires: Date.now() + maxAge * 1000 })).toString('base64url');
-      this.ctx.append('Set-Cookie', `hdw_review_account=${payload}.${sign(payload)}; Max-Age=${maxAge}; HttpOnly; SameSite=Strict; Secure`);
+      this.ctx.append('Set-Cookie', `${cookieName}=${payload}.${sign(payload)}; Max-Age=${maxAge}; HttpOnly; SameSite=Strict; Secure`);
       return username;
     }
-    const value = this.ctx.cookies?.get('hdw_review_account', { signed: false });
+    const value = this.ctx.cookies?.get(cookieName, { signed: false });
     const match = /^([\w-]{1,1024})\.([a-f0-9]{64})$/.exec(value || '');
     if (!match || !crypto.timingSafeEqual(Buffer.from(match[2]), Buffer.from(sign(match[1])))) return null;
     const account = JSON.parse(Buffer.from(match[1], 'base64url').toString());
     return account.link === link.id && account.expires > Date.now() ? account.username : null;
   }
 
-  reviewGuest(link, nickname) {
+  reviewGuest(link, nickname, existingGuest) {
     const secret = process.env.HDW_SHARE_REVIEW_SECRET;
     if (!secret || Buffer.byteLength(secret) < 32) return null;
     const sign = payload => crypto.createHmac('sha256', secret).update(payload).digest('hex');
     if (nickname) {
-      const guest = { link: link.id, id: 'share-guest-' + crypto.randomUUID(), displayName: nickname,
-        expires: Date.now() + 30 * 86400000 };
+      const guest = { link: link.id, id: existingGuest?.id ?? 'share-guest-' + crypto.randomUUID(), displayName: nickname,
+        expires: Date.now() + REVIEW_GUEST_MAX_AGE * 1000 };
       const payload = Buffer.from(JSON.stringify(guest)).toString('base64url');
       const secure = this.ctx.get('origin').startsWith('https://') || this.ctx.secure ? '; Secure' : '';
       // The browser's default cookie path is the individual share URL.
-      this.ctx.append('Set-Cookie', `hdw_review=${payload}.${sign(payload)}; Max-Age=2592000; HttpOnly; SameSite=Strict${secure}`);
+      this.ctx.append('Set-Cookie', `hdw_review=${payload}.${sign(payload)}; Max-Age=${REVIEW_GUEST_MAX_AGE}; HttpOnly; SameSite=Strict${secure}`);
       return guest;
     }
     const value = this.ctx.cookies?.get('hdw_review', { signed: false });
@@ -144,6 +147,7 @@ class CommentController extends Controller {
     const { action, nickname, id, filePath, note, position, selector, elementId, label, htmlHint } = ctx.request.body || {};
     if (ctx.method === 'POST' && action === 'logout') {
       ctx.append('Set-Cookie', 'hdw_review_account=; Max-Age=0; HttpOnly; SameSite=Strict; Secure');
+      ctx.append('Set-Cookie', 'hdw_review_desktop=; Max-Age=0; HttpOnly; SameSite=Strict; Secure');
       this.setReviewChallenge('', 0);
       this.setReviewPreference('signed-out');
       ctx.body = { ok: true };
@@ -152,14 +156,18 @@ class CommentController extends Controller {
     ctx.params.teamId = link.workspace_id;
     ctx.params.projectId = overview?.projectId ?? link.project_id;
     const preference = ctx.cookies?.get('hdw_review_preference', { signed: false });
-    const account = reviewReadOnly ? null : this.reviewAccount(link);
     const guest = reviewReadOnly ? null : this.reviewGuest(link);
-    const actor = (account && await ctx.state.findReviewActor(account))
-      || (preference !== 'signed-out' && preference !== 'guest' && ctx.state.reviewActor)
-      || (preference !== 'signed-out' && guest);
-    const mayUseDesktopAutomatically = preference !== 'signed-out' && preference !== 'guest'
-      && !(preference === 'account' && account)
-      && !(guest && !account && !ctx.state.reviewActor);
+    const useAccount = !reviewReadOnly && preference !== 'signed-out' && preference !== 'guest';
+    const account = useAccount ? this.reviewAccount(link) : null;
+    // Late automatic handoffs have their own cookie so a manual choice still wins.
+    const useDesktopAccount = useAccount && preference !== 'account';
+    const desktopAccount = useDesktopAccount ? this.reviewAccount(link, undefined, { automatic: true }) : null;
+    const username = account || desktopAccount;
+    const actor = useAccount
+      ? (username && await ctx.state.findReviewActor(username)) || ctx.state.reviewActor || guest
+      : preference === 'guest' ? guest : null;
+    const mayUseDesktopAutomatically = useDesktopAccount && !account && !desktopAccount
+      && !(guest && !ctx.state.reviewActor);
     const authoredByActor = (memberId, username) => Boolean(actor && (
       memberId === actor.id || (actor.username && username === actor.username)
     ));
@@ -216,6 +224,7 @@ class CommentController extends Controller {
         actor: actor ? { id: actor.id, displayName: actor.displayName, isGuest: !actor.username,
           avatarUrl,
           canModerate: Boolean(actor.canModerate) } : null,
+        guestDisplayName: guest?.displayName ?? null,
         reviewReadOnly,
         guestAvailable: reviewLoginAvailable,
         accountLoginAvailable: reviewLoginAvailable && isReviewPasswordLoginAvailable(ctx, this.app?.config?.env),
@@ -251,8 +260,8 @@ class CommentController extends Controller {
       }
       this.setReviewChallenge('', 0, challengeKey);
       if (!await ctx.state.findReviewActor(handoff.username)) ctx.throw(403, 'SHARE_ACCESS_DENIED');
-      this.reviewAccount(link, handoff.username);
-      this.setReviewPreference('');
+      this.reviewAccount(link, handoff.username, { automatic });
+      if (!automatic) this.setReviewPreference('account');
       ctx.body = { ok: true };
       return;
     }
@@ -289,10 +298,8 @@ class CommentController extends Controller {
     if (action === 'guest') {
       const name = typeof nickname === 'string' ? nickname.trim() : '';
       if (!name || name.length > 60) ctx.throw(400, 'INVALID_NICKNAME');
-      if (!actor) {
-        if (guest?.displayName !== name && !this.reviewGuest(link, name)) ctx.throw(503, 'GUEST_REVIEW_UNAVAILABLE');
-        this.setReviewPreference('guest');
-      }
+      if (guest?.displayName !== name && !this.reviewGuest(link, name, guest)) ctx.throw(503, 'GUEST_REVIEW_UNAVAILABLE');
+      this.setReviewPreference('guest');
       ctx.body = { ok: true };
       return;
     }
@@ -372,7 +379,8 @@ class CommentController extends Controller {
 
   setReviewPreference(value) {
     const secure = this.ctx.secure || this.ctx.get('origin').startsWith('https://') ? '; Secure' : '';
-    const expiry = value ? '' : '; Max-Age=0';
+    const persistent = value === 'guest' || value === 'signed-out';
+    const expiry = persistent ? `; Max-Age=${REVIEW_GUEST_MAX_AGE}` : value ? '' : '; Max-Age=0';
     this.ctx.append('Set-Cookie', `hdw_review_preference=${value}${expiry}; HttpOnly; SameSite=Strict${secure}`);
   }
 
