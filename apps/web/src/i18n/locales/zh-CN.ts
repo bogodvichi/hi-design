@@ -1836,6 +1836,8 @@ export const zhCN: Dict = {
   "recentProjects.title": "最近任务",
   "recentProjects.loadUnavailable": "暂时无法加载任务列表",
   "recentProjects.retryLoad": "重试加载任务",
+  "recentProjects.updateUnavailable": "暂时无法更新任务列表",
+  "recentProjects.retryUpdate": "重试更新任务",
   "recentProjects.viewAll": "查看全部",
   "recentProjects.empty": "还没有任务 — 输入 Prompt 即可开始。",
   "recentProjects.ownerAll": "所有",

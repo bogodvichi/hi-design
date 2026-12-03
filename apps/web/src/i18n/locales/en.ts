@@ -1823,6 +1823,8 @@ export const en: Dict = {
   'recentProjects.title': 'Recent tasks',
   'recentProjects.loadUnavailable': 'The task list is temporarily unavailable.',
   'recentProjects.retryLoad': 'Retry loading tasks',
+  'recentProjects.updateUnavailable': 'The task list could not be updated.',
+  'recentProjects.retryUpdate': 'Retry updating tasks',
   'recentProjects.viewAll': 'View all',
   'recentProjects.empty': 'No tasks yet — type a prompt to start one.',
   'recentProjects.ownerAll': 'All',

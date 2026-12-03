@@ -2107,6 +2107,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'recentProjects.title': string;
   'recentProjects.loadUnavailable': string;
   'recentProjects.retryLoad': string;
+  'recentProjects.updateUnavailable': string;
+  'recentProjects.retryUpdate': string;
   'recentProjects.viewAll': string;
   'recentProjects.empty': string;
   'recentProjects.ownerAll': string;
