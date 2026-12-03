@@ -5989,6 +5989,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.deleteTitle': string;
   'workspaceLibrary.deleteHint': string;
   'workspaceLibrary.issue.duplicate': string;
+  'workspaceLibrary.issue.duplicateSource': string;
   'workspaceLibrary.issue.invalidName': string;
   'workspaceLibrary.issue.sizeLimit': string;
   'workspaceLibrary.issue.invalidMove': string;

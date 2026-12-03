@@ -264,15 +264,30 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
   }
   async function commit(next: WorkspaceLibraryItem[], message: string) {
     const result = await onCommit(next, message);
-    const failures = result?.results.filter(result => !result.ok) ?? [];
-    if (failures.length) {
-      const succeeded = new Set(result!.results.filter(result => result.ok).map(result => result.id));
-      setFiles(current => current.filter(file => !next.some(item => item.file === file && succeeded.has(item.id))));
-      setTaskFiles(current => current.filter(file => !succeeded.has(file.id)));
-      setPendingFolders(current => current.filter(folder => !succeeded.has(folder.id)));
-      if (next.some(item => item.url === url && succeeded.has(item.id))) setUrl('');
-      setError(`${t('workspaceLibrary.partial', { succeeded: result!.results.length - failures.length, failed: failures.length })} ${failures.map(result => `${next.find(item => item.id === result.id)?.name ?? result.id}: ${t(result.error === 'DUPLICATE_NAME' ? 'workspaceLibrary.issue.duplicate' : result.error === 'FORBIDDEN' ? 'workspaceLibrary.readOnly' : result.error === 'SOURCE_UNAVAILABLE' ? 'workspaceLibrary.taskFileUnavailable' : 'workspaceLibrary.requestFailed')}`).join('；')}`);
+    if (!result) return;
+    const failures = result.results.filter(item => !item.ok);
+    if (!failures.length) return;
+    const succeeded = new Set(result.results.filter(item => item.ok).map(item => item.id));
+    setFiles(current => current.filter(file => !next.some(item => item.file === file && succeeded.has(item.id))));
+    setTaskFiles(current => current.filter(file => !succeeded.has(file.id)));
+    setPendingFolders(current => current.filter(folder => !succeeded.has(folder.id)));
+    if (next.some(item => item.url === url && succeeded.has(item.id))) setUrl('');
+    if (!succeeded.size && failures.every(item => item.error === 'DUPLICATE_SOURCE')) {
+      setError(t('workspaceLibrary.issue.duplicateSource'));
+      return;
     }
+    const details = failures.map(({ id, error }) => {
+      let key: Parameters<T>[0];
+      switch (error) {
+        case 'DUPLICATE_SOURCE': key = 'workspaceLibrary.issue.duplicateSource'; break;
+        case 'DUPLICATE_NAME': key = 'workspaceLibrary.issue.duplicate'; break;
+        case 'FORBIDDEN': key = 'workspaceLibrary.readOnly'; break;
+        case 'SOURCE_UNAVAILABLE': key = 'workspaceLibrary.taskFileUnavailable'; break;
+        default: key = 'workspaceLibrary.requestFailed';
+      }
+      return `${next.find(item => item.id === id)?.name ?? id}: ${t(key)}`;
+    });
+    setError(`${t('workspaceLibrary.partial', { succeeded: succeeded.size, failed: failures.length })} ${details.join('；')}`);
   }
   async function submit() {
     if (busy || generating) return;

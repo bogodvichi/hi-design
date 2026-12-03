@@ -5853,6 +5853,7 @@ export const en: Dict = {
   'workspaceLibrary.deleteTitle': "Delete selected materials?",
   'workspaceLibrary.deleteHint': "Permanently delete the selected materials and their contents? ({count} selected) This cannot be undone.",
   'workspaceLibrary.issue.duplicate': "This destination already contains an item with that name.",
+  'workspaceLibrary.issue.duplicateSource': "This file has already been added to the library. Please don't add it again.",
   'workspaceLibrary.issue.invalidName': "Enter a valid name without slashes or control characters.",
   'workspaceLibrary.issue.sizeLimit': "The combined upload size must not exceed 100 MB.",
   'workspaceLibrary.issue.invalidMove': "A folder cannot be moved into itself or its descendants.",

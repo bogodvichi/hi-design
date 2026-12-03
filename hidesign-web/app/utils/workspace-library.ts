@@ -7,7 +7,7 @@ import { extractWorkspaceLibraryText, workspaceLibraryCanIndex } from './workspa
 import { WorkspaceTaskFileUnavailableError, workspaceTaskFileCatalog, type ResolvedWorkspaceTaskFile, type TaskRow, type WorkspaceTaskFileBinding } from './workspace-task-files.ts';
 import { validOverviewPath } from '../../../packages/contracts/src/api/workspace-overview.ts';
 import {
-  WORKSPACE_LIBRARY_MAX_BYTES, WORKSPACE_LIBRARY_REVISION_MAX_CHARS, formatWorkspaceLibraryRevisionTime, validWorkspaceLibraryName, workspaceLibraryKind, workspaceLibraryRenameName,
+  WORKSPACE_LIBRARY_MAX_BYTES, WORKSPACE_LIBRARY_NAME_MAX_LENGTH, WORKSPACE_LIBRARY_REVISION_MAX_CHARS, formatWorkspaceLibraryRevisionTime, validWorkspaceLibraryName, workspaceLibraryFilenameParts, workspaceLibraryKind, workspaceLibraryRenameName,
   type WorkspaceLibraryBatchResponse, type WorkspaceLibraryMaterial, type WorkspaceLibraryOperation,
   type WorkspaceLibraryErrorCode, type WorkspaceLibraryRevisionResponse, type WorkspaceLibraryTaskFile,
 } from '../../../packages/contracts/src/api/workspace-library.ts';
@@ -32,6 +32,21 @@ export class WorkspaceLibraryError extends Error {
 function issue(code: WorkspaceLibraryErrorCode, status = 400): never { throw new WorkspaceLibraryError(code, status); }
 const metadata = (row: ResourceRow): StoredMaterial => typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata;
 const writable = (actor: LibraryActor) => ['owner', 'admin', 'member'].includes(actor.role);
+function referenceName(name: string, conversation: string, siblings: StoredMaterial[]) {
+  const taken = new Set(siblings.map(item => item.name.toLocaleLowerCase()));
+  if (!taken.has(name.toLocaleLowerCase())) return name;
+  const parts = workspaceLibraryFilenameParts({ name, kind: workspaceLibraryKind(name) });
+  // Leave room for the origin label even if the original suffix is unusually long.
+  const extension = parts.extension.length < WORKSPACE_LIBRARY_NAME_MAX_LENGTH / 2 ? parts.extension : '';
+  const stem = extension ? parts.baseName : name;
+  for (let index = 1; ; index++) {
+    const sequence = index === 1 ? '' : ` ${index}`;
+    const available = WORKSPACE_LIBRARY_NAME_MAX_LENGTH - extension.length - sequence.length - 2;
+    const label = conversation.slice(0, Math.max(Math.floor(available / 2), available - stem.length));
+    const candidate = `${stem.slice(0, available - label.length)}（${label}${sequence}）${extension}`;
+    if (!taken.has(candidate.toLocaleLowerCase())) return candidate;
+  }
+}
 const revisionHeader = '# 修改记录\n\n| 时间 | 人员 | 具体事项 |\n| --- | --- | --- |\n';
 const revisionId = (workspaceId: string) => `wl-log-${createHash('sha256').update(workspaceId).digest('hex')}`;
 const revisionCell = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\|/g, '&#124;').replace(/\r\n?|\n/g, '<br>');
@@ -63,8 +78,8 @@ export async function initializeWorkspaceLibrary(k: Knex, workspaceId: string, a
 export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
   const rows = (db: Knex, workspaceId: string) => db('resources').where({ workspace_id: workspaceId, kind: WORKSPACE_LIBRARY_RESOURCE_KIND }).whereNull('deleted_at');
   async function stored(db: Knex, workspaceId: string): Promise<StoredMaterial[]> { return (await rows(db, workspaceId).select('id', 'metadata')).map(metadata); }
-  function sourceCatalog(workspaceId: string, sources: WorkspaceLibraryTaskFile[]) {
-    const catalog = workspaceTaskFileCatalog(k, workspaceId, blobs.readBlob);
+  function sourceCatalog(workspaceId: string, sources: WorkspaceLibraryTaskFile[], db = k) {
+    const catalog = workspaceTaskFileCatalog(db, workspaceId, blobs.readBlob);
     const taskIds = [...new Set(sources.map(source => source.taskId))];
     const heads = new Map<string, ReturnType<typeof catalog.head>>();
     let tasks: Promise<TaskRow[]> | undefined;
@@ -83,7 +98,8 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
         if (!entry) return;
         const file = (await catalog.entries(entry.head)).find(file => file.path === source.path);
         if (!file) return;
-        return { binding: { taskId: source.taskId, path: file.path, resourceId: entry.task.resource_id, version: entry.head.version }, size: file.size };
+        const conversation = entry.task.display_name?.replace(/[/\\\x00-\x1f\x7f]/gu, ' ').trim() || entry.task.project_id;
+        return { binding: { taskId: source.taskId, path: file.path, resourceId: entry.task.resource_id, version: entry.head.version }, size: file.size, conversation };
       },
       async resolve(source: StoredMaterial['taskFile']) {
         if (!source) return;
@@ -140,9 +156,7 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
       + operations.reduce((sum, operation) => sum + (operation.action === 'create' && !operation.fileKey && typeof operation.text === 'string' ? Buffer.byteLength(operation.text) : 0), 0);
     if (total > WORKSPACE_LIBRARY_MAX_BYTES) issue('SIZE_LIMIT', 413);
     const results: WorkspaceLibraryBatchResponse['results'] = [];
-    const sources = operations.flatMap(operation => operation.action === 'create' && operation.kind === 'reference' && validTaskFile(operation.taskFile) ? [operation.taskFile] : []);
     const team = workspaceId !== getSharedSpaceTeamId();
-    const catalog = team && sources.length ? sourceCatalog(workspaceId, sources) : null;
     for (const operation of operations) {
       const id = typeof operation?.id === 'string' ? operation.id : '';
       try {
@@ -157,8 +171,8 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
           if (!team) issue('FORBIDDEN', 403);
           if (!validTaskFile(taskFile) || operation.text !== undefined || operation.url !== undefined || operation.fileKey !== undefined
             || operation.name !== posix.basename(taskFile.path)) issue('INVALID_REQUEST');
+          if (!validWorkspaceLibraryName(operation.name)) issue('INVALID_NAME');
         }
-        const source = taskFile ? await catalog!.bind(taskFile) : undefined;
         await k.transaction(async trx => {
           // Serialize sibling-name and tree validation across workers, not only browser tabs.
           await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`workspace-library:${workspaceId}`]);
@@ -175,7 +189,7 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
           if (operation.action === 'create') {
             if (!['folder', 'file', 'link', 'reference'].includes(operation.kind)) issue('INVALID_REQUEST');
             parent(operation.parentId);
-            name(operation.name, operation.parentId, existing?.id);
+            if (!taskFile) name(operation.name, operation.parentId, existing?.id);
             let url: string | undefined;
             if (operation.kind === 'link') {
               try { const parsed = new URL(operation.url ?? ''); if (!['http:', 'https:'].includes(parsed.protocol)) issue('INVALID_URL'); url = parsed.href; }
@@ -184,13 +198,23 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
             const digest = operation.kind === 'file' ? createHash('sha256').update(bytes).digest('hex') : undefined;
             if (existing) {
               if (existing.pinned) issue('FORBIDDEN', 403);
-              if (existing.ownerId !== actor.workspace_member_id || existing.name !== operation.name.trim() || existing.parentId !== operation.parentId || existing.digest !== digest || existing.url !== url
+              if (existing.ownerId !== actor.workspace_member_id || (!taskFile && existing.name !== operation.name.trim()) || existing.parentId !== operation.parentId || existing.digest !== digest || existing.url !== url
                 || existing.taskFile?.taskId !== taskFile?.taskId || existing.taskFile?.path !== taskFile?.path) issue('DUPLICATE_NAME', 409);
               return; // Retry of the same successful create never overwrites content.
             }
+            const catalog = taskFile ? sourceCatalog(workspaceId, [taskFile], trx) : undefined;
+            const source = taskFile && await catalog?.bind(taskFile);
             if (taskFile && !source) issue('SOURCE_UNAVAILABLE', 409);
             if (await trx('resources').where({ id }).first()) issue('DUPLICATE_NAME', 409);
-            item = { id, workspaceId, parentId: operation.parentId, name: operation.name.trim(), kind: operation.kind === 'folder' ? 'folder' : operation.kind === 'link' ? 'website' : workspaceLibraryKind(operation.name), ownerId: actor.workspace_member_id, updatedBy: actor.displayname || actor.username, updatedAt: Date.now(), size: source?.size ?? (operation.kind === 'file' ? bytes.length : 0), mime: source ? undefined : file?.mime || 'text/plain', digest, url, taskFile: source?.binding, ...index };
+            let displayName = operation.name.trim();
+            if (source && catalog) {
+              const siblings = items.filter(item => item.parentId === operation.parentId);
+              const references = siblings.filter(item => item.taskFile?.resourceId === source.binding.resourceId && item.taskFile.taskId === source.binding.taskId);
+              const resolved = await Promise.all(references.map(item => catalog.resolve(item.taskFile)));
+              if (resolved.some(entry => entry?.file.path === source.binding.path)) issue('DUPLICATE_SOURCE', 409);
+              displayName = referenceName(displayName, source.conversation, siblings);
+            }
+            item = { id, workspaceId, parentId: operation.parentId, name: displayName, kind: operation.kind === 'folder' ? 'folder' : operation.kind === 'link' ? 'website' : workspaceLibraryKind(operation.name), ownerId: actor.workspace_member_id, updatedBy: actor.displayname || actor.username, updatedAt: Date.now(), size: source?.size ?? (operation.kind === 'file' ? bytes.length : 0), mime: source ? undefined : file?.mime || 'text/plain', digest, url, taskFile: source?.binding, ...index };
             if (digest) {
               await blobs.writeBlob(digest, bytes);
               await trx('blobs').insert({ digest, size: bytes.length, storage_path: `blob/${digest}` }).onConflict('digest').ignore();
