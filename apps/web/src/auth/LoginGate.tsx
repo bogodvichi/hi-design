@@ -304,34 +304,34 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
       <div className={styles.gridOverlay} aria-hidden />
       <div className={styles.vignette} aria-hidden />
       <motion.div
-        className={styles.card}
+        className="od-login-card"
         variants={cardVariants}
         initial="hidden"
         animate="visible"
       >
         <motion.div
-          className={styles.brand}
+          className="od-login-brand"
           variants={containerVariants}
         >
-          <motion.span className={styles.brandMark} variants={itemVariants} aria-hidden>
-            <span className={styles.brandRing} aria-hidden />
+          <motion.span className="od-login-brand-mark" variants={itemVariants} aria-hidden>
+            <span className="od-login-brand-ring" aria-hidden />
             <Icon name="lock" size={20} />
           </motion.span>
-          <motion.h1 className={styles.title} variants={itemVariants}>Hi Design</motion.h1>
-          <motion.p className={styles.subtitle} variants={itemVariants}>请用OA账号登录</motion.p>
+          <motion.h1 className="od-login-title" variants={itemVariants}>Hi Design</motion.h1>
+          <motion.p className="od-login-subtitle" variants={itemVariants}>请用OA账号登录</motion.p>
           {/* {fingerprint ? <p className={styles.fingerprint}>{fingerprint}</p> : null} */}
         </motion.div>
 
         <motion.form
-          className={styles.form}
+          className="od-login-form"
           onSubmit={handleSubmit}
           noValidate
           variants={containerVariants}
         >
-          <motion.label className={styles.field} variants={itemVariants}>
-            <span className={styles.fieldLabel}>用户名</span>
+          <motion.label className="od-login-field" variants={itemVariants}>
+            <span className="od-login-field-label">用户名</span>
             <input
-              className={styles.input}
+              className="od-login-input"
               type="text"
               value={username}
               onChange={(event) => setUsername(event.target.value)}
@@ -342,11 +342,11 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
             />
           </motion.label>
 
-          <motion.label className={styles.field} variants={itemVariants}>
-            <span className={styles.fieldLabel}>密 码</span>
-            <span className={styles.inputWrap}>
+          <motion.label className="od-login-field" variants={itemVariants}>
+            <span className="od-login-field-label">密 码</span>
+            <span className="od-login-input-wrap">
               <input
-                className={styles.input}
+                className="od-login-input"
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
@@ -355,10 +355,9 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
               />
               <button
                 type="button"
-                className={styles.passwordToggle}
+                className="od-login-icon-button od-login-password-toggle"
                 onClick={() => setShowPassword((value) => !value)}
                 aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                style={{ padding: "0" }}
               >
                 <Icon name={showPassword ? 'eye-off' : 'eye'} size={16} />
               </button>
@@ -374,9 +373,9 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
             <span>记住登录状态</span>
           </motion.label>
 
-          {error ? <motion.p className={styles.error} variants={itemVariants} initial={{ opacity: 0 }} animate={{ opacity: 1 }}>{error}</motion.p> : null}
+          {error ? <motion.p className="od-login-error" variants={itemVariants} initial={{ opacity: 0 }} animate={{ opacity: 1 }}>{error}</motion.p> : null}
 
-          <motion.button type="submit" className={styles.submit} disabled={pending} variants={itemVariants} whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.98 }}>
+          <motion.button type="submit" className="od-login-submit primary" disabled={pending} variants={itemVariants} whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.98 }}>
             {pending ? '登录中…' : '登录'}
           </motion.button>
         </motion.form>
