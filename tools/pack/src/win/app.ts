@@ -424,6 +424,13 @@ export async function createWinPackagedAppCacheKey(
   tarballsKey: string,
   packedTarballs: PackedTarballInfo[],
   runtimeDependencies: Readonly<Record<string, string>> = WIN_PREBUNDLE_RUNTIME_DEPENDENCIES,
+  prebundlePolicies: {
+    [K in keyof typeof WIN_PREBUNDLE_POLICIES]: {
+      externals: readonly string[];
+      forbiddenInputs: readonly string[];
+      label: string;
+    };
+  } = WIN_PREBUNDLE_POLICIES,
 ): Promise<string> {
   return hashJson({
     arch: "x64",
@@ -433,8 +440,9 @@ export async function createWinPackagedAppCacheKey(
     packedTarballs,
     platform: "win32",
     prebundle: shouldUseWinStandalonePrebundle(config.webOutputMode),
+    prebundlePolicies: shouldUseWinStandalonePrebundle(config.webOutputMode) ? prebundlePolicies : null,
     runtimeDependencies: shouldUseWinStandalonePrebundle(config.webOutputMode) ? runtimeDependencies : null,
-    schemaVersion: 4,
+    schemaVersion: 5,
     tarballsKey,
     webOutputMode: config.webOutputMode,
   });

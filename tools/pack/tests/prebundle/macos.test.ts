@@ -83,6 +83,7 @@ describe("mac standalone prebundle policy", () => {
       "fsevents",
       "hyperframes",
       "node-pty",
+      "sharp",
       ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ]);
     expect(MAC_PREBUNDLE_POLICIES.daemonSidecar.externals).toEqual([
@@ -91,6 +92,7 @@ describe("mac standalone prebundle policy", () => {
       "fsevents",
       "hyperframes",
       "node-pty",
+      "sharp",
       ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ]);
     expect(MAC_PREBUNDLE_POLICIES.webSidecar.externals).toEqual([]);
@@ -249,6 +251,7 @@ describe("assertMacPrebundleMetafile", () => {
           inputs: {
             "/repo/node_modules/fsevents/fsevents.js": {},
             "/repo/node_modules/node-pty/lib/index.js": {},
+            "/repo/node_modules/sharp/lib/utility.js": {},
           },
         }),
         "utf8",
