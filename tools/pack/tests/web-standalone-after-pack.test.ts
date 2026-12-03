@@ -161,7 +161,13 @@ async function writeRootWebPackage(resourcesRoot: string): Promise<void> {
 
 async function writeStandaloneFixture(
   workspaceRoot: string,
-  options: { includeHoistedNext: boolean; includeWebNext: boolean; useAbsolutePnpmSymlinks?: boolean },
+  options: {
+    includeHoistedNext: boolean;
+    includeRootNextNestedSharp?: boolean;
+    includeRootNext?: boolean;
+    includeWebNext: boolean;
+    useAbsolutePnpmSymlinks?: boolean;
+  },
 ): Promise<string> {
   const standaloneRoot = join(workspaceRoot, "apps", "web", ".next", "standalone");
   const sourceWebRoot = join(standaloneRoot, "apps", "web");
@@ -177,6 +183,17 @@ async function writeStandaloneFixture(
       await symlink(nextPackageRoot, join(sourceWebRoot, "node_modules", "next"));
     }
   } else {
+    const rootNextRoot = join(standaloneRoot, "node_modules", "next");
+    if (options.includeRootNext) {
+      await writePackage(rootNextRoot, "next");
+    }
+    if (options.includeRootNextNestedSharp) {
+      await writePackage(join(rootNextRoot, "node_modules", "sharp"), "sharp");
+      await writePackage(
+        join(rootNextRoot, "node_modules", "@img", "sharp-win32-x64"),
+        "@img/sharp-win32-x64",
+      );
+    }
     if (options.includeHoistedNext) {
       await writePackage(join(hoistRoot, "next"), "next");
     }
@@ -200,12 +217,15 @@ async function writeStandaloneFixture(
 
 async function runFixture(options: {
   includeHoistedNext?: boolean;
+  includeRootNextNestedSharp?: boolean;
+  includeRootNext?: boolean;
   includeWebNext: boolean;
   macAdhocBundleSign?: boolean;
   omitHyperframesRuntimePackage?: string;
   omitMacAdhocBundleSign?: boolean;
   omitRootWebPackage?: boolean;
   platformName?: "darwin" | "win32";
+  pruneCopiedSharp?: boolean;
   requireRootWebPackageAudit?: boolean;
   useAbsolutePnpmSymlinks?: boolean;
   writeMacCodeBundleFixture?: boolean;
@@ -219,6 +239,8 @@ async function runFixture(options: {
   const workspaceRoot = join(root, "workspace");
   const standaloneSourceRoot = await writeStandaloneFixture(workspaceRoot, {
     includeHoistedNext: options.includeHoistedNext ?? true,
+    includeRootNextNestedSharp: options.includeRootNextNestedSharp,
+    includeRootNext: options.includeRootNext,
     includeWebNext: options.includeWebNext,
     useAbsolutePnpmSymlinks: options.useAbsolutePnpmSymlinks,
   });
@@ -268,7 +290,7 @@ async function runFixture(options: {
         auditReportPath,
         hyperframesRuntimeSourceRoot,
         ...(options.omitMacAdhocBundleSign ? {} : { macAdhocBundleSign: options.macAdhocBundleSign ?? false }),
-        pruneCopiedSharp: false,
+        pruneCopiedSharp: options.pruneCopiedSharp ?? false,
         pruneRootNext: false,
         pruneRootSharp: true,
         ...(options.requireRootWebPackageAudit == null
@@ -406,7 +428,7 @@ describe("web standalone afterPack hook", () => {
 
       expect(report.copiedNextDedupe.removedPaths.map((entry) => entry.reason)).toEqual([
         "copied standalone root next public-hoist duplicate",
-        "copied standalone pnpm-hoisted next duplicate superseded by app-local next",
+        "copied standalone pnpm-hoisted next duplicate",
       ]);
       expect(report.copiedNextDedupe.retainedPath.split(path.sep).join("/")).toMatch(
         /apps\/web\/node_modules\/next$/,
@@ -424,9 +446,46 @@ describe("web standalone afterPack hook", () => {
     }
   });
 
+  it("deduplicates win32 copied standalone Next while retaining the root-only Next package", async () => {
+    const fixture = await runFixture({
+      includeHoistedNext: false,
+      includeRootNextNestedSharp: true,
+      includeRootNext: true,
+      includeWebNext: false,
+      pruneCopiedSharp: true,
+    });
+
+    try {
+      expect(await pathExists(join(fixture.destinationRoot, "node_modules", "next", "package.json"))).toBe(true);
+      expect(await pathExists(join(fixture.destinationRoot, "node_modules", ".pnpm", "node_modules", "next"))).toBe(false);
+
+      const report = JSON.parse(await readFile(fixture.auditReportPath, "utf8")) as {
+        copiedPrune: Array<{ reason: string }>;
+        copiedNextDedupe: { retainedPath: string };
+        copiedNextDedupeAudit: { resolvedNextPackagePath: string };
+      };
+
+      expect(await pathExists(join(fixture.destinationRoot, "node_modules", "next", "node_modules", "sharp"))).toBe(false);
+      expect(await pathExists(
+        join(fixture.destinationRoot, "node_modules", "next", "node_modules", "@img", "sharp-win32-x64"),
+      )).toBe(false);
+      expect(report.copiedPrune.map((entry) => entry.reason)).toContain("copied next nested sharp package");
+      expect(report.copiedPrune.map((entry) => entry.reason)).toContain("copied next nested @img sharp package");
+
+      expect(report.copiedNextDedupe.retainedPath.split(path.sep).join("/")).toMatch(
+        /hi-design-team-web-standalone\/node_modules\/next$/,
+      );
+      expect(report.copiedNextDedupeAudit.resolvedNextPackagePath.split(path.sep).join("/")).toMatch(
+        /hi-design-team-web-standalone\/node_modules\/next\/package\.json$/,
+      );
+    } finally {
+      await rm(fixture.root, { force: true, recursive: true });
+    }
+  });
+
   it("fails the win32 Next dedupe when no copied Next package exists", async () => {
     await expect(runFixture({ includeHoistedNext: false, includeWebNext: false })).rejects.toThrow(
-      /copied standalone app-local Next package missing/,
+      /copied standalone Next package missing/,
     );
   });
 
