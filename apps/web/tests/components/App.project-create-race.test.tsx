@@ -1166,6 +1166,9 @@ describe('App project creation routing', () => {
           error: {
             code: 'UPSTREAM_UNAVAILABLE',
             message: 'move denied',
+            details: {
+              movedProject: { id: createdId },
+            },
           },
         }, { status: 503 });
       }

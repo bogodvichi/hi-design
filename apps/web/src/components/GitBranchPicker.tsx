@@ -26,14 +26,10 @@ interface Props {
   readOnly?: boolean;
   /** Show Git actions when a repository branch has been selected. */
   showGitActions?: boolean;
-  /** Whether the selected project workspace already owns a `.git` workspace. */
-  gitWorkspaceReady?: boolean;
   /** Whether Git actions should not start another prompt yet. */
   actionsBusy?: boolean;
   /** Refresh the linked branch reference without touching task outputs. */
   onPull?: () => void;
-  /** Submit a task initialization prompt for the selected repository branch. */
-  onPullBranch?: () => void;
   /** Open the commit-only dialog. */
   onOpenCommit?: () => void;
   /** Push the committed HEAD to the linked branch. */
@@ -323,10 +319,8 @@ export function GitBranchPicker({
   onChange,
   readOnly = false,
   showGitActions = false,
-  gitWorkspaceReady = true,
   actionsBusy = false,
   onPull,
-  onPullBranch,
   onOpenCommit,
   onPush,
   placement = 'down',
@@ -420,7 +414,7 @@ export function GitBranchPicker({
     : withSelectedBranchOption(value, visibleRepos);
   const panelOpen = open && !createOpen && !readOnly;
   const actionsPanelOpen = actionsOpen && showGitActions && Boolean(value);
-  const triggerControlsActions = readOnly && gitWorkspaceReady
+  const triggerControlsActions = readOnly
     && showGitActions && Boolean(value);
   const gitActionsBusy = actionsBusy;
 
@@ -468,111 +462,69 @@ export function GitBranchPicker({
         />
       </button>
 
-      {showGitActions && value && !gitWorkspaceReady ? (
-        <button
-          type="button"
-          className={styles.more}
-          data-testid="git-branch-more"
-          aria-expanded={actionsPanelOpen}
-          aria-haspopup="menu"
-          aria-label={t('homeGitBranch.more')}
-          title={t('homeGitBranch.more')}
-          disabled={actionsBusy}
-          onClick={() => {
-            setOpen(false);
-            setActionsOpen(current => !current);
-          }}
-        >
-          <Icon name="more-horizontal" size={14} />
-        </button>
-      ) : null}
-
       {actionsPanelOpen ? (
         <div
           className={`${styles.actionsPanel}${placement === 'up' ? ` ${styles.actionsPanelUp}` : ''}`}
           role="menu"
-          aria-label={t('homeGitBranch.more')}
+          aria-label={t('homeGitBranch.trigger')}
           data-testid="git-branch-actions-panel"
           data-placement={placement}
         >
           <div className={styles.actionGroup}>
-            {!gitWorkspaceReady ? (
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.item}
-                data-testid="git-branch-pull-branch"
-                disabled={gitActionsBusy}
-                onClick={() => {
-                  setActionsOpen(false);
-                  onPullBranch?.();
-                }}
-              >
-                <Icon name="fork" size={14} className={styles.itemIcon} />
-                <span className={styles.itemLabel}>{t('homeGitBranch.pullBranch')}</span>
-                <GitActionHint
-                  hint={t('homeGitBranch.pullBranchHint')}
-                  testId="git-branch-pull-branch-hint"
-                />
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.item}
-                  data-testid="git-branch-commit"
-                  disabled={gitActionsBusy}
-                  onClick={() => {
-                    setActionsOpen(false);
-                    onOpenCommit?.();
-                  }}
-                >
-                  <Icon name="check" size={14} className={styles.itemIcon} />
-                  <span className={styles.itemLabel}>{t('homeGitBranch.commit')}</span>
-                  <GitActionHint
-                    hint={t('homeGitBranch.commitHint')}
-                    testId="git-branch-commit-hint"
-                  />
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.item}
-                  data-testid="git-branch-pull"
-                  disabled={gitActionsBusy}
-                  onClick={() => {
-                    setActionsOpen(false);
-                    onPull?.();
-                  }}
-                >
-                  <Icon name="refresh" size={14} className={styles.itemIcon} />
-                  <span className={styles.itemLabel}>{t('homeGitBranch.pull')}</span>
-                  <GitActionHint
-                    hint={t('homeGitBranch.pullHint')}
-                    testId="git-branch-pull-hint"
-                  />
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.item}
-                  data-testid="git-branch-push"
-                  disabled={gitActionsBusy}
-                  onClick={() => {
-                    setActionsOpen(false);
-                    onPush?.();
-                  }}
-                >
-                  <Icon name="upload" size={14} className={styles.itemIcon} />
-                  <span className={styles.itemLabel}>{t('homeGitBranch.push')}</span>
-                  <GitActionHint
-                    hint={t('homeGitBranch.pushHint')}
-                    testId="git-branch-push-hint"
-                  />
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.item}
+              data-testid="git-branch-commit"
+              disabled={gitActionsBusy}
+              onClick={() => {
+                setActionsOpen(false);
+                onOpenCommit?.();
+              }}
+            >
+              <Icon name="check" size={14} className={styles.itemIcon} />
+              <span className={styles.itemLabel}>{t('homeGitBranch.commit')}</span>
+              <GitActionHint
+                hint={t('homeGitBranch.commitHint')}
+                testId="git-branch-commit-hint"
+              />
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.item}
+              data-testid="git-branch-pull"
+              disabled={gitActionsBusy}
+              onClick={() => {
+                setActionsOpen(false);
+                onPull?.();
+              }}
+            >
+              <Icon name="refresh" size={14} className={styles.itemIcon} />
+              <span className={styles.itemLabel}>{t('homeGitBranch.pull')}</span>
+              <GitActionHint
+                hint={t('homeGitBranch.pullHint')}
+                testId="git-branch-pull-hint"
+              />
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.item}
+              data-testid="git-branch-push"
+              disabled={gitActionsBusy}
+              onClick={() => {
+                setActionsOpen(false);
+                onPush?.();
+              }}
+            >
+              <Icon name="upload" size={14} className={styles.itemIcon} />
+              <span className={styles.itemLabel}>{t('homeGitBranch.push')}</span>
+              <GitActionHint
+                hint={t('homeGitBranch.pushHint')}
+                testId="git-branch-push-hint"
+              />
+            </button>
           </div>
         </div>
       ) : null}

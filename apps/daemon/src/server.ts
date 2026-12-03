@@ -69,6 +69,7 @@ import {
   composeSystemPrompt,
   detectDeckIntentSignal,
   detectMediaIntentSignal,
+  detectProjectGitWorkspaceIntent,
   detectPlatformIntentSignal,
   extractUserAuthoredSignalText,
   renderConnectedExternalMcpDirective,
@@ -115,7 +116,6 @@ import {
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
   projectGitRunnerPath,
-  removeProjectGitWorktree,
 } from './git-workspace.js';
 import {
   buildBrowserUseRunState,
@@ -605,14 +605,12 @@ import {
   createBatchArchiveStream,
   createProjectFolder,
   decodeMultipartFilename,
-  activatePendingProjectGitWorktree,
   deleteProjectFile,
   assertSandboxProjectRootAvailable,
   deleteProjectFolder,
   detectEntryFile,
   ensureProject,
   ensureProjectSubdir,
-  hasGitWorktreeMetadata,
   isRunTouchedProjectFile,
   isSafeId,
   listFiles,
@@ -637,11 +635,9 @@ import {
   reconcileHtmlArtifactManifest,
 } from './projects.js';
 import {
+  completeVueArtifactDetectionFromMetadata,
   inspectProjectVueArtifacts,
 } from './projects/vue-artifact.js';
-import {
-  settlePulledProjectGitWorktree,
-} from './git-workspace.js';
 import { validateArtifactManifestInput } from './artifacts/manifest.js';
 import {
   appendMessageStatusEvent,
@@ -5089,29 +5085,6 @@ export async function startServer({
       );
       return resolveProjectPullTransferDir(projectRoot, transferMetadata);
     },
-    settlePulledProjectGitWorktree: async (projectId) => {
-      const project = getProject(db, projectId);
-      if (!project || !hasGitWorktreeMetadata(project.metadata)) return;
-      // A pull must rebuild `.git` even while a fresh branch selection is
-      // still pending. Persist the activated state only after preparation
-      // succeeds so a failed attachment keeps the pull marked failed.
-      const settledMetadata = activatePendingProjectGitWorktree(
-        project.metadata,
-      );
-      await settlePulledProjectGitWorktree({
-        metadata: settledMetadata,
-        projectId,
-        projectsRoot: PROJECTS_DIR,
-        dataDir: RUNTIME_DATA_DIR,
-      });
-      if (settledMetadata !== project.metadata) {
-        // Activation is part of the pull sync, not a user content change.
-        updateProject(db, projectId, {
-          metadata: settledMetadata,
-          updatedAt: SYNC_KEEPS_UPDATED_AT,
-        });
-      }
-    },
     readMaterializedVersion: (projectId, scope) => {
       const authorized = getTeamProjectMaterialization(
         db,
@@ -9146,6 +9119,47 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     validation: validationDeps,
     authorizeProjectRequest,
+    inspectProjectVueAfterWorktreeInit: async (projectId) => {
+      const project = getProject(db, projectId);
+      if (!project || !usesProjectGitWorktree(project.metadata)) return;
+      if (completeVueArtifactDetectionFromMetadata(project.metadata)) return;
+      const projectRoot = await ensureProject(
+        PROJECTS_DIR,
+        projectId,
+        project.metadata,
+      );
+      const preparedGitWorktree = await prepareProjectGitWorktree({
+        metadata: project.metadata,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+        preferLocalReference: true,
+      });
+      await inspectProjectVueArtifacts({
+        db,
+        projectId,
+        projectRoot,
+        ...(preparedGitWorktree?.contextCheckoutPath
+          ? { contextRoot: preparedGitWorktree.contextCheckoutPath }
+          : {}),
+        ...(project.metadata?.defaultGitBranch?.repositoryUrl
+          && project.metadata?.defaultGitBranch?.branch
+          ? {
+              repositoryUrl: project.metadata.defaultGitBranch.repositoryUrl,
+              branch: project.metadata.defaultGitBranch.branch,
+              dataDir: RUNTIME_DATA_DIR,
+            }
+          : {}),
+        gitBacked: true,
+      });
+    },
+    notifyProjectMetadataChanged: (projectId) => {
+      emitProjectEvent(projectId, {
+        type: 'project-metadata-changed',
+        projectId,
+        at: Date.now(),
+      });
+    },
     syncProjectAfterWorktreeInit: async (projectId, req) => {
       // Only the first successful worktree activation reaches this seam. Verify
       // the caller's explicit workspace again before publishing: the request's
@@ -11377,6 +11391,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       sessionMode === 'chat' || sessionMode === 'design' || sessionMode === 'plan'
         ? normalizeConversationSessionMode(sessionMode)
         : normalizeConversationSessionMode(conversationSession?.sessionMode);
+    const projectGitWorkspaceIntent = titleGeneration !== true && (
+      chatBody.developmentAction === 'preview'
+      || chatBody.developmentAction === 'build'
+      || detectProjectGitWorkspaceIntent(
+        extractUserAuthoredSignalText(message),
+        extractUserAuthoredSignalText(currentPrompt),
+      )
+    );
     const def = getAgentDef(agentId);
     if (!def)
       return failRun(
@@ -11454,6 +11476,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     }
     if (run.cancelRequested || design.runs.isTerminal(run.status)) return;
     const runId = run.id;
+    let projectGitWorktreeInitializedForRun = false;
 
     // Auto-memory hook. Pulls explicit "remember:" / "我是 X" / "I prefer Y"
     // markers out of the just-arrived user message and writes them as MD
@@ -11493,7 +11516,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         }
         chatMeta = chatProject?.metadata ?? null;
         if (
-          chatMeta?.defaultGitBranch
+          projectGitWorkspaceIntent
+          && chatMeta?.defaultGitBranch
           && (chatMeta.defaultGitBranch.worktreeState === 'pending'
             || chatMeta.defaultGitBranch.worktreeState === 'switching')
         ) {
@@ -11502,28 +11526,19 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               projectId,
               chatMeta,
             );
-            if (activatedMetadata) chatMeta = activatedMetadata;
+            if (activatedMetadata) {
+              chatMeta = activatedMetadata;
+              projectGitWorktreeInitializedForRun = true;
+            }
           } catch (error) {
             console.error(
               `[project-git-worktree] activation failed for ${projectId}`,
               error,
             );
             if (chatMeta?.defaultGitBranch?.worktreeState === 'pending') {
-              try {
-                dbDeleteProject(db, projectId);
-                await removeProjectGitWorktree({
-                  metadata: chatMeta,
-                  projectId,
-                  projectsRoot: PROJECTS_DIR,
-                  dataDir: RUNTIME_DATA_DIR,
-                }).catch(() => {});
-                await removeProjectDir(PROJECTS_DIR, projectId).catch(() => {});
-              } catch (rollbackError) {
-                console.error(
-                  `[project-git-worktree] rollback failed for ${projectId}`,
-                  rollbackError,
-                );
-              }
+              // Keep the task, conversation, and any persisted messages.
+              // Worktree activation is retryable and must not roll back the
+              // already-created task.
             }
             throw new Error(
               `Git workspace activation failed: ${
@@ -11653,7 +11668,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? getProject(db, projectId)
         : null;
     let projectGitContextCheckoutPath: string | null = null;
-    if (projectRecord && usesProjectGitWorktree(projectRecord.metadata)) {
+    if (
+      projectRecord
+      && projectGitWorkspaceIntent
+      && usesProjectGitWorktree(projectRecord.metadata)
+    ) {
       const preparedGitWorktree = await lifecycle.measurePreparation('gitPreparationDurationMs', () => prepareProjectGitWorktree({
         preferLocalReference: true,
         metadata: projectRecord.metadata,
@@ -11662,12 +11681,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         dataDir: RUNTIME_DATA_DIR,
       }));
       projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
+      projectGitWorktreeInitializedForRun ||= preparedGitWorktree?.worktreeCreated === true;
     }
     projectRecord = projectRecord
       ? getProject(db, projectRecord.id) ?? projectRecord
       : null;
     const inspectProjectVue = async (force = false) => {
-      if (!projectRecord) return;
+      // Non-Git task directories are the publication root directly; they do
+      // not need a Vue classification and must not trigger a recursive scan.
+      if (!projectRecord || !usesProjectGitWorktree(projectRecord.metadata)) return;
+      if (!force && completeVueArtifactDetectionFromMetadata(projectRecord.metadata)) return;
       try {
         const inspected = await inspectProjectVueArtifacts({
           db,
@@ -11680,7 +11703,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           ...(projectGitContextCheckoutPath
             ? { contextRoot: projectGitContextCheckoutPath }
             : {}),
-          gitBacked: usesProjectGitWorktree(projectRecord.metadata),
+          ...(projectRecord.metadata?.defaultGitBranch?.repositoryUrl
+            && projectRecord.metadata?.defaultGitBranch?.branch
+            ? {
+                repositoryUrl: projectRecord.metadata.defaultGitBranch.repositoryUrl,
+                branch: projectRecord.metadata.defaultGitBranch.branch,
+                dataDir: RUNTIME_DATA_DIR,
+              }
+            : {}),
+          gitBacked: true,
           force,
         });
         projectRecord = inspected.project;
@@ -11692,13 +11723,23 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         );
       }
     };
-    await inspectProjectVue();
+    if (projectGitWorkspaceIntent && projectGitWorktreeInitializedForRun) {
+      await inspectProjectVue();
+      if (projectRecord) {
+        emitProjectEvent(projectRecord.id, {
+          type: 'project-metadata-changed',
+          projectId: projectRecord.id,
+          at: Date.now(),
+        });
+      }
+    }
     const projectGitWorktreeHint = projectRecord
       ? renderProjectGitWorktreeHint(
           projectRecord.metadata,
           projectRecord.id,
           projectGitContextCheckoutPath,
           projectGitRunnerPath(RUNTIME_DATA_DIR, projectRecord.id),
+          projectGitWorkspaceIntent,
         )
       : '';
     const effectiveRunSkillId = resolveSkillId(
@@ -12412,7 +12453,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           );
         }
       }
-      await inspectProjectVue(true);
       try {
         resolveRunArtifactOutcomeBeforeFinish();
       } catch (error) {

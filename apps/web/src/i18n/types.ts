@@ -1988,10 +1988,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.branchesLoadFailed': string;
   'homeGitBranch.branchesEmpty': string;
   'homeGitBranch.applyFailed': string;
-  'homeGitBranch.more': string;
-  'homeGitBranch.pullBranch': string;
-  'homeGitBranch.pullBranchHint': string;
-  'homeGitBranch.pullingBranch': string;
   'homeGitBranch.pullPrompt': string;
   'homeGitBranch.pull': string;
   'homeGitBranch.pullHint': string;
@@ -4458,7 +4454,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'recentProjects.transferNotice': string;
   'recentProjects.moveFailed': string;
   'recentProjects.moveSummary': string;
-  'recentProjects.moveFolderPending': string;
   'projectDrag.permissionDenied': string;
   'designFiles.copyPath': string;
   'designFiles.copiedPath': string;

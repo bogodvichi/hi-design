@@ -60,7 +60,6 @@ import {
 import { readVelaControlApiContext } from '../integrations/vela.js';
 import { readProjectManifest } from '../project-locations.js';
 import { hasGitWorktreeMetadata } from '../projects.js';
-import { isVueArtifactInspectionRequired } from '../collab/project-share-dir.js';
 import {
   copyVueArtifactMetadata,
   isVueArtifactCheckComplete,
@@ -231,11 +230,6 @@ export interface RegisterCollabSyncRoutesDeps {
   ) => Promise<{ displayName: string; role: 'owner' | 'admin' | 'member' } | null>;
   projectStore?: PulledProjectStore;
   resolveProjectDir?: (projectId: string) => string | Promise<string>;
-  /**
-   * Settle a just-pulled Git-backed task after its local record has been
-   * committed: attach the task repository root as its Git workspace.
-   */
-  settlePulledProjectGitWorktree?: (projectId: string) => Promise<void>;
   /** Durable publication metadata used to restore public links after restart. */
   publicFilePublicationStore?: PublicFilePublicationStore;
   resolvePullDir?: (
@@ -729,8 +723,8 @@ function sendWorkspaceVerificationFailure(
 
 /**
  * Pull cannot infer the transfer root from disk: an unmaterialized member
- * copy has no trustworthy task tree yet. Use the daemon's completed local
- * inspection first, otherwise the authoritative cloud catalog metadata.
+ * copy has no trustworthy task tree yet. Vue classification is optional; an
+ * incomplete local check falls back to authoritative cloud metadata.
  */
 async function resolvePullTransferMetadata(
   projectId: string,
@@ -739,13 +733,13 @@ async function resolvePullTransferMetadata(
   resolveRemoteMetadata?: () => Promise<unknown>,
 ): Promise<Record<string, unknown> | null> {
   const canonicalize = (metadata: unknown): Record<string, unknown> | null => {
-    if (!isVueArtifactInspectionRequired(metadata)) return {};
     return isVueArtifactCheckComplete(metadata)
       ? copyVueArtifactMetadata(metadata)
-      : null;
+      : {};
   };
-  const local = canonicalize(localMetadata);
-  if (local) return local;
+  if (isVueArtifactCheckComplete(localMetadata)) {
+    return canonicalize(localMetadata);
+  }
 
   const remote = await (
     resolveRemoteMetadata?.() ?? Promise.resolve(remoteMetadata)
@@ -1146,19 +1140,6 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     const selection = pulledGitBranchSelection(metadata);
     if (!selection) return undefined;
     return { defaultGitBranch: selection } as ProjectMetadata;
-  }
-
-  /**
-   * Only the task owner owns the Git worktree baseline. Other members pull
-   * HDW content as-is; rebuilding their local task directory from Git would
-   * clobber the cloud-authoritative artifacts.
-   */
-  async function settlePulledProjectGitForOwner(
-    projectId: string,
-    scope: TeamMirrorPullScope | null,
-  ): Promise<void> {
-    if (!scope || scope.ownerMemberId !== scope.viewerMemberId) return;
-    await deps.settlePulledProjectGitWorktree?.(projectId);
   }
 
   /**
@@ -2028,7 +2009,6 @@ const readManifest = deps.readManifest ?? readProjectManifest;
             });
             reportAuthorizedPullTiming('promotion-done', 'pulled');
             localRecordChanged = result.localRecordChanged;
-            await settlePulledProjectGitForOwner(projectId, scope);
           } catch (error) {
             if (promotionStarted) {
               reportAuthorizedPullTiming('promotion-done', 'failed');
@@ -2335,12 +2315,6 @@ const readManifest = deps.readManifest ?? readProjectManifest;
           console.warn('[od] failed to persist pulled team project version:', error);
           return complete({ status: 'register_failed' });
         }
-      }
-      try {
-        await settlePulledProjectGitForOwner(projectId, scope);
-      } catch (error) {
-        console.warn('[od] failed to settle pulled project git worktree:', error);
-        return complete({ status: 'register_failed' });
       }
       // The pull already materialized new bytes on disk at this point —
       // notify now rather than relying on the project's chokidar watcher,

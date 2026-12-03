@@ -2745,16 +2745,13 @@ describe('collab sync routes', () => {
     expect(notifyFilesChanged).not.toHaveBeenCalled();
   });
 
-  it('skips Git worktree settlement when a non-owner pulls a Git-backed task', async () => {
+  it('never settles Git worktree metadata while pulling a Git-backed task', async () => {
     const store = fakeProjectStore();
     const notifyFilesChanged = vi.fn();
-    const settlePulledProjectGitWorktree = vi.fn()
-      .mockRejectedValue(new Error('git worktree unavailable'));
     const api = await startSyncServer(undefined, {
       projectStore: store,
       resolvePullDir: (projectId) => `/does/not/exist/${projectId}`,
       notifyFilesChanged,
-      settlePulledProjectGitWorktree,
       resolveSharedProject: async (projectId) => ({
         projectId,
         ownerMemberId: 'wm-owner',
@@ -2780,22 +2777,18 @@ describe('collab sync routes', () => {
     const pull = await api.json('/api/projects/git-settle-failed/collab/pull', { method: 'POST' });
     expect(pull.status).toBe(200);
     expect(pull.body.version).toBe(1);
-    expect(settlePulledProjectGitWorktree).not.toHaveBeenCalled();
     expect(notifyFilesChanged).toHaveBeenCalledWith('git-settle-failed');
   });
 
-  it('does not complete an owner pull of a Git-backed task when worktree settlement fails', async () => {
+  it('completes an owner pull without settling the Git worktree', async () => {
     const store = fakeProjectStore();
     const notifyFilesChanged = vi.fn();
-    const settlePulledProjectGitWorktree = vi.fn()
-      .mockRejectedValue(new Error('git worktree unavailable'));
     const api = await startSyncServer({
       current: async () => teamContext('ws-1', 'wm-owner'),
     }, {
       projectStore: store,
       resolvePullDir: (projectId) => `/does/not/exist/${projectId}`,
       notifyFilesChanged,
-      settlePulledProjectGitWorktree,
       resolveSharedProject: async (projectId) => ({
         projectId,
         ownerMemberId: 'wm-owner',
@@ -2822,12 +2815,9 @@ describe('collab sync routes', () => {
       '/api/projects/git-owner-settle-failed/collab/pull',
       { method: 'POST' },
     );
-    expect(pull.status).toBe(502);
-    expect(pull.body.error).toBe('TEAM_PROJECT_PULL_REGISTER_UNAVAILABLE');
-    expect(settlePulledProjectGitWorktree).toHaveBeenCalledWith(
-      'git-owner-settle-failed',
-    );
-    expect(notifyFilesChanged).not.toHaveBeenCalled();
+    expect(pull.status).toBe(200);
+    expect(pull.body.version).toBe(1);
+    expect(notifyFilesChanged).toHaveBeenCalledWith('git-owner-settle-failed');
   });
 
   // recvqhwv6RPU1j: replacing the "共享项目" placeholder record with the real

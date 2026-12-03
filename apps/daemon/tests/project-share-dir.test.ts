@@ -92,20 +92,14 @@ describe('resolveProjectShareDir', () => {
 });
 
 describe('Vue project transfer boundary', () => {
-  it('uses the task root as the pull destination and fails closed before classification', async () => {
+  it('uses the task root as the transfer destination before and after classification', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-vue-pull-'));
     try {
       expect(path.relative(root, resolveProjectTransferDir(root, vueMetadata))).toBe('');
       expect(path.relative(root, resolveProjectTransferDir(root, otherMetadata))).toBe('');
+      expect(path.relative(root, resolveProjectTransferDir(root, incompleteGitMetadata))).toBe('');
       expect(path.relative(root, resolveProjectPullTransferDir(root, vueMetadata))).toBe('');
-      expect(() => resolveProjectTransferDir(root, {
-        defaultGitBranch: incompleteGitMetadata.defaultGitBranch,
-        framework: 'vue',
-        vueArtifactCheck: { status: 'pending' },
-      })).toThrow(/inspection is pending/u);
       expect(path.relative(root, resolveProjectTransferDir(root, incompleteNonGitMetadata))).toBe('');
-      expect(() => resolveProjectTransferDir(root, incompleteGitMetadata))
-        .toThrow(/inspection is pending/u);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -202,9 +196,9 @@ describe('Vue project transfer boundary', () => {
     }
   });
 
-  it('transfers an unclassified non-Git task root without filtering', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'od-non-git-pull-'));
-    const materialized = await mkdtemp(path.join(tmpdir(), 'od-non-git-pull-src-'));
+  it('transfers an unclassified Git task root without filtering', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-unclassified-git-pull-'));
+    const materialized = await mkdtemp(path.join(tmpdir(), 'od-unclassified-git-pull-src-'));
     try {
       await mkdir(path.join(materialized, 'src'), { recursive: true });
       await writeFile(path.join(materialized, 'readme.md'), 'task output');
@@ -213,7 +207,7 @@ describe('Vue project transfer boundary', () => {
       await materializeFilteredProjectPull({
         projectRoot: root,
         materializedRoot: materialized,
-        metadata: incompleteNonGitMetadata,
+        metadata: incompleteGitMetadata,
       });
 
       await expect(readFile(path.join(root, 'readme.md'), 'utf8')).resolves.toBe('task output');
@@ -330,7 +324,7 @@ describe('detectVueArtifactOutput', () => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-vue-detect-link-evidence-'));
     const outside = await mkdtemp(path.join(tmpdir(), 'od-vue-detect-outside-evidence-'));
     try {
-      await writeFile(path.join(root, 'src', 'App.vue'), '<template />');
+      await writeFile(path.join(root, 'src', 'vite.config.ts'), 'export default {}');
       await symlink(path.join(outside, 'linked.txt'), path.join(root, 'linked'));
 
       await expect(
@@ -346,13 +340,55 @@ describe('detectVueArtifactOutput', () => {
     }
   });
 
-  it('finds Vue evidence at nested project levels', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'od-vue-detect-nested-'));
+  it('does not treat Vue component files as project evidence', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-vue-detect-component-'));
     try {
       await mkdir(path.join(root, 'packages', 'web', 'src'), { recursive: true });
       await writeFile(
         path.join(root, 'packages', 'web', 'src', 'App.vue'),
         '<template />',
+      );
+
+      await expect(
+        detectVueArtifactOutput({ projectRoot: root }),
+      ).resolves.toMatchObject({
+        framework: 'other',
+        status: 'not-applicable',
+        scanComplete: true,
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('finds a nested Vue config file', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-vue-detect-config-'));
+    try {
+      await mkdir(path.join(root, 'packages', 'web'), { recursive: true });
+      await writeFile(
+        path.join(root, 'packages', 'web', 'vite.config.mts'),
+        'export default {}',
+      );
+
+      await expect(
+        detectVueArtifactOutput({ projectRoot: root }),
+      ).resolves.toMatchObject({
+        framework: 'vue',
+        status: 'confirmed',
+        scanComplete: true,
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('finds a nested Vue package dependency', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-vue-detect-package-'));
+    try {
+      await mkdir(path.join(root, 'packages', 'web'), { recursive: true });
+      await writeFile(
+        path.join(root, 'packages', 'web', 'package.json'),
+        JSON.stringify({ dependencies: { nuxt: '^3.0.0' } }),
       );
 
       await expect(

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createHdwHttpResourceAdapter } from '../../src/collab/hdw-http-resource-adapter.js';
 import { createHdwCloudClient, type HdwCloudClient, type HdwManifest } from '../../src/integrations/hdw-cloud.js';
 import { createCollabRuntime } from '../../src/collab/runtime.js';
+import { prepareVueProjectPublicationFiles } from '../../src/collab/vue-project-transfer.js';
 
 const incompleteNonGitMetadata = {
   vueArtifactCheck: {
@@ -59,26 +60,39 @@ describe('HDW resource blob uploads', () => {
     }
   });
 
-  it('still requires Git-backed projects to finish Vue inspection before publication', async () => {
+  it('publishes a Git-backed task directory while Vue classification is pending', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hdw-git-publish-'));
+    const publishResource = vi.fn(
+      async (_workspace: string, _resource: string, _input: { manifest: HdwManifest }) => ({
+        version: 1,
+        missingBlobs: [],
+      }),
+    );
+    try {
+      await writeFile(join(dir, 'index.html'), '<html></html>');
     const adapter = createHdwHttpResourceAdapter({
       describeProject: () => ({ name: 'Git Task', metadata: incompleteGitMetadata }),
-      resolveProjectDir: () => {
-        throw new Error('incomplete Git metadata must fail before resolving files');
-      },
+        resolveProjectDir: () => dir,
+        resourceIdFor: () => 'git-project',
       hasTeamIdentity: () => true,
-      client: {} as unknown as HdwCloudClient,
+        client: { publishResource } as unknown as HdwCloudClient,
     });
 
-    await expect(adapter.publish({
-      projectId: 'git-project',
-      reason: 'share',
-      principal: {
-        teamId: 'team',
-        memberId: 'member',
-        role: 'owner',
-        lifecycleState: 'active',
-      },
-    })).rejects.toThrow(/inspection metadata is missing or incomplete/u);
+      await expect(adapter.publish({
+        projectId: 'git-project',
+        reason: 'share',
+        principal: {
+          teamId: 'team',
+          memberId: 'member',
+          role: 'owner',
+          lifecycleState: 'active',
+        },
+      })).resolves.toMatchObject({ version: 1 });
+      expect(publishResource.mock.calls[0]![2].manifest.entries.map(entry => entry.path))
+        .toEqual(['index.html']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('pulls an unclassified non-Git project into the task root', async () => {
@@ -115,17 +129,21 @@ describe('HDW resource blob uploads', () => {
     }
   });
 
-  it('rejects a Git-backed pull before Vue inspection completes', async () => {
-    const pullResource = vi.fn(async () => null);
+  it('pulls a Git-backed task directory while Vue classification is pending', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hdw-git-pull-'));
+    const downloadBlob = vi.fn(async () => Buffer.from('task output'));
+    const pullResource = vi.fn(async () => ({
+      version: 1,
+      manifest: {
+        entries: [{ path: 'app.js', digest: 'digest', size: 11 }] as HdwManifest['entries'],
+      },
+    }));
     const adapter = createHdwHttpResourceAdapter({
-      resolveProjectDir: () => {
-        throw new Error('incomplete Git metadata must fail before resolving files');
-      },
-      resolvePullDir: () => {
-        throw new Error('incomplete Git metadata must fail before resolving files');
-      },
+      resolveProjectDir: () => dir,
+      resolvePullDir: () => dir,
+      resourceIdFor: () => 'git-pull',
       hasTeamIdentity: () => true,
-      client: { pullResource } as unknown as HdwCloudClient,
+      client: { pullResource, downloadBlob } as unknown as HdwCloudClient,
     });
 
     await expect(adapter.pull!({
@@ -137,36 +155,54 @@ describe('HDW resource blob uploads', () => {
         lifecycleState: 'active',
       },
       metadata: incompleteGitMetadata,
-    })).rejects.toThrow(/inspection metadata is missing or incomplete/u);
-    expect(pullResource).not.toHaveBeenCalled();
+    })).resolves.toMatchObject({ version: 1 });
+    await expect(readFile(join(dir, 'app.js'), 'utf8')).resolves.toBe('task output');
   });
 
   it('publishes prepared application builds and releases the prepared snapshot', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'hdw-prepared-'));
-    const dispose = vi.fn(async () => {});
-    const check = vi.fn(async () => {});
+    const source = await mkdtemp(join(tmpdir(), 'hdw-vue-source-'));
+    let disposeCalled = false;
     let manifest: HdwManifest | undefined;
     try {
-      await mkdir(join(dir, 'vue-app/dist/assets/build'), { recursive: true });
-      await writeFile(join(dir, 'vue-app/index.html'), '<script type="module" src="/src/main.js"></script>');
-      await writeFile(join(dir, 'vue-app/dist/index.html'), '<script type="module" src="./assets/main.js"></script>');
-      await writeFile(join(dir, 'vue-app/dist/assets/main.js'), 'console.log("prepared")');
-      await writeFile(join(dir, 'vue-app/dist/assets/build/theme.css'), 'body{color:red}');
+      await mkdir(join(source, 'apps/web/dist/assets'), { recursive: true });
+      await mkdir(join(source, 'packages/ui/.output'), { recursive: true });
+      await mkdir(join(source, 'src'), { recursive: true });
+      await writeFile(join(source, 'index.html'), '<script type="module" src="/src/main.js"></script>');
+      await writeFile(join(source, 'src/main.js'), 'console.log("source")');
+      await writeFile(join(source, 'apps/web/dist/index.html'), '<script type="module" src="./assets/main.js"></script>');
+      await writeFile(join(source, 'apps/web/dist/assets/main.js'), 'console.log("prepared")');
+      await writeFile(join(source, 'packages/ui/.output/index.html'), '<html></html>');
+      const metadata = {
+        framework: 'vue' as const,
+        vueArtifactCheck: {
+          status: 'confirmed' as const,
+          checkedAt: 1,
+          source: 'daemon' as const,
+        },
+      };
       const adapter = createHdwHttpResourceAdapter({
         describeProject: () => ({
           name: 'Prepared Vue App',
-          metadata: {
-            framework: 'vue',
-            vueArtifactCheck: {
-              status: 'confirmed',
-              checkedAt: 1,
-              source: 'daemon',
-            },
-          },
+          metadata,
         }),
         resolveProjectDir: () => { throw new Error('Prepared publication must use its own snapshot'); },
         resourceIdFor: () => 'prepared',
-        prepareProjectFiles: async () => ({ dir, check, dispose }),
+        prepareProjectFiles: async () => {
+          const prepared = await prepareVueProjectPublicationFiles({
+            projectRoot: source,
+            metadata,
+            getMetadata: () => metadata,
+          });
+          if (!prepared) throw new Error('Vue publication staging is unavailable');
+          const dispose = prepared.dispose;
+          return {
+            ...prepared,
+            dispose: async () => {
+              await dispose();
+              disposeCalled = true;
+            },
+          };
+        },
         hasTeamIdentity: () => true,
         client: { publishResource: vi.fn(async (_workspace: string, _resource: string, input: { manifest: HdwManifest }) => {
           manifest = input.manifest;
@@ -176,13 +212,13 @@ describe('HDW resource blob uploads', () => {
       await adapter.publish({ projectId: 'prepared', reason: 'share', principal: {
         teamId: 'team', memberId: 'member', role: 'owner', lifecycleState: 'active',
       } });
-      expect(manifest?.entries.map(entry => entry.path)).toEqual([
-        'vue-app/dist/assets/build/theme.css', 'vue-app/dist/assets/main.js',
-        'vue-app/dist/index.html', 'vue-app/index.html',
+      expect(manifest?.entries.map(entry => entry.path).sort()).toEqual([
+        'apps/web/dist/assets/main.js',
+        'apps/web/dist/index.html',
+        'packages/ui/.output/index.html',
       ]);
-      expect(check).toHaveBeenCalled();
-      expect(dispose).toHaveBeenCalledOnce();
-    } finally { await rm(dir, { recursive: true, force: true }); }
+      expect(disposeCalled).toBe(true);
+    } finally { await rm(source, { recursive: true, force: true }); }
   });
   it('carries a transfer destination folder and original author through the runtime and HTTP adapter', async () => {
     const cloudFetch = vi.fn<typeof fetch>(async () => Response.json({

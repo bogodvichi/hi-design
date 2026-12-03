@@ -1215,12 +1215,21 @@ describe('ProjectView shared-project title refresh on project-metadata-changed',
   it('does not commit an in-flight materialization recovery after unmount', async () => {
     vi.useFakeTimers();
     const workspace = teamWorkspaceContext();
-    const sharedProject = { ...project, workspaceId: workspace.workspaceId };
+    const sharedProject = {
+      ...project,
+      id: 'project-unmount-isolation',
+      workspaceId: workspace.workspaceId,
+    };
+    const isolatedConversation = {
+      ...conversation,
+      projectId: sharedProject.id,
+    };
     mockedListConversations.mockRejectedValue(
       new ProjectConversationsHttpError(404),
     );
     const view = renderProjectView(sharedProject, {
       workspaceContextOverride: workspace,
+      projectAuthorizationKey: `${workspace.workspaceId}:${workspace.workspaceMemberId}:${sharedProject.id}`,
     });
     await exhaustConversationMaterializationRetries();
 
@@ -1241,7 +1250,7 @@ describe('ProjectView shared-project title refresh on project-metadata-changed',
 
     view.unmount();
     await act(async () => {
-      resolveRecovery?.([conversation]);
+      resolveRecovery?.([isolatedConversation]);
       await Promise.resolve();
     });
 
@@ -1409,6 +1418,38 @@ describe('ProjectView shared-project title refresh on project-metadata-changed',
     await act(async () => {
       rejectRecovery?.(new ProjectConversationsHttpError(404));
       await Promise.resolve();
+    });
+  });
+
+  it('propagates a completed Vue classification when project-metadata-changed fires', async () => {
+    const vueProject: Project = {
+      ...project,
+      metadata: {
+        kind: 'prototype',
+        framework: 'vue',
+        vueArtifactCheck: {
+          status: 'confirmed',
+          checkedAt: 2,
+          source: 'daemon',
+        },
+      },
+      updatedAt: 456,
+    };
+    mockedGetProject.mockResolvedValue(vueProject);
+
+    renderProjectView({ ...project, updatedAt: 1 });
+    dispatchProjectEvent({ type: 'project-metadata-changed', projectId: project.id });
+
+    await waitFor(() => {
+      expect(onProjectChangeMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'project-1',
+          metadata: expect.objectContaining({
+            framework: 'vue',
+            vueArtifactCheck: expect.objectContaining({ status: 'confirmed' }),
+          }),
+        }),
+      );
     });
   });
 });

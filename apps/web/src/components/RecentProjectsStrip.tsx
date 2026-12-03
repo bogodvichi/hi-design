@@ -947,7 +947,6 @@ const [bulkMoveToTeamOpen, setBulkMoveToTeamOpen] = useState(false);
 const [bulkMovePending, setBulkMovePending] = useState(false);
 const bulkMovePendingRef = useRef(false);
 const singleMovePendingRef = useRef(false);
-const personalMoveRecoveryRef = useRef(new Map<string, { project: WorkspaceProjectSummary; source: Project }>());
 const personalCollection = space === 'drafts'
   && (workspaceContext?.workspaceType === 'personal' || workspaceContext?.isDefaultTeam === true);
 // Personal cloud publications also carry visibility='team'; ownership follows the home workspace.
@@ -978,10 +977,6 @@ const disabledKeys = useMemo(() => {
    const projectWorkspaceId = project.workspaceId?.trim() || currentWorkspaceId || workspaceContext?.workspaceId;
    const teamTransfer = (resolveCreator(project).ownedBySelf || (isTeamProjectCollection && resolveCreator(project).canAdmin)) && !selection.isDefaultTeam;
    const transferToPersonal = selection.isDefaultTeam && resolveCreator(project).ownedBySelf;
-   if (personalMoveRecoveryRef.current.has(project.id) && !selection.isDefaultTeam) {
-     setMoveToast({ message: t('recentProjects.moveFolderPending'), tone: 'error' });
-     return;
-   }
    if (!projectWorkspaceId || (selection.workspaceId !== projectWorkspaceId && !teamTransfer && !transferToPersonal)
      || (isTeamProjectHome(project) && selection.isDefaultTeam && !transferToPersonal)) {
      setMoveToast({ message: '不允许跨项目移动任务，请选择当前项目内的文件夹。', tone: 'error' });
@@ -1052,11 +1047,6 @@ const disabledKeys = useMemo(() => {
   // an action the per-card ⋯ menu already offers (move in/out of the team
   // space, delete); nothing new is exposed here that a single card cannot do.
   const selectedProjects = visibleProjects.filter(({ project }) => selectedProjectIds.has(project.id));
-  for (const [id, pending] of personalMoveRecoveryRef.current) {
-    if (selectedProjectIds.has(id) && !selectedProjects.some(({ project }) => project.id === id)) {
-      selectedProjects.push({ project: pending.source, creator: resolveCreator(pending.source) });
-    }
-  }
   const extensionSelectedCount = selectionExtension?.selectedCount ?? 0;
   const selectedCount = selectedProjectIds.size + extensionSelectedCount;
   // Team managers may organize/delete another creator's project but cannot
@@ -1093,7 +1083,7 @@ const disabledKeys = useMemo(() => {
     setSelectedProjectIds((current) => {
       if (current.size === 0) return current;
       const visibleIds = new Set(visibleProjects.map(({ project }) => project.id));
-      const next = new Set([...current].filter((id) => visibleIds.has(id) || personalMoveRecoveryRef.current.has(id)));
+      const next = new Set([...current].filter((id) => visibleIds.has(id)));
       return next.size === current.size ? current : next;
     });
   }, [visibleProjects]);
@@ -1608,17 +1598,9 @@ function requestDelete(project: Project) {
       });
       return true;
     } catch (err) {
-      if (err instanceof WorkspaceProjectMoveError && err.movedProject) {
-        const moved = err.movedProject;
-        onProjectShared?.(moved);
-        setMoveToTeamTarget({ ...project, workspaceId: moved.workspaceId, workspaceVisibility: moved.visibility, createdByWorkspaceMemberId: moved.createdByWorkspaceMemberId });
-        notifyTeamProjectsChanged();
-        window.dispatchEvent(new CustomEvent('personal:folders-updated'));
-      } else onProjectShareFailed?.(project.id);
+      onProjectShareFailed?.(project.id);
       console.warn('[RecentProjectsStrip] share project to team failed:', err);
-      setMoveToast({ message: err instanceof WorkspaceProjectMoveError && err.movedProject
-        ? t('recentProjects.moveFolderPending')
-        : userFacingError(err, t, 'recentProjects.moveFailed'), tone: 'error' });
+      setMoveToast({ message: userFacingError(err, t, 'recentProjects.moveFailed'), tone: 'error' });
       setMenuOpenId(null);
       trackWorkspaceProjectActionResult(analytics.track, {
         page_name: analyticsPage,
@@ -1647,8 +1629,7 @@ function requestDelete(project: Project) {
     setMenuOpenId(project.id);
     setUnsharingId(project.id);
     try {
-      const pending = personalMoveRecoveryRef.current.get(project.id)?.project;
-      const sourceWorkspaceId = pending?.workspaceId ?? project.workspaceId;
+      const sourceWorkspaceId = project.workspaceId;
       const sourceContext = sourceWorkspaceId && sourceWorkspaceId !== workspaceContext?.workspaceId
         ? await resolveBoundProjectWorkspaceContext(sourceWorkspaceId, { fresh: true })
         : workspaceContext;
@@ -1659,7 +1640,6 @@ function requestDelete(project: Project) {
         targetWorkspaceId: options?.targetWorkspaceId,
         targetFolderId: options?.targetFolderId ?? null,
       });
-     personalMoveRecoveryRef.current.delete(project.id);
      onProjectUnshared?.(project.id);
      notifyTeamProjectsChanged();
      window.dispatchEvent(new CustomEvent('personal:folders-updated'));
@@ -1687,14 +1667,8 @@ function requestDelete(project: Project) {
       });
       return true;
     } catch (err) {
-      if (err instanceof WorkspaceProjectMoveError && err.movedProject) {
-        personalMoveRecoveryRef.current.set(project.id, { project: err.movedProject, source: project });
-        notifyTeamProjectsChanged();
-        window.dispatchEvent(new CustomEvent('personal:folders-updated'));
-      }
       console.warn('[RecentProjectsStrip] unshare project from team failed:', err);
-      setMoveToast({ message: err instanceof WorkspaceProjectMoveError && err.movedProject
-        ? t('recentProjects.moveFolderPending') : userFacingError(err, t, 'recentProjects.moveFailed'), tone: 'error' });
+      setMoveToast({ message: userFacingError(err, t, 'recentProjects.moveFailed'), tone: 'error' });
       setMenuOpenId(null);
       trackWorkspaceProjectActionResult(analytics.track, {
         page_name: analyticsPage,
@@ -1868,7 +1842,6 @@ function requestDelete(project: Project) {
    try {
    const visibility = action === 'to-team' ? 'team' : 'personal';
    const failureDetails: string[] = [];
-   let committedTransfers = 0;
    const teamManagerProjectIds = new Set(selectedProjects
      .filter(({ project, creator }) => isTeamProjectCollection && creator.canAdmin
        && (project.workspaceId ?? workspaceContext?.workspaceId) === options?.targetWorkspaceId)
@@ -1876,8 +1849,6 @@ function requestDelete(project: Project) {
    const moved = await Promise.all(
      ids.map(async (id) => {
        try {
-         const pendingPersonalMove = personalMoveRecoveryRef.current.get(id)?.project;
-         if (pendingPersonalMove && action !== 'to-personal') throw new Error(t('recentProjects.moveFolderPending'));
          if (teamManagerProjectIds.has(id) && action === 'to-team') {
            const source = selectedProjects.find(({ project }) => project.id === id)?.project;
            const sourceWorkspaceId = source?.workspaceId ?? workspaceContext?.workspaceId;
@@ -1894,35 +1865,26 @@ function requestDelete(project: Project) {
          const project = await moveWorkspaceProject({
            projectId: id,
            visibility,
-           workspaceContext: pendingPersonalMove
-             ? await resolveBoundProjectWorkspaceContext(pendingPersonalMove.workspaceId, { fresh: true })
-             : workspaceContext,
+           workspaceContext,
            targetWorkspaceId: options?.targetWorkspaceId,
            targetFolderId: options?.targetFolderId ?? null,
          });
-         personalMoveRecoveryRef.current.delete(id);
          return { id, project };
         } catch (err) {
           const source = selectedProjects.find(({ project }) => project.id === id)?.project;
-          failureDetails.push(`${source?.name ?? id}: ${err instanceof WorkspaceProjectMoveError && err.movedProject
-            ? t('recentProjects.moveFolderPending') : userFacingError(err, t, 'recentProjects.moveFailed')}`);
-          if (err instanceof WorkspaceProjectMoveError && err.movedProject) {
-            committedTransfers++;
-            if (action === 'to-personal' && source) personalMoveRecoveryRef.current.set(id, { project: err.movedProject, source });
-            else onProjectShared?.(err.movedProject);
-          }
-          else if (action === 'to-team') onProjectShareFailed?.(id);
+          failureDetails.push(`${source?.name ?? id}: ${userFacingError(err, t, 'recentProjects.moveFailed')}`);
+          if (action === 'to-team') onProjectShareFailed?.(id);
           console.warn('[RecentProjectsStrip] bulk move project failed:', err);
           return null;
         }
       }),
     );
     const succeeded = moved.filter(
-      (result): result is { id: string; project: WorkspaceProjectSummary | null } => result !== null,
+      (result): result is { id: string; project: WorkspaceProjectSummary } => result !== null,
     );
     for (const result of succeeded) {
       if (action === 'to-team') {
-        if (result.project) onProjectShared?.(result.project);
+        onProjectShared?.(result.project);
       } else {
         onProjectUnshared?.(result.id);
       }
@@ -1935,8 +1897,8 @@ function requestDelete(project: Project) {
        console.warn('[RecentProjectsStrip] bulk move collection item failed:', err);
      }
    }
-   if (succeeded.length > 0 || extensionSucceededCount > 0 || committedTransfers > 0) notifyTeamProjectsChanged();
-   if (succeeded.length > 0 || extensionSucceededCount > 0 || committedTransfers > 0) {
+   if (succeeded.length > 0 || extensionSucceededCount > 0) notifyTeamProjectsChanged();
+   if (succeeded.length > 0 || extensionSucceededCount > 0) {
      window.dispatchEvent(new CustomEvent('personal:folders-updated'));
      for (const teamId of new Set([workspaceContext?.workspaceId, options?.targetWorkspaceId])) {
        if (!teamId) continue;

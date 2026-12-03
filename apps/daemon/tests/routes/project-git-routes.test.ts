@@ -222,8 +222,73 @@ describe('project git routes', () => {
     }));
   });
 
+  it('inspects Vue artifacts after first worktree activation', async () => {
+    const calls: string[] = [];
+    const inspectProjectVueAfterWorktreeInit = vi.fn(async () => {
+      calls.push('inspect');
+    });
+    const notifyProjectMetadataChanged = vi.fn(() => {
+      calls.push('metadata-event');
+    });
+    const syncProjectAfterWorktreeInit = vi.fn(async () => {
+      calls.push('sync');
+    });
+    getFetchSelected.mockResolvedValue({
+      projectId: 'project-git',
+      branch: 'feature/review',
+      selectedBranch: 'feature/review',
+      upstreamCommit: 'abc123',
+      fetchedAt: '2026-01-01T00:00:00.000Z',
+    });
+    const app = express();
+    app.use(express.json());
+    registerProjectGitRoutes(app, {
+      db: {},
+      http: { sendApiError: () => undefined },
+      paths: {
+        PROJECTS_DIR: '/tmp/unused-projects',
+        RUNTIME_DATA_DIR: '/tmp/unused-data',
+      },
+      projectStore: {
+        getProject: () => ({
+          id: 'project-git',
+          metadata: {
+            kind: 'prototype',
+            defaultGitBranch: {
+              repositoryUrl: 'https://example.com/team/repo.git',
+              branch: 'feature/review',
+              worktreeState: 'pending',
+            },
+          },
+        }),
+        updateProject: vi.fn(),
+      },
+      validation: { isSafeId: (id: string) => id === 'project-git' },
+      authorizeProjectRequest: async () => true,
+      inspectProjectVueAfterWorktreeInit,
+      notifyProjectMetadataChanged,
+      syncProjectAfterWorktreeInit,
+    } as never);
+
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const address = server!.address();
+    if (!address || typeof address === 'string') throw new Error('server did not bind');
+
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/projects/project-git/git/pull`,
+      { method: 'POST' },
+    );
+
+    expect(response.status).toBe(200);
+    expect(inspectProjectVueAfterWorktreeInit).toHaveBeenCalledTimes(1);
+    expect(notifyProjectMetadataChanged).toHaveBeenCalledWith('project-git');
+    expect(calls).toEqual(['inspect', 'metadata-event', 'sync']);
+  });
+
   it('does not republish an already-active git worktree', async () => {
     const syncProjectAfterWorktreeInit = vi.fn();
+    const inspectProjectVueAfterWorktreeInit = vi.fn();
     const metadata = {
       kind: 'prototype' as const,
       defaultGitBranch: {
@@ -248,6 +313,7 @@ describe('project git routes', () => {
       },
       validation: { isSafeId: (id: string) => id === 'project-git' },
       authorizeProjectRequest: async () => true,
+      inspectProjectVueAfterWorktreeInit,
       syncProjectAfterWorktreeInit,
     } as never);
 
@@ -261,6 +327,7 @@ describe('project git routes', () => {
       { method: 'POST' },
     );
     expect(response.status).toBe(200);
+    expect(inspectProjectVueAfterWorktreeInit).not.toHaveBeenCalled();
     expect(syncProjectAfterWorktreeInit).not.toHaveBeenCalled();
   });
 

@@ -653,7 +653,9 @@ export function ProjectConfigDialog({
 
     const controller = new AbortController();
     setNewBranches({ status: 'loading', options: [] });
-    void fetchGitRemoteBranches(repositoryUrl, controller.signal).then((result) => {
+    void fetchGitRemoteBranches(repositoryUrl, controller.signal, {
+      allowCredentialPrompt: true,
+    }).then((result) => {
       if (!controller.signal.aborted) setNewBranches(result);
     });
     return () => controller.abort();
@@ -692,7 +694,9 @@ export function ProjectConfigDialog({
 
     const controller = new AbortController();
     setEditingBranches({ status: 'loading', options: [] });
-    void fetchGitRemoteBranches(repositoryUrl, controller.signal).then((result) => {
+    void fetchGitRemoteBranches(repositoryUrl, controller.signal, {
+      allowCredentialPrompt: true,
+    }).then((result) => {
       if (!controller.signal.aborted) setEditingBranches(result);
     });
     return () => controller.abort();

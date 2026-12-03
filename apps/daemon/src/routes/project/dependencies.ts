@@ -1,5 +1,5 @@
 import type { Express, Request, Response } from 'express';
-import type { AcquireTaskDependencyRequest, AcquireTaskDependencyResponse, ProjectMetadata, TaskDependenciesResponse, TaskDependencyBinding, TaskContextRequest, TaskContextResponse } from '@open-design/contracts';
+import type { AcquireTaskDependencyRequest, AcquireTaskDependencyResponse, ProjectMetadata, TaskContextProject, TaskDependenciesResponse, TaskDependencyBinding, TaskContextRequest, TaskContextResponse } from '@open-design/contracts';
 import { bindTaskDependency, listStagedTaskRoots, TaskDependencyError, withTaskDependencyLock } from '../../artifacts/task-dependencies.js';
 
 interface DependencyTask { id: string; metadata?: ProjectMetadata | null }
@@ -12,6 +12,7 @@ interface Dependencies {
   authorizeAcquisition?: (req: Request, res: Response, taskId: string, operation?: 'project:acquire-dependency' | 'project:context') => Promise<boolean>;
   acquire?: (task: DependencyTask, request: AcquireTaskDependencyRequest, signal: AbortSignal, authorizeTask: () => Promise<boolean>) => Promise<TaskDependencyBinding>;
   context?: (task: DependencyTask, request: TaskContextRequest, signal: AbortSignal, authorizeTask: () => Promise<boolean>) => Promise<TaskContextResponse>;
+  resolveProjectContext?: (task: DependencyTask) => Promise<TaskContextProject | undefined>;
   sendError: (res: Response, status: number, code: string, message: string) => unknown;
 }
 
@@ -40,9 +41,11 @@ export function registerProjectDependencyRoutes(app: Express, deps: Dependencies
     req.once('aborted', abort); res.once('close', abort);
     try {
       const response = await deps.context(task, req.body, controller.signal, authorizeTask);
+      if (controller.signal.aborted || res.headersSent) return;
+      const project = await deps.resolveProjectContext?.(task);
       if (controller.signal.aborted || res.headersSent || !await authorizeTask()) return;
       res.setHeader('Cache-Control', 'no-store');
-      res.json(response);
+      res.json(project ? { ...response, project } : response);
     } catch (error) {
       if (controller.signal.aborted || res.headersSent) return;
       if (!sendDependencyAccessFailure(error, res, deps.sendError)) {

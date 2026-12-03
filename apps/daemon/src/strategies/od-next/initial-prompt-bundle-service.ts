@@ -14,6 +14,7 @@ import {
 import {
   detectDeckIntentSignal,
   detectMediaIntentSignal,
+  detectProjectGitWorkspaceIntent,
   detectPlatformIntentSignal,
   extractUserAuthoredSignalText,
   renderConnectedExternalMcpDirective,
@@ -292,11 +293,22 @@ export function createOdNextInitialPromptBundleService(
     const projectId = stringValue(rawProjectId);
     const conversationId = stringValue(rawConversationId);
     const project = projectId ? getProject(deps.db, projectId) : null;
+    const projectGitWorkspaceIntent = meta.titleGeneration !== true && (
+      detectProjectGitWorkspaceIntent(
+        extractUserAuthoredSignalText(stringValue(message)),
+        extractUserAuthoredSignalText(stringValue(currentPrompt)),
+      )
+    );
     const projectRoot = projectId
       ? resolveProjectDir(deps.projectsDir, projectId, project?.metadata)
       : null;
     let projectGitContextCheckoutPath: string | null = null;
-    if (project && projectId && usesProjectGitWorktree(project.metadata)) {
+    if (
+      project
+      && projectId
+      && projectGitWorkspaceIntent
+      && usesProjectGitWorktree(project.metadata)
+    ) {
       const preparedGitWorktree = await prepareProjectGitWorktree({
         preferLocalReference: true,
         metadata: project.metadata,
@@ -312,6 +324,7 @@ export function createOdNextInitialPromptBundleService(
         projectId,
         projectGitContextCheckoutPath ?? undefined,
         projectGitRunnerPath(deps.runtimeDataDir, projectId),
+        projectGitWorkspaceIntent,
       )
       : '';
     const appliedPluginSnapshotId = stringValue(meta.appliedPluginSnapshotId);

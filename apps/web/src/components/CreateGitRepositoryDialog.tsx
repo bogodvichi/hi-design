@@ -234,6 +234,14 @@ export function CreateGitRepositoryDialog({
     && branchRequest.repositoryUrl === draftRepositoryUrl
     && (branches.status === 'ready' || branches.status === 'empty' || branches.status === 'error'),
   );
+  const shouldRetryBranchesOnFocus = Boolean(
+    draftOpen
+    && parsedDraft
+    && branchRequest
+    && branchRequest.repositoryUrl === draftRepositoryUrl
+    && branches.status === 'error'
+    && branches.credentialsMayHaveChanged
+  );
 
   function updateScopeState(scope: GitRepositoryScope, patch: Partial<GitScopeState>) {
     setScopeStates((current) => ({
@@ -389,7 +397,9 @@ export function CreateGitRepositoryDialog({
     const controller = new AbortController();
     setBranches({ status: 'loading', options: [] });
 
-    void fetchGitRemoteBranches(draftRepositoryUrl, controller.signal).then((result) => {
+    void fetchGitRemoteBranches(draftRepositoryUrl, controller.signal, {
+      allowCredentialPrompt: true,
+    }).then((result) => {
       if (!controller.signal.aborted) setBranches(result);
     });
     return () => controller.abort();
@@ -404,6 +414,20 @@ export function CreateGitRepositoryDialog({
         : current;
     });
   }, [branches]);
+
+  useEffect(() => {
+    if (!shouldRetryBranchesOnFocus) return;
+
+    function retryBranchesAfterCredentialChange() {
+      setBranchRequest({
+        repositoryUrl: draftRepositoryUrl,
+        attempt: Date.now(),
+      });
+    }
+
+    window.addEventListener('focus', retryBranchesAfterCredentialChange);
+    return () => window.removeEventListener('focus', retryBranchesAfterCredentialChange);
+  }, [draftRepositoryUrl, shouldRetryBranchesOnFocus]);
 
   useEffect(() => {
     if (
