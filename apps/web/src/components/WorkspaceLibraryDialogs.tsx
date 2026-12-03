@@ -416,7 +416,6 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
             options={[{ value: '', label: t('workspaceLibrary.root') }, ...folderOptions(items, excluded)]}
             onChange={setDestination}
             disabled={busy}
-            portal={false}
             triggerClassName={styles.selectTrigger}
             menuClassName={styles.selectMenu}
           />

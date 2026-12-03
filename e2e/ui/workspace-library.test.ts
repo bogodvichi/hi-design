@@ -274,9 +274,18 @@ test('[P1] project library uploads, searches and manages materials across reload
 
   await uploadedRow.getByRole('checkbox').check();
   await panel.getByRole('toolbar', { name: '已选择 1 项' }).getByRole('button', { name: '移动到', exact: true }).click();
+  const moveButton = dialog.getByRole('button', { name: '移动', exact: true });
+  const moveDialogBounds = await dialog.boundingBox();
+  const moveButtonBounds = await moveButton.boundingBox();
   await dialog.getByRole('combobox', { name: /^存放位置/ }).click();
+  await expect(dialog.getByRole('listbox')).toBeVisible();
+  expect(await dialog.boundingBox()).toEqual(moveDialogBounds);
+  expect(await moveButton.boundingBox()).toEqual(moveButtonBounds);
+  await testInfo.attach('library-move-dropdown', { body: await page.screenshot(), contentType: 'image/png' });
   await dialog.getByRole('option', { name: '项目评审 / 集成测试资料', exact: true }).click();
-  const moved = await submitBatch(dialog.getByRole('button', { name: '移动', exact: true }), 1);
+  await expect(dialog.getByRole('listbox')).toBeHidden();
+  expect(await dialog.boundingBox()).toEqual(moveDialogBounds);
+  const moved = await submitBatch(moveButton, 1);
   expect(moved.find(item => item.id === uploaded!.id)?.parentId).toBe(folder!.id);
   const reloaded = waitForLibraryResponse('GET', libraryPath, '');
   await page.reload();

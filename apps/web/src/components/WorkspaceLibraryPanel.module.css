@@ -84,7 +84,6 @@
 .revisionCount { align-self: flex-end; color: var(--text-muted); font-size: 12px; font-weight: 400; }
 .selectTrigger.selectTrigger { min-height: 40px; padding: 8px 12px; border-radius: 6px; font-size: 14px; font-weight: 400; }
 .selectMenu.selectMenu { box-sizing: border-box; background: var(--bg-panel); border-color: var(--border); border-radius: var(--radius); box-shadow: var(--shadow-md); backdrop-filter: none; -webkit-backdrop-filter: none; animation: none; font-weight: 400; }
-.selectMenu.selectMenu:global(.inline) { position: static; margin-top: 4px; }
 .selectMenu :global(.od-select-option) { min-height: 34px; padding: 0 10px; line-height: 20px; font-weight: 400; }
 .selectMenu :global(.od-select-option):is(:hover, .active, .selected):not(:disabled) { background: var(--bg-subtle); }
 .selectMenu :global(.od-select-option-check) { color: var(--text-muted); }
