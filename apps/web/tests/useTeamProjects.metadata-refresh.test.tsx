@@ -3,6 +3,11 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  projectCardCoverUrl,
+  publishProjectCoverDigest,
+  resetProjectCoverOverrides,
+} from '../src/lib/project-cover-refresh';
 import { resetCoalescedGet } from '../src/lib/coalesced-get';
 import {
   readProjectDisplaySnapshot,
@@ -33,6 +38,7 @@ const INITIAL_PROJECTS = [
     projectId: 'project-renamed',
     ownerMemberId: 'member-owner',
     name: 'Before rename',
+    coverDigest: 'cloud-old',
   },
   {
     projectId: 'project-unrelated',
@@ -62,6 +68,7 @@ describe('useTeamProjects targeted metadata refresh', () => {
     resetWorkspaceContextCache();
     resetTeamProjectsCache();
     resetProjectDisplaySnapshots();
+    resetProjectCoverOverrides();
   });
 
   afterEach(() => {
@@ -71,9 +78,10 @@ describe('useTeamProjects targeted metadata refresh', () => {
     resetWorkspaceContextCache();
     resetTeamProjectsCache();
     resetProjectDisplaySnapshots();
+    resetProjectCoverOverrides();
   });
 
-  it('patches only the renamed row without blanking or rolling back an unrelated row', async () => {
+  it('switches to the published cover and patches only the affected row', async () => {
     const metadataRefresh = deferred<Response>();
     let catalogReads = 0;
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL): Promise<Response> => {
@@ -100,6 +108,10 @@ describe('useTeamProjects targeted metadata refresh', () => {
       expect(hook.result.current.projects).toEqual(INITIAL_PROJECTS);
     });
 
+    publishProjectCoverDigest('project-renamed', 'local-edited');
+    expect(projectCardCoverUrl('project-renamed', 'cloud-old', false))
+      .toContain('digest=local-edited');
+
     act(() => {
       window.dispatchEvent(new CustomEvent(TEAM_PROJECTS_CHANGED_EVENT, {
         detail: {
@@ -120,6 +132,7 @@ describe('useTeamProjects targeted metadata refresh', () => {
           projectId: 'project-renamed',
           ownerMemberId: 'member-owner',
           name: 'After rename',
+          coverDigest: 'cloud-new',
         },
         // A broad catalog response can be older for an unrelated row. The
         // targeted metadata signal only authorizes replacing its projectId.
@@ -137,11 +150,14 @@ describe('useTeamProjects targeted metadata refresh', () => {
           projectId: 'project-renamed',
           ownerMemberId: 'member-owner',
           name: 'After rename',
+          coverDigest: 'cloud-new',
         },
         INITIAL_PROJECTS[1],
       ]);
     });
     expect(hook.result.current.loading).toBe(false);
+    expect(projectCardCoverUrl('project-renamed', hook.result.current.projects[0]?.coverDigest ?? null, false))
+      .toBe('/api/hdw/api/community/cover/cloud-new');
   });
 
   it('discards an older same-project metadata response after a newer event updates the row and snapshots', async () => {

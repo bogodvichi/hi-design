@@ -4077,12 +4077,11 @@ function AppInner() {
         window.dispatchEvent(new CustomEvent(RECENTLY_OPENED_PROJECTS_CHANGED_EVENT));
       }
     });
-    // Best-effort: re-fetch the project so we pick up the latest coverDigest
-    // (team catalog may have a newer one than the in-memory list). Update
-    // localStorage so the Home strip renders the right cover on return.
+    // The local project read supplies the PNG for personal cards. Team cards
+    // use their catalog cover unless the current client just saved a new one.
     void getProject(id, openingContext ?? undefined).then((fresh) => {
-      if (fresh?.coverDigest) {
-        updateRecentlyOpenedProjectCover(id, fresh.coverDigest);
+      if (openingScopeIsCurrent() && fresh?.coverDigest) {
+        updateRecentlyOpenedProjectCover(id, fresh.coverDigest, 'local-read');
       }
     }).catch(() => {});
     return true;

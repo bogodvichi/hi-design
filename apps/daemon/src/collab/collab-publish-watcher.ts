@@ -24,6 +24,8 @@ export interface CollabPublishWatcherDeps {
     projectId: string,
     principal?: ResourceHubPrincipal,
   ) => void;
+  /** Optionally reconcile a new owned subscription before any upload. */
+  onWatchStarted?: (projectId: string, principal?: ResourceHubPrincipal) => void;
   /** Local project ids to consider watching. */
   listProjectIds: () => string[];
   /** Stable account/workspace/member identity; permission revisions invalidate separately. */
@@ -148,9 +150,7 @@ export function createCollabPublishWatcher(deps: CollabPublishWatcherDeps): Coll
           subscription, identity, principal, verifiedGeneration: decisionGeneration, dirty: false,
         });
         // ignoreInitial file watchers do not announce files already on disk.
-        // Publish once for a genuinely new owned subscription, not a permission
-        // revalidation of the same subscription.
-        notify(projectId, principal);
+        (deps.onWatchStarted ?? notify)(projectId, principal);
       }
     } while (reconcileAgain && !disposed);
   }

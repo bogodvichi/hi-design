@@ -17,6 +17,7 @@ import {
   buildWorkspaceSeatSummary,
 } from '@open-design/contracts';
 import { coalescedGet, evictCoalescedGet, forceCoalescedGet } from '../lib/coalesced-get';
+import { acknowledgeTeamProjectCover } from '../lib/project-cover-refresh';
 import { BackoffController, type BackoffOptions } from '../lib/backoff';
 import { AUTH_STATUS_REFRESH_EVENT } from '../auth/auth';
 import {
@@ -737,7 +738,17 @@ function cacheTeamProjects(identity: string, projects: TeamProject[]): void {
     if (!oldest) break;
     cachedTeamProjects.delete(oldest);
   }
-  if (previous !== projects) teamProjectCatalogListeners.forEach((listener) => listener());
+  if (previous === projects) return;
+  if (previous) {
+    const previousById = new Map(previous.map((project) => [project.projectId, project]));
+    for (const project of projects) {
+      const before = previousById.get(project.projectId);
+      if (before && project.coverDigest !== undefined && (before.coverDigest ?? null) !== project.coverDigest) {
+        acknowledgeTeamProjectCover(project.projectId);
+      }
+    }
+  }
+  teamProjectCatalogListeners.forEach((listener) => listener());
 }
 
 /** Test seam: clear the module-level team-project cache between tests. */
@@ -2262,6 +2273,7 @@ export function useTeamProjects(workspaceOverride?: WorkspaceCollabContext | nul
               ...candidate,
               ...(catalogProject.name ? { name: catalogProject.name } : {}),
               ...(catalogProject.metadata ? { metadata: catalogProject.metadata } : {}),
+              ...(catalogProject.coverDigest !== undefined ? { coverDigest: catalogProject.coverDigest } : {}),
               ...(catalogProject.updatedAt !== undefined
                 ? { updatedAt: catalogProject.updatedAt }
                 : {}),
@@ -2347,6 +2359,7 @@ export function useTeamProjects(workspaceOverride?: WorkspaceCollabContext | nul
                 ...candidate,
                 ...(project.name ? { name: project.name } : {}),
                 ...(project.metadata ? { metadata: project.metadata } : {}),
+                ...(project.coverDigest !== undefined ? { coverDigest: project.coverDigest } : {}),
                 ...(project.updatedAt !== undefined ? { updatedAt: project.updatedAt } : {}),
               }
             : candidate),

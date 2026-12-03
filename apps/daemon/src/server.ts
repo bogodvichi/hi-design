@@ -3467,7 +3467,11 @@ export async function startServer({
     identity: () => workspaceAccountIdentity(),
   });
   const teamResourcePollBackoff = createTeamResourcePollBackoff();
-  const publishMembershipKeys = new Map<string, { memberId: string; authority: string }>();
+  const publishMembershipKeys = new Map<string, {
+    memberId: string;
+    authority: string;
+    activeTeamMember: boolean;
+  }>();
   let publishDirectoryIdentity = '';
   let invalidatePublishAuthority = () => {};
   const workspaceDirectoryAuthority = createWorkspaceDirectoryAuthorityBroker({
@@ -3545,6 +3549,8 @@ export async function startServer({
       workspaceExactAuthorityCache.observe(identity, result.items);
       const nextKeys = new Map(result.items.map((item) => [item.workspaceId, {
         memberId: item.workspaceMemberId,
+        activeTeamMember: item.workspaceType === 'team'
+          && item.memberStatus === 'active' && item.lifecycleState === 'active',
         authority: JSON.stringify([
           item.workspaceMemberId, item.workspaceType, item.role, item.memberStatus, item.lifecycleState,
         ]),
@@ -3981,6 +3987,7 @@ export async function startServer({
      ? { teamProjectCatalog: (hdwTeamProjectCatalog ?? velaCliTeamProjectCatalog)! }
      : {}),
    hdwClient: hdwCloudClient,
+   ownerContentVersions: teamResourceVersions,
    onPublished: ({ projectId, principal }) => {
       persistWorkspaceProjectSyncState(projectId, principal?.teamId, 'synced');
     },
@@ -4713,11 +4720,81 @@ export async function startServer({
   });
   invalidatePresenceReadCache = presenceRoutes.invalidatePresence;
   markPresenceReadCacheStale = presenceRoutes.markPresenceStale;
-  // Author-side publish TRIGGER (C spec §D1): watch the projects THIS daemon's
-  // member owns + has shared, and coalesce every file edit into a debounced
-  // publish. The read-only gate (team-shared AND owner === me) means a member's
-  // pulled copy is never watched, so an inbound pull can't loop into a publish and
-  // a member can't publish edits to someone else's project.
+  // Owner copies are writable on every device. Only a managed task with a
+  // plain publication tree can apply a published snapshot directly.
+  const canReconcileOwnerFiles = (projectId: string) => {
+    const project = getProject(db, projectId);
+    const metadata = project?.metadata;
+    return shouldUseHdwHttpResourceTransport() && Boolean(hdwCloudClient && project)
+      && !projectIsUnmaterializedSharedPlaceholder(projectId)
+      && !hasGitWorktreeMetadata(metadata)
+      && !isConfirmedVueProjectMetadata(metadata)
+      && !metadata?.baseDir
+      && metadata?.applicationPreviewVersion !== 1
+      && !metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime');
+  };
+  const ownerContentChecks = new Map<string, {
+    checkedAt: number;
+    inFlight: boolean;
+    checkAgain: boolean;
+  }>();
+  const reconcileOwnerContent = (
+    projectId: string,
+    principal: ResourceHubPrincipal,
+    fromEvent = false,
+  ): void => {
+    const account = workspaceAccountIdentity();
+    const canApply = () => {
+      const binding = getWorkspaceProjectByProjectId(db, projectId);
+      const member = publishMembershipKeys.get(principal.teamId);
+      return workspaceAccountIdentity() === account
+        && publishDirectoryIdentity === account
+        && member?.activeTeamMember === true
+        && member.memberId === principal.memberId
+        && !revokedTeamProjectMirrors.has(projectId)
+        && binding?.workspaceId === principal.teamId
+        && binding.visibility === 'team'
+        && binding.resourceState === 'active'
+        && binding.cloudTombstonedAt === null
+        && canReconcileOwnerFiles(projectId)
+        && collab.projectSyncState(projectId, principal) === 'synced';
+    };
+    if (!canApply()) return;
+    const checkKey = JSON.stringify([account, principal.teamId, principal.memberId, projectId]);
+    const existing = ownerContentChecks.get(checkKey);
+    if (existing?.inFlight) {
+      if (fromEvent) existing.checkAgain = true;
+      return;
+    }
+    if (!fromEvent && existing && Date.now() - existing.checkedAt < 10_000) return;
+    const check = { checkedAt: Date.now(), inFlight: true, checkAgain: false };
+    ownerContentChecks.set(checkKey, check);
+    const metadata = getProject(db, projectId)?.metadata ?? null;
+    void collab.pullOwned(projectId, principal, metadata, canApply)
+      .then(async result => {
+        if (!result) return;
+        if (result.filesChanged) {
+          emitProjectEvent(projectId, { type: 'file-changed', path: '', kind: 'change' });
+        }
+        const scope = {
+          workspaceId: principal.teamId,
+          resourceTeamId: principal.teamId,
+          viewerMemberId: principal.memberId,
+          ownerMemberId: principal.memberId,
+        };
+        const resourceKey = teamProjectContentResourceId(projectId, scope);
+        if (Number(teamResourceVersions.get(scope.workspaceId, 'project-content', resourceKey)) < result.version) {
+          await teamResourceVersions.set(scope.workspaceId, 'project-content', resourceKey, String(result.version));
+        }
+      })
+      .catch(error => console.warn('[od] owner project content sync failed:', error))
+      .finally(() => {
+        check.inFlight = false;
+        if (check.checkAgain && workspaceAccountIdentity() === account) {
+          reconcileOwnerContent(projectId, principal, true);
+        }
+      });
+  };
   const collabPublishWatcher = createCollabPublishWatcher({
     identityKey: (projectId) => {
       const workspaceId = findTeamWorkspaceIdForProject(db, projectId)?.trim() ?? '';
@@ -4725,6 +4802,17 @@ export async function startServer({
     },
     notifyChanged: (projectId, principal) =>
       collab.scheduler.notifyChanged(projectId, 'file-change', principal),
+    onWatchStarted: (projectId, principal) => {
+      if (principal && canReconcileOwnerFiles(projectId)
+        && getWorkspaceProject(db, principal.teamId, projectId)?.syncState === 'synced') {
+        if (collab.projectSyncState(projectId, principal) === 'local_only') {
+          collab.rememberTeamShare(projectId, principal, 'synced');
+        }
+        reconcileOwnerContent(projectId, principal);
+        return;
+      }
+      collab.scheduler.notifyChanged(projectId, 'file-change', principal);
+    },
     listProjectIds: () => listProjects(db).map((project: { id: string }) => project.id),
     shouldPublish: async (projectId) => {
       if (projectIsUnmaterializedSharedPlaceholder(projectId)) return false;
@@ -5025,6 +5113,7 @@ export async function startServer({
     verifyWorkspaceRequest: verifiedWorkspaceContextForRequest,
     verifyWorkspaceReadRequest: verifiedWorkspaceReadContextForRequest,
     verifyWorkspaceScope: verifiedTeamMirrorScope,
+    reconcileOwnerContent,
     readContentTransferState: (projectId, scope) =>
       projectContentTransferStates.read({ projectId, ...scope }),
     beginContentTransfer: (projectId, scope, version) =>
@@ -6229,14 +6318,18 @@ export async function startServer({
           break;
         }
         case 'project-content-changed': {
-          // A teammate published a new version. Pull it daemon-side NOW so
-          // the local mirror stays fresh even with no tab open; after the
-          // pull lands, the existing post-pull signals (`file-changed` +
-          // `project-metadata-changed`) reach any open view over the same
-          // SSE path a web-triggered pull uses. All ownership/binding guards
-          // live in collab/proactive-content-pull.ts — an owner daemon
-          // receiving its own publish echo never pulls over its working
-          // tree, and failures degrade silently to the web's status polling.
+          // Read-only mirrors use the proactive pull. An exact owner copy
+          // uses the independent working-tree check before accepting bytes.
+          if (event.projectId && canReconcileOwnerFiles(event.projectId)) {
+            const projectId = event.projectId;
+            const member = publishMembershipKeys.get(eventWorkspaceId);
+            if (member) {
+              reconcileOwnerContent(projectId, {
+                teamId: eventWorkspaceId, memberId: member.memberId,
+                role: 'member', lifecycleState: 'active', workspaceType: 'team',
+              }, true);
+            }
+          }
           if (sharedProjectPullProfiling) {
             const profileReceivedAtMs = Date.now();
             emitSharedProjectPullTiming({

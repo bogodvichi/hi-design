@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,6 +55,62 @@ describe('HDW resource blob uploads', () => {
       })).resolves.toMatchObject({ version: 1 });
       expect(publishResource.mock.calls[0]![2].manifest.entries.map(entry => entry.path))
         .toEqual(['index.html']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('receives an owner publication without overwriting unpublished edits or publishing an echo', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hdw-owner-sync-'));
+    const file = join(dir, 'example.html');
+    const old = Buffer.from('<h1 style="color:red">Title</h1>');
+    const next = Buffer.from('<h1 style="color:#374151">Title</h1>');
+    const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+    const principal = { teamId: 'team', memberId: 'owner', role: 'owner', lifecycleState: 'active' } as const;
+    const publishResource = vi.fn();
+    const downloadBlob = vi.fn(async (_workspace: string, key: string) =>
+      key === digest(old) ? old : key === digest(next) ? next : Buffer.alloc(0));
+    let version = 8;
+    const pullResource = vi.fn(async () => ({
+      version, versionId: `v${version}`, missingBlobs: [],
+      manifest: { entries: [{ path: 'example.html', digest: digest(next), size: next.length }] },
+    }));
+    let saved: string | null = null;
+    const adapter = createHdwHttpResourceAdapter({
+      resolveProjectDir: () => dir,
+      hasTeamIdentity: () => true,
+      ownerContentVersions: {
+        get: () => saved,
+        set: async (_workspace, _kind, _resource, value) => { saved = value; },
+        delete: async () => { saved = null; },
+      },
+      client: {
+        getTeamProject: async () => ({ ownerMemberId: 'owner', resourceId: 'example' }),
+        getPublishedHead: async () => ({ version, versionId: `v${version}` }),
+        pullResource, downloadBlob, publishResource,
+      } as unknown as HdwCloudClient,
+    });
+    const request = { projectId: 'example', principal, canApply: () => true };
+    try {
+      await writeFile(file, 'unpublished');
+      await expect(adapter.pullOwned!(request)).resolves.toBeNull();
+      await expect(readFile(file, 'utf8')).resolves.toBe('unpublished');
+
+      await writeFile(file, old);
+      await expect(adapter.pullOwned!(request)).resolves.toMatchObject({ version: 8, filesChanged: true });
+      await expect(readFile(file)).resolves.toEqual(next);
+      await expect(adapter.publish({ ...request, reason: 'file-change' })).resolves.toMatchObject({ version: 8 });
+      expect(publishResource).not.toHaveBeenCalled();
+      await expect(adapter.pullOwned!(request)).resolves.toMatchObject({ version: 8, filesChanged: false });
+
+      // Once there is a baseline, even an intentional revert to known cloud
+      // bytes counts as a local edit and is preserved against a newer head.
+      version = 9;
+      await writeFile(file, old);
+      downloadBlob.mockClear();
+      await expect(adapter.pullOwned!(request)).resolves.toBeNull();
+      await expect(readFile(file)).resolves.toEqual(old);
+      expect(downloadBlob).not.toHaveBeenCalled();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

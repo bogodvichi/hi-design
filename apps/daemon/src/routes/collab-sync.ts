@@ -242,6 +242,8 @@ export interface RegisterCollabSyncRoutesDeps {
     projectId: string,
     metadata?: Record<string, unknown> | null,
   ) => string | Promise<string>;
+  /** Let a verified owner reconcile a writable copy without delaying status. */
+  reconcileOwnerContent?: (projectId: string, principal: ResourceHubPrincipal) => void;
   /** Read the durable local materialization cursor for this exact team mirror. */
   readMaterializedVersion?: (
     projectId: string,
@@ -2681,13 +2683,8 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       ownerMemberId = principal.memberId;
     }
     // The caller owns the project when the resolved owner id matches their own
-    // member id. The owner is the single writer of their own project: the front
-    // end shows them an editable surface (not the "shared by X" banner) and they
-    // never auto-pull, so they need NEITHER the owner display-name directory
-    // lookup NOR the hub published-head round-trip. Both are uncached ~1-3s vela
-    // calls, and running them made a member's own shared project sit in the
-    // fail-closed "shared read-only" state (disabled history/share, disabled
-    // composer) for tens of seconds before /collab/status confirmed ownership.
+    // member id. Keep their editable surface available from local status.
+    // Their writable copy reconciles separately from the member pull loop.
     const callerIsOwner =
       ownerMemberId != null && principal?.memberId != null && ownerMemberId === principal.memberId;
     // Anyone opening a shared project absent from this daemon's local DB needs
@@ -2695,9 +2692,8 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     // runs (see ensureSharedProjectPlaceholder). This covers BOTH a member
     // viewing someone else's shared project AND an owner opening their OWN shared
     // project that was created/shared on another machine (or attributed to them
-    // by a smoke test) and never materialized here: the owner never auto-pulls,
-    // so without this its conversations/events/tabs 404 forever and the left pane
-    // hangs for a minute. ensureSharedProjectPlaceholder no-ops once the project
+    // by a smoke test) and never materialized here. The placeholder opens the
+    // conversation, event and tab routes while the initial pull runs. ensureSharedProjectPlaceholder no-ops once the project
     // is known locally, so an owner's normal local project is untouched. The web
     // polls /collab/status on open, so this fires before the conversations/events
     // retry storm builds up.
@@ -2718,6 +2714,9 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         ownerMemberId,
         callerIsOwner,
       });
+    }
+    if (!awaitingFirstMaterialization && callerIsOwner && principal && syncState === 'synced') {
+      deps.reconcileOwnerContent?.(projectId, principal);
     }
     // A verified local mirror binding is enough to return shared identity and
     // unlock presence immediately. The owner-name directory and published-head
@@ -2806,15 +2805,6 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         });
       headEnrichmentInFlight.set(enrichmentKey, refreshHead);
     }
-    let materializedVersion: number | null = null;
-    if (headResult.scope && deps.readMaterializedVersion) {
-      try {
-        materializedVersion =
-          deps.readMaterializedVersion(projectId, headResult.scope) ?? null;
-      } catch {
-        materializedVersion = null;
-      }
-    }
     const transferScope =
       resolvedWorkspaceId
       && principal
@@ -2826,6 +2816,16 @@ const readManifest = deps.readManifest ?? readProjectManifest;
             ownerMemberId,
           }
         : null;
+    const materializedScope = callerIsOwner ? transferScope : headResult.scope;
+    let materializedVersion: number | null = null;
+    if (materializedScope && deps.readMaterializedVersion) {
+      try {
+        materializedVersion =
+          deps.readMaterializedVersion(projectId, materializedScope) ?? null;
+      } catch {
+        materializedVersion = null;
+      }
+    }
     res.json({
       publishedVersion: headResult.head,
       materializedVersion,
