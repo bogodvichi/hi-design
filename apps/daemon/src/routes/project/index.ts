@@ -2288,6 +2288,26 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
       this.name = 'TeamProjectSyncError';
     }
   }
+  function sendTeamProjectSyncError(res: Response, { cause }: TeamProjectSyncError) {
+    if (cause instanceof HdwCloudError && cause.status === 403) {
+      if (cause.code === 'project_author_target_access_denied') {
+        return sendApiError(
+          res,
+          403,
+          'PROJECT_AUTHOR_TARGET_ACCESS_DENIED',
+          'The original author must have write access to the destination project',
+        );
+      }
+      return sendApiError(res, 403, 'WORKSPACE_ACCESS_DENIED', 'project transfer was denied by the cloud service');
+    }
+    return sendApiError(
+      res,
+      503,
+      'UPSTREAM_UNAVAILABLE',
+      'team project synchronization is temporarily unavailable; retry the operation',
+      { retryable: true },
+    );
+  }
   function normalizeWorkspaceProjectRow(row: any, ctx: WorkspaceProjectContext) {
     let metadata: unknown;
     try {
@@ -4455,16 +4475,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         return sendApiError(res, 409, 'TEAM_PROJECT_OWNER_CONFLICT', String(err));
       }
       if (err instanceof TeamProjectSyncError) {
-        if (err.cause instanceof HdwCloudError && err.cause.status === 403) {
-          return sendApiError(res, 403, 'WORKSPACE_ACCESS_DENIED', 'project transfer was denied by the cloud service');
-        }
-        return sendApiError(
-          res,
-          503,
-          'UPSTREAM_UNAVAILABLE',
-          'team project synchronization is temporarily unavailable; retry the operation',
-          { retryable: true },
-        );
+        return sendTeamProjectSyncError(res, err);
       }
       sendApiError(res, 400, 'BAD_REQUEST', String(err));
     } finally {
@@ -4713,16 +4724,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         return sendApiError(res, 409, 'TEAM_PROJECT_OWNER_CONFLICT', String(err));
       }
       if (err instanceof TeamProjectSyncError) {
-        if (err.cause instanceof HdwCloudError && err.cause.status === 403) {
-          return sendApiError(res, 403, 'WORKSPACE_ACCESS_DENIED', 'project transfer was denied by the cloud service');
-        }
-        return sendApiError(
-          res,
-          503,
-          'UPSTREAM_UNAVAILABLE',
-          'team project synchronization is temporarily unavailable; retry the operation',
-          { retryable: true },
-        );
+        return sendTeamProjectSyncError(res, err);
       }
       sendApiError(res, 400, 'BAD_REQUEST', String(err));
     }
