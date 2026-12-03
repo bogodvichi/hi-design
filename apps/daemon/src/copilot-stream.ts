@@ -16,6 +16,8 @@
  *   assistant.turn_start          -> status (streaming)
  *   assistant.reasoning_delta     -> thinking_delta
  *   assistant.message_delta       -> text_delta
+ *   assistant.message             -> text_delta (when no deltas arrived)
+ *   session.error                 -> error
  *   tool.execution_start          -> tool_use
  *   tool.execution_complete       -> tool_result
  *   result                        -> usage
@@ -30,6 +32,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function createCopilotStreamHandler(onEvent: EventSink) {
   let buffer = '';
+  const streamedMessageIds = new Set<string>();
+  let sawUnidentifiedDelta = false;
 
   function feed(chunk: string) {
     buffer += chunk;
@@ -72,6 +76,8 @@ export function createCopilotStreamHandler(onEvent: EventSink) {
         return;
 
       case 'assistant.turn_start':
+        streamedMessageIds.clear();
+        sawUnidentifiedDelta = false;
         onEvent({ type: 'status', label: 'streaming' });
         return;
 
@@ -82,8 +88,24 @@ export function createCopilotStreamHandler(onEvent: EventSink) {
         return;
 
       case 'assistant.message_delta':
-        if (typeof data.deltaContent === 'string') {
+        if (typeof data.deltaContent === 'string' && data.deltaContent) {
+          if (typeof data.messageId === 'string') streamedMessageIds.add(data.messageId);
+          else sawUnidentifiedDelta = true;
           onEvent({ type: 'text_delta', delta: data.deltaContent });
+        }
+        return;
+      case 'assistant.message': {
+        const alreadyStreamed = typeof data.messageId === 'string'
+          ? streamedMessageIds.has(data.messageId) || sawUnidentifiedDelta
+          : streamedMessageIds.size > 0 || sawUnidentifiedDelta;
+        if (!alreadyStreamed && typeof data.content === 'string' && data.content) {
+          onEvent({ type: 'text_delta', delta: data.content });
+        }
+        return;
+      }
+      case 'session.error':
+        if (typeof data.message === 'string' && data.message.trim()) {
+          onEvent({ type: 'error', message: data.message });
         }
         return;
 

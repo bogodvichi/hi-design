@@ -769,6 +769,17 @@ export async function getProjectGitCommitMessageContext(input: {
   );
 }
 
+/** Read-only lookup for discovery. Polling a conversation must never fetch or prepare a checkout. */
+export function developerToolsGitContext(input: ProjectGitWorktreeInput) {
+  if (!hasGitWorktreeMetadata(input.metadata)) return null;
+  const selection = input.metadata!.defaultGitBranch!;
+  const root = resolveProjectWorktreeRoot(input.projectsRoot, input.projectId, input.metadata);
+  return {
+    directory: contextCheckoutPath(input.dataDir, selection.repositoryUrl.trim(), selection.branch.trim()),
+    preparing: projectWorktreePreparations.has(projectWorktreePreparationKey(root)),
+  };
+}
+
 function contextCheckoutPath(dataDir: string, repositoryUrl: string, branch: string): string {
   return path.join(
     dataDir,

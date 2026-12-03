@@ -1,6 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { parseCmdline } from '@deepseek-ai/dsh-cmdline';
 import { Command } from 'commander';
+import { interpolate } from '@deepseek-ai/cordis-plugin-loader';
+import { readModelProfile } from './model-profile.js';
 
 export const name = 'open-design-startup';
 export const inject = ['cmdlineArgs'];
@@ -8,6 +10,7 @@ export const OPEN_DESIGN_STARTUP_SERVICE = 'openDesignStartup';
 
 export interface OpenDesignStartupValues {
   mode: 'models' | 'probe' | 'stdio';
+  modelConfig(id: string, context: Context): unknown;
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -32,7 +35,11 @@ export function apply(ctx: Context): void {
       let mode: OpenDesignStartupValues['mode'] = 'stdio';
       if (options.models) mode = 'models';
       else if (options.probe) mode = 'probe';
-      ctx.provide(OPEN_DESIGN_STARTUP_SERVICE, { mode });
+      const configs = mode === 'probe' ? {} : readModelProfile(process.env);
+      ctx.provide(OPEN_DESIGN_STARTUP_SERVICE, {
+        mode,
+        modelConfig: (id: string, context: Context) => interpolate(context, configs[id]),
+      });
     });
   parseCmdline(ctx, program);
 }

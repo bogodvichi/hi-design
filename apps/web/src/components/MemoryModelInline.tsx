@@ -151,7 +151,7 @@ function cliAgentLabel(agentId: string | null | undefined): string | null {
     kiro: 'Kiro CLI',
     kilo: 'Kilo',
     vibe: 'Mistral Vibe CLI',
-    deepseek: 'DeepSeek TUI',
+    deepseek: 'CodeWhale',
     kimi: 'Kimi',
     hermes: 'Hermes',
     devin: 'Devin',

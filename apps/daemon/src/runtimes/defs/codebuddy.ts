@@ -1,6 +1,11 @@
+import os from 'node:os';
+import path from 'node:path';
+
 import { agentCapabilities } from '../capabilities.js';
+import { execAgentFile } from '../invocation.js';
+import { asModelConfig, configuredModel, readModelConfig } from '../local-model-config.js';
 import { DEFAULT_MODEL_OPTION } from './shared.js';
-import type { RuntimeAgentDef } from '../types.js';
+import type { RuntimeAgentDef, RuntimeEnv } from '../types.js';
 
 // Codebuddy Code (https://www.codebuddy.cn) — a Claude Code–compatible CLI
 // that ships as `codebuddy` (short alias: `cbc`). The argument surface is a
@@ -18,7 +23,7 @@ import type { RuntimeAgentDef } from '../types.js';
 //   • `--mcp-config <fileOrString>` for MCP server injection (the daemon can
 //     also write `.mcp.json` to the project cwd, same as Claude Code).
 
-function parseCodebuddyHelpModels(stdout: string) {
+export function parseCodebuddyHelpModels(stdout: string) {
   const advertised = stdout.match(
     /--model <model>[\s\S]*?Currently supported:\s*\(([^)]*)\)/i,
   )?.[1];
@@ -28,7 +33,7 @@ function parseCodebuddyHelpModels(stdout: string) {
     advertised
       .split(',')
       .map((modelId) => modelId.trim())
-      .filter((modelId) => modelId.length > 0 && modelId !== DEFAULT_MODEL_OPTION.id),
+      .filter((modelId) => configuredModel(modelId) !== null),
   )];
   if (modelIds.length === 0) return null;
 
@@ -36,6 +41,31 @@ function parseCodebuddyHelpModels(stdout: string) {
     DEFAULT_MODEL_OPTION,
     ...modelIds.map((modelId) => ({ id: modelId, label: modelId })),
   ];
+}
+
+async function fetchCodebuddyModels(bin: string, env: RuntimeEnv) {
+  const home = (process.platform === 'win32' ? env.USERPROFILE : env.HOME) || os.homedir();
+  const configDir = env.CODEBUDDY_CONFIG_DIR?.trim() || path.join(home, '.codebuddy');
+  const [config, advertised] = await Promise.all([
+    readModelConfig(path.join(configDir, 'models.json')),
+    execAgentFile(bin, ['--help'], { env, timeout: 10_000 })
+      .then(({ stdout }) => parseCodebuddyHelpModels(String(stdout)), () => null),
+  ]);
+  const models = new Map(advertised?.map(model => [model.id, model]));
+  for (const row of Array.isArray(config?.models) ? config.models : []) {
+    const entry = asModelConfig(row);
+    const model = configuredModel(entry?.id, entry?.name);
+    if (model) models.set(model.id, model);
+  }
+  const available = Array.isArray(config?.availableModels)
+    ? config.availableModels.flatMap(id => {
+        const model = configuredModel(id);
+        return model ? [models.get(model.id) ?? model] : [];
+      })
+    : [];
+  const options = available.length > 0 ? new Map(available.map(model => [model.id, model])) : models;
+  options.delete(DEFAULT_MODEL_OPTION.id);
+  return options.size > 0 ? [DEFAULT_MODEL_OPTION, ...options.values()] : null;
 }
 
 export const codebuddyAgentDef = {
@@ -46,6 +76,7 @@ export const codebuddyAgentDef = {
     // fallback when the primary binary isn't on PATH.
     fallbackBins: ['cbc'],
     versionArgs: ['--version'],
+    versionProbeTimeoutMs: 10_000,
     helpArgs: ['-p', '--help'],
     capabilityFlags: {
       // Same probing strategy as the claude adapter: these flags live under
@@ -56,11 +87,7 @@ export const codebuddyAgentDef = {
     // Codebuddy has no `models` subcommand, but the installed build advertises
     // its supported ids in root help. Parse that version-local catalog instead
     // of surfacing a static list that drifts as Codebuddy updates.
-    listModels: {
-      args: ['--help'],
-      parse: parseCodebuddyHelpModels,
-      timeoutMs: 10_000,
-    },
+    fetchModels: fetchCodebuddyModels,
     // If an older build omits the catalog or help changes shape, fail closed to
     // Codebuddy's configured default rather than offering unverified ids.
     fallbackModels: [DEFAULT_MODEL_OPTION],
@@ -123,6 +150,6 @@ export const codebuddyAgentDef = {
     // external MCP servers there before launching.
     externalMcpInjection: 'claude-mcp-json',
     resumesSessionViaCli: true,
-    installUrl: 'https://www.codebuddy.cn',
-    docsUrl: 'https://www.codebuddy.cn/docs/workbuddy/Overview',
+    installUrl: 'https://www.codebuddy.cn/docs/cli/installation',
+    docsUrl: 'https://www.codebuddy.cn/docs/cli/models',
 } satisfies RuntimeAgentDef;

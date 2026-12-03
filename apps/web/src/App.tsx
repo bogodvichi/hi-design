@@ -8,6 +8,7 @@ import type { ModelCheckResult } from './state/model-connections';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
 import { applyLanzAccountConfig, scopeLanzAccountConfig } from './state/lanz-account';
 import { reportAgentDetectDiagnostics } from './analytics/agent-detect';
+import { rememberInstalledCliNames } from './utils/visibleAgents';
 import { useAnalytics } from './analytics/provider';
 import {
   trackFileUploadResult,
@@ -86,6 +87,7 @@ import { PrivacyConsentModal } from './components/PrivacyConsentModal';
 import {
   daemonIsLive,
   fetchAppVersionInfo,
+  fetchAgents,
   fetchAgentsStream,
   fetchDesignTemplates,
   invalidateProjectFilesCache,
@@ -2323,9 +2325,14 @@ function AppInner() {
           );
         },
       })
+        .catch((error) => {
+          if (cancelled || isAbortError(error) || !isCurrentAgentStreamRequest(agentRequestId)) throw error;
+          return fetchAgents({ throwOnError: true, signal: effectAgentStreamAbort?.signal });
+        })
         .then((list) => {
           if (cancelled || !isCurrentAgentStreamRequest(agentRequestId)) return;
           reportAgentDetectDiagnostics(analytics.track, list);
+          rememberInstalledCliNames(list);
           setAgents(
             mergeAmrModelsIntoAgents(
               orderAgentsByRegistry(list),
@@ -2333,16 +2340,8 @@ function AppInner() {
             ),
           );
         })
-        .catch((err) => {
-          if (
-            cancelled ||
-            isAbortError(err) ||
-            !isCurrentAgentStreamRequest(agentRequestId)
-          ) {
-            return;
-          }
-          setAgents([]);
-        })
+        // Keep the rows already received if both discovery requests fail.
+        .catch(() => {})
         .finally(() => {
           if (cancelled || !isCurrentAgentStreamRequest(agentRequestId)) return;
           setAgentsLoading(false);
@@ -2974,6 +2973,7 @@ function AppInner() {
         const ordered = orderAgentsByRegistry(next);
         reportAgentDetectDiagnostics(analytics.track, ordered);
         if (isCurrentAgentStreamRequest(agentRequestId)) {
+          rememberInstalledCliNames(ordered);
           setAgents(mergeAmrModelsIntoAgents(ordered, amrModelsRef.current));
           setAgentsLoading(false);
         }
@@ -2982,7 +2982,6 @@ function AppInner() {
         if (!isCurrentAgentStreamRequest(agentRequestId)) return [];
         setAgentsLoading(false);
         if (options?.throwOnError) throw err;
-        if (!options?.background) setAgents([]);
         return [];
       }
     },

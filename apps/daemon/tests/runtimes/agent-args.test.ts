@@ -5,6 +5,9 @@ import {
 } from './helpers/test-helpers.js';
 import { writeAntigravityModelSelection } from '../../src/runtimes/defs/antigravity.js';
 import { parseOpenCodeModels } from '../../src/runtimes/defs/opencode.js';
+import { parseQoderModels } from '../../src/runtimes/defs/qoder.js';
+import { parseMiMoModels } from '../../src/runtimes/defs/mimo.js';
+import { parseGrokBuildModels } from '../../src/runtimes/defs/grok-build.js';
 import { agentCapabilities } from '../../src/runtimes/capabilities.js';
 import {
   getRememberedLiveModels,
@@ -83,7 +86,7 @@ test('opencode args pass model-supported variants without changing the default a
   const baseArgs = opencode.buildArgs(prompt, [], [], {});
   assert.equal(opencode.promptViaStdin, true);
   assert.equal(opencode.reasoningOptions, undefined);
-  assert.deepEqual(opencode.listModels?.args, ['models', '--verbose']);
+  assert.equal(typeof opencode.fetchModels, 'function');
   assert.equal(opencode.fallbackModels.find(
     (model) => model.id === 'openai/gpt-5.6-sol',
   )?.reasoningOptions, undefined);
@@ -502,6 +505,17 @@ test('qoder entry uses qodercli with stream-json stdin delivery and tier model h
   ]);
 });
 
+test('Qoder, MiMo, and Grok parse published catalog rows without treating status text as a model', () => {
+  assert.deepEqual(parseQoderModels('MODEL\r\nDeepSeek-V4-Pro\r\nCustom Model (custom-42)\r\nA long ID (truncated…)')
+    ?.map(({ id }) => id), ['default', 'DeepSeek-V4-Pro', 'custom-42']);
+  assert.equal(parseQoderModels('Warning: no models available for your account.'), null);
+  assert.deepEqual(parseMiMoModels('local/audit-model — window 1M, compacts at 900K\r\nlocal/older-output\r\n')
+    ?.map(({ id }) => id), ['default', 'local/audit-model', 'local/older-output']);
+  assert.deepEqual(parseGrokBuildModels('Model using its own API key.\nDefault model: custom\nAvailable models:\n  - grok-4.6\n  * custom (default)\n')
+    ?.map(({ id }) => id), ['default', 'grok-4.6', 'custom']);
+  assert.equal(parseGrokBuildModels('You are not authenticated.'), null);
+});
+
 test('qoder args use non-interactive print mode with cwd, model, and add-dir', () => {
   const args = qoder.buildArgs(
     'prompt must not appear in argv',
@@ -635,7 +649,7 @@ test('qwen args check promptViaStdin, base args, model args and exclude `-` sent
   assert.equal(qwen.promptViaStdin, true);
 
   const baseArgs = qwen.buildArgs('', [], [], {}, { cwd: '/tmp/od-project' });
-  assert.deepEqual(baseArgs, ['--yolo']);
+  assert.deepEqual(baseArgs, ['--yolo', '--output-format', 'stream-json']);
   assert.equal(baseArgs.includes('-'), false);
 
   const withModel = qwen.buildArgs(
@@ -646,8 +660,13 @@ test('qwen args check promptViaStdin, base args, model args and exclude `-` sent
     { cwd: '/tmp/od-project' },
   );
 
-  assert.deepEqual(withModel, ['--yolo', '--model', 'qwen3-coder-plus']);
+  assert.deepEqual(withModel, ['--yolo', '--output-format', 'stream-json', '--model', 'qwen3-coder-plus']);
   assert.equal(withModel.includes('-'), false);
+});
+
+test('qwen forwards the auth type from an ACP model choice to the headless command', () => {
+  const args = qwen.buildArgs('', [], [], { model: 'qwen-auth/openai/model-name' });
+  assert.deepEqual(args.slice(-4), ['--auth-type', 'openai', '--model', 'model-name']);
 });
 
 // `agy` exposes `-p` (print mode, alias for `--print`) plus `-` as
@@ -1005,6 +1024,8 @@ test('grok-build uses --prompt-file and never embeds the prompt in argv or stdin
     promptFilePath,
     '--no-plan',
     '--always-approve',
+    '--output-format',
+    'streaming-json',
     '--model',
     'grok-4.3',
   ]);
@@ -1036,6 +1057,8 @@ test('grok-build omits effort for default/build models but keeps it for reasonin
     promptFilePath,
     '--no-plan',
     '--always-approve',
+    '--output-format',
+    'streaming-json',
     '--model',
     'grok-4.20-reasoning',
     '--effort',

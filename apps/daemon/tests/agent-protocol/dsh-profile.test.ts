@@ -131,6 +131,18 @@ describe('DeepSeek Harness profile frame validation', () => {
       },
     ]);
   });
+
+  test('requests a companion upgrade when the probe lacks model profile support', () => {
+    const parse = deepseekHarnessAgentDef.compatibilityProbe.parse;
+    const probe = { ...readyFrame, type: 'probe' };
+    assert.throws(() => parse(JSON.stringify(probe)), /profile-specific model settings/);
+    assert.equal(parse(JSON.stringify({
+      ...probe, capabilities: { ...probe.capabilities, model_profiles: true },
+    })), 'fixture-1');
+    const oldCompanion = { ...probe, capabilities: { ...probe.capabilities, model_profiles: true } };
+    assert.throws(() => parse(JSON.stringify(oldCompanion), '0.2.2-rc.5'), /assistant streams/);
+    assert.equal(parse(JSON.stringify(oldCompanion), '0.1.1-rc.2'), 'fixture-1');
+  });
 });
 
 describe('strict DeepSeek Harness profile JSONL stream', () => {
@@ -288,6 +300,25 @@ describe('DeepSeek Harness profile session controller', () => {
     assert.equal(controller.hasFatalError(), true);
     assert.equal(events.at(-1)?.event, 'error');
     assert.match(String(events.at(-1)?.payload.message), /could not resume/);
+  });
+
+  test('uses the completed result text once when no live text was delivered', () => {
+    for (const streamed of [false, true]) {
+      const child = new FakeDshChild();
+      const text: string[] = [];
+      attachDshProfileSession({
+        child: child as never, requestId: 'test', prompt: 'Reply ok', cwd: '/project',
+        send: (_, payload) => {
+          const event = payload as { type: string; delta: string };
+          if (event.type === 'text_delta') text.push(event.delta);
+        },
+      });
+      child.emitFrame(readyFrame);
+      child.emitFrame({ v: 1, type: 'session', request_id: 'test', session_id: 's', resumed: false });
+      if (streamed) child.emitFrame({ v: 1, type: 'text', request_id: 'test', content: 'ok' });
+      child.emitFrame({ v: 1, type: 'result', request_id: 'test', session_id: 's', status: 'completed', resume_rejected: false, output: 'ok' });
+      assert.deepEqual(text, ['ok']);
+    }
   });
 
   test('surfaces an upstream create failure before a session is established', () => {

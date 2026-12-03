@@ -3,12 +3,27 @@ import { useState } from 'react';
 import { Button } from '@open-design/components';
 import type { AgentInfo, AgentModelChoice, AppConfig } from '../types';
 import { useT } from '../i18n';
+import type { Dict } from '../i18n/types';
 import { cliEnvFieldsForAgent, updateAgentCliEnvValue } from '../state/cli-configuration';
 import { defaultAgentModelId, effectiveAgentModelChoice } from './agentModelSelection';
 import { CUSTOM_MODEL_SENTINEL, SearchableModelSelect } from './modelOptions';
 import { MemoryExecutionPicker } from './MemoryExecutionPicker';
 import styles from './ModelConnectionForm.module.css';
 import cliStyles from './SettingsCliCards.module.css';
+
+const cliSetupHints: Partial<Record<string, keyof Dict>> = {
+  qoder: 'settings.cliSetupQoder',
+  mimo: 'settings.cliSetupMimo',
+  kimi: 'settings.cliSetupKimi',
+  qwen: 'settings.cliSetupQwen',
+  'grok-build': 'settings.cliSetupGrok',
+  'trae-cli': 'settings.cliSetupTrae',
+  codebuddy: 'settings.cliSetupCodeBuddy',
+  opencode: 'settings.cliSetupOpenCode',
+  claude: 'settings.cliSetupClaude',
+  codex: 'settings.cliSetupCodex',
+  copilot: 'settings.cliSetupCopilot',
+};
 
 /** All fields belong to the card draft; only the explicit Save commits it. */
 export function CliConnectionForm({ agent, value, memoryModel, onChange, onMemoryChange, onSave, onCancel, saving, error }: {
@@ -24,12 +39,17 @@ export function CliConnectionForm({ agent, value, memoryModel, onChange, onMemor
     ? { ...model, label: t('settings.modelUsesCliDefault') } : model);
   const allowCustom = agent.supportsCustomModel !== false;
   const [customEditing, setCustomEditing] = useState(false);
+  const isHarness = agent.id === 'deepseek-harness';
+  const profile = value.agentCliEnv?.[agent.id]?.OD_DSH_MODEL_PROFILE ?? 'web';
+  const [originalProfile] = useState(profile);
+  const profileChanged = isHarness && profile !== originalProfile;
   const modelValue = choice.model ?? effective.model ?? defaultAgentModelId(agent) ?? '';
   const custom = allowCustom && (customEditing || Boolean(modelValue && !models.some(model => model.id === modelValue)));
   const model = models.find(model => model.id === modelValue);
   const reasoning = model?.reasoningOptions ?? agent.reasoningOptions ?? [];
   const tiers = model?.serviceTierOptions ?? [];
   const fields = cliEnvFieldsForAgent(agent.id);
+  const setupHint = cliSetupHints[agent.id];
   const setChoice = (patch: Partial<AgentModelChoice>) => onChange(current => {
     const next = { ...current.agentModels?.[agent.id], ...patch };
     for (const key of Object.keys(patch) as Array<keyof AgentModelChoice>) {
@@ -38,8 +58,20 @@ export function CliConnectionForm({ agent, value, memoryModel, onChange, onMemor
     return { ...current, agentModels: { ...current.agentModels, [agent.id]: next } };
   });
   return <fieldset disabled={saving} className={`${styles.form} ${cliStyles.form}`}>
+    {setupHint && <p className={styles.hint}>{t(setupHint)}</p>}
     <div className={styles.fields}>
-      {(models.length > 0 || allowCustom) && <label className="field">
+      {isHarness && <label className="field"><span className="field-label">{t('settings.dshModelProfile')}</span>
+        <SearchableModelSelect className="inline-switcher__select settings-model-select"
+          aria-label={t('settings.dshModelProfile')} searchPlaceholder={t('designs.searchPlaceholder')}
+          groupByCompany={false} value={profile}
+          models={['web', 'desktop', 'open-design'].map(id => ({ id, label: id }))}
+          onChange={id => {
+            onChange(current => updateAgentCliEnvValue(current, agent.id, 'OD_DSH_MODEL_PROFILE', id));
+            setChoice({ model: 'default', reasoning: undefined, serviceTier: undefined });
+          }} />
+      </label>}
+      {profileChanged && <p className={styles.hint}>{t('settings.dshSaveProfile')}</p>}
+      {!profileChanged && (models.length > 0 || allowCustom) && <label className="field">
         <span className="field-label">{t('settings.modelPicker')}
           <span className={`agent-model-source-badge ${agent.modelsSource ?? 'fallback'}`} aria-hidden="true">
             {t(agent.modelsSource === 'live' ? 'settings.modelSourceLive' : 'settings.modelSourceFallback')}
@@ -58,6 +90,8 @@ export function CliConnectionForm({ agent, value, memoryModel, onChange, onMemor
               serviceTier: nextModel?.serviceTierOptions?.some(option => option.id === choice.serviceTier) ? choice.serviceTier : undefined });
           }} />
       </label>}
+      {isHarness && !profileChanged && !models.some(option => option.id !== 'default') &&
+        <p className={styles.hint}>{t('settings.dshEmptyModels')}</p>}
       {custom && <label className="field"><span className="field-label">{t('settings.modelCustomLabel')}</span>
         <input value={modelValue} placeholder={t('settings.modelCustomPlaceholder')}
           onChange={event => setChoice({ model: event.target.value.trim(), serviceTier: undefined })} />

@@ -42,7 +42,9 @@ import { attachDshProfileSession } from './agent-protocol/index.js';
 import { createClaudeStreamHandler } from './runtimes/claude-stream.js';
 import { diagnoseClaudeCliFailure } from './claude-diagnostics.js';
 import { createCopilotStreamHandler } from './copilot-stream.js';
+import { createQoderStreamHandler } from './runtimes/qoder-stream.js';
 import { createJsonEventStreamHandler } from './runtimes/json-event-stream.js';
+import { probeCapabilities } from './runtimes/detection.js';
 import { agentCliEnvForAgent, validateAgentCliEnv } from './app-config.js';
 import {
   antigravityAuthGuidance,
@@ -52,6 +54,7 @@ import {
   cursorAuthGuidance,
   normalizeDeepSeekHarnessFailure,
   probeAgentAuthStatus,
+  type AgentServiceFailureCode,
 } from './runtimes/auth.js';
 import { loadMmdRouteLaunchEnv } from './runtimes/mmd-routes.js';
 import {
@@ -2178,6 +2181,7 @@ function attachAgentStreamHandlers(
   prompt: string,
   cwd: string,
   model: string | undefined,
+  reasoning: string | null | undefined,
   modelEnv: Record<string, string | undefined>,
   liveModelScope: string | null,
   send: (event: string, payload: unknown) => void,
@@ -2196,7 +2200,7 @@ function attachAgentStreamHandlers(
       // result-frame parse (#4501) with the accurate `output_parse` phase;
       // forwarding the parser's error event would race it into the generic
       // spawn-phase stream-error path first.
-      if (data.type === 'error' && data.terminal === true) return;
+      if (data.type === 'error' && data.terminal === true && def.id !== 'qwen' && def.id !== 'codebuddy') return;
       send('agent', ev);
     });
     child.stdout?.on('data', (chunk: string) => {
@@ -2208,6 +2212,12 @@ function attachAgentStreamHandlers(
     const copilot = createCopilotStreamHandler((ev: unknown) => send('agent', ev));
     child.stdout?.on('data', (chunk: string) => copilot.feed(chunk));
     child.on('close', () => copilot.flush());
+  } else if (def.streamFormat === 'qoder-stream-json') {
+    const qoder = createQoderStreamHandler((event) => {
+      send(event.type === 'error' ? 'error' : 'agent', event);
+    });
+    child.stdout?.on('data', (chunk: string) => qoder.feed(chunk));
+    child.on('close', () => qoder.flush());
   } else if (def.streamFormat === 'pi-rpc') {
     acpSession = attachPiRpcSession({
       child,
@@ -2226,6 +2236,7 @@ function attachAgentStreamHandlers(
       // resolve to a concrete fallback, while an explicit 'default' is preserved
       // so ACP runtimes can use their upstream configured default.
       model: resolveModelForAgent(def as never, model ?? null, modelEnv, liveModelScope),
+      requireSelectedModel: def.id === 'kimi' || def.id === 'trae-cli',
       mcpServers: [],
       send,
     });
@@ -2236,6 +2247,7 @@ function attachAgentStreamHandlers(
       prompt,
       cwd,
       model: model ?? null,
+      reasoningEffort: reasoning ?? null,
       send: (event, payload) => {
         if (event !== 'error') {
           send(event, payload);
@@ -2360,6 +2372,10 @@ async function testAgentConnectionInternal(
   baseProcessEnv: NodeJS.ProcessEnv = process.env,
 ): Promise<ConnectionTestResponse> {
   const start = Date.now();
+  const structuredTest = [
+    'qoder', 'mimo', 'kimi', 'qwen', 'grok-build',
+    'trae-cli', 'codebuddy', 'opencode', 'claude', 'codex', 'copilot',
+  ].includes(input.agentId);
   let model =
     typeof input.model === 'string' && input.model.trim()
       ? input.model.trim()
@@ -2519,13 +2535,17 @@ async function testAgentConnectionInternal(
     };
   };
 
-  const resultFromStreamError = (error: unknown): ConnectionTestResponse => {
+  const resultFromStreamError = (
+    error: unknown,
+    capturedFailure?: AgentServiceFailureCode | null,
+  ): ConnectionTestResponse => {
     const latencyMs = Date.now() - start;
     const detail = redactSecrets(
       error instanceof Error ? error.message : String(error),
     );
     const auth = classifyAgentAuthFailure(input.agentId, detail);
-    if (auth?.status === 'missing') {
+    const serviceFailure = capturedFailure ?? (structuredTest ? classifyAgentServiceFailure(detail) : null);
+    if (auth?.status === 'missing' || serviceFailure === 'AGENT_AUTH_REQUIRED') {
       console.warn(`[test:agent] ${def.name} → auth_required: ${detail}`);
       return {
         ok: false,
@@ -2533,8 +2553,19 @@ async function testAgentConnectionInternal(
         latencyMs,
         model,
         agentName: def.name,
-        detail: auth.message ?? cursorAuthGuidance(),
+        detail: auth?.message ?? (serviceFailure ? detail : cursorAuthGuidance()),
         diagnostics: buildDiagnostics(),
+      };
+    }
+    if (serviceFailure === 'RATE_LIMITED' || serviceFailure === 'UPSTREAM_UNAVAILABLE') {
+      return {
+        ok: false,
+        kind: serviceFailure === 'RATE_LIMITED' ? 'rate_limited' : 'upstream_unavailable',
+        latencyMs,
+        model,
+        agentName: def.name,
+        detail,
+        diagnostics: buildDiagnostics({ phase: 'connection_smoke_test' }),
       };
     }
     if (detail && isLikelyModelErrorText(detail)) {
@@ -2608,11 +2639,19 @@ async function testAgentConnectionInternal(
   };
 
   try {
-    if (input.agentId === 'opencode' || input.agentId === 'mimo') {
-      if (input.agentId === 'opencode') await prepareOpenCodeConnectionTestCwd(tempDir);
-    }
+    if (input.agentId === 'opencode') await prepareOpenCodeConnectionTestCwd(tempDir);
+    const baseEnv = spawnEnvForAgent(
+      input.agentId,
+      { ...baseProcessEnv, ...(def.env || {}) },
+      configuredAgentEnv,
+      undefined,
+      { resolvedBin: executableResolution.selectedPath },
+    );
     let args: string[];
     try {
+      const capabilities = input.agentId === 'opencode'
+        ? await probeCapabilities(def, executableResolution.launchPath, applyAgentLaunchEnv(baseEnv, executableResolution))
+        : null;
       promptFile = await preparePromptFileForAgent(def, SMOKE_PROMPT, 'connection-test');
       args = def.buildArgs(
         SMOKE_PROMPT,
@@ -2632,17 +2671,16 @@ async function testAgentConnectionInternal(
         },
         {
           cwd: tempDir,
+          ...(capabilities ? { capabilities } : {}),
           ...(promptFile ? { promptFilePath: promptFile.path } : {}),
           ...(antigravityLogFilePath
             ? { agentLogFilePath: antigravityLogFilePath }
             : {}),
         },
       );
-      // Connection tests should validate the adapter's core CLI path, not
-      // fail on unrelated user-installed OpenCode plugins. `opencode run
-      // --pure` keeps the smoke test isolated while regular chat runs retain
-      // the user's full plugin environment.
-      if ((input.agentId === 'opencode' || input.agentId === 'mimo') && !args.includes('--pure')) {
+      // OpenCode authentication can live in a provider plugin. Keep the
+      // same plugin configuration for model discovery, testing, and chat.
+      if (input.agentId === 'mimo' && !args.includes('--pure')) {
         args.push('--pure');
       }
       if ((input.agentId === 'opencode' || input.agentId === 'mimo') && !args.includes('--title')) {
@@ -2668,16 +2706,6 @@ async function testAgentConnectionInternal(
       def.promptViaStdin || def.streamFormat === 'acp-json-rpc' || def.streamFormat === 'dsh-profile-jsonl'
         ? 'pipe'
         : 'ignore';
-    const baseEnv = spawnEnvForAgent(
-      input.agentId,
-      {
-        ...baseProcessEnv,
-        ...(def.env || {}),
-      },
-      configuredAgentEnv,
-      undefined,
-      { resolvedBin: executableResolution.selectedPath },
-    );
     const liveModelScope = input.agentId === 'amr' ? resolveAmrProfile(baseEnv) : null;
     const mmdRouteLaunchEnv = input.agentId === 'claude'
       ? await loadMmdRouteLaunchEnv(
@@ -2759,6 +2787,7 @@ async function testAgentConnectionInternal(
       SMOKE_PROMPT,
       tempDir,
       model,
+      input.reasoning,
       env,
       liveModelScope,
       sendAgentEvent,
@@ -2812,7 +2841,7 @@ async function testAgentConnectionInternal(
         }
       }
       const buffered = sink.getText().trim();
-      const claudeResult = input.agentId === 'claude'
+      const claudeResult = def.streamFormat === 'claude-stream-json'
         ? parseClaudeResultFrame(sink.getRawStdout())
         : null;
       const claudeReportedSuccess =
@@ -2962,6 +2991,27 @@ async function testAgentConnectionInternal(
       ]
         .filter(Boolean)
         .join(' · ');
+      const serviceFailure = structuredTest
+        ? classifyAgentServiceFailure(`${stderrTail}\n${rawStdoutTail}`)
+        : null;
+      if (serviceFailure ||
+        (input.agentId === 'grok-build' && /no auth credentials/i.test(rawDetail))) {
+        return resultFromStreamError(new Error(input.agentId === 'grok-build'
+          ? 'Grok Build is not authenticated. Run grok login, set XAI_API_KEY, or check the selected custom model in config.toml.'
+          : rawDetail), serviceFailure);
+      }
+      if (exitedCleanly && !visibleText && !acpFatal &&
+        (structuredTest || (def.streamFormat === 'dsh-profile-jsonl' && acpCleanCompletion))) {
+        return {
+          ok: false,
+          kind: 'unknown',
+          latencyMs,
+          model,
+          agentName: def.name,
+          detail: `${def.name} completed the test without returning assistant text.`,
+          diagnostics: buildDiagnostics({ phase: 'output_parse', exitCode: winner.code, signal: winner.signal }),
+        };
+      }
       if (input.agentId === 'opencode') {
         const outdatedCliDetail = openCodeOutdatedCliDetail(rawDetail);
         if (outdatedCliDetail) {

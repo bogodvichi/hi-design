@@ -1,18 +1,19 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { access, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { createPackageManagerInvocation } from '@open-design/platform';
+import { createCommandInvocation, createPackageManagerInvocation } from '@open-design/platform';
 import type {
   AgentCompanionSetupAction,
   AgentCompanionSetupResponse,
 } from '@open-design/contracts';
 
 import { agentCliEnvForAgent, readAppConfig } from './app-config.js';
-import { detectAgent } from './runtimes/detection.js';
+import { detectAgent, invalidateDetectedRuntimeForAgent, runtimeProbeIsInconclusive } from './runtimes/detection.js';
 import { spawnEnvForAgent } from './runtimes/env.js';
+import { resolveOnPath } from './runtimes/executables.js';
 import { execAgentFile } from './runtimes/invocation.js';
 import { applyAgentLaunchEnv, resolveAgentLaunch } from './runtimes/launch.js';
 import { getAgentDef } from './runtimes/registry.js';
@@ -40,6 +41,7 @@ export class AgentCompanionSetupError extends Error {
       | 'AGENT_NOT_INSTALLED'
       | 'BUNDLED_COMPANION_INVALID'
       | 'COMPANION_INSTALL_FAILED'
+      | 'COMPANION_PROBE_FAILED'
       | 'COMPANION_STILL_INCOMPATIBLE',
     message: string,
   ) {
@@ -58,10 +60,15 @@ async function fileExists(file: string): Promise<boolean> {
 }
 
 async function runPackageManager(args: string[], workspaceRoot: string): Promise<void> {
-  const invocation = createPackageManagerInvocation(args, process.env);
+  const env = process.env;
+  // Windows development can use npm-installed pnpm on Node without Corepack.
+  const standalonePnpm = env.npm_execpath || resolveOnPath('corepack') ? null : resolveOnPath('pnpm');
+  const invocation = standalonePnpm
+    ? createCommandInvocation({ args, command: standalonePnpm, env })
+    : createPackageManagerInvocation(args, env);
   await execFileAsync(invocation.command, invocation.args, {
     cwd: workspaceRoot,
-    env: process.env,
+    env,
     windowsVerbatimArguments: invocation.windowsVerbatimArguments,
   });
 }
@@ -163,6 +170,30 @@ async function stageVerifiedBundleInProfile(
   return `${relativeDirectory}/${file}`;
 }
 
+function pnpmErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return;
+  const { stdout, stderr } = error as { stdout?: string | Buffer; stderr?: string | Buffer };
+  // dsh forwards pnpm's diagnostic to stdout and its own command summary to stderr.
+  return /\bERR_PNPM_[A-Z0-9_]+\b/u.exec(`${stdout ?? ''}\n${stderr ?? ''}`)?.[0];
+}
+
+async function addProfileBundle(launchPath: string, env: NodeJS.ProcessEnv, packageSpec: string) {
+  const runPlugin = (args: string[], childEnv = env) => execAgentFile(
+    launchPath, ['plugin', '--profile', 'open-design', ...args],
+    { env: childEnv, timeout: 120_000, maxBuffer: 2 * 1024 * 1024 },
+  );
+  const add = ['add', packageSpec];
+  try {
+    await runPlugin(add);
+  } catch (error) {
+    const lockfile = path.join(resolveOpenDesignProfileDir(env), 'pnpm-lock.yaml');
+    if (pnpmErrorCode(error) !== 'ERR_PNPM_UNEXPECTED_STORE' || !(await fileExists(lockfile))) throw error;
+    // Relink the existing locked dependencies with dsh's current pnpm before retrying.
+    await runPlugin(['install', '--frozen-lockfile'], { ...env, CI: 'true' });
+    await runPlugin(add);
+  }
+}
+
 function commandFailureDetail(error: unknown): string | null {
   if (!error || typeof error !== 'object') return null;
   const candidate = error as { code?: unknown; signal?: unknown; stderr?: unknown };
@@ -208,6 +239,13 @@ async function installDeepSeekHarnessCompanionOnce(options: {
   const appConfig = await readAppConfig(options.runtimeDataDir);
   const configuredEnv = agentCliEnvForAgent(appConfig.agentCliEnv, DSH_AGENT_ID);
   const before = await detectAgent(def, configuredEnv);
+  const checkProbe = (agent: typeof before) => {
+    if (!runtimeProbeIsInconclusive(agent)) return;
+    throw new AgentCompanionSetupError(
+      'COMPANION_PROBE_FAILED', 'DeepSeek Harness could not finish its startup check. Scan again to retry.',
+    );
+  };
+  checkProbe(before);
   const { bytes, manifest } = await resolveVerifiedBundle(options);
   if (before.available) {
     return { action: 'already-compatible', agent: before, ok: true, packageVersion: manifest.version };
@@ -227,27 +265,34 @@ async function installDeepSeekHarnessCompanionOnce(options: {
   const profileWasPresent = hasOpenDesignProfile(childEnv);
   const packageSpec = await stageVerifiedBundleInProfile(childEnv, manifest, bytes);
   try {
-    await execAgentFile(
-      launch.launchPath,
-      ['plugin', '--profile', 'open-design', 'add', packageSpec],
-      { env: childEnv, timeout: 120_000, maxBuffer: 2 * 1024 * 1024 },
-    );
+    // pnpm encodes the relative path from its store to a local tarball in its
+    // index filename. Windows short-name aliases can make an in-home profile
+    // look like it belongs to a different user directory and overflow that path.
+    const home = childEnv.DSH_HOME?.trim();
+    const installEnv = process.platform === 'win32' && home
+      ? { ...childEnv, DSH_HOME: await realpath(home) }
+      : childEnv;
+    await addProfileBundle(launch.launchPath, installEnv, packageSpec);
   } catch (error) {
+    const pnpmCode = pnpmErrorCode(error);
     console.error(
       '[od] DeepSeek Harness connection component install failed',
+      pnpmCode ?? '',
       commandFailureDetail(error) ?? 'no command diagnostics were available',
     );
     throw new AgentCompanionSetupError(
       'COMPANION_INSTALL_FAILED',
-      'DeepSeek Harness could not install the HiDesign connection component. No agent selection was changed.',
+      `DeepSeek Harness could not install the HiDesign connection component${pnpmCode ? ` (${pnpmCode})` : ''}.`,
     );
   }
 
+  invalidateDetectedRuntimeForAgent(DSH_AGENT_ID);
   const after = await detectAgent(def, configuredEnv);
+  checkProbe(after);
   if (!after.available) {
     throw new AgentCompanionSetupError(
       'COMPANION_STILL_INCOMPATIBLE',
-      'The connection component was installed, but its compatibility check did not pass.',
+      after.diagnostics?.[0]?.message ?? 'The connection component was installed, but its compatibility check did not pass.',
     );
   }
   const action: AgentCompanionSetupAction = profileWasPresent ? 'repaired' : 'installed';

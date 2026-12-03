@@ -21,9 +21,53 @@ beforeEach(() => {
   });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
-const view = (aiDisabled = false) => render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} aiDisabled={aiDisabled}
+const view = (aiDisabled = false, disabled = false) => render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} aiDisabled={aiDisabled} disabled={disabled}
   onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
 function menu() { fireEvent.click(screen.getByRole('button', { name: 'Developer tools' })); }
+
+it('updates the directory toolbar when a project appears or is removed', async () => {
+  state.capabilities = { preview: false, build: false, checkoutPending: false };
+  view(); await settle();
+  expect(screen.queryByRole('button', { name: 'Developer tools' })).toBeNull();
+  state.capabilities.preview = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); }); menu();
+  expect(screen.getByRole('menuitem', { name: 'Start preview service' })).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: /^Compile artifact/ })).toBeNull();
+  state.capabilities.preview = false;
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(screen.queryByRole('button', { name: 'Developer tools' })).toBeNull();
+});
+
+it('offers compilation independently and explains when Git preparation blocks it', async () => {
+  state.capabilities = { preview: false, build: true, checkoutPending: true };
+  view(); await settle(); menu();
+  expect(screen.queryByRole('menuitem', { name: 'Start preview service' })).toBeNull();
+  const build = screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement;
+  expect(build.disabled).toBe(true);
+  expect(build.title).toContain('Git checkout');
+});
+
+it('keeps an active preview and ready artifact accessible when discovery finds no sources', async () => {
+  state.capabilities = { preview: false, build: false, checkoutPending: false };
+  Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5173/' });
+  state.build = { id: 'build', status: 'ready', sourceFile: 'source', outputFile: 'review.html',
+    sourceDigest: 'source', outputDigest: 'output', startedAt: 1, completedAt: 2, error: null };
+  view(true, true); await settle(); menu();
+  expect(screen.queryByRole('menuitem', { name: /^Compile artifact/ })).toBeNull();
+  expect((screen.getByRole('menuitem', { name: 'Stop preview service' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Open preview' }));
+  expect(onOpenPreview).toHaveBeenCalledWith(state.preview.url);
+  menu(); fireEvent.click(screen.getByRole('menuitem', { name: 'Open compiled artifact' }));
+  expect(onOpenBuild).toHaveBeenCalledWith('review.html');
+});
+
+it('disables repeat compilation while a registered build is in progress', async () => {
+  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.build = { id: 'build', status: 'building', sourceFile: 'main.ts', outputFile: 'review.html',
+    sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
+  view(); await settle(); menu();
+  expect((screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement).disabled).toBe(true);
+});
 
 it('sends initial preparation to chat and opens only a newly ready managed preview once', async () => {
   state.preview.state = 'failed'; state.preview.error = 'previous attempt failed';

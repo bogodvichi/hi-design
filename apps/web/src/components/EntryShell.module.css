@@ -34,8 +34,13 @@
 
 .shell :global(.entry-nav-rail__group) {
   align-self: flex-start;
+  /* Combined with the panel's 8px gap, match the 14px section spacing. */
+  margin-top: 6px;
   /* Extend the directory scrollport to the content frame. */
   width: calc(100% + var(--entry-rail-panel-end-margin));
+  /* TeamTreeSection keeps its rows aligned with the shortcuts above while
+     its scrollbar can use the extended scrollport. */
+  --entry-rail-directory-end-inset: var(--entry-rail-panel-end-margin);
 }
 
 .shell :global(.entry-nav-rail__group > .entry-nav-rail__btn) {

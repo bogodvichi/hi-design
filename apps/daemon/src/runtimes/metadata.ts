@@ -12,8 +12,8 @@ const AGENT_INSTALL_LINKS: Record<
     docsUrl: 'https://github.com/nexu-io/open-design/blob/main/docs/new-agent-runtime-acp.md',
   },
   claude: {
-    installUrl: 'https://docs.anthropic.com/en/docs/claude-code/setup',
-    docsUrl: 'https://docs.anthropic.com/en/docs/claude-code',
+    installUrl: 'https://code.claude.com/docs/en/setup',
+    docsUrl: 'https://code.claude.com/docs/en/model-config',
   },
   codex: {
     installUrl: 'https://github.com/openai/codex',
@@ -25,19 +25,19 @@ const AGENT_INSTALL_LINKS: Record<
   },
   opencode: {
     installUrl: 'https://opencode.ai/docs',
-    docsUrl: 'https://github.com/sst/opencode',
+    docsUrl: 'https://opencode.ai/docs/cli/commands/',
   },
   hermes: {
     installUrl: 'https://github.com/nexu-io/open-design/blob/main/docs/agent-adapters.md',
     docsUrl: 'https://hermes-agent.nousresearch.com/docs/',
   },
   'trae-cli': {
-    installUrl: 'https://www.volcengine.com/docs/86677/2227861?lang=zh',
-    docsUrl: 'https://www.volcengine.com/docs/86677/2227861?lang=zh',
+    installUrl: 'https://docs.trae.cn/cli_get-started-with-trae-cli-2?lang=zh',
+    docsUrl: 'https://docs.trae.cn/cli_agent-client-protocol?lang=zh',
   },
   kimi: {
-    installUrl: 'https://github.com/MoonshotAI/kimi-cli',
-    docsUrl: 'https://www.kimi.com/code/docs/en/kimi-cli/guides/getting-started.html?aff=open-design',
+    installUrl: 'https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started#installation',
+    docsUrl: 'https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/providers',
   },
   'cursor-agent': {
     installUrl: 'https://cursor.com/docs/cli/overview',
@@ -53,7 +53,7 @@ const AGENT_INSTALL_LINKS: Record<
   },
   copilot: {
     installUrl: 'https://github.com/github/copilot-cli',
-    docsUrl: 'https://docs.github.com/en/copilot/how-tos/use-copilot-extensions/use-in-cli',
+    docsUrl: 'https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference',
   },
   pi: {
     installUrl: 'https://github.com/nexu-io/open-design/blob/main/docs/agent-adapters.md',
@@ -68,8 +68,8 @@ const AGENT_INSTALL_LINKS: Record<
     docsUrl: 'https://kilo.ai/docs/cli',
   },
   mimo: {
-    installUrl: 'https://mimo.ai',
-    docsUrl: 'https://mimo.ai/docs',
+    installUrl: 'https://github.com/XiaomiMiMo/MiMo-Code#installation',
+    docsUrl: 'https://mimo.mi.com/docs/zh-CN/integration/mimo-code',
   },
   vibe: {
     installUrl: 'https://docs.mistral.ai',
@@ -84,8 +84,8 @@ const AGENT_INSTALL_LINKS: Record<
     docsUrl: 'https://github.com/deepseek-ai/deepseek-harness',
   },
   codebuddy: {
-    installUrl: 'https://www.codebuddy.cn',
-    docsUrl: 'https://www.codebuddy.cn/docs/workbuddy/Overview',
+    installUrl: 'https://www.codebuddy.cn/docs/cli/installation',
+    docsUrl: 'https://www.codebuddy.cn/docs/cli/models',
   },
   atomcode: {
     installUrl: 'https://atomcode.atomgit.com/docs/en/quickstart.html',

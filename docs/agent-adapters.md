@@ -138,14 +138,14 @@ definitions currently group by transport as follows:
 
 | Stream format | Runtime ids |
 |---|---|
-| `claude-stream-json` | `claude`, `amp`, `codebuddy` |
-| `json-event-stream` | `codex`, `cursor-agent`, `opencode`, `mimo`, `byok-opencode` |
+| `claude-stream-json` | `claude`, `amp`, `codebuddy`, `qwen` |
+| `json-event-stream` | `codex`, `cursor-agent`, `opencode`, `mimo`, `byok-opencode`, `grok-build` |
 | `copilot-stream-json` | `copilot` |
 | `qoder-stream-json` | `qoder` |
 | `acp-json-rpc` | `amr` (Vela), `devin`, `hermes`, `kimi`, `kiro`, `kilo`, `reasonix`, `trae-cli`, `vibe` |
 | `pi-rpc` | `pi` |
 | `dsh-profile-jsonl` | `deepseek-harness` |
-| `plain` | `aider`, `antigravity`, `atomcode`, `deepseek`, `grok-build`, `qwen` |
+| `plain` | `aider`, `antigravity`, `atomcode`, `deepseek` |
 
 `byok-opencode` is the API-backed OpenCode-compatible profile rather than an
 additional local executable. User-defined local profiles may extend the base
@@ -306,15 +306,15 @@ the active-run staging implementation is in
   `--attachment <absolute-image-path>` per image. The composed prompt is
   delivered over stdin, and print mode exits after the turn.
 - Streaming: `--output-format stream-json` emits JSONL records such as `system/init`, `assistant`, and `result`. `apps/daemon/src/runtimes/qoder-stream.ts` maps assistant content blocks to text deltas, maps assistant errors without text to typed error events, and preserves result usage, model usage, cost, duration, stop reason, and unknown records as raw events.
-- Models: ships fallback hints for `default`, `lite`, `efficient`, `auto`, `performance`, and `ultimate`. Selecting `default` omits `--model` so Qoder's own CLI configuration remains authoritative.
+- Models: reads the account catalog with `qodercli --list-models`, including custom model identifiers when Qoder prints the full ID. If the catalog is unavailable, the built-in tier hints remain available, and custom IDs can be entered manually. Selecting `default` omits `--model`. See [Qoder model selection](https://docs.qoder.com/cli/model).
 - Skills use the shared §4 path. `--add-dir` is repeatable for absolute
   external roots; relative entries are not forwarded.
 - Permission: `--yolo` avoids headless approval prompts. Treat this as the
   same trust posture as running Qoder directly with that flag in the selected
   project directory.
-- **Gotcha:** Detection only proves `qodercli --version` can run. Qoder owns
-  login/account scope; persisted `qodercli login` state or an inherited
-  `QODER_PERSONAL_ACCESS_TOKEN` is outside daemon management. Run failures are
+- **Gotcha:** Version detection can succeed when the account lacks model access. Qoder owns
+  login/account scope through `qodercli login` and the inherited
+  `QODER_PERSONAL_ACCESS_TOKEN`. Run failures are
   surfaced instead of triggering a daemon login flow.
 
 ### 5.9 Trae CLI
@@ -344,7 +344,7 @@ the active-run staging implementation is in
 - Extension UI: auto-resolved. pi's RPC protocol can request user dialogs (`select`, `confirm`, `input`, `editor`) and fire-and-forget notifications (`setStatus`, `setWidget`, `notify`, `setTitle`, `set_editor_text`). Dialog methods are auto-approved (confirm → true, select → first option) and fire-and-forget methods are silently consumed because the web UI has no surface for them.
 - **Gotcha:** pi's RPC `prompt` response is asynchronous — `success: true` only means the prompt was accepted, not that the agent finished. Agent failures after acceptance surface through the normal event stream (`extension_error`, `auto_retry_end` with `success: false`) and the empty-output guard.
 
-### 5.11 DeepSeek TUI
+### 5.11 CodeWhale (formerly DeepSeek TUI)
 
 - Invocation is `deepseek exec --auto [--model <id>] "<prompt>"` through the
   dispatcher. `codewhale` is an argv-compatible fallback binary after the
@@ -357,7 +357,7 @@ the active-run staging implementation is in
 - Prompt delivery: positional argv (no stdin sentinel; clap declares `prompt: String` as a required field). This means very large composed prompts can hit Windows' ~32 KB `CreateProcess` limit; for typical chat prompts this is non-issue. Upstream support for a `-` stdin sentinel would let us flip this to `promptViaStdin: true` like the other adapters. To avoid surfacing oversized prompts as a generic `spawn ENAMETOOLONG` / `E2BIG`, the adapter declares `maxPromptArgBytes` (currently 30,000) and `/api/chat` enforces it through three complementary guards: a fast pre-bin-resolution `checkPromptArgvBudget` against the raw composed prompt bytes, a post-`buildArgs` `checkWindowsCmdShimCommandLineBudget` that — when the resolved binary is a Windows `.cmd` / `.bat` shim — recomputes the would-be `cmd.exe /d /s /c "<inner>"` command line using the same per-arg quote-doubling the platform layer applies on Windows, and a sibling `checkWindowsDirectExeCommandLineBudget` that — when the resolved binary is a non-shim Windows install (e.g. a cargo-built `deepseek.exe`) — recomputes the same command line using libuv's `quote_cmd_arg` rules (every `"` becomes `\"`, backslashes adjacent to a quote are doubled). The two Windows guards are mutually exclusive on a given resolution: the cmd-shim guard owns `.cmd`/`.bat`, the direct-exe guard owns everything else. Together they catch quote-heavy prompts (code blocks, JSON-shaped skill seeds) that fit under the raw byte budget but expand past CreateProcess's 32_767-char `lpCommandLine` cap on either install path. All three guards emit the same actionable `AGENT_PROMPT_TOO_LARGE` SSE error telling the user to reduce skills/design-system context, shorten the conversation, or pick an adapter with stdin support, and all three are unit-tested (oversized + short-prompt branches, quote-heavy regressions for both Windows paths, and a mutual-exclusivity check) so the guards can't silently regress.
 - Models: ships `deepseek-v4-pro` and `deepseek-v4-flash` as fallback hints (1M-token context windows, native thinking-mode streaming). Users can paste any other id (e.g. `nvidia-nim/deepseek-v4-pro`, `fireworks/deepseek-v4-flash`) via the Settings dialog's custom-model input.
 - **Gotcha — no proactive auth probe.** Detection reports binary availability,
-  but DeepSeek TUI reads its API key from `~/.deepseek/config.toml` or
+  but CodeWhale reads its API key from `~/.deepseek/config.toml` or
   `DEEPSEEK_API_KEY`. If a run fails with a recognized auth signature, the
   shared failure classifier emits DeepSeek-specific guidance for those two
   configuration paths instead of returning the raw non-actionable error.
@@ -400,7 +400,7 @@ the active-run staging implementation is in
   ```sh
   pnpm --filter @open-design/dsh-runtime build
   pnpm -C packages/dsh-runtime pack --pack-destination <temporary-directory>
-  dsh plugin --profile open-design add <temporary-directory>/open-design-dsh-runtime-0.1.0.tgz
+  dsh plugin --profile open-design add <temporary-directory>/open-design-dsh-runtime-0.1.2.tgz
   dsh --profile open-design --probe
   dsh --profile open-design --models
   ```
@@ -424,6 +424,12 @@ the active-run staging implementation is in
 - Model detection comes from `dsh --profile open-design --models`. Each model
   may expose its own reasoning-effort choices; OD validates and forwards only
   one of the choices advertised for that selected model.
+- With DSH 0.2.2-rc.5, the companion reads model provider settings and the
+  saved default from the `web` profile. Local CLI settings can select
+  `desktop` or `open-design` through `OD_DSH_MODEL_PROFILE`. Profile-local
+  and Harness home overrides take precedence. Detection, connection tests,
+  and chat runs use the same configuration and `DSH_HOME`.
+  Run `od models list --agent deepseek-harness --json` for the same catalog.
 
 ### 5.13 Plain stream artifact handoff
 

@@ -31,6 +31,7 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
   const post = (body: unknown) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const read = (response: Response) => response.json() as Promise<DeveloperToolsResponse>;
   try {
+    expect((await fetch(url).then(read)).status.capabilities).toEqual({ preview: false, build: false, checkoutPending: false });
     await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>');
     await writeFile(path.join(root, 'review.html'), '<button onclick="this.textContent=1">0</button>');
     const begin = await post({ action: 'begin-build', file: 'review.html', sourceFile: 'source.html', runId: 'run' });
@@ -43,6 +44,7 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
     expect((await post({ action: 'use-build', runId: 'reuse' })).ok).toBe(true);
     const reused = await fetch(`${url}?runId=reuse`).then(read);
     expect(reused.status.build?.status).toBe('ready');
+    expect((await fetch(url).then(read)).status.capabilities?.build).toBe(true);
     const prompt = await post({ action: 'prompt-build' }).then(read);
     expect(prompt.status.build?.id).toBe(status.build!.id);
     expect(prompt.prompt).toContain('use-build');

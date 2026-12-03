@@ -1,5 +1,9 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
-import { codebuddyAgentDef } from '../../src/runtimes/defs/codebuddy.js';
+import { codebuddyAgentDef, parseCodebuddyHelpModels } from '../../src/runtimes/defs/codebuddy.js';
 
 describe('codebuddy buildArgs', () => {
   it('emits base args with -p, stream-json formats, verbose, and bypassPermissions', () => {
@@ -137,12 +141,34 @@ describe('codebuddy definition metadata', () => {
   });
 
   it('provides install and docs URLs', () => {
-    expect(codebuddyAgentDef.installUrl).toBe('https://www.codebuddy.cn');
-    expect(codebuddyAgentDef.docsUrl).toBe('https://www.codebuddy.cn/docs/workbuddy/Overview');
+    expect(codebuddyAgentDef.installUrl).toBe('https://www.codebuddy.cn/docs/cli/installation');
+    expect(codebuddyAgentDef.docsUrl).toBe('https://www.codebuddy.cn/docs/cli/models');
   });
 });
 
 describe('codebuddy model discovery', () => {
+  it('uses the user model definitions and availableModels filter even without a built-in catalog', async () => {
+    const home = await mkdtemp(path.join(tmpdir(), 'od-codebuddy-models-'));
+    try {
+      const configDir = path.join(home, '.codebuddy');
+      await mkdir(configDir);
+      await writeFile(path.join(configDir, 'models.json'), JSON.stringify({
+        models: [
+          { id: 'via-gateway', name: 'Gateway model', apiKey: 'fixture-only-key' },
+          { id: 'hidden', name: 'Hidden model' },
+        ],
+        availableModels: ['via-gateway', 'deepseek-v4-pro'],
+      }));
+      await expect(codebuddyAgentDef.fetchModels(process.execPath, { ...process.env, HOME: home, USERPROFILE: home })).resolves.toEqual([
+        { id: 'default', label: 'Default (CLI config)' },
+        { id: 'via-gateway', label: 'Gateway model' },
+        { id: 'deepseek-v4-pro', label: 'deepseek-v4-pro' },
+      ]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('parses the model ids advertised by the installed CLI help', () => {
     const help = `
 Options:
@@ -151,8 +177,7 @@ Options:
   --text-to-image-model <model>  Model for text-to-image generation
 `;
 
-    expect(codebuddyAgentDef.listModels?.args).toEqual(['--help']);
-    expect(codebuddyAgentDef.listModels?.parse(help)).toEqual([
+    expect(parseCodebuddyHelpModels(help)).toEqual([
       { id: 'default', label: 'Default (CLI config)' },
       { id: 'hy3', label: 'hy3' },
       { id: 'glm-5.2', label: 'glm-5.2' },
@@ -167,7 +192,7 @@ Options:
   it('deduplicates advertised model ids while preserving CLI order', () => {
     const help = '--model <model> Currently supported: (hy3, glm-5.2, hy3)';
 
-    expect(codebuddyAgentDef.listModels?.parse(help)?.map((model) => model.id)).toEqual([
+    expect(parseCodebuddyHelpModels(help)?.map((model) => model.id)).toEqual([
       'default',
       'hy3',
       'glm-5.2',
@@ -175,8 +200,8 @@ Options:
   });
 
   it('returns null when the CLI does not advertise a usable model catalog', () => {
-    expect(codebuddyAgentDef.listModels?.parse('--model <model> Model for the session')).toBeNull();
-    expect(codebuddyAgentDef.listModels?.parse('--model <model> Currently supported: ()')).toBeNull();
+    expect(parseCodebuddyHelpModels('--model <model> Model for the session')).toBeNull();
+    expect(parseCodebuddyHelpModels('--model <model> Currently supported: ()')).toBeNull();
   });
 });
 
