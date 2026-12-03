@@ -2,6 +2,7 @@ import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Button,
 
@@ -705,35 +706,38 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
           />
         ) : null}
       </div>
-      {showProjectSettings && teamId ? (
-        <ProjectConfigDialog
-          onClose={() => setShowProjectSettings(false)}
-          teamId={teamId}
-          title={title}
-          workspaceContext={teamWorkspaceContext}
-          operator={operator}
-          nestedDialogOpen={projectMutationMode != null}
-          refreshKey={projectConfigRefreshKey}
-          onChangeProject={() => {
-            setProjectMutationMode('change');
-          }}
-          onLinkProject={() => {
-            setProjectMutationMode('link');
-          }}
-          onUnlinked={handleProjectUnlinked}
-        />
-      ) : null}
-      {teamId ? (
-        <NewTeamModal
-          open={projectMutationMode != null}
-          mode={projectMutationMode ?? 'change'}
-          workspaceId={teamId}
-          currentName={title}
-          operatorMemberId={operator?.memberId}
-          stacked
-          onClose={() => setProjectMutationMode(null)}
-          onCreated={handleProjectMutationCompleted}
-        />
+      {teamId && active && typeof document !== 'undefined' ? createPortal(
+        <>
+          {showProjectSettings ? (
+            <ProjectConfigDialog
+              onClose={() => setShowProjectSettings(false)}
+              teamId={teamId}
+              title={title}
+              workspaceContext={teamWorkspaceContext}
+              operator={operator}
+              nestedDialogOpen={projectMutationMode != null}
+              refreshKey={projectConfigRefreshKey}
+              onChangeProject={() => {
+                setProjectMutationMode('change');
+              }}
+              onLinkProject={() => {
+                setProjectMutationMode('link');
+              }}
+              onUnlinked={handleProjectUnlinked}
+            />
+          ) : null}
+          <NewTeamModal
+            open={projectMutationMode != null}
+            mode={projectMutationMode ?? 'change'}
+            workspaceId={teamId}
+            currentName={title}
+            operatorMemberId={operator?.memberId}
+            stacked
+            onClose={() => setProjectMutationMode(null)}
+            onCreated={handleProjectMutationCompleted}
+          />
+        </>,
+        document.body,
       ) : null}
     </section>
   );
