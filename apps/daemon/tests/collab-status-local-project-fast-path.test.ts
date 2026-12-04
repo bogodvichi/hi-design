@@ -597,4 +597,94 @@ describe('collab/status local-only fast path', () => {
     expect(headCalls).toBe(0);
     expect(nameLookups).toBe(0);
   });
+
+  it('reports sync_failed with the recorded creator for a rolled-back Team publish', async () => {
+    const context = teamContext('ws-1', 'viewer-member');
+    const runtime = createCollabRuntime() as CollabRuntime & {
+      publishedHead: CollabRuntime['publishedHead'];
+    };
+    let headCalls = 0;
+    const originalHead = runtime.publishedHead.bind(runtime);
+    runtime.publishedHead = ((projectId: string, principal: unknown) => {
+      headCalls += 1;
+      return originalHead(projectId, principal as never);
+    }) as CollabRuntime['publishedHead'];
+    let reconciles = 0;
+    let bindingReads = 0;
+
+    const app = express();
+    app.use(express.json());
+    registerCollabSyncRoutes(app, {
+      collab: runtime,
+      ...verifiedScopeDeps(context),
+      // The publish never reached the hub, so no resolver knows this project.
+      resolveSharedProjectOwner: async () => null,
+      readFailedTeamProjectBinding: (projectId) => {
+        bindingReads += 1;
+        return projectId === 'failed-team-project'
+          ? {
+              workspaceId: 'ws-1',
+              visibility: 'personal',
+              syncState: 'sync_failed',
+              createdByWorkspaceMemberId: 'viewer-member',
+            }
+          : null;
+      },
+      reconcileOwnerContent: async () => {
+        reconciles += 1;
+      },
+    });
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => server!.listen(0, resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no port');
+    const base = `http://127.0.0.1:${address.port}`;
+
+    const res = await fetch(`${base}/api/projects/failed-team-project/collab/status`, {
+      headers: workspaceHeaders(context),
+    });
+    const body = (await res.json()) as Record<string, unknown>;
+
+    expect(res.status).toBe(200);
+    expect(body.syncState).toBe('sync_failed');
+    // Ownership is what keeps the surface editable and shows the manual retry.
+    expect(body.ownerMemberId).toBe('viewer-member');
+    // Opening must not auto-sync: no owner reconcile and no hub head fetch.
+    expect(reconciles).toBe(0);
+    expect(headCalls).toBe(0);
+    expect(bindingReads).toBe(1);
+  });
+
+  it('does not attribute a failed Team publish to a different member', async () => {
+    const context = teamContext('ws-1', 'someone-else');
+    const runtime = createCollabRuntime();
+    const app = express();
+    app.use(express.json());
+    registerCollabSyncRoutes(app, {
+      collab: runtime,
+      ...verifiedScopeDeps(context),
+      resolveSharedProjectOwner: async () => null,
+      readFailedTeamProjectBinding: () => ({
+        workspaceId: 'ws-1',
+        visibility: 'personal',
+        syncState: 'sync_failed',
+        createdByWorkspaceMemberId: 'viewer-member',
+      }),
+    });
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => server!.listen(0, resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no port');
+    const base = `http://127.0.0.1:${address.port}`;
+
+    const res = await fetch(`${base}/api/projects/failed-team-project/collab/status`, {
+      headers: workspaceHeaders(context),
+    });
+    const body = (await res.json()) as Record<string, unknown>;
+
+    expect(res.status).toBe(200);
+    // Fail closed: a personal project stays private to its recorded creator.
+    expect(body.syncState).toBe('local_only');
+    expect(body.ownerMemberId).toBeNull();
+  });
 });

@@ -239,7 +239,10 @@ interface Props {
   onStandalonePanelChange?: (panel: ComposerStandalonePanel) => void;
   researchAvailable?: boolean;
   projectMetadata?: ProjectMetadata;
-  /** True once the current conversation has user/assistant activity, so the default branch can no longer change. */
+  /**
+   * True once the project is established, so the Git binding is decided: a
+   * linked branch can no longer change and an unlinked project hides the picker.
+   */
   conversationStarted?: boolean;
   // Fired after the daemon accepts a metadata PATCH, with the authoritative
   // post-patch project (fresh `updatedAt` included). Callers must replace
@@ -543,9 +546,18 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       selectedDefaultGitBranch?.repositoryUrl?.trim()
       && selectedDefaultGitBranch.branch?.trim(),
     );
+    // Once the project is established, the branch selection answers whether
+    // Git is linked: a linked branch is frozen and the trigger only opens the
+    // Git actions layer, while an unlinked project hides the picker entirely.
+    // Before the project exists the picker stays open so the branch can be
+    // chosen as part of starting the session.
     const gitBranchLocked = Boolean(
       gitBranchSelection
       && conversationStarted,
+    );
+    const gitBranchPickerVisible = Boolean(
+      !conversationStarted
+      || gitBranchSelection,
     );
     const gitActionsAvailable = Boolean(
       projectId
@@ -2338,6 +2350,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // so the snapshot spread keeps unrelated keys intact.
     async function setDefaultGitBranch(value: ProjectDefaultGitBranch | null) {
       if (!projectId || selectedProjectUnavailable) return;
+      // A linked branch is immutable once the session is established.
+      if (gitBranchLocked) return;
       const base = projectMetadata ?? { kind: 'prototype' as const };
       const metadata: ProjectMetadata = { ...base, defaultGitBranch: value };
       const result = await patchProject(projectId, { metadata }, workspaceContext);
@@ -3267,22 +3281,24 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 void clearWorkingDir();
               }}
             />
-            <GitBranchPicker
-              className="composer-git-branch-picker"
-              value={selectedProjectUnavailable ? null : projectMetadata?.defaultGitBranch ?? null}
-              teamId={projectId ? workspaceContext?.workspaceId ?? null : null}
-              isTeamProject={workspaceContext?.workspaceType === 'team'}
-              workspaceName={workspaceContext?.workspaceName}
-              workspaceContext={workspaceContext}
-              placement="up"
-              readOnly={streaming || gitBranchLocked}
-              showGitActions={gitBranchSelection}
-              actionsBusy={streaming}
-              onPull={() => submitPullSelectedGitBranch()}
-              onOpenCommit={handleOpenProjectGitCommit}
-              onPush={() => submitPushProjectGitBranch()}
-              onChange={(value) => void setDefaultGitBranch(value)}
-            />
+            {gitBranchPickerVisible ? (
+              <GitBranchPicker
+                className="composer-git-branch-picker"
+                value={selectedProjectUnavailable ? null : projectMetadata?.defaultGitBranch ?? null}
+                teamId={projectId ? workspaceContext?.workspaceId ?? null : null}
+                isTeamProject={workspaceContext?.workspaceType === 'team'}
+                workspaceName={workspaceContext?.workspaceName}
+                workspaceContext={workspaceContext}
+                placement="up"
+                readOnly={streaming || gitBranchLocked}
+                showGitActions={gitBranchSelection}
+                actionsBusy={streaming}
+                onPull={() => submitPullSelectedGitBranch()}
+                onOpenCommit={handleOpenProjectGitCommit}
+                onPush={() => submitPushProjectGitBranch()}
+                onChange={(value) => void setDefaultGitBranch(value)}
+              />
+            ) : null}
             {workingDirRowAccessory}
           </div>
         </ComposerSurface>

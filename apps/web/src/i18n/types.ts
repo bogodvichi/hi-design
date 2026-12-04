@@ -2102,10 +2102,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designSystemPicker.previewFrameTitle': string;
   'designSystemPicker.fullscreenFrameTitle': string;
   'recentProjects.title': string;
-  'recentProjects.loadUnavailable': string;
-  'recentProjects.retryLoad': string;
-  'recentProjects.updateUnavailable': string;
-  'recentProjects.retryUpdate': string;
   'recentProjects.viewAll': string;
   'recentProjects.empty': string;
   'recentProjects.ownerAll': string;
@@ -3687,6 +3683,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.newConversationsTitle': string;
   'chat.conversationsHeading': string;
   'chat.new': string;
+  'chat.projectSyncFailed': string;
+  'chat.projectSyncRetry': string;
   'chat.emptyConversations': string;
   'chat.searchConversations': string;
   'chat.clearConversationSearch': string;

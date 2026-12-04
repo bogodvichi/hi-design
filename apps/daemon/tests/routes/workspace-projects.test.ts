@@ -566,6 +566,124 @@ describe('workspace project routes', () => {
     expect(invalid.status).toBe(400);
   });
 
+  it('keeps a failed Team publish in the Team view for its creator only', async () => {
+    const projectId = `workspace-share-failed-rollback-${Date.now()}`;
+    // Model the daemon's rollback after a failed first share: the binding goes
+    // back to personal but records sync_failed instead of local_only. The route
+    // harness has no remote catalog, so this isolates the local view filter.
+    const app = express();
+    app.use(express.json());
+    registerProjectRoutes(app, workspaceProjectRouteDeps({
+      workspaceId,
+      projectId,
+      dbDeleteProject: vi.fn(),
+      removeProjectDir: vi.fn(),
+      workspaceRowOverrides: {
+        workspaceVisibility: 'personal',
+        syncState: 'sync_failed',
+        createdByWorkspaceMemberId: 'member-failed-share',
+        updatedByWorkspaceMemberId: 'member-failed-share',
+        resourceHubResourceId: null,
+      },
+    }));
+    const routeServer = await listen(app);
+    const listTeamView = async (memberId: string) => {
+      const resp = await fetch(`${routeServer.url}/api/workspaces/${workspaceId}/projects?view=team`, {
+        headers: headers(memberId, { 'x-od-workspace-type': 'team' }),
+      });
+      expect(resp.status).toBe(200);
+      return (await resp.json()) as { projects: Array<any> };
+    };
+    try {
+      const creator = await listTeamView('member-failed-share');
+      expect(creator.projects.map((item) => item.id)).toEqual([projectId]);
+      expect(creator.projects[0]).toMatchObject({
+        visibility: 'personal',
+        syncState: 'sync_failed',
+        createdByWorkspaceMemberId: 'member-failed-share',
+      });
+
+      // Another member's Team view must not expose the rolled-back draft.
+      const otherMember = await listTeamView('member-other');
+      expect(otherMember.projects.some((item) => item.id === projectId)).toBe(false);
+
+      // It is still the creator's own draft outside the Team view.
+      const drafts = await fetch(`${routeServer.url}/api/workspaces/${workspaceId}/projects?view=drafts`, {
+        headers: headers('member-failed-share', { 'x-od-workspace-type': 'team' }),
+      });
+      expect(drafts.status).toBe(200);
+      const draftsBody = await drafts.json() as { projects: Array<any> };
+      expect(draftsBody.projects.map((item) => item.id)).toContain(projectId);
+    } finally {
+      await close(routeServer.server);
+    }
+  });
+
+  // The real create-from-Team flow binds the new project with NO creator
+  // (POST /api/projects -> ensureWorkspaceProjection). The rollback must stamp
+  // the member who attempted the publish, or the Team view drops the ownerless
+  // personal row and the status fallback cannot recognise the retry owner.
+  it('stamps the creator when a failed Team publish rolls back an ownerless binding', async () => {
+    const projectId = `workspace-share-failed-ownerless-${Date.now()}`;
+    const requestTeamShare = vi.fn(async () => {
+      throw new Error('upstream unavailable');
+    });
+    const deps = workspaceProjectRouteDeps({
+      workspaceId,
+      projectId,
+      dbDeleteProject: vi.fn(),
+      removeProjectDir: vi.fn(),
+      collabSync: { requestTeamShare },
+      workspaceRowOverrides: {
+        createdByWorkspaceMemberId: null,
+        updatedByWorkspaceMemberId: null,
+      },
+    }) as any;
+    const app = express();
+    app.use(express.json());
+    registerProjectRoutes(app, deps);
+    const routeServer = await listen(app);
+    const teamHeaders = headers('member-ownerless-share', {
+      'x-od-workspace-type': 'team',
+      'x-od-workspace-role': 'owner',
+      'x-od-workspace-lifecycle-state': 'active',
+    });
+    try {
+      const moveResp = await fetch(
+        `${routeServer.url}/api/workspaces/${workspaceId}/projects/${projectId}/move`,
+        {
+          method: 'POST',
+          headers: teamHeaders,
+          body: JSON.stringify({ visibility: 'team', targetFolderId: null }),
+        },
+      );
+
+      expect(moveResp.status, await moveResp.clone().text()).toBe(503);
+      expect(requestTeamShare).toHaveBeenCalledTimes(1);
+      expect(deps.projectStore.getWorkspaceProjectByProjectId()).toMatchObject({
+        workspaceVisibility: 'personal',
+        syncState: 'sync_failed',
+        createdByWorkspaceMemberId: 'member-ownerless-share',
+      });
+
+      // The stamped creator can still find the task in the Team view.
+      const listResp = await fetch(
+        `${routeServer.url}/api/workspaces/${workspaceId}/projects?view=team`,
+        { headers: teamHeaders },
+      );
+      expect(listResp.status).toBe(200);
+      const body = await listResp.json() as { projects: Array<any> };
+      expect(body.projects.map((item) => item.id)).toEqual([projectId]);
+      expect(body.projects[0]).toMatchObject({
+        visibility: 'personal',
+        syncState: 'sync_failed',
+        createdByWorkspaceMemberId: 'member-ownerless-share',
+      });
+    } finally {
+      await close(routeServer.server);
+    }
+  });
+
   // A team share recorded against a PERSONAL workspace is self-contradictory:
   // B has no standalone team id, so the workspace id IS the team identity and a
   // personal workspace has no team plane to act on. Every project-scoped collab
@@ -2379,16 +2497,14 @@ describe('workspace project routes', () => {
         teamId: workspaceId,
         role: 'admin',
         lifecycleState: 'active',
-      });
+      }, null);
       expect(updateWorkspaceProject).toHaveBeenCalledTimes(2);
       expect(updateWorkspaceProject.mock.calls[0]?.[3]).toMatchObject({
         visibility: 'team',
         syncState: 'pending_upload',
       });
       expect(updateWorkspaceProject.mock.calls[1]?.[3]).toMatchObject({
-        visibility: 'personal',
-        syncState: 'local_only',
-        resourceHubResourceId: null,
+        syncState: 'sync_failed',
       });
       updateWorkspaceProject.mockClear();
       requestTeamShare.mockClear();
@@ -2408,9 +2524,7 @@ describe('workspace project routes', () => {
         syncState: 'pending_upload',
       });
       expect(updateWorkspaceProject.mock.calls[1]?.[3]).toMatchObject({
-        visibility: 'personal',
-        syncState: 'local_only',
-        resourceHubResourceId: null,
+        syncState: 'sync_failed',
       });
     } finally {
       await close(routeServer.server);
@@ -2463,8 +2577,13 @@ describe('workspace project routes', () => {
         syncState: 'pending_upload',
       });
       expect(updateWorkspaceProject.mock.calls[1]?.[3]).toMatchObject({
-        visibility: 'personal',
-        syncState: 'local_only',
+        syncState: 'sync_failed',
+      });
+      // The binding is rolled back to personal, but the failed Team publish
+      // stays recorded so the creator can still see and retry the project.
+      expect(deps.projectStore.getWorkspaceProjectByProjectId()).toMatchObject({
+        workspaceVisibility: 'personal',
+        syncState: 'sync_failed',
         resourceHubResourceId: null,
       });
       expect(moveProjectFolder).not.toHaveBeenCalled();
@@ -2510,12 +2629,13 @@ describe('workspace project routes', () => {
 
       expect(retry.status).toBe(200);
       expect(requestTeamShare).toHaveBeenCalledTimes(1);
+      // The third argument is the cover digest; the fixture has no cover.
       expect(requestTeamShare).toHaveBeenCalledWith(projectId, {
         memberId,
         teamId: workspaceId,
         role: 'member',
         lifecycleState: 'active',
-      });
+      }, null);
       expect(updateWorkspaceProject).toHaveBeenCalledWith(
         expect.anything(),
         workspaceId,
@@ -2579,7 +2699,7 @@ describe('workspace project routes', () => {
     const updateWorkspaceProject = vi.fn();
     const app = express();
     app.use(express.json());
-    registerProjectRoutes(app, workspaceProjectRouteDeps({
+    const deps = workspaceProjectRouteDeps({
       workspaceId,
       projectId,
       dbDeleteProject: vi.fn(),
@@ -2593,7 +2713,8 @@ describe('workspace project routes', () => {
         resourceHubResourceId: `resource-${projectId}`,
         syncState: 'sync_failed',
       },
-    }));
+    });
+    registerProjectRoutes(app, deps);
     const routeServer = await listen(app);
     try {
       const retry = await fetch(`${routeServer.url}/api/workspaces/${workspaceId}/projects/${projectId}/move`, {
@@ -2615,7 +2736,12 @@ describe('workspace project routes', () => {
       });
       expect(updateWorkspaceProject).toHaveBeenCalledTimes(2);
       expect(updateWorkspaceProject.mock.calls[1]?.[3]).toMatchObject({
-        visibility: 'team',
+        syncState: 'sync_failed',
+      });
+      // The failed binding is restored intact (still Team, still owned by the
+      // exact creator) so a later retry remains possible.
+      expect(deps.projectStore.getWorkspaceProjectByProjectId()).toMatchObject({
+        workspaceVisibility: 'team',
         createdByWorkspaceMemberId: memberId,
         resourceHubResourceId: `resource-${projectId}`,
         syncState: 'sync_failed',

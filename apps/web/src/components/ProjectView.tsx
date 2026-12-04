@@ -172,7 +172,7 @@ import {
   DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE,
   isDesignSystemWorkspacePrompt,
 } from '../design-system-auto-prompt';
-import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
+import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, moveWorkspaceProject, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
 import type { AppliedPluginSnapshot, BrandStatus, ChatAnalyticsEntryFrom, ChatSessionMode, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type {
   AgentEvent,
@@ -227,6 +227,7 @@ import { captureAndUploadCover, captureCoverForEditedHtml } from '../lib/capture
 import { updateRecentlyOpenedProjectCover } from '../lib/recently-opened-projects';
 import {
   currentWorkspaceAccountGeneration,
+  notifyTeamProjectsChanged,
   readWorkspaceDirectoryForCurrentGeneration,
   useWorkspaceContext,
   workspaceIdentityCanBillAmr,
@@ -2716,6 +2717,46 @@ export function ProjectView({
     ttlMs?: number;
     scope?: 'chat-pane';
   } | null>(null);
+  // A Team publish that failed was rolled back to personal with sync_failed.
+  // Keep the task in the Team space, retry it automatically once when its
+  // retry notice becomes available, and leave the button available after that.
+  const [teamSyncRetryBusy, setTeamSyncRetryBusy] = useState(false);
+  const teamSyncRetryInFlightRef = useRef(false);
+  const teamSyncAutoRetryAttemptedRef = useRef(false);
+  const handleRetryTeamSync = async () => {
+    const targetWorkspaceId = project.workspaceId;
+    if (!targetWorkspaceId || teamSyncRetryInFlightRef.current) return;
+    teamSyncRetryInFlightRef.current = true;
+    setTeamSyncRetryBusy(true);
+    try {
+      await moveWorkspaceProject({
+        projectId: project.id,
+        visibility: 'team',
+        workspaceContext: projectRunWorkspaceContext,
+        targetWorkspaceId,
+        ...(projectDetail.folderId ? { targetFolderId: projectDetail.folderId } : {}),
+      });
+      notifyTeamProjectsChanged();
+      projectCollab.checkStatusNow();
+    } catch (retryError) {
+      console.warn('[ProjectView] failed to retry the Team publish', retryError);
+      setProjectActionsToast({
+        message: retryError instanceof Error ? retryError.message : String(retryError),
+        details: null,
+        tone: 'error',
+        scope: 'chat-pane',
+      });
+    } finally {
+      teamSyncRetryInFlightRef.current = false;
+      setTeamSyncRetryBusy(false);
+    }
+  };
+  const showTeamSyncRetryNotice = projectCollab.syncState === 'sync_failed' && projectCollab.isOwner;
+  useEffect(() => {
+    if (!showTeamSyncRetryNotice || teamSyncAutoRetryAttemptedRef.current) return;
+    teamSyncAutoRetryAttemptedRef.current = true;
+    void handleRetryTeamSync();
+  }, [showTeamSyncRetryNotice, handleRetryTeamSync]);
   const {
     status: polledBrandExtractionStatus,
     ready: brandReady,
@@ -11350,6 +11391,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
               }}
               designFilesControl={designFilesCollapsed ? designFilesToggle : null}
               backLabel={t('project.backToProjects')}
+              topNotice={showTeamSyncRetryNotice ? {
+                message: t('chat.projectSyncFailed'),
+                actionLabel: t('chat.projectSyncRetry'),
+                busy: teamSyncRetryBusy,
+                onAction: () => void handleRetryTeamSync(),
+              } : undefined}
               composerFooterAccessory={executionControls}
               composerWorkingDirRowAccessory={
                 activeConversationId && isConfirmedVueProject(currentProject) ? (

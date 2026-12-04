@@ -37,6 +37,33 @@
   -webkit-mask-image: linear-gradient(to bottom, currentColor, transparent);
   mask-image: linear-gradient(to bottom, currentColor, transparent);
 }
+/* Unsynced Team project notice: a compact band between the sticky header
+   and the transcript. z-index 5 keeps it above the header's glass fade. */
+.chat-top-notice {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 6px 12px;
+  background: var(--amber-bg);
+  border-bottom: 1px solid color-mix(in srgb, var(--amber) 24%, transparent);
+  color: var(--amber);
+  font-size: 12px;
+  line-height: 18px;
+}
+.chat-top-notice-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+}
+.chat-top-notice-action {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+}
 .chat-project-back {
   width: 28px;
   height: 28px;

@@ -161,6 +161,21 @@ export interface RegisterCollabSyncRoutesDeps {
     projectId: string,
     scope?: { workspaceId: string; workspaceMemberId: string },
   ) => Promise<string | null>;
+  /**
+    * Read the durable `workspace_projects` binding for a project whose first
+    * Team publish failed. The daemon rolls that binding back to personal, so
+    * neither the in-memory sync map nor the hub catalog knows it; status still
+    * needs to answer `sync_failed` for the recorded creator so the web can show
+    * the manual retry notice. Returns null when no such binding exists.
+    */
+  readFailedTeamProjectBinding?: (
+    projectId: string,
+  ) => {
+    workspaceId: string;
+    visibility: string;
+    syncState: string;
+    createdByWorkspaceMemberId: string | null;
+  } | null;
   resolveSharedProject?: (
     projectId: string,
     scope?: TeamMirrorPullScope | null,
@@ -2703,6 +2718,30 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         }
       } catch {
         // Hub unavailable: fall back to the local state.
+      }
+    }
+    // A first Team share that failed was rolled back to personal on disk with
+    // sync_state='sync_failed'. It has no hub record, so every resolver above
+    // answers local-only/unowned. Fail open to the recorded creator only: they
+    // are the one member who may retry, and status must not flip the project to
+    // the read-only "shared by someone else" presentation on open.
+    if (
+      syncState === 'local_only'
+      && ownerMemberId == null
+      && principal?.memberId
+      && resolvedWorkspaceId
+      && deps.readFailedTeamProjectBinding
+    ) {
+      const failedBinding = deps.readFailedTeamProjectBinding(projectId);
+      if (
+        failedBinding
+        && failedBinding.workspaceId === resolvedWorkspaceId
+        && failedBinding.visibility === 'personal'
+        && failedBinding.syncState === 'sync_failed'
+        && failedBinding.createdByWorkspaceMemberId === principal.memberId
+      ) {
+        syncState = 'sync_failed';
+        ownerMemberId = principal.memberId;
       }
     }
     // Cross-workspace owner override: the HDW cloud catalog (and the local

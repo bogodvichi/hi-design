@@ -48,8 +48,12 @@ export interface PrepareProjectGitWorktreeInput {
   dataDir: string;
   /** A chat run may reuse the selected branch already present in the shared reference cache. */
   preferLocalReference?: boolean;
-  /** Set only by cloud-pull settlement, after deliverables have materialized. */
-  allowExistingPulledFiles?: boolean;
+  /**
+   * Keep untracked files already present in the task root. Cloud-pull
+   * settlement and deferred activation on a later run both need it: the agent
+   * may have written deliverables before the worktree was attached.
+   */
+  preserveExistingFiles?: boolean;
 }
 
 export interface PrepareProjectGitWorktreeResult {
@@ -848,7 +852,8 @@ async function sharedContextRevision(cachePath: string, branch: string): Promise
 async function usableSharedContextCheckout(
   contextPath: string,
   repositoryUrl: string,
-  branch: string
+  branch: string,
+  revision: string,
 ): Promise<boolean> {
   try {
     const contextStat = await stat(contextPath);
@@ -862,11 +867,7 @@ async function usableSharedContextCheckout(
       ['rev-parse', '--verify', 'HEAD^{commit}'],
       contextPath,
     )).trim();
-    const branchCommit = (await runGit(
-      ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`],
-      contextPath,
-    )).trim();
-    return headCommit === branchCommit;
+    return headCommit === revision;
   } catch {
     return false;
   }
@@ -905,7 +906,8 @@ async function ensureSharedProjectGitContextCheckout(input: {
     repositoryUrl,
     branch,
   } = input;
-  if (await usableSharedContextCheckout(contextPath, repositoryUrl, branch)) {
+  const revision = await sharedContextRevision(cachePath, branch);
+  if (await usableSharedContextCheckout(contextPath, repositoryUrl, branch, revision)) {
     return contextPath;
   }
 
@@ -918,7 +920,7 @@ async function ensureSharedProjectGitContextCheckout(input: {
     // registration stays behind; prune it before re-adding the same path.
     await runGit(['worktree', 'prune'], cachePath);
     await runGit(
-      ['worktree', 'add', '--detach', contextPath, `refs/heads/${branch}`],
+      ['worktree', 'add', '--detach', contextPath, revision],
       cachePath,
       GIT_CLONE_TIMEOUT_MS,
     );
@@ -1119,7 +1121,7 @@ async function prepareProjectGitWorktreeUnlocked(
   const daemonReservedEntries = entries.filter(
     (entry) => entry === '.file-versions' || entry === TASK_PROCESS_DIRECTORY,
   );
-  if (unmanaged.length > 0 && !input.allowExistingPulledFiles) {
+  if (unmanaged.length > 0 && !input.preserveExistingFiles) {
     throw new Error(
       `task directory already contains files outside Git metadata: ${
         unmanaged.slice(0, 5).join(', ')
@@ -1129,12 +1131,12 @@ async function prepareProjectGitWorktreeUnlocked(
   await mkdir(worktreeRoot, { recursive: true });
   const stagedEntries = new Map<string, string>();
   let stageRoot: string | null = null;
-  const entriesToStage = input.allowExistingPulledFiles
+  const entriesToStage = input.preserveExistingFiles
     ? [...unmanaged, ...daemonReservedEntries]
     : daemonReservedEntries;
   if (entriesToStage.length > 0) {
     // `git worktree add` cannot attach into a non-empty directory. Existing
-    // pulled outputs and daemon-owned storage move aside for creation only.
+    // task-root files and daemon-owned storage move aside for creation only.
     stageRoot = path.join(
       path.dirname(worktreeRoot),
       `.${input.projectId}.git-prepare-${randomUUID()}`,
@@ -1183,9 +1185,9 @@ async function prepareProjectGitWorktreeUnlocked(
       return result;
     } finally {
       if (!restored && stageRoot) {
-        // Keep unrecovered pull data in the sibling stage instead of deleting
+        // Keep unrecovered task files in the sibling stage instead of deleting
         // it. A later manual recovery can complete the attachment.
-        console.error(`Preserved staged pulled files at ${stageRoot}`);
+        console.error(`Preserved staged files at ${stageRoot}`);
       }
     }
   } catch (error) {
@@ -1207,8 +1209,8 @@ async function prepareProjectGitWorktreeUnlocked(
         stagedEntries.clear();
         await rm(stageRoot!, { recursive: true, force: true });
       } catch (restoreError) {
-        console.error(`Preserved staged pulled files at ${stageRoot}`);
-        console.error('Failed to restore staged pulled files after git setup:', restoreError);
+        console.error(`Preserved staged files at ${stageRoot}`);
+        console.error('Failed to restore staged files after git setup:', restoreError);
       }
     }
     throw error;
@@ -1477,6 +1479,9 @@ export async function activateProjectGitWorktreeSelection(
     projectId: input.projectId,
     projectsRoot: input.projectsRoot,
     dataDir: input.dataDir,
+    // A plain chat run may have created the task root before Git was attached,
+    // so earlier agent output must survive as the worktree's untracked files.
+    preserveExistingFiles: true,
   });
 
   if (!prepared) throw new Error('git workspace preparation returned no result');
@@ -1533,7 +1538,7 @@ export async function settlePulledProjectGitWorktree(
   return prepareProjectGitWorktree({
     ...input,
     metadata,
-    allowExistingPulledFiles: true,
+    preserveExistingFiles: true,
   });
 }
 
