@@ -1315,13 +1315,21 @@ export function buildPreviewCommentDocument(
     }
     function populateAvatar(avatar, comment) {
       var name = commentAuthorName(comment);
-      avatar.textContent = commentAuthorInitial(name);
-      avatar.style.background = avatarColor(name);
-      if (!comment.authorAvatarUrl) return avatar;
+      function showFallback() {
+        avatar.prepend(commentAuthorInitial(name));
+        avatar.style.background = avatarColor(name);
+      }
+      if (!comment.authorAvatarUrl) {
+        showFallback();
+        return avatar;
+      }
       var image = el("img", "comment-user-avatar-image");
       image.alt = "";
       image.hidden = true;
-      image.addEventListener("error", function() { image.hidden = true; });
+      image.addEventListener("error", function() {
+        image.hidden = true;
+        showFallback();
+      }, { once: true });
       image.addEventListener("load", function() { image.hidden = false; });
       image.src = comment.authorAvatarUrl;
       avatar.appendChild(image);
