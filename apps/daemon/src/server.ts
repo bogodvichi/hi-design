@@ -612,6 +612,7 @@ import {
   detectEntryFile,
   ensureProject,
   ensureProjectSubdir,
+  hasGitWorktreeMetadata,
   isRunTouchedProjectFile,
   isSafeId,
   listFiles,

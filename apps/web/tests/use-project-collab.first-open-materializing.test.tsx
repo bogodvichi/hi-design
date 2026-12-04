@@ -188,4 +188,34 @@ describe('first open of an unmaterialized shared project (QA P0)', () => {
 
     expect(result.current.downloadPending).toBe(false);
   });
+
+  it('stops the initial sync wait when the first status request fails but keeps write authority pending', async () => {
+    const fetchImpl = daemonWith({}, MEMBER_CONTEXT);
+    const failedFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await fetchImpl(input, init);
+      if (new URL(String(input), 'http://d.local').pathname.endsWith('/collab/status')) {
+        return response({}, false);
+      }
+      return response;
+    }) as typeof fetch;
+    const { result } = renderHook(() =>
+      useProjectCollab('p1', {
+        fetch: failedFetch,
+        statusPollMs: 30_000,
+        workspaceContext: MEMBER_CONTEXT,
+        initialMaterializationPending: true,
+      }),
+    );
+
+    expect(result.current.materializationPending).toBe(true);
+    expect(result.current.downloadPending).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.materializationPending).toBe(false);
+    expect(result.current.downloadPending).toBe(false);
+    expect(result.current.writerAuthority).toBe('pending');
+  });
 });

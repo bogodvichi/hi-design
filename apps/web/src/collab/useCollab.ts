@@ -46,6 +46,7 @@ export interface UseCollabResult {
   contentTransferState: ProjectContentTransferState | null;
   awaitingFirstMaterialization: boolean;
   statusPollGeneration: number;
+  statusPollSettledGeneration: number;
   syncState: CollabSnapshot['syncState'];
   ownerMemberId: CollabSnapshot['ownerMemberId'];
   ownerDisplayName: CollabSnapshot['ownerDisplayName'];
@@ -69,6 +70,7 @@ const EMPTY: CollabSnapshot = {
   contentTransferState: null,
   awaitingFirstMaterialization: false,
   statusPollGeneration: 0,
+  statusPollSettledGeneration: 0,
   syncState: null,
   ownerMemberId: null,
   ownerDisplayName: null,
@@ -259,6 +261,7 @@ export function useCollab(options: UseCollabOptions): UseCollabResult {
     contentTransferState: snapshot.contentTransferState,
     awaitingFirstMaterialization: snapshot.awaitingFirstMaterialization,
     statusPollGeneration: snapshot.statusPollGeneration,
+    statusPollSettledGeneration: snapshot.statusPollSettledGeneration,
     syncState: snapshot.syncState,
     ownerMemberId: snapshot.ownerMemberId,
     ownerDisplayName: snapshot.ownerDisplayName,

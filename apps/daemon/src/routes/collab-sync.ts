@@ -134,6 +134,8 @@ type CollabSyncPullTimingStatus =
   | 'failed';
 
 export interface RegisterCollabSyncRoutesDeps {
+  /** Test seam for the bounded read-only status authority wait. */
+  statusRemoteTimeoutMs?: number;
   collab: Pick<
     CollabRuntime,
     | 'scheduler'
@@ -806,6 +808,38 @@ const readManifest = deps.readManifest ?? readProjectManifest;
   >();
   const headEnrichmentInFlight = new Map<string, Promise<void>>();
   const OWNER_ENRICHMENT_TTL_MS = 30_000;
+  const STATUS_REMOTE_TIMEOUT_MS = deps.statusRemoteTimeoutMs ?? 1_500;
+
+  function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`collab status dependency timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      promise.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  async function withStatusTimeout<T>(
+    promise: Promise<T>,
+    fallback: T,
+  ): Promise<T> {
+    try {
+      return await withTimeout(promise, STATUS_REMOTE_TIMEOUT_MS);
+    } catch {
+      return fallback;
+    }
+  }
+
   const reportPullTiming = (
     event: Parameters<NonNullable<RegisterCollabSyncRoutesDeps['onPullTiming']>>[0],
   ): void => {
@@ -820,13 +854,17 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     req: Request,
     projectId?: string,
     verifier = deps.verifyWorkspaceRequest,
+    timeoutMs?: number,
   ): Promise<RouteWorkspaceVerification> {
     if (!verifier) {
       return { ok: true, context: null };
     }
     try {
+      const verification = verifier(req, projectId);
       return normalizeWorkspaceVerification(
-        await verifier(req, projectId),
+        await (timeoutMs
+          ? withTimeout(verification, timeoutMs)
+          : verification),
       );
     } catch {
       return {
@@ -858,6 +896,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       req,
       projectId,
       deps.verifyWorkspaceReadRequest ?? deps.verifyWorkspaceRequest,
+      STATUS_REMOTE_TIMEOUT_MS,
     );
   }
 
@@ -1272,14 +1311,40 @@ const readManifest = deps.readManifest ?? readProjectManifest;
    */
   async function ensureReopenableSharedProjectPlaceholder(
     projectId: string,
+    scope: TeamMirrorPullScope | null,
   ): Promise<void> {
     if (!projectStore?.get || !projectStore.has(projectId)) return;
     const project = projectStore.get(projectId);
-    if (!project || isUnmaterializedSharedPlaceholder(project)) return;
+    if (!project) return;
+    const hasGitMetadata = hasGitWorktreeMetadata(project.metadata);
+    let materializedVersion: number | null = null;
+    if (scope && deps.readMaterializedVersion) {
+      try {
+        materializedVersion = deps.readMaterializedVersion(projectId, scope);
+      } catch (error) {
+        console.warn('[od] failed to read materialization before reopen heal:', {
+          projectId,
+          ...errorLogFields(error),
+        });
+        return;
+      }
+    }
+    if (isUnmaterializedSharedPlaceholder(project)) {
+      // A local Git-backed project that was never pulled has Git metadata but
+      // no durable materialization cursor. Older daemons stamped exactly that
+      // shape as a placeholder, which made a brand-new team project try to pull
+      // its own empty directory. Repair that stale stamp; a real lost mirror
+      // retains its receipt/legacy cursor and still heals below.
+      if (hasGitMetadata && materializedVersion == null) {
+        markSharedProjectPlaceholder?.(projectId, false);
+      }
+      return;
+    }
     // This heal exists for managed Git workspace mirrors whose local content
-    // disappeared. A Project-created empty workspace has no Git association and
-    // must remain an ordinary empty project, not enter first-materialization.
-    if (!hasGitWorktreeMetadata(project.metadata)) return;
+    // disappeared. Git metadata alone only proves the user selected a repo; a
+    // durable materialization cursor is the positive evidence that this local
+    // row previously represented pulled team content.
+    if (!hasGitMetadata || materializedVersion == null) return;
     if (!resolveProjectDir) return;
 
     let hasContent: boolean;
@@ -2539,7 +2604,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     }
     let awaitingFirstMaterialization: boolean;
     try {
-      await ensureReopenableSharedProjectPlaceholder(projectId);
+      await ensureReopenableSharedProjectPlaceholder(projectId, scope);
       awaitingFirstMaterialization = ensureTeamBoundSharedProjectPlaceholder(
         projectId,
         scope,
@@ -2573,7 +2638,9 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       // Resource recipients need no membership in the owner's workspace.
       // Revalidate their grant for this read; mutation routes keep requiring
       // ordinary workspace writer authority.
-      const shareScope = await resolveShareAccess?.(projectId, req).catch(() => null);
+      const shareScope = resolveShareAccess
+        ? await withStatusTimeout(resolveShareAccess(projectId, req), null)
+        : null;
       if (shareScope?.viewerMemberId && shareScope.ownerMemberId && shareScope.resourceTeamId) {
         const ownerPrincipal: ResourceHubPrincipal = {
           teamId: shareScope.resourceTeamId,
@@ -2582,12 +2649,10 @@ const readManifest = deps.readManifest ?? readProjectManifest;
           lifecycleState: 'active',
           workspaceType: 'team',
         };
-        let head = publishedVersion(projectId, ownerPrincipal);
-        try {
-          head = await publishedHead(projectId, ownerPrincipal);
-        } catch {
-          // Preserve the locally known version while the hub is unavailable.
-        }
+        const head = await withStatusTimeout(
+          publishedHead(projectId, ownerPrincipal),
+          publishedVersion(projectId, ownerPrincipal),
+        );
         return res.json({
           publishedVersion: head,
           materializedVersion: deps.readMaterializedVersion?.(projectId, shareScope) ?? null,
@@ -2624,10 +2689,13 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       try {
         const hubOwner =
           resolvedWorkspaceId && principal?.memberId
-            ? await statusOwnerResolver(projectId, {
-                workspaceId: resolvedWorkspaceId,
-                workspaceMemberId: principal.memberId,
-              })
+            ? await withStatusTimeout(
+                statusOwnerResolver(projectId, {
+                  workspaceId: resolvedWorkspaceId,
+                  workspaceMemberId: principal.memberId,
+                }),
+                null,
+              )
             : null;
         if (hubOwner != null) {
           if (syncState === 'local_only') syncState = 'synced';
@@ -2661,6 +2729,17 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     // Their writable copy reconciles separately from the member pull loop.
     const callerIsOwner =
       ownerMemberId != null && principal?.memberId != null && ownerMemberId === principal.memberId;
+    const statusTransferScope =
+      resolvedWorkspaceId
+      && principal
+      && ownerMemberId
+        ? {
+            workspaceId: resolvedWorkspaceId,
+            resourceTeamId: principal.teamId,
+            viewerMemberId: principal.memberId,
+            ownerMemberId,
+          }
+        : null;
     // Anyone opening a shared project absent from this daemon's local DB needs
     // the placeholder so the project's other routes stop 404ing while the pull
     // runs (see ensureSharedProjectPlaceholder). This covers BOTH a member
@@ -2672,7 +2751,10 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     // polls /collab/status on open, so this fires before the conversations/events
     // retry storm builds up.
     if (ownerMemberId) {
-      await ensureReopenableSharedProjectPlaceholder(projectId);
+      await withStatusTimeout(
+        ensureReopenableSharedProjectPlaceholder(projectId, statusTransferScope),
+        undefined,
+      );
       ensureSharedProjectPlaceholder(projectId);
     }
     // Whether this daemon's only local record for the project is still an
@@ -2779,17 +2861,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         });
       headEnrichmentInFlight.set(enrichmentKey, refreshHead);
     }
-    const transferScope =
-      resolvedWorkspaceId
-      && principal
-      && ownerMemberId
-        ? {
-            workspaceId: resolvedWorkspaceId,
-            resourceTeamId: principal.teamId,
-            viewerMemberId: principal.memberId,
-            ownerMemberId,
-          }
-        : null;
+    const transferScope = statusTransferScope;
     const materializedScope = callerIsOwner ? transferScope : headResult.scope;
     let materializedVersion: number | null = null;
     if (materializedScope && deps.readMaterializedVersion) {
