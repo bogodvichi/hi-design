@@ -192,11 +192,11 @@ describe('first open of an unmaterialized shared project (QA P0)', () => {
   it('stops the initial sync wait when the first status request fails but keeps write authority pending', async () => {
     const fetchImpl = daemonWith({}, MEMBER_CONTEXT);
     const failedFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const response = await fetchImpl(input, init);
+      const fetchedResponse = await fetchImpl(input, init);
       if (new URL(String(input), 'http://d.local').pathname.endsWith('/collab/status')) {
         return response({}, false);
       }
-      return response;
+      return fetchedResponse;
     }) as typeof fetch;
     const { result } = renderHook(() =>
       useProjectCollab('p1', {
