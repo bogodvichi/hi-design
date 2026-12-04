@@ -1737,6 +1737,46 @@ describe('ProjectView conversation run isolation', () => {
     expect(rememberDefault).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['allowed', 'denied'] as const)(
+    'waits for Team writer authority before saving a default model (authority becomes %s)',
+    async (writerAuthority) => {
+      const teamContext = teamWorkspaceContext('workspace-team', 'member-team');
+      workspaceScopeMocks.ambientContext = teamContext;
+      workspaceScopeMocks.projectScope = {
+        loading: false,
+        scope: {
+          kind: 'team',
+          projectId: project.id,
+          workspaceId: teamContext.workspaceId,
+          visibility: 'team',
+          context: teamContext,
+        },
+      };
+      projectCollabMocks.writerAuthority = 'pending';
+      projectCollabMocks.viewerOnly = true;
+      const currentConversation = conversations[0]!;
+      const executionSelection = { kind: 'cli', agentId: 'agent-1', model: 'default-model' } as const;
+      patchConversation.mockResolvedValueOnce({ ...currentConversation, executionSelection });
+      const teamProject = { ...project, workspaceId: teamContext.workspaceId };
+      const teamConfig = { ...config, executionSelection };
+      const view = renderProjectView(teamConfig, teamProject);
+      await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe(currentConversation.id));
+      expect(patchConversation).not.toHaveBeenCalled();
+
+      projectCollabMocks.writerAuthority = writerAuthority;
+      projectCollabMocks.viewerOnly = writerAuthority === 'denied';
+      await act(async () => view.rerender(projectViewElement(teamConfig, teamProject)));
+
+      if (writerAuthority === 'allowed') {
+        expect(patchConversation).toHaveBeenCalledExactlyOnceWith(
+          teamProject.id, currentConversation.id, { executionSelection }, teamContext,
+        );
+      } else {
+        expect(patchConversation).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('does not create a conversation for a read-only member of a shared project', async () => {
     const teamContext = teamWorkspaceContext('workspace-team', 'member-team');
     workspaceScopeMocks.ambientContext = teamContext;

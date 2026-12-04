@@ -2400,6 +2400,10 @@ export function ProjectView({
     () => conversations.find((conversation) => conversation.id === activeConversationId) ?? null,
     [conversations, activeConversationId],
   );
+  const conversationWriterAuthorized =
+    resolvedProjectScope?.kind === 'personal'
+    || resolvedProjectScope?.kind === 'unbound'
+    || (resolvedProjectScope?.kind === 'team' && projectCollab.writerAuthority === 'allowed');
   const executionSaveQueue = useRef<Promise<unknown>>(Promise.resolve());
   useLayoutEffect(() => {
     setLocalExecution(activeConversation?.executionSelection ?? null);
@@ -2421,13 +2425,14 @@ export function ProjectView({
   };
   const initializedExecutionConversations = useRef(new Set<string>());
   useEffect(() => {
+    if (!conversationWriterAuthorized) return;
     if (!activeConversation || activeConversation.executionSelection || initializedExecutionConversations.current.has(activeConversation.id)) return;
     if (!defaultConfig.executionSelection && !modelConnections.length) return;
     const selection = selectionForConfig(defaultConfig);
     if (!selection || (selection.kind === 'api' && !selection.model)) return;
     initializedExecutionConversations.current.add(activeConversation.id);
     void saveConversationExecution(activeConversation.id, selection);
-  }, [activeConversation, modelConnections, defaultConfig]);
+  }, [activeConversation, modelConnections, defaultConfig, conversationWriterAuthorized]);
   // Team collaboration: persist a comment that drifted to `lost` so its ghost
   // pin survives reload. Only ProjectView has the active conversation id the
   // anchor route needs; fed to the drift ladder through the collab context.
@@ -3234,13 +3239,6 @@ export function ProjectView({
     routeConversationId,
   ]);
 
-  const emptyConversationWriterAuthorized =
-    projectWorkspaceScopeState.scope?.kind === 'personal'
-    || projectWorkspaceScopeState.scope?.kind === 'unbound'
-    || (
-      projectWorkspaceScopeState.scope?.kind === 'team'
-      && projectCollab.writerAuthority === 'allowed'
-    );
   const emptyConversationReadOnlySettled =
     pendingEmptyConversationSeed?.projectId === project.id
     && pendingEmptyConversationSeed.authorityKey === projectRunAuthorityKey
@@ -3250,7 +3248,7 @@ export function ProjectView({
       !pendingEmptyConversationSeed
       || pendingEmptyConversationSeed.projectId !== project.id
       || pendingEmptyConversationSeed.authorityKey !== projectRunAuthorityKey
-      || !emptyConversationWriterAuthorized
+      || !conversationWriterAuthorized
     ) {
       return;
     }
@@ -3284,7 +3282,7 @@ export function ProjectView({
     };
   }, [
     pendingEmptyConversationSeed,
-    emptyConversationWriterAuthorized,
+    conversationWriterAuthorized,
     project.id,
     projectRunAuthorityKey,
   ]);
