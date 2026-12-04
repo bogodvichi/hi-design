@@ -414,6 +414,11 @@
   background: color-mix(in srgb, var(--success, #2da44e) 14%, transparent);
   opacity: 1;
 }
+.od-toast.tone-error .od-toast-close:is(:hover, :active, :focus-visible) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--danger, #cf222e) 14%, transparent);
+  opacity: 1;
+}
 .od-toast:not(.tone-success):not(.tone-error) .od-toast-close:hover {
   border-color: rgba(255, 255, 255, 0.34);
   background: rgba(255, 255, 255, 0.24);
