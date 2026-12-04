@@ -174,7 +174,7 @@ import {
   isDesignSystemWorkspacePrompt,
 } from '../design-system-auto-prompt';
 import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, moveWorkspaceProject, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
-import type { AppliedPluginSnapshot, BrandStatus, ChatAnalyticsEntryFrom, ChatSessionMode, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem, WorkspaceDirectoryItem } from '@open-design/contracts';
+import type { AppliedPluginSnapshot, BrandStatus, ChatAnalyticsEntryFrom, ChatSessionMode, DevelopmentAction, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type {
   AgentEvent,
   AgentInfo,
@@ -8998,6 +8998,14 @@ const coalescedCoverRefresh = useCoalescedCallback(
     [activeConversationId, byokOpenCodeDetecting, config, handleSend, projectAuthorizationKey, restoredAgents, t, waitForModelCheck],
   );
 
+  const handleDevelopmentPrompt = useCallback(
+    (prompt: string, developmentAction: DevelopmentAction) => {
+      setWorkspaceFocused(false);
+      return handleComposerSend(prompt, [], [], { developmentAction });
+    },
+    [handleComposerSend],
+  );
+
   // Cancel every in-flight run for the current conversation (the user's own
   // streaming turn plus any reattached runs), mark their assistant messages
   // canceled, and drop the streaming state. Defined here — ahead of the
@@ -11507,10 +11515,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                     disabled={projectMutationReadOnly}
                     aiDisabled={currentConversationSendDisabled}
                     streaming={currentConversationControlStreaming}
-                    onPrompt={(prompt, developmentAction) => {
-                      setWorkspaceFocused(false);
-                      return handleComposerSend(prompt, [], [], { developmentAction });
-                    }}
+                    onPrompt={handleDevelopmentPrompt}
                     onOpenPreview={requestOpenDevelopmentPreview}
                     onOpenBuild={async file => {
                       await refreshProjectFiles({ fresh: true });
@@ -11610,6 +11615,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           designFilesControl={!designFilesCollapsed ? designFilesToggle : null}
           projectId={project.id}
           projectName={currentProject.name}
+          projectFramework={currentProject.metadata?.framework ?? null}
           viewerOnly={projectViewerOnlyPresentation}
           mutationBlocked={projectMutationReadOnly}
           materializationPending={projectCollab.materializationPending}
@@ -11660,6 +11666,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
           }
           onBrandExtractionStopRequest={projectIsProgrammaticBrandExtraction ? handleStop : undefined}
           onRequestBrowserUsePrompt={handleBrowserUsePrompt}
+          onDevelopmentPrompt={handleDevelopmentPrompt}
+          onDevelopmentError={message => setProjectActionsToast({
+            message,
+            details: null,
+            tone: 'error',
+            scope: 'chat-pane',
+          })}
           developmentPreviewEditing={{
             disabled: currentConversationQueueDisabled,
             conversationId: activeConversationId,

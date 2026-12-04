@@ -26,6 +26,8 @@ import styles from './UnifiedShareDialog.module.css';
 
 type ShareTab = 'community' | 'file' | 'link';
 
+export type ShareVueCompileState = 'checking' | 'uncompiled' | 'building' | 'ready';
+
 interface CommunityPublishResult {
   pluginId: string;
   versionId: string;
@@ -47,6 +49,11 @@ interface UnifiedShareDialogProps {
   canRevokeLink?: boolean;
   /** Creators upload local changes; teammates share the published content. */
   publishBeforeGenerate?: boolean;
+  /** Vue tasks must have a verified compiled artifact before sharing. */
+  vueCompileRequired?: boolean;
+  vueCompileState?: ShareVueCompileState;
+  vueCompileDisabled?: boolean;
+  onCompileArtifact?: () => Promise<void> | void;
   onShared?: () => void;
   onClose: () => void;
 }
@@ -87,6 +94,10 @@ export function UnifiedShareDialog({
   canGenerateLink = true,
   canRevokeLink = false,
   publishBeforeGenerate = true,
+  vueCompileRequired = false,
+  vueCompileState = 'ready',
+  vueCompileDisabled = false,
+  onCompileArtifact,
   onShared,
   onClose,
 }: UnifiedShareDialogProps) {
@@ -118,6 +129,10 @@ export function UnifiedShareDialog({
   const [sharingToTeam, setSharingToTeam] = useState(false);
   const [sharePublicBase, setSharePublicBase] = useState('');
   const [runtimeConfigLoading, setRuntimeConfigLoading] = useState(false);
+  const vueCompileBlocked = vueCompileRequired && vueCompileState !== 'ready';
+  const canCompileVue = !vueCompileDisabled
+    && vueCompileState === 'uncompiled'
+    && Boolean(onCompileArtifact);
 
  // Share-to-person state (mirrors ShareToSharedSpaceDialog)
  const [shareRecipients, setShareRecipients] = useState<Person[]>([]);
@@ -401,6 +416,39 @@ const footerActionDisabled =
       busy={linkRevoking} onCancel={() => setConfirmRevoke(false)} onConfirm={handleRevokeLink} />;
   }
 
+  if (vueCompileBlocked) {
+    const compiling = vueCompileState === 'building';
+    return (
+      <ShareDialogFrame
+        portalHost={portalHost}
+        title={t('share.dialogTitle', { name: projectName })}
+        onClose={onClose}
+        bodyRef={bodyRef}
+        action={{
+          label: compiling ? t('share.vueCompiling') : t('developerTools.build'),
+          disabled: !canCompileVue,
+          onClick: () => void onCompileArtifact?.(),
+        }}
+      >
+        <div className={styles.vueCompilePanel}>
+          <div className={styles.vueCompileIcon} aria-hidden="true">
+            <RemixIcon name="building-2-line" size={24} />
+          </div>
+          <p className={styles.vueCompileTitle}>
+            {compiling ? t('share.vueCompilingTitle') : t('share.vueCompileRequiredTitle')}
+          </p>
+          <p className={styles.vueCompileHint}>
+            {vueCompileState === 'checking'
+              ? t('share.vueCompileChecking')
+              : compiling
+                ? t('share.vueCompiling')
+                : t('share.vueCompileRequired')}
+          </p>
+        </div>
+      </ShareDialogFrame>
+    );
+  }
+
   return (
    <ShareDialogFrame
      portalHost={portalHost}
@@ -495,7 +543,11 @@ const footerActionDisabled =
          <ShareLinkPanel url={shareLink} hint={t('share.linkHint')}
            emptyHint={canGenerateLink ? t('share.generateLinkHint') : '暂无分享链接，请联系项目成员生成'}
            status={linkLoading ? 'querying' : sharingToTeam ? 'sharingToTeam' : linkGenerating ? 'generating' : undefined}
-           onRevoke={canRevoke ? () => setConfirmRevoke(true) : undefined} />
+           onRevoke={canRevoke ? () => setConfirmRevoke(true) : undefined}
+           {...(vueCompileRequired && onCompileArtifact ? {
+             onRecompile: () => void onCompileArtifact(),
+             recompileDisabled: vueCompileDisabled,
+           } : {})} />
        )}
    </ShareDialogFrame>
   );

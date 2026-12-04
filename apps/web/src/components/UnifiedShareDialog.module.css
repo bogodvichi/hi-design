@@ -261,6 +261,45 @@
   gap: 8px 16px;
 }
 
+.recompileBtn {
+  height: 32px;
+  border-radius: var(--radius-md);
+}
+
+.vueCompilePanel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 16px 0;
+}
+
+.vueCompileIcon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--color-bg-subtle, rgba(0, 0, 0, 0.04));
+  color: var(--color-text, #333);
+  margin-bottom: 4px;
+}
+
+.vueCompileTitle {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.vueCompileHint {
+  font-size: 13px;
+  color: var(--color-text-secondary, #888);
+  margin: 0;
+  line-height: 1.5;
+}
+
 .openPreview {
   display: inline-flex;
   align-items: center;
