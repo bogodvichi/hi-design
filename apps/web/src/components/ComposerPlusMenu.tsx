@@ -17,7 +17,7 @@ import type {
 import { useI18n, useT } from '../i18n';
 import { localizeSkillName } from '../i18n/content';
 import { resolveFlyoutSide } from './composer-flyout-placement';
-import { skillMatchesQuery } from '../runtime/design-toolbox';
+import { skillMatchesQuery } from '../runtime/skill-search';
 import { Icon, type IconName } from './Icon';
 
 const PLUS_MENU_MARGIN = 12;
@@ -33,11 +33,10 @@ export type PlusMenuPlacementPreference = 'auto' | 'down' | 'up';
 type PlusMenuFlyoutPlacement = 'right' | 'left' | 'contained';
 type PlusMenuFlyoutVerticalPlacement = 'down' | 'up';
 type PlusMenuVerticalPlacement = 'down' | 'up';
-export type PlusMenuSubmenu = 'connectors' | 'plugins' | 'skills' | 'mcp' | 'toolbox';
+export type PlusMenuSubmenu = 'connectors' | 'plugins' | 'skills' | 'mcp';
 
 // Analytics mapping for the submenu flyouts: which resource list each
-// submenu carries. `toolbox` is intentionally absent — the project composer
-// tracks it separately as `design_toolbox_open`.
+// submenu carries.
 export const PLUS_SUBMENU_RESOURCE_KIND = {
   connectors: 'connector',
   plugins: 'plugin',
@@ -217,14 +216,6 @@ export interface ComposerPlusMenuProps {
    */
   onOpenDesignSystems?: () => void;
 
-  /**
-   * Optional "Design toolbox" row, rendered LAST. Only the project composer
-   * passes this; the home composer omits it. The returned node is shown in a
-   * right-side flyout reusing the same submenu styling.
-   */
-  renderToolbox?: (close: () => void) => ReactNode;
-  toolboxLabel?: string;
-
   /** Test id for the trigger button. */
   triggerTestId?: string;
 
@@ -239,7 +230,7 @@ export interface ComposerPlusMenuProps {
   /**
    * Notified when a submenu flyout actually opens (the active submenu
    * changes; repeated hovers over the same open row don't re-fire). Callers
-   * use it for analytics; `toolbox` is reported too, and the project
+   * use it for analytics; the project
    * composer filters it out because its panel tracks its own open.
    */
   onSubmenuOpen?: (submenu: PlusMenuSubmenu) => void;
@@ -275,8 +266,7 @@ function mcpMatches(server: McpServerConfig, needle: string): boolean {
 /**
  * The composer "+" menu shared between the home hero and the project chat
  * composer. Owns its own open / submenu / search state; callers supply the
- * data lists and pick/add handlers. Pass `renderToolbox` to append the
- * project-only design-toolbox row.
+ * data lists and pick/add handlers.
  */
 export function ComposerPlusMenu({
   workspaceContext = null,
@@ -301,8 +291,6 @@ export function ComposerPlusMenu({
   onLinkLocalCode,
   onAttachLibraryFiles,
   attachLibraryPending,
-  renderToolbox,
-  toolboxLabel,
   triggerTestId,
   onOpen,
   onSubmenuOpen,
@@ -615,17 +603,6 @@ export function ComposerPlusMenu({
               <Icon name="file-code" size={16} className="plus-menu__item-icon" />
               <span>{t('chat.plus.linkLocalCode')}</span>
             </button>
-          ) : null}
-          {renderToolbox ? (
-            <PlusSubmenuRow
-              label={toolboxLabel ?? t('chat.designToolbox.tooltip')}
-              icon="lightbulb"
-              open={submenu === 'toolbox'}
-              onOpen={(row) => openSubmenu('toolbox', row)}
-              onClose={scheduleCloseSubmenu}
-            >
-              {renderToolbox(close)}
-            </PlusSubmenuRow>
           ) : null}
           <PlusSubmenuRow
            label={t('homeHero.selectSkill')}

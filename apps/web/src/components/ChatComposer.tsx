@@ -21,7 +21,7 @@ import slashStyles from './SlashPopover.module.css';
 import controlsStyles from './ChatComposerControls.module.css';
 import { useI18n } from '../i18n';
 import { localizePluginDescription, localizePluginTitle } from './plugins-home/localization';
-import type { Dict, Locale } from '../i18n/types';
+import type { Dict } from '../i18n/types';
 import {
   localizeSkillDescription,
   localizeSkillName,
@@ -31,13 +31,11 @@ import {
   trackChatPanelClick,
   trackComposerBarClick,
   trackContextLinkResult,
-  trackDesignToolboxClick,
   trackFileUploadResult,
   trackProjectReferenceModalSurfaceView,
 } from '../analytics/events';
 import type {
   ComposerBarClickProps,
-  DesignToolboxClickProps,
 } from '@open-design/contracts/analytics';
 import { deriveUploadCohort } from '../analytics/upload-tracking';
 import { notifyCompletionFeedbackGesture } from '../utils/notifications';
@@ -47,7 +45,7 @@ import { navigate } from '../router';
 import { fetchMcpServers } from "../state/mcp";
 import type { AppConfig, ChatAttachment, ChatCommentAttachment, Project, ProjectFile, ProjectMetadata, SkillSummary } from "../types";
 import { buildVisualAnnotationAttachment, commentTargetDisplayName } from '../comments';
-import { Icon, type IconName } from "./Icon";
+import { Icon } from "./Icon";
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND, type PlusMenuSubmenu } from './ComposerPlusMenu';
 import { WorkspaceLibraryAttachmentPicker } from './WorkspaceLibraryAttachmentPicker';
 import {
@@ -57,20 +55,8 @@ import {
 import { WorkingDirPicker } from './WorkingDirPicker';
 import { GitBranchPicker } from './GitBranchPicker';
 import { GitCommitDialog } from './GitCommitDialog';
-import {
-  DESIGN_TOOLBOX_ACTIONS,
-  designToolboxActionBadge,
-  designToolboxActionDescription,
-  designToolboxActionMatchesQuery,
-  designToolboxActionTitle,
-  findDesignToolboxSkill,
-  getDesignToolboxAction,
-  skillMatchesQuery,
-  type DesignToolboxAction,
-  type DesignToolboxActionId,
-} from '../runtime/design-toolbox';
+import { skillMatchesQuery } from '../runtime/skill-search';
 import { ComposerPluginPreview } from './ComposerPluginPreview';
-import { computeToolboxDetailPosition } from './composer-detail-position';
 import { PluginsSection, type PluginsSectionHandle } from "./PluginsSection";
 import {
   inlineMentionToken,
@@ -195,42 +181,6 @@ interface SlashCommand {
   icon: 'sparkles' | 'eye' | 'sliders';
 }
 
-type DesignToolboxResourceKind =
-  | 'skill'
-  | 'plugin'
-  | 'mcp'
-  | 'mcp-template'
-  | 'connector'
-  | 'file';
-
-interface DesignToolboxResourceIndex {
-  skills: SkillSummary[];
-  plugins: InstalledPluginRecord[];
-  mcpServers: McpServerConfig[];
-  mcpTemplates: McpTemplate[];
-  connectors: ConnectorDetail[];
-  projectFiles: ProjectFile[];
-}
-
-type DesignToolboxResourceBase = {
-  key: string;
-  kind: DesignToolboxResourceKind;
-  id: string;
-  title: string;
-  subtitle: string;
-  badge: string;
-  icon: IconName;
-  searchText: string;
-};
-
-type DesignToolboxResource =
-  | (DesignToolboxResourceBase & { kind: 'skill'; skill: SkillSummary })
-  | (DesignToolboxResourceBase & { kind: 'plugin'; plugin: InstalledPluginRecord })
-  | (DesignToolboxResourceBase & { kind: 'mcp'; server: McpServerConfig })
-  | (DesignToolboxResourceBase & { kind: 'mcp-template'; template: McpTemplate })
-  | (DesignToolboxResourceBase & { kind: 'connector'; connector: ConnectorDetail })
-  | (DesignToolboxResourceBase & { kind: 'file'; file: ProjectFile });
-
 export type ChatSendOutcome = void | 'restore-draft';
 
 interface Props {
@@ -283,7 +233,7 @@ interface Props {
   // ChatPane → ProjectView → App. Omitted → the add rows are hidden.
   onBrowsePlugins?: () => void;
   onOpenConnectors?: () => void;
-  /** Reports which standalone quick-pill popover is open (null when none), so
+  /** Reports whether the standalone plugins popover is open, so
    *  the host that renders the pills can carry `aria-expanded` on them. The
    *  popovers live here but their triggers do not. */
   onStandalonePanelChange?: (panel: ComposerStandalonePanel) => void;
@@ -356,7 +306,7 @@ export interface ChatComposerDraftOptions {
 }
 
 /** Which of the two standalone quick-pill popovers is open, if either. */
-export type ComposerStandalonePanel = 'plugins' | 'toolbox' | null;
+export type ComposerStandalonePanel = 'plugins' | null;
 
 export interface ChatComposerHandle {
   setDraft: (text: string, options?: ChatComposerDraftOptions) => void;
@@ -373,24 +323,6 @@ export interface ChatComposerHandle {
     meta?: ChatSendMeta;
   }) => void;
   focus: () => void;
-  /**
-   * Run a design-toolbox action by id from outside the composer (e.g. the
-   * assistant "next step" card). Resolves the action, matches its preferred
-   * skill, and seeds the composer draft with the action prompt + `@skill`
-   * mention — identical to picking the action inside the toolbox panel, so the
-   * draft still waits for the user to send. No-op for an unknown id.
-   */
-  applyDesignToolboxAction: (id: DesignToolboxActionId) => void;
-  /**
-   * Seed the composer with a specific skill by id (same path as picking it in
-   * the toolbox panel). Used by the next-step card's full skill list. No-op for
-   * an unknown id.
-   */
-  applyDesignToolboxSkill: (skillId: string) => void;
-  /** Open the standalone toolbox popover (the 设计百宝箱 quick pill above the
-   *  composer input; the "+" menu no longer carries a toolbox row). `opener` is
-   *  the control focus returns to when the popover is dismissed. */
-  openDesignToolbox: (opener?: HTMLElement | null) => void;
   /** Open the standalone plugins popover (the 插件 quick pill above the
    *  composer input; the "+" menu no longer carries a plugins row). `opener` is
    *  the control focus returns to when the popover is dismissed. */
@@ -700,13 +632,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const contextOnlySkillIdsRef = useRef(
       new Set(restoredTransientDraft?.contextOnlySkillIds ?? []),
     );
-    // Legacy standalone design-toolbox popover. The next-step card now renders
-    // its own cascading skill menu, so nothing opens this anymore; kept compiling
-    // behind `openDesignToolbox` until the panel subsystem is removed wholesale.
-    const [designToolboxOpen, setDesignToolboxOpen] = useState(false);
     const [pluginsPanelOpen, setPluginsPanelOpen] = useState(false);
-    // Shared close timer for the two legacy standalone popovers (插件 /
-    // 设计百宝箱).
     const panelCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     function cancelComposerPanelClose() {
       if (panelCloseTimerRef.current) {
@@ -719,7 +645,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       panelCloseTimerRef.current = setTimeout(() => {
         panelCloseTimerRef.current = null;
         setPluginsPanelOpen(false);
-        setDesignToolboxOpen(false);
       }, 260);
     }
     useEffect(() => () => {
@@ -743,16 +668,11 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     function dismissStandalonePanels() {
       cancelComposerPanelClose();
       setPluginsPanelOpen(false);
-      setDesignToolboxOpen(false);
       const opener = panelOpenerRef.current;
       panelOpenerRef.current = null;
       opener?.focus();
     }
-    const openStandalonePanel: ComposerStandalonePanel = designToolboxOpen
-      ? 'toolbox'
-      : pluginsPanelOpen
-        ? 'plugins'
-        : null;
+    const openStandalonePanel: ComposerStandalonePanel = pluginsPanelOpen ? 'plugins' : null;
     useEffect(() => {
       onStandalonePanelChange?.(openStandalonePanel);
     }, [onStandalonePanelChange, openStandalonePanel]);
@@ -832,7 +752,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // the prompt that nudges the model to use that server's tools.
     const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
     const [mcpAccountGeneration, setMcpAccountGeneration] = useState(accountGeneration);
-    const [mcpTemplates, setMcpTemplates] = useState<McpTemplate[]>([]);
     const [connectors, setConnectors] = useState<ConnectorDetail[]>([]);
     // Installed plugins, fetched lazily for the tools-menu Plugins tab and
     // the @-mention picker. Both surfaces share the same list so applying
@@ -904,12 +823,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // host. Replaces the old textareaRef + manual selection plumbing. IME
     // composition guarding now lives inside the editor's command handlers.
     const editorRef = useRef<LexicalComposerInputHandle | null>(null);
-    // Always points at the latest `applyDesignToolboxAction` closure so the
-    // imperative handle (whose deps array doesn't track `draft`/`t`) never seeds
-    // the composer from a stale draft when the next-step card fires an action.
-    const applyDesignToolboxActionRef = useRef<(action: DesignToolboxAction) => void>(() => {});
-    // Same latest-closure trick for picking a skill by id from the next-step card.
-    const applyDesignToolboxSkillByIdRef = useRef<(skillId: string) => void>(() => {});
     // Best-effort entry_from carried from a guided Next-step action: the card
     // only seeds the composer, so the tag is stashed here and consumed by the
     // next `sendComposedTurn` (then cleared). An explicit meta.entryFrom always
@@ -1060,7 +973,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         const data = await fetchMcpServers();
         if (cancelled || !data) return;
         setMcpServers(data.servers);
-        setMcpTemplates(data.templates);
       })();
       return () => {
         cancelled = true;
@@ -1074,7 +986,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         void fetchMcpServers().then((data) => {
           if (!data) return;
           setMcpServers(data.servers);
-          setMcpTemplates(data.templates);
         });
       }
      window.addEventListener('personal:mcp-refresh', handleMcpRefresh);
@@ -1126,7 +1037,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       void fetchMcpServers().then((data) => {
         if (!data) return;
         setMcpServers(data.servers);
-        setMcpTemplates(data.templates);
       });
     }, [fetchMcpServers]);
 
@@ -1204,17 +1114,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         : null;
     }
 
-    const designToolboxResourceIndex = useMemo<DesignToolboxResourceIndex>(
-      () => ({
-        skills,
-        plugins: pluginsForComposer,
-        mcpServers: enabledMcpServers,
-        mcpTemplates,
-        connectors,
-        projectFiles,
-      }),
-      [connectors, enabledMcpServers, mcpTemplates, pluginsForComposer, projectFiles, skills],
-    );
     const composerMentionEntities = useMemo(
       () =>
         buildComposerMentionEntities({
@@ -1419,30 +1318,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         focus: () => {
           editorRef.current?.focus();
         },
-        applyDesignToolboxAction: (id: DesignToolboxActionId) => {
-          const action = getDesignToolboxAction(id);
-          if (!action) return;
-          pendingEntryFromRef.current = 'next_step';
-          applyDesignToolboxActionRef.current(action);
-        },
-        applyDesignToolboxSkill: (skillId: string) => {
-          pendingEntryFromRef.current = 'next_step';
-          applyDesignToolboxSkillByIdRef.current(skillId);
-        },
-        openDesignToolbox: (opener?: HTMLElement | null) => {
-          cancelComposerPanelClose();
-          setComposerEngaged(true);
-          panelOpenerRef.current = resolveStandalonePanelOpener(opener);
-          // The two popovers share one anchor spot — opening one closes the
-          // other so hover-switching between the pills swaps panels.
-          setPluginsPanelOpen(false);
-          setDesignToolboxOpen(true);
-        },
         openPluginsPanel: (opener?: HTMLElement | null) => {
           cancelComposerPanelClose();
           setComposerEngaged(true);
           panelOpenerRef.current = resolveStandalonePanelOpener(opener);
-          setDesignToolboxOpen(false);
           setPluginsPanelOpen(true);
         },
         scheduleComposerPanelClose: () => {
@@ -1901,28 +1780,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       editorRef.current?.focus();
     }
 
-    function stageSkillForCurrentTurn(skill: SkillSummary) {
-      setStagedSkills((prev) =>
-        prev.some((s) => s.id === skill.id) ? prev : [...prev, skill],
-      );
-    }
-
-    function applyDesignToolboxPrompt(
-      prompt: string,
-      skill: SkillSummary | null,
-    ) {
-      const nextPrompt = skill
-        ? `${inlineMentionToken(skill.name)}\n${prompt}`
-        : prompt;
-      if (skill) stageSkillForCurrentTurn(skill);
-      applyDesignToolboxDraft(nextPrompt);
-    }
-
-    function applyDesignToolboxDraft(prompt: string) {
-      replaceEditorDraft(prompt);
-      editorRef.current?.focus();
-    }
-
     // Fills the fixed page/area/project context for the rest of the composer
     // bottom bar (plus menu, design-system / working-dir switch, agent
     // selector, context-chip removal).
@@ -1936,122 +1793,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         ...fields,
       });
     };
-
-    // Fills the fixed page/area/project context so toolbox call sites only
-    // pass the event-specific fields (element + ids).
-    const trackDesignToolbox = (
-      fields: Omit<DesignToolboxClickProps, 'page_name' | 'area' | 'project_id'>,
-    ) => {
-      trackDesignToolboxClick(analytics.track, {
-        page_name: 'chat_panel',
-        area: 'chat_composer',
-        ...(projectId ? { project_id: projectId } : {}),
-        ...fields,
-      });
-    };
-
-    // Every toolbox resource carries a common `kind` + `id`, and the tracking
-    // enum mirrors `DesignToolboxResourceKind` exactly, so this is a direct
-    // projection.
-    function designToolboxResourceTracking(resource: DesignToolboxResource): {
-      resource_kind: NonNullable<DesignToolboxClickProps['resource_kind']>;
-      resource_id: string;
-    } {
-      return { resource_kind: resource.kind, resource_id: resource.id };
-    }
-
-    function applyDesignToolboxAction(action: DesignToolboxAction) {
-      const skill = findDesignToolboxSkill(action, skills);
-      applyDesignToolboxPrompt(
-        designToolboxActionPrompt({
-          action,
-          skill,
-          workspaceItem: visibleWorkspaceContext,
-          activeDraft: draft,
-          resourceIndex: designToolboxResourceIndex,
-          t,
-        }),
-        skill,
-      );
-    }
-    // Recreated each render, so this captures the latest draft/context closure
-    // for the imperative handle (see applyDesignToolboxActionRef).
-    applyDesignToolboxActionRef.current = applyDesignToolboxAction;
-
-    function applyDesignToolboxSkill(skill: SkillSummary) {
-      applyDesignToolboxPrompt(
-        designToolboxSkillPrompt({
-          skill,
-          workspaceItem: visibleWorkspaceContext,
-          activeDraft: draft,
-          resourceIndex: designToolboxResourceIndex,
-          t,
-        }),
-        skill,
-      );
-    }
-    // Latest-closure bridge for the imperative handle (see the ref declaration).
-    applyDesignToolboxSkillByIdRef.current = (skillId: string) => {
-      const skill = skills.find((s) => s.id === skillId);
-      if (skill) applyDesignToolboxSkill(skill);
-    };
-
-    function applyDesignToolboxResource(resource: DesignToolboxResource) {
-      if (resource.kind === 'skill') {
-        applyDesignToolboxSkill(resource.skill);
-        return;
-      }
-
-      const prompt = designToolboxResourcePrompt({
-        resource,
-        workspaceItem: visibleWorkspaceContext,
-        activeDraft: draft,
-        resourceIndex: designToolboxResourceIndex,
-        t,
-      });
-
-      if (resource.kind === 'plugin') {
-        void (async () => {
-          inlineBackedPluginRef.current = {
-            id: resource.plugin.id,
-            label: resource.plugin.title,
-          };
-          await pluginsSectionRef.current?.applyById(resource.plugin.id, resource.plugin);
-          applyDesignToolboxDraft(`${inlineMentionToken(resource.plugin.title)}\n${prompt}`);
-        })();
-        return;
-      }
-
-      if (resource.kind === 'mcp') {
-        const label = resource.server.label || resource.server.id;
-        setStagedMcpServers((current) =>
-          current.some((item) => item.id === resource.server.id)
-            ? current
-            : [...current, resource.server],
-        );
-        applyDesignToolboxDraft(`${inlineMentionToken(label)}\n${prompt}`);
-        return;
-      }
-
-      if (resource.kind === 'connector') {
-        setStagedConnectors((current) =>
-          current.some((item) => item.id === resource.connector.id)
-            ? current
-            : [...current, resource.connector],
-        );
-        applyDesignToolboxDraft(`${inlineMentionToken(resource.connector.name)}\n${prompt}`);
-        return;
-      }
-
-      if (resource.kind === 'file') {
-        const path = resource.file.path ?? resource.file.name;
-        appendContextAttachment(path);
-        applyDesignToolboxDraft(`${inlineMentionToken(path)}\n${prompt}`);
-        return;
-      }
-
-      applyDesignToolboxDraft(prompt);
-    }
 
     function removeStagedSkill(id: string) {
       resourceOrder.remove(`skill-${id}`);
@@ -2958,10 +2699,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       // carousel is mid-animation. The rotating scenario text is a ghost
       // hint rendered where the editor's own placeholder would sit; letting
       // Send silently accept it reads to the user as "I clicked Send on an
-      // empty box and it ran something I never typed" (recvqaj7eKpxH6). The
-      // dedicated "next step" toolbox cards remain the real way to act on a
-      // suggested prompt — those explicitly type it into the composer via
-      // applyDesignToolboxAction before the user ever hits Send.
+      // empty box and it ran something I never typed" (recvqaj7eKpxH6).
       if (!prompt && staged.length === 0 && nextCommentAttachments.length === 0 && !contextMeta) return;
       notifyCompletionFeedbackGesture();
       sendComposedTurn(prompt, staged, nextCommentAttachments, contextMeta);
@@ -3146,78 +2884,15 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         onDragLeave={() => setDragActive(false)}
         onDrop={composerInputDisabled ? undefined : handleDrop}
       >
-        {designToolboxOpen ? (
-          <div className="composer-toolbox-standalone">
-            {/* Click-catcher backdrop. A <div> (not a <button>) so it never
-                inherits the app's global button:hover fill, which otherwise
-                painted the whole screen when the cursor crossed it. */}
-            <div
-              className="composer-toolbox-standalone-backdrop"
-              aria-hidden="true"
-              onClick={dismissStandalonePanels}
-            />
-            <div
-              className="plus-menu__popup composer-toolbox-standalone-popup"
-              role="menu"
-              onMouseEnter={cancelComposerPanelClose}
-              onMouseLeave={scheduleComposerPanelClose}
-            >
-              <DesignToolboxPanel
-                workspaceContext={workspaceContext}
-                actions={DESIGN_TOOLBOX_ACTIONS}
-                skills={skills}
-                plugins={pluginsForComposer}
-                mcpServers={enabledMcpServers}
-                mcpTemplates={mcpTemplates}
-                connectors={connectors}
-                projectFiles={projectFiles}
-                activeSkillIds={stagedSkills.map((skill) => skill.id)}
-                activePluginId={activeAppliedPlugin?.pluginId ?? pinnedPluginId ?? null}
-                activeMcpServerIds={stagedMcpServers.map((server) => server.id)}
-                activeConnectorIds={stagedConnectors.map((connector) => connector.id)}
-                activeFilePaths={staged.map((item) => item.path)}
-                onOpened={() => trackDesignToolbox({ element: 'design_toolbox_open' })}
-                onPickAction={(action) => {
-                  trackDesignToolbox({
-                    element: 'design_toolbox_action',
-                    toolbox_action_id: action.id,
-                  });
-                  applyDesignToolboxAction(action);
-                  setDesignToolboxOpen(false);
-                }}
-                onPickSkill={(skill) => {
-                  trackDesignToolbox({
-                    element: 'design_toolbox_resource',
-                    resource_kind: 'skill',
-                    resource_id: skill.id,
-                  });
-                  applyDesignToolboxSkill(skill);
-                  setDesignToolboxOpen(false);
-                }}
-                onPickResource={(resource) => {
-                  trackDesignToolbox({
-                    element: 'design_toolbox_resource',
-                    ...designToolboxResourceTracking(resource),
-                  });
-                  applyDesignToolboxResource(resource);
-                  setDesignToolboxOpen(false);
-                }}
-              />
-            </div>
-          </div>
-        ) : null}
-        {/* Standalone plugins popover — the 插件 quick pill's surface, now
-            that the "+" menu no longer carries a plugins row. Same anchor
-            and backdrop pattern as the toolbox popover above. */}
         {pluginsPanelOpen ? (
-          <div className="composer-toolbox-standalone">
+          <div className="composer-panel-standalone">
             <div
-              className="composer-toolbox-standalone-backdrop"
+              className="composer-panel-standalone-backdrop"
               aria-hidden="true"
               onClick={dismissStandalonePanels}
             />
             <div
-              className="plus-menu__popup composer-toolbox-standalone-popup composer-plugins-standalone-popup"
+              className="plus-menu__popup composer-panel-standalone-popup composer-plugins-standalone-popup"
               role="menu"
               onMouseEnter={cancelComposerPanelClose}
               onMouseLeave={scheduleComposerPanelClose}
@@ -3431,8 +3106,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 setComposerEngaged(true);
               }}
               onSubmenuOpen={(submenu) => {
-                // The toolbox flyout tracks its own open (design_toolbox_open).
-                if (submenu === 'toolbox') return;
                 trackComposerBar({
                   element: 'plus_submenu_open',
                   resource_kind: PLUS_SUBMENU_RESOURCE_KIND[submenu],
@@ -4391,319 +4064,6 @@ function ToolsMcpPanel({
   );
 }
 
-function DesignToolboxPanel({
-  actions,
-  skills,
-  plugins,
-  mcpServers,
-  mcpTemplates,
-  connectors,
-  projectFiles,
-  activeSkillIds,
-  activePluginId,
-  activeMcpServerIds,
-  activeConnectorIds,
-  activeFilePaths,
-  onPickAction,
-  onPickSkill,
-  onPickResource,
-  onOpened,
-  workspaceContext,
-}: {
-  actions: DesignToolboxAction[];
-  skills: SkillSummary[];
-  plugins: InstalledPluginRecord[];
-  mcpServers: McpServerConfig[];
-  mcpTemplates: McpTemplate[];
-  connectors: ConnectorDetail[];
-  projectFiles: ProjectFile[];
-  activeSkillIds: string[];
-  activePluginId: string | null;
-  activeMcpServerIds: string[];
-  activeConnectorIds: string[];
-  activeFilePaths: string[];
-  onPickAction: (action: DesignToolboxAction) => void;
-  onPickSkill: (skill: SkillSummary) => void;
-  onPickResource: (resource: DesignToolboxResource) => void;
-  onOpened?: () => void;
-  workspaceContext: WorkspaceCollabContext | null;
-}) {
-  const { locale, t } = useI18n();
-  const [query, setQuery] = useState('');
-  // Fire once when the toolbox panel mounts (i.e. the user opened it).
-  useEffect(() => {
-    onOpened?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const activeSkillSet = useMemo(() => new Set(activeSkillIds), [activeSkillIds]);
-  const activeMcpServerSet = useMemo(() => new Set(activeMcpServerIds), [activeMcpServerIds]);
-  const activeConnectorSet = useMemo(() => new Set(activeConnectorIds), [activeConnectorIds]);
-  const activeFileSet = useMemo(() => new Set(activeFilePaths), [activeFilePaths]);
-  const resources = useMemo(
-    () =>
-      buildDesignToolboxResources({
-        skills,
-        plugins,
-        mcpServers,
-        mcpTemplates,
-        connectors,
-        projectFiles,
-        locale,
-        t,
-      }),
-    [connectors, locale, mcpServers, mcpTemplates, plugins, projectFiles, skills, t],
-  );
-  const visibleActions = useMemo(
-    () =>
-      actions.filter((action) => {
-        const skill = findDesignToolboxSkill(action, skills);
-        return designToolboxActionMatchesQuery(
-          action,
-          query,
-          skill,
-          t,
-          skill ? [localizeSkillName(locale, skill), localizeSkillDescription(locale, skill)] : [],
-        );
-      }),
-    [actions, query, skills, locale, t],
-  );
-  const visibleResources = useMemo(
-    () => {
-      const source = query
-        ? resources.filter((resource) => designToolboxResourceMatchesQuery(resource, query))
-        : designToolboxDefaultResources(actions, resources);
-      return source.slice(0, query ? 14 : 8);
-    },
-    [actions, query, resources],
-  );
-
-  // One shared hover-detail panel for the whole list — swapping a single
-  // portaled panel as the cursor sweeps rows, instead of one panel per row
-  // (which ghosted: the close delay left several stacked on screen at once).
-  const [toolboxDetail, setToolboxDetail] = useState<{
-    key: string;
-    left: number;
-    top: number;
-    node: ReactNode;
-  } | null>(null);
-  const detailCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  function cancelDetailClose() {
-    if (detailCloseTimer.current) {
-      clearTimeout(detailCloseTimer.current);
-      detailCloseTimer.current = null;
-    }
-  }
-  function showToolboxDetail(key: string, rect: DOMRect, node: ReactNode) {
-    cancelDetailClose();
-    // Plugin rows render a tall visual preview; the helper clamps both axes
-    // into the viewport so the fixed panel never lands off-screen on a
-    // narrow pane (see computeToolboxDetailPosition).
-    const { left, top } = computeToolboxDetailPosition(
-      rect,
-      { width: window.innerWidth, height: window.innerHeight },
-      { detailWidth: 264, gap: 8, margin: 8, estimatedHeight: 340 },
-    );
-    setToolboxDetail({ key, left, top, node });
-  }
-  function scheduleToolboxDetailClose(key: string) {
-    cancelDetailClose();
-    detailCloseTimer.current = setTimeout(() => {
-      setToolboxDetail((cur) => (cur?.key === key ? null : cur));
-      detailCloseTimer.current = null;
-    }, 160);
-  }
-  useEffect(() => () => cancelDetailClose(), []);
-
-  return (
-    <>
-      <div className="composer-design-toolbox-head">
-        <div className="composer-design-toolbox-title">
-          <Icon name="lightbulb" size={14} />
-          <span>{t('chat.designToolbox.title')}</span>
-        </div>
-      </div>
-      <div className="plus-menu__search">
-        <Icon name="search" size={14} />
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.currentTarget.value)}
-          placeholder={t('chat.designToolbox.searchPlaceholder')}
-          aria-label={t('chat.designToolbox.searchAria')}
-        />
-      </div>
-      {visibleActions.length > 0 || visibleResources.length > 0 ? (
-        <div className="plus-menu__list">
-          {visibleActions.length > 0 ? (
-            <div className="plus-menu__section-label">
-              {t('chat.designToolbox.followupSection')}
-            </div>
-          ) : null}
-          {visibleActions.map((action) => {
-            const skill = findDesignToolboxSkill(action, skills);
-            const actionTitle = designToolboxActionTitle(action, t);
-            const actionDescription = designToolboxActionDescription(action, t);
-            const skillName = skill ? localizeSkillName(locale, skill) : null;
-            return (
-              <ToolboxItemRow
-                key={action.id}
-                detailKey={action.id}
-                icon={action.icon}
-                name={actionTitle}
-                onHover={showToolboxDetail}
-                onLeave={scheduleToolboxDetailClose}
-                onPick={() => onPickAction(action)}
-                detail={
-                  <>
-                    <div className="plus-menu__detail-title">{actionTitle}</div>
-                    {actionDescription ? (
-                      <div className="plus-menu__detail-desc">{actionDescription}</div>
-                    ) : null}
-                    {skillName ? (
-                      <div className="plus-menu__detail-skill">@{skillName}</div>
-                    ) : null}
-                    <div className="plus-menu__detail-badge">
-                      {designToolboxActionBadge(action, t)}
-                    </div>
-                  </>
-                }
-              />
-            );
-          })}
-          {visibleResources.length > 0 ? (
-            <div className="plus-menu__section-label">
-              {t('chat.designToolbox.resourcesSection')}
-            </div>
-          ) : null}
-          {visibleResources.map((resource) => {
-            const active = designToolboxResourceIsActive(resource, {
-              skillIds: activeSkillSet,
-              pluginId: activePluginId,
-              mcpServerIds: activeMcpServerSet,
-              connectorIds: activeConnectorSet,
-              filePaths: activeFileSet,
-            });
-            return (
-              <ToolboxItemRow
-                key={resource.key}
-                detailKey={resource.key}
-                icon={resource.icon}
-                name={resource.title}
-                active={active}
-                onHover={showToolboxDetail}
-                onLeave={scheduleToolboxDetailClose}
-                onPick={() => {
-                  if (resource.kind === 'skill') {
-                    onPickSkill(resource.skill);
-                  } else {
-                    onPickResource(resource);
-                  }
-                }}
-                detail={
-                  // Plugin rows reuse the rich visual preview (poster /
-                  // sandboxed example iframe + meta); every other kind keeps
-                  // the compact text detail since it has no preview asset.
-                  resource.kind === 'plugin' ? (
-                    <ComposerPluginPreview
-                      record={resource.plugin}
-                      locale={locale}
-                      workspaceContext={workspaceContext}
-                    />
-                  ) : (
-                    <>
-                      <div className="plus-menu__detail-title">{resource.title}</div>
-                      {resource.subtitle ? (
-                        <div className="plus-menu__detail-desc">{resource.subtitle}</div>
-                      ) : null}
-                      <div className="plus-menu__detail-skill">
-                        {designToolboxResourceKindLabel(resource.kind, t)}
-                      </div>
-                      <div className="plus-menu__detail-badge">
-                        {active ? t('chat.designToolbox.selected') : resource.badge}
-                      </div>
-                    </>
-                  )
-                }
-              />
-            );
-          })}
-        </div>
-      ) : (
-        <div className="plus-menu__empty">
-          {t('chat.designToolbox.noResources', { query })}
-        </div>
-      )}
-      {toolboxDetail
-        ? createPortal(
-            <div
-              className="plus-menu__detail"
-              style={{ left: toolboxDetail.left, top: toolboxDetail.top }}
-              onMouseEnter={cancelDetailClose}
-              onMouseLeave={() => scheduleToolboxDetailClose(toolboxDetail.key)}
-            >
-              {toolboxDetail.node}
-            </div>,
-            document.body,
-          )
-        : null}
-    </>
-  );
-}
-
-// A single toolbox row, styled like the Connectors/Plugins submenu rows
-// (single line: icon + name). Clicking applies the entry; hovering shows a
-// third-level detail panel (title / description / @skill / badge). The detail
-// panel is PORTALED to <body> because the parent flyout uses `overflow-y: auto`
-// (height-capped scroll) which would otherwise clip a nested panel.
-// The hover detail panel is owned by the PARENT
-// (DesignToolboxPanel) as ONE shared panel — not per-row — so sweeping across
-// rows swaps the single panel in place instead of stacking several portaled
-// panels that briefly coexist (the close delay would otherwise leave 2-4 of
-// them on screen at once, reading as ghosting). The row just reports hover
-// enter/leave with its rect + detail node.
-function ToolboxItemRow({
-  icon,
-  name,
-  active,
-  detailKey,
-  detail,
-  onHover,
-  onLeave,
-  onPick,
-}: {
-  icon: IconName;
-  name: string;
-  active?: boolean;
-  detailKey: string;
-  detail: ReactNode;
-  onHover: (key: string, rect: DOMRect, detail: ReactNode) => void;
-  onLeave: (key: string) => void;
-  onPick: () => void;
-}) {
-  const rowRef = useRef<HTMLDivElement | null>(null);
-  return (
-    <div
-      ref={rowRef}
-      className="plus-menu__subitem"
-      onMouseEnter={() => {
-        const r = rowRef.current?.getBoundingClientRect();
-        if (r) onHover(detailKey, r, detail);
-      }}
-      onMouseLeave={() => onLeave(detailKey)}
-    >
-      <button
-        type="button"
-        role="menuitem"
-        className={`plus-menu__item${active ? ' is-active' : ''}`}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={onPick}
-      >
-        <Icon name={icon} size={14} className="plus-menu__item-icon" />
-        <span>{name}</span>
-      </button>
-    </div>
-  );
-}
-
 function ToolsSkillsPanel({
   skills,
   currentSkillId,
@@ -4793,636 +4153,6 @@ function pluginMatchesQuery(plugin: InstalledPluginRecord, query: string): boole
     .includes(q);
 }
 
-
-function buildDesignToolboxResources({
-  skills,
-  plugins,
-  mcpServers,
-  mcpTemplates,
-  connectors,
-  projectFiles,
-  locale,
-  t,
-}: DesignToolboxResourceIndex & { locale: Locale; t: TranslateFn }): DesignToolboxResource[] {
-  const resources: DesignToolboxResource[] = [];
-
-  for (const skill of skills) {
-    const title = localizeSkillName(locale, skill);
-    const subtitle = localizeSkillDescription(locale, skill);
-    resources.push({
-      key: `skill:${skill.id}`,
-      kind: 'skill',
-      id: skill.id,
-      title,
-      subtitle,
-      badge: designToolboxSkillBadge(skill, t),
-      icon: designToolboxSkillIcon(skill),
-      searchText: [
-        'skill',
-        skill.id,
-        skill.name,
-        title,
-        subtitle,
-        skill.mode,
-        skill.surface ?? '',
-        skill.category ?? '',
-        ...skill.triggers,
-      ].join(' '),
-      skill,
-    });
-  }
-
-  for (const plugin of plugins) {
-    const subtitle = localizePluginDescription(locale, plugin) || plugin.id;
-    resources.push({
-      key: `plugin:${plugin.id}`,
-      kind: 'plugin',
-      id: plugin.id,
-      title: localizePluginTitle(locale, plugin),
-      subtitle,
-      badge: plugin.manifest?.od?.kind ?? 'plugin',
-      icon: 'sparkles',
-      searchText: [
-        'plugin',
-        plugin.id,
-        plugin.title,
-        plugin.sourceKind,
-        plugin.source,
-        subtitle,
-        ...(plugin.manifest?.tags ?? []),
-        plugin.manifest?.od?.kind ?? '',
-        plugin.manifest?.od?.scenario ?? '',
-        plugin.manifest?.od?.mode ?? '',
-      ].join(' '),
-      plugin,
-    });
-  }
-
-  for (const server of mcpServers) {
-    const title = server.label || server.id;
-    const subtitle = server.command || server.url || server.transport;
-    resources.push({
-      key: `mcp:${server.id}`,
-      kind: 'mcp',
-      id: server.id,
-      title,
-      subtitle,
-      badge: 'MCP',
-      icon: 'link',
-      searchText: [
-        'mcp',
-        server.id,
-        title,
-        subtitle,
-        server.transport,
-        server.templateId ?? '',
-      ].join(' '),
-      server,
-    });
-  }
-
-  for (const template of mcpTemplates) {
-    resources.push({
-      key: `mcp-template:${template.id}`,
-      kind: 'mcp-template',
-      id: template.id,
-      title: template.label,
-      subtitle: template.description,
-      badge: template.category,
-      icon: 'plus',
-      searchText: [
-        'mcp template',
-        template.id,
-        template.label,
-        template.description,
-        template.transport,
-        template.category,
-        template.homepage ?? '',
-        template.example ?? '',
-      ].join(' '),
-      template,
-    });
-  }
-
-  for (const connector of connectors) {
-    const toolCount = connector.toolCount ?? connector.tools.length;
-    resources.push({
-      key: `connector:${connector.id}`,
-      kind: 'connector',
-      id: connector.id,
-      title: connector.name,
-      subtitle: [
-        connector.description ?? connector.provider,
-        toolCount > 0 ? `${toolCount} tools` : null,
-        connector.accountLabel ?? null,
-      ].filter(Boolean).join(' · '),
-      badge: connector.category || 'connector',
-      icon: 'link',
-      searchText: [
-        'connector',
-        connector.id,
-        connector.name,
-        connector.provider,
-        connector.category,
-        connector.description ?? '',
-        connector.accountLabel ?? '',
-        ...(connector.featuredToolNames ?? []),
-        ...(connector.allowedToolNames ?? []),
-        ...connector.tools.slice(0, 20).flatMap((tool) => [tool.name, tool.title, tool.description ?? '']),
-      ].join(' '),
-      connector,
-    });
-  }
-
-  const seenFiles = new Set<string>();
-  for (const file of projectFiles) {
-    if (file.type === 'dir') continue;
-    const path = file.path ?? file.name;
-    if (!path || seenFiles.has(path)) continue;
-    seenFiles.add(path);
-    resources.push({
-      key: `file:${path}`,
-      kind: 'file',
-      id: path,
-      title: path,
-      subtitle: [file.kind, file.mime, file.artifactKind ?? ''].filter(Boolean).join(' · '),
-      badge: file.artifactKind ?? file.kind,
-      icon: looksLikeImage(path) ? 'image' : 'file',
-      searchText: [
-        'file',
-        'design file',
-        path,
-        file.name,
-        file.kind,
-        file.mime,
-        file.artifactKind ?? '',
-      ].join(' '),
-      file,
-    });
-  }
-
-  return resources;
-}
-
-function designToolboxResourceMatchesQuery(
-  resource: DesignToolboxResource,
-  query: string,
-): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  return resource.searchText.toLowerCase().includes(q);
-}
-
-function designToolboxDefaultResources(
-  actions: DesignToolboxAction[],
-  resources: DesignToolboxResource[],
-): DesignToolboxResource[] {
-  const out: DesignToolboxResource[] = [];
-  const seen = new Set<string>();
-  function add(resource: DesignToolboxResource | null | undefined) {
-    if (!resource || seen.has(resource.key)) return;
-    seen.add(resource.key);
-    out.push(resource);
-  }
-  function addByKindId(kind: DesignToolboxResourceKind, id: string) {
-    add(resources.find((resource) => resource.kind === kind && resource.id === id));
-  }
-
-  addByKindId('skill', 'creative-director');
-  for (const action of actions) {
-    const skill = resources.find((resource) =>
-      resource.kind === 'skill'
-      && action.preferredSkillIds.some((id) => resource.skill.id === id || resource.skill.name === id),
-    );
-    add(skill);
-  }
-  for (const term of ['design', 'image', 'video', 'motion', 'figma']) {
-    for (const resource of resources) {
-      if (out.length >= 8) return out;
-      if (resource.kind !== 'skill' && designToolboxResourceMatchesQuery(resource, term)) {
-        add(resource);
-      }
-    }
-  }
-  return out;
-}
-
-function designToolboxResourceKindLabel(
-  kind: DesignToolboxResourceKind,
-  t: TranslateFn,
-): string {
-  switch (kind) {
-    case 'skill':
-      return t('chat.designToolbox.kind.skill');
-    case 'plugin':
-      return t('chat.designToolbox.kind.plugin');
-    case 'mcp':
-      return t('chat.designToolbox.kind.mcp');
-    case 'mcp-template':
-      return t('chat.designToolbox.kind.mcpTemplate');
-    case 'connector':
-      return t('chat.designToolbox.kind.connector');
-    case 'file':
-      return t('chat.designToolbox.kind.designFile');
-  }
-}
-
-function designToolboxResourceIsActive(
-  resource: DesignToolboxResource,
-  active: {
-    skillIds: Set<string>;
-    pluginId: string | null;
-    mcpServerIds: Set<string>;
-    connectorIds: Set<string>;
-    filePaths: Set<string>;
-  },
-): boolean {
-  switch (resource.kind) {
-    case 'skill':
-      return active.skillIds.has(resource.skill.id);
-    case 'plugin':
-      return active.pluginId === resource.plugin.id;
-    case 'mcp':
-      return active.mcpServerIds.has(resource.server.id);
-    case 'connector':
-      return active.connectorIds.has(resource.connector.id);
-    case 'file':
-      return active.filePaths.has(resource.file.path ?? resource.file.name);
-    case 'mcp-template':
-      return false;
-  }
-}
-
-
-function isDesignToolboxSkill(skill: SkillSummary): boolean {
-  const category = skill.category ?? '';
-  if (
-    [
-      'animation-motion',
-      'creative-direction',
-      'image-generation',
-      'video-generation',
-      'web-artifacts',
-    ].includes(category)
-  ) {
-    return true;
-  }
-  return [
-    'animation',
-    'motion',
-    'gsap',
-    'polish',
-    'critique',
-    'taste',
-    'anti slop',
-    'anti ai',
-    'image',
-    'asset',
-    'reference',
-    'icon',
-    'logo',
-    'chart',
-    'diagram',
-    'echarts',
-    'three',
-    'spline',
-    'rive',
-    'lottie',
-    'mapbox',
-    'deck.gl',
-    'video',
-    'frontend',
-    'beautify',
-  ].some((term) => skillMatchesQuery(skill, term));
-}
-
-function designToolboxDefaultSkills(
-  actions: DesignToolboxAction[],
-  skills: SkillSummary[],
-): SkillSummary[] {
-  const out: SkillSummary[] = [];
-  const seen = new Set<string>();
-  function add(skill: SkillSummary | null | undefined) {
-    if (!skill || seen.has(skill.id)) return;
-    seen.add(skill.id);
-    out.push(skill);
-  }
-  for (const action of actions) {
-    add(findDesignToolboxSkill(action, skills));
-  }
-  for (const action of actions) {
-    for (const id of action.preferredSkillIds) {
-      add(skills.find((skill) => skill.id === id || skill.name === id));
-    }
-  }
-  return out;
-}
-
-function designToolboxSkillBadge(skill: SkillSummary, t: TranslateFn): string {
-  if (skill.mode === 'video' || skill.category === 'video-generation') return t('chat.designToolbox.badge.video');
-  if (skill.mode === 'image' || skill.category === 'image-generation') return t('chat.designToolbox.badge.image');
-  if (skill.category === 'animation-motion') return t('chat.designToolbox.badge.motion');
-  if (skill.category === 'creative-direction') return t('chat.designToolbox.badge.polish');
-  return skill.mode;
-}
-
-function designToolboxSkillIcon(skill: SkillSummary): IconName {
-  if (skill.mode === 'video' || skill.category === 'video-generation') return 'play';
-  if (skill.mode === 'image' || skill.category === 'image-generation') return 'image';
-  if (skill.category === 'animation-motion') return 'sliders';
-  if (skill.category === 'creative-direction') return 'sparkles';
-  return 'file';
-}
-
-function designToolboxContextLine(
-  workspaceItem: WorkspaceContextItem | null,
-  t: TranslateFn,
-): string {
-  if (!workspaceItem) {
-    return t('chat.designToolbox.prompt.contextGeneric');
-  }
-  const label = workspaceItem.label || workspaceItem.path || workspaceItem.title || workspaceItem.id;
-  return t('chat.designToolbox.prompt.contextSpecific', {
-    kind: designToolboxWorkspaceKindLabel(workspaceItem.kind, t),
-    label,
-  });
-}
-
-function designToolboxDraftLine(activeDraft: string, t: TranslateFn): string {
-  const trimmed = activeDraft.trim();
-  if (!trimmed) return '';
-  return t('chat.designToolbox.prompt.preserveDraft', { draft: trimmed });
-}
-
-function designToolboxWorkspaceKindLabel(
-  kind: WorkspaceContextItem['kind'],
-  t: TranslateFn,
-): string {
-  switch (kind) {
-    case 'browser':
-      return t('chat.designToolbox.context.browser');
-    case 'design-files':
-      return t('chat.designToolbox.context.designFiles');
-    case 'design-system':
-      return t('chat.designToolbox.context.designSystem');
-    case 'folder':
-    case 'project':
-    case 'local-code':
-      return t('chat.designToolbox.context.folder');
-    case 'terminal':
-      return t('chat.designToolbox.context.terminal');
-    case 'side-chat':
-      return t('chat.designToolbox.context.sideChat');
-    case 'live-artifact':
-      return t('chat.designToolbox.context.liveArtifact');
-    case 'file':
-    default:
-      return t('chat.designToolbox.context.file');
-  }
-}
-
-function designToolboxActionPrompt({
-  action,
-  skill,
-  workspaceItem,
-  activeDraft,
-  resourceIndex,
-  t,
-}: {
-  action: DesignToolboxAction;
-  skill: SkillSummary | null;
-  workspaceItem: WorkspaceContextItem | null;
-  activeDraft: string;
-  resourceIndex: DesignToolboxResourceIndex;
-  t: TranslateFn;
-}): string {
-  const skillLine = skill
-    ? t('chat.designToolbox.prompt.selectedSkill', { skill: skill.name })
-    : t('chat.designToolbox.prompt.noSkill');
-  const resourceLines = designToolboxResourceIndexLines(resourceIndex, t);
-  const draftLine = designToolboxDraftLine(activeDraft, t);
-  const base = [
-    designToolboxContextLine(workspaceItem, t),
-    skillLine,
-    ...resourceLines,
-    draftLine,
-  ].filter(Boolean);
-
-  switch (action.id) {
-    case 'auto-match':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.autoMatchIntro'),
-        t('chat.designToolbox.prompt.autoMatchStep1'),
-        t('chat.designToolbox.prompt.autoMatchStep2'),
-        t('chat.designToolbox.prompt.autoMatchStep3'),
-        t('chat.designToolbox.prompt.autoMatchStep4'),
-      ].join('\n');
-    case 'asset-search':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.assetSearch'),
-      ].join('\n');
-    case 'icon-workflow':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.iconWorkflow'),
-      ].join('\n');
-    case 'image-replace':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.imageReplace'),
-      ].join('\n');
-    case 'reference-extract':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.referenceExtract'),
-      ].join('\n');
-    case 'motion':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.motion'),
-      ].join('\n');
-    case 'motion-polish':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.motionPolish'),
-      ].join('\n');
-    case 'transition-motion':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.transitionMotion'),
-      ].join('\n');
-    case 'plan-outline':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.planOutline'),
-      ].join('\n');
-    case 'threejs-scene':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.threejsScene'),
-      ].join('\n');
-    case 'anti-ai-polish':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.antiAiPolish'),
-      ].join('\n');
-    case 'visual-polish':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.visualPolish'),
-      ].join('\n');
-    case 'image-gen':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.imageGen'),
-      ].join('\n');
-    case 'chart-gen':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.chartGen'),
-      ].join('\n');
-    case 'logo-gen':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.logoGen'),
-      ].join('\n');
-    case 'video-gen':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.videoGen'),
-      ].join('\n');
-  }
-
-  return [
-    ...base,
-    t('chat.designToolbox.prompt.autoMatchIntro'),
-  ].join('\n');
-}
-
-function designToolboxSkillPrompt({
-  skill,
-  workspaceItem,
-  activeDraft,
-  resourceIndex,
-  t,
-}: {
-  skill: SkillSummary;
-  workspaceItem: WorkspaceContextItem | null;
-  activeDraft: string;
-  resourceIndex: DesignToolboxResourceIndex;
-  t: TranslateFn;
-}): string {
-  return [
-    designToolboxContextLine(workspaceItem, t),
-    t('chat.designToolbox.prompt.useSkill', { skill: skill.name }),
-    ...designToolboxResourceIndexLines(resourceIndex, t),
-    designToolboxDraftLine(activeDraft, t),
-    t('chat.designToolbox.prompt.skillInstruction'),
-  ].filter(Boolean).join('\n');
-}
-
-function designToolboxResourcePrompt({
-  resource,
-  workspaceItem,
-  activeDraft,
-  resourceIndex,
-  t,
-}: {
-  resource: Exclude<DesignToolboxResource, { kind: 'skill' }>;
-  workspaceItem: WorkspaceContextItem | null;
-  activeDraft: string;
-  resourceIndex: DesignToolboxResourceIndex;
-  t: TranslateFn;
-}): string {
-  const base = [
-    designToolboxContextLine(workspaceItem, t),
-    t('chat.designToolbox.prompt.selectedResource', {
-      kind: designToolboxResourceKindLabel(resource.kind, t),
-      title: resource.title,
-      id: resource.id,
-    }),
-    resource.subtitle ? t('chat.designToolbox.prompt.resourceDescription', { description: resource.subtitle }) : '',
-    ...designToolboxResourceIndexLines(resourceIndex, t),
-    designToolboxDraftLine(activeDraft, t),
-  ].filter(Boolean);
-
-  switch (resource.kind) {
-    case 'plugin':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.pluginResource'),
-      ].join('\n');
-    case 'mcp':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.mcpResource'),
-      ].join('\n');
-    case 'mcp-template':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.mcpTemplateResource'),
-      ].join('\n');
-    case 'connector':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.connectorResource'),
-      ].join('\n');
-    case 'file':
-      return [
-        ...base,
-        t('chat.designToolbox.prompt.fileResource'),
-      ].join('\n');
-  }
-}
-
-function designToolboxResourceIndexLines(
-  index: DesignToolboxResourceIndex,
-  t: TranslateFn,
-): string[] {
-  const files = index.projectFiles
-    .filter((file) => file.type !== 'dir')
-    .map((file) => file.path ?? file.name);
-  return [
-    t('chat.designToolbox.prompt.resourceIndex', {
-      skills: index.skills.length,
-      plugins: index.plugins.length,
-      mcpEnabled: index.mcpServers.length,
-      mcpTemplates: index.mcpTemplates.length,
-      connectors: index.connectors.length,
-      files: files.length,
-    }),
-    designToolboxCompactLine(t('chat.designToolbox.prompt.searchableSkills'), index.skills.map((skill) => skill.name), 60, t),
-    designToolboxCompactLine(t('chat.designToolbox.prompt.searchablePlugins'), index.plugins.map((plugin) => plugin.title), 40, t),
-    designToolboxCompactLine(t('chat.designToolbox.prompt.availableMcp'), [
-      ...index.mcpServers.map((server) => server.label || server.id),
-      ...index.mcpTemplates.map((template) => t('chat.designToolbox.prompt.mcpTemplateName', { name: template.label })),
-    ], 40, t),
-    designToolboxCompactLine(t('chat.designToolbox.prompt.connectedConnectors'), index.connectors.map((connector) => connector.name), 30, t),
-    designToolboxCompactLine(t('chat.designToolbox.prompt.referenceDesignFiles'), files, 40, t),
-    t('chat.designToolbox.prompt.processRule'),
-  ].filter(Boolean);
-}
-
-function designToolboxCompactLine(
-  label: string,
-  values: string[],
-  limit: number,
-  t: TranslateFn,
-): string {
-  const clean = Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
-  if (clean.length === 0) return '';
-  const shown = clean.slice(0, limit);
-  const suffix = clean.length > shown.length
-    ? t('chat.designToolbox.prompt.moreSuffix', { count: clean.length - shown.length })
-    : '';
-  return t('chat.designToolbox.prompt.compactLine', {
-    label,
-    values: shown.join(', '),
-    suffix,
-  });
-}
 
 function skillMentionRank(skill: SkillSummary, query: string): number {
   const q = query.trim().toLowerCase();

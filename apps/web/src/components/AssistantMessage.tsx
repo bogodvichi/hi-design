@@ -42,24 +42,21 @@ import {
 import { questionsFormTrackingId } from "@open-design/contracts/analytics";
 import {
   formOptionLabelForValue,
-  hasUnterminatedQuestionForm,
   splitOnQuestionForms,
   stripTrailingOpenQuestionForm,
   type QuestionForm,
 } from "../artifacts/question-form";
 import {
-  hasOdCard,
   latestFileWriteFailed,
   latestToolPermissionDenied,
   splitOnOdCards,
   stripTrailingOpenOdCard,
   type OdCard,
-  type OdCardBrandBrowserAssist,
   type RunContextSelection,
   type ToolLoopWarning,
   type WorkspaceContextItem,
 } from "@open-design/contracts";
-import { OdCardView, type BrandBrowserAssistConfirm } from "./OdCard";
+import { OdCardView } from "./OdCard";
 import {
   normalizeVisualStyleQuestionValue,
   parseSubmittedAnswers,
@@ -73,7 +70,6 @@ import {
 } from "../runtime/visual-style-catalog";
 import { splitStreamingArtifact, stripArtifact, stripRecoveredHtmlFallbackForDisplay } from "../artifacts/strip";
 import { stripInternalControlMarkers } from "../artifacts/internal-markers";
-import { BRAND_BROWSER_TAB_ID } from "../runtime/brand-browser-bridge";
 import {
   getPluginFolderCandidates,
   type PluginFolderCandidate,
@@ -81,8 +77,6 @@ import {
 import type { PluginFolderAgentAction } from "./design-files/pluginFolderActions";
 import { Icon, type IconName } from "./Icon";
 import { UserActionCard } from "./UserActionCard";
-import { NextStepActions, type NextStepActionsVariant } from "./NextStepActions";
-import type { DesignToolboxActionId } from "../runtime/design-toolbox";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { FeedbackDialog } from "./feedback/FeedbackDialog";
 import { notifyToast } from "./toast-context";
@@ -111,7 +105,6 @@ import type {
   ChatMessageFeedbackReasonCode,
   ProjectFile,
   ProjectMetadata,
-  SkillSummary,
 } from "../types";
 
 type TranslateFn = (
@@ -150,47 +143,6 @@ function buildActionNotice(message: string, url?: string): ActionNotice {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function isBrandExtractionNextStepVariant(variant: NextStepActionsVariant): boolean {
-  return (
-    variant === 'brand-extraction' ||
-    variant === 'brand-extraction-incomplete' ||
-    variant === 'brand-programmatic-incomplete'
-  );
-}
-
-function textNeedsBrandBrowserAssistFallback(content: string): boolean {
-  if (!content.trim() || hasOdCard(content)) return false;
-  return (
-    /browser assist card|browser assist/i.test(content) ||
-    /浏览器辅助卡片|瀏覽器輔助卡片/.test(content) ||
-    /More\s*>\s*Download Page/i.test(content) ||
-    /More\s*>\s*(下载页面|下載頁面)/.test(content)
-  );
-}
-
-function buildBrandBrowserAssistFallbackCard({
-  content,
-  metadata,
-  nextStepVariant,
-}: {
-  content: string;
-  metadata?: ProjectMetadata;
-  nextStepVariant: NextStepActionsVariant;
-}): OdCardBrandBrowserAssist | null {
-  if (!isBrandExtractionNextStepVariant(nextStepVariant)) return null;
-  if (!textNeedsBrandBrowserAssistFallback(content)) return null;
-  const brandId = metadata?.brandId?.trim();
-  if (!brandId) return null;
-  const url = metadata?.brandSourceUrl?.trim();
-  return {
-    kind: 'brand-browser-assist',
-    brandId,
-    browserTabId: BRAND_BROWSER_TAB_ID,
-    ...(url ? { url } : {}),
-    reason: 'Browser',
-  };
 }
 
 function ActionNoticeView({ notice }: { notice: ActionNotice | null }) {
@@ -373,21 +325,12 @@ interface Props {
   projectResolvedDir?: string | null;
   onRequestOpenFile?: (name: string) => void;
   onRequestOpenPreview?: (url: string) => void;
-  // Client-side action for a <od-card type="brand-browser-assist"> button: open
-  // or focus the Browser tab so the user can clear verification. Excluded from
-  // the memo comparison (routed through ChatPane's stable callbacks ref).
-  onBrandBrowserAssistConfirm?: BrandBrowserAssistConfirm;
   onRequestPluginFolderAgentAction?: (
     relativePath: string,
     action: PluginFolderAgentAction,
   ) => Promise<{ message?: string; url?: string } | void> | { message?: string; url?: string } | void;
   activePluginActionPaths?: Set<string>;
   hiddenPluginActionPaths?: Set<string>;
-  // Click handler for the post-completion "Share to HiDesign" submission
-  // action. ProjectView wires this to handleSend with the bundled
-  // `od-share-to-community` trigger prompt.
-  onShareToOpenDesign?: () => void;
-  shareToOpenDesignBusy?: boolean;
   // ChatPane marks consecutive replies from the same assistant as continuations.
   showRole?: boolean;
   // True only for the most recent assistant message.
@@ -412,30 +355,7 @@ interface Props {
   onFeedback?: (change: ChatMessageFeedbackChange) => void;
   suppressDirectionForms?: boolean;
   hasDesignSystemContext?: boolean;
-  // "Next step" affordance handlers, surfaced under the latest settled
-  // assistant message. Omitting them hides the affordance entirely (e.g. in
-  // tests that don't wire chat send).
-  onArtifactShare?: (fileName: string) => void;
-  // Featured design-toolbox follow-up rows on the "next step" card. Seeding the
-  // composer with an action / opening the toolbox both route through the
-  // composer; see ChatPane's composer ref wiring.
-  onToolboxAction?: (id: DesignToolboxActionId) => void;
-  onNextStepPromptAction?: (prompt: string) => void;
-  onNextStepAiOptimize?: () => void;
-  nextStepAiOptimizeBusy?: boolean;
-  onNextStepContinueExtraction?: () => void;
-  nextStepContinueExtractionBusy?: boolean;
-  onNextStepContinueAiExtraction?: () => void;
-  nextStepContinueAiExtractionBusy?: boolean;
-  onNextStepCreateDesign?: () => void;
-  nextStepCreateDesignBusy?: boolean;
-  onNextStepCreateDesignSystem?: () => void;
-  nextStepCreateDesignSystemBusy?: boolean;
-  onPickSkill?: (skillId: string) => void;
-  onArtifactDownload?: (fileName: string) => void;
-  nextStepSkills?: SkillSummary[];
-  toolboxSkillNames?: Partial<Record<DesignToolboxActionId, string | null>>;
-  nextStepVariant?: NextStepActionsVariant;
+
 }
 
 // Props compared by reference to decide whether a memoized AssistantMessage can
@@ -470,20 +390,8 @@ const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
   'nextUserContent',
   'questionFormSubmitDisabled',
   'forking',
-  'shareToOpenDesignBusy',
   'suppressDirectionForms',
   'hasDesignSystemContext',
-  'nextStepAiOptimizeBusy',
-  'nextStepContinueExtractionBusy',
-  'nextStepContinueAiExtractionBusy',
-  'nextStepCreateDesignBusy',
-  'nextStepCreateDesignSystemBusy',
-  // Memoized + stable from ChatPane; compared so a late skill-list load
-  // refreshes the featured next-step rows' `@skill` hover detail and the
-  // More → Design toolbox global resources.
-  'toolboxSkillNames',
-  'nextStepSkills',
-  'nextStepVariant',
   // Live streaming tool input changes identity on every `tool_input_delta`.
   // ChatPane passes it only to the streaming row (undefined elsewhere), so
   // comparing it re-renders just that row as the card grows — without it the
@@ -530,12 +438,9 @@ function AssistantMessageImpl({
   projectResolvedDir,
   onRequestOpenFile,
   onRequestOpenPreview,
-  onBrandBrowserAssistConfirm,
   onRequestPluginFolderAgentAction,
   activePluginActionPaths = new Set(),
   hiddenPluginActionPaths = new Set(),
-  onShareToOpenDesign,
-  shareToOpenDesignBusy = false,
   showRole = true,
   isLast,
   errorCardOwnerId = null,
@@ -550,24 +455,6 @@ function AssistantMessageImpl({
   onFeedback,
   suppressDirectionForms = false,
   hasDesignSystemContext = false,
-  onArtifactShare,
-  onToolboxAction,
-  onNextStepPromptAction,
-  onNextStepAiOptimize,
-  nextStepAiOptimizeBusy,
-  onNextStepContinueExtraction,
-  nextStepContinueExtractionBusy,
-  onNextStepContinueAiExtraction,
-  nextStepContinueAiExtractionBusy,
-  onNextStepCreateDesign,
-  nextStepCreateDesignBusy,
-  onNextStepCreateDesignSystem,
-  nextStepCreateDesignSystemBusy,
-  onPickSkill,
-  onArtifactDownload,
-  nextStepSkills,
-  toolboxSkillNames,
-  nextStepVariant = 'default',
 }: Props) {
   const { t, locale } = useI18n();
   // A blocked strategy task is a sticky terminal verdict: the daemon rejects
@@ -672,25 +559,12 @@ function AssistantMessageImpl({
   );
   // The result section must contain artifacts, not inputs the agent merely
   // inspected. Read/delete history remains available in the execution record.
-  const turnArtifactOps = useMemo(
-    () => turnFileOps.filter((entry) => entry.ops.includes('write') || entry.ops.includes('edit')),
-    [turnFileOps],
-  );
-  // Same artifacts-not-inputs rule, applied to the #5517 summary source. Once
   // the daemon has attached an authoritative produced-file list, the result
   // card must describe that delivered set rather than every attempted tool
   // path. Failed attempts remain visible in the execution disclosure.
   const summaryArtifactOps = useMemo(
     () => summaryArtifactOpsForProducedFiles(fileOps, produced),
     [fileOps, produced],
-  );
-  // The single artifact the "next step" affordance anchors to: prefer the HTML
-  // produced by THIS turn; if the final turn emitted none (a summary / continue
-  // message) fall back to the most recently modified HTML in the project so
-  // Share / Download still target the deliverable the user just made.
-  const nextStepArtifactName = useMemo(
-    () => pickPreviewableArtifact(displayedProduced) ?? pickLatestPreviewableArtifact(projectFiles),
-    [displayedProduced, projectFiles],
   );
   const pluginActionFolders = useMemo(
     () =>
@@ -778,21 +652,6 @@ function AssistantMessageImpl({
   );
   const toolPermissionIncomplete =
     fileWriteIncomplete && latestToolPermissionDenied(events);
-  const isBrandBrowserAssistMessage =
-    isBrandExtractionNextStepVariant(nextStepVariant) &&
-    (message.content.includes('<od-card type="brand-browser-assist"') ||
-      textNeedsBrandBrowserAssistFallback(message.content));
-  const brandBrowserAssistFallbackCard = useMemo(
-    () =>
-      streaming
-        ? null
-        : buildBrandBrowserAssistFallbackCard({
-            content: message.content,
-            metadata: projectMetadata,
-            nextStepVariant,
-          }),
-    [message.content, nextStepVariant, projectMetadata, streaming],
-  );
   // A settled `completed` strategy verdict outranks a stale TodoWrite snapshot:
   // the deliverable was verified on disk, so the footer must not report the
   // turn as stopped with unfinished work (and must not withhold next steps).
@@ -806,7 +665,7 @@ function AssistantMessageImpl({
     (
       message.runStatus === "succeeded" ||
       (!message.runStatus && !!message.endedAt) ||
-      isBrandBrowserAssistMessage
+      message.content.includes('<od-card type="brand-browser-assist"')
     );
   const canFork = !streaming && !!onForkFromMessage;
   const copyMarkdown = message.content.trim().length > 0 ? message.content : undefined;
@@ -829,70 +688,6 @@ function AssistantMessageImpl({
     hasEmptyResponse ||
     !!copyMarkdown ||
     canFork;
-  const canShowOpenDesignSubmission = !!onShareToOpenDesign && showFeedback && runSucceeded;
-  const showOpenDesignSubmission =
-    canShowOpenDesignSubmission && (!!isLast || shareToOpenDesignBusy);
-  const effectiveNextStepVariant: NextStepActionsVariant =
-    nextStepVariant === 'brand-extraction' && (!runSucceeded || !nextStepArtifactName)
-      ? 'brand-programmatic-incomplete'
-      : nextStepVariant === 'default' && (!runSucceeded || !nextStepArtifactName)
-        ? 'project-incomplete'
-        : nextStepVariant;
-  const hasNextStepPrimary =
-    effectiveNextStepVariant === 'brand-extraction'
-      ? !!onNextStepAiOptimize || !!onNextStepCreateDesign || !!onNextStepContinueExtraction
-      : effectiveNextStepVariant === 'brand-extraction-incomplete' ||
-          effectiveNextStepVariant === 'brand-programmatic-incomplete'
-        ? !!onNextStepContinueExtraction || !!onNextStepContinueAiExtraction
-        : effectiveNextStepVariant === 'brand-ai-incomplete'
-          ? !!onNextStepContinueAiExtraction
-        : effectiveNextStepVariant === 'design-system'
-          ? !!onNextStepPromptAction
-          : effectiveNextStepVariant === 'project-incomplete'
-            ? !!onNextStepPromptAction ||
-              !!onToolboxAction ||
-              !!onNextStepCreateDesignSystem ||
-              (!!nextStepArtifactName && (!!onArtifactShare || !!onArtifactDownload))
-            : !!onToolboxAction ||
-              !!onNextStepCreateDesignSystem ||
-              (!!nextStepArtifactName && (!!onArtifactShare || !!onArtifactDownload));
-  // A clarification turn terminates its run while the emitted <question-form>
-  // is still waiting for the user inline. Until the immediate
-  // user reply submits that form's answers (skip-all submits through the same
-  // path), the turn is mid-handshake, not settled. Suppressed direction forms
-  // render as a locked pill the user cannot answer, so they don't hold the
-  // card back.
-  const hasPendingQuestionForm = useMemo(() => {
-    if (hasUnterminatedQuestionForm(message.content)) return true;
-    return splitOnQuestionForms(message.content).some(
-      (seg) =>
-        seg.kind === "form" &&
-        !(suppressDirectionForms && isDirectionForm(seg.form)) &&
-        (!nextUserContent || !parseSubmittedAnswers(seg.form, nextUserContent)),
-    );
-  }, [message.content, nextUserContent, suppressDirectionForms]);
-  // "Next step" is a delivery affordance, not a generic terminal-state card.
-  // Keep it out of pure Q&A, failures/cancellations and incomplete Todo turns;
-  // only a successful turn that actually produced something may surface it.
-  const hasTurnDeliverable =
-    turnArtifactOps.length > 0 ||
-    displayedProduced.length > 0 ||
-    pluginActionFolders.length > 0;
-  // Incomplete brand extraction is an explicit recovery workflow, not a
-  // generic failed turn: its Continue action is the only way to resume the
-  // saved extraction state, even when no artifact was produced yet.
-  const isBrandExtractionRecovery =
-    message.runStatus !== 'canceled' &&
-    (effectiveNextStepVariant === 'brand-extraction-incomplete' ||
-      effectiveNextStepVariant === 'brand-programmatic-incomplete' ||
-      effectiveNextStepVariant === 'brand-ai-incomplete');
-  const showNextStepActions =
-    !streaming &&
-    unfinishedTodos.length === 0 &&
-    !hasPendingQuestionForm &&
-    ((!!isLast && hasNextStepPrimary &&
-      ((runSucceeded && hasTurnDeliverable) || isBrandExtractionRecovery)) ||
-      showOpenDesignSubmission);
   const resultLabel = streaming
     ? t("assistant.workingLabel")
     : message.runStatus === "canceled"
@@ -950,7 +745,6 @@ function AssistantMessageImpl({
       projectFileNames={projectFileNames}
       projectResolvedDir={projectResolvedDir}
       onRequestOpenFile={onRequestOpenFile}
-      onBrandBrowserAssistConfirm={onBrandBrowserAssistConfirm}
     />
   );
 
@@ -1056,19 +850,6 @@ function AssistantMessageImpl({
           }
           return null;
         })}
-        {brandBrowserAssistFallbackCard ? (
-          <OdCardView
-            card={brandBrowserAssistFallbackCard}
-            onBrandBrowserAssistConfirm={onBrandBrowserAssistConfirm}
-            instanceScope={[
-              projectId ?? "no-project",
-              conversationId ?? "no-conversation",
-              message.runId ?? "no-run",
-              message.id,
-              "brand-browser-assist-fallback",
-            ].join(":")}
-          />
-        ) : null}
         {/* #5517 shape: the collapsible tool-op summary lists only the ops the
             turn actually emitted, and the produced-files list stays its own
             flat block below it (name / size / Open / Download). Folding the
@@ -1177,60 +958,9 @@ function AssistantMessageImpl({
             )}
           </div>
         ) : null}
-        {showNextStepActions ? (
-          <NextStepActions
-            fileName={isLast ? nextStepArtifactName : null}
-            onShare={isLast && nextStepArtifactName ? onArtifactShare : undefined}
-            onToolboxAction={isLast ? onToolboxAction : undefined}
-            onPromptAction={isLast ? onNextStepPromptAction : undefined}
-            onAiOptimize={isLast ? onNextStepAiOptimize : undefined}
-            aiOptimizeBusy={Boolean(isLast && nextStepAiOptimizeBusy)}
-            onContinueExtraction={isLast ? onNextStepContinueExtraction : undefined}
-            continueExtractionBusy={Boolean(isLast && nextStepContinueExtractionBusy)}
-            onContinueAiExtraction={isLast ? onNextStepContinueAiExtraction : undefined}
-            continueAiExtractionBusy={Boolean(isLast && nextStepContinueAiExtractionBusy)}
-            onCreateDesign={isLast ? onNextStepCreateDesign : undefined}
-            createDesignBusy={Boolean(isLast && nextStepCreateDesignBusy)}
-            onCreateDesignSystem={isLast ? onNextStepCreateDesignSystem : undefined}
-            createDesignSystemBusy={Boolean(isLast && nextStepCreateDesignSystemBusy)}
-            onPickSkill={isLast ? onPickSkill : undefined}
-            onDownload={isLast && nextStepArtifactName ? onArtifactDownload : undefined}
-            skills={isLast ? nextStepSkills : undefined}
-            toolboxSkillNames={isLast ? toolboxSkillNames : undefined}
-            onShareToOpenDesign={showOpenDesignSubmission ? onShareToOpenDesign : undefined}
-            shareToOpenDesignBusy={shareToOpenDesignBusy}
-            variant={effectiveNextStepVariant}
-          />
-        ) : null}
       </div>
     </div>
   );
-}
-
-// Return the name of the first previewable HTML artifact among the produced
-// files, or null if this turn produced no shareable/polishable preview. Only
-// HTML files drive the preview workspace's Share/Export menu and the
-// visual-polish loop, so the "next step" affordance keys off them.
-function isPreviewableHtml(f: ProjectFile): boolean {
-  return f.kind === "html" || /\.html?$/i.test(f.name);
-}
-
-function pickPreviewableArtifact(files: ProjectFile[]): string | null {
-  const html = files.find(isPreviewableHtml);
-  return html ? html.name : null;
-}
-
-// Fallback for when the card-bearing turn produced no HTML itself: pick the
-// most recently modified HTML in the project (the deliverable the user just
-// made / is looking at) rather than whichever HTML happens to be first, which
-// would attach Share/Download to an arbitrary file in a multi-artifact project.
-function pickLatestPreviewableArtifact(files: ProjectFile[]): string | null {
-  let latest: ProjectFile | null = null;
-  for (const f of files) {
-    if (!isPreviewableHtml(f)) continue;
-    if (!latest || (f.mtime ?? 0) > (latest.mtime ?? 0)) latest = f;
-  }
-  return latest ? latest.name : null;
 }
 
 function inferProducedFilesFromTurn({
@@ -2519,7 +2249,6 @@ function ProseBlock({
   projectFileNames,
   projectResolvedDir,
   onRequestOpenFile,
-  onBrandBrowserAssistConfirm,
 }: {
   text: string;
   hideRecoveredHtmlFallback?: boolean;
@@ -2540,7 +2269,6 @@ function ProseBlock({
   strategyBlockedNotice?: string | null;
   visualStyleContext?: VisualStyleContext;
   onRequestOpenFile?: (name: string) => void;
-  onBrandBrowserAssistConfirm?: BrandBrowserAssistConfirm;
 }) {
   const t = useT();
   const cleaned = useMemo(() => {
@@ -2631,7 +2359,6 @@ function ProseBlock({
             <OdCardView
               key={seg.key}
               card={seg.card}
-              onBrandBrowserAssistConfirm={onBrandBrowserAssistConfirm}
               instanceScope={[
                 projectId ?? "no-project",
                 conversationId ?? "no-conversation",

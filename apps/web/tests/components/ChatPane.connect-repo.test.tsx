@@ -19,13 +19,13 @@ vi.mock('../../src/i18n', () => ({
 }));
 
 vi.mock('../../src/components/ChatComposer', () => ({
-  ChatComposer: forwardRef((_props, ref) => {
+  ChatComposer: forwardRef<unknown, { placeholderScenarios?: readonly unknown[] }>((props, ref) => {
     useImperativeHandle(ref, () => ({
       focus: composerMocks.focus,
       restoreDraft: composerMocks.restoreDraft,
       setDraft: composerMocks.setDraft,
     }));
-    return <output data-testid="composer" />;
+    return <output data-testid="composer" data-placeholder-count={props.placeholderScenarios?.length} />;
   }),
 }));
 
@@ -61,6 +61,21 @@ function renderPane(extra: Partial<React.ComponentProps<typeof ChatPane>>) {
     />,
   );
 }
+
+it.each([
+  { kind: 'prototype' },
+  { kind: 'other', importedFrom: 'design-system' },
+] as const)('does not add retired follow-up prompts or shortcuts to %j conversations', (projectMetadata) => {
+  renderPane({
+    projectMetadata,
+    messages: [
+      { id: 'reply', role: 'assistant', content: 'The design system is ready.', createdAt: 1 },
+    ],
+  });
+
+  expect(screen.getByTestId('composer').getAttribute('data-placeholder-count')).toBe('0');
+  expect(screen.queryByTestId('next-step-actions')).toBeNull();
+});
 
 describe('ChatPane design-files control', () => {
   it('exposes the same hover tooltip contract on conversation history and back controls', () => {
@@ -227,15 +242,13 @@ describe('ChatPane connect-repo CTA', () => {
     expect(screen.queryByText('Assistant')).toBeNull();
   });
 
-  it('renders persisted content-only browser assist cards for brand extraction projects', () => {
+  it('shows historical browser-assist content without the retired controls', () => {
     renderPane({
       projectMetadata: {
         kind: 'brand',
         importedFrom: 'brand-extraction',
         brandId: 'brand-1',
       },
-      onContinueBrandExtraction: vi.fn(),
-      onContinueBrandAgentExtraction: vi.fn(),
       messages: [
         {
           id: 'assist-card',
@@ -249,15 +262,13 @@ describe('ChatPane connect-repo CTA', () => {
     });
 
     expect(screen.getByText('artifact.odCardBrandAssistBody')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'artifact.odCardBrandAssistConfirm' })).toBeTruthy();
-    expect(screen.getByTestId('next-step-brand-action-brand-continue-extraction')).toBeTruthy();
-    expect(screen.getByTestId('next-step-brand-action-brand-continue-ai-extraction').textContent)
-      .toContain('nextStep.brandContinueAiExtractionTitle');
+    expect(screen.queryByRole('button', { name: 'artifact.odCardBrandAssistConfirm' })).toBeNull();
+    expect(screen.queryByTestId('next-step-actions')).toBeNull();
     expect(screen.queryByText('Refine extracted design system')).toBeNull();
     expect(screen.queryByText('Create with this design system')).toBeNull();
   });
 
-  it('renders a fallback browser assist card when the transcript references one without od-card markup', () => {
+  it('shows historical brand transcript prose without synthesizing a browser action', () => {
     renderPane({
       projectMetadata: {
         kind: 'brand',
@@ -265,9 +276,6 @@ describe('ChatPane connect-repo CTA', () => {
         brandId: 'brand-1',
         brandSourceUrl: 'https://economist.com/',
       },
-      onBrandBrowserAssistConfirm: vi.fn(),
-      onContinueBrandExtraction: vi.fn(),
-      onContinueBrandAgentExtraction: vi.fn(),
       messages: [
         {
           id: 'assist-copy-only',
@@ -282,19 +290,18 @@ describe('ChatPane connect-repo CTA', () => {
       ],
     });
 
-    expect(screen.getByText('artifact.odCardBrandAssistBody')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'artifact.odCardBrandAssistConfirm' })).toBeTruthy();
+    expect(screen.getByText(/I could not finish automatically/)).toBeTruthy();
+    expect(screen.queryByText('artifact.odCardBrandAssistBody')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'artifact.odCardBrandAssistConfirm' })).toBeNull();
   });
 
-  it('renders only agent continuation after an incomplete AI brand extraction turn', () => {
+  it('keeps the historical extraction reply without the retired continuation controls', () => {
     renderPane({
       projectMetadata: {
         kind: 'brand',
         importedFrom: 'brand-extraction',
         brandId: 'brand-1',
       },
-      onContinueBrandExtraction: vi.fn(),
-      onContinueBrandAgentExtraction: vi.fn(),
       messages: [
         {
           id: 'agent-failed',
@@ -308,8 +315,8 @@ describe('ChatPane connect-repo CTA', () => {
       ],
     });
 
-    expect(screen.getByTestId('next-step-brand-action-brand-continue-ai-extraction')).toBeTruthy();
-    expect(screen.queryByTestId('next-step-brand-action-brand-continue-extraction')).toBeNull();
+    expect(screen.getByText('Agent could not finish extracting the brand.')).toBeTruthy();
+    expect(screen.queryByTestId('next-step-actions')).toBeNull();
     expect(screen.queryByText('Refine extracted design system')).toBeNull();
     expect(screen.queryByText('Create with this design system')).toBeNull();
   });

@@ -149,7 +149,7 @@ describe('ChatComposer empty-send guard (recvqaj7eKpxH6)', () => {
         onSend={onSend}
         onStop={vi.fn()}
         placeholderScenarios={[
-          { id: 'follow-up-1', text: 'Make the hero punchier', chipId: 'design-toolbox' },
+          { id: 'follow-up-1', text: 'Make the hero punchier', chipId: 'project' },
         ]}
       />,
     );
@@ -190,7 +190,7 @@ describe('ChatComposer empty-send guard (recvqaj7eKpxH6)', () => {
         onSend={onSend}
         onStop={vi.fn()}
         placeholderScenarios={[
-          { id: 'follow-up-1', text: 'Make the hero punchier', chipId: 'design-toolbox' },
+          { id: 'follow-up-1', text: 'Make the hero punchier', chipId: 'project' },
         ]}
       />,
     );
@@ -215,7 +215,7 @@ describe('ChatComposer empty-send guard (recvqaj7eKpxH6)', () => {
         onSend={vi.fn()}
         onStop={vi.fn()}
         placeholderScenarios={[
-          { id: 'follow-up-1', text: 'Make the hero punchier', chipId: 'design-toolbox' },
+          { id: 'follow-up-1', text: 'Make the hero punchier', chipId: 'project' },
         ]}
       />,
     );
