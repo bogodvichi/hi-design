@@ -2,6 +2,8 @@ import { isOpenDesignHostAvailable, openHostExternalUrl } from '@open-design/hos
 import { buildPath } from '../router';
 
 export const artifactPreviewPath = '/artifact-preview';
+export const artifactPreviewOpenModeParam = 'openMode';
+export const artifactPreviewNewTabMode = 'new-tab';
 
 export function liveArtifactBrowserPreviewHref(taskId: string, artifactId: string, title: string, workspaceId?: string): string {
   const params = new URLSearchParams({ task: taskId, live: artifactId, title });
@@ -13,13 +15,14 @@ export function artifactPreviewHref(
   taskId: string,
   file: string,
   slideIndex: number | null,
-  comments?: { conversationId?: string | null; workspaceId?: string; commentToken?: string; title?: string },
+  comments?: { conversationId?: string | null; workspaceId?: string; commentToken?: string; title?: string; openMode?: typeof artifactPreviewNewTabMode },
 ): string {
   const params = new URLSearchParams({ task: taskId, file });
   if (slideIndex !== null) params.set('slide', String(slideIndex + 1));
   if (comments?.conversationId) params.set('conversation', comments.conversationId);
   if (comments?.workspaceId) params.set('workspace', comments.workspaceId);
   if (comments?.title) params.set('title', comments.title);
+  if (comments?.openMode) params.set(artifactPreviewOpenModeParam, comments.openMode);
   const fragment = comments?.commentToken ? `#${new URLSearchParams({ comments: comments.commentToken })}` : '';
   return `${artifactPreviewPath}?${params}${fragment}`;
 }

@@ -244,10 +244,11 @@
   z-index: 2;
   max-height: 240px;
   overflow: auto;
+  padding: 4px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-panel);
-  box-shadow: 0 12px 28px color-mix(in srgb, #000 16%, transparent);
+  box-shadow: var(--shadow-md);
 }
 
 .pickerEmpty {
@@ -266,25 +267,59 @@
   min-width: 0;
   box-sizing: border-box;
   height: auto;
+  min-height: 36px;
   align-items: center;
   justify-content: flex-start;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 6px 10px;
   border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text);
   cursor: pointer;
   text-align: left;
 }
 
-.pickerItem:hover,
-.pickerItemActive {
-  background: var(--bg-subtle);
+.pickerDropdown[data-keyboard-active] {
+  --picker-item-hover-bg: transparent;
+}
+
+.pickerItem:not(:disabled):hover {
+  background: var(--picker-item-hover-bg, var(--bg-subtle));
+}
+
+.pickerItem[aria-selected='true']:not(:disabled) {
+  background: var(--bg-muted);
+  color: var(--text-strong);
+}
+
+.pickerItem:focus-visible {
+  outline: 2px solid var(--text-soft);
+  outline-offset: -2px;
+}
+
+.pickerItem:disabled {
+  background: transparent;
+  color: var(--text-soft);
+  cursor: not-allowed;
+}
+
+.pickerItemTag {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-fill-tertiary);
+  color: inherit;
+  font-size: 11px;
+  line-height: 16px;
 }
 
 .pickerItemName {
   min-width: 0;
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;

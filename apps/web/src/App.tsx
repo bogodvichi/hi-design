@@ -130,6 +130,7 @@ import {
   notifyWorkspaceContextRefresh,
   readCachedBoundProjectWorkspaceContext,
   readWorkspaceDirectoryForCurrentGeneration,
+  readVerifiedWorkspaceSelection,
   resolveBoundProjectWorkspaceContext,
   resolveCurrentWorkspaceContextReadWitness,
   subscribeTeamProjectCatalog,
@@ -1455,8 +1456,6 @@ function AppInner() {
     if (functional && templates) setSkillsLoading(false);
   }, []);
   const [projectsLoading, setProjectsLoading] = useState(true);
-  const [unavailableProjectList, setUnavailableProjectList] = useState<ProjectListRequest | null>(null);
-  const [projectListRetry, setProjectListRetry] = useState(0);
   const [promptTemplatesLoading, setPromptTemplatesLoading] = useState(true);
   // Goes true once the daemon-persisted config (agentId/designSystemId/etc.)
   // has merged into local state. Auto-selection effects below wait on this
@@ -1782,9 +1781,6 @@ function AppInner() {
       return true;
     }
     latestAppliedProjectListGenerationRef.current = request.generation;
-    setUnavailableProjectList((failure) =>
-      failure?.displayKey === request.displayKey && failure.generation <= request.generation ? null : failure,
-    );
     setAppliedProjectListWitness({
       scopeKey: request.scopeKey,
       generation: request.generation,
@@ -2253,6 +2249,7 @@ function AppInner() {
     // Once the stash is cleared, the effect re-runs via the state
     // dependency and reverts to the default workspace.
     if (!isTeamRoute && folderContextWorkspaceId && route.kind !== 'new-task') return;
+    if (isTeamRoute && routeTeamId && readVerifiedWorkspaceSelection(routeTeamId)) return;
     void (async () => {
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
@@ -2584,13 +2581,6 @@ function AppInner() {
   const reportProjectListRefreshFailure = useCallback((error: unknown, request: ProjectListRequest) => {
     if (request.displayKey !== projectDisplayKeyRef.current
       || request.generation < latestAppliedProjectListGenerationRef.current) return;
-    const status = (error as { status?: number } | null)?.status;
-    if (status === 502 || status === 503) {
-      setUnavailableProjectList((failure) =>
-        failure && failure.generation > request.generation ? failure : request,
-      );
-      return;
-    }
     console.error('[projects] failed to refresh workspace projects', error);
   }, []);
 
@@ -2666,7 +2656,6 @@ function AppInner() {
     currentProjectDisplayKey,
     effectiveWorkspaceProjectView,
     listCurrentWorkspaceProjects,
-    projectListRetry,
     reconcileFetchedProjects,
     reportProjectListRefreshFailure,
   ]);
@@ -3254,14 +3243,17 @@ function AppInner() {
           notifyTeamProjectsChanged();
         } catch (err) {
           console.warn('[App] failed to move project to team/folder', err);
-          try {
-            await deleteProjectApi(result.project.id, createWorkspaceContext);
-          } catch (cleanupError) {
-            console.warn('[App] failed to clean up a project that stayed in the source workspace', cleanupError);
-          }
-          rollbackOptimisticProject();
-          setProjectCreateError(t('home.projectTeamMoveFailed'));
-          return false;
+          // The daemon rolls the binding back to personal but records
+          // sync_failed, so the project stays listed in the Team space. Keep
+          // the local conversation and let the project view offer a manual
+          // retry; deleting it here would throw away the user's first prompt.
+          project = {
+            ...project,
+            workspaceId: input.targetWorkspaceId,
+            workspaceVisibility: 'personal',
+            createdByWorkspaceMemberId: createWorkspaceContext?.workspaceMemberId ?? null,
+          };
+          notifyTeamProjectsChanged();
         }
       }
       if (optimisticProjectId) {
@@ -6070,20 +6062,6 @@ if (fetchedProject) {
           role="alert"
           tone="error"
           onDismiss={() => setProjectOpenError(null)}
-        />
-      ) : null}
-      {unavailableProjectList?.displayKey === currentProjectDisplayKey && entrySurfaceActive ? (
-        <Toast
-          message={t(projects.length > 0 ? 'recentProjects.updateUnavailable' : 'recentProjects.loadUnavailable')}
-          role="alert"
-          ttlMs={0}
-          actionLabel={t(projects.length > 0 ? 'recentProjects.retryUpdate' : 'recentProjects.retryLoad')}
-          actionIcon="refresh"
-          onAction={() => {
-            setUnavailableProjectList(null);
-            setProjectListRetry((attempt) => attempt + 1);
-          }}
-          onDismiss={() => setUnavailableProjectList(null)}
         />
       ) : null}
       {/* First-run privacy consent banner. It waits for daemon config

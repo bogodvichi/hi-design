@@ -68,7 +68,7 @@ describe('ProjectConfigDialog', () => {
     renderProjectConfig();
 
     expect(await screen.findByDisplayValue('Loaded project')).toBeTruthy();
-    expect(screen.getByText('其他项目')).toBeTruthy();
+    expect(screen.getByText('普通项目')).toBeTruthy();
     expect(screen.getByRole('button', { name: '关联项目' })).toBeTruthy();
     expect(document.querySelector('[data-dialog-part="footer"]')).toBeNull();
     expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
@@ -77,7 +77,7 @@ describe('ProjectConfigDialog', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
 
     expect(await screen.findByTestId('project-config-git-empty')).toBeTruthy();
-    expect(screen.queryByText('其他项目')).toBeNull();
+    expect(screen.queryByText('普通项目')).toBeNull();
     expect(screen.queryByRole('button', { name: '关联项目' })).toBeNull();
   });
 

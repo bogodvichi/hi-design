@@ -47,6 +47,8 @@ export function formatOpenCodeVisionBatchingHint(checkpointName: string, resultD
 export function openCodeCompactionPlugin(checkpointName?: string, originalRequest?: string, facts?: TaskFacts, useHiDesignIdentity = false, paths = path) {
   const resultDraftName = checkpointName?.replace('.hidesign-vision-', '.hidesign-vision-result-');
   const pending = new Map<string, Map<string, string>>();
+  const assistantMessages = new Set<string>();
+  const liveTextParts = new Map<string, { sessionID: string; messageID: string; offset: number }>();
   const activeShellCalls = new Set<string>();
   const visionProgress = new Map<string, { checkpoint?: string; reportedCheckpoint?: string; consecutiveSizeErrors: number }>();
   const getProgress = (sessionId: string) => {
@@ -147,13 +149,25 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
       },
     } : {}),
     event: ({ event }: { event: OpenCodeEvent }) => {
+      if (event.type === 'message.part.delta') {
+        const { partID, messageID, sessionID, field, delta } = event.properties;
+        const part = typeof partID === 'string' ? liveTextParts.get(partID) : undefined;
+        if (part && part.messageID === messageID && part.sessionID === sessionID &&
+          assistantMessages.has(part.messageID) && field === 'text' && typeof delta === 'string' && delta) {
+          process.stdout.write(`${JSON.stringify({
+            type: 'od_text_delta', sessionID, part: { id: partID, messageID }, offset: part.offset, delta,
+          })}\n`);
+          part.offset += delta.length;
+        }
+        return;
+      }
       if (checkpointName && event.type === 'session.error' &&
         typeof event.properties.sessionID === 'string' &&
         isRequestBodySizeError(JSON.stringify(event.properties.error ?? ''))) {
         getProgress(event.properties.sessionID).consecutiveSizeErrors++;
       }
       if (event.type === 'message.part.updated') {
-        const part = event.properties.part as VisionToolPart & { messageID: string; callID?: string; text?: string };
+        const part = event.properties.part as VisionToolPart & { messageID: string; callID?: string; time?: { end?: number } };
         if (part?.type === 'tool' && part.tool === 'bash' && part.callID) {
           const key = part.sessionID + ':' + part.callID;
           if (part.state?.status === 'running' && !activeShellCalls.has(key)) {
@@ -169,8 +183,12 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
             progress.consecutiveSizeErrors = 0;
           }
         }
-        if (part?.type === 'text' && typeof part.text === 'string') {
-          pending.get(part.messageID)?.set(part.id, part.text);
+        if (part?.type === 'text') {
+          if (typeof part.text === 'string') pending.get(part.messageID)?.set(part.id, part.text);
+          if (part.time?.end || part.synthetic) liveTextParts.delete(part.id);
+          else if (assistantMessages.has(part.messageID) && !liveTextParts.has(part.id)) {
+            liveTextParts.set(part.id, { sessionID: part.sessionID, messageID: part.messageID, offset: part.text?.length ?? 0 });
+          }
         }
         return;
       }
@@ -179,7 +197,10 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
         id: string; sessionID: string; role: string; summary?: boolean;
         error?: unknown; time?: { completed?: number };
       };
-      if (info?.role !== 'assistant' || info.summary !== true) return;
+      if (info?.role !== 'assistant') return;
+      if (info.summary !== true && !info.time?.completed && !info.error) assistantMessages.add(info.id);
+      else assistantMessages.delete(info.id);
+      if (info.summary !== true) return;
       const identity = { type: 'od_context_compaction', sessionID: info.sessionID, id: info.id };
       if (!info.time?.completed && !info.error) {
         if (!pending.has(info.id)) {

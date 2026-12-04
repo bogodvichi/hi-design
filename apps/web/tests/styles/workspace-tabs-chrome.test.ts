@@ -94,7 +94,8 @@ describe('workspace tabs chrome styles', () => {
     const sharedStrip = cssDeclarations(shellCss, '.workspace-tabs-strip');
 
     expect(ruleValue(projectTab, 'height')).toBe('var(--workspace-tab-height)');
-    expect(ruleValue(projectStrip, '--workspace-tab-height')).toBe('36px');
+    expect(ruleValue(projectChrome, '--workspace-chrome-tab-height')).toBe('36px');
+    expect(ruleValue(projectStrip, '--workspace-tab-height')).toBe('var(--workspace-chrome-tab-height, 36px)');
     expect(ruleValue(projectTab, 'align-self')).toBe('center');
     expect(ruleValue(projectTab, 'border-radius')).toBe('8px');
     // Tabs auto-shrink: flex-grow 0 (never balloon), flex-shrink 1 (squeeze to
@@ -163,15 +164,21 @@ describe('workspace tabs chrome styles', () => {
     expect(ruleValue(separator, 'opacity')).toBe('1');
   });
 
-  it('uses the full Home slot width and a 36px hit area on macOS', () => {
+  it('uses the full Home slot width and a 36px hit area on macOS and Windows', () => {
     const shell = cssDeclarations(shellCss, '.workspace-shell');
     const macShell = cssDeclarations(shellCss, ".workspace-shell--desktop[data-host-platform='darwin']");
+    const windowsChrome = cssDeclarations(
+      routinesCss,
+      ".workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome.app-chrome-header",
+    );
     const pinnedButton = cssDeclarations(routinesCss, '.workspace-shell .workspace-tab.is-pinned > button');
     const dockedButton = cssDeclarations(routinesCss, '.workspace-tabs-home-chrome');
 
     expect(ruleValue(shell, '--workspace-home-tab-width')).toBe('40px');
     expect(ruleValue(macShell, '--workspace-home-button-width')).toBe('var(--workspace-home-tab-width)');
     expect(ruleValue(macShell, '--workspace-home-button-height')).toBe('36px');
+    expect(ruleValue(windowsChrome, '--workspace-home-button-width')).toBe('var(--workspace-home-tab-width)');
+    expect(ruleValue(windowsChrome, '--workspace-home-button-height')).toBe('var(--workspace-chrome-tab-height)');
     expect(ruleValue(pinnedButton, 'flex')).toBe('0 0 auto');
     for (const button of [pinnedButton, dockedButton]) {
       expect(ruleValue(button, 'width')).toBe('var(--workspace-home-button-width)');

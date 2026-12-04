@@ -23,6 +23,7 @@ type ParserState = {
   openCodeToolResults: Set<string>;
   openCodeRootSessionId?: string;
   openCodeActiveMessageId?: string;
+  openCodeTextParts: Map<string, { received: number; trailingWhitespace: string } | null>;
   openCodeCompactionIds: Set<string>;
   pendingOpenCodeCompactions: JsonObject[];
   openCodeSizeRecovery?: OpenCodeSizeRecovery;
@@ -270,6 +271,7 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
       delete state.openCodeActiveMessageId;
       flushOpenCodeCompactions(onEvent, state);
       if (typeof part.messageID === 'string') state.openCodeActiveMessageId = part.messageID;
+      state.openCodeTextParts.clear();
       const recovery = state.openCodeSizeRecovery;
       if (recovery?.pending) {
         recovery.step = typeof part.messageID === 'string'
@@ -277,6 +279,26 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
           : undefined;
       }
     }
+    return true;
+  }
+
+  const activeRootPartId = typeof part.id === 'string' && typeof part.messageID === 'string' &&
+    part.messageID === state.openCodeActiveMessageId && obj.sessionID === state.openCodeRootSessionId
+    ? part.id : undefined;
+  if (obj.type === 'od_text_delta') {
+    if (!activeRootPartId || typeof obj.delta !== 'string' || !obj.delta ||
+      state.openCodeCompactionIds.has(String(part.messageID))) return true;
+    const streamed = state.openCodeTextParts.get(activeRootPartId);
+    if (streamed === null || obj.offset !== (streamed?.received ?? 0)) return true;
+    const text = (streamed?.trailingWhitespace ?? '') + obj.delta;
+    // The CLI may trim the final text part. Keep trailing whitespace pending
+    // until more text arrives or the authoritative final part supplies it.
+    const visible = text.trimEnd();
+    state.openCodeTextParts.set(activeRootPartId, {
+      received: (streamed?.received ?? 0) + obj.delta.length,
+      trailingWhitespace: text.slice(visible.length),
+    });
+    if (visible) onEvent({ type: 'text_delta', delta: visible });
     return true;
   }
 
@@ -290,7 +312,12 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
       part.text.trim() && !isOpenCodeHandoffSummary(part.text)) {
       step.hasAnswer = true;
     }
-    onEvent({ type: 'text_delta', delta: part.text });
+    const streamed = activeRootPartId ? state.openCodeTextParts.get(activeRootPartId) : undefined;
+    if (activeRootPartId) state.openCodeTextParts.set(activeRootPartId, null);
+    const remaining = streamed === null ? '' : streamed
+      ? part.text.slice(streamed.received - streamed.trailingWhitespace.length)
+      : part.text;
+    if (remaining) onEvent({ type: 'text_delta', delta: remaining });
     return true;
   }
 
@@ -1254,6 +1281,7 @@ export function createJsonEventStreamHandler(
     cursorTurnStart: 0,
     openCodeToolUses: new Set<string>(),
     openCodeToolResults: new Set<string>(),
+    openCodeTextParts: new Map(),
     openCodeCompactionIds: new Set<string>(),
     pendingOpenCodeCompactions: [],
     ...(kind === 'opencode' && options.deferOpenCodeSizeErrors

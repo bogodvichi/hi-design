@@ -414,6 +414,11 @@
   background: color-mix(in srgb, var(--success, #2da44e) 14%, transparent);
   opacity: 1;
 }
+.od-toast.tone-error .od-toast-close:is(:hover, :active, :focus-visible) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--danger, #cf222e) 14%, transparent);
+  opacity: 1;
+}
 .od-toast:not(.tone-success):not(.tone-error) .od-toast-close:hover {
   border-color: rgba(255, 255, 255, 0.34);
   background: rgba(255, 255, 255, 0.24);
@@ -1164,6 +1169,7 @@
 }
 .workspace-shell .workspace-tabs-chrome.app-chrome-header {
   --workspace-tabs-chrome-height: 52px;
+  --workspace-chrome-tab-height: 36px;
   /* Flush with the page below it — the bar shares the app surface. */
   --workspace-tab-bar-bg: var(--bg);
   --workspace-active-tab-border: color-mix(in srgb, var(--border-strong) 38%, transparent);
@@ -1181,11 +1187,23 @@
   border-bottom: 0;
   box-shadow: none;
 }
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome.app-chrome-header {
+  --workspace-home-button-width: var(--workspace-home-tab-width);
+  --workspace-home-button-height: var(--workspace-chrome-tab-height);
+  /* The rail icon center is 35px plus the nav button border. The Home
+     controls contribute 30px; a real border matches the rail at any scale. */
+  padding-left: 5px;
+  border-left: 1px solid transparent;
+}
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome .workspace-chrome-logo {
+  /* Match the entry rail's Remix icon optical centering. */
+  transform: translateX(0.8px);
+}
 .workspace-shell .workspace-tabs-traffic {
   align-self: stretch;
 }
 .workspace-shell .workspace-tabs-strip {
-  --workspace-tab-height: 36px;
+  --workspace-tab-height: var(--workspace-chrome-tab-height, 36px);
   --workspace-tab-min-width: 84px;
   gap: 2px;
   align-items: center;
@@ -1331,6 +1349,28 @@
 .workspace-tab[data-task-tab] .workspace-tab__icon {
   width: var(--tab-icon-size);
   height: var(--tab-icon-size);
+}
+/* Windows uses the same Home button appearance in the active entry tab,
+   the inactive entry tab and the standalone button above a docked strip. */
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome .workspace-tab.is-pinned {
+  border-width: 0;
+  background: var(--workspace-tab-bar-bg);
+  box-shadow: none;
+}
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome .workspace-tab.is-pinned .workspace-tab__icon {
+  opacity: 1;
+}
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome
+  :is(.workspace-tabs-home-chrome, .workspace-tab__rail-toggle, .workspace-tab.is-pinned .workspace-tab__main) {
+  border-radius: 8px;
+  color: var(--text-muted);
+  -webkit-app-region: no-drag;
+}
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome
+  :is(.workspace-tabs-home-chrome, .workspace-tab__rail-toggle, .workspace-tab.is-pinned .workspace-tab__main):is(:hover, :focus-visible) {
+  background: var(--bg-fill-secondary);
+  color: var(--text);
+  box-shadow: none;
 }
 .workspace-shell .workspace-tab__close {
   position: relative;

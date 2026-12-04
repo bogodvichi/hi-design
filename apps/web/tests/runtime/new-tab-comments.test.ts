@@ -569,6 +569,7 @@ describe('new-tab comments wrapper', () => {
     const channel = new FakeBroadcastChannel(channelName);
     const html = buildNewTabCommentsPreviewDocumentV2('<main>Artifact</main>', 'Review', {
       token, channelName, filePath: FILE_PATH, labels: LABELS,
+      currentAuthor: { displayName: 'Mei', avatarUrl: '/avatars/mei.png' },
     });
     const dom = new JSDOM(html, {
       url: ORIGIN,
@@ -702,6 +703,13 @@ describe('new-tab comments wrapper', () => {
         data: { type: 'od:comment-target', ...makeTarget() },
       }));
       const input = document.querySelector<HTMLTextAreaElement>('#new-comment-input')!;
+      const composerAvatar = input.parentElement!.querySelector('.comment-popover-meta-avatar')!;
+      const composerImage = composerAvatar.querySelector('img')!;
+      expect(composerAvatar.textContent).toBe('');
+      expect(composerImage.hidden).toBe(true);
+      composerImage.dispatchEvent(new window.Event('load'));
+      expect(composerImage.hidden).toBe(false);
+      expect(composerAvatar.textContent).toBe('');
       input.value = 'Continue this draft';
       input.dispatchEvent(new window.Event('input', { bubbles: true }));
 

@@ -92,14 +92,14 @@ describe('TeamSpaceView workspace subtitle', () => {
     renderTeamSpace('normal');
 
     await screen.findByText('Design Team');
-    expect(screen.getByText('其他项目')).toBeInTheDocument();
+    expect(screen.getByText('普通项目')).toBeInTheDocument();
   });
 
   it('updates the subtitle when a workspace mutation only changes its kind', async () => {
     renderTeamSpace('normal');
 
     await screen.findByText('Design Team');
-    expect(screen.getByText('其他项目')).toBeInTheDocument();
+    expect(screen.getByText('普通项目')).toBeInTheDocument();
 
     act(() => {
       window.dispatchEvent(new CustomEvent('hdw:team-renamed', {
@@ -108,7 +108,7 @@ describe('TeamSpaceView workspace subtitle', () => {
     });
 
     expect(screen.getByText('IRDMS项目')).toBeInTheDocument();
-    expect(screen.queryByText('其他项目')).toBeNull();
+    expect(screen.queryByText('普通项目')).toBeNull();
   });
 
   it('keeps project settings open while the link-project dialog is active', async () => {

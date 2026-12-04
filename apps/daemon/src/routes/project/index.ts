@@ -91,7 +91,6 @@ import {
   SYNC_KEEPS_UPDATED_AT,
   setProjectFolder,
   accumulateUsedSkillIds,
-  type SqliteDb,
 } from '../../db.js';
 import {
   BUILT_IN_PROJECT_LOCATION_ID,
@@ -2005,24 +2004,6 @@ function isSameProjectGitBranchBinding(a: unknown, b: unknown): boolean {
     && String(left.branch ?? '').trim() === String(right.branch ?? '').trim();
 }
 
-function projectHasPersistedUserMessage(db: SqliteDb, projectId: string): boolean {
-  try {
-    const row = db.prepare(
-      `SELECT 1
-         FROM messages m
-         JOIN conversations c ON c.id = m.conversation_id
-        WHERE c.project_id = ?
-          AND m.role = 'user'
-        LIMIT 1`,
-    ).get(projectId);
-    return Boolean(row);
-  } catch {
-    // If the schema is unavailable, do not invent a stricter lifecycle than
-    // the persisted conversation state can prove.
-    return false;
-  }
-}
-
 function normalizeProjectMetadataGitWorktreeState(
   metadata: Record<string, unknown>,
   existingMetadata: ProjectMetadata | null | undefined,
@@ -2043,13 +2024,15 @@ function normalizeProjectMetadataGitWorktreeState(
   };
 }
 
+// The Git binding is decided when the project is created: a project without a
+// branch stays unlinked, and a project with a branch can only refresh its ref.
+// There is no draft window, because PATCH is reachable from the CLI, other
+// tabs, and direct HTTP, not just the composer that hides the picker.
 function lockProjectMetadataDefaultGitBranch(
   metadata: Record<string, unknown>,
   existingMetadata: ProjectMetadata | null | undefined,
-  conversationStarted: boolean,
 ): boolean {
   const existingBranch = existingMetadata?.defaultGitBranch;
-  if (!conversationStarted) return true;
   if (!existingBranch) {
     return !('defaultGitBranch' in metadata && metadata.defaultGitBranch != null);
   }
@@ -3833,7 +3816,18 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
           if (view === 'drafts') {
             if (project.visibility !== 'personal' || !createdByCurrentMember) return false;
           }
-          if (view === 'team' && project.visibility !== 'team') return false;
+          // A first Team share that failed was rolled back to personal with
+          // sync_state='sync_failed'. Keep it in the Team view so its creator
+          // can still open it and retry; it stays private to that creator.
+          const failedTeamPublishOwnedByCurrentMember =
+            project.visibility === 'personal'
+            && project.syncState === 'sync_failed'
+            && createdByCurrentMember;
+          if (
+            view === 'team'
+            && project.visibility !== 'team'
+            && !failedTeamPublishOwnedByCurrentMember
+          ) return false;
           if ((visibility === 'personal' || visibility === 'team') && project.visibility !== visibility) return false;
           if (owner === 'mine' && !createdByCurrentMember) return false;
           if (owner === 'others' && createdByCurrentMember) return false;
@@ -4305,14 +4299,19 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
      if (!row.updatedByWorkspaceMemberId) row.updatedByWorkspaceMemberId = ctx.workspaceMemberId;
    }
   const summary = normalizeWorkspaceProjectRow(row, ctx);
-   // Folder-only moves (same workspace, same visibility) skip the
-   // move-allowed gate since canMoveToPersonal/canMoveToTeam are false when
+   // Same-visibility moves (same workspace) use folder authority for the
+   // permission gate since canMoveToPersonal/canMoveToTeam are false when
    // already in that visibility. Team owner/admin members may organize other
    // members' projects, but ordinary non-creators may not.
    const canMoveWithinCurrentWorkspace = workspaceFolderMoveAllowed(summary, ctx);
+  // Retrying a failed Team publish re-runs the share, so it must never take
+  // the folder-only shortcut even though visibility and workspace are unchanged.
+  const isFailedTeamPublishRetry =
+    summary.visibility === 'team' && summary.syncState === 'sync_failed';
    const isFolderOnlyMoveRequest =
      hadExistingBinding
      && canMoveWithinCurrentWorkspace
+    && !isFailedTeamPublishRetry
      && (!targetWorkspaceId || targetWorkspaceId === ctx.workspaceId)
      && (summary.visibility === visibility || (visibility === 'personal' && isPersonalProjectWorkspace(ctx)));
    if (!isFolderOnlyMoveRequest && !workspaceMoveAllowed(summary, visibility, ctx, targetWorkspaceId)) {
@@ -4348,12 +4347,14 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
          resolvedTargetContext = personal.context;
        }
      }
-     // Folder-only move: same workspace AND same visibility — the project
-     // isn't changing workspaces or visibility, just its folder assignment.
-     // Skip the server sync; the local row patch + folder assignment is
-     // the whole operation.
+     // A folder assignment is the whole operation only when the request
+     // explicitly selected a folder (including null for the workspace root).
+     // A same-visibility move without a folder target still reconciles the
+     // remote Team share instead of silently skipping it.
      const isFolderOnlyMove =
-       (!resolvedTargetWorkspaceId || resolvedTargetWorkspaceId === ctx.workspaceId)
+      !isFailedTeamPublishRetry
+      && hasExplicitTargetFolder
+      && (!resolvedTargetWorkspaceId || resolvedTargetWorkspaceId === ctx.workspaceId)
        && (summary.visibility === visibility || (visibility === 'personal' && isPersonalProjectWorkspace(ctx)));
      let transferMeta: WorkspaceProjectTransferMeta | undefined;
      if (resolvedTargetWorkspaceId && resolvedTargetWorkspaceId !== ctx.workspaceId) {
@@ -4393,7 +4394,20 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
          try {
            await requestTeamVisibility([project.id], ctx, visibility, resolvedTargetWorkspaceId, null, coverDigest);
          } catch (error) {
+           // Roll the binding back, but remember that this project's Team
+           // publish failed. The creator still sees it in the Team view and can
+           // retry; see the sync_failed list filter and collab status fallback.
+            // A project created from a Team space is bound without a creator
+            // (see ensureWorkspaceProjection), so stamp the member who just
+            // attempted the publish. Otherwise the Team view drops the ownerless
+            // personal row and the status fallback cannot recognise the retry owner.
            restoreWorkspaceProjectRow(row);
+           updateWorkspaceProject(db, row.workspaceId, row.id, {
+             createdByWorkspaceMemberId: row.createdByWorkspaceMemberId ?? ctx.workspaceMemberId ?? null,
+             updatedByWorkspaceMemberId: row.updatedByWorkspaceMemberId ?? ctx.workspaceMemberId ?? null,
+             syncState: 'sync_failed',
+             updatedAt: SYNC_KEEPS_UPDATED_AT,
+           });
            throw new TeamProjectSyncError(error);
          }
        }
@@ -4655,7 +4669,20 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
          try {
            await requestTeamVisibility(projectIds, ctx, visibility, batchResolvedTargetWorkspaceId, batchTargetMemberId, batchCoverDigest);
          } catch (error) {
-           db.transaction((items: any[]) => { for (const item of items) restoreWorkspaceProjectRow(item); })(previousRows.filter(Boolean));
+           const failedRows = previousRows.filter(Boolean);
+           db.transaction((items: any[]) => {
+             for (const item of items) {
+               restoreWorkspaceProjectRow(item);
+               // Keep the failed publish visible to its creator so a later
+               // batch or single retry can recover it without recreating work.
+               updateWorkspaceProject(db, item.workspaceId, item.id, {
+                 createdByWorkspaceMemberId: item.createdByWorkspaceMemberId ?? ctx.workspaceMemberId ?? null,
+                 updatedByWorkspaceMemberId: item.updatedByWorkspaceMemberId ?? ctx.workspaceMemberId ?? null,
+                 syncState: 'sync_failed',
+                 updatedAt: SYNC_KEEPS_UPDATED_AT,
+               });
+             }
+           })(failedRows);
            throw new TeamProjectSyncError(error);
          }
        }
@@ -6438,17 +6465,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         const existing = getProject(db, req.params.id);
         const preservedVueMetadata = copyVueArtifactMetadata(existing?.metadata);
         const lockedBranch = existing?.metadata?.defaultGitBranch;
-        const conversationStarted = Boolean(
-          existing
-          && lockedBranch
-          && projectHasPersistedUserMessage(db, existing.id),
-        );
-        if (conversationStarted) {
+        if (lockedBranch) {
           return sendApiError(
             res,
             400,
             'BAD_REQUEST',
-            'metadata cannot be cleared after the conversation has started',
+            'metadata cannot be cleared while a Git branch is bound',
           );
         }
         if (existing?.metadata?.runtimeDependencies?.length) {
@@ -6803,13 +6825,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         if (!lockProjectMetadataDefaultGitBranch(
           patch.metadata,
           patchProject?.metadata,
-          projectHasPersistedUserMessage(db, patchProject.id),
         )) {
           return sendApiError(
             res,
             400,
             'BAD_REQUEST',
-            'defaultGitBranch is locked after the conversation has started',
+            'defaultGitBranch is locked once the project has been created',
           );
         }
       }

@@ -5208,6 +5208,8 @@ export async function startServer({
     resolveSharedProject,
     resolveSharedProjectOwner,
     resolveSharedProjectOwnerForStatus,
+    readFailedTeamProjectBinding: (projectId) =>
+      getWorkspaceProjectByProjectId(db, projectId) ?? null,
     isTeamProjectRevoked: (projectId) =>
       revokedTeamProjectMirrors.has(projectId),
     // Non-destructive revocation flag for a pulled team mirror: the pull gate
