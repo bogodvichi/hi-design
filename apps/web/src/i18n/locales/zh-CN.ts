@@ -6120,7 +6120,6 @@ export const zhCN: Dict = {
 
   // Project-level material library (frontend preview).
   // Project overview (frontend preview).
-  "workspaceOverview.title": "项目总览",
   "workspaceOverview.directory": "目录",
   "workspaceOverview.loadFailed": "总览或来源文件加载失败",
   "workspaceOverview.saveFailed": "总览保存失败",

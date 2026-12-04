@@ -2186,10 +2186,6 @@ export function FolderView({ teamId, folderId, onCreateTask, designSystems = [],
           <h1 id="folder-view-title" className={styles.title} title={title}>{title}</h1>
       </div>
     <div className={styles.headerActions}>
-       {teamId ? <button type="button" className={styles.outlineBtn} onClick={() => navigate({ kind: 'home', view: 'team-space', teamId, tab: 'deliverables' })}>
-         <Icon name="layers-filled" size={16} aria-hidden />
-         <span>{t('workspaceOverview.title')}</span>
-       </button> : null}
        {canCreateProjects ? (
           <button
             type="button"

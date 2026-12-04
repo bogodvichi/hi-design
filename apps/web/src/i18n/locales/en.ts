@@ -5687,7 +5687,6 @@ export const en: Dict = {
 
   // Project-level material library (frontend preview).
   // Project overview (frontend preview).
-  "workspaceOverview.title": "Project overview",
   "workspaceOverview.directory": "Directory",
   "workspaceOverview.loadFailed": "Could not load the overview or its source files.",
   "workspaceOverview.saveFailed": "Could not save the overview.",

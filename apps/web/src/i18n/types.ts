@@ -5822,7 +5822,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'inspect.resetElement': string;
 
   // Project overview (frontend preview).
-  'workspaceOverview.title': string;
   'workspaceOverview.directory': string;
   'workspaceOverview.loadFailed': string;
   'workspaceOverview.saveFailed': string;
