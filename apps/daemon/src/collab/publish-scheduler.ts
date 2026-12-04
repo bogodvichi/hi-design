@@ -46,6 +46,8 @@ export interface PublishedResourceVersion {
   folderId?: string | null;
 }
 
+export type OwnedContentPullResult = PublishedResourceVersion & { filesChanged: boolean };
+
 export interface ResourcePublishAdapter {
   /**
    * Publish the current state of a project's sync unit to the resource hub and
@@ -70,6 +72,10 @@ export interface ResourcePublishAdapter {
    * flight.
    */
   pull?(input: ResourcePublishInput): Promise<PublishedResourceVersion | null>;
+  /** Receive a newer publication into a clean, writable owner copy. */
+  pullOwned?(input: ResourcePublishInput & {
+    canApply: () => boolean;
+  }): Promise<OwnedContentPullResult | null>;
   /**
   * Remove the project from the shared team index. Existing immutable versions may
   * remain in the hub, but team members should no longer discover/pull it from the

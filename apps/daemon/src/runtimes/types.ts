@@ -32,6 +32,7 @@ export type RuntimeBuildOptions = {
 
 export type RuntimeContext = {
   cwd?: string;
+  capabilities?: RuntimeCapabilityMap;
   /** Complete authenticated catalog snapshot owned by the daemon. */
   codexModelCatalogPath?: string;
   // Daemon-owned stdio MCP bridges. Runtime adapters can expose managed MCP
@@ -126,6 +127,8 @@ export type RuntimeListModels = {
 };
 
 export type RuntimeVersionPolicy = {
+  /** Version metadata tied to the selected launcher when its version probe is inconclusive. */
+  readInstalledVersion?: (launcher: string) => Promise<string | null>;
   /** Exact version strings exercised by this HiDesign build. */
   supportedVersions: string[];
   /**
@@ -152,8 +155,10 @@ export type RuntimeCompatibilityProbe = {
   timeoutMs?: number;
   /** Optional read-only gate used when invoking the probe would create state. */
   preflight?: (env: NodeJS.ProcessEnv) => boolean;
+  /** Distinguish an installed companion's startup failure from a missing install. */
+  isInstalled?: (env: NodeJS.ProcessEnv) => boolean;
   /** Returns the companion/profile version when the output is compatible. */
-  parse: (stdout: string) => string;
+  parse: (stdout: string, cliVersion?: string | null) => string;
 };
 
 export type RuntimePromptBudgetError = {

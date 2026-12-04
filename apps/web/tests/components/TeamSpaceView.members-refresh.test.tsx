@@ -118,17 +118,28 @@ describe('TeamSpaceView project mutations', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(
+    const view = (active: boolean) => (
       <I18nProvider initial="zh-CN">
-        <TeamSpaceView teamId="team-1" tab="members" />
-      </I18nProvider>,
+        <TeamSpaceView teamId="team-1" tab="members" active={active} />
+      </I18nProvider>
     );
+    const { rerender } = render(view(true));
 
     expect(await screen.findByText('Original Member')).toBeInTheDocument();
     expect(screen.queryByText('Supplemented Member')).toBeNull();
 
     fireEvent.click(await screen.findByRole('button', { name: '项目配置' }));
+    const projectConfig = screen.getByRole('dialog', { name: '项目配置' });
+    expect(projectConfig.parentElement).toBe(document.body);
     fireEvent.click(await screen.findByRole('button', { name: '关联项目' }));
+    const linkProject = screen.getByRole('dialog', { name: '关联项目表单' });
+    expect(linkProject.parentElement).toBe(document.body);
+
+    rerender(view(false));
+    expect(projectConfig).not.toBeInTheDocument();
+    expect(linkProject).not.toBeInTheDocument();
+
+    rerender(view(true));
     fireEvent.click(await screen.findByRole('button', { name: '确认关联' }));
 
     expect(await screen.findByText('Supplemented Member')).toBeInTheDocument();

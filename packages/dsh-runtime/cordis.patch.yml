@@ -11,6 +11,20 @@
 - id: hmr
   disabled: true
 
+# Model configuration from the interactive profile forms a bundle default.
+# Profile-local and home overrides still take precedence.
+- id: llm-pi-ai
+  inject: [openDesignStartup]
+  config: !!js ctx.openDesignStartup.modelConfig('llm-pi-ai', ctx) ?? {}
+
+- id: llm-deepseek
+  inject: [openDesignStartup]
+  config: !!js ctx.openDesignStartup.modelConfig('llm-deepseek', ctx) ?? {}
+
+- id: llm-deepseek-account
+  inject: [openDesignStartup]
+  config: !!js ctx.openDesignStartup.modelConfig('llm-deepseek-account', ctx) ?? {}
+
 - insert:
     - id: open-design-startup
       name: '@open-design/dsh-runtime/startup'

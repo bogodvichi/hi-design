@@ -6,6 +6,7 @@ export const IGNORED_PROJECT_DIR_NAMES = new Set([
   '.git',
   'node_modules',
   '.od',
+  '.od-process',
   '.build',
   '.next',
   '.nuxt',
@@ -44,5 +45,7 @@ export function projectGitOutputPathspec(relativeOutputDir: string): string[] {
     normalizedOutputDir ? `:(top,literal)${normalizedOutputDir}` : ':/',
     ':(top,exclude,literal).file-versions',
     ':(top,exclude,glob)**/.file-versions/**',
+    ':(top,exclude,literal).od-process',
+    ':(top,exclude,glob)**/.od-process/**',
   ];
 }

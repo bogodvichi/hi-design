@@ -69,7 +69,38 @@ describe('git remote branch request failures', () => {
     expect(body).toMatchObject({ ok: false, error: code, message: expect.any(String) });
     expect(JSON.stringify(body)).not.toContain(rawDetail);
     expect(execFile).toHaveBeenCalledWith('git', ['ls-remote', '--heads', '--', repo], expect.objectContaining({
-      env: expect.objectContaining({ GIT_ASKPASS: '', GIT_TERMINAL_PROMPT: '0' }),
+      env: expect.objectContaining({
+        GIT_ASKPASS: '',
+        GIT_TERMINAL_PROMPT: '0',
+        GCM_INTERACTIVE: 'never',
+      }),
+    }), expect.any(Function));
+  });
+
+  it('allows Git Credential Manager to prompt when the request opts in', async () => {
+    execFile.mockReset().mockImplementationOnce((_file, _args, _options, callback) => {
+      callback(null, { stdout: 'abc123\trefs/heads/main\n' });
+    });
+
+    const app = express();
+    registerGitRemoteBranchRoutes(app, { http: { requireLocalDaemonRequest: (_req, _res, next) => next() } });
+    const server = app.listen(0, '127.0.0.1');
+    onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('expected a TCP address');
+    const repo = 'https://example.com/team/repo.git';
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/git/remote-branches?url=${encodeURIComponent(repo)}&credentialPrompt=1`,
+    );
+
+    expect(response.ok).toBe(true);
+    await expect(response.json()).resolves.toMatchObject({ ok: true, branches: ['main'] });
+    expect(execFile).toHaveBeenCalledWith('git', ['ls-remote', '--heads', '--', repo], expect.objectContaining({
+      env: expect.objectContaining({
+        GIT_TERMINAL_PROMPT: '0',
+        GCM_INTERACTIVE: 'auto',
+      }),
     }), expect.any(Function));
   });
 });

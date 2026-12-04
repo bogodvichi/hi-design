@@ -5,7 +5,9 @@ import type { AuthorizeProjectRequest } from '../collab/project-request-authorit
 import type { DeveloperToolsService } from '../services/developer-tools.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
-import { previousBuildRecipe, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import { compiledArtifactPath, previousBuildRecipe, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import { developerToolsGitContext } from '../git-workspace.js';
+import { frontendCapabilities } from '../services/frontend-capabilities.js';
 import { registerPagePilotPreparationRoute } from './project/page-pilot-prepare.js';
 
 export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations'> {
@@ -41,6 +43,14 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             Object.assign(status.preview, { state: 'stopped', url: null, canRestart: false });
           }
           if (status.preview.state !== 'running' || status.preview.representativePage?.runId !== req.query.runId) delete status.preview.representativePage;
+        } else {
+          const git = developerToolsGitContext({ projectsRoot: ctx.paths.PROJECTS_DIR, dataDir: ctx.paths.RUNTIME_DATA_DIR,
+            projectId: project.id, metadata: project.metadata });
+          status.capabilities = await frontendCapabilities(root, git);
+          const build = status.build;
+          if (!status.capabilities.build && build?.sourceDigest && build.sourceFile !== build.outputFile) {
+            status.capabilities.build = Boolean(await compiledArtifactPath(root, build.sourceFile).catch(() => null));
+          }
         }
         return res.json({ status });
       }

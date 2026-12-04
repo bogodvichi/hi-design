@@ -1,7 +1,8 @@
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Button,
 
@@ -35,9 +36,11 @@ import { WorkspaceLibraryPanel } from './WorkspaceLibraryPanel';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
 import {
   invalidateWorkspaceDirectory,
+  lastResolvedTeamProjects,
   notifyTeamProjectsChanged,
   notifyWorkspaceContextRefresh,
   readWorkspaceDirectoryForCurrentGeneration,
+  subscribeTeamProjectCatalog,
   workspaceContextFromDirectoryItem,
 } from '../collab/useWorkspaceContext';
 import { moveWorkspaceProject } from '../state/projects';
@@ -494,6 +497,8 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
 
   const scrollsBelowHeader = activeTab === 'projects' || activeTab === 'members';
   const layoutClass = activeTab === 'deliverables' ? styles.overviewView : scrollsBelowHeader ? styles.scrollView : '';
+  const projectSettingsLabel = t('teamSpace.projectSettings');
+  const copyProjectNumberLabel = t('teamSpace.copyProjectNumber');
   const overviewReviewLabel = t('fileViewer.startReview');
   const overviewReviewAction = (
     <Button ref={overviewReviewTrigger} variant="ghost" size="icon"
@@ -513,7 +518,23 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
      <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : scrollsBelowHeader ? styles.scrollHeader : styles.headerGroup}>
      <header className={styles.header}>
        <div className={styles.titleBlock}>
-          <h1 id="team-space-title" className={styles.title} title={title}>{title}</h1>
+         <div className={styles.titleRow}>
+           <h1 id="team-space-title" className={styles.title} title={title}>{title}</h1>
+           {canViewProjectConfig ? (
+             <Button
+               variant="ghost"
+               size="icon"
+               className={`${styles.projectSettingsButton} od-tooltip`}
+               aria-label={projectSettingsLabel}
+               aria-haspopup="dialog"
+               data-tooltip={projectSettingsLabel}
+               data-tooltip-placement="bottom"
+               onClick={() => setShowProjectSettings(true)}
+             >
+               <RemixIcon name="settings-line" size={16} />
+             </Button>
+           ) : null}
+         </div>
          <span className={styles.subtitle}>
            <span className={styles.dot} aria-hidden />
            {t(workspaceSubtitleKey)}
@@ -530,10 +551,11 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
                </button>
                <button
                  type="button"
-                 className={styles.projectNumberCopyButton}
+                 className={`${styles.projectNumberCopyButton} od-tooltip`}
                  onClick={() => void copyProjectNumber()}
-                 aria-label={t('teamSpace.copyProjectNumber')}
-                 title={t('teamSpace.copyProjectNumber')}
+                 aria-label={copyProjectNumberLabel}
+                 data-tooltip={copyProjectNumberLabel}
+                 data-tooltip-placement="bottom"
                >
                  <Icon name="copy" size={14} aria-hidden />
                </button>
@@ -577,17 +599,6 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
             <span>{t('teamSpace.inviteMember')}</span>
           </button>
         ) : null}
-        {canViewProjectConfig ? (
-          <button
-            type="button"
-            className={styles.outlineBtn}
-            onClick={() => setShowProjectSettings(true)}
-          >
-            <RemixIcon name="settings-line" size={16} />
-            <span>{t('teamSpace.projectSettings')}</span>
-          </button>
-        ) : null}
-
        </div>
      </header>
 
@@ -695,35 +706,38 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
           />
         ) : null}
       </div>
-      {showProjectSettings && teamId ? (
-        <ProjectConfigDialog
-          onClose={() => setShowProjectSettings(false)}
-          teamId={teamId}
-          title={title}
-          workspaceContext={teamWorkspaceContext}
-          operator={operator}
-          nestedDialogOpen={projectMutationMode != null}
-          refreshKey={projectConfigRefreshKey}
-          onChangeProject={() => {
-            setProjectMutationMode('change');
-          }}
-          onLinkProject={() => {
-            setProjectMutationMode('link');
-          }}
-          onUnlinked={handleProjectUnlinked}
-        />
-      ) : null}
-      {teamId ? (
-        <NewTeamModal
-          open={projectMutationMode != null}
-          mode={projectMutationMode ?? 'change'}
-          workspaceId={teamId}
-          currentName={title}
-          operatorMemberId={operator?.memberId}
-          stacked
-          onClose={() => setProjectMutationMode(null)}
-          onCreated={handleProjectMutationCompleted}
-        />
+      {teamId && active && typeof document !== 'undefined' ? createPortal(
+        <>
+          {showProjectSettings ? (
+            <ProjectConfigDialog
+              onClose={() => setShowProjectSettings(false)}
+              teamId={teamId}
+              title={title}
+              workspaceContext={teamWorkspaceContext}
+              operator={operator}
+              nestedDialogOpen={projectMutationMode != null}
+              refreshKey={projectConfigRefreshKey}
+              onChangeProject={() => {
+                setProjectMutationMode('change');
+              }}
+              onLinkProject={() => {
+                setProjectMutationMode('link');
+              }}
+              onUnlinked={handleProjectUnlinked}
+            />
+          ) : null}
+          <NewTeamModal
+            open={projectMutationMode != null}
+            mode={projectMutationMode ?? 'change'}
+            workspaceId={teamId}
+            currentName={title}
+            operatorMemberId={operator?.memberId}
+            stacked
+            onClose={() => setProjectMutationMode(null)}
+            onCreated={handleProjectMutationCompleted}
+          />
+        </>,
+        document.body,
       ) : null}
     </section>
   );
@@ -1007,6 +1021,29 @@ function teamProjectToProject(tp: TeamProject, teamId: string): Project {
   };
 }
 
+/** The scoped catalog already refreshes on metadata events. Reuse its covers
+ * without reloading folder membership or changing the folder's project order. */
+function useTeamCatalogCovers(projects: Project[], context: WorkspaceCollabContext | null) {
+  const catalog = useSyncExternalStore(
+    subscribeTeamProjectCatalog,
+    () => lastResolvedTeamProjects(context),
+    () => null,
+  );
+  const covers = useMemo(
+    () => new Map(catalog?.map((project) => [project.projectId, project])),
+    [catalog],
+  );
+  const displayProjects = useMemo(() => projects.map((project) => {
+    const current = covers.get(project.id);
+    if (current?.coverDigest === undefined || (current.updatedAt ?? 0) < project.updatedAt) {
+      return project;
+    }
+    const coverDigest = current.coverDigest ?? null;
+    return project.coverDigest === coverDigest ? project : { ...project, coverDigest };
+  }), [covers, projects]);
+  return { covers, displayProjects };
+}
+
 function ProjectsPanel({
   teamId,
   workspaceName,
@@ -1049,6 +1086,10 @@ function ProjectsPanel({
   useProjectCoverRefresh();
   const [folders, setFolders] = useState<TeamFolderItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const { covers: catalogCovers, displayProjects } = useTeamCatalogCovers(
+    projects,
+    workspaceContext?.workspaceId === teamId ? workspaceContext : null,
+  );
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
@@ -1445,7 +1486,12 @@ function ProjectsPanel({
                   return <div key={i} className={styles.gridCellEmpty} />;
                 }
                 if (item.kind === 'project') {
-                  const coverSrc = projectCardCoverUrl(item.projectId, item.coverDigest, false);
+                  const catalogProject = item.projectId ? catalogCovers.get(item.projectId) : undefined;
+                  const coverSrc = projectCardCoverUrl(
+                    item.projectId,
+                    catalogProject?.coverDigest === undefined ? item.coverDigest : catalogProject.coverDigest,
+                    false,
+                  );
                   if (coverSrc) {
                     return (
                       <div
@@ -1501,7 +1547,7 @@ function ProjectsPanel({
         <RecentProjectsStrip
           loading={projectsLoading}
           emptyContent={folders.length > 0 || loading ? null : undefined}
-          projects={projects}
+          projects={displayProjects}
           designSystems={designSystems}
           limit={1000}
           heading={t('entry.navDrafts')}
@@ -2247,6 +2293,10 @@ function FoldersPanel({
   useProjectCoverRefresh();
   const [folders, setFolders] = useState<TeamFolderItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const { covers: catalogCovers, displayProjects } = useTeamCatalogCovers(
+    projects,
+    workspaceContext?.workspaceId === teamId ? workspaceContext : null,
+  );
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -2650,7 +2700,12 @@ function FoldersPanel({
                  return <div key={i} className={styles.gridCellEmpty} />;
                }
                if (item.kind === 'project') {
-                 const coverSrc = projectCardCoverUrl(item.projectId, item.coverDigest, false);
+                 const catalogProject = item.projectId ? catalogCovers.get(item.projectId) : undefined;
+                 const coverSrc = projectCardCoverUrl(
+                   item.projectId,
+                   catalogProject?.coverDigest === undefined ? item.coverDigest : catalogProject.coverDigest,
+                   false,
+                 );
                  if (coverSrc) {
                    return (
                      <div
@@ -2706,7 +2761,7 @@ function FoldersPanel({
         <RecentProjectsStrip
           loading={projectsLoading}
           emptyContent={folders.length > 0 || loading ? null : undefined}
-          projects={projects}
+          projects={displayProjects}
           designSystems={designSystems}
           limit={1000}
           heading={t('entry.navDrafts')}

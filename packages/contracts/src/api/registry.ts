@@ -88,6 +88,8 @@ export type AgentDiagnosticReason =
   | 'untested-version'
   /** A required external runtime profile or companion failed its handshake. */
   | 'runtime-profile-incompatible'
+  /** An installed profile could not be checked during this scan. */
+  | 'runtime-profile-probe-failed'
   /** Installed and invocable, but the CLI is not authenticated. */
   | 'auth-missing'
   /** Installed, but auth status could not be verified. */

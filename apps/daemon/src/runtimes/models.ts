@@ -234,10 +234,13 @@ export function resolveModelForAgent(
 // as a child-process arg — not a shell string — so injection isn't a
 // concern, but we still reject anything that could be misread as a flag
 // by a downstream CLI or that contains whitespace / control chars.
-export function sanitizeCustomModel(id: string | null | undefined) {
+export function sanitizeCustomModel(id: string | null | undefined, agentId?: string) {
   if (typeof id !== 'string') return null;
   const trimmed = id.trim();
   if (trimmed.length === 0 || trimmed.length > 200) return null;
-  if (!/^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/.test(trimmed)) return null;
+  const baseModel = agentId === 'opencode'
+    ? trimmed.replace(/#[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u, '')
+    : agentId === 'claude' ? trimmed.replace(/\[1m\]$/u, '') : trimmed;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/.test(baseModel)) return null;
   return trimmed;
 }

@@ -810,11 +810,6 @@ export interface SetUedroReviewResponse extends GetUedroReviewResponse {
   remoteSaved: true;
 }
 
-/** ApiError.details when ownership transferred but the folder write failed. */
-export interface WorkspaceProjectMoveFailureDetails {
-  movedProject: WorkspaceProjectSummary;
-}
-
 export interface WorkspaceProjectsResponse {
   projects: WorkspaceProjectSummary[];
 }

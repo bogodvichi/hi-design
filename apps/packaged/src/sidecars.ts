@@ -32,7 +32,6 @@ import {
   listProcessSnapshots,
   matchesStampedProcess,
   mergeProxyAwareEnv,
-  resolveLoginShellProxyEnv,
   resolveSystemProxyEnv,
   stopProcesses,
   waitForProcessExit,
@@ -278,8 +277,9 @@ const DAEMON_MIGRATION_STATUS_TIMEOUT_MS = 30 * 60 * 1000;
 // promptly, then back off geometrically (capped) so a not-yet-bound pipe is not
 // hammered with connect attempts that add CPU/AV contention to an already-slow
 // cold start.
-const STATUS_POLL_INITIAL_MS = 150;
-const STATUS_POLL_MAX_MS = 1500;
+const STATUS_POLL_INITIAL_MS = 75;
+const STATUS_POLL_FAST_WINDOW_MS = 5_000;
+const STATUS_POLL_MAX_MS = 1_500;
 
 // Baseline status wait budget by platform, before the daemon-only legacy
 // migration override. win32 gets the wider AV-scan headroom, linux gets the
@@ -561,10 +561,12 @@ export async function waitForStatus<T>(
       // the widened win32 budget can't be overshot by a full backoff interval on
       // a slow/dead sidecar. The in-flight requestJsonIpc timeout is the only
       // residual overshoot; the while-condition re-checks the deadline next tick.
-      const remaining = timeoutMs - (Date.now() - startedAt);
+      const elapsed = Date.now() - startedAt;
+      const remaining = timeoutMs - elapsed;
       if (remaining <= 0) break;
       await sleep(Math.min(pollDelayMs, remaining));
-      pollDelayMs = Math.min(pollDelayMs * 2, STATUS_POLL_MAX_MS);
+      const maxDelay = elapsed < STATUS_POLL_FAST_WINDOW_MS ? STATUS_POLL_INITIAL_MS : STATUS_POLL_MAX_MS;
+      pollDelayMs = Math.min(pollDelayMs * 2, maxDelay);
     }
 
     throw new Error(
@@ -963,9 +965,15 @@ async function spawnSidecarChild(options: {
     },
     stamp,
   });
+  // Enable Node's cache before loading the sidecar bundle. A process-local
+  // preload keeps the cache out of the environment inherited by agent CLIs.
+  const cacheDirectory = join(options.paths.cacheRoot, "node-compile");
+  const cachePreload = `data:text/javascript,${encodeURIComponent(
+    `import * as nodeModule from "node:module"; nodeModule.enableCompileCache?.(${JSON.stringify(cacheDirectory)});`,
+  )}`;
   const child = spawn(
     command,
-    [options.entryPath, ...createProcessStampArgs(stamp, OPEN_DESIGN_SIDECAR_CONTRACT)],
+    ["--import", cachePreload, options.entryPath, ...createProcessStampArgs(stamp, OPEN_DESIGN_SIDECAR_CONTRACT)],
     createPackagedSidecarSpawnOptions({
       env: childEnv,
       logFd: logHandle.fd,
@@ -1113,6 +1121,7 @@ export async function startPackagedSidecars(
      * silently regress the gate by omitting it.
      */
     requireDesktopAuth: boolean;
+    loginShellProxyEnv: Promise<NodeJS.ProcessEnv> | null;
     resolveProxy?: (url: string) => Promise<string>;
     webSidecarEntry: string | null;
     webStandaloneRoot: string | null;
@@ -1141,18 +1150,6 @@ export async function startPackagedSidecars(
   const children: ManagedSidecarChild[] = [];
   let webSupervisor: { close(): Promise<void> } | null = null;
   let cancelCodexCliCheck: (() => void) | null = null;
-  // Finder/Dock launches do not source `.zshrc`. Resolve a proxy-only snapshot
-  // once per packaged startup so installation, daemon, web, and local agent
-  // CLIs all use the same environment from their very first request.
-  const systemProxyEnv = resolveSystemProxyEnv();
-  const loginShellProxyEnv = options.requireDesktopAuth
-    ? resolveLoginShellProxyEnv({ env: process.env })
-    : {};
-  const startupProxyEnv = resolvePackagedStartupProxyEnv(
-    systemProxyEnv,
-    loginShellProxyEnv,
-  );
-
   const daemonSidecarEntry =
     options.daemonSidecarEntry ?? resolveSidecarEntry("@open-design/daemon", "sidecar");
   const webSidecarEntry =
@@ -1177,6 +1174,13 @@ export async function startPackagedSidecars(
       { log: prewarmLog },
     );
 
+    // Finder/Dock launches may need the login-shell configuration. The
+    // desktop starts reading it early, but every child must inherit the
+    // resulting snapshot before it can make its first request.
+    const startupProxyEnv = resolvePackagedStartupProxyEnv(
+      resolveSystemProxyEnv(),
+      (await options.loginShellProxyEnv) ?? {},
+    );
     options.onPhase?.("daemon-spawning");
     const daemon = await spawnSidecarChild({
       app: APP_KEYS.DAEMON,

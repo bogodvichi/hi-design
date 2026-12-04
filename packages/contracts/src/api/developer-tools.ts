@@ -51,6 +51,12 @@ export type DevelopmentResult =
   | { kind: 'build'; build: CompiledArtifactBuild };
 
 export interface DeveloperToolsStatus {
+  /** Present on conversation status reads. Action responses and historical results may omit discovery. */
+  capabilities?: {
+    preview: boolean;
+    build: boolean;
+    checkoutPending: boolean;
+  };
   preview: {
     state: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed';
     url: string | null;

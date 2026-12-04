@@ -52,11 +52,13 @@ const registryOriginals = vi.hoisted(() => ({
 
 const fileWorkspaceSpy = vi.hoisted(() => vi.fn());
 const chatPaneSpy = vi.hoisted(() => vi.fn());
+const developerToolsMenuSpy = vi.hoisted(() => vi.fn());
 
 type MockChatPaneProps = {
   messages?: ChatMessage[];
   activeConversationId?: string | null;
   initialDraft?: string;
+  composerWorkingDirRowAccessory?: ReactNode;
   onContinueRemainingTasks?: (message: ChatMessage, todos: TodoItem[]) => Promise<boolean>;
   onBrandBrowserAssistConfirm?: (card: {
     kind: 'brand-browser-assist';
@@ -221,6 +223,13 @@ vi.mock('../../src/components/Loading', () => ({
   CenteredLoader: () => <div data-testid="loader" />,
 }));
 
+vi.mock('../../src/components/DeveloperToolsMenu', () => ({
+  DeveloperToolsMenu: (props: { taskId: string; conversationId: string }) => {
+    developerToolsMenuSpy(props);
+    return <div data-testid="developer-tools" />;
+  },
+}));
+
 vi.mock('../../src/components/ChatPane', () => ({
   ChatPane: (props: MockChatPaneProps) => {
     chatPaneSpy(props);
@@ -235,6 +244,7 @@ vi.mock('../../src/components/ChatPane', () => ({
           readOnly
           value={props.initialDraft ?? ''}
         />
+        {props.composerWorkingDirRowAccessory}
       </>
     );
   },
@@ -353,6 +363,61 @@ describe('ProjectView pending prompt seeding', () => {
       expect(composerValue()).toBe('Use this prompt');
     });
     expect(onClearPendingPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows developer tools only for confirmed Vue projects', async () => {
+    const cases: Array<{
+      id: string;
+      metadata: Project['metadata'];
+      shown: boolean;
+    }> = [
+      {
+        id: 'confirmed-vue',
+        metadata: {
+          kind: 'prototype',
+          framework: 'vue',
+          vueArtifactCheck: { status: 'confirmed' },
+        },
+        shown: true,
+      },
+      {
+        id: 'unresolved-vue',
+        metadata: {
+          kind: 'prototype',
+          framework: 'vue',
+          vueArtifactCheck: { status: 'unresolved' },
+        },
+        shown: false,
+      },
+      {
+        id: 'confirmed-other',
+        metadata: {
+          kind: 'prototype',
+          framework: 'other',
+          vueArtifactCheck: { status: 'not-applicable' },
+        },
+        shown: false,
+      },
+      { id: 'unclassified', metadata: { kind: 'prototype' }, shown: false },
+    ];
+
+    for (const currentCase of cases) {
+      const currentProject: Project = {
+        ...project(currentCase.id),
+        metadata: currentCase.metadata,
+      };
+      renderProjectView(currentProject);
+      await waitFor(() => {
+        expect(screen.getByTestId('active-conversation').textContent)
+          .toBe(`conv-${currentProject.id}`);
+      });
+      if (currentCase.shown) {
+        expect(screen.getByTestId('developer-tools')).toBeInTheDocument();
+      } else {
+        expect(screen.queryByTestId('developer-tools')).not.toBeInTheDocument();
+      }
+      cleanup();
+    }
   });
 
   it('commits refreshed file metadata and its generation key atomically', async () => {

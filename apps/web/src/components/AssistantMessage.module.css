@@ -287,12 +287,31 @@
   overflow-wrap: anywhere;
 }
 
-.message.message :global(.task-activity .action-card-body > .thinking-block .thinking-toggle),
-.message.message .activityStep > :global(.thinking-block .thinking-toggle) {
-  box-sizing: border-box;
-  height: auto;
-  min-height: 32px;
-  padding: 4px 8px 4px 4px;
+.thinkingBody {
+  padding: 4px 8px 8px 3px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  max-height: min(40vh, 320px);
+  overflow-y: auto;
+  mask-image: linear-gradient(to bottom, transparent 0%, black 8px, black calc(100% - 16px), transparent 100%);
+}
+
+.thinkingBody :global(.md-p + .md-p),
+.thinkingBody :global(:is(.md-h1, .md-h2, .md-h3)) {
+  margin-top: 10px;
+}
+
+.thinkingBody :global(:is(.md-h1, .md-h2, .md-h3)),
+.thinkingBody strong {
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.thinkingBody :global(:is(.md-h1, .md-h2, .md-h3)) {
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .framedRegion,

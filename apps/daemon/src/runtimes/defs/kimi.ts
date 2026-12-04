@@ -1,4 +1,5 @@
 import { detectAcpModels, DEFAULT_MODEL_OPTION } from './shared.js';
+import { tmpdir } from 'node:os';
 import type { RuntimeAgentDef } from '../types.js';
 
 export const kimiAgentDef = {
@@ -6,20 +7,19 @@ export const kimiAgentDef = {
     name: 'Kimi CLI',
     bin: 'kimi',
     versionArgs: ['--version'],
-    fallbackModels: [
-      DEFAULT_MODEL_OPTION,
-      { id: 'kimi-k2-turbo-preview', label: 'kimi-k2-turbo-preview' },
-      { id: 'moonshot-v1-8k', label: 'moonshot-v1-8k' },
-      { id: 'moonshot-v1-32k', label: 'moonshot-v1-32k' },
-    ],
-    fetchModels: async (resolvedBin, env) =>
-      detectAcpModels({
+    versionProbeTimeoutMs: 15_000,
+    fallbackModels: [DEFAULT_MODEL_OPTION],
+    fetchModels: async (resolvedBin, env) => {
+      const models = await detectAcpModels({
         bin: resolvedBin,
         args: ['acp'],
+        cwd: tmpdir(),
         env,
-        timeoutMs: 15_000,
+        timeoutMs: 30_000,
         defaultModelOption: DEFAULT_MODEL_OPTION,
-      }),
+      });
+      return models.length > 1 ? models : null;
+    },
     buildArgs: () => ['acp'],
     streamFormat: 'acp-json-rpc',
     mcpDiscovery: 'mature-acp',

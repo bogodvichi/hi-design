@@ -1,11 +1,50 @@
-import { DEFAULT_MODEL_OPTION } from './shared.js';
-import type { RuntimeAgentDef } from '../types.js';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { DEFAULT_MODEL_OPTION, detectAcpModels } from './shared.js';
+import { asModelConfig, configuredModel, readModelConfig } from '../local-model-config.js';
+import type { RuntimeAgentDef, RuntimeEnv } from '../types.js';
+
+async function readCopilotProviderModels(env: RuntimeEnv) {
+  const config = await readModelConfig(
+    env.COPILOT_PROVIDERS_CONFIG?.trim() ||
+      path.join(env.COPILOT_HOME?.trim() || path.join(homedir(), '.copilot'), 'providers.json'),
+  );
+  if (!Array.isArray(config?.models) || !config.models.length) {
+    const legacy = !Array.isArray(config?.providers) || !config.providers.length;
+    const model = legacy && env.COPILOT_PROVIDER_BASE_URL ? configuredModel(env.COPILOT_MODEL) : null;
+    return model ? [model] : [];
+  }
+  const providerNames = new Set(
+    (Array.isArray(config.providers) ? config.providers : [])
+      .map(provider => asModelConfig(provider)?.name)
+      .filter(name => typeof name === 'string' && name.length > 0 && !name.includes('/')),
+  );
+  return config.models.flatMap(row => {
+    const entry = asModelConfig(row);
+    if (typeof entry?.provider !== 'string' || !providerNames.has(entry.provider) || typeof entry.id !== 'string') return [];
+    const model = configuredModel(`${entry.provider}/${entry.id}`, entry.name);
+    return model ? [model] : [];
+  });
+}
+
+async function fetchCopilotModels(bin: string, env: RuntimeEnv) {
+  const [configured, advertised] = await Promise.all([
+    readCopilotProviderModels(env),
+    detectAcpModels({ bin, env, cwd: tmpdir(), args: ['--acp'], timeoutMs: 12_000 })
+      .catch(() => []),
+  ]);
+  const models = new Map([...advertised, ...configured].map(model => [model.id, model]));
+  models.delete(DEFAULT_MODEL_OPTION.id);
+  return models.size > 0 ? [DEFAULT_MODEL_OPTION, ...models.values()] : null;
+}
 
 export const copilotAgentDef = {
     id: 'copilot',
     name: 'GitHub Copilot CLI',
     bin: 'copilot',
     versionArgs: ['--version'],
+    versionProbeTimeoutMs: 10_000,
     // Prompt is delivered via stdin (gated by `promptViaStdin: true`
     // below) to avoid Windows `spawn ENAMETOOLONG` (issue #705):
     // `copilot -p <body>` ships the full composed prompt as a single
@@ -15,16 +54,7 @@ export const copilotAgentDef = {
     // thousand chars after skills + design-system context are composed
     // in.
     //
-    // The transport is "omit `-p` entirely, pipe the prompt to stdin"
-    // per upstream copilot-cli issue #1046 (closed as already supported,
-    // confirmed working on Copilot CLI for `echo "..." | copilot
-    // --model <id>` and `cat prompt.txt | copilot --model <id>`). The
-    // earlier `-p -` attempt (PR #351) and the argv-bound revert
-    // (PR #466) both pre-dated that confirmation: `-p -` made Copilot
-    // interpret `-` as a literal one-character prompt, but omitting
-    // `-p` entirely is a separate code path that does delegate to
-    // stdin under a non-TTY pipe — which is exactly how the daemon
-    // spawns the child (`stdio: ['pipe', 'pipe', 'pipe']`).
+    // The programmatic CLI accepts piped prompts when --prompt is omitted.
     //
     // `--allow-all-tools` is still required for non-interactive runs:
     // without it the CLI blocks waiting for human approval on every
@@ -40,11 +70,7 @@ export const copilotAgentDef = {
     // Copilot's path-level sandbox to skill seeds + design-system
     // specs outside the project cwd.
     //
-    // No `models` subcommand; the CLI accepts whatever the user's
-    // Copilot subscription exposes. Ship a small evidence-based hint
-    // list — the default we observed in the JSON stream and the
-    // example from `copilot --help`. Users can paste any other id via
-    // Settings.
+    fetchModels: fetchCopilotModels,
     fallbackModels: [
       DEFAULT_MODEL_OPTION,
       { id: 'claude-sonnet-4.6', label: 'Claude Sonnet 4.6' },

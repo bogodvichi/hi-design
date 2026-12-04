@@ -276,25 +276,30 @@ for (const automatic of [false, true]) {
       cookies.delete('hdw_review_preference');
     }
     await controller.review();
-    assert.equal(controller.reviewAccount(link), 'alice');
+    assert.equal(controller.reviewAccount(link, undefined, { automatic }), 'alice');
     assert.equal(cookies.has(challengeCookie), false);
-    await assert.rejects(controller.review(), /401/);
+    await assert.rejects(controller.review(), automatic ? /409/ : /401/);
   });
 }
 
-test('share logout suppresses the browser account and guest fallback until explicit login', async () => {
+test('share logout and guest selection take priority over a late desktop session', async () => {
   const controller = reviewController(async () => true);
   const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
   const cookies = new Map<string, string>();
   const browserActor = { id: 'alice', username: 'alice', displayName: 'Alice' };
   const account = { id: 'bob', username: 'bob', displayName: 'Bob' };
+  const desktopActor = { id: 'desktop', username: 'desktop-user', displayName: 'Desktop user' };
+  const accounts = new Map([[account.username, account], [desktopActor.username, desktopActor]]);
+  let preferenceCookie = '';
   const ctx = {
     method: 'GET', params: {}, ip: '127.0.0.1', request: { body: {} as Record<string, string> },
-    state: { reviewLink: link, reviewActor: browserActor, findReviewActor: async () => account },
+    state: { reviewLink: link, reviewActor: browserActor,
+      findReviewActor: async (username: string) => accounts.get(username) },
     get: () => 'https://share.test',
     cookies: { get: (name: string) => cookies.get(name) },
     append: (_name: string, value: string) => {
       const [name, data] = value.split(';')[0].split('=');
+      if (name === 'hdw_review_preference') preferenceCookie = value;
       if (data) cookies.set(name, data);
       else cookies.delete(name);
     },
@@ -315,10 +320,22 @@ test('share logout suppresses the browser account and guest fallback until expli
     await controller.review();
   }
   assert.equal((await read()).id, browserActor.id);
+  controller.reviewAccount(link, desktopActor.username, { automatic: true });
+  assert.equal((await read()).id, desktopActor.id);
   await write({ action: 'logout' });
+  assert.match(preferenceCookie, /^hdw_review_preference=signed-out; Max-Age=2592000;/);
+  controller.reviewAccount(link, desktopActor.username, { automatic: true });
   assert.equal(await read(), null);
+  assert.equal(ctx.body.guestDisplayName, 'Guest');
+  assert.equal(ctx.body.autoDesktopLoginAvailable, false);
   await write({ action: 'guest', nickname: 'Guest' });
+  assert.match(preferenceCookie, /^hdw_review_preference=guest; Max-Age=2592000;/);
   assert.equal((await read()).id, existingGuest.id);
+  await write({ action: 'guest', nickname: 'Renamed guest' });
+  assert.equal((await read()).id, existingGuest.id);
+  assert.equal(ctx.body.actor.displayName, 'Renamed guest');
+  assert.equal(ctx.body.guestDisplayName, 'Renamed guest');
+  assert.equal(ctx.body.autoDesktopLoginAvailable, false);
   await write({ action: 'login', username: 'bob', password: 'test-password' });
   assert.equal((await read()).id, account.id);
   await write({ action: 'logout' });

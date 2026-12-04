@@ -21,26 +21,65 @@
 // runtime.
 import { vi } from 'vitest';
 
-vi.mock('electron', () => ({
-  // `registerOdProtocol` resolves its proxy fetch through `net.fetch`
-  // (Chromium's network stack). Stubbed here so the registration tests can
-  // drive the real handler that `protocol.handle` receives.
-  net: {
-    fetch: vi.fn(),
-  },
-  protocol: {
-    registerSchemesAsPrivileged: vi.fn(),
-    handle: vi.fn(),
-  },
-}));
+vi.mock('electron', () => {
+  const fetch = vi.fn();
+  return {
+    net: { fetch },
+    protocol: {
+      registerSchemesAsPrivileged: vi.fn(),
+      handle: vi.fn(),
+    },
+    session: {
+      fromPartition: vi.fn(() => ({
+        fetch,
+        setProxy: vi.fn(async () => {}),
+      })),
+    },
+  };
+});
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { net, protocol } from 'electron';
+import { net, protocol, session } from 'electron';
 import { createLoopbackBypassFetch, handleOdRequest, isLoopbackHost, registerOdProtocol } from '../src/protocol.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('od:// local transport', () => {
+  it('uses a direct Chromium session for local reads and the default transport for writes and redirects', async () => {
+    const directFetch = vi.fn()
+      .mockResolvedValueOnce(new Response('local'))
+      .mockRejectedValueOnce(new Error("Attempted to redirect, but redirect policy was 'error'"));
+    const setProxy = vi.fn(async () => {});
+    vi.mocked(session.fromPartition).mockClear().mockReturnValueOnce({
+      fetch: directFetch,
+      setProxy,
+    } as unknown as Electron.Session);
+    vi.mocked(net.fetch).mockReset().mockImplementation(async () => new Response('default'));
+
+    registerOdProtocol(() => 'http://127.0.0.1:17579/');
+    const handler = vi.mocked(protocol.handle).mock.calls.at(-1)![1];
+
+    expect(await (await handler(new Request('od://app/'))).text()).toBe('local');
+    expect(await (await handler(new Request('od://app/api/auth/login', {
+      method: 'POST',
+      body: '{}',
+    }))).text()).toBe('default');
+    expect(await (await handler(new Request('od://app/link'))).text()).toBe('default');
+
+    expect(session.fromPartition).toHaveBeenCalledOnce();
+    expect(setProxy).toHaveBeenCalledExactlyOnceWith({ mode: 'direct' });
+    expect(directFetch.mock.calls.map(([request, options]) => [request.url, options.redirect])).toEqual([
+      ['http://127.0.0.1:17579/', 'error'],
+      ['http://127.0.0.1:17579/link', 'error'],
+    ]);
+    expect(vi.mocked(net.fetch).mock.calls.map(([request]) => (request as Request).url)).toEqual([
+      'http://127.0.0.1:17579/api/auth/login',
+      'http://127.0.0.1:17579/link',
+    ]);
+  });
 });
 
 describe('od:// protocol proxy', () => {

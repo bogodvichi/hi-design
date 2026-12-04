@@ -1,38 +1,62 @@
-import { DEFAULT_MODEL_OPTION } from './shared.js';
+import { tmpdir } from 'node:os';
+import { DEFAULT_MODEL_OPTION, detectAcpModels } from './shared.js';
+import { sanitizeCustomModel } from '../models.js';
 import { loadQwenSettingsModels } from '../qwen-settings.js';
 import type { RuntimeAgentDef } from '../types.js';
 
-// Static safety net only. Qwen Code has no `--list-models`, so the live list
-// comes from the CLI's own `~/.qwen/settings.json` via `fetchModels` below;
-// these are used when that file is absent or unreadable.
-const QWEN_FALLBACK_MODELS = [
-  DEFAULT_MODEL_OPTION,
-  { id: 'qwen3-coder-plus', label: 'qwen3-coder-plus' },
-  { id: 'qwen3-coder-flash', label: 'qwen3-coder-flash' },
-];
+const QWEN_FALLBACK_MODELS = [DEFAULT_MODEL_OPTION];
+const QWEN_AUTH_TYPES = new Set([
+  'openai', 'openai-responses', 'anthropic', 'qwen-oauth', 'qwen-subscription', 'gemini', 'vertex-ai',
+]);
+
+function qualifiedModelId(id: string): string | null {
+  const entry = /^(.+)\(([a-z-]+)\)$/u.exec(id);
+  if (!entry) return sanitizeCustomModel(id);
+  const [, model, authType] = entry;
+  if (!authType || !QWEN_AUTH_TYPES.has(authType)) return null;
+  return sanitizeCustomModel(`qwen-auth/${authType}/${model}`);
+}
 
 export const qwenAgentDef = {
     id: 'qwen',
     name: 'Qwen Code',
     bin: 'qwen',
     versionArgs: ['--version'],
+    versionProbeTimeoutMs: 15_000,
     fallbackModels: QWEN_FALLBACK_MODELS,
-    // Surface the models the user already configured in Qwen Code itself,
-    // instead of pinning the picker to the two hardcoded coder ids.
-    fetchModels: async (_resolvedBin, env) => loadQwenSettingsModels(env, QWEN_FALLBACK_MODELS),
+    fetchModels: async (resolvedBin, env) => {
+      try {
+        const models = await detectAcpModels({
+          bin: resolvedBin, args: ['--acp'], cwd: tmpdir(), env, timeoutMs: 25_000,
+        });
+        const choices = models.flatMap(({ id, label }) => {
+          const value = qualifiedModelId(id);
+          return value ? [{ id: value, label }] : [];
+        });
+        if (choices.length > 1) return choices;
+      } catch {
+        // Older versions or unauthenticated sessions can lack an ACP catalog.
+      }
+      return loadQwenSettingsModels(env, QWEN_FALLBACK_MODELS);
+    },
     // Prompt delivered via stdin (gated by `promptViaStdin: true`) to avoid Windows
     // `spawn ENAMETOOLONG` for large composed prompts. Qwen Code is a
     // Gemini-CLI fork and supports the same `--yolo` non-interactive mode.
     // Qwen Code reads from piped stdin when no positional prompt is supplied.
     // Current Qwen treats/rejects a bare `-` rather than needing it as a stdin sentinel.
     buildArgs: (_prompt, _imagePaths, _extra, options = {}) => {
-      const args = ['--yolo'];
+      const args = ['--yolo', '--output-format', 'stream-json'];
       if (options.model && options.model !== 'default') {
-        args.push('--model', options.model);
+        const qualified = /^qwen-auth\/([a-z-]+)\/(.+)$/u.exec(options.model);
+        const [, authType, modelId] = qualified ?? [];
+        if (modelId && authType && QWEN_AUTH_TYPES.has(authType)) {
+          args.push('--auth-type', authType, '--model', modelId);
+        } else {
+          args.push('--model', options.model);
+        }
       }
-   
       return args;
     },
     promptViaStdin: true,
-    streamFormat: 'plain',
+    streamFormat: 'claude-stream-json',
 } satisfies RuntimeAgentDef;

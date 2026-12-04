@@ -1,6 +1,6 @@
 'use client';
 
-import { isActiveProjectGitWorktreeState, parseCompactCommand } from '@open-design/contracts';
+import { parseCompactCommand } from '@open-design/contracts';
 import { userFacingError } from '../utils/userFacingError';
 import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
@@ -42,7 +42,7 @@ import type {
 import { deriveUploadCohort } from '../analytics/upload-tracking';
 import { notifyCompletionFeedbackGesture } from '../utils/notifications';
 import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists } from "../providers/registry";
-import { getProjectDetail, patchProject, listPlugins } from "../state/projects";
+import { patchProject, listPlugins } from "../state/projects";
 import { navigate } from '../router';
 import { fetchMcpServers } from "../state/mcp";
 import type { AppConfig, ChatAttachment, ChatCommentAttachment, Project, ProjectFile, ProjectMetadata, SkillSummary } from "../types";
@@ -79,7 +79,6 @@ import {
 } from '../utils/inlineMentions';
 import { workspaceContextLinkedDir, workspaceContextLinkedDirs } from './workspace-context';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
-import { pullProjectGitBranch } from '../state/project-git';
 import { currentWorkspaceAccountGeneration, useWorkspaceContext } from '../collab/useWorkspaceContext';
 import { useProjectCollabContext } from '../collab/collab-context';
 import {
@@ -612,23 +611,14 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       selectedDefaultGitBranch?.repositoryUrl?.trim()
       && selectedDefaultGitBranch.branch?.trim(),
     );
-    const gitWorktreeActive = isActiveProjectGitWorktreeState(
-      selectedDefaultGitBranch?.worktreeState,
-    );
     const gitBranchLocked = Boolean(
       gitBranchSelection
-      && (conversationStarted || gitWorktreeActive),
-    );
-    const gitWorkspaceReady = Boolean(
-      projectId
-      && gitBranchSelection
-      && gitWorktreeActive,
+      && conversationStarted,
     );
     const gitActionsAvailable = Boolean(
       projectId
       && !selectedProjectUnavailable
-      && gitBranchSelection
-      && gitWorkspaceReady,
+      && gitBranchSelection,
     );
     const gitCommandWorkspaceArgs = workspaceContext?.workspaceId && workspaceContext.workspaceMemberId
       ? ` --workspace ${workspaceContext.workspaceId} --workspace-member ${workspaceContext.workspaceMemberId}`
@@ -691,9 +681,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const [openLibraryPickerScope, setOpenLibraryPickerScope] = useState<string | null>(null);
     const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
     const [commitDialogOpen, setCommitDialogOpen] = useState(false);
-    const [pullBranchBusy, setPullBranchBusy] = useState(false);
-    const composerInputDisabled = inputDisabled || pullBranchBusy;
-    const composerSendDisabled = sendDisabled || pullBranchBusy;
+    const composerInputDisabled = inputDisabled;
+    const composerSendDisabled = sendDisabled;
     const [stagedVisualComments, setStagedVisualComments] = useState<ChatCommentAttachment[]>(
       () => restoredTransientDraft?.commentAttachments ?? [],
     );
@@ -2618,22 +2607,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       onProjectMetadataChange?.(result);
     }
 
-    async function submitPullBranchInitialization() {
-      const selectedBranch = selectedDefaultGitBranch;
-      if (!selectedBranch?.repositoryUrl?.trim() || !selectedBranch.branch?.trim()) return;
-      if (!projectId || gitWorkspaceReady || pullBranchBusy) return;
-      setPullBranchBusy(true);
-      try {
-        await pullProjectGitBranch(projectId, workspaceContext);
-        const detail = await getProjectDetail(projectId, { ensureDir: false }, workspaceContext);
-        if (detail) onProjectMetadataChange?.(detail.project);
-      } catch {
-        onShowToast?.(t('homeGitBranch.pullFailed'));
-      } finally {
-        setPullBranchBusy(false);
-      }
-    }
-
     function submitPullSelectedGitBranch() {
       if (!projectId || !gitActionsAvailable) return;
       sendComposedTurn(
@@ -3366,23 +3339,16 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                   ref={editorRef}
                   draft={draft}
                   inputDisabled={composerInputDisabled}
-                  statusMessage={
-                    pullBranchBusy ? t('homeGitBranch.pullingBranch') : undefined
-                  }
                   placeholder={
                     activeFileDisplayName
                       ? t('chat.activeFilePlaceholder', { file: activeFileDisplayName })
-                      : pullBranchBusy
-                        ? t('homeGitBranch.pullingBranch')
-                        : placeholderCarouselActive
+                      : placeholderCarouselActive
                           ? ''
                           : composerPlaceholder ?? t('chat.composerPlaceholder')
                   }
                   title={
                     activeFileDisplayName
-                    ?? (pullBranchBusy
-                      ? t('homeGitBranch.pullingBranch')
-                      : composerPlaceholder ?? t('chat.composerPlaceholder'))
+                    ?? (composerPlaceholder ?? t('chat.composerPlaceholder'))
                   }
                   knownEntities={composerMentionEntities}
                   onChange={handleEditorChange}
@@ -3638,9 +3604,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               placement="up"
               readOnly={streaming || gitBranchLocked}
               showGitActions={gitBranchSelection}
-              gitWorkspaceReady={gitWorkspaceReady}
-              actionsBusy={streaming || pullBranchBusy}
-              onPullBranch={() => submitPullBranchInitialization()}
+              actionsBusy={streaming}
               onPull={() => submitPullSelectedGitBranch()}
               onOpenCommit={handleOpenProjectGitCommit}
               onPush={() => submitPushProjectGitBranch()}

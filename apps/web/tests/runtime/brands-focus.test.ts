@@ -1,9 +1,7 @@
 // @vitest-environment jsdom
 
-// The Design-systems focus handoff is a one-shot: the brand-ready prompt stores
-// the new system id, and the Design systems tab must read it EXACTLY once and
-// clear it. If the clear ever regresses, every later visit to the tab would
-// hijack the user's selection — so lock the read+clear contract here.
+// The Design systems tab consumes the stored focus id once. Clearing it on
+// read keeps later visits from overriding the user's selection.
 
 import { describe, expect, it, beforeEach } from 'vitest';
 import {

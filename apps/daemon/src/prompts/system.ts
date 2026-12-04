@@ -311,6 +311,47 @@ const MEDIA_INTENT_SIGNAL =
 const PLATFORM_INTENT_SIGNAL =
   /\b(ios|iphone|ipad|android|tablet|responsive|mobile app|native app|desktop app|cross[- ]platform|multi[- ]platform)\b|移动端|手机端|安卓|苹果|平板|响应式|跨端|多端|双端/i;
 
+// Repository/file work vocabulary. This detector deliberately needs an
+// action, not just a mention: "what framework is this repo?" stays a
+// conversation, while "fix the login page" needs a task worktree. Keep the
+// failure direction conservative: missing a vague action only leaves the
+// workspace unprepared, while a false positive pays a full Git preparation.
+const PROJECT_GIT_WORKSPACE_INTENT_SIGNAL =
+  /\b(?:edit|modify|change|update|fix|patch|refactor|implement|develop|create|make|design|add|remove|delete|generate|write|build|scaffold|install|run|start|deploy|fetch|compile|bundle|export|commit|push|pull|merge|checkout)\b|修改|更改|变更|调整|修复|补丁|重构|实现|开发|创建|新建|做|设计|添加|新增|删除|移除|写入|保存|导出|搭建|构建|编译|打包|安装|运行|启动|部署|同步|预览|提交|推送|拉取|合并|切换|格式化|优化/i;
+const PROJECT_GIT_FILE_OUTPUT_ACTION_SIGNAL =
+  /\b(?:generate|write|export|save)\b|生成|写入|保存|导出/i;
+const PROJECT_GIT_FILE_OUTPUT_TARGET_SIGNAL =
+  /\b(?:file|files|code|source|readme|config|script|page|component|stylesheet|asset|image|logo|poster)\b|文件|代码|源码|配置|脚本|页面|组件|样式|素材|图片|图标|海报|logo/i;
+const PROJECT_GIT_WORKSPACE_TARGET_SIGNAL =
+  /\b(?:file|files|code|source|repo|repository|branch|commit|page|component|app|application|prototype|website|project|config|script|stylesheet|service|dependency|dependencies|readme|dist|build|output)\b|文件|代码|源码|仓库|分支|提交|页面|组件|应用|原型|网页|工程|项目|配置|脚本|样式|服务|依赖|前端|后端/i;
+const PROJECT_GIT_WORKSPACE_ACTION_ONLY_SIGNAL =
+  /\b(?:build|preview|compile|bundle|commit|push|pull|fetch|merge|checkout|install dependencies|npm install|pnpm install|yarn install|git\s+(?:status|diff|log|branch|remote))\b|构建|编译|打包|预览|提交|推送|拉取|合并|切换分支|安装依赖|查看\s*Git\s*(?:状态|日志|差异)/i;
+const PROJECT_GIT_CONVERSATION_OUTPUT_SIGNAL =
+  /\b(?:summar(?:y|ize)|report|notes?|copywriting|(?:write|writing) copy|marketing copy|ad copy|website copy|product copy|advice|recommendations?|description|explanation|analysis|introduction|overview)\b|总结|汇报|报告|笔记|文案|建议|描述|解释|分析|介绍|概览|要点/i;
+const PROJECT_GIT_CONVERSATION_ONLY_SIGNAL =
+  /\b(?:only|just)\s+(?:answer|explain|summarize|describe|review|critique|write copy|give advice)|do not\s+(?:edit|create|generate|build|run|commit|push)|without\s+(?:editing|creating|generating|building|running)|只(?:回答|解释|总结|分析|介绍|说明|写文案|给建议|列要点)|仅(?:回答|解释|总结|分析|介绍|说明|写文案|给建议|列要点)|不要(?:修改|生成|创建|初始化|构建|运行|启动|提交|推送)|不用(?:修改|生成|创建|初始化|构建|运行|启动|提交|推送)/i;
+
+/**
+ * Whether the user's own words request repository or file-deliverable work.
+ * Feed USER-AUTHORED text only so assistant summaries containing words such
+ * as "build" cannot initialize a workspace the user did not ask for.
+ */
+export function detectProjectGitWorkspaceIntent(
+  ...texts: Array<string | null | undefined>
+): boolean {
+  return texts.some((text) => {
+    if (typeof text !== 'string' || text.trim().length === 0) return false;
+    if (PROJECT_GIT_CONVERSATION_ONLY_SIGNAL.test(text)) return false;
+    if (PROJECT_GIT_CONVERSATION_OUTPUT_SIGNAL.test(text)) return false;
+    if (PROJECT_GIT_WORKSPACE_ACTION_ONLY_SIGNAL.test(text)) return true;
+    if (PROJECT_GIT_FILE_OUTPUT_ACTION_SIGNAL.test(text)) {
+      return PROJECT_GIT_FILE_OUTPUT_TARGET_SIGNAL.test(text);
+    }
+    return PROJECT_GIT_WORKSPACE_INTENT_SIGNAL.test(text)
+      && PROJECT_GIT_WORKSPACE_TARGET_SIGNAL.test(text);
+  });
+}
+
 /**
  * Whether the visible conversation names a delivery platform. Backstops the
  * metadata-based gate for PLATFORM_CONTRACTS_BLOCK: freeform projects with

@@ -1,6 +1,9 @@
 import { DEFAULT_MODEL_OPTION, clampCodexReasoning } from './shared.js';
+import { readCodexConfiguredModel } from '../../codex-config-normalize.js';
+import { execAgentFile } from '../invocation.js';
+import { configuredModel } from '../local-model-config.js';
 import type { RuntimeContext, RuntimeModelOption } from '../types.js';
-import type { RuntimeAgentDef } from '../types.js';
+import type { RuntimeAgentDef, RuntimeEnv } from '../types.js';
 import { parseModelTokenLimit } from '../model-token-limits.js';
 
 export const CODEX_PROJECT_CONTEXT_VERSION = 'codex-project-root-v1';
@@ -247,6 +250,20 @@ export function codexNeedsDangerFullAccessSandbox(
   return Boolean(env.WSL_DISTRO_NAME?.trim());
 }
 
+async function fetchCodexModels(bin: string, env: RuntimeEnv) {
+  const [catalog, configured] = await Promise.all([
+    execAgentFile(bin, ['debug', 'models'], { env, timeout: 8_000, maxBuffer: 8 * 1024 * 1024 })
+      .then(({ stdout }) => parseCodexDebugModels(String(stdout)), () => null),
+    readCodexConfiguredModel(env).then(id => configuredModel(id)),
+  ]);
+  if (!configured || catalog?.some(model => model.id === configured.id)) return catalog;
+  return [
+    DEFAULT_MODEL_OPTION,
+    configured,
+    ...(catalog ?? []).filter(model => model.id !== DEFAULT_MODEL_OPTION.id),
+  ];
+}
+
 export const codexAgentDef = {
     id: 'codex',
     name: 'Codex CLI',
@@ -254,11 +271,8 @@ export const codexAgentDef = {
     versionArgs: ['--version'],
     // Codex exposes its installed model catalog through `debug models` on
     // recent CLIs. Older builds fall back to these static hints.
-    listModels: {
-      args: ['debug', 'models'],
-      parse: parseCodexDebugModels,
-      timeoutMs: 5000,
-    },
+    versionProbeTimeoutMs: 10_000,
+    fetchModels: fetchCodexModels,
     authProbe: {
       args: ['login', 'status'],
       timeoutMs: 5000,

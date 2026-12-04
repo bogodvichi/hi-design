@@ -57,9 +57,6 @@
   background: var(--bg-panel);
   box-sizing: border-box;
 }
-.acInput::placeholder {
-  color: var(--text-muted);
-}
 .acSpinner {
   position: absolute;
   right: 10px;

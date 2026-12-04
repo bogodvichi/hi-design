@@ -274,10 +274,36 @@ test('[P1] project library uploads, searches and manages materials across reload
 
   await uploadedRow.getByRole('checkbox').check();
   await panel.getByRole('toolbar', { name: '已选择 1 项' }).getByRole('button', { name: '移动到', exact: true }).click();
+  const moveButton = dialog.getByRole('button', { name: '移动', exact: true });
+  const moveDialogBounds = await dialog.boundingBox();
+  const moveButtonBounds = await moveButton.boundingBox();
   await dialog.getByRole('combobox', { name: /^存放位置/ }).click();
+  await expect(dialog.getByRole('listbox')).toBeVisible();
+  expect(await dialog.boundingBox()).toEqual(moveDialogBounds);
+  expect(await moveButton.boundingBox()).toEqual(moveButtonBounds);
+  await testInfo.attach('library-move-dropdown', { body: await page.screenshot(), contentType: 'image/png' });
   await dialog.getByRole('option', { name: '项目评审 / 集成测试资料', exact: true }).click();
-  const moved = await submitBatch(dialog.getByRole('button', { name: '移动', exact: true }), 1);
+  await expect(dialog.getByRole('listbox')).toBeHidden();
+  expect(await dialog.boundingBox()).toEqual(moveDialogBounds);
+  const moved = await submitBatch(moveButton, 1);
   expect(moved.find(item => item.id === uploaded!.id)?.parentId).toBe(folder!.id);
+  const updatedToast = page.getByRole('status').filter({ hasText: '资料已更新' });
+  const toastClose = updatedToast.locator('.od-toast-close');
+  const successCloseBackground = 'color(srgb 0.176471 0.643137 0.305882 / 0.14)';
+  await toastClose.hover();
+  await expect(toastClose).toHaveCSS('background-color', successCloseBackground);
+  await page.mouse.down();
+  try {
+    await expect(toastClose).toHaveCSS('background-color', successCloseBackground);
+    const bottomInset = await toastClose.evaluate(button => {
+      const toastBounds = button.closest('.od-toast')!.getBoundingClientRect();
+      return toastBounds.bottom - button.getBoundingClientRect().bottom;
+    });
+    expect(bottomInset, 'The pressed close button should stay inside the toast').toBeGreaterThanOrEqual(0);
+  } finally {
+    await page.mouse.up();
+  }
+  await expect(updatedToast).toBeHidden();
   const reloaded = waitForLibraryResponse('GET', libraryPath, '');
   await page.reload();
   expect((await reloaded).ok()).toBe(true);

@@ -127,21 +127,26 @@ export function UnifiedModelPicker({
     selection?.kind === 'api'
       ? providers.find((p) => p.id === selection.connectionId)
       : undefined;
+  const checking = agentsLoading && (!selection || (selection.kind === 'cli' && !agent));
   const model =
     selection?.model ?? (agent ? defaultAgentModelId(agent) : '') ?? '';
   const modelLabel =
-    !selection
-      ? t(agentsLoading ? 'modelConnections.checking' : 'modelConnections.connection')
-      : !model || model === 'default'
-      ? t('inlineSwitcher.modelDefault')
-      : ((agent?.models ?? provider?.models ?? models).find((option) => option.id === model)
-          ?.label || model);
+    checking
+      ? t('modelConnections.checking')
+      : !selection
+        ? t('modelConnections.connection')
+        : !model || model === 'default'
+          ? t('inlineSwitcher.modelDefault')
+          : ((agent?.models ?? provider?.models ?? models).find((option) => option.id === model)
+              ?.label || model);
   const availability =
-    selection?.kind === 'cli'
-      ? agent?.available && agent.authStatus !== 'missing'
-        ? 'available'
-        : 'unavailable'
-      : (provider?.availability ?? 'unknown');
+    checking
+      ? 'checking'
+      : selection?.kind === 'cli'
+        ? agent?.available && agent.authStatus !== 'missing'
+          ? 'available'
+          : 'unavailable'
+        : (provider?.availability ?? 'unknown');
   const connected = availability === 'available';
   const connectionOptions = [
     ...agents
@@ -167,14 +172,14 @@ export function UnifiedModelPicker({
         className="inline-switcher__chip inline-switcher__chip--icon"
         aria-label={modelLabel}
         aria-expanded={open}
-        disabled={!selection && agentsLoading}
+        disabled={checking}
         onClick={() => {
           setPending(null);
           setOpen(!open);
         }}
       >
         <span className="inline-switcher__chip-icon" aria-hidden="true">
-          {selection?.kind === 'cli' ? (
+          {checking ? null : selection?.kind === 'cli' ? (
             <AgentIcon id={selection.agentId} size={18} />
           ) : (
             selection ? <ModelConnectionIcon connection={provider} size={18} /> : null

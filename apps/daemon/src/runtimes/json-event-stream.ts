@@ -1225,6 +1225,23 @@ export interface JsonEventStreamHandlerOptions {
   };
 }
 
+function handleGrokBuildEvent(value: unknown, onEvent: StreamEventHandler): boolean {
+  if (!isRecord(value)) return false;
+  if (value.type === 'text' && typeof value.data === 'string') {
+    onEvent({ type: 'text_delta', delta: value.data });
+    return true;
+  }
+  if (value.type === 'error' || value.is_error === true) {
+    onEvent({ type: 'error', message: extractErrorMessage(value.error ?? value.message ?? value.data, 'Grok Build request failed') });
+    return true;
+  }
+  if (value.type === 'end') {
+    onEvent({ type: 'turn_end', stopReason: value.stopReason });
+    return true;
+  }
+  return false;
+}
+
 export function createJsonEventStreamHandler(
   kind: ParserKind,
   onEvent: StreamEventHandler,
@@ -1274,6 +1291,7 @@ export function createJsonEventStreamHandler(
     if (kind === 'kimi' && handleKimiEvent(obj, onEvent)) return;
     if (kind === 'cursor-agent' && handleCursorEvent(obj, onEvent, state)) return;
     if (kind === 'codex' && handleCodexEvent(obj, onEvent, state)) return;
+    if (kind === 'grok-build' && handleGrokBuildEvent(obj, onEvent)) return;
 
     onEvent({ type: 'raw', line });
   }

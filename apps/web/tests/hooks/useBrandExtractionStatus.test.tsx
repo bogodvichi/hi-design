@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ProjectMetadata } from '@open-design/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { useBrandReadyPrompt } from '../../src/runtime/useBrandReadyPrompt';
+import { useBrandExtractionStatus } from '../../src/runtime/useBrandExtractionStatus';
 
 const BRAND_METADATA: ProjectMetadata = {
   kind: 'brand',
@@ -50,21 +50,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('useBrandReadyPrompt', () => {
-  it('exposes ready state even when the one-shot prompt was already dismissed', async () => {
-    window.sessionStorage.setItem('od:brand-ready-prompt:brand-1', '1');
+describe('useBrandExtractionStatus', () => {
+  it('exposes the registered design system when extraction is ready', async () => {
     mockBrandsResponse();
 
-    const { result } = renderHook(() => useBrandReadyPrompt(BRAND_METADATA));
+    const { result } = renderHook(() => useBrandExtractionStatus(BRAND_METADATA));
 
     await waitFor(() => {
       expect(result.current.ready).toEqual({
         designSystemId: 'user:brand-1',
-        brandName: 'Nexu',
       });
     });
     expect(result.current.status).toBe('ready');
-    expect(result.current.prompt).toBeNull();
   });
 
   it('does not surface browser assist for an ordinary failed extraction', async () => {
@@ -80,7 +77,7 @@ describe('useBrandReadyPrompt', () => {
       },
     ]);
 
-    const { result } = renderHook(() => useBrandReadyPrompt(BRAND_METADATA));
+    const { result } = renderHook(() => useBrandExtractionStatus(BRAND_METADATA));
 
     await waitFor(() => {
       expect(result.current.status).toBe('failed');
@@ -116,7 +113,7 @@ describe('useBrandReadyPrompt', () => {
       ],
     );
 
-    const { result } = renderHook(() => useBrandReadyPrompt(BRAND_METADATA));
+    const { result } = renderHook(() => useBrandExtractionStatus(BRAND_METADATA));
 
     await act(async () => {
       await Promise.resolve();
@@ -125,13 +122,8 @@ describe('useBrandReadyPrompt', () => {
     });
     expect(result.current.ready).toEqual({
       designSystemId: 'user:brand-1',
-      brandName: 'Nexu',
     });
     expect(result.current.status).toBe('ready');
-    expect(result.current.prompt).toEqual({
-      designSystemId: 'user:brand-1',
-      brandName: 'Nexu',
-    });
   });
 
   it('resets the browser assist stall timer when a same-brand retry starts extracting', async () => {
@@ -164,7 +156,7 @@ describe('useBrandReadyPrompt', () => {
       ],
     );
 
-    const { result } = renderHook(() => useBrandReadyPrompt(BRAND_METADATA));
+    const { result } = renderHook(() => useBrandExtractionStatus(BRAND_METADATA));
 
     await act(async () => {
       await Promise.resolve();
@@ -192,7 +184,7 @@ describe('useBrandReadyPrompt', () => {
       },
     ]);
 
-    const { result } = renderHook(() => useBrandReadyPrompt(BRAND_METADATA));
+    const { result } = renderHook(() => useBrandExtractionStatus(BRAND_METADATA));
 
     await waitFor(() => {
       expect(result.current.browserAssist).toEqual({
@@ -220,7 +212,7 @@ describe('useBrandReadyPrompt', () => {
       },
     ]);
 
-    const { result } = renderHook(() => useBrandReadyPrompt(BRAND_METADATA));
+    const { result } = renderHook(() => useBrandExtractionStatus(BRAND_METADATA));
 
     await waitFor(() => {
       expect(result.current.browserAssist).toEqual({

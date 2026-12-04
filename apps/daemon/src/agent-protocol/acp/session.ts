@@ -95,6 +95,7 @@ export interface AttachAcpSessionOptions {
   prompt: string;
   cwd?: string;
   model?: string | null;
+  requireSelectedModel?: boolean;
   imagePaths?: string[];
   /** Frozen non-image/image resources delivered as ACP resource_link blocks. */
   resourcePaths?: string[];
@@ -163,6 +164,7 @@ export function attachAcpSession({
   prompt,
   cwd,
   model,
+  requireSelectedModel = false,
   imagePaths = [],
   resourcePaths = [],
   mcpServers,
@@ -744,8 +746,12 @@ export function attachAcpSession({
       // -32603 unexpected-id errors are cleanup noise. Expected-id model
       // selection failures are recoverable; all other RPC errors are real
       // protocol failures for initialize/session/new/session/prompt.
+      if (requireSelectedModel && setModelRequestId !== null && obj.id === setModelRequestId) {
+        fail(`Selected model ${model} is unavailable: ${rpcErr}`);
+        return;
+      }
       if (
-        obj.id === setModelRequestId &&
+        setModelRequestId !== null && obj.id === setModelRequestId &&
         modelSelectionErrorIsRecoverable(error?.code) &&
         promptRequestId === null
       ) {
@@ -1141,6 +1147,10 @@ export function attachAcpSession({
     }
     if (sessionId && model && model !== 'default' && obj.id === expectedId) {
       activeModel = currentModelFromSessionResult(result) ?? model;
+      if (requireSelectedModel && activeModel !== model) {
+        fail(`Selected model ${model} is unavailable: the CLI switched to ${activeModel}.`);
+        return;
+      }
       send('agent', { type: 'status', label: 'model', model: activeModel });
       sendPrompt();
     }

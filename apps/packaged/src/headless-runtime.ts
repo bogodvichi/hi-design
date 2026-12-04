@@ -244,6 +244,7 @@ export async function runPackagedHeadless(
         // The Electron entry counterpart in `apps/packaged/src/index.ts`
         // passes `true` because it does start that desktop bridge.
         requireDesktopAuth: false,
+        loginShellProxyEnv: null,
         webSidecarEntry: activeConfig.webSidecarEntry,
         webStandaloneRoot: activeConfig.webStandaloneRoot,
         webOutputMode: activeConfig.webOutputMode,

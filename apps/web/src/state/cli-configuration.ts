@@ -18,6 +18,88 @@ export function mergeCliConfiguration(current: AppConfig, draft: AppConfig, agen
 
 export const AGENT_CLI_ENV_FIELDS = [
   {
+    agentId: 'qoder',
+    envKey: 'QODER_CONFIG_DIR',
+    labelKey: 'settings.cliConfigurationDirectory',
+    placeholder: '~/.qoder',
+  },
+  {
+    agentId: 'mimo',
+    envKey: 'MIMOCODE_HOME',
+    labelKey: 'settings.cliConfigurationDirectory',
+    placeholder: '',
+  },
+  {
+    agentId: 'kimi',
+    envKey: 'KIMI_CODE_HOME',
+    labelKey: 'settings.cliConfigurationDirectory',
+    placeholder: '~/.kimi-code',
+  },
+  {
+    agentId: 'qwen',
+    envKey: 'QWEN_HOME',
+    labelKey: 'settings.cliConfigurationDirectory',
+    placeholder: '~/.qwen',
+  },
+  {
+    agentId: 'grok-build',
+    envKey: 'GROK_HOME',
+    labelKey: 'settings.cliConfigurationDirectory',
+    placeholder: '~/.grok',
+  },
+  {
+    agentId: 'deepseek-harness',
+    envKey: 'DSH_HOME',
+    labelKey: 'settings.dshHome',
+    placeholder: '~/.dsh',
+  },
+  {
+    agentId: 'trae-cli',
+    envKey: 'TRAE_HOME',
+    labelKey: 'settings.cliConfigurationDirectory',
+    placeholder: '~/.trae',
+  },
+  {
+    agentId: 'trae-cli',
+    envKey: 'TRAECLI_HOST',
+    labelKey: 'settings.baseUrl',
+    labelSuffix: 'TRAECLI_HOST',
+    placeholder: '',
+  },
+  {
+    agentId: 'opencode',
+    envKey: 'OPENCODE_CONFIG',
+    labelKey: 'settings.cliConfigurationFile',
+    labelSuffix: 'OPENCODE_CONFIG',
+    placeholder: '~/.config/opencode/opencode.json',
+  },
+  {
+    agentId: 'opencode',
+    envKey: 'OPENCODE_CONFIG_DIR',
+    labelKey: 'settings.cliConfigurationDirectory',
+    labelSuffix: 'OPENCODE_CONFIG_DIR',
+    placeholder: '',
+  },
+  {
+    agentId: 'codebuddy',
+    envKey: 'CODEBUDDY_CONFIG_DIR',
+    labelKey: 'settings.cliConfigurationDirectory',
+    placeholder: '~/.codebuddy',
+  },
+  {
+    agentId: 'copilot',
+    envKey: 'COPILOT_HOME',
+    labelKey: 'settings.cliConfigurationDirectory',
+    placeholder: '~/.copilot',
+  },
+  {
+    agentId: 'copilot',
+    envKey: 'COPILOT_PROVIDERS_CONFIG',
+    labelKey: 'settings.cliConfigurationFile',
+    labelSuffix: 'COPILOT_PROVIDERS_CONFIG',
+    placeholder: '~/.copilot/providers.json',
+  },
+  {
     agentId: 'claude',
     envKey: 'CLAUDE_CONFIG_DIR',
     labelKey: 'settings.cliEnvClaudeConfigDir',
@@ -86,11 +168,12 @@ export const AGENT_CLI_ENV_FIELDS = [
 ] as const;
 
 const CLI_BINARY_KEYS: Record<string, string> = {
-  aider: 'AIDER_BIN', claude: 'CLAUDE_BIN', codex: 'CODEX_BIN', copilot: 'COPILOT_BIN',
-  'cursor-agent': 'CURSOR_AGENT_BIN', deepseek: 'DEEPSEEK_BIN', devin: 'DEVIN_BIN',
+  aider: 'AIDER_BIN', claude: 'CLAUDE_BIN', codebuddy: 'CODEBUDDY_BIN', codex: 'CODEX_BIN', copilot: 'COPILOT_BIN',
+  'cursor-agent': 'CURSOR_AGENT_BIN', deepseek: 'DEEPSEEK_BIN', 'deepseek-harness': 'DSH_BIN', devin: 'DEVIN_BIN',
   mimo: 'MIMO_BIN', hermes: 'HERMES_BIN', kimi: 'KIMI_BIN', kiro: 'KIRO_BIN',
   kilo: 'KILO_BIN', opencode: 'OPENCODE_BIN', pi: 'PI_BIN', qoder: 'QODER_BIN',
   qwen: 'QWEN_BIN', 'trae-cli': 'TRAE_CLI_BIN', vibe: 'VIBE_BIN',
+  'grok-build': 'GROK_BIN',
 };
 
 export function cliEnvFieldsForAgent(agentId: string): Array<{

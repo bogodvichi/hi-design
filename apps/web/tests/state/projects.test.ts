@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { zhCN } from '../../src/i18n/locales/zh-CN';
+import { userFacingError } from '../../src/utils/userFacingError';
 import {
   applyPlugin,
   cacheTabsLocally,
@@ -2158,12 +2160,19 @@ describe('moveWorkspaceProject error surfaces (recvqzjnshIlOe)', () => {
     resetProjectDisplaySnapshots();
   });
 
-  it('preserves the committed destination when the folder assignment fails after transfer', async () => {
+  it('rejects a failed move without exposing a committed destination', async () => {
     const movedProject = { id: 'p1', workspaceId: 'target', visibility: 'team', folderId: null };
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: 'UPSTREAM_UNAVAILABLE',
       message: 'folder synchronization failed', details: { movedProject } } }, { status: 503 })));
-    await expect(moveWorkspaceProject({ projectId: 'p1', visibility: 'team', workspaceContext: teamWorkspaceContext() }))
-      .rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE', movedProject });
+    const attempt = moveWorkspaceProject({ projectId: 'p1', visibility: 'team', workspaceContext: teamWorkspaceContext() });
+    const error = await attempt.then(
+      () => {
+        throw new Error('expected the move to reject');
+      },
+      (err: unknown) => err,
+    );
+    expect(error).toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
+    expect(Object.hasOwn(error as Record<string, unknown>, 'movedProject')).toBe(false);
   });
 
   it('carries the daemon contract error code so the UI can tell a permanent owner conflict from a transient failure', async () => {

@@ -125,6 +125,9 @@ async function startFirstOpenDaemon(options: {
   seedProjectMetadata?: unknown;
   resolveSharedProjectOwner?: string;
   resolveProjectDir?: (projectId: string) => Promise<string>;
+  readMaterializedVersion?: (projectId: string, scope: TeamMirrorPullScope) => number | null;
+  verifyWorkspaceReadRequest?: () => Promise<null>;
+  statusRemoteTimeoutMs?: number;
 }) {
   const { rows, bindings, store, markSharedProjectPlaceholder } = freshInstallProjectStore();
   const workspaceContext = memberContextProvider('viewer-member');
@@ -167,6 +170,15 @@ async function startFirstOpenDaemon(options: {
     ...(options.beginContentTransfer
       ? { beginContentTransfer: options.beginContentTransfer as never }
       : {}),
+    ...(options.readMaterializedVersion
+      ? { readMaterializedVersion: options.readMaterializedVersion }
+      : {}),
+    ...(options.verifyWorkspaceReadRequest
+      ? { verifyWorkspaceReadRequest: options.verifyWorkspaceReadRequest }
+      : {}),
+    ...(options.statusRemoteTimeoutMs
+      ? { statusRemoteTimeoutMs: options.statusRemoteTimeoutMs }
+      : {}),
   });
   server = http.createServer(app);
   await new Promise<void>((resolve) => server!.listen(0, resolve));
@@ -198,6 +210,7 @@ describe('first open of an unmaterialized shared project (QA P0: no loading stat
         },
         resolveSharedProjectOwner: 'viewer-member',
         resolveProjectDir: async () => emptyProjectDir,
+        readMaterializedVersion: () => 3,
         beginContentTransfer,
       });
 
@@ -251,6 +264,98 @@ describe('first open of an unmaterialized shared project (QA P0: no loading stat
     } finally {
       await fs.rm(emptyProjectDir, { recursive: true, force: true });
     }
+  });
+
+  it('does not treat a new Git-backed empty project as a lost shared mirror without a cursor', async () => {
+    const emptyProjectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'od-empty-project-'));
+    try {
+      const beginContentTransfer = vi.fn(() => ({ id: 'transfer-1' }));
+      const { base, rows, headers } = await startFirstOpenDaemon({
+        seedProject: 'local-git-team-project',
+        seedProjectMetadata: {
+          defaultGitBranch: {
+            repositoryUrl: 'https://example.com/team/project.git',
+            branch: 'main',
+          },
+        },
+        resolveSharedProjectOwner: 'viewer-member',
+        resolveProjectDir: async () => emptyProjectDir,
+        readMaterializedVersion: () => null,
+        beginContentTransfer,
+      });
+
+      const bootstrap = await fetch(`${base}/api/projects/local-git-team-project/collab/bootstrap`, {
+        method: 'PUT',
+        headers,
+      });
+      expect(bootstrap.status).toBe(200);
+      expect(await bootstrap.json()).toMatchObject({
+        ok: true,
+        awaitingFirstMaterialization: false,
+      });
+
+      const status = await fetch(`${base}/api/projects/local-git-team-project/collab/status`, {
+        headers,
+      });
+      expect(status.status).toBe(200);
+      expect(await status.json()).toMatchObject({
+        awaitingFirstMaterialization: false,
+      });
+      expect(isUnmaterializedSharedPlaceholder(rows.get('local-git-team-project'))).toBe(false);
+      expect(beginContentTransfer).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(emptyProjectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('clears a stale placeholder on a new Git project that has no materialization cursor', async () => {
+    const emptyProjectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'od-empty-project-'));
+    try {
+      const beginContentTransfer = vi.fn(() => ({ id: 'transfer-1' }));
+      const { base, rows, headers } = await startFirstOpenDaemon({
+        seedProject: 'stale-git-placeholder',
+        seedProjectMetadata: {
+          [SHARED_PROJECT_PLACEHOLDER_METADATA_KEY]: Date.now(),
+          defaultGitBranch: {
+            repositoryUrl: 'https://example.com/team/project.git',
+            branch: 'main',
+          },
+        },
+        resolveSharedProjectOwner: 'viewer-member',
+        resolveProjectDir: async () => emptyProjectDir,
+        readMaterializedVersion: () => null,
+        beginContentTransfer,
+      });
+
+      const status = await fetch(`${base}/api/projects/stale-git-placeholder/collab/status`, {
+        headers,
+      });
+      expect(status.status).toBe(200);
+      expect(await status.json()).toMatchObject({
+        awaitingFirstMaterialization: false,
+      });
+      expect(isUnmaterializedSharedPlaceholder(rows.get('stale-git-placeholder'))).toBe(false);
+      expect(beginContentTransfer).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(emptyProjectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns a bounded retryable failure when workspace authority never settles', async () => {
+    // This exercises the real HTTP listener plus the route's timer. Keep the
+    // injected bound short instead of freezing sockets with fake timers.
+    const { base, headers } = await startFirstOpenDaemon({
+      verifyWorkspaceReadRequest: () => new Promise<null>(() => undefined),
+      statusRemoteTimeoutMs: 25,
+    });
+    const response = await fetch(`${base}/api/projects/blocked/collab/status`, {
+      headers,
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: 'WORKSPACE_AUTHORITY_UNAVAILABLE',
+      retryable: true,
+    });
   });
 
   it('atomically exposes an exact Team-bound placeholder before the background pull finishes', async () => {

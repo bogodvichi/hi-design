@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
+import type { TeamProject } from '@open-design/contracts';
 import {
   getWorkspaceTabsDock,
   subscribeWorkspaceTabsDock,
@@ -124,6 +125,7 @@ interface TabDragTarget {
 interface Props {
   route: Route;
   projects: Project[];
+  teamProjectTitles?: readonly Pick<TeamProject, 'projectId' | 'name'>[] | null;
   /**
    * Persisted Workspace binding for the project currently named by `route`.
    * `null` is an authoritative unbound/local project; `undefined` means the
@@ -1055,6 +1057,7 @@ function ChromeHomeGlyph() {
 export function WorkspaceTabsBar({
   route,
   projects,
+  teamProjectTitles,
   activeProjectWorkspaceId,
   onboardingCompleted = true,
   identityScopeKey,
@@ -1257,8 +1260,17 @@ export function WorkspaceTabsBar({
   }, []);
 
   const projectById = useMemo(
-    () => new Map(projects.map((project) => [project.id, project])),
-    [projects],
+    () => {
+      // Background tabs may be absent from the local list while the team's
+      // catalog already has a newer name. Keep local and active rows first.
+      const rows = new Map<string, { name: string }>(projects.map((project) => [project.id, project]));
+      for (const project of teamProjectTitles ?? []) {
+        const name = project.name?.trim();
+        if (name && !rows.has(project.projectId)) rows.set(project.projectId, { name });
+      }
+      return rows;
+    },
+    [projects, teamProjectTitles],
   );
 
   // Project-route dock (workspaceTabsDock.ts): when ProjectView registers a
@@ -2665,7 +2677,7 @@ export function WorkspaceTabsBar({
 
 function displayTabFor(
   tab: WorkspaceChromeTab,
-  projectById: Map<string, Project>,
+  projectById: ReadonlyMap<string, { name: string }>,
   t: ReturnType<typeof useT>,
   showSavedTitles: boolean,
 ): DisplayTab {

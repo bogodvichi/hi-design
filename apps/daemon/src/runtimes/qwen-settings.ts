@@ -1,13 +1,4 @@
-// Qwen Code keeps its configured models in `~/.qwen/settings.json`, not behind
-// a `--list-models` flag. The picker was therefore stuck on a two-entry
-// hardcoded fallback (`qwen3-coder-plus` / `qwen3-coder-flash`) while the CLI
-// itself was configured with newer ones, so users could not select the model
-// they had already set up without typing it as a custom string.
-//
-// Mirrors `mmd-routes.ts` (the same problem for Claude Code) in shape: read
-// the CLI's own config, merge the discovered ids ahead of the static
-// fallbacks, and degrade to the fallbacks whenever the file is missing or
-// unreadable.
+// Read the user's configured models when Qwen Code cannot return an ACP catalog.
 
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -41,6 +32,11 @@ function expandSettingsFileOverride(raw: string, env: RuntimeEnv): string | null
 export function resolveQwenSettingsFile(env: RuntimeEnv): string | null {
   const override = stringEnv(env, QWEN_SETTINGS_FILE_ENV);
   if (override) return expandSettingsFileOverride(override, env);
+  const qwenHome = stringEnv(env, 'QWEN_HOME');
+  if (qwenHome) {
+    const directory = expandSettingsFileOverride(qwenHome, env);
+    return directory ? join(directory, 'settings.json') : null;
+  }
 
   const home = resolveHome(env);
   if (!home) return null;

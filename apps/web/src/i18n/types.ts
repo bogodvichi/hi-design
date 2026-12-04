@@ -20,6 +20,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileApproval.deny': string;
   'fileApproval.failed': string;
   'developerTools.label': string;
+  'developerTools.readOnly': string;
+  'developerTools.checkoutPending': string;
+  'developerTools.chatBusy': string;
+  'developerTools.chatUnavailable': string;
   'developerTools.disconnect': string;
   'developerTools.reconnect': string;
   'developerTools.instructions': string;
@@ -660,6 +664,19 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'settings.modelPickerLiveCatalogOnlyHint': string;
   'settings.modelPickerFallbackHint': string;
   'settings.cliExecutablePath': string;
+  'settings.cliConfigurationDirectory': string;
+  'settings.cliConfigurationFile': string;
+  'settings.cliSetupQoder': string;
+  'settings.cliSetupMimo': string;
+  'settings.cliSetupKimi': string;
+  'settings.cliSetupQwen': string;
+  'settings.cliSetupGrok': string;
+  'settings.cliSetupTrae': string;
+  'settings.cliSetupCodeBuddy': string;
+  'settings.cliSetupOpenCode': string;
+  'settings.cliSetupClaude': string;
+  'settings.cliSetupCodex': string;
+  'settings.cliSetupCopilot': string;
   'settings.cliEnvClaudeAuthToken': string;
   'settings.cliEnvClaudeRoutesFile': string;
   'settings.cliServiceTier': string;
@@ -669,6 +686,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'settings.cliEnvClaudeBaseUrl': string;
   'settings.cliEnvClaudeApiKey': string;
   'settings.cliEnvCodexHome': string;
+  'settings.dshModelProfile': string;
+  'settings.dshSaveProfile': string;
+  'settings.dshEmptyModels': string;
+  'settings.dshHome': string;
   'settings.cliEnvCodexBin': string;
   'settings.cliEnvCodexBaseUrl': string;
   'settings.cliEnvCodexApiKey': string;
@@ -1284,6 +1305,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'newTeam.descriptionLabel': string;
   'newTeam.descriptionPlaceholder': string;
   'newTeam.inviteLabel': string;
+  'newTeam.mutationMembersLabel': string;
   'newTeam.emailPlaceholder': string;
   'newTeam.inviteHint': string;
   'newTeam.emailInvalid': string;
@@ -1988,10 +2010,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.branchesLoadFailed': string;
   'homeGitBranch.branchesEmpty': string;
   'homeGitBranch.applyFailed': string;
-  'homeGitBranch.more': string;
-  'homeGitBranch.pullBranch': string;
-  'homeGitBranch.pullBranchHint': string;
-  'homeGitBranch.pullingBranch': string;
   'homeGitBranch.pullPrompt': string;
   'homeGitBranch.pull': string;
   'homeGitBranch.pullHint': string;
@@ -2085,6 +2103,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'recentProjects.title': string;
   'recentProjects.loadUnavailable': string;
   'recentProjects.retryLoad': string;
+  'recentProjects.updateUnavailable': string;
+  'recentProjects.retryUpdate': string;
   'recentProjects.viewAll': string;
   'recentProjects.empty': string;
   'recentProjects.ownerAll': string;
@@ -3458,14 +3478,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 
   // Project view / chat pane / composer
   'project.backToProjects': string;
-  'project.brandReadyTitle': string;
-  'project.brandReadyTitleGeneric': string;
-  'project.brandReadyCta': string;
-  'project.brandReadyDismiss': string;
-  'project.brandReadyRefineHint': string;
-  'project.brandReadyAiOptimize': string;
-  'project.brandReadyEditManually': string;
-  'project.brandReadyPreviewOpened': string;
   'project.previewCommentSaveFailed': string;
   'project.previewCommentReorderFailed': string;
   'project.metaFreeform': string;
@@ -4458,7 +4470,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'recentProjects.transferNotice': string;
   'recentProjects.moveFailed': string;
   'recentProjects.moveSummary': string;
-  'recentProjects.moveFolderPending': string;
   'projectDrag.permissionDenied': string;
   'designFiles.copyPath': string;
   'designFiles.copiedPath': string;
@@ -5989,6 +6000,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.deleteTitle': string;
   'workspaceLibrary.deleteHint': string;
   'workspaceLibrary.issue.duplicate': string;
+  'workspaceLibrary.issue.duplicateSource': string;
   'workspaceLibrary.issue.invalidName': string;
   'workspaceLibrary.issue.sizeLimit': string;
   'workspaceLibrary.issue.invalidMove': string;

@@ -159,7 +159,7 @@ test('checkPromptArgvBudget gives DeepSeek-specific guidance for large contexts'
   const flagged = checkPromptArgvBudget(deepseek, oversized, 'win32');
 
   assert.ok(flagged, 'oversized DeepSeek prompts must return a diagnostic');
-  assert.match(flagged.message, /DeepSeek TUI/);
+  assert.match(flagged.message, /CodeWhale/);
   assert.match(flagged.message, /currently accepts prompts only as a command-line argument/);
   assert.match(flagged.message, /API\/provider model connection/);
   assert.match(flagged.message, /stdin-capable adapter/);

@@ -4,6 +4,7 @@ import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { Icon } from './Icon';
+import type { IconName } from './Icon';
 import { useT } from '../i18n';
 import { notifyToast, ToastViewportContext } from './toast-context';
 
@@ -15,6 +16,8 @@ export interface ToastProps {
   details?: string | null;
   actionLabel?: string | null;
   actionAriaLabel?: string;
+  /** When set, the action renders only this icon; actionLabel remains its accessible name. */
+  actionIcon?: Extract<IconName, 'refresh'>;
   onAction?: () => void;
   // Optional code/preformatted body. When present the toast pins
   // itself open (no auto-dismiss) so the user has time to manually
@@ -61,16 +64,26 @@ export function Toast(props: ToastProps) {
   const onDismiss = useRef(props.onDismiss);
   onDismiss.current = props.onDismiss;
   const globalResult = !!viewport && !props.code && (props.tone === 'success' || props.tone === 'error');
-  const { message, tone, details, actionLabel, actionAriaLabel, onAction, className, role } = props;
+  const {
+    message,
+    tone,
+    details,
+    actionLabel,
+    actionAriaLabel,
+    actionIcon,
+    onAction,
+    className,
+    role,
+  } = props;
   const onActionRef = useRef(onAction);
   onActionRef.current = onAction;
   useEffect(() => {
     if (!globalResult) return;
-    notifyToast({ key, message, tone, details, actionLabel, actionAriaLabel, className, role,
+    notifyToast({ key, message, tone, details, actionLabel, actionAriaLabel, actionIcon, className, role,
       onAction: onAction ? () => onActionRef.current?.() : undefined,
       onDismiss: () => onDismiss.current?.(),
     });
-  }, [globalResult, key, message, tone, details, actionLabel, actionAriaLabel, className, role, !!onAction]);
+  }, [globalResult, key, message, tone, details, actionLabel, actionAriaLabel, actionIcon, className, role, !!onAction]);
   return globalResult ? null : <ToastContent {...props} />;
 }
 
@@ -80,6 +93,7 @@ export function ToastContent({
   details,
   actionLabel,
   actionAriaLabel,
+  actionIcon,
   onAction,
   code,
   ttlMs = DEFAULT_TTL,
@@ -151,20 +165,20 @@ export function ToastContent({
           </span>
         ) : null}
         <div className="od-toast-message">{message}</div>
+        {actionLabel && onAction ? (
+          <button
+            type="button"
+            className="od-toast-action"
+            onClick={onAction}
+            aria-label={actionAriaLabel ?? actionLabel}
+          >
+            {actionIcon ? <Icon name={actionIcon} size={14} /> : actionLabel}
+          </button>
+        ) : null}
       </div>
       {details ? <div className="od-toast-details">{details}</div> : null}
       {code ? (
         <pre className="od-toast-code">{code}</pre>
-      ) : null}
-      {actionLabel && onAction ? (
-        <button
-          type="button"
-          className="od-toast-action"
-          onClick={onAction}
-          aria-label={actionAriaLabel ?? actionLabel}
-        >
-          {actionLabel}
-        </button>
       ) : null}
       {!code && onDismiss ? (
         <button

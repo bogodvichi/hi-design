@@ -36,7 +36,6 @@ import { useDesktopTray } from '../hooks/useDesktopTray';
 import { trackCommunityGalleryClick, trackHomeChatComposerClick, trackPageView, trackPluginDetailModalClick, trackPluginReplacementModalClick, trackPluginReplacementModalSurfaceView, trackPluginReplacementResult, trackRecentProjectsClick } from '../analytics/events';
 import { applyPlugin, bootstrapProjectRoute, createProject, duplicatePluginAsProject, listPlugins, listPluginsFresh, pluginCatalogCacheKey, readCachedVisiblePlugins, resolvedWorkspaceContextForWrite, ProjectCreateError, renderPluginBriefTemplate, resolvePluginQueryFallback } from '../state/projects';
 import { fetchMcpServers } from '../state/mcp';
-import { pullProjectGitBranch } from '../state/project-git';
 import { useI18n, useT } from '../i18n';
 import { notifyTeamProjectsChanged } from '../collab/useWorkspaceContext';
 import {
@@ -342,34 +341,6 @@ const EMPTY_DESIGN_SYSTEMS: DesignSystemSummary[] = [];
 const EMPTY_SKILLS: SkillSummary[] = [];
 const EMPTY_CONNECTORS: ConnectorDetail[] = [];
 const EMPTY_PROMPT_TEMPLATES: PromptTemplateSummary[] = [];
-
-function gitRepositoryName(repositoryUrl: string): string {
-  const input = repositoryUrl.trim();
-  if (!input) return '';
-  let normalized = input;
-  const scpLikeMatch = /^(?:([^/@\s]+)@)?([^/:@\s]+):([^/\\].*)$/.exec(input);
-  const scpHost = scpLikeMatch?.[2];
-  const scpPath = scpLikeMatch?.[3];
-  if (input.startsWith('ssh://')) {
-    normalized = input.replace(/^ssh:\/\//i, 'https://');
-  } else if (scpHost && scpPath?.includes('/')) {
-    normalized = `https://${scpHost}/${scpPath}`;
-  }
-  try {
-    const pathSegments = new URL(normalized).pathname.split(/[\\/]+/u).filter(Boolean);
-    const repositoryName = pathSegments.at(-1)?.replace(/\.git$/iu, '') ?? '';
-    if (repositoryName) return repositoryName;
-  } catch {
-    // Fall back to the last URL-independent path segment.
-  }
-  return input.split(/[\\/]+/u).filter(Boolean).at(-1)?.replace(/\.git$/iu, '') ?? '';
-}
-
-function taskNameForGitBranch(branch: ProjectDefaultGitBranch): string {
-  const selectedBranch = branch.branch.trim();
-  const repositoryName = gitRepositoryName(branch.repositoryUrl);
-  return repositoryName ? `${repositoryName}/${selectedBranch}` : selectedBranch;
-}
 
 // The Home composer lives inside EntryView, which App.tsx fully UNMOUNTS the
 // moment the user opens a project tab (the single `appMain` slot swaps
@@ -1017,7 +988,6 @@ export function HomeView({
   // Composer in-flight guard: disables the send button, shows Sending…, and
   // swallows repeat clicks across the whole async create tail.
   const [sending, setSending] = useState(false);
-  const [pullBranchBusy, setPullBranchBusy] = useState(false);
   const [elevenLabsVoices, setElevenLabsVoices] = useState<AudioVoiceOption[]>([]);
   const [elevenLabsVoicesLoading, setElevenLabsVoicesLoading] = useState(false);
   // Live AIHubMix image catalogue merged into the home media composer's model
@@ -3177,47 +3147,6 @@ const handleMcpOpen = useCallback(() => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingCarouselSubmit, prompt, active, sending]);
 
-  async function submitPullDefaultGitBranch() {
-    const branch = defaultGitBranch;
-    if (!branch || sending) return;
-    setError(null);
-    setSending(true);
-    setPullBranchBusy(true);
-    try {
-      const { project } = await createProject({
-        name: taskNameForGitBranch(branch),
-        skillId: null,
-        designSystemId: null,
-        metadata: {
-          kind: 'prototype',
-          defaultGitBranch: branch,
-        },
-        workspaceContext: workspaceContextState.identityChangePending
-          ? null
-          : resolvedWorkspaceContextForWrite(
-              workspaceContextState,
-              { unavailablePolicy: 'unscoped' },
-            ),
-      });
-      // The Git-pull path calls the project API directly, so it must reconcile
-      // App-level list state before the potentially slow worktree fetch.
-      await onProjectsRefresh?.();
-      await pullProjectGitBranch(project.id, workspaceContext);
-      setDefaultGitBranch(null);
-      await onProjectsRefresh?.();
-      notifyTeamProjectsChanged({ kind: 'catalog', projectId: project.id });
-      onOpenProject(project.id);
-    } catch {
-      // The daemon rolls back a failed pending worktree initialization and may
-      // have deleted the task record; reconcile before showing the error.
-      await Promise.resolve(onProjectsRefresh?.()).catch(() => undefined);
-      setError(t('homeGitBranch.pullFailed'));
-      setSending(false);
-    } finally {
-      setPullBranchBusy(false);
-    }
-  }
-
   async function submit() {
     // The send button disables itself while sending, but the Enter-to-send
     // path lands here directly — swallow re-entry during the in-flight window.
@@ -3662,8 +3591,6 @@ const handleMcpOpen = useCallback(() => {
         onSubmit={submit}
         onSubmitScenario={submitScenario}
         submitting={sending}
-        inputDisabled={pullBranchBusy}
-        statusMessage={pullBranchBusy ? t('homeGitBranch.pullingBranch') : undefined}
         activePluginTitle={activeBadgeTitle}
         activePluginIsExplicit={activePluginIsExplicit}
         activePluginRecord={active?.record ?? null}
@@ -3784,7 +3711,6 @@ const handleMcpOpen = useCallback(() => {
         recentDirs={recentDirs}
         defaultGitBranch={defaultGitBranch}
         onChangeDefaultGitBranch={setDefaultGitBranch}
-        onPullDefaultGitBranch={submitPullDefaultGitBranch}
         onOpenNewTeam={() => onOpenNewTeam?.()}
         onPickWorkingDir={handlePickWorkingDir}
         onPickLocalCodeDir={handlePickLocalCodeDir}

@@ -105,12 +105,48 @@ test('task file references resolve synced changes, follow renames, and never sto
   assert.equal(updated.matchesQuery, true);
   assert.equal((await service.content('team', 'reference', alice, true)).bytes.toString(), prepared);
   assert.equal((await service.batch('team', alice, [operation])).results[0].ok, true);
+  const duplicate = await service.batch('team', bob, [
+    { ...operation, id: 'same-source', name: 'renamed.html', taskFile: { ...source, path: nextPath } },
+  ]);
+  assert.deepEqual(duplicate.results, [{ id: 'same-source', ok: false, error: 'DUPLICATE_SOURCE' }]);
 
   publish(4, '2026-12-01T07:35:00Z', [entry(nextPath, '<p>Different file</p>')], [move, { id: 'delete', from: nextPath, to: null }]);
   const [missing] = await service.list('team', alice);
   assert.equal(missing.taskFile?.unavailable, true);
   assert.equal(missing.permissions.reference, false);
   await assert.rejects(service.content('team', 'reference', alice, true), { code: 'SOURCE_UNAVAILABLE' });
+});
+
+test('same-name references get distinct names by source conversation and safe retry IDs', async () => {
+  const { service, tables, bytes } = setup();
+  function store(data: string) {
+    const buffer = Buffer.from(data);
+    const digest = createHash('sha256').update(buffer).digest('hex');
+    bytes.set(digest, buffer);
+    return { digest, size: buffer.length };
+  }
+  for (const [taskId, displayName] of [['task-a', '会话 A'], ['task-b', '会话 B']]) {
+    const resourceId = `resource-${taskId}`;
+    const entries = ['index.html', 'other/index.html'].map(path => ({ path, ...store(`<p>${taskId}/${path}</p>`) }));
+    const manifest = store(JSON.stringify({ entries }));
+    tables['team_projects as t'].push({ 't.workspace_id': 'team', 't.project_id': taskId, 'r.kind': 'project',
+      project_id: taskId, resource_id: resourceId, display_name: displayName });
+    tables['resource_refs as ref'].push({ 'ref.resource_id': resourceId, 'ref.ref': 'published',
+      version: 1, manifest_digest: manifest.digest, created_at: new Date() });
+  }
+  const first = { action: 'create', id: 'ref-a', parentId: null, name: 'index.html', kind: 'reference',
+    taskFile: { taskId: 'task-a', path: 'index.html' } } as const;
+  const second = { ...first, id: 'ref-b', taskFile: { taskId: 'task-b', path: 'index.html' } };
+  const third = { ...second, id: 'ref-b-other', taskFile: { ...second.taskFile, path: 'other/index.html' } };
+  const result = await service.batch('team', alice, [first, second, third,
+    { ...second, id: 'same-source' }, { action: 'create', id: 'folder', kind: 'folder', name: 'Review', parentId: null },
+    { ...second, id: 'ref-b-in-folder', parentId: 'folder' },
+  ]);
+  assert.deepEqual(result.results.map(({ ok, error }) => ok ? true : error), [true, true, true, 'DUPLICATE_SOURCE', true, true]);
+  assert.deepEqual(result.items.filter(item => item.taskFile).map(item => item.name),
+    ['index.html', 'index（会话 B）.html', 'index（会话 B 2）.html', 'index.html']);
+  assert.equal((await service.content('team', second.id, alice, true)).bytes.toString(), '<p>task-b/index.html</p>');
+  assert.deepEqual((await service.batch('team', alice, [second])).results, [{ id: second.id, ok: true }]);
 });
 
 test('project creation initializes exactly one pinned change log with time, person and matter', async () => {
