@@ -111,7 +111,7 @@ interface DisplayTab {
   id: string;
   title: string;
   meta: string;
-  icon: IconName;
+  icon: IconName | 'ri-quill-pen-ai-line';
   tab: WorkspaceChromeTab;
 }
 
@@ -153,6 +153,7 @@ interface Props {
   identityScopeKey?: string | null;
   loadProjectName?: ((projectId: string) => Promise<string | null>) | undefined;
   onActivateProjectTab?: (projectId: string) => void;
+  onCloseProjectTab?: (projectId: string) => void;
 }
 
 const STORAGE_KEY = 'open-design:workspace-tabs:v1';
@@ -1063,6 +1064,7 @@ export function WorkspaceTabsBar({
   identityScopeKey,
   loadProjectName,
   onActivateProjectTab,
+  onCloseProjectTab,
 }: Props) {
   const t = useT();
   const homeLabel = t('entry.navRecents');
@@ -1676,6 +1678,7 @@ export function WorkspaceTabsBar({
       const projectId = detail?.projectId;
       if (!projectId) return;
       clearProjectCompletion(projectId);
+      onCloseProjectTab?.(projectId);
       setState((current) => {
         const normalized = normalizeTabsState(current);
         const nextTabs = normalized.tabs.filter(
@@ -1731,7 +1734,7 @@ export function WorkspaceTabsBar({
         onRemoveWorkspaceProjectTabs,
       );
     };
-  }, [clearProjectCompletion]);
+  }, [clearProjectCompletion, onCloseProjectTab]);
 
   useLayoutEffect(() => {
     if (!stripElement) return;
@@ -1922,7 +1925,7 @@ export function WorkspaceTabsBar({
 
     window.addEventListener('keydown', onWorkspaceTabShortcut, true);
     return () => window.removeEventListener('keydown', onWorkspaceTabShortcut, true);
-  }, [state, onActivateProjectTab]);
+  }, [state, onActivateProjectTab, onCloseProjectTab]);
 
   function activateTab(tab: WorkspaceChromeTab) {
     if (tab.kind === 'project') clearProjectCompletion(tab.projectId);
@@ -2118,7 +2121,10 @@ export function WorkspaceTabsBar({
     // (home / projects / design-systems / …) it currently shows.
     const closingTab = normalized.tabs[closingIndex]!;
     if (closingTab.kind === 'entry') return;
-    if (closingTab.kind === 'project') clearProjectCompletion(closingTab.projectId);
+    if (closingTab.kind === 'project') {
+      clearProjectCompletion(closingTab.projectId);
+      onCloseProjectTab?.(closingTab.projectId);
+    }
     if (closingTab.kind === 'external') {
       dispatchCloseWorkspaceExternalTab(routeForTab(closingTab));
     }
@@ -2294,7 +2300,7 @@ export function WorkspaceTabsBar({
           data-testid="workspace-tabs-dropdown-trigger"
         >
           <span className="workspace-tabs-dropdown__icon" aria-hidden>
-            <Icon name={isEntryActive ? 'home' : activeDisplay.icon} size={14} />
+            <WorkspaceTabGlyph name={isEntryActive ? 'home' : activeDisplay.icon} />
           </span>
           <span className="workspace-tabs-dropdown__label">{activeDisplay.title}</span>
           {completionDot(activeTab)}
@@ -2327,7 +2333,9 @@ export function WorkspaceTabsBar({
                         openTab(tab);
                       }}
                     >
-                      <Icon name={display.icon} size={14} />
+                      <span className="workspace-tabs-dropdown__icon" aria-hidden>
+                        <WorkspaceTabGlyph name={display.icon} />
+                      </span>
                       <span className="workspace-tabs-dropdown__row-label">{display.title}</span>
                       {completionDot(tab)}
                       {active ? <Icon name="check" size={14} /> : null}
@@ -2380,7 +2388,7 @@ export function WorkspaceTabsBar({
                     }}
                   >
                     <span className="workspace-tabs-overflow__row-icon" aria-hidden>
-                      <Icon name={display.icon} size={14} />
+                      <WorkspaceTabGlyph name={display.icon} />
                     </span>
                     <span className="workspace-tabs-overflow__row-label">{display.title}</span>
                     {completionDot(tab)}
@@ -2462,6 +2470,7 @@ export function WorkspaceTabsBar({
               key={tab.id}
               className={`workspace-tab${active ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}${overflowHidden ? ' is-overflow-hidden' : ''}${draggingTabId === tab.id ? ' is-dragging' : ''}${dragOverClass}`}
               data-workspace-tab-id={tab.id}
+              data-task-tab={tab.kind === 'project' || tab.kind === 'task-draft' ? '' : undefined}
               role="tab"
               aria-selected={active}
               draggable={!isPinned && state.tabs.length > 1}
@@ -2543,7 +2552,7 @@ export function WorkspaceTabsBar({
                       {isPinned ? (
                         <ChromeHomeGlyph />
                       ) : (
-                        <Icon name={display.icon} size={14} />
+                        <WorkspaceTabGlyph name={display.icon} />
                       )}
                     </span>
                     <span className="workspace-tab__label">{display.title}</span>
@@ -2675,6 +2684,12 @@ export function WorkspaceTabsBar({
   );
 }
 
+function WorkspaceTabGlyph({ name }: { name: DisplayTab['icon'] }) {
+  return name === 'ri-quill-pen-ai-line'
+    ? <i className={`${name} ${styles.taskIcon}`} aria-hidden="true" />
+    : <Icon name={name} size={14} />;
+}
+
 function displayTabFor(
   tab: WorkspaceChromeTab,
   projectById: ReadonlyMap<string, { name: string }>,
@@ -2682,7 +2697,7 @@ function displayTabFor(
   showSavedTitles: boolean,
 ): DisplayTab {
   if (tab.kind === 'task-draft') {
-    return { id: tab.id, title: t('entry.navNewProject'), meta: t('workspaceTabs.project'), icon: 'folder', tab };
+    return { id: tab.id, title: t('entry.navNewProject'), meta: t('workspaceTabs.project'), icon: 'ri-quill-pen-ai-line', tab };
   }
   if (tab.kind === 'project') {
     const project = projectById.get(tab.projectId);
@@ -2692,7 +2707,7 @@ function displayTabFor(
       id: tab.id,
       title,
       meta: t('workspaceTabs.project'),
-      icon: 'folder',
+      icon: 'ri-quill-pen-ai-line',
       tab,
     };
   }

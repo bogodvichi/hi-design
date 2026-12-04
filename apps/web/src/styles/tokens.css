@@ -54,6 +54,11 @@
   --text-nav-section: #969798;
   --text-faint: #bdbdbd;
 
+  --tab-foreground: light-dark(#1a1c1f, #dfdfdf);
+  --tab-foreground-muted: light-dark(rgb(26 28 31 / 50%), rgb(255 255 255 / 50%));
+  --tab-icon-size: 16px;
+  --tab-icon-gap: 6px;
+
   --info: #2e6fe8;
 
   --accent: #353535;
