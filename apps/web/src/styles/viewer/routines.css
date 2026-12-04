@@ -1142,7 +1142,7 @@
      jumped 10px left on every entry→project→entry trip. */
   margin-left: 10px;
   width: var(--workspace-home-tab-width);
-  height: 32px;
+  height: var(--workspace-home-tab-height, 32px);
   padding: 0;
   border: 0;
   border-radius: 12px;
@@ -1170,6 +1170,7 @@
 }
 .workspace-shell .workspace-tabs-chrome.app-chrome-header {
   --workspace-tabs-chrome-height: 52px;
+  --workspace-chrome-tab-height: 36px;
   /* Flush with the page below it — the bar shares the app surface. */
   --workspace-tab-bar-bg: var(--bg);
   --workspace-active-tab-border: color-mix(in srgb, var(--border-strong) 38%, transparent);
@@ -1188,6 +1189,7 @@
   box-shadow: none;
 }
 .workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome.app-chrome-header {
+  --workspace-home-tab-height: var(--workspace-chrome-tab-height);
   /* The rail icon center is 35px plus the nav button border. The Home
      controls contribute 30px; a real border matches the rail at any scale. */
   padding-left: 5px;
@@ -1197,19 +1199,11 @@
   /* Match the entry rail's Remix icon optical centering. */
   transform: translateX(0.8px);
 }
-.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome
-  :is(.workspace-tabs-home-chrome, .workspace-tab__rail-toggle, .workspace-tab.is-pinned .workspace-tab__main) {
-  -webkit-app-region: no-drag;
-}
-.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome
-  :is(.workspace-tabs-home-chrome, .workspace-tab__rail-toggle, .workspace-tab.is-pinned .workspace-tab__main):is(:hover, :focus-visible) {
-  background: var(--bg-fill-secondary);
-}
 .workspace-shell .workspace-tabs-traffic {
   align-self: stretch;
 }
 .workspace-shell .workspace-tabs-strip {
-  --workspace-tab-height: 36px;
+  --workspace-tab-height: var(--workspace-chrome-tab-height, 36px);
   --workspace-tab-min-width: 84px;
   gap: 2px;
   align-items: center;
@@ -1280,7 +1274,7 @@
   background: var(--workspace-tab-bar-bg);
 }
 .workspace-shell .workspace-tab.is-pinned {
-  --workspace-tab-height: 32px;
+  --workspace-tab-height: var(--workspace-home-tab-height, 32px);
 }
 /* Active Home tab now shows only the sidebar toggle (no icon + divider), so it
    is a single centered column. */
@@ -1360,6 +1354,28 @@
   width: 100%;
   padding-inline: 0;
   justify-content: center;
+}
+/* Windows uses the same Home button appearance in the active entry tab,
+   the inactive entry tab and the standalone button above a docked strip. */
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome .workspace-tab.is-pinned {
+  border-width: 0;
+  background: var(--workspace-tab-bar-bg);
+  box-shadow: none;
+}
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome .workspace-tab.is-pinned .workspace-tab__icon {
+  opacity: 1;
+}
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome
+  :is(.workspace-tabs-home-chrome, .workspace-tab__rail-toggle, .workspace-tab.is-pinned .workspace-tab__main) {
+  border-radius: 8px;
+  color: var(--text-muted);
+  -webkit-app-region: no-drag;
+}
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome
+  :is(.workspace-tabs-home-chrome, .workspace-tab__rail-toggle, .workspace-tab.is-pinned .workspace-tab__main):is(:hover, :focus-visible) {
+  background: var(--bg-fill-secondary);
+  color: var(--text);
+  box-shadow: none;
 }
 .workspace-shell .workspace-tab__close {
   position: relative;

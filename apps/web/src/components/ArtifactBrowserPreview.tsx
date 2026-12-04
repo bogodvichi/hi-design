@@ -6,6 +6,7 @@ import { resolveBoundProjectWorkspaceContext } from '../collab/useWorkspaceConte
 import { targetFromSnapshot } from '../comments';
 import { useT } from '../i18n';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
+import { artifactPreviewNewTabMode, artifactPreviewOpenModeParam } from '../runtime/artifact-preview-link';
 import { useProjectFileEvents } from '../providers/project-events';
 import {
   deletePreviewComment,
@@ -123,6 +124,9 @@ export default function ArtifactBrowserPreview() {
     setSearch(url.search);
   }
 
+  const showShareDialog = Boolean(file && params.get(artifactPreviewOpenModeParam) === artifactPreviewNewTabMode);
+  const canCopyShareLink = !showShareDialog && Boolean(taskId && resources && (file || liveId));
+
   return (
     <main className={styles.preview}>
       <PreviewHeader title={title} navigation={(showPageMenu || (liveId && liveNavigationExpanded !== null)) && (
@@ -134,8 +138,8 @@ export default function ArtifactBrowserPreview() {
             else setPageMenuOpen(open => !open);
           }} />
       )}>
-        {file?.kind === 'html' && <span ref={setCommentActionsTarget} />}
-        {taskId && resources && (file || liveId) && <PreviewHeaderButton icon="share"
+        {(file?.kind === 'html' || showShareDialog) && <span className={styles.headerActions} ref={setCommentActionsTarget} />}
+        {canCopyShareLink && <PreviewHeaderButton icon="share"
           label={t('fileViewer.copyShareLink')}
           onClick={async () => {
             const url = new URL(window.location.href);
@@ -143,7 +147,7 @@ export default function ArtifactBrowserPreview() {
             setShareFeedback(await copyToClipboard(url.href) ? 'copied' : 'failed');
           }}
         />}
-        <PreviewFullscreenButton />
+        <PreviewFullscreenButton showDivider={canCopyShareLink || showShareDialog} />
       </PreviewHeader>
       {shareFeedback && <div className={styles.feedback} role="status">
         {t(shareFeedback === 'copied' ? 'preview.shareCopied' : 'useEverywhere.copyFailed')}
@@ -154,7 +158,7 @@ export default function ArtifactBrowserPreview() {
           taskId={taskId} file={file} resources={resources} title={title}
           initialSlide={initialSlide} onOpenFile={openFile}
           activation={activation} onActivationConsumed={() => setActivation(null)}
-          commentActionsTarget={commentActionsTarget}
+          commentActionsTarget={commentActionsTarget} showShareDialog={showShareDialog}
           pageFiles={showPageMenu ? pageFiles : []} pageMenuOpen={pageMenuOpen}
         />
       ) : (
@@ -180,7 +184,7 @@ export default function ArtifactBrowserPreview() {
 
 function StandaloneFileViewer({
   taskId, file, resources, title, initialSlide, onOpenFile, activation, onActivationConsumed,
-  commentActionsTarget, pageFiles, pageMenuOpen,
+  commentActionsTarget, showShareDialog, pageFiles, pageMenuOpen,
 }: {
   taskId: string;
   file: ProjectFile;
@@ -191,6 +195,7 @@ function StandaloneFileViewer({
   activation: PreviewCommentActivationRequest | null;
   onActivationConsumed: () => void;
   commentActionsTarget: HTMLElement | null;
+  showShareDialog: boolean;
   pageFiles: ProjectFile[];
   pageMenuOpen: boolean;
 }) {
@@ -313,7 +318,7 @@ function StandaloneFileViewer({
         slideNavRequest={initialSlide === null ? undefined : { slideIndex: initialSlide, nonce: 1 }}
         onOpenFile={onOpenFile} onOpenFileReplacing={onOpenFile}
         commentActivationRequest={activation} onCommentActivationConsumed={onActivationConsumed}
-        externalCommentToolbar={{ actionsTarget: commentActionsTarget }}
+        externalCommentToolbar={{ actionsTarget: commentActionsTarget, showShare: showShareDialog }}
         onSavePreviewComment={conversationId ? save : undefined}
         onReplyPreviewComment={conversationId ? (comment, note) => save(targetFromSnapshot(comment), note, false, undefined, comment.id) : undefined}
         onRemovePreviewComment={conversationId ? async id => {

@@ -15,7 +15,7 @@ import toolbarStyles from './FileViewerToolbar.module.css';
 import { FileViewerActionBar, FileViewerActionsActiveContext } from './FileViewerActionBar';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
 import presentHeaderStyles from './FileViewerPresentHeader.module.css';
-import { PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
+import { PreviewHeader, PreviewHeaderButton, PreviewHeaderDivider } from './PreviewHeader';
 import { PreviewPageSidebar } from './PreviewPageSidebar';
 import { FileViewerZoomControls } from './FileViewerZoomControls';
 import type { ActionMenuEntry } from '@open-design/components';
@@ -171,7 +171,7 @@ import { resolvePoweredPreviewUrl } from '../runtime/powered-preview';
 import { useApplicationPreview } from '../runtime/use-application-preview';
 import { canUseScopedModulePreview } from '../runtime/preview-module-preloads';
 import { parseRoute } from '../router';
-import { artifactPreviewHref, liveArtifactBrowserPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
+import { artifactPreviewHref, artifactPreviewNewTabMode, liveArtifactBrowserPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
 import { TaskPreviewTabContext } from './TaskPreviewTabContext';
 import { saveTemplate } from '../state/projects';
 import type {
@@ -1651,7 +1651,7 @@ interface Props {
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
   overviewComments?: OverviewCommentControls;
-  externalCommentToolbar?: { actionsTarget: HTMLElement | null };
+  externalCommentToolbar?: { actionsTarget: HTMLElement | null; showShare?: boolean };
   // Bumped nonce asking this viewer to open its Share/Export menu (chat-side
   // "Share" next-step action). Only HTML artifacts expose a Share menu.
   shareRequest?: { nonce: number } | null;
@@ -7669,7 +7669,7 @@ function HtmlViewer({
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
   overviewComments?: OverviewCommentControls;
-  externalCommentToolbar?: { actionsTarget: HTMLElement | null };
+  externalCommentToolbar?: { actionsTarget: HTMLElement | null; showShare?: boolean };
   shareRequest?: { nonce: number } | null;
   downloadRequest?: { nonce: number } | null;
   slideNavRequest?: { slideIndex: number; nonce: number } | null;
@@ -14588,6 +14588,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       conversationId,
       workspaceId: workspaceContext?.workspaceId,
       title: projectName,
+      openMode: artifactPreviewNewTabMode,
     });
     const opened = await openArtifactPreview(href).catch(() => false);
     if (!opened) {
@@ -16539,6 +16540,14 @@ async function openReviewListModal() {
     </section>
   ) : null;
 
+  const previewShareButton = (
+    <PreviewHeaderButton
+      icon="share"
+      label={t('common.share')}
+      disabled={!rawCanShare || !canOpenShareDialog}
+      onClick={() => setUnifiedShareOpen(true)}
+    />
+  );
   const commentActionsTarget = externalCommentToolbar?.actionsTarget ?? overviewComments?.actionsTarget;
   return (
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
@@ -16551,6 +16560,10 @@ async function openReviewListModal() {
           count={commentButtonCount} active={commentPanelOpen}
           aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
           onClick={event => toggleCommentMode(event.currentTarget)} />,
+        commentActionsTarget,
+      )}
+      {workspaceActive && externalCommentToolbar?.showShare && commentActionsTarget && createPortal(
+        previewShareButton,
         commentActionsTarget,
       )}
       {!overviewComments && !externalCommentToolbar && <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
@@ -17336,7 +17349,6 @@ async function openReviewListModal() {
           <PreviewHeader
             title={projectName || file.name}
             className={presentHeaderStyles.overlay}
-            showAvatar={!projectResourceReadBlocked}
             navigation={presentNavigationExpanded !== null ? (
                 <PreviewHeaderButton
                   aria-expanded={presentNavigationExpanded}
@@ -17362,12 +17374,8 @@ async function openReviewListModal() {
                 title={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
                 onClick={(event) => toggleCommentMode(event.currentTarget)}
               />
-              <PreviewHeaderButton
-                icon="share"
-                disabled={!rawCanShare || !canOpenShareDialog}
-                label={t('common.share')}
-                onClick={() => setUnifiedShareOpen(true)}
-              />
+              {previewShareButton}
+              <PreviewHeaderDivider />
               <PreviewHeaderButton
                 icon="minimize"
                 data-testid="present-exit"

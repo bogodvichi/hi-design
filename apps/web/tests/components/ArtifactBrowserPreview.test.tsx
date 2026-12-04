@@ -3,7 +3,7 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import ArtifactBrowserPreview from '../../src/components/ArtifactBrowserPreview';
-import { artifactPreviewHref, openArtifactPreview } from '../../src/runtime/artifact-preview-link';
+import { artifactPreviewHref, artifactPreviewNewTabMode, openArtifactPreview } from '../../src/runtime/artifact-preview-link';
 import type { ProjectEvent } from '../../src/providers/project-events';
 
 const { fetchProjectFiles, fetchPreviewComments, subscribeToProjectEvents, viewer } = vi.hoisted(() => ({
@@ -98,6 +98,24 @@ test('mounts the task FileViewer with the selected file, slide, and synced comme
   await waitFor(() => expect(screen.getByTestId('shared-file-viewer')).toHaveTextContent(nextFile.name));
   expect(viewer.mock.lastCall?.[0].commentActivationRequest?.commentId).toBe(nextComment.id);
   expect(new URLSearchParams(window.location.search).get('conversation')).toBe('conversation-1');
+});
+
+test('routes a design file opened in a new tab to the FileViewer share dialog', async () => {
+  const file = { name: 'index.html', kind: 'html', mtime: 1, size: 123, mime: 'text/html' };
+  window.history.replaceState(null, '', artifactPreviewHref('task-1', file.name, null, {
+    conversationId: 'conversation-1',
+    openMode: artifactPreviewNewTabMode,
+  }));
+  fetchProjectFiles.mockResolvedValue([file]);
+  fetchPreviewComments.mockResolvedValue([]);
+
+  render(<ArtifactBrowserPreview />);
+
+  await waitFor(() => expect(viewer.mock.lastCall?.[0].externalCommentToolbar).toEqual({
+    actionsTarget: expect.any(HTMLElement),
+    showShare: true,
+  }));
+  expect(screen.queryByRole('button', { name: 'fileViewer.copyShareLink' })).toBeNull();
 });
 
 test('sends FileViewer comment attachments to the linked conversation', async () => {

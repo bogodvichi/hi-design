@@ -673,7 +673,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
               ? `${styles.deliverablesSurface} ${styles.deliverablesSurfaceFullscreen}`
               : styles.deliverablesSurface}
           >
-            {deliverablesFullscreen ? <PreviewHeader title={title} showAvatar={false}>
+            {deliverablesFullscreen ? <PreviewHeader title={title}>
               <div ref={setFullscreenCommentActionsEl} />
               {overviewReviewAction}
               {teamId && active ? <WorkspaceOverviewShare workspaceId={teamId} workspaceName={title}
