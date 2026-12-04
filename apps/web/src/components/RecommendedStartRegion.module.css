@@ -143,8 +143,7 @@
   font-weight: 600;
   /* Tinted secondary, not a solid accent fill: the composer's Send stays the
      screen's ONE filled primary. First-time attention is carried by the
-     reveal + glint motion, not by fill weight. Same accent-secondary
-     vocabulary as NextStepActions' Share button. */
+     reveal + glint motion, not by fill weight. */
   color: var(--accent-strong);
   background: var(--accent-tint);
   border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));

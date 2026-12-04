@@ -43,12 +43,6 @@ import { amrHandoffDeviceId, attributedAmrUrl, recordAmrEntry } from '../analyti
 import { useI18n, useT } from '../i18n';
 import { startersForProduct, type ProductType } from '../onboarding/recommendation';
 import { starterCopyFor } from '../onboarding/starter-copy';
-import {
-  FEATURED_DESIGN_TOOLBOX_ACTION_IDS,
-  findDesignToolboxSkill,
-  getDesignToolboxAction,
-  type DesignToolboxActionId,
-} from '../runtime/design-toolbox';
 import { isRetryableAssistantTerminalFailure } from '../runtime/design-delivery';
 import { isInternalStrategySnapshot } from '../runtime/strategy-turn-chrome';
 import type { Dict } from '../i18n/types';
@@ -87,12 +81,7 @@ import { agentDisplayName } from '../utils/agentLabels';
 import { commentTargetDisplayName, commentsToAttachments, simplePositionLabel } from '../comments';
 import { AssistantMessage, hasDeliveredProjectFiles, type QuestionFormSubmitHandler } from './AssistantMessage';
 import { TodoCard } from './ToolCard';
-import type { BrandBrowserAssistConfirm } from './OdCard';
-import {
-  ContextRecoveryActions,
-  DESIGN_SYSTEM_NEXT_STEP_ACTIONS,
-  type NextStepActionsVariant,
-} from './NextStepActions';
+import { ContextRecoveryActions } from './ContextRecoveryActions';
 import { AmrGuidance } from './AmrGuidance';
 import { AmrLoginPill } from './AmrLoginPill';
 import { CenteredLoader } from './Loading';
@@ -628,11 +617,6 @@ interface Props {
   ) => Promise<{ message?: string; url?: string } | void> | { message?: string; url?: string } | void;
   activePluginActionPaths?: Set<string>;
   hiddenPluginActionPaths?: Set<string>;
-  // "Share to HiDesign" button on each completed assistant message —
-  // wired by ProjectView to handleSend with the bundled
-  // `od-share-to-community` scenario's trigger prompt.
-  onShareToOpenDesign?: (assistantMessageId: string) => void;
-  shareToOpenDesignBusyMessageId?: string | null;
   forceStreamingMessageIds?: Set<string>;
   // Live-only streaming tool-input partials keyed by tool-use id. Threaded to
   // AssistantMessage so an in-flight Write/Edit can render its code in real
@@ -651,14 +635,6 @@ interface Props {
     todos: TodoItem[],
   ) => boolean | void | Promise<boolean | void>;
   onAssistantFeedback?: (assistantMessage: ChatMessage, change: ChatMessageFeedbackChange) => void;
-  // Client-side action for a brand-browser-assist od-card: open/focus the
-  // Browser tab. Routed through the stable callbacks ref.
-  onBrandBrowserAssistConfirm?: BrandBrowserAssistConfirm;
-  // "Next step" affordance handlers forwarded to the last assistant message.
-  // The featured design-toolbox rows are driven directly off the composer ref
-  // owned here, so they need no handler from ProjectView (unlike onArtifactShare).
-  onArtifactShare?: (fileName: string) => void;
-  onArtifactDownload?: (fileName: string) => void;
   onForkFromMessage?: (assistantMessage: ChatMessage) => void;
   forkingMessageId?: string | null;
   // Header "+" button — kicks off ProjectView's create-conversation flow.
@@ -708,33 +684,6 @@ interface Props {
   // it does based on connector status (open Connectors, or prefill the composer
   // with the import instruction).
   onConnectRepo?: () => void;
-  // True once the deterministic brand extraction actually reached ready. Until
-  // then the next-step card must stay on continue/recover actions even if the
-  // latest assistant row is terminal.
-  brandExtractionComplete?: boolean;
-  // True for a programmatically-extracted brand project whose AI enrichment
-  // never ran. The next-step card uses this to offer AI Optimize after the
-  // extraction completion message.
-  brandEnrichmentEligible?: boolean;
-  // Runs the optional brand-enrichment turn. The parent sends the project's
-  // seeded enrichment prompt with the default per-turn skill bundle.
-  onContinueBrandEnrichment?: () => void;
-  brandEnrichmentBusy?: boolean;
-  // Runs or resumes the selected agent for an incomplete brand extraction
-  // scaffold. Distinct from AI Optimize, which assumes a ready system exists.
-  onContinueBrandAgentExtraction?: () => void;
-  continueBrandAgentExtractionBusy?: boolean;
-  // Restarts the deterministic programmatic pass for an incomplete brand
-  // extraction without creating a duplicate design-system item.
-  onContinueBrandExtraction?: () => void;
-  continueBrandExtractionBusy?: boolean;
-  // Creates a fresh design project using the current extracted design system.
-  onCreateDesignFromActiveDesignSystem?: () => void;
-  createDesignFromActiveDesignSystemBusy?: boolean;
-  // Duplicates a regular project into a new design-system workspace and starts
-  // the design-system generation pass from that copied evidence.
-  onCreateDesignSystemFromProject?: () => void;
-  createDesignSystemFromProjectBusy?: boolean;
   // Bumped by the parent to push a draft into the composer (used by the
   // "Import repo" CTA). The nonce lets the same text fire more than once.
   composerDraftSignal?: { text: string; nonce: number };
@@ -1009,8 +958,6 @@ export function ChatPane({
   onRequestPluginFolderAgentAction,
   activePluginActionPaths,
   hiddenPluginActionPaths,
-  onShareToOpenDesign,
-  shareToOpenDesignBusyMessageId,
   forceStreamingMessageIds,
   liveToolInput,
   initialDraft,
@@ -1020,9 +967,6 @@ export function ChatPane({
   questionFormSubmitDisabled = false,
   onContinueRemainingTasks,
   onAssistantFeedback,
-  onBrandBrowserAssistConfirm,
-  onArtifactShare,
-  onArtifactDownload,
   onForkFromMessage,
   forkingMessageId = null,
   onNativeCommandComplete,
@@ -1047,18 +991,6 @@ export function ChatPane({
   connectRepoNeeded,
   githubConnected,
   onConnectRepo,
-  brandExtractionComplete = false,
-  brandEnrichmentEligible,
-  onContinueBrandEnrichment,
-  brandEnrichmentBusy,
-  onContinueBrandAgentExtraction,
-  continueBrandAgentExtractionBusy,
-  onContinueBrandExtraction,
-  continueBrandExtractionBusy,
-  onCreateDesignFromActiveDesignSystem,
-  createDesignFromActiveDesignSystemBusy,
-  onCreateDesignSystemFromProject,
-  createDesignSystemFromProjectBusy,
   composerDraftSignal,
   projectMetadata,
   onProjectMetadataChange,
@@ -1212,47 +1144,16 @@ export function ChatPane({
     onSubmitQuestionForm,
     onContinueRemainingTasks,
     onAssistantFeedback,
-    onBrandBrowserAssistConfirm,
-    onArtifactShare,
     onForkFromMessage,
-    onShareToOpenDesign,
     onUseByokForPermissionRecovery: onSwitchToByokForPermissionRecovery,
-    onNextStepAiOptimize: onContinueBrandEnrichment,
-    onNextStepContinueExtraction: onContinueBrandExtraction,
-    onNextStepContinueAiExtraction: onContinueBrandAgentExtraction,
-    onNextStepCreateDesign: onCreateDesignFromActiveDesignSystem,
-    onNextStepCreateDesignSystem: onCreateDesignSystemFromProject,
   });
   assistantCallbacksRef.current = {
     onSubmitQuestionForm,
     onContinueRemainingTasks,
     onAssistantFeedback,
-    onBrandBrowserAssistConfirm,
-    onArtifactShare,
     onForkFromMessage,
-    onShareToOpenDesign,
     onUseByokForPermissionRecovery: onSwitchToByokForPermissionRecovery,
-    onNextStepAiOptimize: onContinueBrandEnrichment,
-    onNextStepContinueExtraction: onContinueBrandExtraction,
-    onNextStepContinueAiExtraction: onContinueBrandAgentExtraction,
-    onNextStepCreateDesign: onCreateDesignFromActiveDesignSystem,
-    onNextStepCreateDesignSystem: onCreateDesignSystemFromProject,
   };
-  // Featured design-toolbox follow-up rows on the assistant "next step" card.
-  // The toolbox left the "+" menu, so these route straight into the composer
-  // we own here: seeding an action's prompt+skill, or opening the full panel.
-  // Both stay stable (composer ref + no deps) so AssistantMessage stays memoized.
-  const handleToolboxAction = useCallback((id: DesignToolboxActionId) => {
-    composerRef.current?.applyDesignToolboxAction(id);
-  }, []);
-  const handleNextStepPromptAction = useCallback((
-    prompt: string,
-  ) => {
-    composerRef.current?.setDraft(prompt, {
-      entryFrom: 'next_step',
-    });
-  }, []);
-
   const handleChatRailNavigate = useCallback(
     (message: ChatMessage, messageIndex: number) => {
       const log = logRef.current;
@@ -1282,36 +1183,6 @@ export function ChatPane({
       }
     };
   }, []);
-  const handlePickSkill = useCallback((skillId: string) => {
-    composerRef.current?.applyDesignToolboxSkill(skillId);
-  }, []);
-  const latestAssistantForBrandState = useMemo(() => {
-    for (let i = displayMessages.length - 1; i >= 0; i -= 1) {
-      const message = displayMessages[i]!;
-      if (message.role === 'assistant') return message;
-    }
-    return null;
-  }, [displayMessages]);
-  const nextStepVariant: NextStepActionsVariant = isDesignSystemNextStepProject(projectMetadata)
-      ? isBrandExtractionNextStepProject(projectMetadata)
-        ? brandExtractionComplete
-          ? 'brand-extraction'
-          : !latestAssistantForBrandState || isProgrammaticBrandAssistantMessage(latestAssistantForBrandState)
-            ? 'brand-programmatic-incomplete'
-            : 'brand-ai-incomplete'
-        : 'design-system'
-      : 'default';
-  // The `@skill` shown in each featured row's hover detail — matched the same
-  // way the composer matches it, using the raw skill name (what gets inlined
-  // into the draft). Recomputed only when the skill list changes.
-  const featuredToolboxSkillNames = useMemo<Partial<Record<DesignToolboxActionId, string | null>>>(() => {
-    const map: Partial<Record<DesignToolboxActionId, string | null>> = {};
-    for (const id of FEATURED_DESIGN_TOOLBOX_ACTION_IDS) {
-      const action = getDesignToolboxAction(id);
-      map[id] = action ? (findDesignToolboxSkill(action, skills)?.name ?? null) : null;
-    }
-    return map;
-  }, [skills]);
   const blankProjectComposerScenarios = useMemo<PlaceholderScenario[]>(
     () => pickStarters(projectMetadata, t).map((starter, index) => ({
       id: `blank-${projectMetadata?.kind ?? 'prototype'}-${index}`,
@@ -1320,38 +1191,13 @@ export function ChatPane({
     })),
     [projectMetadata, t],
   );
-  const followUpComposerScenarios = useMemo<PlaceholderScenario[]>(() => {
-    if (nextStepVariant === 'design-system') {
-      return DESIGN_SYSTEM_NEXT_STEP_ACTIONS.map((action) => ({
-        id: action.id,
-        text: action.prompt,
-        chipId: 'design-system',
-      }));
-    }
-    const promptPairs: Array<[string, string]> = [
-      ['auto-match', t('chat.designToolbox.prompt.autoMatchIntro')],
-      ['visual-polish', t('chat.designToolbox.prompt.visualPolish')],
-      ['asset-search', t('chat.designToolbox.prompt.assetSearch')],
-      ['icon-workflow', t('chat.designToolbox.prompt.iconWorkflow')],
-      ['anti-ai-polish', t('chat.designToolbox.prompt.antiAiPolish')],
-      ['motion-polish', t('chat.designToolbox.prompt.motionPolish')],
-      ['chart-gen', t('chat.designToolbox.prompt.chartGen')],
-    ];
-    return promptPairs.map(([id, text]) => ({
-      id: `follow-up-${id}`,
-      text,
-      chipId: 'design-toolbox',
-    }));
-  }, [nextStepVariant, t]);
   const composerPlaceholderScenarios = useMemo<PlaceholderScenario[]>(() => {
     if (loading || initialDraft?.trim()) return [];
     if (displayMessages.length === 0 && queuedItems.length === 0) return blankProjectComposerScenarios;
-    if (displayMessages.length > 0) return followUpComposerScenarios;
     return [];
   }, [
     blankProjectComposerScenarios,
     displayMessages.length,
-    followUpComposerScenarios,
     initialDraft,
     loading,
     queuedItems.length,
@@ -2880,8 +2726,6 @@ export function ChatPane({
                 onRequestPluginFolderAgentAction={onRequestPluginFolderAgentAction}
                 activePluginActionPaths={activePluginActionPaths}
                 hiddenPluginActionPaths={hiddenPluginActionPaths}
-                onShareToOpenDesign={onShareToOpenDesign}
-                shareToOpenDesignBusyMessageId={shareToOpenDesignBusyMessageId}
                 forceStreamingMessageIds={forceStreamingMessageIds}
                 lastAssistantId={lastAssistantId}
                 activePluginSnapshot={activePluginSnapshot}
@@ -2890,27 +2734,9 @@ export function ChatPane({
                 errorCardOwnerId={errorCardOwnerId}
                 nextUserContentByAssistantId={nextUserContentByAssistantId}
                 assistantCallbacksRef={assistantCallbacksRef}
+                skills={skills}
                 showByokPermissionRecoveryAction={showByokPermissionRecoveryAction}
                 onSwitchToByokForPermissionRecovery={onSwitchToByokForPermissionRecovery}
-                onBrandBrowserAssistConfirm={onBrandBrowserAssistConfirm}
-                onArtifactShare={onArtifactShare}
-                onToolboxAction={handleToolboxAction}
-                onNextStepPromptAction={handleNextStepPromptAction}
-                onNextStepAiOptimize={onContinueBrandEnrichment}
-                nextStepAiOptimizeBusy={brandEnrichmentBusy}
-                onNextStepContinueExtraction={onContinueBrandExtraction}
-                nextStepContinueExtractionBusy={continueBrandExtractionBusy}
-                onNextStepContinueAiExtraction={onContinueBrandAgentExtraction}
-                nextStepContinueAiExtractionBusy={continueBrandAgentExtractionBusy}
-                onNextStepCreateDesign={onCreateDesignFromActiveDesignSystem}
-                nextStepCreateDesignBusy={createDesignFromActiveDesignSystemBusy}
-                onNextStepCreateDesignSystem={onCreateDesignSystemFromProject}
-                nextStepCreateDesignSystemBusy={createDesignSystemFromProjectBusy}
-                onPickSkill={handlePickSkill}
-                onArtifactDownload={onArtifactDownload}
-                nextStepSkills={skills}
-                toolboxSkillNames={featuredToolboxSkillNames}
-                nextStepVariant={nextStepVariant}
                 onForkFromMessage={viewerOnly ? undefined : onForkFromMessage}
                 onAssistantFeedback={onAssistantFeedback}
                 forkingMessageId={forkingMessageId}
@@ -2921,7 +2747,7 @@ export function ChatPane({
                 highlightedUserMessageId={chatRailHighlightedMessageId}
               />
               {!streaming && !hasActiveRunMessage && !displayError && revisionReady && libraryCapture.available && !viewerOnly ? (
-                <Button variant="ghost" onClick={libraryCapture.createRevision}>
+                <Button className={styles.revisionAction} onClick={libraryCapture.createRevision}>
                   <Icon name="history" size={14} />
                   {t('workspaceLibrary.revision')}
                 </Button>
@@ -3302,18 +3128,10 @@ interface AssistantCallbacks {
   onAssistantFeedback:
     | ((message: ChatMessage, change: ChatMessageFeedbackChange) => void)
     | undefined;
-  onBrandBrowserAssistConfirm: BrandBrowserAssistConfirm | undefined;
-  onArtifactShare: ((fileName: string) => void) | undefined;
   onForkFromMessage: ((message: ChatMessage) => void) | undefined;
-  onShareToOpenDesign: ((assistantMessageId: string) => void) | undefined;
   onUseByokForPermissionRecovery:
     | ((failedAssistant: ChatMessage) => void)
     | undefined;
-  onNextStepAiOptimize: (() => void) | undefined;
-  onNextStepContinueExtraction: (() => void) | undefined;
-  onNextStepContinueAiExtraction: (() => void) | undefined;
-  onNextStepCreateDesign: (() => void) | undefined;
-  onNextStepCreateDesignSystem: (() => void) | undefined;
 }
 
 type ChatRailMessage = {
@@ -3599,8 +3417,6 @@ function ChatRows({
   onRequestPluginFolderAgentAction,
   activePluginActionPaths,
   hiddenPluginActionPaths,
-  onShareToOpenDesign,
-  shareToOpenDesignBusyMessageId,
   forceStreamingMessageIds,
   lastAssistantId,
   activePluginSnapshot,
@@ -3610,26 +3426,8 @@ function ChatRows({
   showByokPermissionRecoveryAction,
   nextUserContentByAssistantId,
   assistantCallbacksRef,
+  skills,
   onSwitchToByokForPermissionRecovery,
-  onBrandBrowserAssistConfirm,
-  onArtifactShare,
-  onToolboxAction,
-  onNextStepPromptAction,
-  onNextStepAiOptimize,
-  nextStepAiOptimizeBusy,
-  onNextStepContinueExtraction,
-  nextStepContinueExtractionBusy,
-  onNextStepContinueAiExtraction,
-  nextStepContinueAiExtractionBusy,
-  onNextStepCreateDesign,
-  nextStepCreateDesignBusy,
-  onNextStepCreateDesignSystem,
-  nextStepCreateDesignSystemBusy,
-  onPickSkill,
-  onArtifactDownload,
-  nextStepSkills,
-  toolboxSkillNames,
-  nextStepVariant,
   onForkFromMessage,
   onAssistantFeedback,
   forkingMessageId,
@@ -3659,8 +3457,6 @@ function ChatRows({
   onRequestPluginFolderAgentAction?: (relativePath: string, action: PluginFolderAgentAction) => void;
   activePluginActionPaths?: Set<string>;
   hiddenPluginActionPaths?: Set<string>;
-  onShareToOpenDesign?: (assistantMessageId: string) => void;
-  shareToOpenDesignBusyMessageId?: string | null;
   forceStreamingMessageIds?: Set<string>;
   lastAssistantId: string | undefined;
   activePluginSnapshot?: AppliedPluginSnapshot | null;
@@ -3670,26 +3466,8 @@ function ChatRows({
   showByokPermissionRecoveryAction?: boolean;
   nextUserContentByAssistantId: Map<string, string>;
   assistantCallbacksRef: MutableRefObject<AssistantCallbacks>;
+  skills?: SkillSummary[];
   onSwitchToByokForPermissionRecovery?: (failedAssistant: ChatMessage) => void;
-  onBrandBrowserAssistConfirm?: BrandBrowserAssistConfirm;
-  onArtifactShare?: (fileName: string) => void;
-  onToolboxAction?: (id: DesignToolboxActionId) => void;
-  onNextStepPromptAction?: (prompt: string) => void;
-  onNextStepAiOptimize?: () => void;
-  nextStepAiOptimizeBusy?: boolean;
-  onNextStepContinueExtraction?: () => void;
-  nextStepContinueExtractionBusy?: boolean;
-  onNextStepContinueAiExtraction?: () => void;
-  nextStepContinueAiExtractionBusy?: boolean;
-  onNextStepCreateDesign?: () => void;
-  nextStepCreateDesignBusy?: boolean;
-  onNextStepCreateDesignSystem?: () => void;
-  nextStepCreateDesignSystemBusy?: boolean;
-  onPickSkill?: (skillId: string) => void;
-  onArtifactDownload?: (fileName: string) => void;
-  nextStepSkills?: SkillSummary[];
-  toolboxSkillNames?: Partial<Record<DesignToolboxActionId, string | null>>;
-  nextStepVariant?: NextStepActionsVariant;
   onForkFromMessage?: (message: ChatMessage) => void;
   onAssistantFeedback?: (message: ChatMessage, change: ChatMessageFeedbackChange) => void;
   forkingMessageId?: string | null;
@@ -3705,7 +3483,7 @@ function ChatRows({
   );
   const appliedContextByMessageId = useMemo(() => {
     const skillNames = new Map(
-      (nextStepSkills ?? []).map((skill) => [skill.id, skill.name || skill.id]),
+      (skills ?? []).map((skill) => [skill.id, skill.name || skill.id]),
     );
     const byMessageId = new Map<string, AppliedContextItem[]>();
     let previousSignature = '';
@@ -3758,7 +3536,7 @@ function ChatRows({
       previousSignature = signature;
     }
     return byMessageId;
-  }, [activeDesignSystem, activePluginSnapshot, messages, nextStepSkills]);
+  }, [activeDesignSystem, activePluginSnapshot, messages, skills]);
   const assistantRoleByMessageId = useMemo(() => {
     const byMessageId = new Map<string, boolean>();
     let previousAssistantIdentity: string | null = null;
@@ -3828,12 +3606,6 @@ function ChatRows({
         onRequestPluginFolderAgentAction={onRequestPluginFolderAgentAction}
         activePluginActionPaths={activePluginActionPaths}
         hiddenPluginActionPaths={hiddenPluginActionPaths}
-        onShareToOpenDesign={
-          onShareToOpenDesign
-            ? () => assistantCallbacksRef.current.onShareToOpenDesign?.(m.id)
-            : undefined
-        }
-        shareToOpenDesignBusy={shareToOpenDesignBusyMessageId === m.id}
         showRole={assistantRoleByMessageId.get(m.id) ?? true}
         isLast={m.id === lastAssistantId}
         errorCardOwnerId={errorCardOwnerId}
@@ -3861,11 +3633,6 @@ function ChatRows({
             : undefined
         }
         questionFormSubmitDisabled={questionFormSubmitDisabled}
-        onBrandBrowserAssistConfirm={
-          onBrandBrowserAssistConfirm
-            ? (card) => assistantCallbacksRef.current.onBrandBrowserAssistConfirm?.(card)
-            : undefined
-        }
         onForkFromMessage={
           onForkFromMessage
             ? () => assistantCallbacksRef.current.onForkFromMessage?.(m)
@@ -3877,48 +3644,6 @@ function ChatRows({
             ? (rating) => assistantCallbacksRef.current.onAssistantFeedback?.(m, rating)
             : undefined
         }
-        onArtifactShare={
-          onArtifactShare
-            ? (fileName) => assistantCallbacksRef.current.onArtifactShare?.(fileName)
-            : undefined
-        }
-        onToolboxAction={onToolboxAction}
-        onNextStepPromptAction={onNextStepPromptAction}
-        onNextStepAiOptimize={
-          onNextStepAiOptimize
-            ? () => assistantCallbacksRef.current.onNextStepAiOptimize?.()
-            : undefined
-        }
-        nextStepAiOptimizeBusy={nextStepAiOptimizeBusy}
-        onNextStepContinueExtraction={
-          onNextStepContinueExtraction
-            ? () => assistantCallbacksRef.current.onNextStepContinueExtraction?.()
-            : undefined
-        }
-        nextStepContinueExtractionBusy={nextStepContinueExtractionBusy}
-        onNextStepContinueAiExtraction={
-          onNextStepContinueAiExtraction
-            ? () => assistantCallbacksRef.current.onNextStepContinueAiExtraction?.()
-            : undefined
-        }
-        nextStepContinueAiExtractionBusy={nextStepContinueAiExtractionBusy}
-        onNextStepCreateDesign={
-          onNextStepCreateDesign
-            ? () => assistantCallbacksRef.current.onNextStepCreateDesign?.()
-            : undefined
-        }
-        nextStepCreateDesignBusy={nextStepCreateDesignBusy}
-        onNextStepCreateDesignSystem={
-          onNextStepCreateDesignSystem
-            ? () => assistantCallbacksRef.current.onNextStepCreateDesignSystem?.()
-            : undefined
-        }
-        nextStepCreateDesignSystemBusy={nextStepCreateDesignSystemBusy}
-        onPickSkill={onPickSkill}
-        onArtifactDownload={onArtifactDownload}
-        nextStepSkills={nextStepSkills}
-        toolboxSkillNames={toolboxSkillNames}
-        nextStepVariant={nextStepVariant}
       />
     );
   };
@@ -5183,36 +4908,6 @@ function sortChatAttachmentsForDisplay(attachments: ChatAttachment[]): ChatAttac
       return a.index - b.index;
     })
     .map((entry) => entry.attachment);
-}
-
-function isDesignSystemNextStepProject(metadata: ProjectMetadata | undefined): boolean {
-  if (!metadata) return false;
-  return (
-    metadata.kind === 'brand' ||
-    metadata.importedFrom === 'design-system' ||
-    metadata.importedFrom === 'brand-extraction' ||
-    Boolean(metadata.brandDesignSystemId)
-  );
-}
-
-function isBrandExtractionNextStepProject(metadata: ProjectMetadata | undefined): boolean {
-  if (!metadata) return false;
-  return (
-    metadata.kind === 'brand' ||
-    metadata.importedFrom === 'brand-extraction' ||
-    Boolean(metadata.brandId) ||
-    Boolean(metadata.brandDesignSystemId)
-  );
-}
-
-function isProgrammaticBrandAssistantMessage(message: ChatMessage | null | undefined): boolean {
-  if (!message || message.role !== 'assistant') return false;
-  const content = message.content || '';
-  return (
-    content.includes('<od-card type="brand-browser-assist"') ||
-    /programmatic (design-system )?extraction|automatic pass needs a hand|extraction stopped/i.test(content) ||
-    /程序化.*抽取|程式化.*抽取|抽取已停止/.test(content)
-  );
 }
 
 function relTime(ts: number, t: TranslateFn): string {

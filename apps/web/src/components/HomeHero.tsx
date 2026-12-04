@@ -1873,7 +1873,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 })
               }
               onSubmenuOpen={(submenu) => {
-                if (submenu === 'toolbox') return;
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
                   area: 'chat_composer',

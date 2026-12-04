@@ -1197,7 +1197,6 @@
   padding: 0;
 }
 .composer:has(.composer-tools-menu),
-.composer:has(.composer-design-toolbox-menu),
 .composer:has(.composer-import-menu) {
   z-index: 80;
 }
@@ -1216,7 +1215,7 @@
   transform: translateZ(0);
 }
 .chat-composer-fixed-layer .composer,
-/* The 扩展 / 设计百宝箱 quick pills travel with the composer into this layer;
+/* Quick controls travel with the composer into this layer;
    without their own opt-in they inherit the layer's pointer-events: none and
    clicks fall straight through to the transcript. */
 .chat-composer-fixed-layer [data-testid='composer-quick-pills'] {
@@ -1589,8 +1588,6 @@
   margin-top: 0;
   padding-top: 8px;
   border-top: 1px solid var(--border-soft);
-  /* Anchors the standalone design-toolbox popover (opened from the assistant
-     next-step card) above this toolbar row. */
   position: relative;
 }
 /* One-line adaptive spacing: when the row is tight the label chips give way.
@@ -1622,14 +1619,10 @@
 .composer-row .composer-ds-icon-trigger .composer-ds-icon-trigger-label {
   min-width: 0;
 }
-/* Standalone design-toolbox popover. The toolbox left the "+" menu; it now
-   opens here, floating above the composer toolbar, triggered from the
-   assistant "next step" card's "More" affordance. `display: contents` keeps
-   the wrapper out of the flex flow so the backdrop + popup anchor cleanly. */
-.composer-toolbox-standalone {
+.composer-panel-standalone {
   display: contents;
 }
-.composer-toolbox-standalone-backdrop {
+.composer-panel-standalone-backdrop {
   position: fixed;
   inset: 0;
   z-index: 89;
@@ -1639,7 +1632,7 @@
   margin: 0;
   cursor: default;
 }
-.composer .composer-toolbox-standalone-popup {
+.composer .composer-panel-standalone-popup {
   position: absolute;
   left: 8px;
   right: auto;
@@ -1655,7 +1648,7 @@
   max-height: min(60vh, 440px);
   overflow-y: auto;
   scrollbar-width: thin;
-  animation: composer-toolbox-pop-in 160ms cubic-bezier(0.23, 1, 0.32, 1);
+  animation: composer-panel-pop-in 160ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 /* Plugins variant of the standalone popover: sized like the "+" menu's
    `.plus-menu__flyout--plugins` so the list + hover-preview pane fits. */
@@ -1664,7 +1657,7 @@
   max-width: calc(100vw - 24px);
   overflow: hidden;
 }
-@keyframes composer-toolbox-pop-in {
+@keyframes composer-panel-pop-in {
   from {
     opacity: 0;
     transform: translateY(6px) scale(0.98);

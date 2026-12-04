@@ -355,6 +355,72 @@ test('[P1] project rows show press feedback, toggle folders and expose action to
   await expect(page.getByRole('dialog', { name: 'Create project' })).toBeVisible();
 });
 
+test('[P1] opens a created project while the sidebar still has an older directory', async ({ page }) => {
+  const created = workspace({
+    workspaceId: 'ui-created-before-directory',
+    workspaceName: 'New project before directory refresh',
+    workspaceType: 'team',
+    workspaceMemberId: 'ui-created-owner',
+    role: 'owner',
+  });
+  const directory = [PERSONAL, TEAM_OWNER];
+  const refreshedName = 'Background refreshed team';
+  const oldItems = [PERSONAL, { ...TEAM_OWNER, workspaceName: refreshedName }].map(directoryItem);
+  const mocks = await wireWorkspaceMocks(page, TEAM_OWNER, directory);
+  await pinWindowWorkspace(page, TEAM_OWNER);
+  await page.addInitScript(() => {
+    sessionStorage.setItem('open-design:auth-session', JSON.stringify({
+      version: 1, username: 'workspace-create-test', loginAt: Date.now(),
+    }));
+  });
+  let releaseDirectory!: () => void;
+  const pendingDirectory = new Promise<void>((resolve) => { releaseDirectory = resolve; });
+  await page.route('**/api/workspace/directory', async (route) => {
+    if (mocks.activeWorkspaceId() !== created.workspaceId) return route.fallback();
+    await pendingDirectory;
+    return route.fulfill({ json: { items: oldItems, activeWorkspaceId: created.workspaceId } });
+  });
+  await page.route('**/api/hdw/api/team/add', async (route) => {
+    expect(route.request().postDataJSON().workspace_name).toBe(created.workspaceName);
+    directory.push(created);
+    await route.fulfill({ json: { code: 0, data: {
+      workspace_id: created.workspaceId,
+      workspace_member_id: created.workspaceMemberId,
+      workspace_name: created.workspaceName,
+      member_count: 1,
+    } } });
+  });
+
+  try {
+    await page.goto('/');
+    await ensureRailOpen(page);
+    const tree = page.getByTestId('team-tree-section');
+    await tree.getByRole('button', { name: 'Create project', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Create project' });
+    await dialog.getByRole('textbox', { name: 'Project name' }).fill(created.workspaceName);
+    const activated = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/workspace/active'
+      && response.request().method() === 'PUT'
+      && response.request().postDataJSON().workspaceId === created.workspaceId);
+    await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+    expect((await activated).ok()).toBe(true);
+    const heading = page.getByRole('heading', { name: created.workspaceName });
+    await expect(heading).toBeVisible();
+    await expect(tree.getByText(created.workspaceName, { exact: true })).toBeVisible();
+
+    const staleDirectory = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/workspace/directory');
+    releaseDirectory();
+    expect((await staleDirectory).ok()).toBe(true);
+    await expect(tree.getByText(refreshedName, { exact: true })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/team/${created.workspaceId}/?$`));
+    await expect(heading).toBeVisible();
+    await expect(tree.getByText(created.workspaceName, { exact: true })).toBeVisible();
+  } finally {
+    releaseDirectory();
+  }
+});
+
 test('[P1] short team lists do not overflow when the last row is hovered or selected', async ({ page }, testInfo) => {
   const teams = [TEAM_OWNER, ...Array.from({ length: 5 }, (_, i) => ({
     ...TEAM_OWNER, workspaceId: `fit-team-${i}`, workspaceName: `Fit Team ${i}`,

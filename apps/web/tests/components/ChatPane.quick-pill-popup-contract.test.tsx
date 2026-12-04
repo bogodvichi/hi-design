@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 
-// The composer keeps Plugins and Design Toolbox discoverable inside the "+"
-// menu. They must not regress into persistent quick pills above the input.
+// The composer keeps resource pickers discoverable inside the "+" menu.
 
 if (typeof HTMLElement.prototype.scrollTo !== 'function') {
   HTMLElement.prototype.scrollTo = function () {};
@@ -17,7 +16,7 @@ afterEach(() => {
 });
 
 describe('composer resource discovery', () => {
-  it('keeps Plugins and Design Toolbox in the plus menu without persistent quick pills', () => {
+  it('keeps Skill and MCP in the plus menu without showing retired shortcuts', () => {
     render(
       <ChatPane
         messages={[]}
@@ -39,7 +38,8 @@ describe('composer resource discovery', () => {
 
     fireEvent.click(screen.getByTestId('chat-plus-trigger'));
 
-    expect(screen.getByTestId('composer-plus-plugins')).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /Design Toolbox|设计百宝箱/i })).toBeTruthy();
+    expect(screen.getByTestId('composer-plus-skills')).toBeTruthy();
+    expect(screen.getByTestId('composer-plus-mcp')).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /Design Toolbox|设计百宝箱/i })).toBeNull();
   });
 });

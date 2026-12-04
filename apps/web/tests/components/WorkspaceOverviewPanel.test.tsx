@@ -248,6 +248,17 @@ describe('project overview frontend', () => {
     }
   });
 
+  it.each(['Desktop', 'Project workspace'])('shows a shared tooltip on the %s row menu button', async name => {
+    render(<>{view()}<TooltipLayer /></>);
+    const button = within(screen.getByRole('treeitem', { name })).getByRole('button', { name: `More actions for ${name}` });
+    fireEvent.pointerOver(button);
+    expect(screen.getByRole('tooltip').textContent).toBe('More');
+    fireEvent.click(button);
+    fireEvent.pointerOver(button);
+    expect(screen.getByRole('menu', { name })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+  });
+
   it('keeps project folders separate from overview aliases and shows All types only for one task', () => {
     sessions.set(JSON.stringify([identity.account, `${workspaceId}-other`]), { items: [], sourceNodes: [
       { id: 'outside-task', parentId: null, name: 'Outside task', kind: 'conversation' },

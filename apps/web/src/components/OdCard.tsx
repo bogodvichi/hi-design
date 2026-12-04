@@ -100,21 +100,6 @@ function writeRuleProposalDecision(key: string, decision: Exclude<RuleProposalDe
   }
 }
 
-/** Outcome a brand-browser-assist confirm handler reports back to the card so it
- *  can show a completed / error state. */
-export interface BrandBrowserAssistResult {
-  ok: boolean;
-  /** `opened` means the Browser tab was focused/navigated; extraction still
-   * continues from the next-step action after the user clears verification. */
-  action?: 'opened' | 'confirmed';
-  /** Failure reason to show inline (e.g. "needs the desktop app"). */
-  message?: string;
-}
-
-export type BrandBrowserAssistConfirm = (
-  card: OdCardBrandBrowserAssist,
-) => Promise<BrandBrowserAssistResult | void> | BrandBrowserAssistResult | void;
-
 function isMatchingRuleEntry(decision: Extract<RuleProposalDecision, { status: 'saved' }>, entry: MemoryEntrySummaryLike) {
   if (entry.type !== 'rule') return false;
   if (decision.id && entry.id === decision.id) return true;
@@ -140,11 +125,9 @@ async function validateCachedRuleProposalDecision(
 export function OdCardView({
   card,
   instanceScope,
-  onBrandBrowserAssistConfirm,
 }: {
   card: OdCard;
   instanceScope?: string;
-  onBrandBrowserAssistConfirm?: BrandBrowserAssistConfirm;
 }) {
   switch (card.kind) {
     case 'task-brief':
@@ -156,7 +139,7 @@ export function OdCardView({
     case 'rule-proposal':
       return <RuleProposalCard card={card} instanceScope={instanceScope} />;
     case 'brand-browser-assist':
-      return <BrandBrowserAssistCard card={card} onConfirm={onBrandBrowserAssistConfirm} />;
+      return <BrandBrowserAssistCard card={card} />;
     default:
       return null;
   }
@@ -589,58 +572,10 @@ function readBrandAssistDone(key: string): boolean {
   }
 }
 
-function writeBrandAssistDone(key: string): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(key, 'done');
-  } catch {
-    // Best effort — the in-memory `done` state still shows the opened marker.
-  }
-}
-
-// Brand extraction hit an anti-bot wall. This card opens/focuses the in-app
-// browser tab so the user can clear verification, then the normal next-step
-// action continues extraction from that live page.
-// A localStorage marker keyed off the brand id remembers that the browser was
-// opened, but the action remains available because users may need to re-open the
-// Browser tab or re-trigger the Download Page highlight.
-function BrandBrowserAssistCard({
-  card,
-  onConfirm,
-}: {
-  card: OdCardBrandBrowserAssist;
-  onConfirm?: BrandBrowserAssistConfirm;
-}) {
+// Persisted brand assist cards are historical records.
+function BrandBrowserAssistCard({ card }: { card: OdCardBrandBrowserAssist }) {
   const t = useT();
-  const storageKey = useMemo(() => brandAssistStorageKey(card.brandId), [card.brandId]);
-  const [done, setDone] = useState(() => readBrandAssistDone(storageKey));
-  const [status, setStatus] = useState<'idle' | 'working' | 'error'>('idle');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const confirm = async () => {
-    if (!onConfirm) return;
-    setStatus('working');
-    setErrorMsg(null);
-    try {
-      // `{ ok: true, action: "opened" }` means the Browser tab was focused and
-      // the user should clear verification before using the Continue next step.
-      // Plain `{ ok: true }` is kept for older handlers. Either successful
-      // outcome resolves this prompt so the card does not look unclicked.
-      const result = await onConfirm(card);
-      if (!result || result.ok !== true) {
-        setStatus('error');
-        setErrorMsg((result && result.message) || null);
-        return;
-      }
-      writeBrandAssistDone(storageKey);
-      setDone(true);
-      setStatus('idle');
-    } catch (err) {
-      setStatus('error');
-      setErrorMsg(err instanceof Error ? err.message : null);
-    }
-  };
-
+  const [done] = useState(() => readBrandAssistDone(brandAssistStorageKey(card.brandId)));
   return (
     <UserActionCard
       dataKind="browser-assist"
@@ -648,18 +583,6 @@ function BrandBrowserAssistCard({
       icon="globe"
       title={t('artifact.odCardBrandAssistKicker', { reason: card.reason || 'Browser' })}
       detailsLabel={t('brand.viewDetails')}
-      actions={
-        <Button
-          variant="primary"
-          className={styles.ruleAction}
-          disabled={status === 'working' || !onConfirm}
-          onClick={() => void confirm()}
-        >
-          {status === 'working'
-            ? t('artifact.odCardBrandAssistWorking')
-            : t('artifact.odCardBrandAssistConfirm')}
-        </Button>
-      }
       details={
         <div className={styles.ruleSummary}>
           <p className={styles.ruleDescription}>{t('artifact.odCardBrandAssistBody')}</p>
@@ -669,10 +592,6 @@ function BrandBrowserAssistCard({
       status={done ? (
         <span className={styles.ruleSavedLabel} role="status">
           {t('artifact.odCardBrandAssistDone')}
-        </span>
-      ) : status === 'error' ? (
-        <span className={styles.ruleError} role="status">
-          {errorMsg || t('artifact.odCardBrandAssistError')}
         </span>
       ) : null}
     />

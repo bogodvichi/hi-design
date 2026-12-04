@@ -1,7 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type http from 'node:http';
 
-import { openDatabase } from '../src/db.js';
+import {
+  ensureTeamProjectCommentConversations,
+  insertProject,
+  openDatabase,
+  updateProject,
+} from '../src/db.js';
 import { startServer } from '../src/server.js';
 
 // #2 (team collab): once a project is moved out of the team, a former member's
@@ -45,6 +50,38 @@ describe('team mirror read revocation', () => {
     });
     expect(res.status).toBe(200);
   }
+
+  it('reports an empty first-open mirror as pending until its comment conversation exists', async () => {
+    const dataDir = process.env.OD_DATA_DIR;
+    if (!dataDir) throw new Error('OD_DATA_DIR is required for this test');
+    const db = openDatabase(process.cwd(), { dataDir });
+    const id = 'mirror-first-open-without-conversation';
+    const now = Date.now();
+    insertProject(db, {
+      id,
+      name: '共享项目',
+      metadata: { sharedProjectPlaceholderAt: now },
+      createdAt: now,
+      updatedAt: now,
+    });
+    const url = `${baseUrl}/api/projects/${id}/conversations`;
+
+    const pending = await fetch(url);
+    expect(pending.status).toBe(404);
+    expect(await pending.json()).toMatchObject({
+      error: { code: 'PROJECT_MATERIALIZATION_PENDING' },
+    });
+
+    db.transaction(() => {
+      ensureTeamProjectCommentConversations(db, id);
+      updateProject(db, id, { metadata: {} });
+    })();
+    const ready = await fetch(url);
+    expect(ready.status).toBe(200);
+    expect(await ready.json()).toMatchObject({
+      conversations: [{ id: expect.stringMatching(/^conversation-/) }],
+    });
+  });
 
   it('serves a normal project but 404s reads of a revoked team mirror', async () => {
     const suffix = Date.now();

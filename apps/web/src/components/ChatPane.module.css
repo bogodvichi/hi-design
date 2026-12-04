@@ -58,6 +58,16 @@
   min-width: 0;
 }
 
+button.revisionAction {
+  align-self: flex-start;
+  flex-shrink: 0;
+  height: 32px;
+  padding-inline: var(--spacing-12);
+  gap: var(--spacing-6);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-13);
+}
+
 /* Transcript references share compact geometry for static and clickable chips.
    A 12px icon box plus 6px inset centers the icon on the 24px pill's endcap. */
 .workspaceContextChip.workspaceContextChip {

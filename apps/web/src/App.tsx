@@ -129,6 +129,7 @@ import {
   notifyWorkspaceContextRefresh,
   readCachedBoundProjectWorkspaceContext,
   readWorkspaceDirectoryForCurrentGeneration,
+  readVerifiedWorkspaceSelection,
   resolveBoundProjectWorkspaceContext,
   resolveCurrentWorkspaceContextReadWitness,
   subscribeTeamProjectCatalog,
@@ -2232,6 +2233,7 @@ function AppInner() {
     // Once the stash is cleared, the effect re-runs via the state
     // dependency and reverts to the default workspace.
     if (!isTeamRoute && folderContextWorkspaceId && route.kind !== 'new-task') return;
+    if (isTeamRoute && routeTeamId && readVerifiedWorkspaceSelection(routeTeamId)) return;
     void (async () => {
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
