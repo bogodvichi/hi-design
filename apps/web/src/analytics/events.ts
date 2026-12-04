@@ -66,8 +66,6 @@ import type {
   ChatPanelClickProps,
   ComposerSessionModeClickProps,
   ComposerBarClickProps,
-  DesignToolboxClickProps,
-  NextStepActionClickProps,
   QuestionsFormClickProps,
   RunFailedToastClickProps,
   RunRecoveryActionClickProps,
@@ -792,13 +790,6 @@ export function trackComposerSessionModeClick(
   send(track, 'ui_click', props);
 }
 
-export function trackDesignToolboxClick(
-  track: Track,
-  props: DesignToolboxClickProps,
-): void {
-  send(track, 'ui_click', props);
-}
-
 export function trackSketchSaveResult(
   track: Track,
   props: SketchSaveResultProps,
@@ -816,13 +807,6 @@ export function trackSketchExportResult(
 export function trackComposerBarClick(
   track: Track,
   props: ComposerBarClickProps,
-): void {
-  send(track, 'ui_click', props);
-}
-
-export function trackNextStepActionClick(
-  track: Track,
-  props: NextStepActionClickProps,
 ): void {
   send(track, 'ui_click', props);
 }

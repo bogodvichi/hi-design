@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SkillSummary } from '@open-design/contracts';
 
-import { skillMatchesQuery } from '../../src/runtime/design-toolbox';
+import { skillMatchesQuery } from '../../src/runtime/skill-search';
 
 describe('skillMatchesQuery', () => {
   it('matches an author-facing slug when the canonical skill name uses spaces', () => {

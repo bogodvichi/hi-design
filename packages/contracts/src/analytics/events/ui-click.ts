@@ -162,8 +162,7 @@ export interface HomeChatComposerClickProps {
     | 'plus_add'
     // A "+"-menu submenu flyout opened (hover or click) — the funnel head
     // for "opened the list but picked nothing". `resource_kind` carries
-    // which list (connector / plugin / skill / mcp). The Design-toolbox row
-    // has its own `design_toolbox_open` and is excluded.
+    // which list (connector / plugin / skill / mcp).
     | 'plus_submenu_open'
     // First keystroke in a submenu flyout's search box, once per open
     // (`resource_kind`: plugin / skill / mcp). The query text is never sent.
@@ -780,32 +779,7 @@ export interface ComposerSessionModeClickProps {
   project_id?: string;
 }
 
-// The "设计百宝箱" (Design toolbox) flyout inside the composer's "+" menu.
-// `design_toolbox_open` fires when the panel is opened; `..._action` when a
-// predefined follow-up action is picked (`toolbox_action_id`); `..._resource`
-// when a skill / plugin / mcp / connector / file is inserted
-// (`resource_kind` + `resource_id`).
-export interface DesignToolboxClickProps {
-  page_name: 'chat_panel';
-  area: 'chat_composer';
-  element:
-    | 'design_toolbox_open'
-    | 'design_toolbox_action'
-    | 'design_toolbox_resource';
-  toolbox_action_id?: string;
-  resource_kind?:
-    | 'skill'
-    | 'plugin'
-    | 'mcp'
-    | 'mcp-template'
-    | 'connector'
-    | 'file';
-  resource_id?: string;
-  project_id?: string;
-}
-
-// The rest of the in-project composer bottom bar (not the mode toggle or the
-// design toolbox, which have their own events above):
+// The in-project composer bottom bar, excluding the mode toggle:
 //   - `plus_menu_open` / `plus_pick` / `plus_add`: the "+" menu — opening it,
 //     inserting a connector/plugin/mcp mention (`resource_kind` + `resource_id`),
 //     or jumping to the add-resource surface (`resource_kind`).
@@ -857,26 +831,6 @@ export interface ComposerBarClickProps {
   model_id?: string;
   design_system_id?: string;
   project_id?: string;
-}
-
-// Next-step action affordance shown under the last successful assistant
-// message. `next_step_exposed` fires once when the affordance becomes visible
-// so the funnel can divide clicks by exposure; the action elements drive the
-// "second-turn rate" / "share rate" acceptance metrics. The featured
-// design-toolbox rows (`toolbox_action`, with `chip_id` carrying the action id)
-// and `toolbox_more` replaced the former recommended chips as the card's
-// primary iteration entry. `chip` remains for back-compat on legacy events.
-export interface NextStepActionClickProps {
-  page_name: 'chat_panel';
-  area: 'next_step';
-  element:
-    | 'next_step_exposed'
-    | 'share'
-    | 'chip'
-    | 'toolbox_action'
-    | 'toolbox_more'
-    | 'share_to_open_design';
-  chip_id?: string;
 }
 
 // Studio inline discovery form (the agent-emitted <question-form> rendered in
@@ -1683,9 +1637,7 @@ export type UiClickProps =
   | IntegrationsUseEverywhereTabClickProps
   | ChatPanelClickProps
   | ComposerSessionModeClickProps
-  | DesignToolboxClickProps
   | ComposerBarClickProps
-  | NextStepActionClickProps
   | QuestionsFormClickProps
   | RunFailedToastClickProps
   | RunRecoveryActionClickProps

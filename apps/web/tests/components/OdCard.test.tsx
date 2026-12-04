@@ -15,14 +15,10 @@ const ASSIST_CARD: OdCardBrandBrowserAssist = {
   reason: 'Cloudflare',
 };
 
-function renderAssistCard(
-  onConfirm: (
-    card: OdCardBrandBrowserAssist,
-  ) => Promise<{ ok: boolean; action?: 'opened' | 'confirmed'; message?: string }>,
-) {
+function renderAssistCard() {
   return render(
     <I18nProvider initial="en">
-      <OdCardView card={ASSIST_CARD} onBrandBrowserAssistConfirm={onConfirm} />
+      <OdCardView card={ASSIST_CARD} />
     </I18nProvider>,
   );
 }
@@ -139,70 +135,25 @@ describe('OdCard verification scorecard disclosure', () => {
   });
 });
 
-describe('OdCard brand browser assist', () => {
-  it('shows one problem and its primary action before the details are opened', () => {
-    const { container } = renderAssistCard(vi.fn().mockResolvedValue({ ok: true }));
+describe('OdCard brand browser assist history', () => {
+  it('keeps historical details readable without an extraction action', () => {
+    renderAssistCard();
 
-    expect(container.querySelector('[data-user-action-card="browser-assist"]')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Open browser assist' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open browser assist' })).toBeNull();
     const toggle = screen.getByRole('button', { name: 'View details' });
-    const disclosure = container.querySelector('[data-od-card="brand-browser-assist"] .accordion-collapsible');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(disclosure?.classList.contains('open')).toBe(false);
-
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(disclosure?.classList.contains('open')).toBe(true);
+    expect(screen.getByText('Website verification interrupted brand extraction in this conversation.')).toBeTruthy();
+    expect(screen.getByText('https://acme.test/')).toBeTruthy();
   });
 
-  it('marks browser assist done only when the confirm handler succeeds', async () => {
-    const onConfirm = vi.fn().mockResolvedValue({ ok: true });
-
-    renderAssistCard(onConfirm);
-    fireEvent.click(screen.getByRole('button', { name: 'Open browser assist' }));
-
-    await waitFor(() => {
-      expect(screen.getByText('Browser opened')).toBeTruthy();
-    });
-    expect(onConfirm).toHaveBeenCalledWith(ASSIST_CARD);
-    expect(screen.getByRole('button', { name: 'Open browser assist' })).toBeTruthy();
-    expect(window.localStorage.getItem('od:brand-browser-assist-decision:brand-123')).toBe('done');
-  });
-
-  it('marks browser assist done when the handler opens or focuses the browser tab', async () => {
-    const onConfirm = vi.fn().mockResolvedValue({ ok: true, action: 'opened' });
-
-    renderAssistCard(onConfirm);
-    fireEvent.click(screen.getByRole('button', { name: 'Open browser assist' }));
-
-    await waitFor(() => {
-      expect(screen.getByText('Browser opened')).toBeTruthy();
-    });
-    expect(screen.getByRole('button', { name: 'Open browser assist' })).toBeTruthy();
-    expect(screen.getByText(/Open Browser and clear any human check/)).toBeTruthy();
-    expect(window.localStorage.getItem('od:brand-browser-assist-decision:brand-123')).toBe('done');
-  });
-
-  it('keeps browser assist available after a saved opened state remounts', () => {
+  it('preserves the recorded browser status', () => {
     window.localStorage.setItem('od:brand-browser-assist-decision:brand-123', 'done');
-
-    renderAssistCard(vi.fn().mockResolvedValue({ ok: true }));
+    renderAssistCard();
 
     expect(screen.getByText('Browser opened')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Open browser assist' })).toBeTruthy();
-  });
-
-  it('keeps browser assist retryable when the confirm handler reports failure', async () => {
-    const onConfirm = vi.fn().mockResolvedValue({ ok: false, message: 'Open this in the desktop app.' });
-
-    renderAssistCard(onConfirm);
-    fireEvent.click(screen.getByRole('button', { name: 'Open browser assist' }));
-
-    await waitFor(() => {
-      expect(screen.getByRole('status').textContent).toContain('desktop app');
-    });
-    expect(screen.getByRole('button', { name: 'Open browser assist' })).toBeTruthy();
-    expect(screen.queryByText('Browser opened')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open browser assist' })).toBeNull();
   });
 });
 
