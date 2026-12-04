@@ -482,7 +482,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
     void target.requestFullscreen().catch(() => setDeliverablesFullscreen(true));
   }
  const workspaceSubtitleKey =
-   teamWorkspaceContext?.workspaceKind === 'irdms' ? 'newTeam.tabIrdms' : 'newTeam.tabOther';
+   teamWorkspaceContext?.workspaceKind === 'irdms' ? 'newTeam.tabIrdms' : 'newTeam.tabNormal';
  const projectNumber = teamWorkspaceContext?.workspaceKind === 'irdms'
    ? teamWorkspaceContext.irdmsProjectId?.trim() ?? ''
    : '';
@@ -730,7 +730,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
             open={projectMutationMode != null}
             mode={projectMutationMode ?? 'change'}
             workspaceId={teamId}
-            currentName={title}
+            currentName={teamName ?? undefined}
             operatorMemberId={operator?.memberId}
             stacked
             onClose={() => setProjectMutationMode(null)}

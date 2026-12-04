@@ -1082,7 +1082,7 @@ export function ProjectConfigDialog({
             <div className={styles.infoBar}>
               <div className={styles.barLeft}>
                 <span className={styles.typeLabel}>
-                  {isIrdms ? t('newTeam.tabIrdms') : t('newTeam.tabOther')}
+                  {isIrdms ? t('newTeam.tabIrdms') : t('newTeam.tabNormal')}
                 </span>
               </div>
               <div className={styles.barActions}>

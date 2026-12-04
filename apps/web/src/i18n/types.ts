@@ -1287,9 +1287,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'newTeam.close': string;
   'newTeam.tabsLabel': string;
   'newTeam.tabIrdms': string;
-  'newTeam.tabOther': string;
+  'newTeam.tabNormal': string;
   'newTeam.irdmsProjectNameLabel': string;
   'newTeam.irdmsProjectNamePlaceholder': string;
+  'newTeam.irdmsLinked': string;
   'newTeam.irdmsLoading': string;
   'newTeam.irdmsLoadFailed': string;
   'newTeam.irdmsMembersHint': string;

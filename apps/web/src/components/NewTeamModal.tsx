@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { modalOverlay, modalContent } from '../motion';
@@ -46,10 +46,9 @@ interface MyTeamsPayload {
   };
 }
 
-type ProjectTab = 'irdms' | 'other';
+type ProjectTab = 'normal' | 'irdms';
 type NewTeamMode = 'create' | 'change' | 'link';
 const IRDMS_PROJECT_PAGE_SIZE = 6;
-const IRDMS_PROJECT_MAX_PAGES = 20;
 
 function selectedIrdmsProjectRef(project: IrdmsProject): string {
   return project.projNum?.trim() || project.projId?.trim() || '';
@@ -160,24 +159,19 @@ function NewTeamModalBody({
 }: Omit<Props, 'open'>) {
   const t = useT();
   const nameRef = useRef<HTMLInputElement | null>(null);
-  const sourceIdentityRequestNoRef = useRef(0);
-  const currentProjectNameRef = useRef(currentName?.trim() ?? '');
-  const currentSourceNameRef = useRef('');
-  const latestNameValueRef = useRef(currentName?.trim() ?? '');
-  const nameEditedRef = useRef(false);
-  const [activeTab, setActiveTab] = useState<ProjectTab>('irdms');
+  const [activeTab, setActiveTab] = useState<ProjectTab>(mode === 'create' ? 'normal' : 'irdms');
   const [irdmsProject, setIrdmsProject] = useState<IrdmsProject | null>(null);
-  const [name, setName] = useState(mode === 'change' ? currentName?.trim() ?? '' : '');
-  const [sourceIdentityReady, setSourceIdentityReady] = useState(mode !== 'change');
-  const [followsSourceName, setFollowsSourceName] = useState(false);
+  const [name, setName] = useState('');
+  const [workspaceName, setWorkspaceName] = useState('');
+  const [sourceIdentityReady, setSourceIdentityReady] = useState(mode === 'create');
   const [currentIrdmsProjectRef, setCurrentIrdmsProjectRef] = useState('');
   const [descriptions, setDescriptions] = useState<Record<ProjectTab, string>>({
     irdms: '',
-    other: '',
+    normal: '',
   });
   const [membersByTab, setMembersByTab] = useState<Record<ProjectTab, Person[]>>({
     irdms: [],
-    other: [],
+    normal: [],
   });
   const [irdmsMembersLoading, setIrdmsMembersLoading] = useState(false);
   const [irdmsMembersLoadFailed, setIrdmsMembersLoadFailed] = useState(false);
@@ -194,11 +188,9 @@ function NewTeamModalBody({
   const memberListLabel = t(isMutation ? 'newTeam.mutationMembersLabel' : 'newTeam.inviteLabel');
   const isIrdmsSelected = activeTab === 'irdms' && irdmsProject != null;
   const owner = buildOwnerIdentity(getStoredUsername() ?? '', getStoredUserInfo());
-  const projectName = activeTab === 'irdms'
-    ? mode === 'change'
-      ? name
-      : irdmsProject?.projName ?? ''
-    : name;
+  const projectName = isMutation
+    ? workspaceName || currentName || ''
+    : activeTab === 'irdms' ? irdmsProject?.projName ?? '' : name;
   const trimmedName = projectName.trim();
   // The upstream info/team APIs use projnum; keep the workspace bound to the
   // same reference that was used to load its source details.
@@ -209,7 +201,7 @@ function NewTeamModalBody({
     || (
       !irdmsMembersLoading
       && !irdmsDescriptionLoading
-      && (mode !== 'change' || sourceIdentityReady)
+      && sourceIdentityReady
     );
   const selectedProjectReady = mode === 'create' || Boolean(irdmsProject && selectedIrdmsRef);
   const canSubmit = mutationReady
@@ -218,83 +210,36 @@ function NewTeamModalBody({
     && sourceDetailsReady
     && !submitting;
 
-  const updateProjectName = useCallback((value: string) => {
-    latestNameValueRef.current = value;
-    setName(value);
-  }, []);
-
   useEffect(() => {
-    const requestNo = ++sourceIdentityRequestNoRef.current;
-    const fallbackName = currentName?.trim() ?? '';
-    if (mode !== 'change') {
-      setSourceIdentityReady(true);
-      return;
-    }
-
-    currentProjectNameRef.current = fallbackName;
-    currentSourceNameRef.current = '';
-    nameEditedRef.current = false;
-    updateProjectName(fallbackName);
-    setFollowsSourceName(false);
+    const currentWorkspaceId = workspaceId?.trim();
+    if (!isMutation || !currentWorkspaceId) return;
+    const controller = new AbortController();
+    setWorkspaceName('');
     setCurrentIrdmsProjectRef('');
     setSourceIdentityReady(false);
-    if (!workspaceId?.trim()) {
-      setSourceIdentityReady(true);
-      return;
-    }
 
-    async function loadSourceIdentity() {
+    const url = `/api/hdw/api/team/${encodeURIComponent(currentWorkspaceId)}`;
+    async function loadCurrentWorkspace() {
       try {
-        const teamRes = await fetch(`/api/hdw/api/team/${encodeURIComponent(workspaceId!.trim())}`);
-        const teamBody = await teamRes.json().catch(() => null) as TeamDetailPayload | null;
-        if (!teamRes.ok || teamBody?.code !== 0) return;
-        if (requestNo !== sourceIdentityRequestNoRef.current) return;
-
-        const workspaceName = typeof teamBody.data?.workspace_name === 'string'
-          ? teamBody.data.workspace_name.trim()
-          : '';
-        const nextCurrentName = workspaceName || fallbackName;
-        currentProjectNameRef.current = nextCurrentName;
-        if (!nameEditedRef.current) {
-          updateProjectName(nextCurrentName);
-        }
-
-        const currentIrdmsRef = toProjectRef(teamBody.data?.irdms_project_id);
-        if (!currentIrdmsRef) return;
-        setCurrentIrdmsProjectRef(currentIrdmsRef);
-        const sourceRes = await fetch('/api/hik/irdms/projectInfo', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ irdmsProjectId: currentIrdmsRef }),
+        const response = await fetch(url, {
+          signal: controller.signal,
         });
-        const sourceBody = await sourceRes.json().catch(() => null) as {
-          ok?: boolean;
-          data?: { projName?: unknown };
-        } | null;
-        if (requestNo !== sourceIdentityRequestNoRef.current || !sourceRes.ok || !sourceBody?.ok) {
-          return;
-        }
-        const sourceName = typeof sourceBody.data?.projName === 'string'
-          ? sourceBody.data.projName.trim()
-          : '';
-        currentSourceNameRef.current = sourceName;
-        const currentNameForComparison = latestNameValueRef.current.trim();
-        setFollowsSourceName(Boolean(
-          currentNameForComparison
-          && sourceName
-          && currentNameForComparison === sourceName
-        ));
+        const payload = await response.json() as TeamDetailPayload;
+        if (controller.signal.aborted || !response.ok || payload?.code !== 0) return;
+
+        const detailName = payload.data?.workspace_name;
+        setWorkspaceName(typeof detailName === 'string' ? detailName.trim() : '');
+        setCurrentIrdmsProjectRef(toProjectRef(payload.data?.irdms_project_id));
       } catch {
-        // Without a reliable source comparison, preserve the current custom name.
+        // The workspace title supplied by the caller is the fallback.
       } finally {
-        if (requestNo === sourceIdentityRequestNoRef.current) {
-          setSourceIdentityReady(true);
-        }
+        if (!controller.signal.aborted) setSourceIdentityReady(true);
       }
     }
 
-    void loadSourceIdentity();
-  }, [currentName, mode, updateProjectName, workspaceId]);
+    void loadCurrentWorkspace();
+    return () => controller.abort();
+  }, [isMutation, workspaceId]);
 
   useEffect(() => {
     const requestNo = ++irdmsProjectInfoRequestNo;
@@ -409,7 +354,7 @@ function NewTeamModalBody({
   }, [irdmsProject]);
 
   useEffect(() => {
-    if (activeTab === 'other') nameRef.current?.focus();
+    if (activeTab === 'normal') nameRef.current?.focus();
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKeyDown = (event: KeyboardEvent) => {
@@ -431,27 +376,7 @@ function NewTeamModalBody({
     setIrdmsMembersLoading(Boolean(next));
     setIrdmsMembersLoadFailed(false);
     setMemberDuplicate(false);
-    if (mode === 'change') {
-      if (next && followsSourceName) {
-        updateProjectName(next.projName?.trim() ?? '');
-      } else if (!next && followsSourceName) {
-        updateProjectName(currentProjectNameRef.current);
-      }
-    }
     setIrdmsProject(next);
-  }
-
-  function handleProjectNameChange(value: string) {
-    nameEditedRef.current = true;
-    updateProjectName(value);
-    if (mode === 'change') {
-      const sourceName = currentSourceNameRef.current;
-      setFollowsSourceName(Boolean(
-        sourceName
-        && value.trim()
-        && value.trim() === sourceName
-      ));
-    }
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -528,9 +453,9 @@ function NewTeamModalBody({
       });
 
       setIrdmsProject(null);
-      updateProjectName('');
-      setDescriptions({ irdms: '', other: '' });
-      setMembersByTab({ irdms: [], other: [] });
+      setName('');
+      setDescriptions({ irdms: '', normal: '' });
+      setMembersByTab({ irdms: [], normal: [] });
       setMemberDuplicate(false);
       onClose();
     } catch (err) {
@@ -591,6 +516,16 @@ function NewTeamModalBody({
           {mode === 'create' ? <div className={styles.tabs} role="tablist" aria-label={t('newTeam.tabsLabel')}>
             <button
               type="button"
+              className={activeTab === 'normal' ? styles.tabActive : styles.tab}
+              role="tab"
+              aria-selected={activeTab === 'normal'}
+              disabled={submitting}
+              onClick={() => setActiveTab('normal')}
+            >
+              {t('newTeam.tabNormal')}
+            </button>
+            <button
+              type="button"
               className={activeTab === 'irdms' ? styles.tabActive : styles.tab}
               role="tab"
               aria-selected={activeTab === 'irdms'}
@@ -598,16 +533,6 @@ function NewTeamModalBody({
               onClick={() => setActiveTab('irdms')}
             >
               {t('newTeam.tabIrdms')}
-            </button>
-            <button
-              type="button"
-              className={activeTab === 'other' ? styles.tabActive : styles.tab}
-              role="tab"
-              aria-selected={activeTab === 'other'}
-              disabled={submitting}
-              onClick={() => setActiveTab('other')}
-            >
-              {t('newTeam.tabOther')}
             </button>
           </div> : null}
         </header>
@@ -623,10 +548,10 @@ function NewTeamModalBody({
                 <IrdmsProjectPicker
                   value={irdmsProject}
                   onChange={handleIrdmsProjectChange}
-                  disabled={submitting || (mode === 'change' && !sourceIdentityReady)}
-                  excludedProjectRef={mode === 'change' ? currentIrdmsProjectRef : ''}
+                  disabled={submitting || !sourceIdentityReady}
+                  currentProjectRef={currentIrdmsProjectRef}
                   username={owner.username}
-                  onCreateOtherProject={mode === 'create' ? () => setActiveTab('other') : undefined}
+                  onCreateNormalProject={mode === 'create' ? () => setActiveTab('normal') : undefined}
                 />
               </div>
             ) : (
@@ -643,7 +568,7 @@ function NewTeamModalBody({
                     type="text"
                     className={styles.input}
                     value={name}
-                    onChange={(event) => handleProjectNameChange(event.target.value)}
+                    onChange={(event) => setName(event.target.value)}
                     placeholder={t('newTeam.namePlaceholder')}
                     maxLength={64}
                     autoComplete="off"
@@ -654,7 +579,7 @@ function NewTeamModalBody({
                       type="button"
                       className={styles.inputIconButton}
                       onClick={() => {
-                        handleProjectNameChange('');
+                        setName('');
                         nameRef.current?.focus();
                       }}
                       aria-label={t('newTeam.clearInput')}
@@ -755,7 +680,6 @@ function NewTeamModalBody({
   );
 }
 
-let irdmsProjectRequestNo = 0;
 let irdmsProjectInfoRequestNo = 0;
 let irdmsTeamMembersRequestNo = 0;
 
@@ -763,28 +687,28 @@ function IrdmsProjectPicker({
   value,
   onChange,
   disabled,
-  excludedProjectRef,
+  currentProjectRef,
   username,
-  onCreateOtherProject,
+  onCreateNormalProject,
 }: {
   value: IrdmsProject | null;
   onChange: (project: IrdmsProject | null) => void;
   disabled: boolean;
-  excludedProjectRef: string;
+  currentProjectRef: string;
   username: string;
-  onCreateOtherProject?: () => void;
+  onCreateNormalProject?: () => void;
 }) {
   const t = useT();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [query, setQuery] = useState('');
-  const [debounced, setDebounced] = useState('');
   const [focused, setFocused] = useState(false);
   const [results, setResults] = useState<IrdmsProject[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const [open, setOpen] = useState(false);
-  const [activeIdx, setActiveIdx] = useState(0);
+  const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const [linkedProjectRefs, setLinkedProjectRefs] = useState<Set<string>>(new Set());
   const [linkedRefsState, setLinkedRefsState] = useState<'loading' | 'ready' | 'error'>('loading');
   const shouldFocusInputRef = useRef(false);
@@ -825,97 +749,57 @@ function IrdmsProjectPicker({
       }
     }
 
-    void loadLinkedProjectRefs();
+    queueMicrotask(() => {
+      if (!cancelled) void loadLinkedProjectRefs();
+    });
     return () => {
       cancelled = true;
     };
-  }, [username]);
+  }, [retryCount, username]);
 
+  const searchText = query.trim();
   useEffect(() => {
-    const timer = setTimeout(() => setDebounced(query.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [query]);
-
-  useEffect(() => {
-    if (disabled || (!focused && !debounced)) return;
-    if (linkedRefsState === 'loading') {
-      setLoading(true);
-      setLoadFailed(false);
-      return;
-    }
-    if (linkedRefsState === 'error') {
-      setLoading(false);
-      setLoadFailed(true);
-      setOpen(true);
-      return;
-    }
-
-    const requestNo = ++irdmsProjectRequestNo;
+    if (value) return;
+    const controller = new AbortController();
     setLoading(true);
     setLoadFailed(false);
-    const excludedRefs = new Set(
-      [excludedProjectRef.trim(), ...linkedProjectRefs].filter(Boolean),
-    );
+    setActiveIdx(null);
 
     async function loadProjects() {
       try {
-        const nextResults: IrdmsProject[] = [];
-        const seenProjects = new Set<string>();
-        let page = 1;
-
-        while (page <= IRDMS_PROJECT_MAX_PAGES && nextResults.length < IRDMS_PROJECT_PAGE_SIZE) {
-          const resp = await fetch('/api/hik/irdms/projectList', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              searchText: debounced,
-              page,
-              rows: IRDMS_PROJECT_PAGE_SIZE,
-            }),
-          });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const payload = await resp.json() as { ok?: boolean; data?: { rows?: unknown } };
-          if (requestNo !== irdmsProjectRequestNo) return;
-          if (!payload.ok || !Array.isArray(payload.data?.rows)) {
-            throw new Error(payload.ok === false ? 'IRDMS_ERROR' : 'INVALID_RESPONSE');
-          }
-
-          const pageRows = payload.data.rows as IrdmsProject[];
-          for (const project of pageRows) {
-            const projectRefs = [
-              project.projNum?.trim(),
-              project.projId?.trim(),
-              selectedIrdmsProjectRef(project),
-            ].filter(Boolean) as string[];
-            if (projectRefs.some((ref) => excludedRefs.has(ref))) continue;
-
-            const projectKey = project.projNum?.trim() || project.projId?.trim() || '';
-            if (projectKey && seenProjects.has(projectKey)) continue;
-            if (projectKey) seenProjects.add(projectKey);
-            nextResults.push(project);
-            if (nextResults.length >= IRDMS_PROJECT_PAGE_SIZE) break;
-          }
-
-          if (pageRows.length < IRDMS_PROJECT_PAGE_SIZE) break;
-          page += 1;
+        const response = await fetch('/api/hik/irdms/projectList', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ searchText, page: 1, rows: IRDMS_PROJECT_PAGE_SIZE }),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const payload = await response.json() as { ok?: boolean; data?: { rows?: IrdmsProject[] } };
+        if (!payload.ok || !Array.isArray(payload.data?.rows)) {
+          throw new Error('INVALID_RESPONSE');
         }
+        if (controller.signal.aborted) return;
 
-        if (requestNo !== irdmsProjectRequestNo) return;
-        setResults(nextResults.slice(0, IRDMS_PROJECT_PAGE_SIZE));
-        setActiveIdx(0);
-        setOpen(true);
+        const seen = new Set<string>();
+        setResults(payload.data.rows.filter((project) => {
+          const ref = selectedIrdmsProjectRef(project);
+          if (ref && seen.has(ref)) return false;
+          if (ref) seen.add(ref);
+          return true;
+        }).slice(0, IRDMS_PROJECT_PAGE_SIZE));
       } catch {
-        if (requestNo !== irdmsProjectRequestNo) return;
-        setResults([]);
-        setLoadFailed(true);
-        setOpen(true);
+        if (!controller.signal.aborted) setLoadFailed(true);
       } finally {
-        if (requestNo === irdmsProjectRequestNo) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
 
-    void loadProjects();
-  }, [debounced, disabled, excludedProjectRef, focused, linkedProjectRefs, linkedRefsState]);
+    const timer = setTimeout(loadProjects, searchText ? 300 : 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [retryCount, searchText, username, value]);
 
   useEffect(() => {
     if (!value && shouldFocusInputRef.current) {
@@ -936,7 +820,6 @@ function IrdmsProjectPicker({
   function handleSelect(project: IrdmsProject) {
     onChange(project);
     setQuery('');
-    setDebounced('');
     setResults([]);
     setOpen(false);
     setFocused(false);
@@ -947,17 +830,32 @@ function IrdmsProjectPicker({
     shouldFocusInputRef.current = true;
     onChange(null);
     setQuery('');
-    setDebounced('');
     setResults([]);
     setFocused(true);
     setOpen(true);
   }
 
   const showDropdown = open && focused;
-  const showEmpty = showDropdown && !loading && !loadFailed && results.length === 0;
+  const searchFailed = loadFailed || linkedRefsState === 'error';
+  const searchPending = loading || linkedRefsState === 'loading';
+  const showResults = !searchPending && !searchFailed;
+  const showEmpty = showDropdown && showResults && results.length === 0;
+  const options = results.map((project) => ({
+    project,
+    linked: [toProjectRef(project.projNum), toProjectRef(project.projId)].some((ref) =>
+      ref && (ref === currentProjectRef || linkedProjectRefs.has(ref))),
+  }));
+  const selectable = options.filter(({ linked }) => !linked);
+  const activeProject = activeIdx === null ? undefined : selectable[activeIdx]?.project;
 
   return (
-    <div className={styles.picker} ref={wrapRef}>
+    <div
+      className={styles.picker}
+      ref={wrapRef}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+      }}
+    >
       {value ? (
         <div className={styles.selectedProject}>
           <span className={styles.selectedProjectName}>{formatIrdmsProject(value)}</span>
@@ -983,27 +881,23 @@ function IrdmsProjectPicker({
             maxLength={120}
             autoComplete="off"
             disabled={disabled}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              if (value) onChange(null);
-            }}
+            onChange={(event) => setQuery(event.target.value)}
             onFocus={() => {
               setFocused(true);
               setOpen(true);
+              setActiveIdx(null);
             }}
-            onBlur={() => setFocused(false)}
             onKeyDown={(event) => {
-              if (!open || !results.length) return;
+              if (!open || !showResults || !selectable.length) return;
               if (event.key === 'ArrowDown') {
                 event.preventDefault();
-                setActiveIdx((index) => Math.min(index + 1, results.length - 1));
+                setActiveIdx((index) => index === null ? 0 : Math.min(index + 1, selectable.length - 1));
               } else if (event.key === 'ArrowUp') {
                 event.preventDefault();
-                setActiveIdx((index) => Math.max(index - 1, 0));
+                setActiveIdx((index) => index === null ? selectable.length - 1 : Math.max(index - 1, 0));
               } else if (event.key === 'Enter') {
                 event.preventDefault();
-                const project = results[activeIdx];
-                if (project) handleSelect(project);
+                if (activeProject) handleSelect(activeProject);
               } else if (event.key === 'Escape') {
                 setOpen(false);
               }
@@ -1016,7 +910,6 @@ function IrdmsProjectPicker({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 setQuery('');
-                setDebounced('');
                 inputRef.current?.focus();
               }}
               aria-label={t('newTeam.clearInput')}
@@ -1031,42 +924,60 @@ function IrdmsProjectPicker({
           {showDropdown ? (
             <div
               className={styles.pickerDropdown}
+              data-keyboard-active={activeProject ? '' : undefined}
               role="listbox"
               aria-label={t('newTeam.irdmsProjectNameLabel')}
+              onPointerMove={() => {
+                if (activeIdx !== null) setActiveIdx(null);
+              }}
             >
-              {loading ? <div className={styles.pickerEmpty}>{t('newTeam.irdmsLoading')}</div> : null}
-              {!loading && loadFailed ? (
-                <div className={styles.pickerEmpty}>{t('newTeam.irdmsLoadFailed')}</div>
+              {!searchFailed && searchPending ? <div className={styles.pickerEmpty}>{t('newTeam.irdmsLoading')}</div> : null}
+              {searchFailed ? (
+                <div className={styles.pickerEmpty}>
+                  <button
+                    type="button"
+                    className={styles.linkButton}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setRetryCount((count) => count + 1)}
+                  >
+                    {t('newTeam.irdmsLoadFailed')}
+                  </button>
+                </div>
               ) : null}
-              {showEmpty && onCreateOtherProject ? (
+              {showEmpty && onCreateNormalProject ? (
                 <div className={styles.pickerEmpty}>
                   {t('newTeam.irdmsEmptyPrefix')}
                   <button
                     type="button"
                     className={styles.linkButton}
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={onCreateOtherProject}
+                    onClick={onCreateNormalProject}
                   >
                     {t('newTeam.irdmsEmptyAction')}
                   </button>
                 </div>
               ) : null}
-              {!loading && !loadFailed && results.map((project, index) => (
-                <button
-                  key={project.projNum || `${project.projName}-${index}`}
-                  type="button"
-                  role="option"
-                  aria-selected={index === activeIdx}
-                  className={`${styles.pickerItem} ${index === activeIdx ? styles.pickerItemActive : ''}`}
-                  onMouseEnter={() => setActiveIdx(index)}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    handleSelect(project);
-                  }}
-                >
-                  <span className={styles.pickerItemName}>{formatIrdmsProject(project)}</span>
-                </button>
-              ))}
+              {showResults && options.map((option, index) => {
+                const { project, linked } = option;
+                const active = project === activeProject;
+                return (
+                  <button
+                    key={selectedIrdmsProjectRef(project) || index}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    className={styles.pickerItem}
+                    disabled={linked}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      if (!linked) handleSelect(project);
+                    }}
+                  >
+                    <span className={styles.pickerItemName}>{formatIrdmsProject(project)}</span>
+                    {linked ? <span className={styles.pickerItemTag}>{t('newTeam.irdmsLinked')}</span> : null}
+                  </button>
+                );
+              })}
             </div>
           ) : null}
         </div>
