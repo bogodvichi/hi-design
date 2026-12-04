@@ -26,6 +26,12 @@ const GIT_OBJECT_CACHE_DIR_NAME = 'git-object-cache';
 const GIT_CONTEXT_CACHE_DIR_NAME = 'git-context-cache';
 const GIT_EMPTY_SPARSE_PATH = '/.od-no-checkout';
 const GIT_COMMIT_MESSAGE_MAX_LENGTH = 2_000;
+const TASK_PROCESS_DIRECTORY = '.od-process';
+const RESERVED_TASK_ROOT_ENTRIES = new Set([
+  '.git',
+  '.file-versions',
+  TASK_PROCESS_DIRECTORY,
+]);
 
 const execFileAsync = promisify(execFile);
 
@@ -145,6 +151,7 @@ export function renderProjectGitWorktreeHint(
   projectId: string,
   contextCheckoutPath?: string,
   runnerPath?: string,
+  workspaceIntent?: boolean,
 ): string {
   if (!usesProjectGitWorktree(metadata) || !isSafeId(projectId)) return '';
   const branch = typeof metadata?.defaultGitBranch?.branch === 'string'
@@ -154,12 +161,29 @@ export function renderProjectGitWorktreeHint(
     ? metadata.defaultGitBranch.repositoryUrl.trim()
     : '';
   if (!branch) return '';
+  if (workspaceIntent === false) {
+    return [
+      '',
+      '',
+      'Managed Git binding rule:',
+      `This conversation is linked to repository ${JSON.stringify(repositoryUrl)} and branch ${JSON.stringify(branch)}.`,
+      'The repository and branch binding is fixed after the first user message. Never ask to rebind it, unbind it, or select another repository or branch.',
+      'This request is conversation-only. For questions, copywriting, summaries, and other requests that do not produce files, do not initialize or use a Git worktree and do not run Vue inspection.',
+      'If repository work or an explicit Git operation becomes necessary, wait for that turn and initialize the task worktree then; do not prepare a workspace for this turn.',
+    ].join('\n');
+  }
   return [
     '',
     '',
     'Managed Git workspace rule:',
     `This project is a sparse Git worktree of repository ${JSON.stringify(repositoryUrl)}.`,
     `This worktree tracks the linked branch ${JSON.stringify(branch)} through its current HEAD.`,
+    'The repository and branch binding is fixed after the first user message. Never ask to rebind it, unbind it, or select another repository or branch.',
+    'For ordinary questions, copywriting, or summaries, do not initialize a Git workspace and do not run Vue inspection.',
+    'Judge the user\'s actual intent before repository work; mentioning Git, Vue, a repository, or a file is not by itself a request to use the workspace.',
+    'An explicit Git operation (pull, fetch, commit, push, status, diff, log, or remote check) always requires the task worktree: initialize it first if needed, then reuse it.',
+    'Prepare or use the Git workspace only when the user asks for repository work such as reading code, editing files, building, previewing, committing, or pushing. Reuse the already prepared workspace within the conversation.',
+    'Fetch or use the latest remote code only when the user explicitly asks for the latest code, or when committing or pushing requires checking the remote.',
     'Multiple tasks may target the same linked branch. Do not create, switch to, or push a temporary task branch.',
     'Before staging anything, fetch the linked branch and check whether its remote tip is already integrated into HEAD. If it is not, inspect the incoming changed paths and integrate those commits with a normal merge, resolving conflicts without discarding task outputs or user changes. Do not rebase. If local changes block the merge, first preserve them in a local task commit. If integration or verification cannot be completed safely, stop, report the affected paths, and do not push.',
     'Stage and commit task outputs on HEAD only when the user explicitly asks you to commit.',
@@ -171,7 +195,7 @@ export function renderProjectGitWorktreeHint(
     'When a new deliverable references an existing repository resource such as an image, font, icon, stylesheet, script, or data/config file, copy that resource into the task worktree at the relative path required by the deliverable. Preserve or consistently update relative references so they resolve inside the task output for platform preview; do not point only to the read-only reference checkout or another path outside the task directory.',
     'Write every user-facing deliverable in this directory or one of its subdirectories.',
     'This includes assets, generated media, reports, source files, and intermediate outputs. Never write deliverables to a parent directory or a sibling task.',
-    'The only reserved paths are daemon-owned Git metadata in .git and local snapshots in .file-versions; neither is a deliverable location.',
+    'The only reserved root paths are daemon-owned Git metadata in .git, local snapshots in .file-versions, and process storage in .od-process; none is a deliverable location.',
     'The task worktree starts sparse and has no checked-out base files; do not infer repository structure from the task root. Do not create or use a .hidesign subdirectory.',
     ...(contextCheckoutPath ? [
       'The linked branch has a read-only reference checkout under the daemon-owned Git context cache.',
@@ -478,20 +502,27 @@ async function removeProjectGitAdminPath(worktreeRoot: string): Promise<void> {
 }
 
 async function ensureProjectGitExcludeRules(worktreeRoot: string): Promise<void> {
-  const gitDir = await worktreeGitDir(worktreeRoot);
-  const excludePath = path.join(gitDir, 'info', 'exclude');
+  const commonDir = (await runGit(['rev-parse', '--git-common-dir'], worktreeRoot)).trim();
+  const excludePath = path.join(path.resolve(worktreeRoot, commonDir), 'info', 'exclude');
   const current = await readFile(excludePath, 'utf8').catch((error) => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
     throw error;
   });
-  const rule = '.file-versions/';
-  if (current.split(/\r?\n/u).some((line) => line.trim() === rule)) return;
+  const rules = ['/.file-versions/', `/${TASK_PROCESS_DIRECTORY}/`];
+  const existingRules = new Set(
+    current.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean),
+  );
+  if (rules.every((rule) => existingRules.has(rule))) return;
 
   await mkdir(path.dirname(excludePath), { recursive: true });
   const separator = current && !current.endsWith('\n') ? '\n' : '';
+  const appended = rules
+    .filter((rule) => !existingRules.has(rule))
+    .map((rule) => `${rule}\n`)
+    .join('');
   await writeFile(
     excludePath,
-    `${current}${separator}# HiDesign local snapshots\n${rule}\n`,
+    `${current}${separator}# HiDesign local snapshots and process storage\n${appended}`,
     'utf8',
   );
 }
@@ -767,6 +798,17 @@ export async function getProjectGitCommitMessageContext(input: {
     input.metadata!.defaultGitBranch!.branch.trim(),
     input.all,
   );
+}
+
+/** Read-only lookup for discovery. Polling a conversation must never fetch or prepare a checkout. */
+export function developerToolsGitContext(input: ProjectGitWorktreeInput) {
+  if (!hasGitWorktreeMetadata(input.metadata)) return null;
+  const selection = input.metadata!.defaultGitBranch!;
+  const root = resolveProjectWorktreeRoot(input.projectsRoot, input.projectId, input.metadata);
+  return {
+    directory: contextCheckoutPath(input.dataDir, selection.repositoryUrl.trim(), selection.branch.trim()),
+    preparing: projectWorktreePreparations.has(projectWorktreePreparationKey(root)),
+  };
 }
 
 function contextCheckoutPath(dataDir: string, repositoryUrl: string, branch: string): string {
@@ -1073,7 +1115,10 @@ async function prepareProjectGitWorktreeUnlocked(
   }
 
   const entries = rootStat?.isDirectory() ? await readdir(worktreeRoot) : [];
-  const unmanaged = entries.filter((entry) => entry !== '.git' && entry !== '.file-versions');
+  const unmanaged = entries.filter((entry) => !RESERVED_TASK_ROOT_ENTRIES.has(entry));
+  const daemonReservedEntries = entries.filter(
+    (entry) => entry === '.file-versions' || entry === TASK_PROCESS_DIRECTORY,
+  );
   if (unmanaged.length > 0 && !input.allowExistingPulledFiles) {
     throw new Error(
       `task directory already contains files outside Git metadata: ${
@@ -1084,24 +1129,36 @@ async function prepareProjectGitWorktreeUnlocked(
   await mkdir(worktreeRoot, { recursive: true });
   const stagedEntries = new Map<string, string>();
   let stageRoot: string | null = null;
-  if (unmanaged.length > 0) {
-    // A cloud pull materializes deliverables before the daemon can attach
-    // Git. Move only this pulled tree aside for the sparse worktree creation,
-    // then restore it as the task's initial output.
+  const entriesToStage = input.allowExistingPulledFiles
+    ? [...unmanaged, ...daemonReservedEntries]
+    : daemonReservedEntries;
+  if (entriesToStage.length > 0) {
+    // `git worktree add` cannot attach into a non-empty directory. Existing
+    // pulled outputs and daemon-owned storage move aside for creation only.
     stageRoot = path.join(
       path.dirname(worktreeRoot),
       `.${input.projectId}.git-prepare-${randomUUID()}`,
     );
     await mkdir(stageRoot, { recursive: true });
     try {
-      for (const entry of unmanaged) {
+      for (const entry of entriesToStage) {
         const stagedPath = path.join(stageRoot, entry);
         await mkdir(path.dirname(stagedPath), { recursive: true });
         await rename(path.join(worktreeRoot, entry), stagedPath);
         stagedEntries.set(entry, stagedPath);
       }
     } catch (error) {
-      await rm(stageRoot, { recursive: true, force: true });
+      try {
+        for (const [entry, stagedPath] of stagedEntries) {
+          const restoredPath = path.join(worktreeRoot, entry);
+          await mkdir(path.dirname(restoredPath), { recursive: true });
+          await rename(stagedPath, restoredPath);
+        }
+        await rm(stageRoot, { recursive: true, force: true });
+      } catch (restoreError) {
+        console.error(`Preserved partially staged files at ${stageRoot}`);
+        console.error('Failed to restore partially staged files after git setup:', restoreError);
+      }
       throw error;
     }
   }

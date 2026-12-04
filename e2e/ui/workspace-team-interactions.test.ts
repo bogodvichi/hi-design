@@ -1214,6 +1214,51 @@ test('[P0] ordinary team member sees team projects but no invite or workspace-ad
   await expect(menu.getByRole('menuitem', { name: 'Invite colleague' })).toHaveCount(0);
 });
 
+test('[P1] a remote team task rename updates an already open background tab with a stale local copy', async ({ page }) => {
+  await wireWorkspaceMocks(page, TEAM_OWNER, [TEAM_OWNER]);
+  await pinWindowWorkspace(page, TEAM_OWNER);
+  const previous = teamProject('ui-remote-task-rename', 'Previous task name', TEAM_OWNER.workspaceMemberId);
+  const renamed = { ...previous, name: 'Renamed on another client', updatedAt: previous.updatedAt + 1 };
+  let catalogProject = renamed;
+  await page.addInitScript((project) => {
+    localStorage.setItem('open-design:workspace-tabs:v1', JSON.stringify({
+      scopeKey: 'ui-workspace-user::global',
+      tabs: [
+        { id: 'home', kind: 'entry', view: 'home' },
+        { id: 'task', kind: 'project', projectId: project.projectId, savedTitle: project.name },
+      ],
+      activeTabId: 'home',
+    }));
+  }, previous);
+  const localCopy = {
+    ...LOCAL_TEAM_DRAFT,
+    id: previous.projectId,
+    name: previous.name,
+    updatedAt: previous.updatedAt,
+  };
+  const localListPath = `/api/workspaces/${TEAM_OWNER.workspaceId}/projects`;
+  await page.route(`**${localListPath}?*`, route => route.fulfill({
+    json: { projects: [scopedProjectSummary(localCopy, TEAM_OWNER, 'team')] },
+  }));
+  await page.route('**/api/workspace/projects/team**', route => route.fulfill({ json: { projects: [catalogProject] } }));
+  await page.route('**/api/hdw/api/folder/list?**', route => route.fulfill({ json: { code: 0, data: { folders: [] } } }));
+
+  const localList = page.waitForResponse(response => new URL(response.url()).pathname === localListPath);
+  await page.goto(`/team/${TEAM_OWNER.workspaceId}`);
+  expect((await localList).ok()).toBe(true);
+  await expect(visibleProjectCard(page, renamed.projectId)).toContainText(renamed.name);
+  const tabs = page.locator('.workspace-tabs-strip');
+  await expect(tabs.getByRole('tab', { name: renamed.name })).toHaveAttribute('aria-selected', 'false');
+
+  catalogProject = { ...renamed, name: 'Renamed again', updatedAt: renamed.updatedAt + 1 };
+  await page.evaluate((projectId) => {
+    window.dispatchEvent(new CustomEvent('od:team-projects-changed', {
+      detail: { type: 'team-projects-changed', kind: 'metadata', projectId },
+    }));
+  }, renamed.projectId);
+  await expect(tabs.getByRole('tab', { name: catalogProject.name })).toHaveAttribute('aria-selected', 'false');
+});
+
 test('[P1] team member can select projects and generate a teammate share link', async ({ page }) => {
   await wireWorkspaceMocks(page, TEAM_MEMBER, [TEAM_MEMBER]);
   const project = teamProject('ui-member-share', 'Member sharing acceptance', 'another-creator');

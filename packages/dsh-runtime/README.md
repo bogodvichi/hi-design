@@ -15,7 +15,7 @@ Repository developers can perform the equivalent operation manually:
 ```sh
 pnpm --filter @open-design/dsh-runtime build
 pnpm -C packages/dsh-runtime pack --pack-destination <temporary-directory>
-dsh plugin --profile open-design add <temporary-directory>/open-design-dsh-runtime-0.1.0.tgz
+dsh plugin --profile open-design add <temporary-directory>/open-design-dsh-runtime-0.1.2.tgz
 dsh --profile open-design --probe
 dsh --profile open-design --models
 ```
@@ -31,3 +31,7 @@ provides cold resume across later processes.
 The models command prints the provider-qualified catalog assembled by the
 user's Harness profile. HiDesign refreshes this read-only catalog during
 agent detection; credentials and secret values are never included.
+
+The companion uses the model settings from `dsh web` by default.
+`OD_DSH_MODEL_PROFILE=desktop` follows Desktop's model settings, and
+`OD_DSH_MODEL_PROFILE=open-design` uses the integration profile alone.

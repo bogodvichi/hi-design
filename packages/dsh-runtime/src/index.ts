@@ -13,6 +13,7 @@ import {
   createUserMessage,
   ReasoningEffortId,
   type ContentBlock,
+  type StreamChunk,
   type TokenUsage,
 } from '@deepseek-ai/dsh-llm';
 import { SessionId, type SessionEvent, type TurnEndReason } from '@deepseek-ai/dsh-session';
@@ -36,7 +37,18 @@ export const inject = [
   'sessionPersistence',
 ];
 
-const PLUGIN_VERSION = '0.1.0';
+const PLUGIN_VERSION = '0.1.2';
+
+// Harness 0.2 moved live deltas out of the durable session event log.
+// Declare the event alongside the 0.1 peer types used to build this bundle.
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    'agent/assistant-stream'(payload: {
+      agent: AgentHandle['agent'];
+      frame: { type: 'chunk'; chunk: StreamChunk } | { type: 'start' | 'end' };
+    }): void;
+  }
+}
 
 type Output = { write(chunk: string): unknown };
 type ExitFallbackTimer = { unref(): unknown };
@@ -213,15 +225,6 @@ function emitSessionEvent(
   event: SessionEvent,
 ): void {
   switch (event.type) {
-    case 'assistant/chunk': {
-      const chunk = event.data.chunk;
-      if (chunk.type === 'text-delta' && chunk.text !== '') {
-        writeFrame(output, { v: 1, type: 'text', request_id: request.request_id, content: chunk.text });
-      } else if (chunk.type === 'reasoning-delta' && chunk.text !== '') {
-        writeFrame(output, { v: 1, type: 'thinking', request_id: request.request_id, content: chunk.text });
-      }
-      return;
-    }
     case 'tool/call':
       writeFrame(output, {
         v: 1,
@@ -251,6 +254,21 @@ function emitSessionEvent(
   }
 }
 
+function defaultModelSelection(ctx: Context) {
+  const inherited = ctx.openDesignStartup?.modelConfig('agent-default-model', ctx);
+  if (!inherited || typeof inherited !== 'object'
+    || !('provider' in inherited) || typeof inherited.provider !== 'string'
+    || !('model' in inherited) || typeof inherited.model !== 'string') {
+    return ctx.agentDefaultModel.currentSelection();
+  }
+  return {
+    provider: inherited.provider,
+    model: inherited.model,
+    ...('reasoningEffort' in inherited && typeof inherited.reasoningEffort === 'string'
+      ? { reasoningEffort: ReasoningEffortId(inherited.reasoningEffort) } : {}),
+  };
+}
+
 async function execute(
   ctx: Context,
   request: ExecuteCommand,
@@ -258,10 +276,9 @@ async function execute(
   onHandle: (handle: AgentHandle | undefined) => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const defaultSelection = ctx.agentDefaultModel.currentSelection();
   const baseSelection = request.model
     ? { provider: request.model.provider, model: request.model.id }
-    : defaultSelection;
+    : defaultModelSelection(ctx);
   const selection = request.reasoning_effort
     ? { ...baseSelection, reasoningEffort: ReasoningEffortId(request.reasoning_effort) }
     : baseSelection;
@@ -270,17 +287,28 @@ async function execute(
   let firstSeq = Number.POSITIVE_INFINITY;
   let turnEnd: SessionEvent<'turn/end'> | undefined;
   let assistantOutput = '';
-  const setup = (agentCtx: Context) => {
+  const setup = (agentCtx: Context, agent?: { model?: { select(value: typeof selection): void } }) => {
+    // 0.2 persists the last route in the session and takes a new selection
+    // through agent.model. 0.1 uses the mutable selection reference below.
+    if (request.resume_session_id) {
+      agent?.model?.select(selection);
+    }
     const selected: ModelSelectionRef = { current: selection, assembled: undefined };
     installModelSelection(agentCtx, selected);
   };
   let disposeEvent = () => {};
+  let disposeStream = () => {};
+  const emitChunk = (chunk: StreamChunk) => {
+    if (chunk.type !== 'text-delta' && chunk.type !== 'reasoning-delta') return;
+    if (!chunk.text) return;
+    const type = chunk.type === 'text-delta' ? 'text' : 'thinking';
+    if (type === 'text') assistantOutput += chunk.text;
+    writeFrame(output, { v: 1, type, request_id: request.request_id, content: chunk.text });
+  };
   const onSessionEvent = (session: { id: unknown }, event: SessionEvent) => {
     if (String(session.id) !== String(sessionId) || event.seq < firstSeq) return;
     emitSessionEvent(output, request, selection.provider, selection.model, event);
-    if (event.type === 'assistant/chunk' && event.data.chunk.type === 'text-delta') {
-      assistantOutput += event.data.chunk.text;
-    }
+    if (event.type === 'assistant/chunk') emitChunk(event.data.chunk);
     if (event.type === 'turn/end') turnEnd = event;
   };
 
@@ -330,6 +358,9 @@ async function execute(
     }
     firstSeq = handle.agent.session.seq + 1;
     disposeEvent = ctx.on('session/event', onSessionEvent);
+    disposeStream = ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+      if (String(agent.session.id) === String(sessionId) && frame.type === 'chunk') emitChunk(frame.chunk);
+    });
     await handle.agent.followup(createUserMessage({
       content: [{ type: 'text', text: request.prompt }],
       source: { kind: 'user' },
@@ -370,6 +401,7 @@ async function execute(
       error: errorFacts(error, 'DSH_PROFILE_EXECUTION_FAILED'),
     });
   } finally {
+    disposeStream();
     disposeEvent();
     await handle?.dispose().catch(() => undefined);
     onHandle(undefined);

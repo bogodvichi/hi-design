@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TeamSpaceView } from '../../src/components/TeamSpaceView';
+import { FolderView, TeamSpaceView } from '../../src/components/TeamSpaceView';
 import { I18nProvider } from '../../src/i18n';
 import { useRoute } from '../../src/router';
 import type { CollabMemberRole, WorkspaceKind } from '@open-design/contracts';
@@ -25,7 +25,9 @@ let overviewReviewId: string | null;
 
 function RoutedTeamSpace() {
   const route = useRoute();
-  if (route.kind !== 'home' || route.view !== 'team-space') return null;
+  if (route.kind !== 'home') return null;
+  if (route.view === 'team-folder') return <FolderView teamId={route.teamId} folderId={route.folderId} />;
+  if (route.view !== 'team-space') return null;
   return <TeamSpaceView teamId={route.teamId} tab={route.tab} />;
 }
 
@@ -63,6 +65,9 @@ beforeEach(() => {
     }
     if (url === '/api/hdw/api/team/team-1') {
       return Response.json({ code: 0, data: { irdms_project_id: 'IRDMS-001' } });
+    }
+    if (url === '/api/hdw/api/folder/detail?folder_id=folder-1') {
+      return Response.json({ code: 0, data: { folder_id: 'folder-1', folder_name: 'Design folder' } });
     }
     if (url === '/api/hik/uedro/projectList') {
       return Response.json({ ok: true, data: { list: [
@@ -122,6 +127,21 @@ afterEach(() => {
 });
 
 describe('team space tab navigation', () => {
+  it('opens deliverables from the project root after returning from a folder', async () => {
+    window.history.replaceState(null, '', '/team/team-1/folder/folder-1');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+
+    expect(await screen.findByRole('heading', { name: 'Design folder' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'New task' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New folder' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Project overview' })).not.toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Design Team' }));
+    const deliverables = await screen.findByRole('tab', { name: 'Deliverables preview' });
+    await act(async () => { fireEvent.click(deliverables); });
+    expect(await screen.findByRole('button', { name: 'New reference' })).toBeInTheDocument();
+  });
+
   it('keeps library upload in the header, opens folder creation from its dialog and clears actions when switching tabs', async () => {
     window.history.replaceState(null, '', '/team/team-1/library');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
@@ -210,18 +230,22 @@ describe('team space tab navigation', () => {
     window.history.replaceState(null, '', '/team/team-1');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
 
-    await screen.findByRole('button', { name: 'New task' });
-    expect(screen.getByRole('button', { name: 'New group' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Project settings' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Invite member' })).toBeNull();
+    const newTask = await screen.findByRole('button', { name: 'New task' });
+    const actions = newTask.parentElement!;
+    expect(within(actions).getByRole('button', { name: 'New group' })).toBeVisible();
+    expect(within(actions).queryByRole('button', { name: 'Invite member' })).toBeNull();
+    const heading = screen.getByRole('heading', { name: 'Design Team' });
+    const settings = within(heading.parentElement!).getByRole('button', { name: 'Project settings' });
+    expect(settings).toHaveAttribute('data-tooltip', 'Project settings');
 
     await act(async () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
     });
 
-    expect(screen.getByRole('button', { name: 'Invite member' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Project settings' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'New task' })).toBeNull();
+    expect(within(actions).getAllByRole('button')).toEqual([
+      screen.getByRole('button', { name: 'Invite member' }),
+    ]);
+    expect(within(heading.parentElement!).getByRole('button', { name: 'Project settings' })).toBe(settings);
   });
 
   it('orders comments, review and share before the fullscreen divider', async () => {
@@ -366,7 +390,7 @@ describe('team space tab navigation', () => {
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
     const start = await screen.findByRole('button', { name: 'Start review' });
     await waitFor(() => expect(start.getAttribute('aria-disabled')).toBe('false'));
-    await screen.findByRole('button', { name: 'Copy project number' });
+    await screen.findByRole('button', { name: 'Copy number' });
 
     fireEvent.click(start);
 

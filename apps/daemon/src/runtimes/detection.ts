@@ -376,8 +376,13 @@ async function probeVersionAtPath(
     const version = rawVersion && def.versionPolicy?.parse
       ? def.versionPolicy.parse(rawVersion)
       : rawVersion;
-    return { kind: 'spawned', version };
+    return { kind: 'spawned', version: version ?? await def.versionPolicy?.readInstalledVersion?.(resolved) ?? null };
   } catch (err) {
+    const failure = err as { killed?: boolean; signal?: string };
+    if (failure.killed || failure.signal) {
+      const version = await def.versionPolicy?.readInstalledVersion?.(resolved);
+      if (version) return { kind: 'spawned', version };
+    }
     return classifyVersionProbeFailure(err);
   }
 }
@@ -500,18 +505,20 @@ function unavailableAgent(
 // the main probe so it can run concurrently with model + auth probing instead
 // of blocking them. Returns the capability map (or null when the agent
 // declares no help/capability metadata or the probe failed).
-async function probeCapabilities(
+export async function probeCapabilities(
   def: RuntimeAgentDef,
   launchPath: string,
   env: NodeJS.ProcessEnv,
 ): Promise<RuntimeCapabilityMap | null> {
   if (!def.helpArgs || !def.capabilityFlags) return null;
   try {
-    const { stdout, stderr } = await execAgentFile(launchPath, def.helpArgs, {
+    const invocation = execAgentFile(launchPath, def.helpArgs, {
       env,
       timeout: 5000,
       maxBuffer: 4 * 1024 * 1024,
     });
+    invocation.child?.stdin?.end();
+    const { stdout, stderr } = await invocation;
     // Scan BOTH streams. Which one carries `--help` is a per-CLI accident of the
     // arg parser: OpenCode writes its entire help to stderr and leaves stdout
     // empty, so a stdout-only scan silently resolved every one of its flags to
@@ -654,6 +661,7 @@ async function probe(
   }
   let runtimeCompanionVersion: string | undefined;
   if (def.compatibilityProbe) {
+    let probeOutput: string | undefined;
     try {
       if (def.compatibilityProbe.preflight && !def.compatibilityProbe.preflight(probeEnv)) {
         return unavailableAgent(def, [buildCompatibilityDiagnostic(def)], {
@@ -670,9 +678,18 @@ async function probe(
           maxBuffer: 1024 * 1024,
         },
       );
-      runtimeCompanionVersion = def.compatibilityProbe.parse(String(stdout));
-    } catch {
-      return unavailableAgent(def, [buildCompatibilityDiagnostic(def)], {
+      probeOutput = String(stdout).trim();
+      runtimeCompanionVersion = def.compatibilityProbe.parse(probeOutput, outcome.version);
+    } catch (error) {
+      const failure = error as { killed?: boolean; signal?: string; code?: string | number } | null;
+      const probeFailed = failure?.killed || failure?.signal
+        || (!probeOutput && def.compatibilityProbe.isInstalled?.(probeEnv));
+      return unavailableAgent(def, [probeFailed ? {
+        reason: 'runtime-profile-probe-failed',
+        severity: 'warning',
+        message: `HiDesign could not finish checking the ${def.name} connection component. Scan again to retry.`,
+        fixActions: [{ kind: 'rescan' }],
+      } : buildCompatibilityDiagnostic(def)], {
         path: launch.selectedPath,
         version: outcome.version,
       });
@@ -788,7 +805,13 @@ export async function detectAgent(
   configuredEnv: Record<string, string> = {},
 ): Promise<DetectedAgent> {
   try {
-    return await probe(def, configuredEnv);
+    const result = await probe(def, configuredEnv);
+    // A cold scan starts many CLIs at once. Give an inconclusive Harness
+    // startup one fresh attempt once that burst has passed.
+    if (def.id === 'deepseek-harness' && runtimeProbeIsInconclusive(result)) {
+      return await probe(def, configuredEnv);
+    }
+    return result;
   } catch {
     // Fault isolation (issue #2297): one adapter's probe blowing up
     // — e.g. a synchronous filesystem throw during PATH walking on a
@@ -799,6 +822,11 @@ export async function detectAgent(
     // every CLI option and fell back to BYOK / Cloud only.
     return unavailableAgent(def);
   }
+}
+
+export function runtimeProbeIsInconclusive(agent: DetectedAgent): boolean {
+  return Boolean(agent.diagnostics?.some(({ reason }) =>
+    reason === 'version-probe-failed' || reason === 'runtime-profile-probe-failed'));
 }
 
 function rememberDetectedLiveModels(
@@ -819,12 +847,29 @@ function rememberDetectedLiveModels(
   rememberLiveModels(agent.id, agent.models, scope);
 }
 
+// Daemon startup, client hydration and a focused Settings window can all scan
+// at once. Starting multiple Harness profiles competes for the same resources
+// and can exhaust the probe timeout on Windows. Share only in-flight work.
+const pendingHarnessScans = new Map<string, Promise<DetectedAgent>>();
+
+function detectRegistryAgent(def: RuntimeAgentDef, env: Record<string, string>) {
+  if (def.id !== 'deepseek-harness') return detectAgent(def, env);
+  const key = createHash('sha256').update(JSON.stringify([
+    runtimeProbeGeneration(def.id), Object.entries(env).sort(([a], [b]) => a.localeCompare(b)),
+  ])).digest('hex');
+  const pending = pendingHarnessScans.get(key);
+  if (pending) return pending;
+  const scan = detectAgent(def, env).finally(() => pendingHarnessScans.delete(key));
+  pendingHarnessScans.set(key, scan);
+  return scan;
+}
+
 export async function detectAgents(
   configuredEnvByAgent: Record<string, Record<string, string>> = {},
 ) {
   const generations = AGENT_DEFS.map((def) => runtimeProbeGeneration(def.id));
   const results = await Promise.all(
-    AGENT_DEFS.map((def) => detectAgent(def, configuredEnvForAgent(configuredEnvByAgent, def.id))),
+    AGENT_DEFS.map((def) => detectRegistryAgent(def, configuredEnvForAgent(configuredEnvByAgent, def.id))),
   );
   // Refresh the validation cache from whatever we just surfaced to the UI
   // so /api/chat can accept any model the user could have just picked,
@@ -851,7 +896,7 @@ export async function* detectAgentsStream(
 ): AsyncGenerator<DetectedAgent> {
   const tagged = AGENT_DEFS.map((def, index) => {
     const generation = runtimeProbeGeneration(def.id);
-    return detectAgent(def, configuredEnvForAgent(configuredEnvByAgent, def.id)).then((agent) => {
+    return detectRegistryAgent(def, configuredEnvForAgent(configuredEnvByAgent, def.id)).then((agent) => {
       rememberDetectedLiveModels(
         def, configuredEnvForAgent(configuredEnvByAgent, def.id), agent, generation,
       );

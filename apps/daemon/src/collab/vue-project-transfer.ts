@@ -5,10 +5,8 @@ import path from 'node:path';
 import {
   copyVueArtifactMetadata,
   isConfirmedVueProjectMetadata,
-  isVueArtifactCheckComplete,
   VUE_ARTIFACT_DIRECTORY_NAMES,
 } from '../projects/vue-artifact.js';
-import { isVueArtifactInspectionRequired } from './project-share-dir.js';
 import type { ProjectPublicationFiles } from './publish-scheduler.js';
 
 const TRANSFER_FORBIDDEN_DIRECTORY_NAMES = new Set([
@@ -205,11 +203,5 @@ export async function materializeFilteredProjectPull(input: {
     throw new Error('project pull destination is not a directory');
   }
   const destinationRoot = await realpath(input.projectRoot);
-  if (
-    isVueArtifactInspectionRequired(input.metadata)
-    && !isVueArtifactCheckComplete(input.metadata)
-  ) {
-    throw new Error('Vue project inspection metadata is incomplete');
-  }
   await materializeTree(input.materializedRoot, destinationRoot, input.metadata);
 }

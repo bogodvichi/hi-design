@@ -3,7 +3,7 @@ import type { RuntimeAgentDef } from '../types.js';
 
 export const deepseekAgentDef = {
     id: 'deepseek',
-    name: 'DeepSeek TUI',
+    name: 'CodeWhale',
     // The `deepseek` dispatcher owns the `exec` / `--auto` subcommands and
     // delegates to a sibling TUI runtime binary at exec time. Upstream also
     // ships the same dispatcher as `codewhale` after the CodeWhale rename

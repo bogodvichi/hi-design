@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import type { GetCurrentUserAvatarResponse, LanzAccountCredentials } from '@open-design/contracts';
 import { loadLanzAccount } from './lanz-account';
@@ -8,13 +8,16 @@ import type { Variants } from 'motion/react';
 import { Icon } from '../components/Icon';
 import { UpdaterPopup } from '../components/UpdaterPopup';
 import { useAppVersion } from '../analytics/provider';
+import { notifyWorkspaceContextRefresh } from '../collab/useWorkspaceContext';
 import {
   DEFAULT_PASSWORD,
   DEFAULT_USERNAME,
   AUTH_STATUS_REFRESH_EVENT,
   checkAuthStatus,
+  clearBrowserAuthSession,
   getRememberedUsername,
   login,
+  logout,
 } from './auth';
 import styles from './LoginGate.module.css';
 
@@ -40,6 +43,7 @@ export interface AuthContextValue {
   userInfo: any | null;
   accountAvatarUrl?: string | null;
   lanzAccount?: LanzAccountCredentials | null;
+  signOut?: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue>({
@@ -51,6 +55,8 @@ const AuthContext = createContext<AuthContextValue>({
 export function useAuth(): AuthContextValue {
   return useContext(AuthContext);
 }
+
+type SignOutStatus = 'pending' | 'failed' | null;
 
 /* Staggered entrance variants for the login screen. Each child fades in
    and slides up with a spring easing. Respects prefers-reduced-motion. */
@@ -108,6 +114,9 @@ export function LoginGate({ children }: LoginGateProps) {
   const [fingerprint, setFingerprint] = useState<string | null>(null);
   const [username, setUsername] = useState<string | null>(null);
   const [userInfo, setUserInfo] = useState<any | null>(null);
+  const [signOutStatus, setSignOutStatus] = useState<SignOutStatus>(null);
+  const authCheck = useRef<AbortController | null>(null);
+  const signedOutLocally = useRef(false);
   const [lanzAccount, setLanzAccount] = useState<LanzAccountCredentials | null>(null);
   const [accountAvatar, setAccountAvatar] = useState<{ username: string; url: string } | null>(null);
   const storedAvatarUrl = typeof userInfo?.avatarUrl === 'string' ? userInfo.avatarUrl.trim() : '';
@@ -143,14 +152,15 @@ export function LoginGate({ children }: LoginGateProps) {
   }, [authed, username]);
 
  useLayoutEffect(() => {
-   let cancelled = false;
-   let epoch = 0;
    let retry: ReturnType<typeof setTimeout> | undefined;
    const refresh = () => {
-     const requestEpoch = ++epoch;
      clearTimeout(retry);
-     void checkAuthStatus().then((result) => {
-       if (cancelled || requestEpoch !== epoch) return;
+     if (signedOutLocally.current) return;
+     authCheck.current?.abort();
+     const controller = new AbortController();
+     authCheck.current = controller;
+     void checkAuthStatus(controller.signal).then((result) => {
+       if (controller.signal.aborted) return;
        if (!result.ok && result.error === 'unavailable') {
          // An outage is not a sign-out. Keep the current surface and retry,
          // including during startup when no authenticated answer exists yet.
@@ -167,12 +177,29 @@ export function LoginGate({ children }: LoginGateProps) {
    const heartbeat = setInterval(refresh, 5 * 60 * 1000);
    refresh();
    return () => {
-     cancelled = true;
+     authCheck.current?.abort();
      clearTimeout(retry);
      clearInterval(heartbeat);
      window.removeEventListener(AUTH_STATUS_REFRESH_EVENT, refresh);
    };
  }, []);
+
+  function signOut() {
+    if (signOutStatus === 'pending') return;
+    // The form can mount immediately. Any stale OA verification must stop
+    // before it can write the previous session back to browser storage.
+    signedOutLocally.current = true;
+    authCheck.current?.abort();
+    clearBrowserAuthSession();
+    setAuthed(false);
+    setUsername(null);
+    setUserInfo(null);
+    setSignOutStatus('pending');
+    void logout().then((ok) => {
+      if (ok) notifyWorkspaceContextRefresh();
+      setSignOutStatus(ok ? null : 'failed');
+    });
+  }
 
   // 获取浏览器指纹
   // useEffect(() => {
@@ -202,6 +229,7 @@ export function LoginGate({ children }: LoginGateProps) {
      userInfo,
      accountAvatarUrl: accountAvatarUrl || storedAvatarUrl || null,
      lanzAccount: lanzAccount?.username.toLowerCase() === username?.toLowerCase() ? lanzAccount : null,
+     signOut,
    }}>
      <div
        className={authed ? undefined : styles.appLocked}
@@ -210,15 +238,27 @@ export function LoginGate({ children }: LoginGateProps) {
      >
         {authed ? children : null}
      </div>
-      {!authed ? <LoginScreen onAuthed={(cb:any) => {
-        cb();
-        window.dispatchEvent(new Event(AUTH_STATUS_REFRESH_EVENT));
-      }} fingerprint={fingerprint} /> : null}
+      {!authed ? (
+        <LoginScreen
+          onAuthed={() => {
+            signedOutLocally.current = false;
+            window.dispatchEvent(new Event(AUTH_STATUS_REFRESH_EVENT));
+          }}
+          signOutStatus={signOutStatus}
+          onRetrySignOut={signOut}
+          fingerprint={fingerprint}
+        />
+      ) : null}
     </AuthContext.Provider>
   );
 }
 
-function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fingerprint: string | null }) {
+function LoginScreen({ onAuthed, signOutStatus, onRetrySignOut, fingerprint }: {
+  onAuthed: () => void;
+  signOutStatus: SignOutStatus;
+  onRetrySignOut: () => void;
+  fingerprint: string | null;
+}) {
   // The login form is a ready surface even though AppInner has not mounted.
   useEffect(() => {
     document.documentElement.setAttribute('data-od-app-mounted', '1');
@@ -247,6 +287,11 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
 
  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pending || signOutStatus === 'pending') return;
+    if (signOutStatus === 'failed') {
+      onRetrySignOut();
+      return;
+    }
     setError(null);
     const name = username.trim();
     if (!name || !password) {
@@ -257,9 +302,8 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
     try {
       const result = await login(name, password, remember);
       if (result.ok) {
-        onAuthed(()=>{
-          setPending(false);
-        });
+        setPending(false);
+        onAuthed();
       } else if (result.error === 'invalid-credentials') {
         setError('用户名或密码错误');
         setPending(false);
@@ -304,34 +348,34 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
       <div className={styles.gridOverlay} aria-hidden />
       <div className={styles.vignette} aria-hidden />
       <motion.div
-        className={styles.card}
+        className="od-login-card"
         variants={cardVariants}
         initial="hidden"
         animate="visible"
       >
         <motion.div
-          className={styles.brand}
+          className="od-login-brand"
           variants={containerVariants}
         >
-          <motion.span className={styles.brandMark} variants={itemVariants} aria-hidden>
-            <span className={styles.brandRing} aria-hidden />
-            <Icon name="lock" size={20} />
+          <motion.span className="od-login-brand-mark" variants={itemVariants} aria-hidden>
+            <span className="od-login-brand-ring" aria-hidden />
+            <img className={styles.brandLogo} src="/logo.svg" width={56} height={56} alt="" />
           </motion.span>
-          <motion.h1 className={styles.title} variants={itemVariants}>Hi Design</motion.h1>
-          <motion.p className={styles.subtitle} variants={itemVariants}>请用OA账号登录</motion.p>
+          <motion.h1 className="od-login-title" variants={itemVariants}>Hi Design</motion.h1>
+          <motion.p className="od-login-subtitle" variants={itemVariants}>请用OA账号登录</motion.p>
           {/* {fingerprint ? <p className={styles.fingerprint}>{fingerprint}</p> : null} */}
         </motion.div>
 
         <motion.form
-          className={styles.form}
+          className="od-login-form"
           onSubmit={handleSubmit}
           noValidate
           variants={containerVariants}
         >
-          <motion.label className={styles.field} variants={itemVariants}>
-            <span className={styles.fieldLabel}>用户名</span>
+          <motion.label className="od-login-field" variants={itemVariants}>
+            <span className="od-login-field-label">用户名</span>
             <input
-              className={styles.input}
+              className="od-login-input"
               type="text"
               value={username}
               onChange={(event) => setUsername(event.target.value)}
@@ -342,11 +386,11 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
             />
           </motion.label>
 
-          <motion.label className={styles.field} variants={itemVariants}>
-            <span className={styles.fieldLabel}>密 码</span>
-            <span className={styles.inputWrap}>
+          <motion.label className="od-login-field" variants={itemVariants}>
+            <span className="od-login-field-label">密 码</span>
+            <span className="od-login-input-wrap">
               <input
-                className={styles.input}
+                className="od-login-input"
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
@@ -355,10 +399,9 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
               />
               <button
                 type="button"
-                className={styles.passwordToggle}
+                className="od-login-icon-button od-login-password-toggle"
                 onClick={() => setShowPassword((value) => !value)}
                 aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                style={{ padding: "0" }}
               >
                 <Icon name={showPassword ? 'eye-off' : 'eye'} size={16} />
               </button>
@@ -374,10 +417,13 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
             <span>记住登录状态</span>
           </motion.label>
 
-          {error ? <motion.p className={styles.error} variants={itemVariants} initial={{ opacity: 0 }} animate={{ opacity: 1 }}>{error}</motion.p> : null}
+          {error ? <motion.p className="od-login-error" variants={itemVariants} initial={{ opacity: 0 }} animate={{ opacity: 1 }}>{error}</motion.p> : null}
+          {signOutStatus === 'failed' ? (
+            <motion.p className="od-login-error" variants={itemVariants} role="alert">退出登录失败，请重试</motion.p>
+          ) : null}
 
-          <motion.button type="submit" className={styles.submit} disabled={pending} variants={itemVariants} whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.98 }}>
-            {pending ? '登录中…' : '登录'}
+          <motion.button type="submit" className="od-login-submit primary" disabled={pending || signOutStatus === 'pending'} variants={itemVariants} whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.98 }}>
+            {signOutStatus === 'pending' ? '正在退出…' : signOutStatus === 'failed' ? '重试退出' : pending ? '登录中…' : '登录'}
           </motion.button>
         </motion.form>
      </motion.div>

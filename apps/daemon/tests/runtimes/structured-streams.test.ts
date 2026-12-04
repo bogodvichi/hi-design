@@ -1020,6 +1020,16 @@ describe('structured agent stream fixtures', () => {
     });
   });
 
+  it('does not duplicate Copilot assistant text when the final message repeats deltas', () => {
+    const events: unknown[] = [];
+    const handler = createCopilotStreamHandler(event => events.push(event));
+    handler.feed([
+      { type: 'assistant.message_delta', data: { messageId: 'msg-1', deltaContent: 'ok' } },
+      { type: 'assistant.message', data: { messageId: 'msg-1', content: 'ok' } },
+    ].map(event => JSON.stringify(event)).join('\n') + '\n');
+    expect(events).toEqual([{ type: 'text_delta', delta: 'ok' }]);
+  });
+
   it('emits TodoWrite tool_use from GitHub Copilot CLI JSON stream', () => {
     const events: unknown[] = [];
     const handler = createCopilotStreamHandler((event: unknown) => events.push(event));

@@ -1,6 +1,4 @@
-import { afterAll, describe, expect, it, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -30,24 +28,39 @@ vi.mock('../../../src/strategies/od-next/task-input-snapshot.js', () => ({
   }),
 }));
 
-const temporaryRoots: string[] = [];
-
-afterAll(() => {
-  for (const root of temporaryRoots) {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+vi.mock('../../../src/git-workspace.js', async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import('../../../src/git-workspace.js')
+  >();
+  return {
+    ...actual,
+    prepareProjectGitWorktree: vi.fn(
+      async (): Promise<PrepareProjectGitWorktreeResult> => ({
+        gitDir: '/mock-task/.git',
+        worktreeRoot: '/mock-task',
+        targetDir: '/mock-task',
+        branch: 'release/1.2',
+        selectedBranch: 'release/1.2',
+        contextCheckoutPath: '/mock-git-context',
+        worktreeCreated: true,
+      }),
+    ),
+  };
 });
+
+import {
+  prepareProjectGitWorktree,
+  type PrepareProjectGitWorktreeResult,
+} from '../../../src/git-workspace.js';
+
+const mockedPrepareProjectGitWorktree = vi.mocked(prepareProjectGitWorktree);
 
 describe('OD Next initial prompt bundle service', () => {
   it('preserves the task worktree context and injects the development contract into the request bundle', async () => {
-    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'od-next-git-hint-'));
-    temporaryRoots.push(dataRoot);
+    const dataRoot = os.tmpdir();
     const projectId = 'project-1';
-    const repositoryUrl = path.join(dataRoot, 'fixture-repository');
+    const repositoryUrl = 'https://gitlab.example.com/team/server.git';
     const branch = 'release/1.2';
-    execFileSync('git', ['init', '-b', branch, repositoryUrl], { windowsHide: true });
-    execFileSync('git', ['-c', 'user.name=Test User', '-c', 'user.email=test@example.com',
-      'commit', '--allow-empty', '-m', 'Fixture'], { cwd: repositoryUrl, windowsHide: true });
     const metadata = {
       kind: 'prototype',
       defaultGitBranch: {
@@ -129,7 +142,8 @@ describe('OD Next initial prompt bundle service', () => {
     const prepared = await service({
       meta: {
         agentId: 'hint-agent',
-        message: 'Use the pinned repository branch.',
+        message: 'Fix the login page on the pinned repository branch.',
+        sessionMode: 'design',
         projectId,
         conversationId: 'conversation-1',
         appliedPluginSnapshotId: 'snapshot-1',
@@ -147,5 +161,25 @@ describe('OD Next initial prompt bundle service', () => {
     expect(prepared.text).not.toContain(JSON.stringify(
       path.join(dataRoot, 'gitlabs', 'e356d5ed-1c14-4bc6-a755-30e090d96ea5'),
     ));
+
+    mockedPrepareProjectGitWorktree.mockClear();
+    const conversational = await service({
+      meta: {
+        agentId: 'hint-agent',
+        message: '你好',
+        sessionMode: 'plan',
+        projectId,
+        conversationId: 'conversation-1',
+        appliedPluginSnapshotId: 'snapshot-1',
+        context: null,
+      },
+      frozenSkillPackage: createEmptyFrozenSkillPackage(),
+      taskInputSnapshot: snapshotDescriptor,
+    });
+
+    expect(mockedPrepareProjectGitWorktree).not.toHaveBeenCalled();
+    expect(conversational.text).toContain('Managed Git binding rule');
+    expect(conversational.text).toContain('This request is conversation-only');
+    expect(conversational.text).not.toContain('Managed Git workspace rule');
   });
 });

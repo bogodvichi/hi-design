@@ -2,7 +2,7 @@ import { test } from 'vitest';
 import {
   AGENT_DEFS, amp, assert, chmodSync, claude, codex, cursorAgent, detectAgents, grokBuild, join, mkdtempSync, rmSync, tmpdir, withEnvSnapshot, withPlatform, writeFileSync,
 } from './helpers/test-helpers.js';
-import { codexNeedsDangerFullAccessSandbox } from '../../src/runtimes/defs/codex.js';
+import { codexNeedsDangerFullAccessSandbox, parseCodexDebugModels } from '../../src/runtimes/defs/codex.js';
 import { isKnownServiceTier } from '../../src/runtimes/models.js';
 import { readLocalAgentProfileDefs } from '../../src/runtimes/registry.js';
 
@@ -408,8 +408,7 @@ test('codex model picker includes current OpenAI choices in priority order', asy
 });
 
 test('codex preserves the live context window and derives service tiers from speed tiers', () => {
-  assert.ok(codex.listModels, 'codex must define live model discovery');
-  const parsed = codex.listModels.parse(JSON.stringify({
+  const parsed = parseCodexDebugModels(JSON.stringify({
     models: [
       {
         slug: 'gpt-5.5',
@@ -434,8 +433,7 @@ test('codex preserves the live context window and derives service tiers from spe
 });
 
 test('codex preserves explicit live service tiers from debug models JSON', () => {
-  assert.ok(codex.listModels, 'codex must define live model discovery');
-  const parsed = codex.listModels.parse(JSON.stringify({
+  const parsed = parseCodexDebugModels(JSON.stringify({
     models: [
       {
         slug: 'gpt-6-codex',
@@ -632,8 +630,7 @@ exit 0
 });
 
 test('codex parses live model catalog from debug models JSON', () => {
-  assert.ok(codex.listModels, 'codex must define live model discovery');
-  const parsed = codex.listModels.parse(JSON.stringify({
+  const parsed = parseCodexDebugModels(JSON.stringify({
     models: [
       {
         slug: 'gpt-6-codex',
@@ -661,8 +658,7 @@ test('codex parses live model catalog from debug models JSON', () => {
 });
 
 test('codex derives service tiers from live speed tiers when service_tiers is absent', () => {
-  assert.ok(codex.listModels, 'codex must define live model discovery');
-  const parsed = codex.listModels.parse(JSON.stringify({
+  const parsed = parseCodexDebugModels(JSON.stringify({
     models: [
       {
         slug: 'gpt-5.5',
@@ -685,8 +681,7 @@ test('codex derives service tiers from live speed tiers when service_tiers is ab
 });
 
 test('codex preserves explicit live service tiers from debug models JSON', () => {
-  assert.ok(codex.listModels, 'codex must define live model discovery');
-  const parsed = codex.listModels.parse(JSON.stringify({
+  const parsed = parseCodexDebugModels(JSON.stringify({
     models: [
       {
         slug: 'gpt-6-codex',
@@ -714,8 +709,7 @@ test('codex preserves explicit live service tiers from debug models JSON', () =>
 });
 
 test('codex preserves service tier labels from bare-array debug models JSON', () => {
-  assert.ok(codex.listModels, 'codex must define live model discovery');
-  const parsed = codex.listModels.parse(JSON.stringify([
+  const parsed = parseCodexDebugModels(JSON.stringify([
     {
       slug: 'gpt-5.5',
       display_name: 'GPT-5.5',

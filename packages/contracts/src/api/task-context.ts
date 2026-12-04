@@ -21,13 +21,23 @@ export type TaskContextPageResult =
   | { operation: 'list'; entries: { path: string; kind: 'file' | 'directory' }[]; nextPage: number | null }
   | { operation: 'read'; path: string; content: string; startLine: number; nextLine: number | null; totalLines: number; sha256: string };
 
+export interface TaskContextProject {
+  framework: 'vue' | 'other' | null;
+  isVue: boolean | null;
+  status: 'pending' | 'confirmed' | 'not-applicable' | 'unresolved';
+  message?: string;
+}
+
 /** Results use request order. Only the top-level binding identifies the source. */
 export type TaskContextBatchItemResult =
   | (TaskContextPageResult & { path: string })
   | { operation: 'error'; code: string; message: string };
 
+/** Git-backed tasks also return the daemon's project framework classification. */
+type TaskContextResponseBase = { project?: TaskContextProject };
+
 export type TaskContextResponse =
-  | { operation: 'release-pack'; context: TaskContextBinding; manifestPath: string; sha256: string }
-  | { operation: 'acquire'; context: TaskContextBinding }
-  | { operation: 'batch'; context: TaskContextBinding; results: TaskContextBatchItemResult[] }
-  | (TaskContextPageResult & { context: TaskContextBinding });
+  | ({ operation: 'release-pack'; context: TaskContextBinding; manifestPath: string; sha256: string } & TaskContextResponseBase)
+  | ({ operation: 'acquire'; context: TaskContextBinding } & TaskContextResponseBase)
+  | ({ operation: 'batch'; context: TaskContextBinding; results: TaskContextBatchItemResult[] } & TaskContextResponseBase)
+  | (TaskContextPageResult & { context: TaskContextBinding } & TaskContextResponseBase);

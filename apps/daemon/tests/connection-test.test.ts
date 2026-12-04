@@ -46,6 +46,7 @@ import { listProviderModels } from '../src/integrations/provider-models.js';
 import { readVelaCredentialRevision } from '../src/integrations/vela.js';
 import { startServer } from '../src/server.js';
 import { getRememberedLiveModels, rememberLiveModels } from '../src/runtimes/models.js';
+import { detectAgent } from '../src/runtimes/detection.js';
 import { amrModelLoadingCache } from '../src/runtimes/amr-model-cache.js';
 import { buildAmrModelCacheKey } from '../src/runtimes/amr-model-probe.js';
 
@@ -86,6 +87,20 @@ function passThroughOrUpstream(handler: (url: string, init?: FetchInit) => Respo
   });
 }
 
+async function writeFakeAgent(dir: string, binName: string, script: string): Promise<string> {
+  if (process.platform === 'win32') {
+    const runner = path.join(dir, `${binName}-test-runner.cjs`);
+    const bin = path.join(dir, `${binName}.cmd`);
+    await fsp.writeFile(runner, script);
+    await fsp.writeFile(bin, `@echo off\r\nnode "${runner}" %*\r\n`);
+    return bin;
+  }
+  const bin = path.join(dir, binName);
+  await fsp.writeFile(bin, `#!/usr/bin/env node\n${script}`);
+  await fsp.chmod(bin, 0o755);
+  return bin;
+}
+
 async function withFakeAgent<T>(
   binName: string,
   script: string,
@@ -94,18 +109,7 @@ async function withFakeAgent<T>(
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-bin-'));
   const oldPath = process.env.PATH;
   try {
-    if (process.platform === 'win32') {
-      const runner = path.join(dir, `${binName}-test-runner.cjs`);
-      await fsp.writeFile(runner, script);
-      await fsp.writeFile(
-        path.join(dir, `${binName}.cmd`),
-        `@echo off\r\nnode "${runner}" %*\r\n`,
-      );
-    } else {
-      const bin = path.join(dir, binName);
-      await fsp.writeFile(bin, `#!/usr/bin/env node\n${script}`);
-      await fsp.chmod(bin, 0o755);
-    }
+    await writeFakeAgent(dir, binName, script);
     process.env.PATH = `${dir}${path.delimiter}${oldPath ?? ''}`;
     return await run();
   } finally {
@@ -3715,12 +3719,11 @@ process.stdin.on('end', () => {
     const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-codex-bin-'));
     const oldPath = process.env.PATH;
     try {
-      const bin = path.join(dir, 'codex-next');
-      await fsp.writeFile(
-        bin,
-        `#!/usr/bin/env node\nconsole.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));\n`,
+      const bin = await writeFakeAgent(
+        dir,
+        'codex-next',
+        `console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));\n`,
       );
-      await fsp.chmod(bin, 0o755);
       process.env.PATH = oldPath ?? '';
 
       const result = await testAgentConnection({
@@ -3788,12 +3791,11 @@ process.stdin.on('end', () => {
       async () => {
         const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-codex-fallback-'));
         try {
-          const bin = path.join(dir, 'codex-bad');
-          await fsp.writeFile(
-            bin,
-            `#!/usr/bin/env node\nconsole.error('macOS blocked this Codex binary');\nprocess.exit(1);\n`,
+          const bin = await writeFakeAgent(
+            dir,
+            'codex-bad',
+            `console.error('The operating system blocked this Codex binary');\nprocess.exit(1);\n`,
           );
-          await fsp.chmod(bin, 0o755);
 
           const result = await testAgentConnection({
             agentId: 'codex',
@@ -3824,16 +3826,17 @@ process.stdin.on('end', () => {
     );
   });
 
-  it('falls back to PATH Codex when a configured shim spawns ENOENT', async () => {
+  it('falls back to PATH Codex when a configured shim has lost its target', async () => {
     await withFakeCodex(
       `console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));\n`,
       async () => {
         const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-codex-stale-shim-'));
         try {
-          const bin = path.join(dir, 'codex-stale-shim');
+          const windows = process.platform === 'win32';
+          const bin = path.join(dir, windows ? 'codex-stale-shim.cmd' : 'codex-stale-shim');
           await fsp.writeFile(
             bin,
-            '#!/definitely/missing/node\nconsole.log("never runs");\n',
+            windows ? '@echo off\r\nexit /b 9009\r\n' : '#!/definitely/missing/node\nconsole.log("never runs");\n',
           );
           await fsp.chmod(bin, 0o755);
 
@@ -4016,7 +4019,6 @@ process.stdin.on('end', () => {
           expect(argv.slice(5)).toEqual([
             '-m',
             'github-copilot/gpt-4o',
-            '--pure',
             '--title',
             'Connection test',
           ]);
@@ -4030,7 +4032,6 @@ process.stdin.on('end', () => {
 
   it('does not reuse another OpenCode binary variant catalog for an OPENCODE_BIN connection test', async () => {
     const markerDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-opencode-variant-scope-'));
-    const bin = path.join(markerDir, 'opencode-other');
     const argvFile = path.join(markerDir, 'argv.json');
     const previousModels = getRememberedLiveModels('opencode');
     rememberLiveModels('opencode', [{
@@ -4039,9 +4040,10 @@ process.stdin.on('end', () => {
       reasoningOptions: [{ id: 'high', label: 'high' }],
     }]);
     try {
-      await fsp.writeFile(
-        bin,
-        `#!/usr/bin/env node
+      const bin = await writeFakeAgent(
+        markerDir,
+        'opencode-other',
+        `
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));
@@ -4049,8 +4051,6 @@ process.stdin.resume();
 process.stdin.on('end', () => console.log(JSON.stringify({ type: 'text', part: { text: 'ok' } })));
 `,
       );
-      await fsp.chmod(bin, 0o755);
-
       const result = await testAgentConnection({
         agentId: 'opencode',
         model: 'openai/gpt-5.6-sol',
@@ -4067,6 +4067,38 @@ process.stdin.on('end', () => console.log(JSON.stringify({ type: 'text', part: {
       rememberLiveModels('opencode', previousModels);
       await fsp.rm(markerDir, { recursive: true, force: true });
     }
+  });
+
+  it('discovers OpenCode 2 models and tests the selected variant with the same config', async () => {
+    await withFakeOpenCode(`
+      const args = process.argv.slice(2);
+      if (process.env.OPENCODE_CONFIG !== 'provider-config.json') process.exit(10);
+      if (args.includes('--version')) return console.log('opencode v2.4.4');
+      if (args[0] === 'models') {
+        if (!args.includes('--standalone') || args.includes('--verbose')) process.exit(11);
+        return console.log('local/audit-model');
+      }
+      if (args.includes('--help')) return console.log('--standalone --auto');
+      if (args[0] !== 'run' || !args.includes('--standalone') || !args.includes('--auto') || args.includes('--dir') ||
+          args.includes('--pure') || args[args.indexOf('-m') + 1] !== 'local/audit-model#high') process.exit(12);
+      let prompt = '';
+      process.stdin.on('data', chunk => { prompt += chunk; });
+      process.stdin.on('end', () => {
+        if (prompt !== 'Reply with only: ok') process.exit(13);
+        console.log(JSON.stringify({ type: 'text', sessionID: 'ses_1', part: { type: 'text', text: 'ok' } }));
+      });
+    `, async () => {
+      const config = { OPENCODE_CONFIG: 'provider-config.json' };
+      await expect(detectAgent(getAgentDef('opencode')!, config)).resolves.toMatchObject({
+        version: 'opencode v2.4.4', modelsSource: 'live', models: expect.arrayContaining([{ id: 'local/audit-model', label: 'local/audit-model' }]),
+      });
+      const response = await realFetch(`${baseUrl}/api/test/connection`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'agent', agentId: 'opencode', model: 'local/audit-model#high', agentCliEnv: { opencode: config } }),
+      });
+      await expect(response.json()).resolves.toMatchObject({ ok: true, model: 'local/audit-model#high', sample: 'ok' });
+    });
   });
 
   it('surfaces OpenCode provider connectivity errors captured before timeout (#4999)', async () => {
@@ -4410,6 +4442,168 @@ process.exit(1);
     );
   });
 
+  it.each([
+    ['qoder', 'qodercli', 'audit-model', 'audit-model', [{ type: 'result', is_error: false, result: 'ok' }]],
+    ['mimo', 'mimo', 'audit/audit-model', 'audit/audit-model', [{ type: 'text', part: { text: 'ok' } }]],
+    ['qwen', 'qwen', 'qwen-auth/openai/audit-model', 'audit-model', [{ type: 'result', subtype: 'success', is_error: false, result: 'ok' }]],
+    ['grok-build', 'grok', 'audit-model', 'audit-model', [{ type: 'available_commands' }, { type: 'text', data: 'ok' }, { type: 'end', stopReason: 'end_turn' }]],
+    ['codebuddy', 'codebuddy', 'audit-model', 'audit-model', [{ type: 'result', subtype: 'success', is_error: false, result: 'ok' }]],
+    ['claude', 'claude', 'audit-model', 'audit-model', [{ type: 'result', subtype: 'success', is_error: false, result: 'ok' }]],
+    ['codex', 'codex', 'audit-model', 'audit-model', [{ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }, { type: 'turn.completed' }]],
+    ['copilot', 'copilot', 'local/audit-model', 'local/audit-model', [{ type: 'session.tools_updated', data: { model: 'local/audit-model' } }, { type: 'assistant.message', data: { messageId: 'message-1', content: 'ok' } }, { type: 'result', success: true }]],
+  ] as const)('tests %s with the selected model and only reports assistant text', async (agentId, bin, model, argument, messages) => {
+    await withFakeAgent(bin, `
+      const args = process.argv.slice(2);
+      if (args[0] === 'login' && args[1] === 'status') {
+        console.log('Logged in using an API key');
+        process.exit(0);
+      }
+      if (args[0] === 'auth' && args[1] === 'status') {
+        console.log(JSON.stringify({ loggedIn: true }));
+        process.exit(0);
+      }
+      if (args[args.indexOf('--model') + 1] !== ${JSON.stringify(argument)}) process.exit(12);
+      if (${JSON.stringify(agentId)} === 'qwen' && args[args.indexOf('--auth-type') + 1] !== 'openai') process.exit(13);
+      for (const message of ${JSON.stringify(messages)}) console.log(JSON.stringify(message));
+      process.stdin.resume();
+    `, async () => {
+      const result = await testAgentConnection({ agentId, model });
+      expect(result).toMatchObject({ ok: true, model, sample: 'ok' });
+    });
+  });
+
+  it('surfaces Qoder account limits without treating a result error as assistant text', async () => {
+    await withFakeAgent('qodercli', `
+      console.log(JSON.stringify({ type: 'result', is_error: true, error_code: '112', error_message: '{"pricingUrl":"https://qoder.com/pricing"}' }));
+      process.stdin.resume();
+    `, async () => {
+      const result = await testAgentConnection({ agentId: 'qoder', model: 'auto' });
+      expect(result).toMatchObject({ ok: false, kind: 'rate_limited' });
+      expect(result.detail).toMatch(/usage limit/);
+    });
+  });
+
+  it.each([
+    ['grok-build', 'grok', [{ type: 'available_commands', tools: ['read_file'] }, { type: 'end', stopReason: 'end_turn' }]],
+    ['copilot', 'copilot', [{ type: 'session.tools_updated', data: { model: 'audit-model' } }, { type: 'result', success: true }]],
+  ] as const)('does not report success on %s metadata and a zero exit code', async (agentId, bin, frames) => {
+    await withFakeAgent(bin, `
+      for (const frame of ${JSON.stringify(frames)}) console.log(JSON.stringify(frame));
+    `, async () => {
+      const result = await testAgentConnection({ agentId, model: 'audit-model' });
+      expect(result).toMatchObject({ ok: false, diagnostics: { exitCode: 0 } });
+      expect(result.detail).toContain('without returning assistant text');
+    });
+  });
+
+  it.each([['kimi', 'kimi'], ['trae-cli', 'traecli']])('rejects a %s connection test when ACP refuses the selected model', async (agentId, bin) => {
+    await withFakeAgent(bin, `
+      const args = process.argv.slice(2);
+      if (args[0] === 'login') process.exit(0);
+      const lines = require('node:readline').createInterface({ input: process.stdin });
+      lines.on('line', line => {
+        const { id, method } = JSON.parse(line);
+        const reply = method === 'initialize' ? { result: { protocolVersion: 1 } } :
+          method === 'session/new' ? { result: { sessionId: 'session-1' } } :
+          method === 'session/set_model' ? { error: { code: -32602, message: 'Model not found' } } :
+          { result: { stopReason: 'end_turn' } };
+        console.log(JSON.stringify({ jsonrpc: '2.0', id, ...reply }));
+      });
+    `, async () => {
+      const result = await testAgentConnection({ agentId, model: 'missing-model' });
+      expect(result).toMatchObject({ ok: false, kind: 'not_found_model' });
+      expect(result.detail).toContain('missing-model');
+    });
+  });
+
+  it('uses the selected TRAE ACP model before sending the prompt', async () => {
+    await withFakeAgent('traecli', `
+      if (process.argv[2] === 'login') process.exit(0);
+      const lines = require('node:readline').createInterface({ input: process.stdin });
+      let selected;
+      lines.on('line', line => {
+        const { id, method, params } = JSON.parse(line);
+        let result;
+        if (method === 'initialize') result = { protocolVersion: 1 };
+        if (method === 'session/new') result = { sessionId: 'session-1' };
+        if (method === 'session/set_model') {
+          selected = params.modelId;
+          result = { models: { currentModelId: selected } };
+        }
+        if (method === 'session/prompt') {
+          if (selected !== 'trae-selected') process.exit(18);
+          console.log(JSON.stringify({
+            jsonrpc: '2.0', method: 'session/update',
+            params: { sessionId: 'session-1', update: {
+              sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' }
+            } }
+          }));
+          result = { stopReason: 'end_turn' };
+        }
+        if (result) console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+      });
+    `, async () => {
+      const result = await testAgentConnection({ agentId: 'trae-cli', model: 'trae-selected' });
+      expect(result).toMatchObject({ ok: true, model: 'trae-selected', sample: 'ok' });
+    });
+  });
+
+  it('discovers configured Claude, Codex, and Copilot models without using hosted credentials', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-cli-model-catalog-'));
+    try {
+      await fsp.writeFile(path.join(dir, 'settings.json'), JSON.stringify({
+        env: { ANTHROPIC_API_KEY: 'fixture-only-key' },
+        modelPicker: { replaceBuiltInOptions: true, options: [{ model: 'gateway/sonnet[1m]', label: 'Gateway Sonnet' }] },
+      }));
+      await fsp.writeFile(path.join(dir, 'config.toml'), [
+        'model = "gateway-model"', 'model_provider = "local"',
+        '[model_providers.local]', 'base_url = "http://127.0.0.1:18472/v1"',
+      ].join('\n'));
+      await fsp.writeFile(path.join(dir, 'providers.json'), JSON.stringify({
+        providers: [{ name: 'local', baseUrl: 'http://127.0.0.1:18472/v1', apiKey: 'fixture-only-key' }],
+        models: [{ id: 'audit-model', provider: 'local', name: 'Local audit model', wireModel: 'wire-only' }],
+      }));
+      for (const [agentId, env, modelId, version] of [
+        ['claude', { CLAUDE_CONFIG_DIR: dir }, 'gateway/sonnet[1m]', '2.1.335 (Claude Code)'],
+        ['codex', { CODEX_HOME: dir }, 'gateway-model', 'codex-cli 0.173.0'],
+        ['copilot', { COPILOT_PROVIDERS_CONFIG: path.join(dir, 'providers.json') }, 'local/audit-model', '1.0.119'],
+      ] as const) {
+        await withFakeAgent(agentId, `
+          if (process.argv.includes('--version')) return console.log(${JSON.stringify(version)});
+          if (process.argv[2] === 'login' || process.argv[2] === 'auth') {
+            console.log('Not logged in');
+            process.exit(1);
+          }
+          if (process.argv.includes('--acp')) {
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+              const { id, method } = JSON.parse(line);
+              const result = method === 'initialize' ? { protocolVersion: 1 } : {
+                sessionId: 'session-1',
+                models: { availableModels: [{ modelId: 'hosted-model', name: 'Hosted model' }] }
+              };
+              console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+            });
+          }
+        `, async () => {
+          const detected = await detectAgent(getAgentDef(agentId)!, env);
+          expect(detected).toMatchObject({
+            version, modelsSource: 'live', ...(agentId !== 'copilot' ? { authStatus: 'ok' } : {}),
+          });
+          expect(detected.models.map(model => model.id)).toContain(modelId);
+          if (agentId === 'copilot') {
+            expect(detected.models).toEqual(expect.arrayContaining([
+              { id: 'hosted-model', label: 'Hosted model (hosted-model)' },
+              { id: modelId, label: 'Local audit model' },
+            ]));
+          }
+          expect(JSON.stringify(detected)).not.toMatch(/fixture-only-key|wire-only/);
+        });
+      }
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('classifies DeepSeek TUI config guidance from stderr as missing auth', async () => {
     await withFakeDeepSeek(
       `
@@ -4427,7 +4621,7 @@ process.exit(0);
         expect(result).toMatchObject({
           ok: false,
           kind: 'agent_auth_required',
-          agentName: 'DeepSeek TUI',
+          agentName: 'CodeWhale',
           detail: expect.stringContaining('~/.deepseek/config.toml'),
         });
         expect(result.detail).toContain('DEEPSEEK_API_KEY');

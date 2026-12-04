@@ -121,7 +121,6 @@ describe('GitBranchPicker', () => {
           isTeamProject
           readOnly
           showGitActions
-          gitWorkspaceReady
           onPull={onPull}
           onOpenCommit={onOpenCommit}
           onPush={onPush}
@@ -173,44 +172,6 @@ describe('GitBranchPicker', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it('shows branch initialization before the workspace exists', async () => {
-    const onPullBranch = vi.fn();
-    const fetchMock = vi.fn(async () => Response.json({
-      code: 0,
-      data: { git_refs: [] },
-    }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    render(
-      <I18nProvider initial="zh-CN">
-        <GitBranchPicker
-          value={{
-            repositoryUrl: 'https://example.com/team/repo.git',
-            branch: 'main',
-          }}
-          teamId="team-1"
-          isTeamProject
-          readOnly
-          showGitActions
-          gitWorkspaceReady={false}
-          onPullBranch={onPullBranch}
-          onChange={vi.fn()}
-        />
-      </I18nProvider>,
-    );
-
-    fireEvent.click(await screen.findByTestId('git-branch-more'));
-
-    expect(screen.getByTestId('git-branch-pull-branch')).toBeTruthy();
-    expect(screen.queryByTestId('git-branch-pull')).toBeNull();
-    expect(screen.queryByTestId('git-branch-commit')).toBeNull();
-    expect(screen.queryByTestId('git-branch-push')).toBeNull();
-    expect(screen.queryByTestId('git-branch-merge-request')).toBeNull();
-
-    fireEvent.click(screen.getByTestId('git-branch-pull-branch'));
-    expect(onPullBranch).toHaveBeenCalledTimes(1);
-  });
-
   it('disables managed actions while a Git prompt is in flight', async () => {
     const fetchMock = vi.fn(async () => Response.json({
       code: 0,
@@ -229,7 +190,6 @@ describe('GitBranchPicker', () => {
           isTeamProject
           readOnly
           showGitActions
-          gitWorkspaceReady
           actionsBusy={busy}
           onChange={vi.fn()}
         />

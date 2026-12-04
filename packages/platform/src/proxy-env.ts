@@ -7,10 +7,9 @@
  * `ALL_PROXY` / `NO_PROXY` / `NODE_USE_ENV_PROXY` environment variables, plus a
  * merge that keeps proxy variables consistent across layered env sources.
  *
- * Pure aside from the single `execFileSync` used to shell out to the platform
- * proxy-config tools; owns no other sibling dependency.
+ * Commands that read the operating system and login shell are the only I/O.
  */
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 
 export type SystemProxyCommandRunner = (command: string, args: string[]) => string;
 
@@ -423,38 +422,53 @@ export function resolveSystemProxyEnv(options: ResolveSystemProxyEnvOptions = {}
   return {};
 }
 
-/**
- * Read exported proxy variables from the user's POSIX login shell. Desktop
- * launchers such as Finder do not source shell startup files, so a proxy that
- * exists only in `.zshrc` would otherwise be absent from packaged sidecars and
- * the CLIs they spawn. Only the five supported proxy keys are returned.
- *
- * This is intentionally a packaged-startup fallback rather than part of
- * `resolveSystemProxyEnv`: callers use the latter for live per-request system
- * proxy refreshes and must not launch an interactive shell for every request.
- */
+function loginShellCommand(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, shell?: string): string {
+  return shell?.trim() || env.SHELL?.trim() || (platform === "darwin" ? "/bin/zsh" : "/bin/sh");
+}
+
+function parseLoginShellProxyEnv(platform: NodeJS.Platform, output: string): NodeJS.ProcessEnv {
+  const parsed: NodeJS.ProcessEnv = {};
+  for (const line of output.split(/\r?\n/)) {
+    const separator = line.indexOf("=");
+    if (separator <= 0) continue;
+    const key = line.slice(0, separator);
+    if (!canonicalProxyEnvKey(key)) continue;
+    parsed[key] = line.slice(separator + 1);
+  }
+  return mergeProxyAwareEnv(platform, parsed);
+}
+
+/** Read only supported proxy variables exported by a POSIX login shell. */
 export function resolveLoginShellProxyEnv(
   options: ResolveLoginShellProxyEnvOptions = {},
 ): NodeJS.ProcessEnv {
   const platform = options.platform ?? process.platform;
   if (platform === "win32") return {};
-  const env = options.env ?? process.env;
-  const shell = options.shell?.trim() || env.SHELL?.trim() ||
-    (platform === "darwin" ? "/bin/zsh" : "/bin/sh");
-  if (!shell) return {};
-
+  const shell = loginShellCommand(platform, options.env ?? process.env, options.shell);
   const runCommand = options.runCommand ?? defaultSystemProxyCommandRunner;
   try {
-    const parsed: NodeJS.ProcessEnv = {};
-    for (const line of runCommand(shell, ["-ilc", "command env"]).split(/\r?\n/)) {
-      const separator = line.indexOf("=");
-      if (separator <= 0) continue;
-      const key = line.slice(0, separator);
-      if (!canonicalProxyEnvKey(key)) continue;
-      parsed[key] = line.slice(separator + 1);
-    }
-    return mergeProxyAwareEnv(platform, parsed);
+    return parseLoginShellProxyEnv(platform, runCommand(shell, ["-ilc", "command env"]));
   } catch {
     return {};
   }
+}
+
+/** Allow desktop startup work to overlap the bounded login-shell probe. */
+export async function resolveLoginShellProxyEnvAsync(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<NodeJS.ProcessEnv> {
+  const platform = process.platform;
+  if (platform === "win32") return {};
+  const shell = loginShellCommand(platform, env);
+  return await new Promise<NodeJS.ProcessEnv>((resolve) => {
+    const child = execFile(shell, ["-ilc", "command env"], {
+      encoding: "utf8",
+      env,
+      timeout: 2_000,
+      windowsHide: true,
+    }, (error, output) => {
+      resolve(error ? {} : parseLoginShellProxyEnv(platform, output));
+    });
+    child.stdin?.end();
+  }).catch(() => ({}));
 }

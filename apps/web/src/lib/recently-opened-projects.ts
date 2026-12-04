@@ -14,6 +14,7 @@
 import type { Project } from '../types';
 import {
   hasProjectCoverOverride,
+  type LocalCoverSource,
   publishProjectCoverDigest,
 } from './project-cover-refresh';
 
@@ -289,8 +290,9 @@ export function clearProjectLocationTarget(projectId: string): void {
 export function updateRecentlyOpenedProjectCover(
   projectId: string,
   coverDigest: string,
+  source: LocalCoverSource = 'save',
 ): void {
-  publishProjectCoverDigest(projectId, coverDigest);
+  publishProjectCoverDigest(projectId, coverDigest, source);
   const entries = read();
   const idx = entries.findIndex((e) => e.id === projectId);
   if (idx < 0) return;
@@ -310,7 +312,7 @@ export function updateRecentlyOpenedProjectCover(
 export function republishRecentlyOpenedProjectCover(projectId: string): void {
   if (hasProjectCoverOverride(projectId)) return;
   const entry = read().find((candidate) => candidate.id === projectId);
-  if (entry?.coverDigest) publishProjectCoverDigest(projectId, entry.coverDigest);
+  if (entry?.coverDigest) publishProjectCoverDigest(projectId, entry.coverDigest, 'local-read');
 }
 
 /** Refresh a saved title without changing the order of recently opened tasks. */

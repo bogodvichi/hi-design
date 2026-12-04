@@ -32,6 +32,23 @@ async function commitBranch(
   await git(['push', 'origin', `${branch}:refs/heads/${branch}`], seedDir);
 }
 
+function persistUserMessage(
+  db: ReturnType<typeof openDatabase>,
+  projectId: string,
+): void {
+  const conversationId = `conversation-${randomUUID()}`;
+  const messageId = `message-${randomUUID()}`;
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO conversations (id, project_id, title, session_mode, created_at, updated_at)
+     VALUES (?, ?, 'Test conversation', 'design', ?, ?)`,
+  ).run(conversationId, projectId, now, now);
+  db.prepare(
+    `INSERT INTO messages (id, conversation_id, role, content, position, created_at)
+     VALUES (?, ?, 'user', 'Start the task', 0, ?)`,
+  ).run(messageId, conversationId, now);
+}
+
 describe('project routes materialize selected git branches', () => {
   let server: import('node:http').Server;
   let baseUrl: string;
@@ -162,7 +179,76 @@ describe('project routes materialize selected git branches', () => {
     expect(existsSync(resolve(projectsRoot, id, '.git'))).toBe(false);
   });
 
-  it('rejects changing a locked default git branch', async () => {
+  it('allows draft projects to change or clear a selected branch', async () => {
+    const id = `git-worktree-draft-flexible-${randomUUID()}`;
+    createdProjects.push(id);
+    const createResponse = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        name: 'Git worktree draft flexible',
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: {
+            repositoryUrl,
+            branch: 'feature/created',
+            gitRefId,
+          },
+        },
+      }),
+    });
+    expect(createResponse.status).toBe(200);
+
+    const patchResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: {
+            repositoryUrl,
+            branch: 'feature/patched',
+            gitRefId,
+          },
+        },
+      }),
+    });
+    expect(patchResponse.status).toBe(200);
+    const patched = (await patchResponse.json()) as {
+      project: {
+        metadata?: {
+          defaultGitBranch?: {
+            branch?: string;
+            worktreeState?: string;
+          };
+        };
+      };
+    };
+    expect(patched.project.metadata?.defaultGitBranch?.branch).toBe('feature/patched');
+    expect(patched.project.metadata?.defaultGitBranch?.worktreeState).toBe('pending');
+
+    const clearResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        metadata: {
+          kind: 'prototype',
+        },
+      }),
+    });
+    expect(clearResponse.status).toBe(200);
+    const cleared = (await clearResponse.json()) as {
+      project: {
+        metadata?: {
+          defaultGitBranch?: unknown;
+        };
+      };
+    };
+    expect(cleared.project.metadata?.defaultGitBranch).toBeUndefined();
+  });
+
+  it('locks the Git binding after the first user message', async () => {
     const id = `git-worktree-locked-${randomUUID()}`;
     createdProjects.push(id);
     const createResponse = await fetch(`${baseUrl}/api/projects`, {
@@ -212,7 +298,29 @@ describe('project routes materialize selected git branches', () => {
     };
     const db = openDatabase(process.cwd(), { dataDir });
     updateProject(db, id, { metadata: activeMetadata });
+    persistUserMessage(db, id);
     expect(getProject(db, id)?.metadata?.defaultGitBranch?.worktreeState).toBe('active');
+
+    const refreshRefResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: {
+            repositoryUrl,
+            branch: 'feature/created',
+            gitRefId: 'updated-git-ref',
+          },
+        },
+      }),
+    });
+    expect(refreshRefResponse.status).toBe(200);
+    expect(getProject(db, id)?.metadata?.defaultGitBranch).toMatchObject({
+      branch: 'feature/created',
+      gitRefId: 'updated-git-ref',
+      worktreeState: 'switching',
+    });
 
     const patchResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -230,7 +338,7 @@ describe('project routes materialize selected git branches', () => {
     });
     expect(patchResponse.status).toBe(400);
     expect((await patchResponse.json()) as { error?: { message?: string } }).toMatchObject({
-      error: { message: 'defaultGitBranch is locked after worktree creation' },
+      error: { message: 'defaultGitBranch is locked after the conversation has started' },
     });
     expect(getProject(db, id)?.metadata?.defaultGitBranch?.branch).toBe('feature/created');
 
@@ -241,9 +349,43 @@ describe('project routes materialize selected git branches', () => {
     });
     expect(clearResponse.status).toBe(400);
     expect((await clearResponse.json()) as { error?: { message?: string } }).toMatchObject({
-      error: { message: 'metadata cannot be cleared while defaultGitBranch is locked' },
+      error: { message: 'metadata cannot be cleared after the conversation has started' },
     });
     expect(getProject(db, id)?.metadata?.defaultGitBranch?.branch).toBe('feature/created');
+  });
+
+  it('rejects binding Git to an unbound project after the conversation starts', async () => {
+    const id = `git-worktree-unbound-locked-${randomUUID()}`;
+    createdProjects.push(id);
+    const createResponse = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, name: 'Unbound locked project' }),
+    });
+    expect(createResponse.status).toBe(200);
+
+    const db = openDatabase(process.cwd(), { dataDir });
+    persistUserMessage(db, id);
+
+    const patchResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: {
+            repositoryUrl,
+            branch: 'feature/created',
+            gitRefId,
+          },
+        },
+      }),
+    });
+    expect(patchResponse.status).toBe(400);
+    expect((await patchResponse.json()) as { error?: { message?: string } }).toMatchObject({
+      error: { message: 'defaultGitBranch is locked after the conversation has started' },
+    });
+    expect(getProject(db, id)?.metadata?.defaultGitBranch).toBeUndefined();
   });
 
   it('copies a managed git task as a plain task without git state', async () => {

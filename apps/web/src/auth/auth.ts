@@ -94,19 +94,20 @@ export function getStoredUserInfo(): any {
  * 异步调用 /api/auth/getUserName 验证服务端登录状态。
  * 如果服务端返回了用户名，说明已登录；否则未登录。
  */
-export async function checkAuthStatus(): Promise<
+export async function checkAuthStatus(signal?: AbortSignal): Promise<
   { ok: true; username: string; userInfo?: any } | { ok: false; error?: 'unavailable' }
 > {
   try {
     const response = await fetch(
       `/api/auth/valid`,
-      { cache: 'no-store' },
+      { cache: 'no-store', signal },
     );
     if (!response.ok) {
       return response.status === 401 ? { ok: false } : { ok: false, error: 'unavailable' };
     }
 
     const data = (await response.json()) as { ok: boolean; username: string; userInfo?: any };
+    if (signal?.aborted) return { ok: false, error: 'unavailable' };
     if (data.ok === false) return { ok: false };
     if (data.ok && typeof data.username === 'string' && data.username.length > 0) {
       // 同步保存 username + userInfo 到 sessionStorage，确保 FileViewer 等组件能获取
@@ -200,11 +201,24 @@ export async function login(username: string, password: string, remember: boolea
   return { ok: true, username: sessionUsername, userInfo: payload?.userInfo };
 }
 
-/** Clear the session from every storage the gate could have written to, and notify the server. */
-export async function logout(): Promise<any> {
+export function clearBrowserAuthSession(): void {
   try {
-    return await fetch('/api/auth/logout', { method: 'POST' });
-  } catch (e) {
-    // 服务端登出失败时仍继续清除本地状态
+    sessionStorage.removeItem(AUTH_SESSION_KEY);
+  } catch {
+    // Storage access can be blocked by the browser.
+  }
+  try {
+    localStorage.removeItem(AUTH_SESSION_KEY);
+  } catch {
+    // The last login username is a form preference and is retained.
+  }
+}
+
+export async function logout(): Promise<boolean> {
+  try {
+    const response = await fetch('/api/auth/logout', { method: 'POST' });
+    return response.ok;
+  } catch {
+    return false;
   }
 }

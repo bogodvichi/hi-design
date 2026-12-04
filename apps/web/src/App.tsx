@@ -1,12 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
 import { useAuth } from './auth/LoginGate';
-import { configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
+import { amrProfileForConfig, configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
+import type { ModelCheckResult } from './state/model-connections';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
 import { applyLanzAccountConfig, scopeLanzAccountConfig } from './state/lanz-account';
 import { reportAgentDetectDiagnostics } from './analytics/agent-detect';
+import { rememberInstalledCliNames } from './utils/visibleAgents';
 import { useAnalytics } from './analytics/provider';
 import {
   trackFileUploadResult,
@@ -85,6 +87,7 @@ import { PrivacyConsentModal } from './components/PrivacyConsentModal';
 import {
   daemonIsLive,
   fetchAppVersionInfo,
+  fetchAgents,
   fetchAgentsStream,
   fetchDesignTemplates,
   invalidateProjectFilesCache,
@@ -121,12 +124,15 @@ import { workspaceProjectHeaders } from './collab/workspace-identity';
 import {
   beginWorkspaceScopedRead,
   currentWorkspaceAccountGeneration,
+  lastResolvedTeamProjects,
   notifyTeamProjectsChanged,
   notifyWorkspaceContextRefresh,
   readCachedBoundProjectWorkspaceContext,
   readWorkspaceDirectoryForCurrentGeneration,
   resolveBoundProjectWorkspaceContext,
   resolveCurrentWorkspaceContextReadWitness,
+  subscribeTeamProjectCatalog,
+  useTeamProjects,
   useWorkspaceBilling,
   useWorkspaceContext,
   workspaceIdentityCacheKey,
@@ -271,7 +277,6 @@ const ProjectView = lazy(() => import('./components/ProjectView').then((module) 
 
 const APP_CONFIG_CHANGED_EVENT = 'open-design:app-config-changed';
 const AMR_AGENT_ID = 'amr';
-const AMR_PROFILE_ENV_KEY = 'OPEN_DESIGN_AMR_PROFILE';
 const AGENT_FOCUS_REFRESH_THROTTLE_MS = 10_000;
 
 /**
@@ -353,10 +358,9 @@ function normalizeSavedComposioConfig(config: AppConfig['composio']): AppConfig[
   return { ...(config ?? {}) };
 }
 
-function amrProfileForConfig(config: AppConfig): string | null {
-  const profile = config.agentCliEnv?.[AMR_AGENT_ID]?.[AMR_PROFILE_ENV_KEY];
-  return typeof profile === 'string' && profile ? profile : null;
-}
+// The workbench unmounts on sign-out. Keep its last catalogue in this page,
+// scoped to the authenticated account and the local CLI profile.
+let lastComposerAgents: { username: string; profile: string | null; agents: AgentInfo[] } | undefined;
 
 function mergeLinkedDirsIntoMetadata(
   metadata: ProjectMetadata | undefined,
@@ -1149,6 +1153,21 @@ function AppInner() {
   const [integrationInitialTab, setIntegrationInitialTab] = useState<IntegrationTab>('mcp');
   const [daemonLive, setDaemonLive] = useState(false);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [restoredComposerAgents, setRestoredComposerAgents] = useState(() => lastComposerAgents);
+  const modelCheckRef = useRef<{
+    promise: Promise<ModelCheckResult | null>;
+    resolve: (result: ModelCheckResult | null) => void;
+  } | null>(null);
+  useLayoutEffect(() => {
+    let resolve!: (result: ModelCheckResult | null) => void;
+    const promise = new Promise<ModelCheckResult | null>((settle) => { resolve = settle; });
+    modelCheckRef.current = { promise, resolve };
+    return () => {
+      modelCheckRef.current = null;
+      resolve(null);
+    };
+  }, []);
+  const waitForModelCheck = useCallback(() => modelCheckRef.current?.promise ?? Promise.resolve(null), []);
   const amrModelsRef = useRef<AmrModelsResponse | null>(null);
   const amrPollGenerationRef = useRef(0);
   const agentStreamRequestSeqRef = useRef(0);
@@ -2306,9 +2325,14 @@ function AppInner() {
           );
         },
       })
+        .catch((error) => {
+          if (cancelled || isAbortError(error) || !isCurrentAgentStreamRequest(agentRequestId)) throw error;
+          return fetchAgents({ throwOnError: true, signal: effectAgentStreamAbort?.signal });
+        })
         .then((list) => {
           if (cancelled || !isCurrentAgentStreamRequest(agentRequestId)) return;
           reportAgentDetectDiagnostics(analytics.track, list);
+          rememberInstalledCliNames(list);
           setAgents(
             mergeAmrModelsIntoAgents(
               orderAgentsByRegistry(list),
@@ -2316,16 +2340,8 @@ function AppInner() {
             ),
           );
         })
-        .catch((err) => {
-          if (
-            cancelled ||
-            isAbortError(err) ||
-            !isCurrentAgentStreamRequest(agentRequestId)
-          ) {
-            return;
-          }
-          setAgents([]);
-        })
+        // Keep the rows already received if both discovery requests fail.
+        .catch(() => {})
         .finally(() => {
           if (cancelled || !isCurrentAgentStreamRequest(agentRequestId)) return;
           setAgentsLoading(false);
@@ -2508,10 +2524,27 @@ function AppInner() {
     workspaceContext,
   ]);
 
+  const agentProfile = amrProfileForConfig(config);
+  const composerModelReady = daemonConfigLoaded && !agentsLoading;
+  const restoredAgents = !composerModelReady && restoredComposerAgents
+    && restoredComposerAgents.username === username
+    && restoredComposerAgents.profile === agentProfile
+    ? restoredComposerAgents.agents
+    : undefined;
   const composerConfig = useMemo(
-    () => daemonConfigLoaded && !agentsLoading ? configWithDefaultCli(config, agents) : config,
-    [config, agents, agentsLoading, daemonConfigLoaded],
+    () => composerModelReady || restoredAgents
+      ? configWithDefaultCli(config, restoredAgents ?? agents)
+      : config,
+    [config, agents, restoredAgents, composerModelReady],
   );
+  useLayoutEffect(() => {
+    if (!composerModelReady) return;
+    modelCheckRef.current?.resolve({ config: composerConfig, agents });
+    setRestoredComposerAgents(undefined);
+    if (username && agents.length > 0) {
+      lastComposerAgents = { username, profile: agentProfile, agents };
+    }
+  }, [agentProfile, agents, composerConfig, composerModelReady, username]);
 
   const refreshProjects = useCallback(async () => {
     const request = beginProjectListRequest(workspaceProjectView);
@@ -2908,7 +2941,7 @@ function AppInner() {
   );
 
   const refreshAgents = useCallback(
-    async (options?: { throwOnError?: boolean; agentCliEnv?: AppConfig['agentCliEnv'] }) => {
+    async (options?: { throwOnError?: boolean; agentCliEnv?: AppConfig['agentCliEnv']; background?: boolean }) => {
       if (options && Object.prototype.hasOwnProperty.call(options, 'agentCliEnv')) {
         const current = latestPersistedConfigRef.current;
         const nextConfig = clearStaleAmrModelChoiceOnProfileChange(current, {
@@ -2922,12 +2955,13 @@ function AppInner() {
         await syncConfigToDaemon(nextConfig);
       }
       const agentRequestId = beginAgentStreamRequest();
-      setAgentsLoading(true);
+      if (!options?.background) setAgentsLoading(true);
       try {
         const next = await fetchAgentsStream({
           signal: agentStreamAbortRef.current?.signal,
           onAgent: (agent) => {
-            if (!isCurrentAgentStreamRequest(agentRequestId)) return;
+            // A focus refresh keeps the last complete catalogue until the new probe finishes.
+            if (options?.background || !isCurrentAgentStreamRequest(agentRequestId)) return;
             setAgents((current) =>
               mergeAmrModelsIntoAgents(
                 upsertAgent(current, agent),
@@ -2939,6 +2973,7 @@ function AppInner() {
         const ordered = orderAgentsByRegistry(next);
         reportAgentDetectDiagnostics(analytics.track, ordered);
         if (isCurrentAgentStreamRequest(agentRequestId)) {
+          rememberInstalledCliNames(ordered);
           setAgents(mergeAmrModelsIntoAgents(ordered, amrModelsRef.current));
           setAgentsLoading(false);
         }
@@ -2947,7 +2982,6 @@ function AppInner() {
         if (!isCurrentAgentStreamRequest(agentRequestId)) return [];
         setAgentsLoading(false);
         if (options?.throwOnError) throw err;
-        setAgents([]);
         return [];
       }
     },
@@ -2957,12 +2991,14 @@ function AppInner() {
   useEffect(() => {
     if (!daemonLive || agentsLoading) return;
 
+    let refreshing = false;
     const refreshIfDue = () => {
-      if (document.visibilityState === 'hidden') return;
+      if (refreshing || document.visibilityState === 'hidden') return;
       const now = Date.now();
       if (now - agentFocusRefreshLastRunRef.current < AGENT_FOCUS_REFRESH_THROTTLE_MS) return;
       agentFocusRefreshLastRunRef.current = now;
-      void refreshAgents();
+      refreshing = true;
+      void refreshAgents({ background: true }).finally(() => { refreshing = false; });
     };
 
     const handleVisibilityChange = () => {
@@ -4040,12 +4076,11 @@ function AppInner() {
         window.dispatchEvent(new CustomEvent(RECENTLY_OPENED_PROJECTS_CHANGED_EVENT));
       }
     });
-    // Best-effort: re-fetch the project so we pick up the latest coverDigest
-    // (team catalog may have a newer one than the in-memory list). Update
-    // localStorage so the Home strip renders the right cover on return.
+    // The local project read supplies the PNG for personal cards. Team cards
+    // use their catalog cover unless the current client just saved a new one.
     void getProject(id, openingContext ?? undefined).then((fresh) => {
-      if (fresh?.coverDigest) {
-        updateRecentlyOpenedProjectCover(id, fresh.coverDigest);
+      if (openingScopeIsCurrent() && fresh?.coverDigest) {
+        updateRecentlyOpenedProjectCover(id, fresh.coverDigest, 'local-read');
       }
     }).catch(() => {});
     return true;
@@ -4967,6 +5002,59 @@ if (fetchedProject) {
     identityScopeKey === null || nextTabScopeAccountId === UNSET_ACCOUNT_BUCKET
       ? null
       : `${nextTabScopeAccountId}::global`;
+  const tabCatalogContext = workspaceResourceReadContext(workspaceContextState);
+  const tabCatalogScopeKey = projectListScopeKey(tabCatalogContext);
+  // An open task retains its bound Workspace while the rail selects another.
+  const activeTabCatalogContext = projectRouteWorkspaceContext.context?.workspaceType === 'team'
+    ? projectRouteWorkspaceContext.context
+    : null;
+  const activeTabCatalogScopeKey = projectListScopeKey(activeTabCatalogContext);
+  const entryAlreadyReadsCatalog = entryKeepAliveMountedRef.current
+    && activeTabCatalogScopeKey === tabCatalogScopeKey;
+  const { projects: activeTabTeamProjects } = useTeamProjects(
+    entryAlreadyReadsCatalog ? null : activeTabCatalogContext,
+  );
+  const activeTabCatalogProject = activeTabTeamProjects.find((project) =>
+    project.projectId === activeProject?.id
+  );
+  const teamProjectTitles = useSyncExternalStore(
+    subscribeTeamProjectCatalog,
+    () => workspaceTabsIdentityScopeKey === null
+      ? null
+      : lastResolvedTeamProjects(tabCatalogContext),
+    () => null,
+  );
+  const tabCatalogProjectsById = useMemo(
+    () => new Map(teamProjectTitles?.map((project) => [project.projectId, project])),
+    [teamProjectTitles],
+  );
+  const resolveProjectDisplayName = (project: Project, context: WorkspaceCollabContext | null) => {
+    if (!context || project.workspaceId !== context.workspaceId) return undefined;
+    const authoritativeName = authoritativeProjectNames[
+      projectViewAuthorizationLifetimeKey(project.id, context)
+    ];
+    if (authoritativeName) return authoritativeName;
+
+    const scopeKey = projectListScopeKey(context);
+    const catalogProject = (
+      project.id === activeProject?.id && scopeKey === activeTabCatalogScopeKey
+        ? activeTabCatalogProject
+        : undefined
+    ) ?? (scopeKey === tabCatalogScopeKey ? tabCatalogProjectsById.get(project.id) : undefined);
+    const catalogName = catalogProject?.name?.trim();
+    const catalogIsNewer = (catalogProject?.updatedAt ?? 0) > project.updatedAt;
+    if (!catalogName || !catalogIsNewer) return undefined;
+
+    // Another client can rename the owner's task while this local
+    // copy lags. An in-flight local rename still owns its preview.
+    const pending = pendingProjectNameProjectionsRef.current.get(
+      JSON.stringify([workspaceAccountGeneration, scopeKey, project.id]),
+    );
+    return pending?.confirmed === false ? undefined : catalogName;
+  };
+  const activeProjectDisplayName = activeProject
+    ? resolveProjectDisplayName(activeProject, activeProjectWorkspaceContext)
+    : undefined;
   const loadWorkspaceTabProjectName = useCallback(async (projectId: string) => {
     const accountGeneration = currentWorkspaceAccountGeneration();
     const result = await bootstrapProjectRoute(projectId, { accountGeneration });
@@ -5461,6 +5549,8 @@ if (fetchedProject) {
       promptTemplates={promptTemplates}
       agents={agents}
       agentsLoading={agentsLoading || !daemonConfigLoaded}
+      restoredAgents={restoredAgents}
+      waitForModelCheck={restoredAgents ? waitForModelCheck : undefined}
       amrLoggedIn={amrLoginStatus?.loggedIn ?? null}
       amrSessionState={amrLoginStatus?.sessionState}
       amrAccountPlan={
@@ -5758,13 +5848,15 @@ if (fetchedProject) {
           onArmAmrAuthRetryContinuation={armAmrAuthRetryContinuation}
           onConsumeAmrAuthRetryContinuation={consumeAmrAuthRetryContinuation}
           onDiscardAmrAuthRetryContinuation={clearAmrAuthRetryContinuation}
-          authoritativeProjectName={activeAuthoritativeProjectName}
+          authoritativeProjectName={activeProjectDisplayName}
           resolveAuthoritativeProjectName={resolveAuthoritativeProjectName}
           routeFileName={route.fileName}
           routeConversationId={route.conversationId ?? null}
           config={composerConfig}
           agents={agents}
           agentsLoading={agentsLoading || !daemonConfigLoaded}
+          restoredAgents={restoredAgents}
+          waitForModelCheck={restoredAgents ? waitForModelCheck : undefined}
          skills={enabledFunctionalSkills}
           onSkillsRefresh={refreshSkills}
          designTemplates={designTemplates}
@@ -5827,6 +5919,7 @@ if (fetchedProject) {
       >
         <WorkspaceTabsBar
           route={route}
+          teamProjectTitles={teamProjectTitles}
           // The ambient list may still be loading (or belong to a different
           // selected Workspace) while a deep-linked project is already open.
           // Supply only that route-owned row to chrome; never insert it into
@@ -5835,14 +5928,9 @@ if (fetchedProject) {
             (activeProject && !projects.some((project) => project.id === activeProject.id)
               ? [...projects, activeProject]
               : projects).map((project) => {
-              const context = project.id === activeProject?.id
-                ? activeProjectWorkspaceContext
-                : workspaceContext;
-              const name = context && project.workspaceId === context.workspaceId
-                ? authoritativeProjectNames[projectViewAuthorizationLifetimeKey(project.id, context)]
-                : undefined;
-              // Local list/snapshot refreshes may lag a verified catalog rename.
-              // Chrome must use the same scoped title authority as ProjectView.
+              const name = project.id === activeProject?.id
+                ? activeProjectDisplayName
+                : resolveProjectDisplayName(project, workspaceContext);
               return name ? { ...project, name } : project;
             })
           }
@@ -5962,10 +6050,11 @@ if (fetchedProject) {
       ) : null}
       {unavailableProjectList?.displayKey === currentProjectDisplayKey && entrySurfaceActive ? (
         <Toast
-          message={t('recentProjects.loadUnavailable')}
+          message={t(projects.length > 0 ? 'recentProjects.updateUnavailable' : 'recentProjects.loadUnavailable')}
           role="alert"
           ttlMs={0}
-          actionLabel={t('recentProjects.retryLoad')}
+          actionLabel={t(projects.length > 0 ? 'recentProjects.retryUpdate' : 'recentProjects.retryLoad')}
+          actionIcon="refresh"
           onAction={() => {
             setUnavailableProjectList(null);
             setProjectListRetry((attempt) => attempt + 1);

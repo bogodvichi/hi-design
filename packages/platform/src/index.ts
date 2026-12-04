@@ -29,6 +29,7 @@ export {
   parseMacosScutilProxyOutput,
   parseWindowsInternetSettingsProxyOutput,
   resolveLoginShellProxyEnv,
+  resolveLoginShellProxyEnvAsync,
   resolveSystemProxyEnv,
 } from "./proxy-env.js";
 

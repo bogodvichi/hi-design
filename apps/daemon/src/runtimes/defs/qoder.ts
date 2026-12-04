@@ -1,12 +1,29 @@
 import path from 'node:path';
 import { DEFAULT_MODEL_OPTION } from './shared.js';
+import { sanitizeCustomModel } from '../models.js';
 import type { RuntimeAgentDef } from '../types.js';
+
+export function parseQoderModels(stdout: string) {
+    const [header, ...lines] = stdout.trim().split(/\r?\n/u);
+    if (header?.trim() !== 'MODEL') return null;
+    const models = new Map([[DEFAULT_MODEL_OPTION.id, DEFAULT_MODEL_OPTION]]);
+    for (const line of lines) {
+      const label = line.trim();
+      const entry = /^(.+) \(([^()]+)\)$/u.exec(label);
+      const id = sanitizeCustomModel(entry?.[2] ?? label);
+      if (id && !models.has(id)) models.set(id, { id, label: entry?.[1] ?? label });
+    }
+    return models.size > 1 ? [...models.values()] : null;
+}
 
 export const qoderAgentDef = {
     id: 'qoder',
     name: 'Qoder CLI',
     bin: 'qodercli',
+    fallbackBins: ['qoder'],
     versionArgs: ['--version'],
+    versionProbeTimeoutMs: 15_000,
+    listModels: { args: ['--list-models'], timeoutMs: 25_000, parse: parseQoderModels },
     fallbackModels: [
       DEFAULT_MODEL_OPTION,
       { id: 'lite', label: 'Lite' },

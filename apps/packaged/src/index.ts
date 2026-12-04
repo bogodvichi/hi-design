@@ -21,7 +21,7 @@ import {
   createSplashWindow,
   setSplashStage,
 } from "@open-design/desktop/main";
-import { readProcessStamp } from "@open-design/platform";
+import { readProcessStamp, resolveLoginShellProxyEnvAsync } from "@open-design/platform";
 import { join } from "node:path";
 import { app, dialog, session } from "electron";
 
@@ -203,10 +203,6 @@ async function main(): Promise<void> {
 
   await ensurePackagedNamespacePaths(paths);
   stabilizePackagedWorkingDirectory(paths);
-  const downloadAttribution = await discoverPackagedDownloadAttribution(paths, console).catch((error: unknown) => {
-    console.warn("[attribution] failed to discover packaged download attribution", error);
-    return null;
-  });
   packagedLogger = createPackagedDesktopLogger(paths);
   attachPackagedDesktopProcessLogging({ logger: packagedLogger, paths, stamp });
   const retireObsoleteInstalledOuter = createObsoleteInstalledOuterRetirement({
@@ -231,6 +227,12 @@ async function main(): Promise<void> {
   // userData/sessionData/logs paths were set via applyPackagedElectronPathOverrides,
   // so changing app.name here only affects the macOS menu bar label.
   app.setName(activeConfig.displayName);
+  applyLaunchEnv(paths.runtimeRoot, stamp);
+  const loginShellProxyEnv = resolveLoginShellProxyEnvAsync();
+  const downloadAttribution = discoverPackagedDownloadAttribution(paths, packagedLogger).catch((error: unknown) => {
+    packagedLogger?.warn("[attribution] failed to discover packaged download attribution", { error });
+    return null;
+  });
   const identity = await writePackagedDesktopIdentity({ paths, stamp });
   await app.whenReady();
 
@@ -242,8 +244,6 @@ async function main(): Promise<void> {
   // creation timestamp so the runtime's minimum-hold timer counts from here —
   // BEFORE the sidecar boot below — rather than re-adding the delay afterwards.
   const splash = createSplashWindow();
-
-  applyLaunchEnv(paths.runtimeRoot, stamp);
 
   const runtime = bootstrapSidecarRuntime(stamp, process.env, {
     app: APP_KEYS.DESKTOP,
@@ -271,6 +271,7 @@ async function main(): Promise<void> {
     // pinned ON from request 0. See `apps/packaged/src/headless-runtime.ts`
     // for the windowless counterpart that passes `false`.
     requireDesktopAuth: true,
+    loginShellProxyEnv,
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
     webSidecarEntry: activeConfig.webSidecarEntry,
     webStandaloneRoot: activeConfig.webStandaloneRoot,
@@ -291,13 +292,14 @@ async function main(): Promise<void> {
       setSplashStage(splash.window, stage);
     },
   });
-  if (sidecars.daemon.url) {
-    void claimPackagedDownloadAttribution({
-      attribution: downloadAttribution,
-      daemonUrl: sidecars.daemon.url,
+  const daemonUrl = sidecars.daemon.url;
+  if (daemonUrl) {
+    void downloadAttribution.then((attribution) => claimPackagedDownloadAttribution({
+      attribution,
+      daemonUrl,
       installerObservationRoot: paths.installerObservationRoot,
       logger: packagedLogger,
-    });
+    }));
   }
   // Sidecars are up; the remaining wait is the hidden main window loading and
   // mounting the web bundle (the runtime re-asserts this stage at its reveal

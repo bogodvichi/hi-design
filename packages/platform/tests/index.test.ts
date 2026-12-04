@@ -16,6 +16,7 @@ import {
   pathContains,
   readProcessStampFromCommand,
   removePathBestEffort,
+  resolveLoginShellProxyEnvAsync,
   resolveSystemProxyEnv,
   wellKnownUserToolchainBins,
   type ProcessStampContract,
@@ -1247,6 +1248,23 @@ describe("wellKnownUserToolchainBins", () => {
       expect(dirs.some((dir) => dir.includes(join("mise", "installs", "node")))).toBe(false);
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("resolveLoginShellProxyEnvAsync", () => {
+  it.skipIf(process.platform === "win32")("reads only proxy exports and tolerates a missing shell", async () => {
+    const root = mkdtempSync(join(tmpdir(), "platform-login-proxy-"));
+    const shell = join(root, "shell");
+    try {
+      writeFileSync(shell, "#!/bin/sh\nprintf '%s\\n' 'https_proxy=http://proxy.example:8080' 'NO_PROXY=.example.test' 'UNRELATED=ignored'\n", { mode: 0o700 });
+      const env = await resolveLoginShellProxyEnvAsync({ SHELL: shell });
+      expect(env.HTTPS_PROXY).toBe("http://proxy.example:8080");
+      expect(env.NO_PROXY).toContain(".example.test");
+      expect(env.UNRELATED).toBeUndefined();
+      await expect(resolveLoginShellProxyEnvAsync({ SHELL: join(root, "missing") })).resolves.toEqual({});
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

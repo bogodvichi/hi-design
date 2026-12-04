@@ -4,12 +4,39 @@ import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { configureOpenCodeCompactionPlugin, openCodeCompactionPlugin } from '../../src/runtimes/opencode-compaction.js';
 
 import { taskProcessPrompt, taskProcessRuntimeFact } from '../../src/runtimes/task-process-context.js';
 
 const checkpointName = '.hidesign-vision-test.md';
+it('publishes live text for ordinary assistant parts only', () => {
+  const hook = openCodeCompactionPlugin().event;
+  const publish = (type: string, properties: Record<string, unknown>) => hook({ event: { type, properties } });
+  const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  try {
+    for (const [id, role, summary] of [['answer', 'assistant', false], ['user', 'user', false], ['summary', 'assistant', true]]) {
+      publish('message.updated', { info: { id, role, summary, sessionID: 'root' } });
+    }
+    for (const [id, messageID, type, synthetic] of [
+      ['text', 'answer', 'text', false], ['reasoning', 'answer', 'reasoning', false],
+      ['user-text', 'user', 'text', false], ['summary-text', 'summary', 'text', false],
+      ['continuation', 'answer', 'text', true],
+    ]) {
+      publish('message.part.updated', { part: { id, messageID, type, synthetic, sessionID: 'root', text: '' } });
+      publish('message.part.delta', { partID: id, messageID, sessionID: 'root', field: 'text', delta: '你好' });
+    }
+    publish('message.part.delta', { partID: 'text', messageID: 'answer', sessionID: 'root', field: 'text', delta: '！' });
+    const frames = write.mock.calls.map(([line]) => JSON.parse(String(line))).filter((event) => event.type === 'od_text_delta');
+    expect(frames).toEqual([
+      { type: 'od_text_delta', sessionID: 'root', part: { id: 'text', messageID: 'answer' }, offset: 0, delta: '你好' },
+      { type: 'od_text_delta', sessionID: 'root', part: { id: 'text', messageID: 'answer' }, offset: 2, delta: '！' },
+    ]);
+  } finally {
+    write.mockRestore();
+  }
+});
+
 it('keeps host protocols after compaction and redirects cross-task reads and detached Vite launches', () => {
   const root = path.resolve('projects');
   const task = path.join(root, 'alarm');

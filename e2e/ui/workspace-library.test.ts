@@ -287,6 +287,23 @@ test('[P1] project library uploads, searches and manages materials across reload
   expect(await dialog.boundingBox()).toEqual(moveDialogBounds);
   const moved = await submitBatch(moveButton, 1);
   expect(moved.find(item => item.id === uploaded!.id)?.parentId).toBe(folder!.id);
+  const updatedToast = page.getByRole('status').filter({ hasText: '资料已更新' });
+  const toastClose = updatedToast.locator('.od-toast-close');
+  const successCloseBackground = 'color(srgb 0.176471 0.643137 0.305882 / 0.14)';
+  await toastClose.hover();
+  await expect(toastClose).toHaveCSS('background-color', successCloseBackground);
+  await page.mouse.down();
+  try {
+    await expect(toastClose).toHaveCSS('background-color', successCloseBackground);
+    const bottomInset = await toastClose.evaluate(button => {
+      const toastBounds = button.closest('.od-toast')!.getBoundingClientRect();
+      return toastBounds.bottom - button.getBoundingClientRect().bottom;
+    });
+    expect(bottomInset, 'The pressed close button should stay inside the toast').toBeGreaterThanOrEqual(0);
+  } finally {
+    await page.mouse.up();
+  }
+  await expect(updatedToast).toBeHidden();
   const reloaded = waitForLibraryResponse('GET', libraryPath, '');
   await page.reload();
   expect((await reloaded).ok()).toBe(true);

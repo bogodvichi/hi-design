@@ -85,6 +85,24 @@ function matchQuotedValue(line: string, key: string): string | null {
   return value.length > 0 ? value : null;
 }
 
+function readRootString(toml: string, key: string): string | null {
+  for (const raw of toml.split(/\r?\n/)) {
+    const line = stripTomlComment(raw).trim();
+    if (line.startsWith('[')) break;
+    const value = matchQuotedValue(line, key);
+    if (value) return value;
+  }
+  return null;
+}
+
+export async function readCodexConfiguredModel(env: NodeJS.ProcessEnv): Promise<string | null> {
+  try {
+    return readRootString(await readFile(resolveCodexConfigPath(env), 'utf8'), 'model');
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolve the `env_key` of the currently-selected Codex provider from a
  * config.toml string, or null when there is no custom provider / env_key.
@@ -104,28 +122,18 @@ function matchQuotedValue(line: string, key: string): string | null {
  * this module's regex-scoped handling of config.toml (the daemon ships no TOML
  * parser); it reads only the two fields it needs.
  */
-export function extractCodexProviderEnvKey(toml: string): string | null {
-  const lines = String(toml || '').split(/\r?\n/);
-
+function readSelectedCodexProvider(toml: string): string[] {
   // The selected provider is a root-table key, which in TOML must appear before
   // the first `[table]` header.
-  let provider: string | null = null;
-  for (const raw of lines) {
-    const line = stripTomlComment(raw).trim();
-    if (line.startsWith('[')) break;
-    const value = matchQuotedValue(line, 'model_provider');
-    if (value) {
-      provider = value;
-      break;
-    }
-  }
-  if (!provider) return null;
+  const provider = readRootString(toml, 'model_provider');
+  if (!provider) return [];
 
   // Walk the `[model_providers.<provider>]` table and return its `env_key`.
   const headerRe =
     /^\[\s*model_providers\.\s*(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_.-]+))\s*\]$/;
   let inSelectedTable = false;
-  for (const raw of lines) {
+  const lines: string[] = [];
+  for (const raw of toml.split(/\r?\n/)) {
     const line = stripTomlComment(raw).trim();
     if (line.startsWith('[')) {
       const match = headerRe.exec(line);
@@ -133,26 +141,29 @@ export function extractCodexProviderEnvKey(toml: string): string | null {
       inSelectedTable = name === provider;
       continue;
     }
-    if (!inSelectedTable) continue;
-    const value = matchQuotedValue(line, 'env_key');
-    if (value) return value;
+    if (inSelectedTable) lines.push(line);
+  }
+  return lines;
+}
+
+export function extractCodexProviderEnvKey(toml: string): string | null {
+  for (const line of readSelectedCodexProvider(toml)) {
+    const key = matchQuotedValue(line, 'env_key');
+    if (key) return key;
   }
   return null;
 }
 
-/**
- * Read the selected Codex provider's `env_key` from the on-disk config.toml
- * (honoring CODEX_HOME). Returns null when the file is absent/unreadable or
- * declares no custom provider env_key.
- */
-export async function readCodexProviderEnvKey(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<string | null> {
+export async function hasCodexCustomProviderAuth(env: NodeJS.ProcessEnv): Promise<boolean> {
   try {
     const toml = await readFile(resolveCodexConfigPath(env), 'utf8');
-    return extractCodexProviderEnvKey(toml);
+    const provider = readSelectedCodexProvider(toml);
+    if (provider.some(line => /^requires_openai_auth\s*=\s*true\s*$/u.test(line))) return false;
+    const envKey = extractCodexProviderEnvKey(toml);
+    return Boolean((envKey && env[envKey]?.trim()) ||
+      provider.some(line => matchQuotedValue(line, 'base_url')));
   } catch {
-    return null;
+    return false;
   }
 }
 

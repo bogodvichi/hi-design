@@ -6,6 +6,11 @@ import {
   updateProject,
   type SqliteDb,
 } from '../db.js';
+import {
+  readVueRepositoryCache,
+  writeVueRepositoryCache,
+  type VueRepositoryCacheInput,
+} from './vue-repository-cache.js';
 
 export const VUE_ARTIFACT_SCAN_MAX_ENTRIES = 20_000;
 export const VUE_ARTIFACT_SCAN_TIMEOUT_MS = 1_500;
@@ -80,6 +85,9 @@ export interface InspectProjectVueArtifactsInput {
   projectId: string;
   projectRoot: string;
   contextRoot?: string;
+  repositoryUrl?: string;
+  branch?: string;
+  dataDir?: string;
   gitBacked?: boolean;
   force?: boolean;
   maxEntries?: number;
@@ -227,7 +235,7 @@ async function scanRoot(
   const queue = [{ absolute: root, relative: '' }];
   let hasVueEvidence = false;
 
-  while (queue.length > 0 && !budgetExhausted(budget)) {
+  while (queue.length > 0 && !budgetExhausted(budget) && !hasVueEvidence) {
     const current = queue.shift();
     if (!current) break;
     let entries;
@@ -272,16 +280,19 @@ async function scanRoot(
         continue;
       }
       if (!entry.isFile()) continue;
-      if (lowerName.endsWith('.vue') || CONFIG_FILE_NAMES.has(lowerName)) {
+      if (CONFIG_FILE_NAMES.has(lowerName)) {
         hasVueEvidence = true;
-        continue;
+        break;
       }
       if (lowerName !== 'package.json') continue;
 
       try {
         const text = await withinBudget(readFile(absolute, 'utf8'), budget);
         const packageJson = JSON.parse(text) as unknown;
-        if (packageHasVueDependency(packageJson)) hasVueEvidence = true;
+        if (packageHasVueDependency(packageJson)) {
+          hasVueEvidence = true;
+          break;
+        }
       } catch (error) {
         budget.errors.push(
           `${relative}: ${
@@ -290,11 +301,15 @@ async function scanRoot(
         );
       }
     }
+
+    if (hasVueEvidence) break;
   }
 
   return {
     hasVueEvidence,
-    scanComplete: !budget.timedOut && !budget.exhausted && budget.errors.length === 0,
+    scanComplete: !budget.timedOut
+      && !budget.exhausted
+      && budget.errors.length === 0,
   };
 }
 
@@ -355,7 +370,10 @@ export async function detectVueArtifactOutput(
   );
 }
 
-function detectionFromCompleteMetadata(metadata: unknown): VueArtifactDetection {
+export function completeVueArtifactDetectionFromMetadata(
+  metadata: unknown,
+): VueArtifactDetection | null {
+  if (!isVueArtifactCheckComplete(metadata)) return null;
   const framework = frameworkOf(metadata);
   return {
     framework,
@@ -371,21 +389,48 @@ export async function inspectProjectVueArtifacts(
   if (!existing) throw new Error(`Project ${input.projectId} not found`);
   const wasComplete = isVueArtifactCheckComplete(existing.metadata);
   if (wasComplete && input.force !== true) {
+    if (input.repositoryUrl && input.branch && input.dataDir) {
+      await writeVueRepositoryCache(
+        {
+          dataDir: input.dataDir,
+          repositoryUrl: input.repositoryUrl,
+          branch: input.branch,
+        },
+        completeVueArtifactDetectionFromMetadata(existing.metadata)!,
+      ).catch(() => undefined);
+    }
     return {
       project: existing,
-      detection: detectionFromCompleteMetadata(existing.metadata),
+      detection: completeVueArtifactDetectionFromMetadata(existing.metadata)!,
       inspected: false,
       wasComplete: true,
     };
   }
 
-  const detection = await detectVueArtifactOutput({
-    projectRoot: input.projectRoot,
-    ...(input.contextRoot ? { contextRoot: input.contextRoot } : {}),
-    ...(input.gitBacked ? { requireContextRoot: true } : {}),
-    ...(input.maxEntries === undefined ? {} : { maxEntries: input.maxEntries }),
-    ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
-  });
+  let repositoryCache: VueRepositoryCacheInput | null = null;
+  if (input.repositoryUrl && input.branch && input.dataDir) {
+    repositoryCache = {
+      dataDir: input.dataDir,
+      repositoryUrl: input.repositoryUrl,
+      branch: input.branch,
+    };
+  }
+
+  let detection: VueArtifactDetection | null = null;
+  let source = 'daemon';
+  if (repositoryCache && input.force !== true) {
+    detection = await readVueRepositoryCache(repositoryCache);
+    if (detection) source = 'repository-cache';
+  }
+  if (!detection) {
+    detection = await detectVueArtifactOutput({
+      projectRoot: input.projectRoot,
+      ...(input.contextRoot ? { contextRoot: input.contextRoot } : {}),
+      ...(input.gitBacked ? { requireContextRoot: true } : {}),
+      ...(input.maxEntries === undefined ? {} : { maxEntries: input.maxEntries }),
+      ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+    });
+  }
 
   const latest = getProject(input.db, input.projectId);
   if (!latest) throw new Error(`Project ${input.projectId} not found`);
@@ -401,7 +446,7 @@ export async function inspectProjectVueArtifacts(
   nextMetadata.vueArtifactCheck = {
     status: detection.status,
     checkedAt: Date.now(),
-    source: 'daemon',
+    source,
     ...(detection.message ? { message: detection.message } : {}),
   };
 
@@ -409,6 +454,13 @@ export async function inspectProjectVueArtifacts(
     metadata: nextMetadata,
   });
   if (!project) throw new Error(`Project ${input.projectId} not found`);
+  if (
+    repositoryCache
+    && detection.framework
+    && (detection.status === 'confirmed' || detection.status === 'not-applicable')
+  ) {
+    await writeVueRepositoryCache(repositoryCache, detection).catch(() => undefined);
+  }
   return {
     project,
     detection,

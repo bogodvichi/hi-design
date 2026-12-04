@@ -13,6 +13,7 @@ const capabilities: DshProfileCapabilities = {
   session_resume: true,
   session_cancel: true,
   structured_events: true,
+  model_profiles: true,
 };
 
 const args = process.argv.slice(2);

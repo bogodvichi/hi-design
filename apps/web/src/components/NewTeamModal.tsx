@@ -191,6 +191,7 @@ function NewTeamModalBody({
 
   const description = descriptions[activeTab];
   const members = membersByTab[activeTab];
+  const memberListLabel = t(isMutation ? 'newTeam.mutationMembersLabel' : 'newTeam.inviteLabel');
   const isIrdmsSelected = activeTab === 'irdms' && irdmsProject != null;
   const owner = buildOwnerIdentity(getStoredUsername() ?? '', getStoredUserInfo());
   const projectName = activeTab === 'irdms'
@@ -689,9 +690,10 @@ function NewTeamModalBody({
 
             <div data-dialog-field="" className={styles.field}>
               <span className={styles.label}>
-                {`${t('newTeam.inviteLabel')} (${members.length})`}
+                {memberListLabel} ({members.length})
               </span>
               <PersonPicker
+                ariaLabel={memberListLabel}
                 selected={members}
                 onChange={(nextMembers) => {
                   setMembersByTab((current) => ({
@@ -723,9 +725,7 @@ function NewTeamModalBody({
           </div>
 
           <div data-dialog-part="footer" className={styles.foot}>
-            <span className={styles.ownerHint}>
-              {isMutation ? t('newTeam.mutationMembersHint') : t('newTeam.ownerHint')}
-            </span>
+            {!isMutation ? <span className={styles.ownerHint}>{t('newTeam.ownerHint')}</span> : null}
             <div data-dialog-part="actions" className={styles.actions}>
               <button type="button" className={styles.cancel} onClick={onClose} disabled={submitting}>
                 {t('newTeam.cancel')}

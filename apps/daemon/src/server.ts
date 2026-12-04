@@ -69,6 +69,7 @@ import {
   composeSystemPrompt,
   detectDeckIntentSignal,
   detectMediaIntentSignal,
+  detectProjectGitWorkspaceIntent,
   detectPlatformIntentSignal,
   extractUserAuthoredSignalText,
   renderConnectedExternalMcpDirective,
@@ -115,7 +116,6 @@ import {
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
   projectGitRunnerPath,
-  removeProjectGitWorktree,
 } from './git-workspace.js';
 import {
   buildBrowserUseRunState,
@@ -367,6 +367,7 @@ import {
 } from './memory.js';
 import { runAutoExtractionCleanup } from './memory-cleanup.js';
 import { attachAcpSession, attachDshProfileSession, attachPiRpcSession } from './agent-protocol/index.js';
+import { prepareDshWindowsWorkspace } from './agent-protocol/dsh-profile/windows-workspace.js';
 import { stageAmrImagePaths } from './media/amr-image-staging.js';
 import { ingestRoutineConnectorEvolution } from './automation-routine-evolution.js';
 import { createClaudeStreamHandler } from './runtimes/claude-stream.js';
@@ -605,7 +606,6 @@ import {
   createBatchArchiveStream,
   createProjectFolder,
   decodeMultipartFilename,
-  activatePendingProjectGitWorktree,
   deleteProjectFile,
   assertSandboxProjectRootAvailable,
   deleteProjectFolder,
@@ -637,11 +637,9 @@ import {
   reconcileHtmlArtifactManifest,
 } from './projects.js';
 import {
+  completeVueArtifactDetectionFromMetadata,
   inspectProjectVueArtifacts,
 } from './projects/vue-artifact.js';
-import {
-  settlePulledProjectGitWorktree,
-} from './git-workspace.js';
 import { validateArtifactManifestInput } from './artifacts/manifest.js';
 import {
   appendMessageStatusEvent,
@@ -3467,7 +3465,11 @@ export async function startServer({
     identity: () => workspaceAccountIdentity(),
   });
   const teamResourcePollBackoff = createTeamResourcePollBackoff();
-  const publishMembershipKeys = new Map<string, { memberId: string; authority: string }>();
+  const publishMembershipKeys = new Map<string, {
+    memberId: string;
+    authority: string;
+    activeTeamMember: boolean;
+  }>();
   let publishDirectoryIdentity = '';
   let invalidatePublishAuthority = () => {};
   const workspaceDirectoryAuthority = createWorkspaceDirectoryAuthorityBroker({
@@ -3545,6 +3547,8 @@ export async function startServer({
       workspaceExactAuthorityCache.observe(identity, result.items);
       const nextKeys = new Map(result.items.map((item) => [item.workspaceId, {
         memberId: item.workspaceMemberId,
+        activeTeamMember: item.workspaceType === 'team'
+          && item.memberStatus === 'active' && item.lifecycleState === 'active',
         authority: JSON.stringify([
           item.workspaceMemberId, item.workspaceType, item.role, item.memberStatus, item.lifecycleState,
         ]),
@@ -3981,6 +3985,7 @@ export async function startServer({
      ? { teamProjectCatalog: (hdwTeamProjectCatalog ?? velaCliTeamProjectCatalog)! }
      : {}),
    hdwClient: hdwCloudClient,
+   ownerContentVersions: teamResourceVersions,
    onPublished: ({ projectId, principal }) => {
       persistWorkspaceProjectSyncState(projectId, principal?.teamId, 'synced');
     },
@@ -4713,11 +4718,81 @@ export async function startServer({
   });
   invalidatePresenceReadCache = presenceRoutes.invalidatePresence;
   markPresenceReadCacheStale = presenceRoutes.markPresenceStale;
-  // Author-side publish TRIGGER (C spec §D1): watch the projects THIS daemon's
-  // member owns + has shared, and coalesce every file edit into a debounced
-  // publish. The read-only gate (team-shared AND owner === me) means a member's
-  // pulled copy is never watched, so an inbound pull can't loop into a publish and
-  // a member can't publish edits to someone else's project.
+  // Owner copies are writable on every device. Only a managed task with a
+  // plain publication tree can apply a published snapshot directly.
+  const canReconcileOwnerFiles = (projectId: string) => {
+    const project = getProject(db, projectId);
+    const metadata = project?.metadata;
+    return shouldUseHdwHttpResourceTransport() && Boolean(hdwCloudClient && project)
+      && !projectIsUnmaterializedSharedPlaceholder(projectId)
+      && !hasGitWorktreeMetadata(metadata)
+      && !isConfirmedVueProjectMetadata(metadata)
+      && !metadata?.baseDir
+      && metadata?.applicationPreviewVersion !== 1
+      && !metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime');
+  };
+  const ownerContentChecks = new Map<string, {
+    checkedAt: number;
+    inFlight: boolean;
+    checkAgain: boolean;
+  }>();
+  const reconcileOwnerContent = (
+    projectId: string,
+    principal: ResourceHubPrincipal,
+    fromEvent = false,
+  ): void => {
+    const account = workspaceAccountIdentity();
+    const canApply = () => {
+      const binding = getWorkspaceProjectByProjectId(db, projectId);
+      const member = publishMembershipKeys.get(principal.teamId);
+      return workspaceAccountIdentity() === account
+        && publishDirectoryIdentity === account
+        && member?.activeTeamMember === true
+        && member.memberId === principal.memberId
+        && !revokedTeamProjectMirrors.has(projectId)
+        && binding?.workspaceId === principal.teamId
+        && binding.visibility === 'team'
+        && binding.resourceState === 'active'
+        && binding.cloudTombstonedAt === null
+        && canReconcileOwnerFiles(projectId)
+        && collab.projectSyncState(projectId, principal) === 'synced';
+    };
+    if (!canApply()) return;
+    const checkKey = JSON.stringify([account, principal.teamId, principal.memberId, projectId]);
+    const existing = ownerContentChecks.get(checkKey);
+    if (existing?.inFlight) {
+      if (fromEvent) existing.checkAgain = true;
+      return;
+    }
+    if (!fromEvent && existing && Date.now() - existing.checkedAt < 10_000) return;
+    const check = { checkedAt: Date.now(), inFlight: true, checkAgain: false };
+    ownerContentChecks.set(checkKey, check);
+    const metadata = getProject(db, projectId)?.metadata ?? null;
+    void collab.pullOwned(projectId, principal, metadata, canApply)
+      .then(async result => {
+        if (!result) return;
+        if (result.filesChanged) {
+          emitProjectEvent(projectId, { type: 'file-changed', path: '', kind: 'change' });
+        }
+        const scope = {
+          workspaceId: principal.teamId,
+          resourceTeamId: principal.teamId,
+          viewerMemberId: principal.memberId,
+          ownerMemberId: principal.memberId,
+        };
+        const resourceKey = teamProjectContentResourceId(projectId, scope);
+        if (Number(teamResourceVersions.get(scope.workspaceId, 'project-content', resourceKey)) < result.version) {
+          await teamResourceVersions.set(scope.workspaceId, 'project-content', resourceKey, String(result.version));
+        }
+      })
+      .catch(error => console.warn('[od] owner project content sync failed:', error))
+      .finally(() => {
+        check.inFlight = false;
+        if (check.checkAgain && workspaceAccountIdentity() === account) {
+          reconcileOwnerContent(projectId, principal, true);
+        }
+      });
+  };
   const collabPublishWatcher = createCollabPublishWatcher({
     identityKey: (projectId) => {
       const workspaceId = findTeamWorkspaceIdForProject(db, projectId)?.trim() ?? '';
@@ -4725,6 +4800,17 @@ export async function startServer({
     },
     notifyChanged: (projectId, principal) =>
       collab.scheduler.notifyChanged(projectId, 'file-change', principal),
+    onWatchStarted: (projectId, principal) => {
+      if (principal && canReconcileOwnerFiles(projectId)
+        && getWorkspaceProject(db, principal.teamId, projectId)?.syncState === 'synced') {
+        if (collab.projectSyncState(projectId, principal) === 'local_only') {
+          collab.rememberTeamShare(projectId, principal, 'synced');
+        }
+        reconcileOwnerContent(projectId, principal);
+        return;
+      }
+      collab.scheduler.notifyChanged(projectId, 'file-change', principal);
+    },
     listProjectIds: () => listProjects(db).map((project: { id: string }) => project.id),
     shouldPublish: async (projectId) => {
       if (projectIsUnmaterializedSharedPlaceholder(projectId)) return false;
@@ -5025,6 +5111,7 @@ export async function startServer({
     verifyWorkspaceRequest: verifiedWorkspaceContextForRequest,
     verifyWorkspaceReadRequest: verifiedWorkspaceReadContextForRequest,
     verifyWorkspaceScope: verifiedTeamMirrorScope,
+    reconcileOwnerContent,
     readContentTransferState: (projectId, scope) =>
       projectContentTransferStates.read({ projectId, ...scope }),
     beginContentTransfer: (projectId, scope, version) =>
@@ -5088,29 +5175,6 @@ export async function startServer({
         transferMetadata ?? undefined,
       );
       return resolveProjectPullTransferDir(projectRoot, transferMetadata);
-    },
-    settlePulledProjectGitWorktree: async (projectId) => {
-      const project = getProject(db, projectId);
-      if (!project || !hasGitWorktreeMetadata(project.metadata)) return;
-      // A pull must rebuild `.git` even while a fresh branch selection is
-      // still pending. Persist the activated state only after preparation
-      // succeeds so a failed attachment keeps the pull marked failed.
-      const settledMetadata = activatePendingProjectGitWorktree(
-        project.metadata,
-      );
-      await settlePulledProjectGitWorktree({
-        metadata: settledMetadata,
-        projectId,
-        projectsRoot: PROJECTS_DIR,
-        dataDir: RUNTIME_DATA_DIR,
-      });
-      if (settledMetadata !== project.metadata) {
-        // Activation is part of the pull sync, not a user content change.
-        updateProject(db, projectId, {
-          metadata: settledMetadata,
-          updatedAt: SYNC_KEEPS_UPDATED_AT,
-        });
-      }
     },
     readMaterializedVersion: (projectId, scope) => {
       const authorized = getTeamProjectMaterialization(
@@ -6229,14 +6293,18 @@ export async function startServer({
           break;
         }
         case 'project-content-changed': {
-          // A teammate published a new version. Pull it daemon-side NOW so
-          // the local mirror stays fresh even with no tab open; after the
-          // pull lands, the existing post-pull signals (`file-changed` +
-          // `project-metadata-changed`) reach any open view over the same
-          // SSE path a web-triggered pull uses. All ownership/binding guards
-          // live in collab/proactive-content-pull.ts — an owner daemon
-          // receiving its own publish echo never pulls over its working
-          // tree, and failures degrade silently to the web's status polling.
+          // Read-only mirrors use the proactive pull. An exact owner copy
+          // uses the independent working-tree check before accepting bytes.
+          if (event.projectId && canReconcileOwnerFiles(event.projectId)) {
+            const projectId = event.projectId;
+            const member = publishMembershipKeys.get(eventWorkspaceId);
+            if (member) {
+              reconcileOwnerContent(projectId, {
+                teamId: eventWorkspaceId, memberId: member.memberId,
+                role: 'member', lifecycleState: 'active', workspaceType: 'team',
+              }, true);
+            }
+          }
           if (sharedProjectPullProfiling) {
             const profileReceivedAtMs = Date.now();
             emitSharedProjectPullTiming({
@@ -9146,6 +9214,47 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     validation: validationDeps,
     authorizeProjectRequest,
+    inspectProjectVueAfterWorktreeInit: async (projectId) => {
+      const project = getProject(db, projectId);
+      if (!project || !usesProjectGitWorktree(project.metadata)) return;
+      if (completeVueArtifactDetectionFromMetadata(project.metadata)) return;
+      const projectRoot = await ensureProject(
+        PROJECTS_DIR,
+        projectId,
+        project.metadata,
+      );
+      const preparedGitWorktree = await prepareProjectGitWorktree({
+        metadata: project.metadata,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+        preferLocalReference: true,
+      });
+      await inspectProjectVueArtifacts({
+        db,
+        projectId,
+        projectRoot,
+        ...(preparedGitWorktree?.contextCheckoutPath
+          ? { contextRoot: preparedGitWorktree.contextCheckoutPath }
+          : {}),
+        ...(project.metadata?.defaultGitBranch?.repositoryUrl
+          && project.metadata?.defaultGitBranch?.branch
+          ? {
+              repositoryUrl: project.metadata.defaultGitBranch.repositoryUrl,
+              branch: project.metadata.defaultGitBranch.branch,
+              dataDir: RUNTIME_DATA_DIR,
+            }
+          : {}),
+        gitBacked: true,
+      });
+    },
+    notifyProjectMetadataChanged: (projectId) => {
+      emitProjectEvent(projectId, {
+        type: 'project-metadata-changed',
+        projectId,
+        at: Date.now(),
+      });
+    },
     syncProjectAfterWorktreeInit: async (projectId, req) => {
       // Only the first successful worktree activation reaches this seam. Verify
       // the caller's explicit workspace again before publishing: the request's
@@ -11377,6 +11486,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       sessionMode === 'chat' || sessionMode === 'design' || sessionMode === 'plan'
         ? normalizeConversationSessionMode(sessionMode)
         : normalizeConversationSessionMode(conversationSession?.sessionMode);
+    const projectGitWorkspaceIntent = titleGeneration !== true && (
+      chatBody.developmentAction === 'preview'
+      || chatBody.developmentAction === 'build'
+      || detectProjectGitWorkspaceIntent(
+        extractUserAuthoredSignalText(message),
+        extractUserAuthoredSignalText(currentPrompt),
+      )
+    );
     const def = getAgentDef(agentId);
     if (!def)
       return failRun(
@@ -11454,6 +11571,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     }
     if (run.cancelRequested || design.runs.isTerminal(run.status)) return;
     const runId = run.id;
+    let projectGitWorktreeInitializedForRun = false;
 
     // Auto-memory hook. Pulls explicit "remember:" / "我是 X" / "I prefer Y"
     // markers out of the just-arrived user message and writes them as MD
@@ -11493,7 +11611,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         }
         chatMeta = chatProject?.metadata ?? null;
         if (
-          chatMeta?.defaultGitBranch
+          projectGitWorkspaceIntent
+          && chatMeta?.defaultGitBranch
           && (chatMeta.defaultGitBranch.worktreeState === 'pending'
             || chatMeta.defaultGitBranch.worktreeState === 'switching')
         ) {
@@ -11502,28 +11621,19 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               projectId,
               chatMeta,
             );
-            if (activatedMetadata) chatMeta = activatedMetadata;
+            if (activatedMetadata) {
+              chatMeta = activatedMetadata;
+              projectGitWorktreeInitializedForRun = true;
+            }
           } catch (error) {
             console.error(
               `[project-git-worktree] activation failed for ${projectId}`,
               error,
             );
             if (chatMeta?.defaultGitBranch?.worktreeState === 'pending') {
-              try {
-                dbDeleteProject(db, projectId);
-                await removeProjectGitWorktree({
-                  metadata: chatMeta,
-                  projectId,
-                  projectsRoot: PROJECTS_DIR,
-                  dataDir: RUNTIME_DATA_DIR,
-                }).catch(() => {});
-                await removeProjectDir(PROJECTS_DIR, projectId).catch(() => {});
-              } catch (rollbackError) {
-                console.error(
-                  `[project-git-worktree] rollback failed for ${projectId}`,
-                  rollbackError,
-                );
-              }
+              // Keep the task, conversation, and any persisted messages.
+              // Worktree activation is retryable and must not roll back the
+              // already-created task.
             }
             throw new Error(
               `Git workspace activation failed: ${
@@ -11552,6 +11662,19 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         cwd = null;
       }
       if (cwd) {
+        if (
+          process.platform === 'win32'
+          && def.id === 'deepseek-harness'
+          && !chatMeta?.baseDir
+          && cwd === path.join(PROJECTS_DIR, projectId)
+        ) {
+          // Harness owns the sandbox policy. This only prepares the daemon-owned
+          // directory for its Windows workspace-write backend.
+          await prepareDshWindowsWorkspace(cwd).catch((error: unknown) => {
+            console.warn('[deepseek-harness] Could not prepare the task directory ACL:',
+              error instanceof Error ? error.message : String(error));
+          });
+        }
         try {
           existingProjectFiles = await listFiles(PROJECTS_DIR, projectId, { metadata: chatMeta });
         } catch {
@@ -11653,7 +11776,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? getProject(db, projectId)
         : null;
     let projectGitContextCheckoutPath: string | null = null;
-    if (projectRecord && usesProjectGitWorktree(projectRecord.metadata)) {
+    if (
+      projectRecord
+      && projectGitWorkspaceIntent
+      && usesProjectGitWorktree(projectRecord.metadata)
+    ) {
       const preparedGitWorktree = await lifecycle.measurePreparation('gitPreparationDurationMs', () => prepareProjectGitWorktree({
         preferLocalReference: true,
         metadata: projectRecord.metadata,
@@ -11662,12 +11789,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         dataDir: RUNTIME_DATA_DIR,
       }));
       projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
+      projectGitWorktreeInitializedForRun ||= preparedGitWorktree?.worktreeCreated === true;
     }
     projectRecord = projectRecord
       ? getProject(db, projectRecord.id) ?? projectRecord
       : null;
     const inspectProjectVue = async (force = false) => {
-      if (!projectRecord) return;
+      // Non-Git task directories are the publication root directly; they do
+      // not need a Vue classification and must not trigger a recursive scan.
+      if (!projectRecord || !usesProjectGitWorktree(projectRecord.metadata)) return;
+      if (!force && completeVueArtifactDetectionFromMetadata(projectRecord.metadata)) return;
       try {
         const inspected = await inspectProjectVueArtifacts({
           db,
@@ -11680,7 +11811,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           ...(projectGitContextCheckoutPath
             ? { contextRoot: projectGitContextCheckoutPath }
             : {}),
-          gitBacked: usesProjectGitWorktree(projectRecord.metadata),
+          ...(projectRecord.metadata?.defaultGitBranch?.repositoryUrl
+            && projectRecord.metadata?.defaultGitBranch?.branch
+            ? {
+                repositoryUrl: projectRecord.metadata.defaultGitBranch.repositoryUrl,
+                branch: projectRecord.metadata.defaultGitBranch.branch,
+                dataDir: RUNTIME_DATA_DIR,
+              }
+            : {}),
+          gitBacked: true,
           force,
         });
         projectRecord = inspected.project;
@@ -11692,13 +11831,23 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         );
       }
     };
-    await inspectProjectVue();
+    if (projectGitWorkspaceIntent && projectGitWorktreeInitializedForRun) {
+      await inspectProjectVue();
+      if (projectRecord) {
+        emitProjectEvent(projectRecord.id, {
+          type: 'project-metadata-changed',
+          projectId: projectRecord.id,
+          at: Date.now(),
+        });
+      }
+    }
     const projectGitWorktreeHint = projectRecord
       ? renderProjectGitWorktreeHint(
           projectRecord.metadata,
           projectRecord.id,
           projectGitContextCheckoutPath,
           projectGitRunnerPath(RUNTIME_DATA_DIR, projectRecord.id),
+          projectGitWorkspaceIntent,
         )
       : '';
     const effectiveRunSkillId = resolveSkillId(
@@ -12412,7 +12561,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           );
         }
       }
-      await inspectProjectVue(true);
       try {
         resolveRunArtifactOutcomeBeforeFinish();
       } catch (error) {
@@ -12490,7 +12638,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       typeof requestedRuntimeModel === 'string'
         ? isKnownModel(def, requestedRuntimeModel, requestedLiveModelScope)
           ? requestedRuntimeModel
-          : sanitizeCustomModel(requestedRuntimeModel)
+          : sanitizeCustomModel(requestedRuntimeModel, def.id)
         : configuredModel,
       process.env,
       requestedLiveModelScope,
@@ -14244,7 +14392,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         args = [];
       } else {
         traceCodexResumeStart('before_runtime_capabilities');
-        await ensureDetectedRuntimeCapabilities(def.id, configuredAgentEnv);
+        const capabilities = await ensureDetectedRuntimeCapabilities(def.id, configuredAgentEnv);
         traceCodexResumeStart('after_runtime_capabilities');
         args = def.buildArgs(
           composed,
@@ -14253,6 +14401,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           agentOptions,
           {
             cwd: effectiveCwd,
+            ...(capabilities ? { capabilities } : {}),
             codexModelCatalogPath,
             hasPriorAssistantTurn,
             agentLogFilePath,
@@ -16140,6 +16289,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         prompt: composed,
         cwd: effectiveCwd,
         model: safeModel,
+        requireSelectedModel: def.id === 'kimi' || def.id === 'trae-cli',
         imagePaths: def.supportsImagePaths ? acpPromptImagePaths : [],
         resourcePaths: odNextTaskInputSnapshot?.attachmentPaths ?? [],
         mcpServers,

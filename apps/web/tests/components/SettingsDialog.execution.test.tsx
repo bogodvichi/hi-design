@@ -641,6 +641,34 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps a single curated install list and preserves installed compatibility adapters', () => {
+    const agents = [
+      { id: 'grok-build', name: 'Grok Build', available: false },
+      { id: 'aider', name: 'Aider', available: false },
+      { id: 'cursor-agent', name: 'Cursor Agent', available: true },
+      { id: 'deepseek', name: 'CodeWhale', available: false },
+      { id: 'copilot', name: 'GitHub Copilot CLI', available: false },
+      { id: 'trae-cli', name: 'Trae CLI', available: false },
+      { id: 'kimi', name: 'Kimi CLI', available: false },
+    ].map((agent) => ({ ...agent, bin: agent.id, version: null, models: [] }));
+    renderSettingsDialog({ mode: 'daemon' }, { agents });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Local CLI/i }));
+    const summary = screen.getByText('Available CLIs (4)').closest('summary')!;
+    expect(summary.parentElement).not.toHaveAttribute('open');
+    fireEvent.click(summary);
+    const cards = within(summary.parentElement!).getAllByRole('group', { hidden: true });
+    expect(cards.map((card) => card.getAttribute('data-testid'))).toEqual([
+      'settings-agent-card-kimi',
+      'settings-agent-card-trae-cli',
+      'settings-agent-card-copilot',
+      'settings-agent-card-grok-build',
+    ]);
+    expect(screen.getByTestId('settings-agent-configure-cursor-agent')).toBeVisible();
+    expect(screen.queryByTestId('settings-agent-card-aider')).toBeNull();
+    expect(screen.queryByTestId('settings-agent-card-deepseek')).toBeNull();
+  });
+
   it('lets users configure an installed CLI while preserving the new-chat default', async () => {
     const installed = availableAgents[0]!;
     const unavailable: AgentInfo = {
@@ -1038,6 +1066,76 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
         agentCliEnv: {},
       });
     });
+  });
+
+  it('saves a provider-qualified model from the Harness catalog', async () => {
+    const id = 'deepseek-harness';
+    const { onPersist } = renderSettingsDialog({ mode: 'daemon', agentId: id }, {
+      agents: [{ ...availableAgents[0]!, id, name: 'DeepSeek Harness', bin: 'dsh',
+        modelsSource: 'live', supportsCustomModel: false,
+        models: [{ id: 'default', label: 'Default' }, { id: 'gateway/one', label: 'One · Gateway' }] }],
+    });
+    fireEvent.click(screen.getByTestId(`settings-agent-configure-${id}`));
+    expect(screen.getByRole('combobox', { name: en['settings.dshModelProfile'] })).toHaveTextContent('web');
+    fireEvent.click(screen.getByRole('combobox', { name: en['settings.modelPicker'] }));
+    fireEvent.click(screen.getByRole('option', { name: 'One · Gateway' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForPersist(onPersist, expect.objectContaining({
+      agentModels: { [id]: { model: 'gateway/one' } },
+    }), {});
+  });
+
+  it('refreshes the Harness catalog with the newly saved profile', async () => {
+    const id = 'deepseek-harness';
+    const onRefreshAgents = vi.fn(async () => []);
+    const { onPersist } = renderSettingsDialog({
+      mode: 'daemon', agentId: id, agentModels: { [id]: { model: 'gateway/one', reasoning: 'high' } },
+    }, {
+      agents: [{ ...availableAgents[0]!, id, name: 'DeepSeek Harness', bin: 'dsh' }], onRefreshAgents,
+    });
+    fireEvent.click(screen.getByTestId(`settings-agent-configure-${id}`));
+    fireEvent.click(screen.getByRole('combobox', { name: en['settings.dshModelProfile'] }));
+    fireEvent.click(screen.getByRole('option', { name: 'desktop' }));
+    expect(screen.queryByRole('combobox', { name: en['settings.modelPicker'] })).toBeNull();
+    expect(onPersist).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const agentCliEnv = { [id]: { OD_DSH_MODEL_PROFILE: 'desktop' } };
+    await waitForPersist(onPersist, expect.objectContaining({
+      agentCliEnv, agentModels: { [id]: { model: 'default' } },
+    }), {});
+    await waitFor(() => expect(onRefreshAgents).toHaveBeenCalledWith({ throwOnError: true, agentCliEnv }));
+  });
+
+  it.each([
+    ['qwen', 'Qwen Code', 'qwen-auth/openai/audit-model', 'QWEN_HOME', '~/.qwen-team', en['settings.cliConfigurationDirectory'], en['settings.cliSetupQwen']],
+    ['opencode', 'OpenCode', 'local/audit-model#high', 'OPENCODE_CONFIG', 'provider-config.json', `${en['settings.cliConfigurationFile']} (OPENCODE_CONFIG)`, en['settings.cliSetupOpenCode']],
+    ['copilot', 'GitHub Copilot CLI', 'local/audit-model', 'COPILOT_PROVIDERS_CONFIG', 'providers.json', `${en['settings.cliConfigurationFile']} (COPILOT_PROVIDERS_CONFIG)`, en['settings.cliSetupCopilot']],
+  ] as const)('tests and saves the chosen %s model with the same CLI configuration', async (agentId, name, model, key, value, field, hint) => {
+    const env = { [agentId]: { [key]: value } };
+    const { onPersist } = renderSettingsDialog({ mode: 'daemon', agentId }, {
+      agents: [{ ...availableAgents[0]!, id: agentId, name, bin: agentId,
+        modelsSource: 'live', models: [{ id: 'default', label: 'Default' }, { id: model, label: 'Audit Model' }] }],
+    });
+    vi.mocked(fetch).mockImplementation(async (request) => new Response(JSON.stringify(
+      String(request).endsWith('/api/test/connection')
+        ? { ok: true, kind: 'success', sample: 'ok', model, latencyMs: 50 }
+        : { enabled: true, memories: [], extraction: null, connectionModels: {} },
+    )));
+    fireEvent.click(screen.getByTestId(`settings-agent-configure-${agentId}`));
+    expect(screen.getByText(hint)).toBeVisible();
+    fireEvent.click(screen.getByRole('combobox', { name: en['settings.modelPicker'] }));
+    fireEvent.click(screen.getByRole('option', { name: 'Audit Model' }));
+    fireEvent.click(screen.getByText(en['settings.cliEnvTitle']));
+    fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    fireEvent.click(screen.getByTestId(`settings-agent-test-${agentId}`));
+    await waitFor(() => {
+      const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/api/test/connection'));
+      expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ agentId, model, agentCliEnv: env });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForPersist(onPersist, expect.objectContaining({
+      agentModels: { [agentId]: { model } }, agentCliEnv: env,
+    }), {});
   });
 
   it('saves CLI env overrides only with the card Save button', async () => {

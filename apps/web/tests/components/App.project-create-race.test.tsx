@@ -52,6 +52,7 @@ import {
 import {
   WORKSPACE_CONTEXT_REFRESH_EVENT,
   notifyWorkspaceContextRefresh,
+  notifyTeamProjectsChanged,
   resetTeamProjectsCache,
   resetWorkspaceContextCache,
   currentWorkspaceAccountGeneration,
@@ -1166,6 +1167,9 @@ describe('App project creation routing', () => {
           error: {
             code: 'UPSTREAM_UNAVAILABLE',
             message: 'move denied',
+            details: {
+              movedProject: { id: createdId },
+            },
           },
         }, { status: 503 });
       }
@@ -2605,6 +2609,56 @@ describe('App project creation routing', () => {
         'ws-source:wm-source',
       );
     });
+  });
+
+  it('refreshes both active task titles from its team catalog while another Workspace is selected', async () => {
+    const ambient = workspaceContext('ws-personal', 'wm-personal');
+    const source = workspaceContext('ws-source', 'wm-source');
+    const project = {
+      ...existingProject,
+      id: 'project-source',
+      name: 'Renamed in source collection',
+      workspaceId: source.workspaceId,
+    };
+    let catalog = {
+      projectId: project.id,
+      ownerMemberId: source.workspaceMemberId,
+      name: project.name,
+      updatedAt: project.updatedAt,
+    };
+    mockedListProjects.mockResolvedValue([]);
+    mockedGetProject.mockResolvedValue(project);
+    const fetchCatalog = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://d.local').pathname;
+      if (pathname.endsWith('/workspace/directory')) {
+        return Response.json(workspaceDirectoryFixture([ambient, source]));
+      }
+      if (pathname.endsWith('/workspace/context')) {
+        return Response.json(workspaceContextPayload(ambient.workspaceId, ambient.workspaceMemberId));
+      }
+      if (pathname.endsWith('/workspace/projects/team')) {
+        const workspaceId = new Headers(init?.headers).get('x-od-workspace-id');
+        return Response.json({ projects: workspaceId === source.workspaceId ? [catalog] : [] });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchCatalog);
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open project from source collection' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('project-route-workspace-context')).toHaveTextContent('ws-source:wm-source');
+      expect(screen.getByTestId('workspace-tab-name-project-source')).toHaveTextContent(project.name);
+    });
+
+    catalog = { ...catalog, name: 'Renamed on another client', updatedAt: project.updatedAt + 1 };
+    act(() => notifyTeamProjectsChanged({ kind: 'metadata', projectId: project.id }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-tab-name-project-source')).toHaveTextContent(catalog.name);
+      expect(screen.getByTestId('project-authoritative-title')).toHaveTextContent(catalog.name);
+    });
+    expect(mockedListProjects).toHaveBeenCalledWith(expect.objectContaining({ workspaceContext: ambient }));
   });
 
   it('renames a collection project with its source Workspace when it is absent from the ambient list', async () => {

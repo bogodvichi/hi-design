@@ -476,6 +476,31 @@ describe('prepareProjectGitWorktree', () => {
     expect(await currentBranch(worktreeRoot)).toBe('master');
   });
 
+  it('keeps existing task process storage when activating a worktree', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir);
+    const projectId = 'git-workspace-process-storage';
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    const processRoot = path.join(worktreeRoot, '.od-process', 'run-1');
+    await mkdir(processRoot, { recursive: true });
+    await writeFile(path.join(processRoot, 'command.json'), '{}\n', 'utf8');
+
+    const result = await prepareProjectGitWorktree({
+      metadata: branchMetadata('main', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+      preferLocalReference: true,
+    });
+
+    expect(result?.worktreeRoot).toBe(worktreeRoot);
+    expect((await stat(path.join(processRoot, 'command.json'))).isFile()).toBe(true);
+    expect(await git(['check-ignore', '.od-process/run-1/command.json'], worktreeRoot))
+      .toBe('.od-process/run-1/command.json');
+  });
+
   it('settles cloud-pulled content on the linked branch without a task branch', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
@@ -809,6 +834,42 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('git clean, git reset --hard');
     expect(hint).toContain('assets');
     expect(hint).toContain('daemon-owned Git metadata in .git');
+  });
+
+  it('keeps conversation-only Git guidance mode-independent', () => {
+    const hint = renderProjectGitWorktreeHint(
+      branchMetadata('feature/chat'),
+      'git-workspace-chat',
+      path.join('data-root', 'context'),
+      path.join('data-root', 'runners', 'git-workspace-chat'),
+      false,
+    );
+
+    expect(hint).toContain('Managed Git binding rule');
+    expect(hint).toContain('This request is conversation-only');
+    expect(hint).toContain('do not initialize or use a Git worktree');
+    expect(hint).toContain('do not run Vue inspection');
+    expect(hint).not.toContain('Managed Git workspace rule');
+    expect(hint).not.toContain('git push origin');
+    expect(hint).not.toContain('read-only reference checkout');
+    expect(hint).not.toContain('runners/git-workspace-chat');
+  });
+
+  it('renders workspace guidance when a chat request needs repository work', () => {
+    const hint = renderProjectGitWorktreeHint(
+      branchMetadata('feature/chat-work'),
+      'git-workspace-chat-work',
+      path.join('data-root', 'context'),
+      path.join('data-root', 'runners', 'git-workspace-chat-work'),
+      true,
+    );
+
+    expect(hint).toContain('Managed Git workspace rule');
+    expect(hint).toContain('git push origin HEAD:refs/heads/feature/chat-work');
+    expect(hint).toContain('read-only reference checkout');
+    expect(hint).toContain('runners/git-workspace-chat-work');
+    expect(hint).toContain('Judge the user\'s actual intent before repository work');
+    expect(hint).toContain('An explicit Git operation');
   });
 
   it('describes how to prepare the task service runner directory', () => {

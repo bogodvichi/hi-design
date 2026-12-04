@@ -156,19 +156,14 @@ it('retries only failed items after a partial batch move', async () => {
   await waitFor(() => expect(moved).toEqual(['a', 'b', 'b']));
 });
 
-it.each([false, true])('retries only folder placement in Personal after a committed transfer (bulk=%s)', async (bulk) => {
+it.each([false, true])('keeps a failed move on its source workspace (bulk=%s)', async (bulk) => {
   const requests: string[] = [];
-  workspaceMocks.resolveBound.mockResolvedValue({ ...source, workspaceId: 'target', workspaceMemberId: 'personal-member', isDefaultTeam: true });
   const onProjectUnshared = vi.fn();
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.endsWith('/move')) {
       requests.push(url);
-      if (requests.length === 1) return Response.json({ error: { code: 'UPSTREAM_UNAVAILABLE', details: { movedProject: {
-        id: 'project', workspaceId: 'target', visibility: 'personal', createdByWorkspaceMemberId: 'personal-member',
-      } } } }, { status: 503 });
-      expect(new Headers(init?.headers).get('x-od-workspace-member-id')).toBe('personal-member');
-      return Response.json({ project: { id: 'project', workspaceId: 'target', visibility: 'personal' } });
+      return Response.json({ error: { code: 'UPSTREAM_UNAVAILABLE' } }, { status: 503 });
     }
     return Response.json({ items: [], members: [], files: [] });
   }));
@@ -178,7 +173,7 @@ it.each([false, true])('retries only folder placement in Personal after a commit
     space: 'team', homeWorkspaceId: 'source', currentWorkspaceId: 'source', workspaceContextOverride: source,
     onOpen: vi.fn(), onProjectUnshared,
   };
-  const view = render(<RecentProjectsStrip {...props} />);
+  render(<RecentProjectsStrip {...props} />);
   if (bulk) {
     fireEvent.click(screen.getByRole('button', { name: 'recentProjects.multiSelect' }));
     fireEvent.click(screen.getByRole('button', { name: 'Project' }));
@@ -188,11 +183,10 @@ it.each([false, true])('retries only folder placement in Personal after a commit
     fireEvent.click(screen.getByRole('menuitem', { name: 'recentProjects.moveTo' }));
   }
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'choose destination' })); });
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(requests).toEqual(['/api/workspaces/source/projects/project/move']);
+  expect(workspaceMocks.resolveBound).not.toHaveBeenCalled();
   expect(onProjectUnshared).not.toHaveBeenCalled();
-  view.rerender(<RecentProjectsStrip {...props} projects={[]} />);
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'choose destination' })); });
-  expect(requests).toEqual(['/api/workspaces/source/projects/project/move', '/api/workspaces/target/projects/project/move']);
-  expect(onProjectUnshared).toHaveBeenCalledWith('project');
 });
 
 describe.each(['team', 'drafts'] as const)('%s collection project moves', (space) => {
