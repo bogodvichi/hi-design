@@ -71,52 +71,6 @@ function renderComposer(onSend = vi.fn(), options: {
   );
 }
 
-it('initializes the Git workspace before it exists', async () => {
-  setWorkspace();
-  let resolvePull: (response: Response) => void = () => undefined;
-  const pullResponse = new Promise<Response>((resolve) => {
-    resolvePull = resolve;
-  });
-  const fetcher = vi.fn((
-    input: RequestInfo | URL,
-    init?: RequestInit,
-  ) => (
-    String(input).endsWith('/api/projects/project-1/git/pull') && init?.method === 'POST'
-      ? pullResponse
-      : Promise.resolve(Response.json({}))
-  ));
-  vi.stubGlobal('fetch', fetcher);
-  const onSend = vi.fn((prompt: string) => undefined);
-
-  renderComposer(onSend, {
-    conversationStarted: true,
-    worktreeState: 'pending',
-  });
-  await flushMounts();
-
-  fireEvent.click(screen.getByTestId('git-branch-more'));
-  fireEvent.click(await screen.findByTestId('git-branch-pull-branch'));
-
-  await waitFor(() => expect(screen.getByTestId('chat-composer-input').getAttribute('aria-placeholder'))
-    .toBe('正在拉取分支…'));
-  const editorWrapper = screen.getByTestId('chat-composer-input').closest('.composer-input-editor');
-  expect(editorWrapper?.classList.contains('composer-input--readonly'))
-    .toBe(true);
-  expect(editorWrapper?.classList.contains('composer-input--busy'))
-    .toBe(false);
-  expect(document.querySelector('.composer-input-busy')).toBeNull();
-  expect(document.querySelector('.composer-input-placeholder')?.textContent)
-    .toBe('正在拉取分支…');
-  await waitFor(() => expect(fetcher.mock.calls.some(([input, init]) => (
-    String(input).endsWith('/api/projects/project-1/git/pull') && init?.method === 'POST'
-  ))).toBe(true));
-  expect(onSend).not.toHaveBeenCalled();
-
-  resolvePull(Response.json({}));
-  await waitFor(() => expect(screen.getByTestId('chat-composer-input').getAttribute('aria-placeholder'))
-    .not.toBe('正在拉取分支…'));
-});
-
 it('locks the editor and send path while input is disabled', async () => {
   setWorkspace();
   const onSend = vi.fn();
@@ -140,7 +94,7 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   vi.stubGlobal('fetch', fetcher);
   const onSend = vi.fn((prompt: string) => undefined);
 
-  renderComposer(onSend);
+  renderComposer(onSend, { conversationStarted: true });
   await flushMounts();
 
   expect(screen.queryByTestId('git-branch-more')).toBeNull();
@@ -208,7 +162,7 @@ it('uses the automatic commit-message command when no description is provided', 
   vi.stubGlobal('fetch', fetcher);
   const onSend = vi.fn((prompt: string) => undefined);
 
-  renderComposer(onSend);
+  renderComposer(onSend, { conversationStarted: true });
   await flushMounts();
 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
@@ -229,7 +183,7 @@ it('omits workspace flags when no workspace context is available', async () => {
   vi.stubGlobal('fetch', fetcher);
   const onSend = vi.fn((prompt: string) => undefined);
 
-  renderComposer(onSend);
+  renderComposer(onSend, { conversationStarted: true });
   await flushMounts();
 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));

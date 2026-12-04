@@ -2034,6 +2034,11 @@ export function reconcileProjectDetail(
   return authoritativeName ? { ...detail, name: authoritativeName } : detail;
 }
 
+function isConfirmedVueProject(project: Project): boolean {
+  return project.metadata?.framework === 'vue'
+    && project.metadata.vueArtifactCheck?.status === 'confirmed';
+}
+
 const recentTaskWorkspaces = new Map<string, {
   files: ProjectFile[];
   tabs: OpenTabsState;
@@ -4634,6 +4639,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             reconciled.name === current.name
             && reconciled.skillId === current.skillId
             && reconciled.designSystemId === current.designSystemId
+            && isConfirmedVueProject(reconciled) === isConfirmedVueProject(current)
           ) {
             return;
           }
@@ -12067,23 +12073,39 @@ const coalescedCoverRefresh = useCoalescedCallback(
               designFilesControl={designFilesCollapsed ? designFilesToggle : null}
               backLabel={t('project.backToProjects')}
               composerFooterAccessory={executionControls}
-              composerWorkingDirRowAccessory={activeConversationId ? <DeveloperToolsMenu
-                key={`${project.id}:${activeConversationId}:${projectRunAuthorityKey}`}
-                taskId={project.id} conversationId={activeConversationId}
-                refreshKey={JSON.stringify([committedFilesRefreshKey, project.metadata?.defaultGitBranch])}
-                workspaceContext={projectRunWorkspaceContext}
-                disabled={projectMutationReadOnly}
-                aiDisabled={currentConversationSendDisabled}
-                streaming={currentConversationControlStreaming}
-                onPrompt={(prompt, developmentAction) => { setWorkspaceFocused(false); return handleComposerSend(prompt, [], [], { developmentAction }); }}
-                onOpenPreview={requestOpenDevelopmentPreview}
-                onOpenBuild={async file => {
-                  await refreshProjectFiles({ fresh: true });
-                  setCollapsedDesignFilesProjectId(null);
-                  requestOpenFile(file);
-                }}
-                onError={message => setProjectActionsToast({ message, details: null, tone: 'error', scope: 'chat-pane' })}
-              /> : null}
+              composerWorkingDirRowAccessory={
+                activeConversationId && isConfirmedVueProject(currentProject) ? (
+                  <DeveloperToolsMenu
+                    key={`${project.id}:${activeConversationId}:${projectRunAuthorityKey}`}
+                    taskId={project.id}
+                    conversationId={activeConversationId}
+                    refreshKey={JSON.stringify([
+                      committedFilesRefreshKey,
+                      project.metadata?.defaultGitBranch,
+                    ])}
+                    workspaceContext={projectRunWorkspaceContext}
+                    disabled={projectMutationReadOnly}
+                    aiDisabled={currentConversationSendDisabled}
+                    streaming={currentConversationControlStreaming}
+                    onPrompt={(prompt, developmentAction) => {
+                      setWorkspaceFocused(false);
+                      return handleComposerSend(prompt, [], [], { developmentAction });
+                    }}
+                    onOpenPreview={requestOpenDevelopmentPreview}
+                    onOpenBuild={async file => {
+                      await refreshProjectFiles({ fresh: true });
+                      setCollapsedDesignFilesProjectId(null);
+                      requestOpenFile(file);
+                    }}
+                    onError={message => setProjectActionsToast({
+                      message,
+                      details: null,
+                      tone: 'error',
+                      scope: 'chat-pane',
+                    })}
+                  />
+                ) : null
+              }
               projectHeader={(
                 <span className="chat-project-title-line has-project-location">
                   <span

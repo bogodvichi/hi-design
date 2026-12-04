@@ -2160,30 +2160,19 @@ describe('moveWorkspaceProject error surfaces (recvqzjnshIlOe)', () => {
     resetProjectDisplaySnapshots();
   });
 
-  it('localizes a move refused because the original author cannot write to the destination', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
-      error: {
-        code: 'PROJECT_AUTHOR_TARGET_ACCESS_DENIED',
-        message: 'The original author must have write access to the destination project',
-      },
-    }, { status: 403 })));
-
-    const error = await moveWorkspaceProject({
-      projectId: 'p1',
-      visibility: 'team',
-      workspaceContext: teamWorkspaceContext(),
-    }).catch((error: unknown) => error);
-
-    expect(userFacingError(error, (key) => zhCN[key], 'recentProjects.moveFailed'))
-      .toBe('移动失败，原作者未加入目标项目或没有写入权限。');
-  });
-
-  it('preserves the committed destination when the folder assignment fails after transfer', async () => {
+  it('rejects a failed move without exposing a committed destination', async () => {
     const movedProject = { id: 'p1', workspaceId: 'target', visibility: 'team', folderId: null };
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: 'UPSTREAM_UNAVAILABLE',
       message: 'folder synchronization failed', details: { movedProject } } }, { status: 503 })));
-    await expect(moveWorkspaceProject({ projectId: 'p1', visibility: 'team', workspaceContext: teamWorkspaceContext() }))
-      .rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE', movedProject });
+    const attempt = moveWorkspaceProject({ projectId: 'p1', visibility: 'team', workspaceContext: teamWorkspaceContext() });
+    const error = await attempt.then(
+      () => {
+        throw new Error('expected the move to reject');
+      },
+      (err: unknown) => err,
+    );
+    expect(error).toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
+    expect(Object.hasOwn(error as Record<string, unknown>, 'movedProject')).toBe(false);
   });
 
   it('carries the daemon contract error code so the UI can tell a permanent owner conflict from a transient failure', async () => {

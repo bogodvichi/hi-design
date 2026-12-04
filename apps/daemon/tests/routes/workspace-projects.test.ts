@@ -535,7 +535,7 @@ describe('workspace project routes', () => {
       }),
       body: JSON.stringify({ visibility: 'team' }),
     });
-    expect(moveResp.status).toBe(200);
+    expect(moveResp.status, await moveResp.clone().text()).toBe(200);
 
     const all = await list('member-view', '?view=all');
     const recent = await list('member-view', '?view=recent');
@@ -2417,6 +2417,63 @@ describe('workspace project routes', () => {
     }
   });
 
+  it('rolls back the first team share when publication fails', async () => {
+    const projectId = `workspace-share-publication-failure-${Date.now()}`;
+    const requestTeamShare = vi.fn(async () => {
+      throw new Error('upstream unavailable');
+    });
+    const moveProjectFolder = vi.fn();
+    const invalidateTeamProjectCatalog = vi.fn();
+    const deps = workspaceProjectRouteDeps({
+      workspaceId,
+      projectId,
+      dbDeleteProject: vi.fn(),
+      removeProjectDir: vi.fn(),
+      collabSync: { requestTeamShare, moveProjectFolder, invalidateTeamProjectCatalog },
+    }) as any;
+    const persistUpdateWorkspaceProject = deps.projectStore.updateWorkspaceProject;
+    const updateWorkspaceProject = vi.fn((
+      ...args: unknown[]
+    ) => persistUpdateWorkspaceProject(
+      ...(args as [unknown, string, string, Record<string, unknown>]),
+    ));
+    deps.projectStore.updateWorkspaceProject = updateWorkspaceProject;
+    const app = express();
+    app.use(express.json());
+    registerProjectRoutes(app, deps);
+    const routeServer = await listen(app);
+    try {
+      const moveResp = await fetch(
+        `${routeServer.url}/api/workspaces/${workspaceId}/projects/${projectId}/move`,
+        {
+          method: 'POST',
+          headers: headers('member-share-vue-deferred', {
+            'x-od-workspace-role': 'admin',
+            'x-od-workspace-lifecycle-state': 'active',
+          }),
+          body: JSON.stringify({ visibility: 'team', targetFolderId: null }),
+        },
+      );
+
+      expect(moveResp.status, await moveResp.clone().text()).toBe(503);
+      expect(requestTeamShare).toHaveBeenCalledTimes(1);
+      expect(updateWorkspaceProject).toHaveBeenCalledTimes(2);
+      expect(updateWorkspaceProject.mock.calls[0]?.[3]).toMatchObject({
+        visibility: 'team',
+        syncState: 'pending_upload',
+      });
+      expect(updateWorkspaceProject.mock.calls[1]?.[3]).toMatchObject({
+        visibility: 'personal',
+        syncState: 'local_only',
+        resourceHubResourceId: null,
+      });
+      expect(moveProjectFolder).not.toHaveBeenCalled();
+      expect(invalidateTeamProjectCatalog).not.toHaveBeenCalled();
+    } finally {
+      await close(routeServer.server);
+    }
+  });
+
   it('retries a failed Team publish only for the exact recorded owner and Workspace', async () => {
     const projectId = `workspace-share-retry-${Date.now()}`;
     const memberId = 'member-share-retry';
@@ -2715,6 +2772,22 @@ function workspaceProjectRouteDeps({
     workspaceUpdatedAt: now,
     ...workspaceRowOverrides,
   };
+  const workspaceRowSnapshot = () => ({ ...workspaceRow });
+  const applyWorkspaceProjectPatch = (
+    _db: unknown,
+    _projectId: string,
+    patch: Record<string, unknown>,
+  ) => {
+    Object.assign(workspaceRow, patch, {
+      workspaceVisibility: patch.visibility ?? workspaceRow.workspaceVisibility,
+    });
+  };
+  const applyWorkspaceProjectUpdate = (
+    db: unknown,
+    _workspaceId: string,
+    projectId: string,
+    patch: Record<string, unknown>,
+  ) => applyWorkspaceProjectPatch(db, projectId, patch);
   const noop = vi.fn();
   return {
     db: {
@@ -2731,6 +2804,9 @@ function workspaceProjectRouteDeps({
           return {
             get: () => ({ id: `comment-anchor-${projectId}` }),
           };
+        }
+        if (/UPDATE workspace_projects SET folder_id/.test(sql)) {
+          return { run: vi.fn() };
         }
         throw new Error(`unexpected direct SQLite query in workspace route fixture: ${sql}`);
       },
@@ -2762,15 +2838,15 @@ function workspaceProjectRouteDeps({
       })),
       deleteWorkspaceProject: deleteWorkspaceProject ?? noop,
       countWorkspaceProjectRefs: countWorkspaceProjectRefs ?? vi.fn(() => 1),
-      ensureWorkspaceProject: () => workspaceRow,
-      getWorkspaceProject: () => workspaceRow,
+      ensureWorkspaceProject: workspaceRowSnapshot,
+      getWorkspaceProject: workspaceRowSnapshot,
       // A project belongs to one workspace, so the routes look its binding up by
       // project id alone (see collab/workspace-project-home.ts).
-      getWorkspaceProjectByProjectId: () => workspaceRow,
+      getWorkspaceProjectByProjectId: workspaceRowSnapshot,
       listWorkspaceProjectBindings: () => new Map([[projectId, workspaceId]]),
-      listWorkspaceProjects: () => [workspaceRow],
-      updateWorkspaceProject: updateWorkspaceProject ?? noop,
-      rebindWorkspaceProject: rebindWorkspaceProject ?? noop,
+      listWorkspaceProjects: () => [workspaceRowSnapshot()],
+      updateWorkspaceProject: updateWorkspaceProject ?? applyWorkspaceProjectUpdate,
+      rebindWorkspaceProject: rebindWorkspaceProject ?? applyWorkspaceProjectPatch,
     },
     projectFiles: {
       writeProjectFile: noop,
@@ -2996,10 +3072,8 @@ describe('workspace project move authority boundaries', () => {
     const deps = authorityDeps({ createdBy: 'project-creator', visibility: 'team', collabSync: {
       requestTeamTransfer, moveProjectFolder, invalidateTeamProjectCatalog: vi.fn(),
     } });
-    const rebind = vi.fn((_db, _id, patch) => {
-      const row = deps.projectStore.getWorkspaceProjectByProjectId();
-      Object.assign(row, patch, { workspaceVisibility: patch.visibility });
-    });
+    const persistRebind = deps.projectStore.rebindWorkspaceProject;
+    const rebind = vi.fn((...args: unknown[]) => persistRebind(...(args as [unknown, string, Record<string, unknown>])));
     deps.projectStore.rebindWorkspaceProject = rebind;
     const app = express(); app.use(express.json()); registerProjectRoutes(app, deps);
     const routeServer = await listen(app);
@@ -3024,15 +3098,66 @@ describe('workspace project move authority boundaries', () => {
     } finally { await close(routeServer.server); }
   });
 
-  it('reports the committed cross-team destination when folder placement fails', async () => {
+  it.each(['single', 'batch'])(
+    'does not transfer a task across teams when publication fails (%s)',
+    async (mode) => {
+      const requestTeamTransfer = vi.fn(async () => {
+        throw new Error('upstream unavailable');
+      });
+      const moveProjectFolder = vi.fn();
+      const invalidateTeamProjectCatalog = vi.fn();
+      const deps = authorityDeps({
+        createdBy: 'project-creator',
+        visibility: 'personal',
+        collabSync: {
+          requestTeamTransfer,
+          moveProjectFolder,
+          invalidateTeamProjectCatalog,
+        },
+      });
+      const persistRebind = deps.projectStore.rebindWorkspaceProject;
+      const rebind = vi.fn((...args: unknown[]) => persistRebind(
+        ...(args as [unknown, string, Record<string, unknown>]),
+      ));
+      deps.projectStore.rebindWorkspaceProject = rebind;
+      const app = express();
+      app.use(express.json());
+      registerProjectRoutes(app, deps);
+      const routeServer = await listen(app);
+      try {
+        const route = mode === 'single' ? `${projectId}/move` : 'batch-move';
+        const response = await fetch(
+          `${routeServer.url}/api/workspaces/${workspaceId}/projects/${route}`,
+          {
+            method: 'POST',
+            headers: moveHeaders('project-creator', 'member'),
+            body: JSON.stringify({
+              visibility: 'team',
+              targetWorkspaceId,
+              targetFolderId: 'destination',
+              projectIds: [projectId],
+            }),
+          },
+        );
+        expect(response.status, await response.clone().text()).toBe(503);
+        expect(requestTeamTransfer).toHaveBeenCalledTimes(1);
+        expect(rebind).not.toHaveBeenCalled();
+        expect(moveProjectFolder).not.toHaveBeenCalled();
+        expect(invalidateTeamProjectCatalog).not.toHaveBeenCalled();
+      } finally {
+        await close(routeServer.server);
+      }
+    },
+  );
+
+  it('rolls back the cross-team transfer when folder placement fails', async () => {
     const requestTeamTransfer = vi.fn(async () => ({ targetOwnerMemberId: 'target-member' }));
     const deps = authorityDeps({ createdBy: 'project-creator', visibility: 'team', collabSync: {
       requestTeamTransfer, moveProjectFolder: vi.fn(async () => { throw new Error('folder unavailable'); }),
       invalidateTeamProjectCatalog: vi.fn(),
     } });
-    const rebind = vi.fn((_db, _id, patch) => {
-      Object.assign(deps.projectStore.getWorkspaceProjectByProjectId(), patch, { workspaceVisibility: patch.visibility });
-    });
+    const persistRebind = deps.projectStore.rebindWorkspaceProject;
+    const rebind = vi.fn((...args: unknown[]) => persistRebind(...(args as [unknown, string, Record<string, unknown>])));
     deps.projectStore.rebindWorkspaceProject = rebind;
     const app = express(); app.use(express.json()); registerProjectRoutes(app, deps);
     const routeServer = await listen(app);
@@ -3042,13 +3167,17 @@ describe('workspace project move authority boundaries', () => {
         body: JSON.stringify({ visibility: 'team', targetWorkspaceId, targetFolderId: 'destination' }),
       });
       expect(response.status).toBe(503);
-      await expect(response.json()).resolves.toMatchObject({ error: {
-        code: 'UPSTREAM_UNAVAILABLE', retryable: true, details: { movedProject: {
-          workspaceId: targetWorkspaceId, visibility: 'team', createdByWorkspaceMemberId: 'target-member',
-        } },
-      } });
-      expect(requestTeamTransfer).toHaveBeenCalledTimes(1);
-      expect(rebind).toHaveBeenCalledTimes(1);
+      const body = await response.json() as { error?: { code?: string; retryable?: boolean; details?: unknown } };
+      expect(body.error).toMatchObject({ code: 'UPSTREAM_UNAVAILABLE', retryable: true });
+      expect(body.error?.details).toBeUndefined();
+      expect(requestTeamTransfer).toHaveBeenNthCalledWith(1, projectId, workspaceId, targetWorkspaceId,
+        expect.objectContaining({ memberId: 'target-member', teamId: targetWorkspaceId }), null, 'destination');
+      expect(requestTeamTransfer).toHaveBeenNthCalledWith(2, projectId, targetWorkspaceId, workspaceId,
+        expect.objectContaining({ memberId: 'project-creator', teamId: workspaceId }), null, null);
+      expect(rebind).toHaveBeenCalledTimes(2);
+      expect(deps.projectStore.getWorkspaceProjectByProjectId()).toMatchObject({
+        workspaceId, workspaceVisibility: 'team', createdByWorkspaceMemberId: 'project-creator',
+      });
     } finally { await close(routeServer.server); }
   });
 

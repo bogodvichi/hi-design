@@ -23,6 +23,8 @@ export interface RegisterProjectGitRoutesDeps extends
   RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'validation'> {
   authorizeProjectRequest: AuthorizeProjectRequest;
   generateCommitMessageDraft?: (input: string, signal: AbortSignal) => Promise<string>;
+  inspectProjectVueAfterWorktreeInit?: (projectId: string, req: unknown) => Promise<void>;
+  notifyProjectMetadataChanged?: (projectId: string) => void;
   syncProjectAfterWorktreeInit?: (projectId: string, req: unknown) => Promise<void>;
 }
 
@@ -132,6 +134,17 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
             },
           },
         });
+      }
+      if (initialActivation && ctx.inspectProjectVueAfterWorktreeInit) {
+        try {
+          await ctx.inspectProjectVueAfterWorktreeInit(taskId, req);
+        } catch (error) {
+          console.warn(
+            `[project-git-worktree] Vue inspection failed for ${taskId}`,
+            error,
+          );
+        }
+        ctx.notifyProjectMetadataChanged?.(taskId);
       }
       if (initialActivation && ctx.syncProjectAfterWorktreeInit) {
         try {

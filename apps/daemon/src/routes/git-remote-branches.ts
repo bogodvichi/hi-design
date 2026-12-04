@@ -79,6 +79,7 @@ export function registerGitRemoteBranchRoutes(
     if (!isSupportedGitRemoteUrl(url)) {
       return res.status(400).json(branchError('UNSUPPORTED_GIT_URL'));
     }
+    const credentialPrompt = req.query.credentialPrompt === '1';
 
     const controller = new AbortController();
     res.on('close', () => {
@@ -93,10 +94,10 @@ export function registerGitRemoteBranchRoutes(
           env: {
             ...process.env,
             LC_ALL: 'C',
-            // Keep credential helpers and SSH keys available without prompting through the launcher.
+            // Git itself has no TTY here; GCM can still show its desktop prompt when opted in.
             GIT_ASKPASS: '',
             GIT_TERMINAL_PROMPT: '0',
-            GCM_INTERACTIVE: 'never',
+            GCM_INTERACTIVE: credentialPrompt ? 'auto' : 'never',
             SSH_ASKPASS_REQUIRE: 'never',
           },
           signal: controller.signal,

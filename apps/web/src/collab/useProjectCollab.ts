@@ -449,7 +449,7 @@ export function useProjectCollab(
     collab.awaitingFirstMaterialization
     || (
       options.initialMaterializationPending === true
-      && collab.statusPollGeneration === 0
+      && collab.statusPollSettledGeneration === 0
     );
   const writerAuthority = resolveProjectWriterAuthority({
     workspaceReadOnly,

@@ -1560,6 +1560,8 @@ describe('CollabClient', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(errors.length).toBeGreaterThanOrEqual(1);
+    expect(client.getSnapshot().statusPollGeneration).toBe(0);
+    expect(client.getSnapshot().statusPollSettledGeneration).toBe(1);
     // Without an authoritative shared-project status, presence must stay off.
     expect(client.getSnapshot().present).toEqual([]);
 

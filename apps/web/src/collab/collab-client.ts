@@ -36,6 +36,13 @@ export interface CollabSnapshot {
   awaitingFirstMaterialization: boolean;
   /** Monotonic trigger incremented after every successful status response. */
   statusPollGeneration: number;
+  /**
+   * Monotonic trigger incremented after the newest in-flight status request
+   * settles, whether it succeeds or fails. This lets initial-open UI stop
+   * waiting once status has answered without treating a failed request as a
+   * successful owner/sync response.
+   */
+  statusPollSettledGeneration: number;
   /**  project sync state; null until the first status poll lands. */
   syncState: ProjectSyncState | null;
   /** The member who shared this project (its single writer); null if unshared. */
@@ -121,6 +128,7 @@ export class CollabClient {
     contentTransferState: null,
     awaitingFirstMaterialization: false,
     statusPollGeneration: 0,
+    statusPollSettledGeneration: 0,
     syncState: null,
     ownerMemberId: null,
     ownerDisplayName: null,
@@ -485,6 +493,7 @@ export class CollabClient {
   async pollStatus(): Promise<void> {
     const statusRequestGeneration =
       ++this.contentTransferStatusRequestGeneration;
+    const settledGeneration = this.snapshot.statusPollSettledGeneration + 1;
     const transferGenerationAtStart =
       this.contentTransferStateGeneration;
     try {
@@ -518,6 +527,7 @@ export class CollabClient {
         materializedVersion,
         awaitingFirstMaterialization: body?.awaitingFirstMaterialization === true,
         statusPollGeneration: this.snapshot.statusPollGeneration + 1,
+        statusPollSettledGeneration: settledGeneration,
         syncState,
         ownerMemberId,
         ownerDisplayName,
@@ -557,6 +567,14 @@ export class CollabClient {
       }
     } catch (error) {
       this.onError?.(error);
+    } finally {
+      if (
+        statusRequestGeneration
+          === this.contentTransferStatusRequestGeneration
+        && this.snapshot.statusPollSettledGeneration < settledGeneration
+      ) {
+        this.update({ statusPollSettledGeneration: settledGeneration });
+      }
     }
   }
 

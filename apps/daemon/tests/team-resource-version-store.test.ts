@@ -92,6 +92,67 @@ describe('team resource version store', () => {
     }
   });
 
+  it('does not rewrite a version that is already committed', async () => {
+    const root = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), 'od-team-resource-versions-'),
+    );
+    roots.push(root);
+    const store = createTeamResourceVersionStore(root);
+    await store.set('team-a', 'project-content', 'project-a', '7');
+    const writeFile = vi.spyOn(fs.promises, 'writeFile');
+
+    await store.set('team-a', 'project-content', 'project-a', '7');
+
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it('coalesces concurrent writes for the same version', async () => {
+    const root = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), 'od-team-resource-versions-'),
+    );
+    roots.push(root);
+    const store = createTeamResourceVersionStore(root);
+    const writeFile = vi.spyOn(fs.promises, 'writeFile');
+
+    await Promise.all(
+      Array.from({ length: 20 }, () =>
+        store.set('team-a', 'project-content', 'project-a', '7'),
+      ),
+    );
+
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    const reloaded = createTeamResourceVersionStore(root);
+    expect(reloaded.get('team-a', 'project-content', 'project-a')).toBe('7');
+  });
+
+  it('falls back when Windows rejects replacing an existing version file', async () => {
+    const root = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), 'od-team-resource-versions-'),
+    );
+    roots.push(root);
+    const store = createTeamResourceVersionStore(root);
+    await store.set('team-a', 'project-content', 'project-a', '7');
+    const rename = vi
+      .spyOn(fs.promises, 'rename')
+      .mockRejectedValueOnce(
+        Object.assign(new Error('operation not permitted'), {
+          code: 'EPERM',
+        }),
+      );
+
+    await expect(
+      store.set('team-a', 'project-content', 'project-a', '8'),
+    ).resolves.toBeUndefined();
+
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(store.get('team-a', 'project-content', 'project-a')).toBe('8');
+    const reloaded = createTeamResourceVersionStore(root);
+    expect(reloaded.get('team-a', 'project-content', 'project-a')).toBe('8');
+    expect(
+      (await fs.promises.readdir(root)).filter((entry) => entry.endsWith('.tmp')),
+    ).toEqual([]);
+  });
+
   it('preserves cursors that arrive while an earlier batch is committing', async () => {
     const root = await fs.promises.mkdtemp(
       path.join(os.tmpdir(), 'od-team-resource-versions-'),

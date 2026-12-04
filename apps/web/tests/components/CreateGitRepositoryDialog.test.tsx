@@ -166,6 +166,90 @@ describe('CreateGitRepositoryDialog', () => {
     expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('prompts for HTTPS credentials and loads branches without a manual refresh', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
+      if (
+        url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fuser%2Fserver.git'
+      ) {
+        return Response.json(
+          { ok: false, error: 'GIT_HTTP_CREDENTIALS_REQUIRED' },
+          { status: 502 },
+        );
+      }
+      if (
+        url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fuser%2Fserver.git&credentialPrompt=1'
+      ) {
+        return Response.json({ ok: true, branches: ['feature/signed-in'] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderDialog();
+    fireEvent.click(await screen.findByRole('button', { name: '添加仓库' }));
+    vi.useFakeTimers();
+    fireEvent.change(screen.getByLabelText('仓库地址'), {
+      target: { value: 'https://gitlab.example.com/user/server.git' },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(300));
+
+    const branchSelect = screen.getByLabelText('分支') as HTMLSelectElement;
+    expect(branchSelect.disabled).toBe(false);
+    expect(branchSelect.value).toBe('');
+    expect(branchSelect.options).toHaveLength(2);
+    expect(branchSelect.options[1]?.value).toBe('feature/signed-in');
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/git/remote-branches')))
+      .toHaveLength(2);
+  });
+
+  it('refetches branches when the window regains focus after a credential error', async () => {
+    let branchRequestCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
+      if (
+        url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fuser%2Fserver.git'
+      ) {
+        branchRequestCount += 1;
+        return branchRequestCount === 1
+          ? Response.json(
+            { ok: false, error: 'GIT_HTTP_AUTH_FAILED' },
+            { status: 502 },
+          )
+          : Response.json({ ok: true, branches: ['feature/recovered'] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderDialog();
+    fireEvent.click(await screen.findByRole('button', { name: '添加仓库' }));
+    vi.useFakeTimers();
+    fireEvent.change(screen.getByLabelText('仓库地址'), {
+      target: { value: 'https://gitlab.example.com/user/server.git' },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(300));
+
+    const branchSelect = screen.getByLabelText('分支') as HTMLSelectElement;
+    expect(branchSelect.disabled).toBe(true);
+    expect(branchRequestCount).toBe(1);
+
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(branchRequestCount).toBe(2);
+    expect(branchSelect.disabled).toBe(false);
+    expect(branchSelect.value).toBe('');
+  });
+
   it('creates a personal repository without closing the picker dialog', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

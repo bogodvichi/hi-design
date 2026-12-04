@@ -650,20 +650,31 @@ describe('project move to personal on an unbound (never-locally-shared) project'
             body: JSON.stringify({ projectIds: [projectId], visibility: 'team', targetWorkspaceId: TEAM_WORKSPACE_ID, targetFolderId: 'destination' }),
           });
           const body = await response.json();
-          const transferred = ['writable', 'cloud-published', 'folder-failed', 'unpublished'].includes(destination);
+          const transferred = ['writable', 'cloud-published', 'unpublished'].includes(destination);
           expect(response.status, JSON.stringify(body)).toBe(['writable', 'cloud-published', 'unpublished'].includes(destination) ? 200
             : ['folder-failed', 'timeout', 'forbidden'].includes(destination) ? 503 : 403);
-          expect(requestTeamTransfer).toHaveBeenCalledTimes(destination === 'unpublished' ? 2
-            : ['writable', 'cloud-published', 'folder-failed', 'timeout', 'forbidden'].includes(destination) ? 1 : 0);
+          expect(requestTeamTransfer).toHaveBeenCalledTimes(
+            destination === 'unpublished' || destination === 'folder-failed' ? 2
+              : ['writable', 'cloud-published', 'timeout', 'forbidden'].includes(destination) ? 1 : 0,
+          );
           expect(requestTeamShare).toHaveBeenCalledTimes(destination === 'unpublished' ? 1 : 0);
           if (destination === 'unpublished') expect(requestTeamShare).toHaveBeenCalledWith(projectId,
             expect.objectContaining({ teamId: PERSONAL_WORKSPACE_ID, memberId: PERSONAL_MEMBER_ID }), null);
           expect(getWorkspaceProjectByProjectId(db, projectId)?.workspaceId).toBe(transferred ? TEAM_WORKSPACE_ID : PERSONAL_WORKSPACE_ID);
           if (transferred) expect(listWorkspaceProjects(db, PERSONAL_WORKSPACE_ID)).toHaveLength(0);
-          if (mode === 'single' && destination === 'folder-failed') {
-            expect(listWorkspaceProjects(db, TEAM_WORKSPACE_ID)[0]?.folderId).toBeNull();
-            expect(body).toMatchObject({ error: { details: { movedProject: { id: projectId, workspaceId: TEAM_WORKSPACE_ID, visibility: 'team',
-              currentUserAccess: { canMoveToPersonal: true } } } } });
+          if (destination === 'folder-failed') {
+            expect(body).toMatchObject({ error: { code: 'UPSTREAM_UNAVAILABLE' } });
+            expect((body as { error?: { details?: unknown } }).error?.details).toBeUndefined();
+            expect(listWorkspaceProjects(db, TEAM_WORKSPACE_ID)).toHaveLength(0);
+            expect(listWorkspaceProjects(db, PERSONAL_WORKSPACE_ID)[0]?.workspaceId).toBe(PERSONAL_WORKSPACE_ID);
+            expect(requestTeamTransfer).toHaveBeenLastCalledWith(
+              projectId,
+              TEAM_WORKSPACE_ID,
+              PERSONAL_WORKSPACE_ID,
+              expect.objectContaining({ memberId: PERSONAL_MEMBER_ID, teamId: PERSONAL_WORKSPACE_ID }),
+              null,
+              null,
+            );
           }
         } finally { await close(routeServer.server); }
       },

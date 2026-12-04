@@ -29,9 +29,7 @@ import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
 import { IGNORED_PROJECT_DIR_NAMES } from '../project-ignored-dirs.js';
 import {
   isConfirmedVueProjectMetadata,
-  isVueArtifactCheckComplete,
 } from '../projects/vue-artifact.js';
-import { isVueArtifactInspectionRequired } from './project-share-dir.js';
 import { isAllowedTransferPath } from './vue-project-transfer.js';
 import type { TeamResourceVersionStore } from './team-resource-version-store.js';
 import { ConcurrencyGate } from './concurrency-gate.js';
@@ -232,13 +230,6 @@ export function createHdwHttpResourceAdapter(
        const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
        if (
          kind === PROJECT_KIND
-         && isVueArtifactInspectionRequired(describedMetadata?.metadata)
-         && !isVueArtifactCheckComplete(describedMetadata?.metadata)
-       ) {
-         throw new Error('Vue project inspection metadata is missing or incomplete');
-       }
-       if (
-         kind === PROJECT_KIND
          && !prepared
          && isConfirmedVueProjectMetadata(describedMetadata?.metadata)
        ) {
@@ -338,13 +329,6 @@ export function createHdwHttpResourceAdapter(
 
     async pull({ projectId, principal, metadata }) {
       return gated(principal, async () => {
-        if (
-          kind === PROJECT_KIND
-          && isVueArtifactInspectionRequired(metadata)
-          && !isVueArtifactCheckComplete(metadata)
-        ) {
-          throw new Error('Vue project inspection metadata is missing or incomplete');
-        }
         const dir = await resolvePullDir(projectId, metadata);
         const resourceId = await resolveResourceId(projectId, principal);
         const workspaceId = principal!.teamId;

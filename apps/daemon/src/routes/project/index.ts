@@ -6,7 +6,7 @@ import path from 'node:path';
 import { load } from 'cheerio';
 import { buildNativeScrollbarsScript } from '@open-design/components/overlay-scrollbars-runtime';
 import type { Express, Request, Response } from 'express';
-import { applyProjectFileTextEdits, automaticStrategyTaskProfileForProjectMetadata, projectFileTextPatchSchema, type ChatSessionMode, type LocalCatalogScope, type PluginManifest, type PreviewComment, type ProjectDesignTokenSuggestionProp, type ProjectDesignTokenSuggestionQuery, type ProjectFile, type ProjectFileTextPreviewResponse, type ProjectFileVersion, type ProjectFileVersionPromptSource, type ProjectFileVersionSource, type ProjectFileVersionWarning, type ProjectMetadata, type ProjectSyncState, type RestoreProjectAutomaticScenarioRequest, type RestoreProjectAutomaticScenarioResponse, type WorkspaceCollabContext } from '@open-design/contracts';
+import { applyProjectFileTextEdits, automaticStrategyTaskProfileForProjectMetadata, projectFileTextPatchSchema, type ChatSessionMode, type LocalCatalogScope, type PluginManifest, type PreviewComment, type ProjectDesignTokenSuggestionProp, type ProjectDesignTokenSuggestionQuery, type ProjectFile, type ProjectFileTextPreviewResponse, type ProjectFileVersion, type ProjectFileVersionPromptSource, type ProjectFileVersionSource, type ProjectFileVersionWarning, type ProjectMetadata, type ProjectSyncState, type RestoreProjectAutomaticScenarioRequest, type RestoreProjectAutomaticScenarioResponse, type TaskContextProject, type WorkspaceCollabContext } from '@open-design/contracts';
 import {
   PREVIEW_OBSERVABILITY_BRIDGE_MARKER,
   buildPreviewBaseHrefBridge,
@@ -73,10 +73,10 @@ import { listSkills } from '../../skills.js';
 import { isSafeId } from '../../projects.js';
 import { recoverManagedProjects } from '../../services/managed-project-recovery.js';
 import {
+  completeVueArtifactDetectionFromMetadata,
   copyVueArtifactMetadata,
-  isVueArtifactCheckComplete,
-  inspectProjectVueArtifacts,
   withoutVueArtifactMetadata,
+  type VueArtifactDetection,
 } from '../../projects/vue-artifact.js';
 import {
   getDefaultTeamId,
@@ -86,11 +86,12 @@ import {
 } from '../../ids.js';
 import { isUnmaterializedSharedPlaceholder } from '../../collab/shared-project-placeholder.js';
 import {
- ensureTeamProjectCommentConversations,
- getFirstProjectConversation,
- SYNC_KEEPS_UPDATED_AT,
- setProjectFolder,
- accumulateUsedSkillIds,
+  ensureTeamProjectCommentConversations,
+  getFirstProjectConversation,
+  SYNC_KEEPS_UPDATED_AT,
+  setProjectFolder,
+  accumulateUsedSkillIds,
+  type SqliteDb,
 } from '../../db.js';
 import {
   BUILT_IN_PROJECT_LOCATION_ID,
@@ -101,10 +102,7 @@ import {
   writeProjectManifest,
 } from '../../project-locations.js';
 import { parseOrchestratorWorkspace } from '../../workspace-contract.js';
-import {
-  removeProjectGitWorktree,
-  prepareProjectGitWorktree,
-} from '../../git-workspace.js';
+import { removeProjectGitWorktree } from '../../git-workspace.js';
 import { registerProjectConversationRoutes } from './conversations.js';
 import { registerProjectDependencyRoutes, sendDependencyAccessFailure } from './dependencies.js';
 import { PROJECT_CONTEXT_TOOL_ENDPOINT, PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT } from '../../tool-tokens.js';
@@ -288,11 +286,6 @@ export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | '
     ) => Promise<Parameters<typeof resolvePluginSnapshot>[0]['plugin'] | null>;
   };
   teamProjectCatalog?: VelaTeamProjectCatalogClient;
-  /**
-   * Injectable so route harnesses can assert the pre-team-move inspection
-   * seam without preparing a real Git worktree.
-   */
-  inspectProjectVueArtifacts?: typeof inspectProjectVueArtifacts;
   /** Bounded authoritative verifier for idempotent Workspace project reads. */
   verifyWorkspaceReadAuthority?: VerifyWorkspaceRequestAuthority;
   /** Authoritative verifier for every Workspace-bound project mutation. */
@@ -2003,6 +1996,33 @@ function isSameProjectGitBranchSelection(a: unknown, b: unknown): boolean {
     && String(left.gitRefId ?? '') === String(right.gitRefId ?? '');
 }
 
+function isSameProjectGitBranchBinding(a: unknown, b: unknown): boolean {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  return String(left.repositoryUrl ?? '').trim()
+    === String(right.repositoryUrl ?? '').trim()
+    && String(left.branch ?? '').trim() === String(right.branch ?? '').trim();
+}
+
+function projectHasPersistedUserMessage(db: SqliteDb, projectId: string): boolean {
+  try {
+    const row = db.prepare(
+      `SELECT 1
+         FROM messages m
+         JOIN conversations c ON c.id = m.conversation_id
+        WHERE c.project_id = ?
+          AND m.role = 'user'
+        LIMIT 1`,
+    ).get(projectId);
+    return Boolean(row);
+  } catch {
+    // If the schema is unavailable, do not invent a stricter lifecycle than
+    // the persisted conversation state can prove.
+    return false;
+  }
+}
+
 function normalizeProjectMetadataGitWorktreeState(
   metadata: Record<string, unknown>,
   existingMetadata: ProjectMetadata | null | undefined,
@@ -2026,11 +2046,13 @@ function normalizeProjectMetadataGitWorktreeState(
 function lockProjectMetadataDefaultGitBranch(
   metadata: Record<string, unknown>,
   existingMetadata: ProjectMetadata | null | undefined,
+  conversationStarted: boolean,
 ): boolean {
   const existingBranch = existingMetadata?.defaultGitBranch;
-  const existingWorktreeState = existingBranch?.worktreeState
-    ?? (existingBranch ? 'active' : undefined);
-  if (existingWorktreeState !== 'active') return true;
+  if (!conversationStarted) return true;
+  if (!existingBranch) {
+    return !('defaultGitBranch' in metadata && metadata.defaultGitBranch != null);
+  }
 
   if (!('defaultGitBranch' in metadata)) {
     // updateProject replaces metadata wholesale. Preserve the locked branch so
@@ -2041,9 +2063,17 @@ function lockProjectMetadataDefaultGitBranch(
   if (metadata.defaultGitBranch == null) return false;
   if (
     typeof metadata.defaultGitBranch === 'object'
-    && isSameProjectGitBranchSelection(metadata.defaultGitBranch, existingBranch)
+    && isSameProjectGitBranchBinding(metadata.defaultGitBranch, existingBranch)
   ) {
-    metadata.defaultGitBranch = existingBranch;
+    const incomingBranch = metadata.defaultGitBranch as Record<string, unknown>;
+    metadata.defaultGitBranch = {
+      ...incomingBranch,
+      repositoryUrl: existingBranch.repositoryUrl,
+      branch: existingBranch.branch,
+      ...(typeof incomingBranch.gitRefId === 'string' && incomingBranch.gitRefId.trim()
+        ? { gitRefId: incomingBranch.gitRefId.trim() }
+        : { gitRefId: existingBranch.gitRefId }),
+    };
     return true;
   }
   return false;
@@ -3905,43 +3935,6 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
       );
   }
 
-  /**
-   * A Git-backed task may have selected its repository before its first run.
-   * Team publication needs a completed Vue classification, so repair a new
-   * task synchronously instead of letting the move fail at the adapter gate.
-   * Non-Git task directories are their own publication roots and skip this.
-   */
-  async function ensureGitProjectInspectionForTeamShare(projectId: string) {
-    const project = getProject(db, projectId);
-    if (!project || !hasGitWorktreeMetadata(project.metadata)) return;
-
-    const projectRoot = await ensureProject(
-      PROJECTS_DIR,
-      projectId,
-      project.metadata,
-    );
-    const preparedGitWorktree = await prepareProjectGitWorktree({
-      metadata: project.metadata,
-      projectId,
-      projectsRoot: PROJECTS_DIR,
-      dataDir: RUNTIME_DATA_DIR,
-      preferLocalReference: true,
-    });
-    const inspect = ctx.inspectProjectVueArtifacts ?? inspectProjectVueArtifacts;
-    const inspected = await inspect({
-      db,
-      projectId,
-      projectRoot,
-      ...(preparedGitWorktree?.contextCheckoutPath
-        ? { contextRoot: preparedGitWorktree.contextCheckoutPath }
-        : {}),
-      gitBacked: true,
-    });
-    if (!isVueArtifactCheckComplete(inspected.project.metadata)) {
-      throw new Error('Vue project inspection did not complete before team sharing');
-    }
-  }
-
 type WorkspaceProjectTransferMeta = { targetOwnerMemberId?: string; resourceId?: string; folderId?: string | null };
 async function requestTeamVisibility(projectIds: string[], ctx: WorkspaceProjectContext, visibility: 'personal' | 'team', targetWorkspaceId?: string | null, targetMemberId?: string | null, coverDigest?: string | null, targetFolderId?: string | null) {
   let transferMeta: WorkspaceProjectTransferMeta | undefined;
@@ -3952,9 +3945,6 @@ async function requestTeamVisibility(projectIds: string[], ctx: WorkspaceProject
     // HDW in sync with the locally captured cover screenshot without
     // requiring every web/CLI caller to thread the digest through.
     const effectiveCoverDigest = coverDigest ?? getProject(db, projectId)?.coverDigest ?? null;
-    if (visibility === 'team') {
-      await ensureGitProjectInspectionForTeamShare(projectId);
-    }
     // Ensure the cover blob actually exists on HDW before syncing the digest.
     // generateProjectCover only uploads blobs for projects that are already
     // team-visible; a cover captured while the project was personal has a
@@ -4076,6 +4066,48 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
      updatedAt: row.workspaceUpdatedAt ?? Date.now(),
      workspaceId: row.workspaceId,
    });
+   setProjectFolder(db, row.workspaceId, row.id, row.folderId ?? null);
+ }
+
+ async function reverseWorkspaceProjectTransfer(
+   row: any,
+   ctx: WorkspaceProjectContext,
+   destinationWorkspaceId: string,
+   coverDigest?: string | null,
+ ) {
+   if (!collabSync.requestTeamTransfer) return;
+   const targetPrincipal = {
+     ...workspaceProjectPrincipal(ctx),
+     ...(row.createdByWorkspaceMemberId ? { memberId: row.createdByWorkspaceMemberId } : {}),
+   };
+   await collabSync.requestTeamTransfer(
+     row.id,
+     destinationWorkspaceId,
+     ctx.workspaceId,
+     targetPrincipal,
+     coverDigest ?? row.coverDigest ?? null,
+     row.folderId ?? null,
+   );
+ }
+
+ async function rollbackWorkspaceProjectTransfers(
+   rows: any[],
+   ctx: WorkspaceProjectContext,
+   destinationWorkspaceId: string,
+   coverDigest?: string | null,
+ ) {
+   let rollbackError: unknown;
+   for (const row of rows) {
+     try {
+       await reverseWorkspaceProjectTransfer(row, ctx, destinationWorkspaceId, coverDigest);
+     } catch (error) {
+       rollbackError ??= error;
+     }
+   }
+   db.transaction((items: any[]) => {
+     for (const item of items) restoreWorkspaceProjectRow(item);
+   })(rows.filter(Boolean));
+   if (rollbackError !== undefined) throw new TeamProjectSyncError(rollbackError);
  }
 
   /**
@@ -4348,8 +4380,8 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         transferMeta = await requestTeamVisibility([project.id], ctx, visibility, resolvedTargetWorkspaceId, targetMemberId, coverDigest,
           visibility === 'team' && hasExplicitTargetFolder ? targetFolderId : undefined);
        } catch (error) {
-         throw new TeamProjectSyncError(error);
-       }
+        throw new TeamProjectSyncError(error);
+      }
        const movePatch = workspaceProjectMovePatch(project.id, summary, ctx, visibility, resolvedTargetWorkspaceId, targetMemberId, transferMeta);
        rebindWorkspaceProject(db, project.id, movePatch);
      } else {
@@ -4379,7 +4411,11 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
     // failed remote write must not be reported as a successful move while the
     // two catalogs point at different folders.
     // Personal destinations use local folders, including after a transfer.
-    if (visibility === 'team' && !isPersonalProjectWorkspace(resolvedTargetContext ?? ctx) && hasExplicitTargetFolder) {
+    if (
+      visibility === 'team'
+      && !isPersonalProjectWorkspace(resolvedTargetContext ?? ctx)
+      && hasExplicitTargetFolder
+    ) {
       try {
         const operatorMemberId = resolvedTargetWorkspaceId && resolvedTargetWorkspaceId !== ctx.workspaceId
           ? (targetMemberId ?? ctx.workspaceMemberId)
@@ -4391,18 +4427,8 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           operatorMemberId,
         );
       } catch (error) {
-        // A cross-workspace transfer has already moved the project itself at
-        // this point. Keep its local folder at the destination root so both
-        // sides remain discoverable, then surface a retryable sync failure.
-        setProjectFolder(db, responseWorkspaceId, project.id, null);
         if (responseWorkspaceId !== ctx.workspaceId && resolvedTargetContext) {
-          const movedRow = listWorkspaceProjects(db, responseWorkspaceId).find((item: any) => item.id === project.id);
-          const details: import('@open-design/contracts').WorkspaceProjectMoveFailureDetails = {
-            movedProject: normalizeWorkspaceProjectRow(movedRow, resolvedTargetContext) as import('@open-design/contracts').WorkspaceProjectSummary,
-          };
-          return sendApiError(res, 503, 'UPSTREAM_UNAVAILABLE', 'project transferred; destination folder synchronization failed', {
-            retryable: true, details,
-          });
+          await rollbackWorkspaceProjectTransfers([row], ctx, responseWorkspaceId, coverDigest);
         }
         throw new TeamProjectSyncError(error);
       }
@@ -4581,6 +4607,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
        && (summaries.every((item: any) => item?.visibility === visibility) || (visibility === 'personal' && isPersonalProjectWorkspace(ctx)));
      const previousRows = projectIds.map((id: string) => rows.find((item: any) => item.id === id));
      const transferMetas = new Map<string, WorkspaceProjectTransferMeta>();
+     const transferredRows: any[] = [];
      const moveMany = db.transaction((ids: string[]) => {
        for (const id of ids) {
          if (batchIsFolderOnly) continue;
@@ -4608,10 +4635,19 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
            const transferMeta = await requestTeamVisibility([id], ctx, visibility, batchResolvedTargetWorkspaceId, batchTargetMemberId, batchCoverDigest,
              visibility === 'team' ? batchTargetFolderId : undefined);
            if (transferMeta) transferMetas.set(id, transferMeta);
-           // Keep every confirmed transfer bound to its real destination,
-           // even when a later item in this batch fails.
-           moveMany([id]);
-         } catch (error) { throw new TeamProjectSyncError(error); }
+         } catch (error) {
+          await rollbackWorkspaceProjectTransfers(transferredRows, ctx, batchResolvedTargetWorkspaceId!, batchCoverDigest);
+          throw new TeamProjectSyncError(error);
+        }
+        // Keep every confirmed transfer bound to its real destination, even
+        // when a later item in this batch fails.
+        try {
+          moveMany([id]);
+          transferredRows.push(previousRows.find((item: any) => item.id === id));
+        } catch (error) {
+           await rollbackWorkspaceProjectTransfers(transferredRows, ctx, batchResolvedTargetWorkspaceId!, batchCoverDigest);
+           throw new TeamProjectSyncError(error);
+         }
        }
      } else {
        moveMany(projectIds);
@@ -4642,9 +4678,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
          setProjectFolder(db, batchResponseWorkspaceId, id, null);
        }
      }
-      // Preserve committed transfers, but do not report a folder assignment
-      // as successful when the authoritative catalog rejected it.
-     if (visibility === 'team' && !isPersonalProjectWorkspace(batchResolvedTargetContext ?? ctx) && batchTargetFolderId !== undefined) {
+      // A rejected folder assignment rolls the whole batch back to its
+      // original workspace, visibility, and folder.
+     if (
+       visibility === 'team'
+       && !isPersonalProjectWorkspace(batchResolvedTargetContext ?? ctx)
+       && batchTargetFolderId !== undefined
+     ) {
        let folderSyncError: unknown;
        for (const id of projectIds) {
          try {
@@ -4659,12 +4699,18 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
              batchOperatorMemberId,
            );
          } catch (error) {
-           setProjectFolder(db, batchResponseWorkspaceId, id, null);
            folderSyncError = error;
          }
        }
        try { collabSync.invalidateTeamProjectCatalog?.(); } catch { /* cache only */ }
-       if (folderSyncError) throw new TeamProjectSyncError(folderSyncError);
+       if (folderSyncError) {
+         if (batchIsCrossWorkspace) {
+           await rollbackWorkspaceProjectTransfers(previousRows, ctx, batchResolvedTargetWorkspaceId!, batchCoverDigest);
+         } else {
+           db.transaction((items: any[]) => { for (const item of items) restoreWorkspaceProjectRow(item); })(previousRows.filter(Boolean));
+         }
+         throw new TeamProjectSyncError(folderSyncError);
+       }
      }
       // Auto-share all batch-moved projects to folder recipients when the
       // target folder (or an ancestor) is shared. Best-effort: sharing
@@ -6392,14 +6438,17 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         const existing = getProject(db, req.params.id);
         const preservedVueMetadata = copyVueArtifactMetadata(existing?.metadata);
         const lockedBranch = existing?.metadata?.defaultGitBranch;
-        const lockedBranchState = lockedBranch?.worktreeState
-          ?? (lockedBranch ? 'active' : undefined);
-        if (lockedBranchState === 'active') {
+        const conversationStarted = Boolean(
+          existing
+          && lockedBranch
+          && projectHasPersistedUserMessage(db, existing.id),
+        );
+        if (conversationStarted) {
           return sendApiError(
             res,
             400,
             'BAD_REQUEST',
-            'metadata cannot be cleared while defaultGitBranch is locked',
+            'metadata cannot be cleared after the conversation has started',
           );
         }
         if (existing?.metadata?.runtimeDependencies?.length) {
@@ -6754,12 +6803,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         if (!lockProjectMetadataDefaultGitBranch(
           patch.metadata,
           patchProject?.metadata,
+          projectHasPersistedUserMessage(db, patchProject.id),
         )) {
           return sendApiError(
             res,
             400,
             'BAD_REQUEST',
-            'defaultGitBranch is locked after worktree creation',
+            'defaultGitBranch is locked after the conversation has started',
           );
         }
       }
@@ -7179,6 +7229,17 @@ export function registerProjectArtifactRoutes(app: Express, ctx: RegisterProject
 
 }
 
+function taskContextProjectFromDetection(
+  detection: VueArtifactDetection,
+): TaskContextProject {
+  return {
+    framework: detection.framework,
+    isVue: detection.framework === null ? null : detection.framework === 'vue',
+    status: detection.status,
+    ...(detection.message ? { message: detection.message } : {}),
+  };
+}
+
 export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'uploads' | 'node' | 'projectStore' | 'projectFiles' | 'documents' | 'artifacts' | 'projectPreviewScopes' | 'collabSync'> {
   dependencyToolAuth?: ReturnType<typeof createToolRequestAuth>;
   dependencyActorIdentity?: () => string | null;
@@ -7213,7 +7274,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   const { sendApiError, sendMulterError } = ctx.http;
   // The design-token suggestion route reads the design-system roots to resolve
   // a project's tokens, so this scope needs them alongside PROJECTS_DIR.
-  const { PROJECTS_DIR, DESIGN_SYSTEMS_DIR, USER_DESIGN_SYSTEMS_DIR } = ctx.paths;
+  const { PROJECTS_DIR, DESIGN_SYSTEMS_DIR, USER_DESIGN_SYSTEMS_DIR, RUNTIME_DATA_DIR } = ctx.paths;
   const { upload } = ctx.uploads;
   const { fs } = ctx.node;
   const { getProject, getWorkspaceProject, getWorkspaceProjectByProjectId, updateProject } = ctx.projectStore;
@@ -7286,6 +7347,31 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   const { buildDocumentPreview } = ctx.documents;
   const { validateArtifactManifestInput } = ctx.artifacts;
   const { projectPreviewScopes } = ctx;
+  const resolveProjectContext = async (task: { id: string }): Promise<TaskContextProject | undefined> => {
+    try {
+      const latest = getProject(db, task.id);
+      if (!latest || !hasGitWorktreeMetadata(latest.metadata)) return undefined;
+      const cachedDetection = completeVueArtifactDetectionFromMetadata(latest.metadata);
+     if (cachedDetection) {
+       return taskContextProjectFromDetection(cachedDetection);
+     }
+      return {
+        framework: null,
+        isVue: null,
+        status: 'unresolved',
+        message: 'Vue classification is pending Git workspace initialization',
+      };
+    } catch (error) {
+      return {
+        framework: null,
+        isVue: null,
+        status: 'unresolved',
+        message: `Vue classification is unavailable: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      };
+    }
+  };
   registerProjectDependencyRoutes(app, {
     getTask: (id) => getProject(db, id),
     updateMetadata: (id, metadata) => { updateProject(db, id, { metadata }); },
@@ -7325,6 +7411,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     },
     ...(ctx.projectFiles.acquireTaskDependency ? { acquire: ctx.projectFiles.acquireTaskDependency } : {}),
     ...(ctx.projectFiles.useTaskContext ? { context: ctx.projectFiles.useTaskContext } : {}),
+    resolveProjectContext,
     sendError: sendApiError,
   });
   const projectPreviewIframeSandbox = 'allow-scripts allow-forms';

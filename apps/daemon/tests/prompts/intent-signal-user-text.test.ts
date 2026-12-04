@@ -3,9 +3,44 @@ import { describe, expect, it } from 'vitest';
 import {
   detectDeckIntentSignal,
   detectMediaIntentSignal,
+  detectProjectGitWorkspaceIntent,
   detectPlatformIntentSignal,
   extractUserAuthoredSignalText,
 } from '../../src/prompts/system.js';
+
+describe('detectProjectGitWorkspaceIntent', () => {
+  it('fires for explicit repository or file-deliverable work', () => {
+    expect(detectProjectGitWorkspaceIntent('fix the login page')).toBe(true);
+    expect(detectProjectGitWorkspaceIntent('帮我修改这个页面的样式')).toBe(true);
+    expect(detectProjectGitWorkspaceIntent('pnpm build')).toBe(true);
+    expect(detectProjectGitWorkspaceIntent('commit changes')).toBe(true);
+    expect(detectProjectGitWorkspaceIntent('git status')).toBe(true);
+    expect(detectProjectGitWorkspaceIntent('查看 Git 状态')).toBe(true);
+    expect(detectProjectGitWorkspaceIntent('write the README')).toBe(true);
+    expect(detectProjectGitWorkspaceIntent('生成一张海报')).toBe(true);
+  });
+
+  it('does not fire for conversation-only requests', () => {
+    expect(detectProjectGitWorkspaceIntent('what framework does this project use?')).toBe(false);
+    expect(detectProjectGitWorkspaceIntent('写一份项目总结')).toBe(false);
+    expect(detectProjectGitWorkspaceIntent('总结这段代码')).toBe(false);
+    expect(detectProjectGitWorkspaceIntent('write a project summary')).toBe(false);
+    expect(detectProjectGitWorkspaceIntent('write copy for the landing page')).toBe(false);
+    expect(detectProjectGitWorkspaceIntent('帮我做一份项目汇报')).toBe(false);
+    expect(detectProjectGitWorkspaceIntent('给这个页面写文案')).toBe(false);
+    expect(detectProjectGitWorkspaceIntent('only explain it, do not edit anything')).toBe(false);
+    expect(detectProjectGitWorkspaceIntent('你好')).toBe(false);
+    expect(detectProjectGitWorkspaceIntent('今天天气不错')).toBe(false);
+  });
+
+  it('uses only user-authored turns', () => {
+    const msg = packTranscript([
+      { role: 'user', body: '总结这个仓库的当前状态' },
+      { role: 'assistant', body: '我可以修改文件并构建项目。' },
+    ]);
+    expect(detectProjectGitWorkspaceIntent(extractUserAuthoredSignalText(msg))).toBe(false);
+  });
+});
 
 // Red specs for the intent-signal cache hotfix
 // (specs/current/intent-signal-cache-hotfix.md §3, R1). The three intent

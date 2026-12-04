@@ -6050,10 +6050,11 @@ if (fetchedProject) {
       ) : null}
       {unavailableProjectList?.displayKey === currentProjectDisplayKey && entrySurfaceActive ? (
         <Toast
-          message={t('recentProjects.loadUnavailable')}
+          message={t(projects.length > 0 ? 'recentProjects.updateUnavailable' : 'recentProjects.loadUnavailable')}
           role="alert"
           ttlMs={0}
-          actionLabel={t('recentProjects.retryLoad')}
+          actionLabel={t(projects.length > 0 ? 'recentProjects.retryUpdate' : 'recentProjects.retryLoad')}
+          actionIcon="refresh"
           onAction={() => {
             setUnavailableProjectList(null);
             setProjectListRetry((attempt) => attempt + 1);
