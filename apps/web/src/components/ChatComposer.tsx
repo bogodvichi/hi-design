@@ -615,6 +615,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       gitBranchSelection
       && conversationStarted,
     );
+    const gitBranchPickerVisible = Boolean(
+      !conversationStarted
+      || gitBranchSelection,
+    );
     const gitActionsAvailable = Boolean(
       projectId
       && !selectedProjectUnavailable
@@ -3594,22 +3598,24 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 void clearWorkingDir();
               }}
             />
-            <GitBranchPicker
-              className="composer-git-branch-picker"
-              value={selectedProjectUnavailable ? null : projectMetadata?.defaultGitBranch ?? null}
-              teamId={projectId ? workspaceContext?.workspaceId ?? null : null}
-              isTeamProject={workspaceContext?.workspaceType === 'team'}
-              workspaceName={workspaceContext?.workspaceName}
-              workspaceContext={workspaceContext}
-              placement="up"
-              readOnly={streaming || gitBranchLocked}
-              showGitActions={gitBranchSelection}
-              actionsBusy={streaming}
-              onPull={() => submitPullSelectedGitBranch()}
-              onOpenCommit={handleOpenProjectGitCommit}
-              onPush={() => submitPushProjectGitBranch()}
-              onChange={(value) => void setDefaultGitBranch(value)}
-            />
+            {gitBranchPickerVisible ? (
+              <GitBranchPicker
+                className="composer-git-branch-picker"
+                value={selectedProjectUnavailable ? null : projectMetadata?.defaultGitBranch ?? null}
+                teamId={projectId ? workspaceContext?.workspaceId ?? null : null}
+                isTeamProject={workspaceContext?.workspaceType === 'team'}
+                workspaceName={workspaceContext?.workspaceName}
+                workspaceContext={workspaceContext}
+                placement="up"
+                readOnly={streaming || gitBranchLocked}
+                showGitActions={gitBranchSelection}
+                actionsBusy={streaming}
+                onPull={() => submitPullSelectedGitBranch()}
+                onOpenCommit={handleOpenProjectGitCommit}
+                onPush={() => submitPushProjectGitBranch()}
+                onChange={(value) => void setDefaultGitBranch(value)}
+              />
+            ) : null}
             {workingDirRowAccessory}
           </div>
         </ComposerSurface>
