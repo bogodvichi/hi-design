@@ -69,6 +69,7 @@ import { useDismissOnOutsideInteraction } from '../hooks/useDismissOnOutsideInte
 import { ENTRY_RAIL_TOGGLE_EVENT } from './entryRailBridge';
 import {
   beginWorkspaceScopedRead,
+  currentWorkspaceAccountGeneration,
   notifyTeamProjectsChanged,
   notifyWorkspaceBillingRefresh,
   notifyWorkspaceContextRefresh,
@@ -78,6 +79,7 @@ import {
   useWorkspaceContext,
   workspaceBillingBalanceUsd,
   workspaceContextFromDirectoryItem,
+  workspaceDirectoryItemFromContext,
   workspaceBillingSummaryForContext,
   workspaceIdentityCacheKey,
   activateDefaultWorkspace,
@@ -1454,11 +1456,14 @@ export function EntryNavRail({
       })
     : undefined;
 
-  async function loadWorkspaceDirectory(options: { force?: boolean } = {}) {
+  async function loadWorkspaceDirectory(options: { force?: boolean; context?: WorkspaceCollabContext } = {}) {
     // Capture the identity this read is FOR, and compare against `contextRef`
     // (not the closed-over `context`, which is by definition the identity we are
     // reading for) before committing anything — see `beginWorkspaceScopedRead`.
-    const read = beginWorkspaceScopedRead(contextRef.current);
+    const read = beginWorkspaceScopedRead(options.context ?? contextRef.current);
+    const accountGeneration = currentWorkspaceAccountGeneration();
+    const isCurrent = () => accountGeneration === currentWorkspaceAccountGeneration()
+      && read.isStillCurrent(contextRef.current);
     // Only show the loading row when there is nothing to show yet. With a warm
     // cache the list is already on screen and this read just revalidates it —
     // but a cache belonging to another account counts as nothing to show.
@@ -1474,19 +1479,19 @@ export function EntryNavRail({
       // would repopulate BOTH the module cache and the visible list with the
       // previous account's names, after the identity-change effect below had
       // already cleared them — so an abandoned read must leave no trace.
-      if (!read.isStillCurrent(contextRef.current)) return;
+      if (!isCurrent()) return;
       cachedWorkspaceDirectory = items;
       setWorkspaceItems(items);
     } catch {
       // A failed revalidation must not blank a list the user is looking at —
       // keep the last known names and let the next open try again. A list this
       // caller has no claim to is not "a list the user is looking at".
-      if (!read.isStillCurrent(contextRef.current)) return;
+      if (!isCurrent()) return;
       if (attributableWorkspaceDirectory(read.context) === null) setWorkspaceItems([]);
     } finally {
       // A request for identity A can finish after identity B has started its
       // own load. It must not mark B as complete.
-      if (read.isStillCurrent(contextRef.current)) {
+      if (isCurrent()) {
         setWorkspaceDirectoryLoading(false);
       }
     }
@@ -1568,6 +1573,7 @@ export function EntryNavRail({
   async function activateCreatedWorkspace(result: NewTeamCreatedResult) {
     const workspaceId = result.workspace_id;
     const workspaceMemberId = result.workspace_member_id;
+    const accountGeneration = currentWorkspaceAccountGeneration();
     if (!workspaceId || !workspaceMemberId) {
       setTeamCreatedError(true);
       return;
@@ -1582,33 +1588,41 @@ export function EntryNavRail({
       if (!response.ok) throw new Error(`workspace-active ${response.status}`);
       const body = (await response.json()) as WorkspaceActiveResponse;
 
-      setWorkspaceItems((prev) => [
-        ...prev.filter((item) => item.workspaceId !== workspaceId),
-        {
-          workspaceId,
-          workspaceName: result.workspace_name,
-          workspaceType: 'team',
-          workspaceMemberId,
-          workspaceKind: result.workspace_kind ?? (
-            result.irdms_project_id ? 'irdms' : 'normal'
-          ),
-          role: 'owner',
-          memberStatus: 'active',
-          lifecycleState: 'active',
-        } satisfies WorkspaceDirectoryItem,
-      ]);
-      notifyWorkspaceContextRefresh(
-        body?.context ? { context: body.context } : null,
-      );
+      if (accountGeneration !== currentWorkspaceAccountGeneration()) return;
+      const context = body?.context;
+      if (context && (context.workspaceId !== workspaceId || context.workspaceMemberId !== workspaceMemberId)) {
+        throw new Error('workspace-active returned a different membership');
+      }
+      const verifiedContext: WorkspaceCollabContext | null = context ? {
+        ...context,
+        workspaceName: context.workspaceName?.trim() || result.workspace_name,
+        workspaceKind: context.workspaceKind ?? result.workspace_kind ?? (
+          result.irdms_project_id ? 'irdms' : 'normal'
+        ),
+      } : null;
+      if (verifiedContext) {
+        const item = workspaceDirectoryItemFromContext(verifiedContext);
+        const previousItems = attributableWorkspaceDirectory(contextRef.current) ?? [];
+        cachedWorkspaceDirectory = [...previousItems.filter((entry) => entry.workspaceId !== workspaceId), item];
+        setWorkspaceItems(cachedWorkspaceDirectory);
+      }
+      notifyWorkspaceContextRefresh(verifiedContext
+        ? { context: verifiedContext, createdWorkspace: true }
+        : null);
       notifyWorkspaceBillingRefresh();
       notifyTeamProjectsChanged();
       invalidateWorkspaceDirectory();
-      await loadWorkspaceDirectory({ force: true });
+      if (verifiedContext) {
+        void loadWorkspaceDirectory({ force: true, context: verifiedContext });
+      } else {
+        await loadWorkspaceDirectory({ force: true });
+      }
 
       setNewTeamOpen(false);
       navigate({ kind: 'home', view: 'team-space', teamId: workspaceId });
       setTeamCreatedToast(true);
     } catch {
+      if (accountGeneration !== currentWorkspaceAccountGeneration()) return;
       invalidateWorkspaceDirectory();
       void loadWorkspaceDirectory({ force: true });
       setTeamCreatedError(true);

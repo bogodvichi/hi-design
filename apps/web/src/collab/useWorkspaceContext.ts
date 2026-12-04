@@ -289,6 +289,18 @@ function rememberWorkspaceDirectory(
   previous: WorkspaceDirectoryResponse | undefined,
   response: WorkspaceDirectoryResponse,
 ): WorkspaceDirectoryResponse {
+  const seed = seededWorkspaceContext;
+  if (seed?.awaitingDirectory && seed.token === workspaceContextRequestToken
+    && key === workspaceDirectoryCacheKey()) {
+    if (response.items?.some((item) => item.workspaceId === seed.context.workspaceId)) {
+      seed.awaitingDirectory = false;
+    } else {
+      response = {
+        ...response,
+        items: [...(response.items ?? []), workspaceDirectoryItemFromContext(seed.context)],
+      };
+    }
+  }
   const next = directoryResponseChanged(previous, response)
     ? response
     : previous ?? response;
@@ -1179,6 +1191,7 @@ const WORKSPACE_ACCOUNT_BOUNDARY_STORAGE_KEY = 'od.workspaceContext.refreshAt';
 let seededWorkspaceContext: {
   token: string;
   context: WorkspaceCollabContext;
+  awaitingDirectory: boolean;
 } | null = null;
 let workspaceAccountGeneration = 0;
 let workspaceAccountGenerationStamp = 'initial';
@@ -1207,6 +1220,14 @@ function seededContextForCurrentGeneration(): WorkspaceCollabContext | null {
     : null;
 }
 
+export function readVerifiedWorkspaceSelection(workspaceId: string): WorkspaceCollabContext | null {
+  const context = seededContextForCurrentGeneration();
+  return context?.workspaceId === workspaceId && context.memberStatus === 'active'
+    && context.lifecycleState !== 'deleted'
+    ? context
+    : null;
+}
+
 /**
  * Whether the current explicit refresh carries a server-verified Workspace
  * switch result. A seeded refresh changes only the shell's ambient selection;
@@ -1229,7 +1250,7 @@ export function workspaceContextRefreshHasVerifiedSelection(): boolean {
  * revalidate the project scope, and other tabs need the storage stamp.
  */
 export function notifyWorkspaceContextRefresh(
-  seed?: { context: WorkspaceCollabContext } | null,
+  seed?: { context: WorkspaceCollabContext; createdWorkspace?: boolean } | null,
 ): void {
   if (typeof window === 'undefined') return;
   const stamp = `${Date.now()}:${localIdentityChangeSeq + 1}`;
@@ -1244,7 +1265,11 @@ export function notifyWorkspaceContextRefresh(
       workspaceMemberId: seed.context.workspaceMemberId,
     });
     workspaceContextIdentityChangePending = false;
-    seededWorkspaceContext = { token: workspaceContextRequestToken, context: seed.context };
+    seededWorkspaceContext = {
+      token: workspaceContextRequestToken,
+      context: seed.context,
+      awaitingDirectory: seed.createdWorkspace === true,
+    };
     // Redefine the module cache now, so a consumer that mounts after this
     // dispatch seeds from the new identity rather than the one just left.
     if (
