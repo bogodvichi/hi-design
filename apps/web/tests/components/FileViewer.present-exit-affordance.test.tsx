@@ -171,12 +171,14 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
     expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).toBeNull();
   });
 
-  it('opens browser preview with a comment session when running in a browser', async () => {
+  it('opens browser preview with the design file and its comment conversation', async () => {
     const projectId = 'proj-preview-comment-session';
+    const conversationId = 'conversation-1';
     installFetchMock(projectId);
     const replace = vi.fn();
     vi.spyOn(window, 'open').mockReturnValue({ opener: window, location: { replace } } as unknown as Window);
-    render(<Wrap><FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} /></Wrap>);
+    render(<Wrap><FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+      previewConversationId={conversationId} /></Wrap>);
 
     fireEvent.click(await screen.findByRole('button', { name: /^More$/ }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in browser' }));
@@ -184,7 +186,9 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
     expect(replace).toHaveBeenCalledOnce();
     const url = new URL(replace.mock.calls[0]![0]);
     expect(url.searchParams.get('task')).toBe(projectId);
-    expect(new URLSearchParams(url.hash.slice(1)).get('comments')).toBeTruthy();
+    expect(url.searchParams.get('file')).toBe(pageFile().name);
+    expect(url.searchParams.get('conversation')).toBe(conversationId);
+    expect(url.searchParams.get('openMode')).toBe('new-tab');
   });
 
   it('opens linked HTML files from the fullscreen preview frame', async () => {
