@@ -5,7 +5,7 @@
 // cut off by the height clamp. Keep the close button fixed outside one scrolling
 // composer wrapper so the rest of the content remains reachable.
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { BoardComposerPopover } from '../../src/components/BoardComposerPopover';
@@ -28,7 +28,7 @@ const target: PreviewCommentSnapshot = {
   selectionKind: 'element',
 };
 
-function renderPopover() {
+function renderPopover(avatarUrl?: string) {
   return render(
     <>
       <style>{COMMENT_APPEARANCE_CSS}</style>
@@ -45,6 +45,8 @@ function renderPopover() {
         onSendBatch={() => {}}
         onRemoveMember={() => {}}
         sending={false}
+        currentAuthorDisplayName="Mei"
+        currentAuthorAvatarUrl={avatarUrl}
         t={((key: string) => String(key)) as never}
         bounds={{ width: 760, height: 520 }}
       />
@@ -57,6 +59,28 @@ describe('BoardComposerPopover action row', () => {
     renderPopover();
     expect(screen.getByTestId('comment-add-send')).toBeTruthy();
     expect(screen.getByTestId('comment-popover-save')).toBeTruthy();
+    expect(screen.getByTestId('comment-popover').querySelector('.comment-popover-meta-avatar')?.textContent).toBe('M');
+  });
+
+  it('keeps the default avatar out of view while the author image loads', () => {
+    renderPopover('/avatars/mei.png');
+    const avatar = screen.getByTestId('comment-popover').querySelector('.comment-popover-input-row .comment-popover-meta-avatar')!;
+    const image = avatar.querySelector('img')!;
+    expect(avatar.textContent).toBe('');
+    expect(image).toHaveAttribute('hidden');
+
+    fireEvent.load(image);
+    expect(image).not.toHaveAttribute('hidden');
+    expect(avatar.textContent).toBe('');
+  });
+
+  it('shows the default avatar when the image fails', () => {
+    renderPopover('/avatars/mei.png');
+    const avatar = screen.getByTestId('comment-popover').querySelector('.comment-popover-input-row .comment-popover-meta-avatar')!;
+    fireEvent.error(avatar.querySelector('img')!);
+
+    expect(avatar.textContent).toBe('M');
+    expect(avatar.querySelector('img')).toBeNull();
   });
 
   it('keeps the close button outside the scrolling composer wrapper', () => {

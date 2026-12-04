@@ -66,24 +66,25 @@ function CommentPopoverAvatar({ name, url, reply = false }: {
   url?: string | null;
   reply?: boolean;
 }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const imageUrl = url && url !== failedUrl ? url : null;
   return (
     <span
       className={reply ? 'comment-popover-reply-avatar' : 'comment-popover-meta-avatar'}
-      style={{ background: avatarColorForDisplayName(name) }}
+      style={imageUrl ? undefined : { background: avatarColorForDisplayName(name) }}
       aria-hidden="true"
     >
-      {commentAuthorInitial(name)}
-      {url ? (
+      {imageUrl ? (
         <img
-          key={url}
+          key={imageUrl}
           className="comment-user-avatar-image"
-          src={url}
+          src={imageUrl}
           alt=""
           hidden
-          onError={(event) => { event.currentTarget.hidden = true; }}
+          onError={() => setFailedUrl(imageUrl)}
           onLoad={(event) => { event.currentTarget.hidden = false; }}
         />
-      ) : null}
+      ) : commentAuthorInitial(name)}
     </span>
   );
 }

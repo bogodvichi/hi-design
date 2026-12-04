@@ -552,6 +552,12 @@ export function normalizeConversationMessageOrder(messages: ChatMessage[]): Chat
   return normalized ?? messages;
 }
 
+export interface ProjectWorkspaceLayout {
+  // Undefined lets shared tasks continue to use their existing default.
+  fullView: boolean | undefined;
+  designFilesCollapsed: boolean;
+}
+
 interface Props {
   project: Project;
   /**
@@ -570,6 +576,12 @@ interface Props {
   initialSharedWithMe?: boolean;
   /** Local creation-entry layout hint; existing task opens keep their default. */
   initialDesignFilesCollapsed?: boolean;
+  initialWorkspaceLayout?: ProjectWorkspaceLayout;
+  onWorkspaceLayoutChange?: (
+    projectId: string,
+    workspaceId: string | null,
+    layout: ProjectWorkspaceLayout,
+  ) => void;
   /** Workspace/member authorization lifetime for async title reads. */
   projectAuthorizationKey?: string;
   amrAuthRetryContinuation?: AmrAuthRetryContinuation | null;
@@ -1920,6 +1932,8 @@ export function ProjectView({
   initialSharedWithMe = false,
   shouldRetainTaskPreview,
   initialDesignFilesCollapsed = false,
+  initialWorkspaceLayout,
+  onWorkspaceLayoutChange,
   projectAuthorizationKey = project.id,
   amrAuthRetryContinuation = null,
   onArmAmrAuthRetryContinuation,
@@ -2408,6 +2422,10 @@ export function ProjectView({
     () => conversations.find((conversation) => conversation.id === activeConversationId) ?? null,
     [conversations, activeConversationId],
   );
+  const conversationWriterAuthorized =
+    resolvedProjectScope?.kind === 'personal'
+    || resolvedProjectScope?.kind === 'unbound'
+    || (resolvedProjectScope?.kind === 'team' && projectCollab.writerAuthority === 'allowed');
   const executionSaveQueue = useRef<Promise<unknown>>(Promise.resolve());
   useLayoutEffect(() => {
     setLocalExecution(activeConversation?.executionSelection ?? null);
@@ -2429,13 +2447,14 @@ export function ProjectView({
   };
   const initializedExecutionConversations = useRef(new Set<string>());
   useEffect(() => {
+    if (!conversationWriterAuthorized) return;
     if (!activeConversation || activeConversation.executionSelection || initializedExecutionConversations.current.has(activeConversation.id)) return;
     if (!defaultConfig.executionSelection && !modelConnections.length) return;
     const selection = selectionForConfig(defaultConfig);
     if (!selection || (selection.kind === 'api' && !selection.model)) return;
     initializedExecutionConversations.current.add(activeConversation.id);
     void saveConversationExecution(activeConversation.id, selection);
-  }, [activeConversation, modelConnections, defaultConfig]);
+  }, [activeConversation, modelConnections, defaultConfig, conversationWriterAuthorized]);
   // Team collaboration: persist a comment that drifted to `lost` so its ghost
   // pin survives reload. Only ProjectView has the active conversation id the
   // anchor route needs; fed to the drift ladder through the collab context.
@@ -2616,7 +2635,18 @@ export function ProjectView({
   const projectFilesRequestSeqRef = useRef(0);
   const [liveArtifacts, setLiveArtifacts] = useState<LiveArtifactSummary[]>([]);
   const [liveArtifactEvents, setLiveArtifactEvents] = useState<LiveArtifactEventItem[]>([]);
-  const [workspaceFocusRequested, setWorkspaceFocusRequested] = useState(false);
+  const initialLayout = initialWorkspaceLayout ?? {
+    fullView: undefined,
+    designFilesCollapsed: initialDesignFilesCollapsed,
+  };
+  const [layoutState, setLayoutState] = useState(() => ({ projectId: project.id, layout: initialLayout }));
+  if (layoutState.projectId !== project.id) {
+    setLayoutState({ projectId: project.id, layout: initialLayout });
+  }
+  const { layout } = layoutState;
+  useLayoutEffect(() => {
+    onWorkspaceLayoutChange?.(project.id, project.workspaceId ?? null, layout);
+  }, [layout, onWorkspaceLayoutChange, project.id, project.workspaceId]);
   // Mutation safety and layout state intentionally have different thresholds.
   // `projectMutationReadOnly` fails closed during transient status/scope
   // revalidation, but using that transient bit to collapse the chat pane makes
@@ -2655,20 +2685,27 @@ export function ProjectView({
   );
   const readOnlyPreview = stableReadOnlyFocus || openingSharedPreview;
   const standalonePreview = useContext(TaskPreviewTabContext)?.taskId === project.id;
-  const workspaceFocused = standalonePreview || readOnlyPreview || workspaceFocusRequested;
-  const [collapsedDesignFilesProjectId, setCollapsedDesignFilesProjectId] = useState<string | null>(
-    () => initialDesignFilesCollapsed ? project.id : null,
-  );
-  const designFilesCollapsed = collapsedDesignFilesProjectId === project.id && !workspaceFocused;
+  const workspaceFocused = standalonePreview || readOnlyPreview || layout.fullView === true;
+  const designFilesCollapsed = layout.designFilesCollapsed && !workspaceFocused;
   const designFilesToggleFocusPending = useRef(false);
   const fullViewToggleFocusPending = useRef(false);
   const toggleDesignFiles = useCallback(() => {
     designFilesToggleFocusPending.current = true;
-    setCollapsedDesignFilesProjectId(current => current === project.id ? null : project.id);
-  }, [project.id]);
+    setLayoutState(current => ({
+      ...current,
+      layout: { ...current.layout, designFilesCollapsed: !current.layout.designFilesCollapsed },
+    }));
+  }, []);
+  const expandDesignFiles = useCallback(() => {
+    setLayoutState(current => current.layout.designFilesCollapsed
+      ? { ...current, layout: { ...current.layout, designFilesCollapsed: false } }
+      : current);
+  }, []);
   const setWorkspaceFocused = useCallback((next: boolean) => {
     if (stableReadOnlyFocus && !next) return;
-    setWorkspaceFocusRequested(next);
+    setLayoutState(current => current.layout.fullView === next
+      ? current
+      : { ...current, layout: { ...current.layout, fullView: next } });
   }, [stableReadOnlyFocus]);
   // Read by `renderPreferredChatPanelWidth` instead of closing over
   // `workspaceFocused` directly, so that callback's identity (and therefore
@@ -3317,13 +3354,6 @@ export function ProjectView({
     routeConversationId,
   ]);
 
-  const emptyConversationWriterAuthorized =
-    projectWorkspaceScopeState.scope?.kind === 'personal'
-    || projectWorkspaceScopeState.scope?.kind === 'unbound'
-    || (
-      projectWorkspaceScopeState.scope?.kind === 'team'
-      && projectCollab.writerAuthority === 'allowed'
-    );
   const emptyConversationReadOnlySettled =
     pendingEmptyConversationSeed?.projectId === project.id
     && pendingEmptyConversationSeed.authorityKey === projectRunAuthorityKey
@@ -3333,7 +3363,7 @@ export function ProjectView({
       !pendingEmptyConversationSeed
       || pendingEmptyConversationSeed.projectId !== project.id
       || pendingEmptyConversationSeed.authorityKey !== projectRunAuthorityKey
-      || !emptyConversationWriterAuthorized
+      || !conversationWriterAuthorized
     ) {
       return;
     }
@@ -3367,7 +3397,7 @@ export function ProjectView({
     };
   }, [
     pendingEmptyConversationSeed,
-    emptyConversationWriterAuthorized,
+    conversationWriterAuthorized,
     project.id,
     projectRunAuthorityKey,
   ]);
@@ -3401,15 +3431,10 @@ export function ProjectView({
     setActiveConversationId(routeConversationId);
   }, [routeConversationId, conversations, activeConversationId]);
 
-  // Reset chat pane to the open default on project switch. A positive denied
-  // writer decision (including a confirmed shared non-owner) collapses once and
-  // is then latched for this visit; transient pending/unknown refreshes do not
-  // participate in layout.
-  const sharedNonOwnerChatDefaultAppliedRef = useRef<string | null>(null);
+  // A denied writer decision is latched for this visit, independently of
+  // the user's saved tab layout.
   useEffect(() => {
-    setWorkspaceFocusRequested(false);
     setReadOnlyFocusProjectId(null);
-    sharedNonOwnerChatDefaultAppliedRef.current = null;
   }, [project.id]);
 
   useEffect(() => {
@@ -3418,7 +3443,6 @@ export function ProjectView({
   }, [project.id, projectCollab.writerAuthority]);
 
   useEffect(() => {
-    if (sharedNonOwnerChatDefaultAppliedRef.current === project.id) return;
     if (
       !shouldDefaultCollapseChatForSharedNonOwner({
         enabled: projectCollab.enabled,
@@ -3427,8 +3451,9 @@ export function ProjectView({
     ) {
       return;
     }
-    setWorkspaceFocusRequested(true);
-    sharedNonOwnerChatDefaultAppliedRef.current = project.id;
+    setLayoutState(current => current.layout.fullView === undefined
+      ? { ...current, layout: { ...current.layout, fullView: true } }
+      : current);
   }, [project.id, projectCollab.enabled, projectCollab.isSharedNonOwner]);
 
   // Load messages whenever the active conversation changes. This happens
@@ -4163,14 +4188,14 @@ export function ProjectView({
   }, [openTabsState.active, openTabsState.tabs.length, persistTabsState, projectFiles, routeFileName]);
 
   const requestOpenDevelopmentPreview = useCallback((url: string) => {
-    setCollapsedDesignFilesProjectId(null);
+    expandDesignFiles();
     setBrowserOpenRequest({ tabId: DEVELOPMENT_PREVIEW_TAB_ID, url, nonce: Date.now() });
-  }, []);
+  }, [expandDesignFiles]);
   const requestOpenFile = useCallback((name: string) => {
     if (!name) return;
-    setCollapsedDesignFilesProjectId(current => current === project.id ? null : current);
+    expandDesignFiles();
     setOpenRequest({ name, nonce: Date.now() });
-  }, [project.id]);
+  }, [expandDesignFiles]);
 
   useEffect(() => {
     const designSystemId = brandReady?.designSystemId;
@@ -4739,10 +4764,17 @@ const coalescedCoverRefresh = useCoalescedCallback(
   // When the URL points at a specific file, fire an open request so the
   // FileWorkspace promotes it to an active tab. We watch routeFileName
   // (the parsed segment) so back/forward navigation triggers the same path.
+  // Restoring a file from the tab or syncing the workspace's own selection
+  // to the URL keeps its saved pane collapsed.
+  const restoredRouteFileRef = useRef(initialWorkspaceLayout?.designFilesCollapsed ? routeFileName : null);
+  const lastSyncedRouteFileRef = useRef<string | null>(null);
   useEffect(() => {
+    const restoringFile = routeFileName === restoredRouteFileRef.current;
+    if (!restoringFile) restoredRouteFileRef.current = null;
     if (!routeFileName) return;
-    requestOpenFile(routeFileName);
-  }, [routeFileName, requestOpenFile]);
+    if (!restoringFile && routeFileName !== lastSyncedRouteFileRef.current) expandDesignFiles();
+    setOpenRequest({ name: routeFileName, nonce: Date.now() });
+  }, [routeFileName, expandDesignFiles]);
 
   // Sync the URL when the active tab changes, so reload + share-link both
   // land back on the same view. Replace (not push) on tab activation so the
@@ -4775,6 +4807,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     const nextKey = `${effectiveConversationId ?? ''}:${target ?? ''}`;
     if (nextKey === lastSyncedRouteKeyRef.current) return;
     lastSyncedRouteKeyRef.current = nextKey;
+    lastSyncedRouteFileRef.current = target;
     lastSyncedConversationIdRef.current = effectiveConversationId;
     // PerishCode + Codex P1 on PR #1508: the prior version of this
     // sync stripped any `/conversations/:cid` segment from the URL as
@@ -11481,7 +11514,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
                     onOpenPreview={requestOpenDevelopmentPreview}
                     onOpenBuild={async file => {
                       await refreshProjectFiles({ fresh: true });
-                      setCollapsedDesignFilesProjectId(null);
                       requestOpenFile(file);
                     }}
                     onError={message => setProjectActionsToast({
