@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorkspaceProjectSummary } from '@open-design/contracts';
 
 import { ProjectView } from '../../src/components/ProjectView';
 import { useIframeKeepAlivePool } from '../../src/components/IframeKeepAlivePool';
@@ -21,6 +22,7 @@ import {
   listConversations,
   listMessages,
   loadTabs,
+  moveWorkspaceProject,
 } from '../../src/state/projects';
 import { fetchPreviewComments } from '../../src/providers/registry';
 
@@ -106,6 +108,7 @@ vi.mock('../../src/state/projects', async () => {
     patchProject: vi.fn(),
     saveMessage: vi.fn(),
     saveTabs: vi.fn(),
+    moveWorkspaceProject: vi.fn(),
   };
 });
 
@@ -127,7 +130,20 @@ vi.mock('../../src/components/Loading', () => ({
 }));
 
 vi.mock('../../src/components/ChatPane', () => ({
-  ChatPane: () => <div data-testid="chat-pane" />,
+  ChatPane: ({ topNotice }: {
+    topNotice?: { message: string; actionLabel: string; busy?: boolean; onAction: () => void };
+  }) => (
+    <div data-testid="chat-pane">
+      {topNotice ? (
+        <div data-testid="chat-pane-top-notice">
+          <span>{topNotice.message}</span>
+          <button type="button" disabled={topNotice.busy} onClick={topNotice.onAction}>
+            {topNotice.actionLabel}
+          </button>
+        </div>
+      ) : null}
+    </div>
+  ),
 }));
 
 const mockedUseIframeKeepAlivePool = vi.mocked(useIframeKeepAlivePool);
@@ -137,6 +153,7 @@ const mockedListConversations = vi.mocked(listConversations);
 const mockedCreateConversation = vi.mocked(createConversation);
 const mockedListMessages = vi.mocked(listMessages);
 const mockedLoadTabs = vi.mocked(loadTabs);
+const mockedMoveWorkspaceProject = vi.mocked(moveWorkspaceProject);
 const mockedFetchPreviewComments = vi.mocked(fetchPreviewComments);
 
 const checkStatusNowMock = vi.fn();
@@ -220,10 +237,10 @@ function sharedOwnerCollab(overrides?: Partial<ProjectCollab>): ProjectCollab {
   };
 }
 
-function renderProjectView() {
+function renderProjectView(projectOverride: Project = project) {
   return render(
     <ProjectView
-      project={project}
+      project={projectOverride}
       routeFileName={null}
       config={config}
       agents={[] as AgentInfo[]}
@@ -244,6 +261,125 @@ function renderProjectView() {
     />,
   );
 }
+
+describe('ProjectView Team sync-failed notice', () => {
+  const unsyncedProject: Project = {
+    ...project,
+    workspaceId: 'ws-team',
+    workspaceVisibility: 'personal',
+    createdByWorkspaceMemberId: 'owner-1',
+  };
+
+  beforeEach(() => {
+    mockedUseIframeKeepAlivePool.mockReturnValue({
+      attach: vi.fn(),
+      release: vi.fn(),
+      evict: vi.fn(),
+      evictProject: vi.fn(),
+      evictMatching: vi.fn(),
+      subscribe: vi.fn(() => () => {}),
+      revision: vi.fn(() => 0),
+    });
+    mockedListConversations.mockResolvedValue([conversation]);
+    mockedCreateConversation.mockResolvedValue(conversation);
+    mockedListMessages.mockResolvedValue([]);
+    mockedLoadTabs.mockResolvedValue({ tabs: [], active: null });
+    mockedFetchPreviewComments.mockResolvedValue([]);
+    mockedMoveWorkspaceProject.mockResolvedValue({
+      id: project.id,
+      name: project.name,
+      workspaceId: 'ws-team',
+      visibility: 'team',
+      resourceState: 'active',
+      createdByWorkspaceMemberId: 'owner-1',
+      currentUserAccess: {
+        canOpen: true,
+        canRename: true,
+        canDelete: true,
+        canDuplicate: true,
+        canMoveToTeam: false,
+        canMoveToPersonal: true,
+        canExport: true,
+        canSendTo: true,
+        canRestoreVersion: true,
+      },
+      syncState: 'synced',
+      createdAt: 1,
+      updatedAt: 1,
+      project: unsyncedProject,
+    } satisfies WorkspaceProjectSummary);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it('automatically retries once when the creator opens the failed task', async () => {
+    mockedUseProjectCollab.mockReturnValue(sharedOwnerCollab({ syncState: 'sync_failed' }));
+
+    renderProjectView(unsyncedProject);
+
+    expect(await screen.findByTestId('chat-pane-top-notice'))
+      .toHaveTextContent('chat.projectSyncFailed');
+    expect(screen.getByRole('button', { name: 'chat.projectSyncRetry' })).toBeInTheDocument();
+    await waitFor(() => expect(mockedMoveWorkspaceProject).toHaveBeenCalledTimes(1));
+  });
+
+  it('hides the notice once the Team publish is synced', async () => {
+    mockedUseProjectCollab.mockReturnValue(sharedOwnerCollab({ syncState: 'synced' }));
+
+    renderProjectView(unsyncedProject);
+
+    await screen.findByTestId('chat-pane');
+    expect(screen.queryByTestId('chat-pane-top-notice')).toBeNull();
+  });
+
+  it('keeps manual retry available after the automatic attempt fails', async () => {
+    mockedUseProjectCollab.mockReturnValue(sharedOwnerCollab({ syncState: 'sync_failed' }));
+    checkStatusNowMock.mockClear();
+    mockedMoveWorkspaceProject
+      .mockRejectedValueOnce(new Error('automatic retry failed'))
+      .mockResolvedValue({
+        id: project.id,
+        name: project.name,
+        workspaceId: 'ws-team',
+        visibility: 'team',
+        resourceState: 'active',
+        createdByWorkspaceMemberId: 'owner-1',
+        currentUserAccess: {
+          canOpen: true,
+          canRename: true,
+          canDelete: true,
+          canDuplicate: true,
+          canMoveToTeam: false,
+          canMoveToPersonal: true,
+          canExport: true,
+          canSendTo: true,
+          canRestoreVersion: true,
+        },
+        syncState: 'synced',
+        createdAt: 1,
+        updatedAt: 1,
+        project: unsyncedProject,
+      } satisfies WorkspaceProjectSummary);
+
+    renderProjectView(unsyncedProject);
+    await waitFor(() => expect(mockedMoveWorkspaceProject).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'chat.projectSyncRetry' }));
+
+    await waitFor(() => expect(mockedMoveWorkspaceProject).toHaveBeenCalledTimes(2));
+    expect(mockedMoveWorkspaceProject).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        projectId: project.id,
+        visibility: 'team',
+        targetWorkspaceId: 'ws-team',
+      }),
+    );
+    await waitFor(() => expect(checkStatusNowMock).toHaveBeenCalled());
+  });
+});
 
 describe('ProjectView file-sync badge — status check on local file change', () => {
   beforeEach(() => {

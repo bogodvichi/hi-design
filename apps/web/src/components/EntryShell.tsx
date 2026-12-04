@@ -2360,8 +2360,12 @@ function OnboardingView({
      (agent) => agent.available && agent.id !== 'amr',
    );
    if (currentAvailableAgents.length > 0) {
-     const selectedCliAgent = selectDefaultCliAgent(currentAvailableAgents);
      showCliAgents(scanToken, currentAvailableAgents, { stagger: false });
+    // Streaming updates can render partial scan results while a newer probe
+    // is still running. Let those rows appear immediately, but wait for the
+    // completed catalog before changing the persisted default agent.
+    if (agentsLoading) return;
+    const selectedCliAgent = selectDefaultCliAgent(currentAvailableAgents);
      setCliScanStatus('done');
      emitPendingCliScanResult(scanToken, {
        result: 'success',

@@ -67,7 +67,7 @@ it('keeps the branch picker available before the conversation starts', async () 
     .toContain('选择仓库分支');
 });
 
-it('keeps a locked branch picker visible for a bound branch', async () => {
+it('keeps a bound branch picker visible and opens only the Git actions layer', async () => {
   renderComposer({
     conversationStarted: true,
     defaultGitBranch: {
@@ -82,4 +82,8 @@ it('keeps a locked branch picker visible for a bound branch', async () => {
   expect(trigger.textContent).toContain('main');
   fireEvent.click(trigger);
   expect(screen.queryByTestId('git-branch-panel')).toBeNull();
+  expect(screen.getByTestId('git-branch-actions-panel')).toBeTruthy();
+  expect(screen.getByTestId('git-branch-commit')).toBeTruthy();
+  expect(screen.getByTestId('git-branch-pull')).toBeTruthy();
+  expect(screen.getByTestId('git-branch-push')).toBeTruthy();
 });

@@ -21,6 +21,7 @@ import type { VelaTeamProjectCatalog } from '../collab/vela-cli-team-projects.js
 import type { ResourceHubPrincipal } from '../collab/resource-principal.js';
 import {
   buildWorkspacePermissions,
+  type ProjectMetadata,
   type CollabMemberRole,
   type TeamProject,
   type WorkspaceDirectoryItem,
@@ -28,7 +29,7 @@ import {
   type RemoveSharedWithMeResourceResponse,
 } from '@open-design/contracts';
 import type { SqliteDb } from '../db.js';
-import { getProject, getWorkspaceProjectByProjectId, rebindWorkspaceProject, getFolderTree, getWorkspaceFolder } from '../db.js';
+import { getProject, getWorkspaceProjectByProjectId, listWorkspaceProjects, rebindWorkspaceProject, getFolderTree, getWorkspaceFolder } from '../db.js';
 import { createHdwFolders, shareFolderProjectsToSharedSpace, fetchSharedFolders, uploadHdwCommunityBlob, fetchHdwFolderTree } from '../http/hdw.js';
 import { createHdwFolderShares } from '../http/hdw.js';
 import { unshareHdwFolder } from '../http/hdw.js';
@@ -74,6 +75,91 @@ export interface RegisterCollabContextHideSignRoutesDeps {
 interface HdwFolderProjectRow {
   folder_id: string | null;
   project_id: string;
+}
+
+type LocalFailedWorkspaceProjectRow = {
+  id: string;
+  name?: string;
+  skillId?: string | null;
+  designSystemId?: string | null;
+  metadataJson?: string | null;
+  coverDigest?: string | null;
+  workspaceVisibility?: string;
+  resourceState?: string;
+  createdByWorkspaceMemberId?: string | null;
+  cloudTombstonedAt?: number | null;
+  syncState?: string;
+  folderId?: string | null;
+  uedroReviewId?: string | null;
+  createdAt?: number | string;
+  updatedAt?: number | string;
+  workspaceCreatedAt?: number | string;
+  workspaceUpdatedAt?: number | string;
+};
+
+function timestampMs(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function timestampIso(value: unknown): string {
+  const ms = timestampMs(value);
+  return new Date(ms ?? 0).toISOString();
+}
+
+function parseProjectMetadata(value: unknown): ProjectMetadata | undefined {
+  if (typeof value !== 'string' || value.trim() === '') return undefined;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return parsed && typeof parsed === 'object' ? parsed as ProjectMetadata : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function localFailedTeamProjects(
+  db: SqliteDb | null | undefined,
+  workspaceId: string,
+  viewerMemberId: string,
+  folderFilter: string | undefined,
+  remoteProjectIds: ReadonlySet<string>,
+): TeamProject[] {
+  if (!db || !viewerMemberId) return [];
+  const rows = listWorkspaceProjects(db, workspaceId) as LocalFailedWorkspaceProjectRow[];
+  return rows
+    .filter((row) =>
+      row.workspaceVisibility === 'personal'
+      && row.syncState === 'sync_failed'
+      && row.resourceState === 'active'
+      && row.cloudTombstonedAt == null
+      && row.createdByWorkspaceMemberId === viewerMemberId
+      && !remoteProjectIds.has(row.id)
+      && (folderFilter === undefined
+        || (folderFilter === 'root' ? row.folderId == null : row.folderId === folderFilter)))
+    .map((row): TeamProject => {
+      const project: TeamProject = {
+        projectId: row.id,
+        ownerMemberId: row.createdByWorkspaceMemberId ?? viewerMemberId,
+        sharedAt: timestampIso(row.workspaceCreatedAt ?? row.createdAt),
+        folderId: row.folderId ?? null,
+      };
+      if (row.name?.trim()) project.name = row.name;
+      if (row.skillId != null) project.skillId = row.skillId;
+      if (row.designSystemId != null) project.designSystemId = row.designSystemId;
+      const createdAt = timestampMs(row.createdAt);
+      if (createdAt != null) project.createdAt = createdAt;
+      const updatedAt = timestampMs(row.updatedAt ?? row.workspaceUpdatedAt);
+      if (updatedAt != null) project.updatedAt = updatedAt;
+      const metadata = parseProjectMetadata(row.metadataJson);
+      if (metadata != null) project.metadata = metadata;
+      if (row.coverDigest != null) project.coverDigest = row.coverDigest;
+      if (row.uedroReviewId != null) project.uedroReviewId = row.uedroReviewId;
+      return project;
+    });
 }
 
 /**
@@ -693,12 +779,15 @@ export function registerCollabContextHideSignRoutes(
     // the default-team (personal space) member ID, replace it with the current
     // user member ID in this workspace so the frontend correctly identifies
     // the owner.
+    let viewerMemberId = req.header('x-od-workspace-member-id')?.trim() ?? '';
     try {
       const defaultTeamId = getDefaultTeamId();
       const defaultMemberId = getTeamMemberId(defaultTeamId);
       if (defaultMemberId && wsId !== defaultTeamId) {
         const teams = await fetchHdwTeams(deps.dataDir);
-        const wsMemberId = teams.find((t) => t.workspace_id === wsId)?.workspace_member_id;
+        const team = teams.find((t) => t.workspace_id === wsId);
+        const wsMemberId = team?.workspace_member_id;
+        if (wsMemberId) viewerMemberId = wsMemberId;
         if (wsMemberId) {
           projects = projects.map((p) =>
             p.ownerMemberId === defaultMemberId
@@ -710,6 +799,16 @@ export function registerCollabContextHideSignRoutes(
    } catch {
      // Best-effort: if the directory fetch fails, return the original data.
    }
+   projects = [
+     ...projects,
+     ...localFailedTeamProjects(
+       deps.db,
+       wsId,
+       viewerMemberId,
+       folderFilter,
+       new Set(projects.map((project) => project.projectId)),
+     ),
+   ];
    res.json({ projects });
 });
 
