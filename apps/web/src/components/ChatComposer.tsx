@@ -188,6 +188,7 @@ interface Props {
   projectFiles: ProjectFile[];
   activeProjectFileName?: string | null;
   streaming: boolean;
+  gitWorktreeInitializing?: boolean;
   sendDisabled?: boolean;
   nativeCompactAvailable?: boolean;
   // Read-only viewer of a team-shared project: makes the Lexical editor
@@ -451,6 +452,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       projectFiles,
       activeProjectFileName = null,
       streaming,
+      gitWorktreeInitializing = false,
       sendDisabled = false,
       nativeCompactAvailable = false,
       inputDisabled = false,
@@ -3292,7 +3294,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 placement="up"
                 readOnly={streaming || gitBranchLocked}
                 showGitActions={gitBranchSelection}
-                actionsBusy={streaming}
+                actionsBusy={gitWorktreeInitializing}
                 onPull={() => submitPullSelectedGitBranch()}
                 onOpenCommit={handleOpenProjectGitCommit}
                 onPush={() => submitPushProjectGitBranch()}

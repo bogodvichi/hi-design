@@ -30,13 +30,16 @@ afterEach(() => {
 function renderComposer(options: {
   conversationStarted?: boolean;
   defaultGitBranch?: ProjectDefaultGitBranch | null;
+  streaming?: boolean;
+  gitWorktreeInitializing?: boolean;
 } = {}) {
   return render(
     <I18nProvider initial="zh-CN">
       <ChatComposer
         projectId="project-1"
         projectFiles={[]}
-        streaming={false}
+        streaming={options.streaming ?? false}
+        gitWorktreeInitializing={options.gitWorktreeInitializing ?? false}
         onEnsureProject={async () => 'project-1'}
         onSend={vi.fn()}
         onStop={vi.fn()}
@@ -86,4 +89,41 @@ it('keeps a bound branch picker visible and opens only the Git actions layer', a
   expect(screen.getByTestId('git-branch-commit')).toBeTruthy();
   expect(screen.getByTestId('git-branch-pull')).toBeTruthy();
   expect(screen.getByTestId('git-branch-push')).toBeTruthy();
+});
+
+it('shows Git action loading only while a worktree is initializing', async () => {
+  const branch = {
+    repositoryUrl: 'https://example.com/team/repo.git',
+    branch: 'main',
+    worktreeState: 'active',
+  } satisfies ProjectDefaultGitBranch;
+  const renderWithOptions = (gitWorktreeInitializing: boolean) => (
+    <I18nProvider initial="zh-CN">
+      <ChatComposer
+        projectId="project-1"
+        projectFiles={[]}
+        streaming
+        gitWorktreeInitializing={gitWorktreeInitializing}
+        onEnsureProject={async () => 'project-1'}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        skills={[]}
+        conversationStarted
+        projectMetadata={{
+          kind: 'prototype',
+          defaultGitBranch: branch,
+        }}
+      />
+    </I18nProvider>
+  );
+
+  const { rerender } = render(renderWithOptions(false));
+  await flushMounts();
+  expect(screen.queryByTestId('git-branch-actions-loading')).toBeNull();
+
+  rerender(renderWithOptions(true));
+  expect(screen.getByTestId('git-branch-actions-loading')).toBeTruthy();
+
+  rerender(renderWithOptions(false));
+  expect(screen.queryByTestId('git-branch-actions-loading')).toBeNull();
 });

@@ -73,6 +73,7 @@ import {
   type ByokMediaDefaults,
   type ByokChatProtocol,
   type ChatTaskExecutionAnalytics,
+  type ProjectGitWorktreeInitializationDiagnostic,
   type ProjectWorkspaceScope,
   type ResearchOptions,
 } from '@open-design/contracts';
@@ -319,6 +320,12 @@ import {
   buildFinalizeRequest,
 } from '../lib/resolve-finalize-request';
 import type { CommentSendResult } from './comment-send-result';
+
+interface ProjectGitWorktreeInitializationState {
+  projectId: string;
+  conversationId: string;
+  runId: string;
+}
 
 type ProjectChatSendMeta = ChatSendMeta & {
   /** Stable persisted row ids for a replayable handoff such as Home auto-send. */
@@ -2492,6 +2499,36 @@ export function ProjectView({
   // streaming, so the renderer can place the live card at the tool call's
   // position in the message (text before it = preamble, after it = hedging).
   const [liveToolInput, setLiveToolInput] = useState<Record<string, { name: string; text: string; seq: number }>>({});
+  const [projectGitWorktreeInitialization, setProjectGitWorktreeInitialization] =
+    useState<ProjectGitWorktreeInitializationState | null>(null);
+  const clearProjectGitWorktreeInitialization = useCallback((runId?: string) => {
+    setProjectGitWorktreeInitialization((current) => {
+      if (!current || (runId && current.runId !== runId)) return current;
+      return null;
+    });
+  }, []);
+  const handleProjectGitWorktreeInitialization = useCallback((
+    diagnostic: ProjectGitWorktreeInitializationDiagnostic,
+    conversationId: string | null,
+  ) => {
+    if (!conversationId || diagnostic.projectId !== project.id) return;
+    setProjectGitWorktreeInitialization((current) => {
+      if (diagnostic.phase === 'started') {
+        return {
+          projectId: diagnostic.projectId,
+          conversationId,
+          runId: diagnostic.runId,
+        };
+      }
+      if (current?.runId !== diagnostic.runId) return current;
+      return null;
+    });
+  }, [project.id]);
+  // Conversation and project switches replace the composer instance, but clear
+  // the ephemeral marker as well so a later return never replays stale state.
+  useEffect(() => {
+    setProjectGitWorktreeInitialization((current) => (current ? null : current));
+  }, [project.id, activeConversationId]);
   // True once the initial DB read for the active conversation has settled.
   // Auto-send gates on this so it can't fire before listMessages resolves and
   // race-clobber the freshly-pushed user + assistant placeholder. Without
@@ -3038,6 +3075,11 @@ export function ProjectView({
       && failedMessagesConversationId !== activeConversationId,
   );
   const currentConversationStreaming = streaming && streamingConversationId === activeConversationId;
+  const currentConversationGitWorktreeInitializing = Boolean(
+    projectGitWorktreeInitialization
+      && projectGitWorktreeInitialization.projectId === project.id
+      && projectGitWorktreeInitialization.conversationId === activeConversationId,
+  );
   const currentConversationControlStreaming =
     currentConversationStreaming || currentConversationHasProgrammaticBrandExtractionRun;
   const currentConversationBusy = currentConversationLoading
@@ -6125,6 +6167,14 @@ const coalescedCoverRefresh = useCoalescedCallback(
             authoritativeReattachArtifactPaths = paths;
             reattachGitInputPaths = inputs;
           },
+          onProjectGitWorktreeInitialization: (
+            diagnostic: ProjectGitWorktreeInitializationDiagnostic,
+          ) => {
+            handleProjectGitWorktreeInitialization(
+              diagnostic,
+              reattachConversationId,
+            );
+          },
           onStrategyTaskSettled: (strategyTask) => {
             const settledFields = strategySettledMessageFields(strategyTask);
             if (!settledFields) return;
@@ -6186,6 +6236,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               daemonArtifactCount = count;
             },
             onDone: async () => {
+              clearProjectGitWorktreeInitialization(activeReattachRunId);
               // A reattached run interrupted by a "send now" still receives a
               // late onDone from the daemon. Decide ownership first, then bail
               // BEFORE any current-run side effect (committing buffered text,
@@ -6368,6 +6419,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               onProjectsRefresh();
             },
             onError: async (err) => {
+              clearProjectGitWorktreeInitialization(activeReattachRunId);
               const errorCode = (err as Error & { code?: string }).code;
               const resumable = (err as Error & { resumable?: boolean }).resumable === true;
               let skipFinalPersistNow = false;
@@ -7885,7 +7937,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
             },
           }));
         },
+        onProjectGitWorktreeInitialization: (
+          diagnostic: ProjectGitWorktreeInitializationDiagnostic,
+        ) => {
+          handleProjectGitWorktreeInitialization(diagnostic, runConversationId);
+        },
         onDone: (fullText = '') => {
+          clearProjectGitWorktreeInitialization(currentRunId);
           // The daemon delivers onDone even for a canceled run, so a run
           // superseded by a "send now" interrupt can still land here and must
           // not apply its completion side effects over the replacement. A run
@@ -8150,6 +8208,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onProjectsRefresh();
         },
         onError: async (err: Error) => {
+          clearProjectGitWorktreeInitialization(currentRunId);
           // Disconnect-time stamp, used as-is for non-generic-disconnect
           // failures. When the generic-disconnect retry-cap probe below
           // resolves a terminal daemon status, this is advanced to that
@@ -11204,6 +11263,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               key={`${project.id}:${activeConversationId ?? 'conversation-unavailable'}:${chatSeed?.id ?? 'ready'}`}
               messages={messages}
               streaming={currentConversationControlStreaming}
+              gitWorktreeInitializing={currentConversationGitWorktreeInitializing}
               liveToolInput={liveToolInput}
               loading={currentConversationLoading}
               // A read-only viewer of a team-shared project cannot drive artifact
