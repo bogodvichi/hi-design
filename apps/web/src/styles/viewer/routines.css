@@ -1179,6 +1179,24 @@
   border-bottom: 0;
   box-shadow: none;
 }
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome.app-chrome-header {
+  /* The rail icon center is 35px plus the nav button border. The Home
+     controls contribute 30px; a real border matches the rail at any scale. */
+  padding-left: 5px;
+  border-left: 1px solid transparent;
+}
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome .workspace-chrome-logo {
+  /* Match the entry rail's Remix icon optical centering. */
+  transform: translateX(0.8px);
+}
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome
+  :is(.workspace-tabs-home-chrome, .workspace-tab__rail-toggle, .workspace-tab.is-pinned .workspace-tab__main) {
+  -webkit-app-region: no-drag;
+}
+.workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome
+  :is(.workspace-tabs-home-chrome, .workspace-tab__rail-toggle, .workspace-tab.is-pinned .workspace-tab__main):is(:hover, :focus-visible) {
+  background: var(--bg-fill-secondary);
+}
 .workspace-shell .workspace-tabs-traffic {
   align-self: stretch;
 }
