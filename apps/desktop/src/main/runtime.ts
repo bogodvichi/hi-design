@@ -310,7 +310,7 @@ const MIN_SPLASH_MS = 2000;
 // sees the web's own "Loading HiDesign…" shell flash between the splash and
 // the app. Poll cadence + a hard ceiling so a missing mount signal can never
 // strand the user on the splash forever.
-const WEB_MOUNT_POLL_MS = 80;
+const WEB_MOUNT_POLL_MS = 40;
 const WEB_MOUNT_REVEAL_TIMEOUT_MS = 15000;
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

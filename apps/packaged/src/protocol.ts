@@ -1,4 +1,4 @@
-import { net, protocol } from "electron";
+import { net, protocol, session } from "electron";
 
 const OD_SCHEME = "od";
 
@@ -525,49 +525,48 @@ export function packagedEntryUrl(): string {
   return OD_ENTRY_URL;
 }
 
-/**
- * Route the od:// proxy through Electron's `net.fetch` (Chromium's network
- * stack, ~6 pooled connections per origin like a browser tab) instead of Node's
- * global `fetch` (undici), which caps a single origin far lower. Proxying every
- * renderer request through undici serialized them: a project-open request burst
- * that a browser tab runs in parallel dribbled out over minutes in the packaged
- * app. `net.fetch` gives the packaged client the same concurrency as the
- * browser.
- *
- * Electron can nevertheless reject particular renderer-owned subresource
- * requests with a generic `net::ERR_FAILED` even while the same URL succeeds
- * through ordinary fetch and the sidecar returns 200. CSS mask images are one
- * concrete case: packaged agent icons disappeared while their SVG files were
- * present and directly readable. For GET/HEAD only, fall back to undici after
- * that transport-level rejection. Those methods are safe to replay; write
- * requests deliberately stay on a single transport.
- *
- * Set OD_OD_PROXY_FETCH=undici to force the old path for all requests if
- * `net.fetch` regresses a broader streaming edge on a specific Electron/OS
- * combo.
- */
+const REDIRECT_BLOCKED_MESSAGE = "Attempted to redirect, but redirect policy was 'error'";
+
 function resolveOdProxyFetch(): OdProtocolFetch {
-  // Wrap undici's global fetch so loopback targets (the only kind the
-  // od:// proxy ever forwards to) get a direct dispatcher that ignores
-  // HTTP_PROXY / HTTPS_PROXY / ALL_PROXY. Chromium's net.fetch bypasses
-  // the system proxy for loopback by default, so only the undici paths
-  // (the OD_OD_PROXY_FETCH=undici override and the net.fetch fallback)
-  // need the explicit bypass.
   const bypassFetch = createLoopbackBypassFetch(fetch);
   if (process.env.OD_OD_PROXY_FETCH === "undici") return bypassFetch;
+
+  // A separate network session keeps Chromium's connection pool while
+  // preventing system PAC initialization on the first local document.
+  const loopbackSession = session.fromPartition("od-loopback");
+  const directSession = loopbackSession.setProxy({ mode: "direct" }).then(
+    () => loopbackSession,
+    (error: unknown) => {
+      console.warn("[open-design packaged] could not configure od:// direct session", error);
+      return null;
+    },
+  );
+
   return async (request) => {
+    const canReplay = OD_PROXY_RETRYABLE_METHODS.has(request.method);
+    const url = new URL(request.url);
     try {
+      if (canReplay && url.protocol === "http:" && isLoopbackHost(url.hostname)) {
+        const direct = await directSession;
+        if (direct != null) {
+          try {
+            // Let the default session handle redirects, including destinations
+            // that require the system proxy. Only replay GET and HEAD here.
+            return await direct.fetch(request, { redirect: "error" });
+          } catch (error) {
+            if (!(error instanceof Error) || error.message !== REDIRECT_BLOCKED_MESSAGE || isClientCancelled(request)) {
+              throw error;
+            }
+          }
+        }
+      }
       return await net.fetch(request);
     } catch (error) {
-      if (!OD_PROXY_RETRYABLE_METHODS.has(request.method) || isClientCancelled(request)) {
+      // Keep the existing fallback for Chromium failures on safe reads, such
+      // as CSS-mask GETs. Resource exhaustion must cost only one attempt.
+      if (!canReplay || isClientCancelled(request) || isLocalResourceExhaustionError(error)) {
         throw error;
       }
-      // The fallback exists to rescue Electron-specific transport rejections
-      // (net::ERR_FAILED on CSS-mask GETs) that undici serves fine. Local
-      // resource exhaustion is not that: undici draws on the same exhausted
-      // machine, so replaying there only doubles the failing load. Rethrow and
-      // let the handler answer 502 at once. See isLocalResourceExhaustionError.
-      if (isLocalResourceExhaustionError(error)) throw error;
       console.warn("[open-design packaged] net.fetch failed; falling back to undici", {
         message: error instanceof Error ? error.message : String(error),
         method: request.method,
