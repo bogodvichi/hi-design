@@ -111,11 +111,16 @@ describe('Vue project transfer boundary', () => {
       await mkdir(path.join(root, 'dist', 'assets'), { recursive: true });
       await mkdir(path.join(root, 'apps', 'web', '.output'), { recursive: true });
       await mkdir(path.join(root, 'packages', 'ui', 'output', 'node_modules'), { recursive: true });
+      await mkdir(path.join(root, 'preview-dist'), { recursive: true });
       await mkdir(path.join(root, 'src'), { recursive: true });
       await writeFile(path.join(root, 'dist', 'assets', 'app.js'), 'root output');
       await writeFile(
         path.join(root, 'apps', 'web', '.output', 'index.html'),
         '<html></html>',
+      );
+      await writeFile(
+        path.join(root, 'preview-dist', 'index.html'),
+        '<h1>Compiled preview</h1>',
       );
       await writeFile(
         path.join(root, 'packages', 'ui', 'output', 'node_modules', 'ignore.js'),
@@ -141,6 +146,7 @@ describe('Vue project transfer boundary', () => {
         expect(relativeFiles).toEqual([
           path.join('apps', 'web', '.output', 'index.html'),
           path.join('dist', 'assets', 'app.js'),
+          path.join('preview-dist', 'index.html'),
         ]);
         await expect(prepared!.check()).resolves.toBeUndefined();
       } finally {
@@ -239,6 +245,7 @@ describe('Vue project transfer boundary', () => {
   it('rejects unsafe and non-whitelist manifest paths', () => {
     expect(isAllowedTransferPath('dist/app.js', vueMetadata)).toBe(true);
     expect(isAllowedTransferPath('apps/web/.output/app.js', vueMetadata)).toBe(true);
+    expect(isAllowedTransferPath('preview-dist/index.html', vueMetadata)).toBe(true);
     expect(isAllowedTransferPath('src/app.js', vueMetadata)).toBe(false);
     expect(isAllowedTransferPath('dist/node_modules/app.js', vueMetadata)).toBe(false);
     expect(isAllowedTransferPath('../app.js', vueMetadata)).toBe(false);
