@@ -1,6 +1,9 @@
 import type { Express, RequestHandler } from 'express';
+import sharp from 'sharp';
+import { parseSignedOaAvatarUrl } from '@open-design/contracts';
 import type {
   AiResearchLaunchResponse,
+  CommentAvatarThumbnailRequest,
   GetCurrentUserAvatarResponse,
   HiMindLaunchResponse,
   IrdmsLaunchRequest,
@@ -71,6 +74,7 @@ export interface RegisterAuthRoutesDeps {
   createAiResearchLaunch?: () => Promise<{ launchUrl: string; expiresIn: number } | null>;
   createUedroLaunch?: (targetUrl: string) => Promise<{ launchUrl: string; expiresIn: number } | null>;
   createIrdmsLaunch?: (projectNumber: string) => Promise<{ launchUrl: string; expiresIn: number } | null>;
+  fetchAvatarThumbnailSource?: typeof fetch;
   fetchUplusAvatar?: (username: string, password: string) => Promise<UplusAvatarResult>;
   syncCommunityAvatar?: (dataDir: string, username: string, avatarUrl: string) => Promise<boolean>;
   configureGitIdentity?: (username: string) => Promise<void>;
@@ -364,6 +368,48 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
       avatarUrl,
     };
     return res.json(response);
+  });
+
+  app.post('/api/auth/avatar/thumbnail', async (req, res) => {
+    const body = req.body as Partial<CommentAvatarThumbnailRequest> | undefined;
+    const url = parseSignedOaAvatarUrl(body?.avatarUrl);
+    if (!url) return sendApiError(res, 400, 'BAD_REQUEST', 'A signed OA avatar URL is required');
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    try {
+      const response = await (deps.fetchAvatarThumbnailSource ?? fetch)(url.href, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      });
+      const reader = response.body?.getReader();
+      if (reader) {
+        try {
+          if (response.ok) {
+            const chunks: Uint8Array[] = [];
+            let bytes = 0;
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              bytes += value.byteLength;
+              if (bytes > 3 * 1024 * 1024) throw new Error('Avatar exceeds size limit');
+              chunks.push(value);
+            }
+            const image = sharp(Buffer.concat(chunks, bytes), { limitInputPixels: 16_000_000 });
+            const { format } = await image.metadata();
+            if (format && ['jpeg', 'png', 'webp', 'gif'].includes(format)) {
+              const thumbnail = await image.autoOrient().resize(80, 80).png().toBuffer();
+              return res.type('png').send(thumbnail);
+            }
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+      }
+    } catch {
+      // The preview can still show the author's initial if the avatar is unavailable.
+    }
+    return sendApiError(res, 502, 'UPSTREAM_UNAVAILABLE', 'OA avatar could not be loaded');
   });
 
   app.post('/api/auth/uedro/launch', requireLocalDaemonRequest, async (req, res) => {

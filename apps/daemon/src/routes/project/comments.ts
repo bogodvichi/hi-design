@@ -6,6 +6,7 @@ import type {
 import type { RouteDeps } from '../../server-context.js';
 import type { BoundWorkspaceResourceMutationGate } from '../../collab/workspace-resource-mutation.js';
 import { readSsoConfigFile } from '../../http/hik_logins/hicoo.js';
+import { normalizeHdwCommunityImageUrl } from '../../http/hdw-community-cover.js';
 import { isProjectCommentAnchorConversationId } from '../../db.js';
 
 export type ProjectCommentWorkspaceContextResolution =
@@ -144,6 +145,12 @@ export interface RegisterProjectCommentRoutesDeps extends RouteDeps<'db' | 'proj
     context: WorkspaceCollabContext | null,
     resolveFreshWorkspaceContext: () => Promise<ProjectCommentWorkspaceContextResolution>,
   ) => Promise<void> | void;
+}
+
+function withCommentAvatarProxy<T extends Pick<PreviewComment, 'authorAvatarUrl'>>(comment: T) {
+  if (!comment.authorAvatarUrl) return comment;
+  const authorAvatarUrl = normalizeHdwCommunityImageUrl(comment.authorAvatarUrl, 'avatar');
+  return authorAvatarUrl === comment.authorAvatarUrl ? comment : { ...comment, authorAvatarUrl };
 }
 
 export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectCommentRoutesDeps): void {
@@ -421,14 +428,11 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
         ? ctx.resolveFreshWorkspaceContext(req, req.params.id)
         : resolveRequestWorkspaceContext(req, req.params.id),
     );
-    res.json({
-      comments: commentsAreProjectScoped(
-        req.params.id,
-        workspaceResolution.context,
-      ) && typeof listProjectPreviewComments === 'function'
-        ? listProjectPreviewComments(db, req.params.id)
-        : listPreviewComments(db, req.params.id, req.params.cid),
-    });
+    const comments = commentsAreProjectScoped(req.params.id, workspaceResolution.context)
+      && typeof listProjectPreviewComments === 'function'
+      ? listProjectPreviewComments(db, req.params.id)
+      : listPreviewComments(db, req.params.id, req.params.cid);
+    res.json({ comments: comments.map(withCommentAvatarProxy) });
   });
 
   app.post('/api/projects/:id/conversations/:cid/comments', async (req, res) => {
@@ -594,7 +598,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
           },
         );
       }
-      res.json({ comment });
+      res.json({ comment: withCommentAvatarProxy(comment) });
     } catch (err: any) {
       res.status(400).json({ error: String(err?.message || err) });
     }
@@ -661,7 +665,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
         if (!comment)
           return res.status(404).json({ error: 'comment not found' });
         ctx.onLocalCommentsChanged?.(req.params.id);
-        res.json({ comment: { ...comment, taskPinNumber: existing.taskPinNumber } });
+        res.json({ comment: { ...withCommentAvatarProxy(comment), taskPinNumber: existing.taskPinNumber } });
       } catch (err: any) {
         res.status(400).json({ error: String(err?.message || err) });
       }
@@ -704,7 +708,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
           req.body || {},
         );
         if (!comment) return res.status(404).json({ error: 'comment not found' });
-        res.json({ comment: { ...comment, taskPinNumber: existing.taskPinNumber } });
+        res.json({ comment: { ...withCommentAvatarProxy(comment), taskPinNumber: existing.taskPinNumber } });
       } catch (err: any) {
         res.status(400).json({ error: String(err?.message || err) });
       }
@@ -752,7 +756,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
         );
         if (!comment) return res.status(404).json({ error: 'comment not found' });
         ctx.onLocalCommentsChanged?.(req.params.id);
-        res.json({ comment: { ...comment, taskPinNumber: existing.taskPinNumber } });
+        res.json({ comment: { ...withCommentAvatarProxy(comment), taskPinNumber: existing.taskPinNumber } });
       } catch (err: any) {
         res.status(400).json({ error: String(err?.message || err) });
       }

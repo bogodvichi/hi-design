@@ -195,6 +195,48 @@ function asMember(memberId: string): { authorization: string } {
 }
 
 describe('preview comment permission gating', () => {
+  it('uses the local HDW proxy for saved comment avatars in list and mutation responses', async () => {
+    const api = await startServer();
+    const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
+    const digest = 'a'.repeat(64);
+    const legacyUrl = `http://pixso.hikvision.com.cn/hdw/api/community/avatar/${digest}`;
+    const proxyUrl = `/api/hdw/api/community/avatar/${digest}`;
+    const oaUrl = 'https://moa.hikvision.com/imavatar/person?uid=test&bizType=avatar&sign=fixture';
+    const comment = upsertPreviewComment(api.db, PROJECT, CONVERSATION, {
+      target: api.commentTarget,
+      note: 'Comment from a share link',
+      authorMemberId: OWNER,
+      authorAvatarUrl: legacyUrl,
+    })!;
+    const reply = upsertPreviewComment(api.db, PROJECT, CONVERSATION, {
+      target: api.commentTarget,
+      note: 'Reply from a share link',
+      parentId: comment.id,
+      authorMemberId: OWNER,
+      authorAvatarUrl: legacyUrl,
+    })!;
+    const local = upsertPreviewComment(api.db, PROJECT, CONVERSATION, {
+      target: api.commentTarget,
+      note: 'Comment from the client',
+      authorAvatarUrl: oaUrl,
+    })!;
+
+    const list = await api.json(route);
+    expect(list.status).toBe(200);
+    expect(list.body.comments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: comment.id, authorAvatarUrl: proxyUrl }),
+      expect.objectContaining({ id: reply.id, authorAvatarUrl: proxyUrl }),
+      expect.objectContaining({ id: local.id, authorAvatarUrl: oaUrl }),
+    ]));
+
+    const status = await api.json(`${route}/${comment.id}`, {
+      method: 'PATCH', member: OWNER, body: { status: 'resolved' },
+    });
+    expect(status.status).toBe(200);
+    expect(status.body.comment).toMatchObject({ status: 'resolved', authorAvatarUrl: proxyUrl });
+    expect(api.listComments().find(({ id }) => id === comment.id)?.authorAvatarUrl).toBe(legacyUrl);
+  });
+
   it('notifies project viewers after committed comment changes', async () => {
     const api = await startServer();
     const comment = await api.createComment(OWNER);

@@ -992,6 +992,9 @@ export function buildPreviewCommentDocument(
         authorMemberId:cleanString(value.authorMemberId, 512) || undefined,
         authorDisplayName:cleanString(value.authorDisplayName, 512) || undefined,
         authorAvatarUrl:cleanString(value.authorAvatarUrl, 65536) || undefined,
+        pinAvatarDataUrl:!CONFIG.sharePreview && typeof value.pinAvatarDataUrl === "string"
+          ? (/^data:image\\/png;base64,[A-Za-z0-9+/=]+$/.test(cleanString(value.pinAvatarDataUrl, 45000)) ? value.pinAvatarDataUrl : "")
+          : undefined,
         authorAvatarColor:cleanString(value.authorAvatarColor, 128) || undefined,
         previewAttachments:CONFIG.sharePreview && Array.isArray(value.previewAttachments)
           ? value.previewAttachments.filter(function(attachment) {
@@ -1922,12 +1925,14 @@ export function buildPreviewCommentDocument(
         var verified = verifiedCommentTargets[comment.id];
         var author = commentAuthorName(comment);
         var label = CONFIG.labels.comment + ": " + author;
-        var avatar = "";
-        try {
-          var url = new URL(comment.authorAvatarUrl, window.location.href);
-          if (comment.authorAvatarUrl && (url.protocol === "http:" || url.protocol === "https:")
-            && !url.username && !url.password && !url.search) avatar = url.href;
-        } catch (_) {}
+        var avatar = comment.pinAvatarDataUrl ?? "";
+        if (comment.pinAvatarDataUrl === undefined) {
+          try {
+            var url = new URL(comment.authorAvatarUrl, window.location.href);
+            if (comment.authorAvatarUrl && (url.protocol === "http:" || url.protocol === "https:")
+              && !url.username && !url.password && !url.search) avatar = url.href;
+          } catch (_) {}
+        }
         return {
           id:comment.id, testId:"comment-saved-marker-" + comment.elementId,
           elementId:verified?.elementId || comment.elementId, pageId:position.pageId, point:position.contentPoint || verified?.position.contentPoint,

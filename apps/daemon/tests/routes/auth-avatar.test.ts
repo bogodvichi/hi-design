@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import express from 'express';
+import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { writeSsoConfigFile } from '../../src/http/hik_logins/hicoo.js';
@@ -15,10 +16,12 @@ describe('GET /api/auth/avatar', () => {
   let baseUrl = '';
   const fetchUplusAvatar = vi.fn();
   const syncCommunityAvatar = vi.fn(async () => true);
+  const fetchAvatarThumbnailSource = vi.fn<typeof fetch>();
 
   beforeEach(async () => {
     dataDir = await mkdtemp(path.join(tmpdir(), 'od-uplus-avatar-'));
     fetchUplusAvatar.mockReset();
+    fetchAvatarThumbnailSource.mockReset();
     syncCommunityAvatar.mockClear();
     const app = express();
     app.use(express.json());
@@ -28,6 +31,7 @@ describe('GET /api/auth/avatar', () => {
       sendApiError: (res, status, code, message) =>
         res.status(status).json({ error: { code, message } }),
       fetchUplusAvatar,
+      fetchAvatarThumbnailSource,
       syncCommunityAvatar,
     });
     server = app.listen(0, '127.0.0.1');
@@ -41,6 +45,32 @@ describe('GET /api/auth/avatar', () => {
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
     server = null;
     await rm(dataDir, { recursive: true, force: true });
+  });
+
+  it('returns only PNG pixels for a signed OA avatar and rejects other upstream addresses', async () => {
+    const avatarUrl = 'https://moa.hikvision.com/imavatar/person?uid=test&bizType=avatar&sign=fixture';
+    const jpeg = await sharp({
+      create: { width: 160, height: 80, channels: 3, background: '#aabbcc' },
+    }).jpeg().toBuffer();
+    fetchAvatarThumbnailSource.mockResolvedValue(new Response(new Uint8Array(jpeg), {
+      headers: { 'Content-Type': 'image/jpeg' },
+    }));
+    const thumbnail = (url: string) => fetch(`${baseUrl}/api/auth/avatar/thumbnail`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ avatarUrl: url }),
+    });
+
+    const response = await thumbnail(avatarUrl);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/png');
+    const image = await sharp(Buffer.from(await response.arrayBuffer())).metadata();
+    expect(image).toMatchObject({ format: 'png', width: 80, height: 80 });
+    expect(fetchAvatarThumbnailSource).toHaveBeenCalledWith(avatarUrl, expect.objectContaining({ redirect: 'error' }));
+
+    const rejected = await thumbnail('https://other.example/imavatar/person?uid=test&bizType=avatar&sign=fixture');
+    expect(rejected.status).toBe(400);
+    expect(fetchAvatarThumbnailSource).toHaveBeenCalledTimes(1);
   });
 
   it('rejects reads without the device-bound OA session', async () => {
