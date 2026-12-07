@@ -933,6 +933,7 @@ import {
 } from './collab/project-share-dir.js';
 import { prepareVueProjectPublicationFiles } from './collab/vue-project-transfer.js';
 import { isConfirmedVueProjectMetadata } from './projects/vue-artifact.js';
+import { ensureProjectVueClassificationBeforePublication } from './collab/vue-publication-gate.js';
 import { hasProjectContent } from './collab/project-content-probe.js';
 import { createTeamProjectsLister } from './collab/team-projects.js';
 import {
@@ -3954,6 +3955,15 @@ export async function startServer({
       return resolveProjectPullTransferDir(projectRoot, transferMetadata);
     },
     prepareProjectFiles: async projectId => {
+      // A task directory may only leave the daemon after its Vue classification
+      // is known, so a freshly generated Vue skeleton is staged from whitelist
+      // build output instead of being published as source.
+      await ensureProjectVueClassificationBeforePublication({
+        db,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      });
       const project = getProject(db, projectId);
       const metadata = project?.metadata;
       if (isConfirmedVueProjectMetadata(metadata)) {
@@ -9560,6 +9570,29 @@ const projectRouteResult = registerProjectRoutes(app, {
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
+    authorizeProjectToolRequest, auth: authDeps, isApiTokenAuthorization,
+    findRunConversation: (runId) => {
+      const run = design.runs.get(runId);
+      return run && typeof run.projectId === 'string' && typeof run.conversationId === 'string'
+        ? { projectId: run.projectId, conversationId: run.conversationId }
+        : null;
+    },
+    onBuildCompleted: (projectId) => {
+      void ensureProjectVueClassificationBeforePublication({
+        db,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      })
+        .then((classification) => {
+          if (!classification.confirmed) return;
+          collab.scheduler.notifyChanged(projectId, 'build');
+          collab.scheduler.runBoundary(projectId);
+        })
+        .catch((error) => {
+          console.warn(`[od] Vue classification after build failed (${projectId}):`, error);
+        });
+    },
   });
   registerTerminalRoutes(app, {
     db,

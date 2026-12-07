@@ -3267,7 +3267,16 @@ describe('workspace project move authority boundaries', () => {
         );
         expect(response.status, await response.clone().text()).toBe(503);
         expect(requestTeamTransfer).toHaveBeenCalledTimes(1);
-        expect(rebind).not.toHaveBeenCalled();
+        expect(rebind.mock.calls.some(([, , patch]) =>
+          (patch as { workspaceId?: unknown } | undefined)?.workspaceId === targetWorkspaceId,
+        )).toBe(false);
+        expect(deps.projectStore.getWorkspaceProjectByProjectId()).toMatchObject({
+          workspaceId,
+          workspaceVisibility: 'personal',
+          syncState: 'sync_failed',
+          createdByWorkspaceMemberId: 'project-creator',
+          updatedByWorkspaceMemberId: 'project-creator',
+        });
         expect(moveProjectFolder).not.toHaveBeenCalled();
         expect(invalidateTeamProjectCatalog).not.toHaveBeenCalled();
       } finally {
@@ -3300,9 +3309,9 @@ describe('workspace project move authority boundaries', () => {
         expect.objectContaining({ memberId: 'target-member', teamId: targetWorkspaceId }), null, 'destination');
       expect(requestTeamTransfer).toHaveBeenNthCalledWith(2, projectId, targetWorkspaceId, workspaceId,
         expect.objectContaining({ memberId: 'project-creator', teamId: workspaceId }), null, null);
-      expect(rebind).toHaveBeenCalledTimes(2);
       expect(deps.projectStore.getWorkspaceProjectByProjectId()).toMatchObject({
-        workspaceId, workspaceVisibility: 'team', createdByWorkspaceMemberId: 'project-creator',
+        workspaceId, workspaceVisibility: 'team', syncState: 'sync_failed',
+        createdByWorkspaceMemberId: 'project-creator',
       });
     } finally { await close(routeServer.server); }
   });
@@ -3342,7 +3351,10 @@ describe('workspace project move authority boundaries', () => {
         });
         expect(response.status).toBe(code === 'forbidden' ? 403 : 503);
         expect(requestTeamTransfer).toHaveBeenCalledTimes(1);
-        expect(requestTeamShare).not.toHaveBeenCalled(); expect(rebind).not.toHaveBeenCalled();
+        expect(requestTeamShare).not.toHaveBeenCalled();
+        expect(rebind.mock.calls.some(([, , patch]) =>
+          (patch as { workspaceId?: unknown } | undefined)?.workspaceId === targetWorkspaceId,
+        )).toBe(false);
       } finally { await close(routeServer.server); }
     },
   );

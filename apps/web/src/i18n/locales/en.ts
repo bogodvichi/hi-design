@@ -1883,6 +1883,8 @@ export const en: Dict = {
   'recentProjects.confirmCopyToPersonal': 'Confirm copy',
   'recentProjects.copyToPersonalSuccess': 'Copied to personal tasks',
   'recentProjects.copyToPersonalFailed': 'Copy failed',
+  'recentProjects.copyRetainedAfterUpstreamFailure':
+    'The copy was created, but team synchronization is temporarily unavailable. Move it again later.',
   'recentProjects.copyInProgress': 'Copying…',
  'recentProjects.treeNoWorkspaces': 'No workspaces available',
  'recentProjects.moveAuthorNotInTeam': 'The author is not in this project',

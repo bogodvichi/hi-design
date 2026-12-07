@@ -217,8 +217,10 @@ export function createVelaCliResourceAdapter(
   return {
     publish({ projectId, principal }) {
       return gated(principal, async () => {
-        const metadata = await options.describeProject?.(projectId);
         const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
+        // Describing after preparation keeps the published metadata aligned
+        // with the classification that gated this publication.
+        const metadata = await options.describeProject?.(projectId);
         if (
           kind === PROJECT_KIND
           && !prepared

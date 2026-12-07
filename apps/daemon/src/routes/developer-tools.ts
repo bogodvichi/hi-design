@@ -1,8 +1,13 @@
 import type { Express } from 'express';
 import type { DeveloperToolsAction, DeveloperToolsStatus } from '@open-design/contracts';
 import type { RouteDeps } from '../server-context.js';
-import type { AuthorizeProjectRequest } from '../collab/project-request-authority.js';
+import type {
+  AuthorizedProjectToolRequest,
+  AuthorizeProjectRequest,
+  AuthorizeProjectToolRequest,
+} from '../collab/project-request-authority.js';
 import type { DeveloperToolsService } from '../services/developer-tools.js';
+import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
 import { compiledArtifactPath, previousBuildRecipe, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
@@ -10,9 +15,18 @@ import { developerToolsGitContext } from '../git-workspace.js';
 import { frontendCapabilities } from '../services/frontend-capabilities.js';
 import { registerPagePilotPreparationRoute } from './project/page-pilot-prepare.js';
 
-export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations'> {
+export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'auth' | 'isApiTokenAuthorization'> {
   developerTools: DeveloperToolsService;
   authorizeProjectRequest: AuthorizeProjectRequest;
+  authorizeProjectToolRequest: AuthorizeProjectToolRequest;
+  /** Resolves the conversation a run belongs to, or null once the run is gone. */
+  findRunConversation: (runId: string) => { projectId: string; conversationId: string } | null;
+  /**
+   * A verified build artifact just landed. An already team-shared project uses
+   * this to republish immediately: Vue whitelist outputs can sit in watcher-
+   * ignored directories, so file events alone are not a reliable trigger.
+   */
+  onBuildCompleted?: (projectId: string) => void;
 }
 
 export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDeveloperToolsRoutesDeps): void {
@@ -21,7 +35,34 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
   for (const method of ['get', 'post'] as const) app[method](route, async (req, res) => {
     const project = ctx.projectStore.getProject(ctx.db, req.params.id);
     if (!project) return ctx.http.sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'Task not found');
-    if (!await ctx.authorizeProjectRequest(req, res, req.params.id,
+    // A run-scoped tool token is authoritative over workspace headers, which are
+    // captured when the Run starts and can go stale after a Team rebind or sync.
+    const authorization = req.get('authorization');
+    const usesToolToken = Boolean(authorization) && !ctx.isApiTokenAuthorization?.(authorization);
+    const toolGrant = usesToolToken
+      ? ctx.auth.authorizeToolRequest(req, res, method === 'get' ? 'developer-tools:status' : 'developer-tools:execute', { endpoint: DEVELOPER_TOOLS_TOOL_ENDPOINT })
+      : null;
+    if (usesToolToken && !toolGrant) return;
+    let toolWorkspace: AuthorizedProjectToolRequest | null = null;
+    if (toolGrant) {
+      if (ctx.auth.requestProjectOverride(req.params.id, toolGrant.projectId)) {
+        return ctx.http.sendApiError(res, 403, 'FORBIDDEN', 'tool token belongs to a different task');
+      }
+      const runConversation = ctx.findRunConversation(toolGrant.runId);
+      if (!runConversation || runConversation.projectId !== req.params.id
+        || runConversation.conversationId !== req.params.conversationId) {
+        return ctx.http.sendApiError(res, 403, 'FORBIDDEN', 'tool token does not belong to this conversation');
+      }
+      const requestedRunId = method === 'get'
+        ? (typeof req.query.runId === 'string' ? req.query.runId : undefined)
+        : (req.body as DeveloperToolsAction | undefined)?.runId;
+      if (ctx.auth.requestRunOverride(requestedRunId, toolGrant.runId)) {
+        return ctx.http.sendApiError(res, 403, 'FORBIDDEN', 'runId is derived from the tool token');
+      }
+      toolWorkspace = await ctx.authorizeProjectToolRequest(res, req.params.id,
+        method === 'get' ? { mode: 'read' } : { mode: 'write', capability: 'writeFiles' });
+      if (!toolWorkspace) return;
+    } else if (!await ctx.authorizeProjectRequest(req, res, req.params.id,
       method === 'get' ? { mode: 'read' } : { mode: 'write', capability: 'writeFiles' })) return;
     const conversation = ctx.conversations.getConversation(ctx.db, req.params.conversationId);
     if (!conversation || conversation.projectId !== project.id) {
@@ -92,8 +133,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           return res.json({ status, prompt: developerToolsPrompt({
             action: body.action, taskId: project.id, conversationId: conversation.id, cwd: root,
             daemonUrl: `http://127.0.0.1:${ctx.http.resolvedPortRef.current}`,
-            workspaceId: req.get('x-od-workspace-id'), memberId: req.get('x-od-workspace-member-id'),
-            workspaceType: req.get('x-od-workspace-type'),
+            workspaceId: toolGrant ? toolWorkspace?.workspace?.workspaceId : req.get('x-od-workspace-id'),
+            memberId: toolGrant ? toolWorkspace?.workspace?.workspaceMemberId : req.get('x-od-workspace-member-id'),
+            workspaceType: toolGrant ? undefined : req.get('x-od-workspace-type'),
             buildId: status.build?.id,
             previousBuild, lastRecipe, previewConfig, preview: status.preview,
             existingBuildFile: status.build?.status === 'ready' ? status.build.outputFile : undefined,
@@ -114,9 +156,12 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         case 'start': return await finish(await ctx.developerTools.start(key, root, body.config), 'preview');
         case 'stop': return res.json({ status: await ctx.developerTools.stop(key, root, body.instanceId) });
         case 'restart': return await finish(await ctx.developerTools.restart(key, root, body.instanceId), 'preview');
-        case 'build-complete':
+        case 'build-complete': {
           if (typeof body.file !== 'string' || typeof body.buildId !== 'string') throw new Error('file and buildId are required');
-          return await finish(await ctx.developerTools.completeBuild(key, root, body.file, body.buildId, body.sourceFile, body.recipe), 'build');
+          const status = await ctx.developerTools.completeBuild(key, root, body.file, body.buildId, body.sourceFile, body.recipe);
+          ctx.onBuildCompleted?.(project.id);
+          return await finish(status, 'build');
+        }
         case 'build-failed':
           if (typeof body.buildId !== 'string' || typeof body.error !== 'string') throw new Error('buildId and error are required');
           return await finish(await ctx.developerTools.failBuild(key, root, body.buildId, body.error), 'build');

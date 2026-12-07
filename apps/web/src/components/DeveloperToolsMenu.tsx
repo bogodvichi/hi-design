@@ -10,6 +10,8 @@ import styles from './DeveloperToolsMenu.module.css';
 export interface DeveloperToolsMenuProps {
   taskId: string;
   conversationId: string;
+  /** Confirmed Vue projects are treated as preview/build capable without waiting for discovery. */
+  assumedCapabilities?: boolean;
   workspaceContext?: WorkspaceCollabContext | null;
   refreshKey?: string;
   disabled?: boolean;
@@ -112,12 +114,13 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const active = preview?.state === 'running' || preview?.state === 'starting';
   const writeReason = props.disabled ? t('developerTools.readOnly') : capabilities?.checkoutPending ? t('developerTools.checkoutPending')
     : unavailable ? t('developerTools.unavailable') : undefined;
-  const writesDisabled = Boolean(writeReason || busy || !status);
+  const writesDisabled = Boolean(writeReason || busy || (!status && !props.assumedCapabilities));
   const chatReason = writeReason ?? (props.streaming ? t('developerTools.chatBusy') : undefined);
   const build = status?.build;
   const buildLabel = build ? t(`developerTools.build.${build.status}`) : t('developerTools.build.none');
-  const canStart = capabilities?.preview ?? Boolean(status);
-  const canBuild = capabilities?.build ?? Boolean(status);
+  const assumed = Boolean(props.assumedCapabilities);
+  const canStart = assumed || (capabilities?.preview ?? Boolean(status));
+  const canBuild = assumed || (capabilities?.build ?? Boolean(status));
   const building = build?.status === 'building';
   const showBuildRecord = build && (canBuild || building || build.status === 'ready');
   const hasActions = Boolean(active || canStart || preview?.canRestart || canBuild || showBuildRecord);

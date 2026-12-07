@@ -210,6 +210,7 @@ import {
   patchProject,
   resolvedWorkspaceContextForWrite,
   moveWorkspaceProject,
+  workspaceProjectMoveErrorCode,
 } from './state/projects';
 import { useModalWindowDragGuard } from './hooks/useModalWindowDragGuard';
 import { resumeThumbnailLoads, suspendThumbnailLoads } from './lib/thumbnail-load-gate';
@@ -3559,6 +3560,14 @@ function AppInner() {
         name ? { name } : {},
         sourceWorkspaceContext,
       );
+      const retainedProject = targetWorkspaceId && sourceWorkspaceContext
+        && targetWorkspaceId !== sourceWorkspaceContext.workspaceId
+        ? {
+          ...result.project,
+          workspaceId: sourceWorkspaceContext.workspaceId,
+          workspaceVisibility: 'personal' as const,
+        }
+        : result.project;
       if (targetWorkspaceId !== undefined && sourceWorkspaceContext) {
         try {
           await moveWorkspaceProject({
@@ -3569,7 +3578,16 @@ function AppInner() {
             targetFolderId,
           });
         } catch (error) {
-          await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          if (workspaceProjectMoveErrorCode(error) === 'UPSTREAM_UNAVAILABLE') {
+            rememberLocalProject(result.project.id);
+            setProjects((curr) => [
+              retainedProject,
+              ...curr.filter((p) => p.id !== retainedProject.id),
+            ]);
+            window.dispatchEvent(new CustomEvent('personal:folders-updated'));
+          } else {
+            await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          }
           throw error;
         }
       } else if (targetFolderId !== undefined && sourceWorkspaceContext) {
@@ -3582,14 +3600,23 @@ function AppInner() {
             targetFolderId,
           });
         } catch (error) {
-          await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          if (workspaceProjectMoveErrorCode(error) === 'UPSTREAM_UNAVAILABLE') {
+            rememberLocalProject(result.project.id);
+            setProjects((curr) => [
+              result.project,
+              ...curr.filter((p) => p.id !== result.project.id),
+            ]);
+            window.dispatchEvent(new CustomEvent('personal:folders-updated'));
+          } else {
+            await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          }
           throw error;
         }
       }
       rememberLocalProject(result.project.id);
       setProjects((curr) => [
-        result.project,
-        ...curr.filter((p) => p.id !== result.project.id),
+        retainedProject,
+        ...curr.filter((p) => p.id !== retainedProject.id),
       ]);
       recordRecentlyOpenedProject(result.project);
       if (targetWorkspaceId !== undefined) {
@@ -3642,6 +3669,14 @@ function AppInner() {
         name ? { name } : {},
         sourceWorkspaceContext,
       );
+      const retainedProject = targetWorkspaceId && sourceWorkspaceContext
+        && targetWorkspaceId !== sourceWorkspaceContext.workspaceId
+        ? {
+          ...result.project,
+          workspaceId: sourceWorkspaceContext.workspaceId,
+          workspaceVisibility: 'personal' as const,
+        }
+        : result.project;
       if (targetWorkspaceId !== undefined && sourceWorkspaceContext) {
         try {
           await moveWorkspaceProject({
@@ -3652,7 +3687,16 @@ function AppInner() {
             targetFolderId,
           });
         } catch (error) {
-          await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          if (workspaceProjectMoveErrorCode(error) === 'UPSTREAM_UNAVAILABLE') {
+            rememberLocalProject(result.project.id);
+            setProjects((curr) => [
+              retainedProject,
+              ...curr.filter((p) => p.id !== retainedProject.id),
+            ]);
+            window.dispatchEvent(new CustomEvent('personal:folders-updated'));
+          } else {
+            await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          }
           throw error;
         }
       } else if (targetFolderId !== undefined && sourceWorkspaceContext) {
@@ -3665,14 +3709,23 @@ function AppInner() {
             targetFolderId,
           });
         } catch (error) {
-          await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          if (workspaceProjectMoveErrorCode(error) === 'UPSTREAM_UNAVAILABLE') {
+            rememberLocalProject(result.project.id);
+            setProjects((curr) => [
+              result.project,
+              ...curr.filter((p) => p.id !== result.project.id),
+            ]);
+            window.dispatchEvent(new CustomEvent('personal:folders-updated'));
+          } else {
+            await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          }
           throw error;
         }
       }
       rememberLocalProject(result.project.id);
       setProjects((curr) => [
-        result.project,
-        ...curr.filter((p) => p.id !== result.project.id),
+        retainedProject,
+        ...curr.filter((p) => p.id !== retainedProject.id),
       ]);
       if (targetWorkspaceId !== undefined) {
         notifyTeamProjectsChanged({ kind: 'catalog', projectId: result.project.id });

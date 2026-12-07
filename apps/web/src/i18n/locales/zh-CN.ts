@@ -1896,6 +1896,7 @@ export const zhCN: Dict = {
   "recentProjects.confirmCopyToPersonal": "确认复制",
   "recentProjects.copyToPersonalSuccess": "已复制到个人任务",
   "recentProjects.copyToPersonalFailed": "复制失败",
+  "recentProjects.copyRetainedAfterUpstreamFailure": "副本已创建，但团队同步暂时不可用，可稍后重新移动。",
   "recentProjects.copyInProgress": "复制中…",
  "recentProjects.treeNoWorkspaces": "暂无工作空间",
   "recentProjects.moveAuthorNotInTeam": "作者不在这个项目中",

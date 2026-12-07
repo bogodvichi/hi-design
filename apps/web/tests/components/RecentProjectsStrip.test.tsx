@@ -1522,6 +1522,23 @@ describe('recvqaRqM0dv2x — per-card Duplicate menu item', () => {
     expect(screen.getByRole('alert').textContent).not.toContain('SQLITE_BUSY');
   });
 
+  it('tells the user the copy remains when team synchronization is unavailable', async () => {
+    render(<ToastProvider><RecentProjectsStrip
+      projects={[project({ id: 'project-1', name: 'My project' })]}
+      onOpen={() => {}} onDuplicate={async () => {
+        throw Object.assign(new Error('team synchronization is temporarily unavailable'), {
+          code: 'UPSTREAM_UNAVAILABLE',
+        });
+      }} space="drafts"
+    /></ToastProvider>);
+
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' })));
+
+    expect(screen.getByRole('alert').textContent).toContain('The copy was created');
+    expect(screen.getByRole('alert').textContent).toContain('Move it again later.');
+  });
+
   // Personal drafts expose Copy only for the creator. Team and shared-with-me
   // collections have their own access matrix and separate coverage.
   it('hides Copy for a draft owned by another team member', () => {

@@ -4089,6 +4089,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
    ctx: WorkspaceProjectContext,
    destinationWorkspaceId: string,
    coverDigest?: string | null,
+    failedRows: any[] = rows,
  ) {
    let rollbackError: unknown;
    for (const row of rows) {
@@ -4101,6 +4102,20 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
    db.transaction((items: any[]) => {
      for (const item of items) restoreWorkspaceProjectRow(item);
    })(rows.filter(Boolean));
+  db.transaction((items: any[]) => {
+    for (const item of items) {
+      restoreWorkspaceProjectRow(item);
+      // A cross-workspace publication failure leaves the source binding in
+      // place and marks it for retry. It must not fake a destination binding
+      // that the remote catalog never confirmed.
+      updateWorkspaceProject(db, item.workspaceId, item.id, {
+        createdByWorkspaceMemberId: item.createdByWorkspaceMemberId ?? ctx.workspaceMemberId ?? null,
+        updatedByWorkspaceMemberId: item.updatedByWorkspaceMemberId ?? ctx.workspaceMemberId ?? null,
+        syncState: 'sync_failed',
+        updatedAt: SYNC_KEEPS_UPDATED_AT,
+      });
+    }
+  })(failedRows.filter(Boolean));
    if (rollbackError !== undefined) throw new TeamProjectSyncError(rollbackError);
  }
 
@@ -4381,6 +4396,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         transferMeta = await requestTeamVisibility([project.id], ctx, visibility, resolvedTargetWorkspaceId, targetMemberId, coverDigest,
           visibility === 'team' && hasExplicitTargetFolder ? targetFolderId : undefined);
        } catch (error) {
+        await rollbackWorkspaceProjectTransfers([], ctx, resolvedTargetWorkspaceId, coverDigest, [row]);
         throw new TeamProjectSyncError(error);
       }
        const movePatch = workspaceProjectMovePatch(project.id, summary, ctx, visibility, resolvedTargetWorkspaceId, targetMemberId, transferMeta);
@@ -4442,7 +4458,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         );
       } catch (error) {
         if (responseWorkspaceId !== ctx.workspaceId && resolvedTargetContext) {
-          await rollbackWorkspaceProjectTransfers([row], ctx, responseWorkspaceId, coverDigest);
+          await rollbackWorkspaceProjectTransfers([row], ctx, responseWorkspaceId, coverDigest, [row]);
         }
         throw new TeamProjectSyncError(error);
       }
@@ -4650,7 +4666,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
              visibility === 'team' ? batchTargetFolderId : undefined);
            if (transferMeta) transferMetas.set(id, transferMeta);
          } catch (error) {
-          await rollbackWorkspaceProjectTransfers(transferredRows, ctx, batchResolvedTargetWorkspaceId!, batchCoverDigest);
+          await rollbackWorkspaceProjectTransfers(
+            transferredRows,
+            ctx,
+            batchResolvedTargetWorkspaceId!,
+            batchCoverDigest,
+            [...transferredRows, previousRows.find((item: any) => item.id === id)],
+          );
           throw new TeamProjectSyncError(error);
         }
         // Keep every confirmed transfer bound to its real destination, even
@@ -4659,7 +4681,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           moveMany([id]);
           transferredRows.push(previousRows.find((item: any) => item.id === id));
         } catch (error) {
-           await rollbackWorkspaceProjectTransfers(transferredRows, ctx, batchResolvedTargetWorkspaceId!, batchCoverDigest);
+           await rollbackWorkspaceProjectTransfers(
+             transferredRows,
+             ctx,
+             batchResolvedTargetWorkspaceId!,
+             batchCoverDigest,
+             [...transferredRows, previousRows.find((item: any) => item.id === id)],
+           );
            throw new TeamProjectSyncError(error);
          }
        }
@@ -4732,7 +4760,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
        try { collabSync.invalidateTeamProjectCatalog?.(); } catch { /* cache only */ }
        if (folderSyncError) {
          if (batchIsCrossWorkspace) {
-           await rollbackWorkspaceProjectTransfers(previousRows, ctx, batchResolvedTargetWorkspaceId!, batchCoverDigest);
+          await rollbackWorkspaceProjectTransfers(previousRows, ctx, batchResolvedTargetWorkspaceId!, batchCoverDigest, previousRows);
          } else {
            db.transaction((items: any[]) => { for (const item of items) restoreWorkspaceProjectRow(item); })(previousRows.filter(Boolean));
          }
