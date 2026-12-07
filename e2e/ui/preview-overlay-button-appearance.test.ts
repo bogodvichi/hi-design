@@ -234,6 +234,132 @@ test('sidebar comment focus restores the saved navigation view after switching a
   await expect(frame.getByRole('heading', { name: 'Asset library' })).toBeVisible();
 });
 
+for (const shareReview of [false, true]) {
+  test(`restores comment anchors after a hash route or preview dialog changes (${shareReview ? 'share' : 'preview'})`, async ({ page }) => {
+    const { script, style } = buildPreviewSelectionBridge(/^[a-z0-9-]+$/, { shareReview });
+    const src = 'http://localhost/fixture/comment-state';
+    const html = `<!doctype html><html><head>${shareReview ? '' : `<base href="${src}">`}</head><body>${style}
+      <nav><a href="#">Home</a><a href="#/detail">Detail</a></nav>
+      <main id="view"></main><dialog id="asset"></dialog>
+      <script>
+        const main = document.querySelector('main');
+        const dialog = document.querySelector('dialog');
+        function render(){
+          main.innerHTML = location.hash === '#/detail'
+            ? '<h1>Detail</h1><button type="button" aria-label="预览暮色涌动">暮色涌动</button>'
+              + '<button type="button" aria-label="预览极光边界">极光边界</button>'
+            : location.hash === '#/another' ? '<h1>Another</h1><p id="another">Another saved text</p>'
+            : '<h1>Library</h1><p id="commented">Saved text</p>'
+              + '<button type="button" aria-label="预览银色引力">银色引力</button>';
+        }
+        main.addEventListener('click', event => {
+          if (!event.target.matches('button')) return;
+          const title = event.target.textContent;
+          dialog.innerHTML = '<h2>' + title + '</h2><img id="image" width="150" height="100"><button type="button">Close</button>';
+          dialog.showModal();
+        });
+        dialog.addEventListener('click', event => {
+          if (event.target.matches('button')) { dialog.close(); dialog.replaceChildren(); }
+        });
+        document.querySelector('nav').addEventListener('click', event => {
+          if (location.protocol !== 'blob:' || !event.target.matches('a')) return;
+          event.preventDefault();
+          const oldURL = location.href;
+          history.replaceState(null, '', oldURL.split('#')[0] + event.target.getAttribute('href'));
+          dispatchEvent(new HashChangeEvent('hashchange', { oldURL, newURL: location.href }));
+        });
+        addEventListener('hashchange', render);
+        render();
+      </script>${script}</body></html>`;
+    await page.route(src + '**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: html }));
+    const host = 'http://localhost/fixture/comment-host';
+    await page.route(host, route => route.fulfill({
+      contentType: 'text/html',
+      body: '<iframe sandbox="allow-scripts" width="680" height="360"></iframe><output></output>',
+    }));
+    await page.goto(host);
+    const iframe = page.locator('iframe');
+    await iframe.evaluate((frame: HTMLIFrameElement, { sharedUrl, documentHtml }) => {
+      frame.src = sharedUrl ?? URL.createObjectURL(new Blob([documentHtml], { type: 'text/html; charset=utf-8' }));
+    }, { sharedUrl: shareReview ? src : null, documentHtml: html });
+    const artifact = page.frameLocator('iframe');
+    await expect(artifact.getByRole('heading', { name: 'Library' })).toBeVisible();
+    await artifact.getByRole('link', { name: 'Detail' }).click();
+    await expect(artifact.getByRole('heading', { name: 'Detail' })).toBeVisible();
+    await iframe.evaluate((frame: HTMLIFrameElement) => {
+      window.addEventListener('message', ({ data, source }) => {
+        if (source === frame.contentWindow && data?.type === 'od:comment-focus-result') {
+          const output = document.querySelector('output')!;
+          output.dataset.request = data.requestId;
+          output.textContent = data.selector || 'unavailable';
+        }
+      });
+      frame.contentWindow!.postMessage({ type: 'od:comment-mode', enabled: true }, '*');
+    });
+    const focus = (data: object) => iframe.evaluate((frame: HTMLIFrameElement, anchor) => {
+      frame.contentWindow!.postMessage({ type: 'od:comment-focus', ...anchor }, '*');
+    }, data);
+    const viewKey = (title: string) => ([...title].reduce((hash, ch) => Math.imul(hash, 31) + ch.charCodeAt(0), 0) >>> 0).toString(36);
+    const expectAnchor = async (requestId: string, targetId: string) => {
+      const output = page.locator('output');
+      await expect(output).toHaveAttribute('data-request', requestId);
+      await expect(output).not.toHaveText('unavailable');
+      await expect(artifact.locator((await output.textContent())!)).toHaveAttribute('id', targetId);
+    };
+    await focus({
+      requestId: 'home', elementId: 'dom:#commented', selector: '#commented',
+      interactionSteps: [{ kind: 'view', selector: '#view', contentKey: viewKey('Library') }],
+    });
+    await expectAnchor('home', 'commented');
+    await expect(artifact.getByRole('heading', { name: 'Library' })).toBeVisible();
+
+    await focus({
+      requestId: 'another', elementId: 'dom:#another', selector: '#another',
+      interactionSteps: [{ kind: 'view', selector: '#view', contentKey: viewKey('Another'), routeHash: '#/another' }],
+    });
+    await expectAnchor('another', 'another');
+    await artifact.getByRole('link', { name: 'Home' }).click();
+    await expect(artifact.getByRole('heading', { name: 'Library' })).toBeVisible();
+
+    const dialogKey = (title: string) => ([...title].reduce((hash, ch) => Math.imul(hash ^ ch.charCodeAt(0), 16777619), 2166136261) >>> 0).toString(36);
+    const legacyDialog = { kind: 'dialog', selector: '#asset', contentKey: dialogKey('银色引力') };
+    await focus({
+      requestId: 'dialog', elementId: 'dom:#image', selector: '#image',
+      interactionSteps: [legacyDialog],
+    });
+    await expectAnchor('dialog', 'image');
+    await expect(artifact.getByRole('dialog').getByRole('heading', { name: '银色引力' })).toBeVisible();
+
+    const detailView = { kind: 'view', selector: '#view', contentKey: viewKey('Detail'), routeHash: '#/detail' };
+    await focus({
+      requestId: 'detail-dialog', elementId: 'dom:#image', selector: '#image',
+      interactionSteps: [
+        detailView,
+        { kind: 'dialog', selector: '#asset', contentKey: dialogKey('暮色涌动') },
+      ],
+    });
+    await expectAnchor('detail-dialog', 'image');
+    await expect(artifact.getByRole('dialog').getByRole('heading', { name: '暮色涌动' })).toBeVisible();
+
+    await focus({
+      requestId: 'another-detail-dialog', elementId: 'dom:#image', selector: '#image',
+      interactionSteps: [
+        detailView,
+        { kind: 'dialog', selector: '#asset', contentKey: dialogKey('极光边界') },
+      ],
+    });
+    await expectAnchor('another-detail-dialog', 'image');
+    await expect(artifact.getByRole('dialog').getByRole('heading', { name: '极光边界' })).toBeVisible();
+
+    await focus({
+      requestId: 'back-to-legacy-dialog', elementId: 'dom:#image', selector: '#image',
+      interactionSteps: [legacyDialog],
+    });
+    await expectAnchor('back-to-legacy-dialog', 'image');
+    await expect(artifact.getByRole('dialog').getByRole('heading', { name: '银色引力' })).toBeVisible();
+  });
+}
+
 test('saved HTML points follow their section through responsive reflow and keep their coordinates after an edit', async ({ page }) => {
   const { script, style } = buildPreviewSelectionBridge(/^[a-z0-9-]+$/);
   await page.setContent('<iframe width="800" height="420"></iframe>');

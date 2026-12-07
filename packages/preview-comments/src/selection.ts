@@ -747,20 +747,26 @@ function meaningfulDomFallbackTarget(el) {
     return commentDialogKey(commentDialogTitle(dialog));
   }
   var commentAssetOpener = 'button[data-action="open"][data-id]';
+  function commentDialogControlKey(control){
+    var label = (control.getAttribute('aria-label') || '').trim();
+    var subject = /^(?:查看(.+)详情|View (.+) details|预览\\s*(.+)|Preview\\s+(.+))$/i.exec(label);
+    return subject ? commentDialogKey(subject[1] || subject[2] || subject[3] || subject[4]) : '';
+  }
   function commentDialogOpener(step, page, dialog){
     var saved = queryCommentElement(step.trigger);
     if (safeCommentControl(saved) && (!page || page.contains(saved))) {
       if (saved.matches(commentAssetOpener)
+        || (saved.matches('button[aria-label]') && step.contentKey && commentDialogControlKey(saved) === step.contentKey)
         || (dialog && linkedCommentControl(saved, dialog))
         || (saved.getAttribute('aria-controls') && saved.getAttribute('aria-haspopup') === 'dialog'
           && step.selector === '#' + esc(saved.getAttribute('aria-controls')))) return saved;
     }
     var assetId = dialog?.querySelector('[data-action="download"][data-id]')?.getAttribute('data-id');
-    var matches = Array.from((page || document).querySelectorAll(commentAssetOpener)).filter(function(control){
+    var matches = Array.from((page || document).querySelectorAll(commentAssetOpener + ', button[aria-label]')).filter(function(control){
       if (!safeCommentControl(control)) return false;
-      if (assetId) return control.getAttribute('data-id') === assetId;
-      var subject = /^查看(.+)详情$|^View (.+) details$/i.exec(control.getAttribute('aria-label') || '');
-      return step.contentKey && subject && commentDialogKey(subject[1] || subject[2]) === step.contentKey;
+      if (assetId) return control.matches(commentAssetOpener) && control.getAttribute('data-id') === assetId;
+      return step.contentKey && commentDialogControlKey(control) === step.contentKey
+        && (control.matches(commentAssetOpener) || visibleTarget(control));
     });
     return matches.length === 1 ? matches[0] : null;
   }
@@ -849,9 +855,24 @@ function meaningfulDomFallbackTarget(el) {
   }
   var commentViewControls = 'button[data-action="section"][data-section], button[data-action="category"][data-category]';
   var knownCommentViewTriggers = new Map();
+  var knownCommentViewHashes = new Map();
+  function validCommentRouteHash(hash){
+    return typeof hash === 'string' && hash.length <= 1024 && (hash === '' || hash.startsWith('#/')) && !/\\s/.test(hash);
+  }
+  function currentCommentViewHash(){
+    var hash = window.location.hash;
+    if (hash && validCommentRouteHash(hash)) return hash;
+    if (knownCommentViewHashes.size || document.querySelector('a[href^="#/"]')) return '';
+  }
   function rememberCommentView(){
     var key = commentViewKey(document.querySelector('main, [role="main"]'));
     if (!key) return;
+    // Legacy anchors have a view key but no route. Keep its first observed hash
+    // so an asynchronous render cannot associate the old view with the new hash.
+    if (!knownCommentViewHashes.has(key)) {
+      var hash = currentCommentViewHash();
+      if (hash !== undefined) knownCommentViewHashes.set(key, hash);
+    }
     var controls = Array.from(document.querySelectorAll(commentViewControls)).filter(function(control){
       return control.getAttribute('aria-current') === 'page' && safeCommentControl(control);
     });
@@ -912,7 +933,10 @@ function meaningfulDomFallbackTarget(el) {
       if (viewKey && viewSelector) {
         rememberCommentView();
         var viewTrigger = knownCommentViewTriggers.get(viewKey);
-        if (!hasDialog || viewTrigger) steps.unshift({ kind:'view', selector:viewSelector, contentKey:viewKey, trigger:viewTrigger });
+        var routeHash = currentCommentViewHash();
+        if (!hasDialog || viewTrigger || routeHash !== undefined) {
+          steps.unshift({ kind:'view', selector:viewSelector, contentKey:viewKey, trigger:viewTrigger, routeHash:routeHash });
+        }
       }
     }
     return steps.slice(0, 8);
@@ -1501,9 +1525,12 @@ function meaningfulDomFallbackTarget(el) {
     }
     rememberDialogContent();
     var savedDialogStep = steps.find(function(step){ return step?.kind === 'dialog' && step.contentKey; });
+    var hasSavedView = steps.some(function(step){ return step?.kind === 'view'; });
+    var legacyDialogOnHashRoute = savedDialogStep && !hasSavedView && currentCommentViewHash()?.startsWith('#/');
     var imageHint = target && savedDialogImageHint(data, target);
     var dialog = imageHint && target.closest('dialog');
-    if (dialog && !pageId && (!dialog.open || !matchesDialogImageHint(target, imageHint))) {
+    if (dialog && !pageId && (!dialog.open || !matchesDialogImageHint(target, imageHint))
+      && !(savedDialogStep && (hasSavedView || legacyDialogOnHashRoute || commentDialogOpener(savedDialogStep, page, null)))) {
       if (!restoreDialogImage(dialog, target, imageHint, savedDialogStep)) { finish(null, false, true); return; }
     }
     if (unidentifiedDialogAnchor(data, target)) { finish(null, false, true); return; }
@@ -1531,6 +1558,7 @@ function meaningfulDomFallbackTarget(el) {
       if (safeCommentControl(dismiss)) dismiss.click();
     }
     var attempted = new Set();
+    var attemptedRouteHashes = new Set();
     var requestedPanelOpen = false;
     var deadline = Date.now() + 1600;
     function finish(payload, stateOpened, unidentified){
@@ -1553,6 +1581,26 @@ function meaningfulDomFallbackTarget(el) {
       }
       window.setTimeout(apply, 50);
     }
+    function restoreCommentRoute(routeHash){
+      if (attemptedRouteHashes.has(routeHash)) return true;
+      if (!validCommentRouteHash(routeHash) || window.location.hash === routeHash) return false;
+      try {
+        if (window.location.protocol === 'blob:') {
+          // The artifact base points to its assets. Keep the document on its
+          // Blob URL and notify the router without navigating the preview.
+          var oldURL = window.location.href;
+          window.history.replaceState(window.history.state, '', oldURL.split('#')[0] + routeHash);
+          if (window.location.hash !== routeHash) return false;
+          window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL:oldURL, newURL:window.location.href }));
+        } else {
+          window.location.hash = routeHash;
+        }
+        attemptedRouteHashes.add(routeHash);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
     async function apply(){
       if (request !== commentFocusRequest) return;
       if (pageId && commentPageId(activeCommentPage()) !== pageId) { finish(null); return; }
@@ -1562,6 +1610,9 @@ function meaningfulDomFallbackTarget(el) {
         var el = queryCommentElement(step.selector);
         if (step.kind === 'view') {
           if (commentStateMatches(el, step)) continue;
+          var routeHash = validCommentRouteHash(step.routeHash)
+            ? step.routeHash : knownCommentViewHashes.get(step.contentKey);
+          if (restoreCommentRoute(routeHash)) { retry(); return; }
           var viewControl = commentViewOpener(step);
           if (!viewControl) { finish(null, false, true); return; }
           if (!attempted.has(viewControl)) {
@@ -1573,7 +1624,19 @@ function meaningfulDomFallbackTarget(el) {
         }
         if (step.kind === 'dialog' && !commentStateMatches(el, step)) {
           var opener = commentDialogOpener(step, page, el && !step.contentKey ? el : null);
+          // A legacy dialog anchor may only be reachable from the unfiltered view.
+          // Still require its saved content key before resolving the target.
+          if (!opener && step === savedDialogStep && legacyDialogOnHashRoute && restoreCommentRoute('')) {
+            if (el?.matches('dialog[open]')) el.close();
+            retry();
+            return;
+          }
           if (opener) {
+            if (step.contentKey && el?.matches('dialog[open]') && dialogContentKey(el) !== step.contentKey) {
+              el.close();
+              retry();
+              return;
+            }
             if (!attempted.has(opener)) {
               attempted.add(opener);
               opener.click();
@@ -2702,7 +2765,11 @@ function meaningfulDomFallbackTarget(el) {
     ev.preventDefault();
     dialog.close(control.value);
   });
-  document.addEventListener('click', schedulePostTargets, true);
+  document.addEventListener('click', function(ev){
+    if (ev.target?.closest?.('a[href^="#/"]')) rememberCommentView();
+    schedulePostTargets();
+  }, true);
+  window.addEventListener('hashchange', function(){ window.requestAnimationFrame(rememberCommentView); });
   document.addEventListener('change', schedulePostTargets, true);
   document.addEventListener('toggle', schedulePostTargets, true);
   document.addEventListener('close', schedulePostTargets, true);
@@ -2767,8 +2834,12 @@ function meaningfulDomFallbackTarget(el) {
   setTimeout(requestPreviewScrollRestore, 80);
   setTimeout(requestPreviewScrollRestore, 240);
   window.__odScheduleCommentTargets = schedulePostTargets;
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', postTargets);
-  else setTimeout(postTargets, 0);
+  function initializeCommentTargets(){
+    if (!active()) rememberCommentView();
+    postTargets();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initializeCommentTargets);
+  else setTimeout(initializeCommentTargets, 0);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', postPreviewScroll);
   else setTimeout(postPreviewScroll, 0);
 })();</script>`;

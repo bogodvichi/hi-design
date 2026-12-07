@@ -30,7 +30,10 @@ describe('share review comment anchors', () => {
         x: 300, y: 470, containerSelector: '#content', documentPoint: { x: 332, y: 170 },
         viewportWidth: 1000, viewportHeight: 600, flowAnchor: { selector: '#banner', y: 150, height: 280 },
       },
-      interactionSteps: [{ kind: 'tab', selector: '#details', trigger: '#details-tab' }],
+      interactionSteps: [
+        { kind: 'view', selector: '#library', contentKey: 'abc', routeHash: '#/library' },
+        { kind: 'tab', selector: '#details', trigger: '#details-tab' },
+      ],
     };
     const controller = createReview({
       selector: '#content', elementId: 'share-00000000-0000-4000-8000-000000000001',
