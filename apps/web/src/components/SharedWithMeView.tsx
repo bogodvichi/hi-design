@@ -2,6 +2,7 @@ import { Modal } from './Modal';
 import { notifyToast } from './toast-context';
 import { PageEmptyState } from './PageEmptyState';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
+import { ModulePageHeader } from './ModulePageHeader';
 // Scope view for the "/share-me" route. Fetches projects shared to
 // the current user via the Shared Space and renders them with
 // RecentProjectsStrip. Shared-space projects are read + comment only.
@@ -490,15 +491,7 @@ export function SharedWithMeView({
   return (
     <section className={`${styles.view} ${styles.scrollView}`} aria-labelledby="shared-with-me-title">
       <div className={styles.scrollHeader}>
-      <header className={styles.header}>
-        <div className={styles.titleBlock}>
-          <h1 id="shared-with-me-title" className={styles.title}>{title}</h1>
-          <span className={styles.subtitle}>
-            <span className={styles.dot} aria-hidden />
-            {subtitle}
-          </span>
-        </div>
-      </header>
+      <ModulePageHeader titleId="shared-with-me-title" title={title} subtitle={subtitle} />
 
       <div className={styles.typeTabsRow}>
       <div ref={setControlsEl} className={styles.typeTabs} role="tablist">
@@ -837,13 +830,11 @@ export function SharedFolderView({
           onNavigate: () => navigate({ kind: 'home', view: 'shared-folder', sharedFolderId: item.folderId }),
         })),
       ]} />
-      <header className={`${styles.header} ${styles.secondaryHeader}`}>
-        <div className={styles.titleBlock}>
-          <h1 id="shared-folder-title" className={styles.title}>
-            {currentFolderName || t('teamSpace.folderSubtitle')}
-          </h1>
-        </div>
-      </header>
+      <ModulePageHeader
+        titleId="shared-folder-title"
+        title={currentFolderName || t('teamSpace.folderSubtitle')}
+        withBreadcrumb
+      />
 
       <div className={styles.content} role="tabpanel">
         <div className={styles.projectsWrap}>

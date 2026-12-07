@@ -1,6 +1,7 @@
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
+import { ModulePageHeader } from './ModulePageHeader';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -527,11 +528,10 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   return (
     <section className={`${styles.view} ${layoutClass}`} aria-labelledby="team-space-title">
      <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : scrollsBelowHeader ? styles.scrollHeader : styles.headerGroup}>
-     <header className={styles.header}>
-       <div className={styles.titleBlock}>
-         <div className={styles.titleRow}>
-           <h1 id="team-space-title" className={styles.title} title={title}>{title}</h1>
-           {canViewProjectConfig ? (
+     <ModulePageHeader
+       titleId="team-space-title"
+       title={title}
+       titleAction={canViewProjectConfig ? (
              <Button
                variant="ghost"
                size="icon"
@@ -544,10 +544,8 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
              >
                <RemixIcon name="settings-line" size={16} />
              </Button>
-           ) : null}
-         </div>
-         <span className={styles.subtitle}>
-           <span className={styles.dot} aria-hidden />
+       ) : null}
+       subtitle={<>
            {t(workspaceSubtitleKey)}
            {projectNumber ? (
              <span className={styles.projectNumberGroup}>
@@ -572,10 +570,9 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
                </button>
              </span>
            ) : null}
-         </span>
-       </div>
-     <div className={styles.headerActions}>
-        {activeTab === 'library' ? <div ref={setLibraryActionsEl} className={styles.headerActionSlot} /> : null}
+       </>}
+       actionsRef={activeTab === 'library' ? setLibraryActionsEl : undefined}
+       actions={<>
         {canCreateWorkspaceContent && activeTab === 'projects' ? (
           <button
             type="button"
@@ -610,8 +607,8 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
             <span>{t('teamSpace.inviteMember')}</span>
           </button>
         ) : null}
-       </div>
-     </header>
+       </>}
+     />
 
       <div className={styles.typeTabsRow}>
         <div ref={setTypeTabsEl} className={styles.typeTabs} role="tablist">
@@ -2192,11 +2189,7 @@ export function FolderView({ teamId, folderId, onCreateTask, designSystems = [],
           onNavigate: () => navigate({ kind: 'home', view: 'team-folder', teamId: teamId!, folderId: item.folderId }),
         })),
       ]} />
-      <header className={`${styles.header} ${styles.secondaryHeader}`}>
-        <div className={styles.titleBlock}>
-          <h1 id="folder-view-title" className={styles.title} title={title}>{title}</h1>
-      </div>
-    <div className={styles.headerActions}>
+      <ModulePageHeader titleId="folder-view-title" title={title} withBreadcrumb actions={<>
        {canCreateProjects ? (
           <button
             type="button"
@@ -2230,8 +2223,7 @@ export function FolderView({ teamId, folderId, onCreateTask, designSystems = [],
           </button>
         ) : null}
 
-      </div>
-     </header>
+      </>} />
 
 
       <div className={styles.content} role="tabpanel">

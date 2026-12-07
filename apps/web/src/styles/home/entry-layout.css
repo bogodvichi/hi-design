@@ -1345,6 +1345,19 @@
 .entry-main__inner {
   padding-inline: var(--entry-content-inline-padding);
 }
+
+/* Size the content against the frame on pages where the outer scrollport
+   reserves a native gutter. The gutter stays available to the browser. */
+.entry-main:not(.entry-main--scroll-content) > .entry-main__inner:has([data-module-page-header]) {
+  --entry-frame-inset: max(
+    var(--entry-content-inline-padding),
+    calc((100cqi - var(--entry-content-max-width)) / 2 + var(--entry-content-inline-padding))
+  );
+  max-width: none;
+  padding-inline-start: var(--entry-frame-inset);
+  padding-inline-end: max(0px, calc(var(--entry-frame-inset) - max(0px, 100cqi - 100%)));
+}
+
 @media (max-width: 900px) {
   .entry-main__inner {
     --entry-content-inline-padding: 20px;
