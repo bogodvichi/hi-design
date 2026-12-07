@@ -2,6 +2,7 @@
    HiDesign — neutral product workspace
    ============================================================ */
 :root {
+  color-scheme: light;
   --module-title-size: 24px;
 
   /* Shared responsive card grids across home, personal, team, and community. */
