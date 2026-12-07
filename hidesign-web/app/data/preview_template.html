@@ -657,6 +657,10 @@
             };
           }
         }
+       var documentPoint = position.contentPoint?.documentPoint;
+       if (Number.isFinite(documentPoint?.x) && Number.isFinite(documentPoint?.y)) {
+         return { x: documentPoint.x, y: documentPoint.y };
+       }
        return {
          x: (Number.isFinite(x) ? x : 0) + (Number.isFinite(mx) ? mx : 0),
          y: (Number.isFinite(y) ? y : 0) + (Number.isFinite(my) ? my : 0)
@@ -1784,6 +1788,7 @@
             body.elementId = selected.elementId;
             body.label = selected.label;
             body.htmlHint = selected.htmlHint;
+            body.text = selected.text;
           }
           submitSharedReview({ endpoint: endpoint, body: body, requestId: message.requestId });
         });
