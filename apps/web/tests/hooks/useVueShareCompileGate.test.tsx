@@ -1,0 +1,120 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { requestDeveloperToolsMock } from '../helpers/developer-tools-mock';
+import { useVueShareCompileGate } from '../../src/hooks/useVueShareCompileGate';
+
+vi.mock('../../src/providers/developer-tools', () => ({
+  requestDeveloperTools: requestDeveloperToolsMock,
+}));
+
+function developerToolsStatus(buildStatus: 'building' | 'ready' | null) {
+  return {
+    preview: {
+      state: 'stopped',
+      url: null,
+      pid: null,
+      error: null,
+      output: '',
+      canRestart: false,
+      generation: 0,
+    },
+    build: buildStatus
+      ? {
+          id: 'build-1',
+          status: buildStatus,
+          sourceFile: 'index.html',
+          outputFile: 'preview-dist/index.html',
+          sourceDigest: null,
+          outputDigest: null,
+          startedAt: 1,
+          completedAt: null,
+          error: null,
+        }
+      : null,
+  };
+}
+
+beforeEach(() => {
+  requestDeveloperToolsMock.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe('useVueShareCompileGate', () => {
+  it('rechecks the compiled artifact every time sharing opens', async () => {
+    requestDeveloperToolsMock.mockResolvedValue({
+      status: developerToolsStatus('ready'),
+    });
+    const { result, rerender } = renderHook(
+      ({ open }) => useVueShareCompileGate({
+        open,
+        enabled: true,
+        projectId: 'project-1',
+        conversationId: 'conversation-1',
+      }),
+      { initialProps: { open: true } },
+    );
+
+    await waitFor(() => expect(result.current.state).toBe('ready'));
+    expect(requestDeveloperToolsMock).toHaveBeenCalledTimes(1);
+
+    rerender({ open: false });
+    rerender({ open: true });
+
+    await waitFor(() => expect(requestDeveloperToolsMock).toHaveBeenCalledTimes(2));
+  });
+
+  it('compiles an uncompiled Vue artifact and exposes the ready state', async () => {
+    const onDevelopmentPrompt = vi.fn().mockResolvedValue(undefined);
+    requestDeveloperToolsMock
+      .mockResolvedValueOnce({ status: developerToolsStatus(null) })
+      .mockResolvedValueOnce({
+        status: developerToolsStatus('building'),
+        prompt: 'compile the artifact',
+      })
+      .mockResolvedValue({ status: developerToolsStatus('ready') });
+
+    const { result } = renderHook(() => useVueShareCompileGate({
+      open: true,
+      enabled: true,
+      projectId: 'project-1',
+      conversationId: 'conversation-1',
+      onDevelopmentPrompt,
+    }));
+
+    await waitFor(() => expect(result.current.state).toBe('uncompiled'));
+    await act(async () => {
+      await result.current.compileArtifact();
+    });
+
+    await waitFor(() => expect(result.current.state).toBe('ready'));
+    expect(requestDeveloperToolsMock).toHaveBeenCalledWith(
+      'project-1',
+      'conversation-1',
+      undefined,
+      { action: 'prompt-build' },
+    );
+    expect(onDevelopmentPrompt).toHaveBeenCalledWith(
+      'compile the artifact',
+      'build',
+    );
+  });
+
+  it('keeps a project without a task conversation in the uncompiled state', async () => {
+    const { result } = renderHook(() => useVueShareCompileGate({
+      open: true,
+      enabled: true,
+      projectId: 'project-1',
+      conversationId: null,
+    }));
+
+    await waitFor(() => expect(result.current.state).toBe('uncompiled'));
+    expect(requestDeveloperToolsMock).not.toHaveBeenCalled();
+  });
+});

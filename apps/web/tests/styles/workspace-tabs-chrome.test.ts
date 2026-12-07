@@ -94,14 +94,15 @@ describe('workspace tabs chrome styles', () => {
     const sharedStrip = cssDeclarations(shellCss, '.workspace-tabs-strip');
 
     expect(ruleValue(projectTab, 'height')).toBe('var(--workspace-tab-height)');
-    expect(ruleValue(projectStrip, '--workspace-tab-height')).toBe('36px');
+    expect(ruleValue(projectChrome, '--workspace-chrome-tab-height')).toBe('36px');
+    expect(ruleValue(projectStrip, '--workspace-tab-height')).toBe('var(--workspace-chrome-tab-height, 36px)');
     expect(ruleValue(projectTab, 'align-self')).toBe('center');
     expect(ruleValue(projectTab, 'border-radius')).toBe('8px');
     // Tabs auto-shrink: flex-grow 0 (never balloon), flex-shrink 1 (squeeze to
     // fit) down to --workspace-tab-min-width before excess tabs enter the ··· menu.
     expect(ruleValue(projectTab, 'flex')).toBe('0 1 156px');
     expect(ruleValue(projectTab, 'min-width')).toBe('var(--workspace-tab-min-width, 56px)');
-    expect(ruleValue(activeProjectTab, 'background')).toBe('#ffffff');
+    expect(ruleValue(activeProjectTab, 'background')).toBe('light-dark(#ffffff, var(--bg-panel))');
     expect(ruleValue(activeProjectTab, 'border-color')).toBe('var(--workspace-active-tab-border)');
     expect(ruleValue(activeProjectTab, 'box-shadow')).toContain('0 1px 2px');
     expect(ruleValue(activeProjectTab, 'box-shadow')).toContain('inset');
@@ -135,9 +136,8 @@ describe('workspace tabs chrome styles', () => {
     const pinnedProject = cssDeclarations(routinesCss, '.workspace-shell .workspace-tab.is-pinned');
 
     // Home never shrinks (flex-shrink 0) in either chrome…
-    expect(ruleValue(pinnedShared, 'flex')).toBe('0 0 52px');
-    // Round-4 skin: the pinned tab is a single-icon pill (~half a project tab).
-    expect(ruleValue(pinnedProject, 'flex')).toBe('0 0 78px');
+    expect(ruleValue(pinnedShared, 'flex')).toBe('0 0 var(--workspace-home-tab-width)');
+    expect(ruleValue(pinnedProject, 'flex')).toBe('0 0 var(--workspace-home-tab-width)');
     // …and stays stuck to the left edge with an opaque background so scrolled
     // project tabs pass behind it instead of squeezing it.
     expect(ruleValue(pinnedShared, 'position')).toBe('sticky');
@@ -147,7 +147,7 @@ describe('workspace tabs chrome styles', () => {
     expect(ruleValue(pinnedProject, 'background')).toBe('var(--workspace-tab-bar-bg)');
   });
 
-  it('uses a soft highlight for inactive workspace tab hover', () => {
+  it('uses a soft highlight for inactive workspace tabs', () => {
     const hoverTab = cssDeclarations(routinesCss, '.workspace-shell .workspace-tab:not(.is-active):hover');
 
     expect(ruleValue(hoverTab, 'background')).toContain('color-mix(in srgb, var(--bg-panel) 78%, transparent)');
@@ -156,29 +156,49 @@ describe('workspace tabs chrome styles', () => {
     expect(ruleValue(hoverTab, 'box-shadow')).not.toContain('inset');
   });
 
-  it('keeps the pinned Home tab opaque on hover/focus so crowded tabs cannot bleed through (#4446)', () => {
-    // The generic inactive-hover rule paints a translucent panel wash
-    // (color-mix(… 78%, transparent)) sized to calc(100% - 2px). Its specificity
-    // (0,4,0) outranks the pinned base rule (0,3,0) and sits later in the
-    // cascade, so without a pinned-specific override the sticky Home tab loses
-    // its opaque background on hover/focus and horizontally-scrolled project
-    // tabs bleed through it. The pinned tab needs its own hover/focus rule that
-    // re-lays the opaque tab-bar background under that wash.
-    const pinnedHover = cssDeclarations(
+  it('keeps the Home divider visible before the first visible tab', () => {
+    const separator = cssDeclarations(
       routinesCss,
-      '.workspace-shell .workspace-tab.is-pinned:not(.is-active):hover',
+      '.workspace-shell .workspace-tab.is-pinned ~ .workspace-tab:nth-child(2 of .workspace-tab:not(.is-overflow-hidden))::before',
     );
-    const pinnedFocus = cssDeclarations(
-      routinesCss,
-      '.workspace-shell .workspace-tab.is-pinned:not(.is-active):focus-within',
-    );
+    expect(ruleValue(separator, 'opacity')).toBe('1');
+  });
 
-    for (const block of [pinnedHover, pinnedFocus]) {
-      const background = ruleValue(block, 'background');
-      // Opaque base layer keeps scrolled tabs from bleeding through…
-      expect(background).toContain('var(--workspace-tab-bar-bg)');
-      // …while the translucent hover wash still rides on top for the affordance.
-      expect(background).toContain('color-mix(in srgb, var(--bg-panel) 78%, transparent)');
+  it('uses the full Home slot width and a 36px hit area on macOS and Windows', () => {
+    const shell = cssDeclarations(shellCss, '.workspace-shell');
+    const macShell = cssDeclarations(shellCss, ".workspace-shell--desktop[data-host-platform='darwin']");
+    const windowsChrome = cssDeclarations(
+      routinesCss,
+      ".workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome.app-chrome-header",
+    );
+    const pinnedButton = cssDeclarations(routinesCss, '.workspace-shell .workspace-tab.is-pinned > button');
+    const dockedButton = cssDeclarations(routinesCss, '.workspace-tabs-home-chrome');
+
+    expect(ruleValue(shell, '--workspace-home-tab-width')).toBe('40px');
+    expect(ruleValue(macShell, '--workspace-home-button-width')).toBe('var(--workspace-home-tab-width)');
+    expect(ruleValue(macShell, '--workspace-home-button-height')).toBe('36px');
+    expect(ruleValue(windowsChrome, '--workspace-home-button-width')).toBe('var(--workspace-home-tab-width)');
+    expect(ruleValue(windowsChrome, '--workspace-home-button-height')).toBe('var(--workspace-chrome-tab-height)');
+    expect(ruleValue(pinnedButton, 'flex')).toBe('0 0 auto');
+    for (const button of [pinnedButton, dockedButton]) {
+      expect(ruleValue(button, 'width')).toBe('var(--workspace-home-button-width)');
+      expect(ruleValue(button, 'height')).toBe('var(--workspace-home-button-height)');
+    }
+  });
+
+  it('puts Home hover and focus on the icon button and keeps the tab slot opaque', () => {
+    for (const state of ['hover', 'focus-within']) {
+      const slot = cssDeclarations(routinesCss, `.workspace-shell .workspace-tab.is-pinned:${state}`);
+      expect(ruleValue(slot, 'background')).toBe('var(--workspace-tab-bar-bg)');
+      expect(ruleValue(slot, 'box-shadow')).toBe('none');
+    }
+
+    for (const selector of ['.workspace-tab.is-pinned > button', '.workspace-tabs-home-chrome']) {
+      for (const state of ['hover', 'focus-visible']) {
+        const button = cssDeclarations(routinesCss, `.workspace-shell ${selector}:${state}`);
+        expect(ruleValue(button, 'background')).toBe('var(--bg-subtle)');
+        expect(ruleValue(button, 'box-shadow')).toBe('none');
+      }
     }
   });
 

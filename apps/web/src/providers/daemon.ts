@@ -29,8 +29,10 @@ import type {
   ChatRequest,
   ChatSessionMode,
   ChatSseEvent,
+  ChatSseDiagnosticPayload,
   ChatSseStartPayload,
   DaemonAgentPayload,
+  ProjectGitWorktreeInitializationDiagnostic,
   AmrModelsResponse,
   AmrWalletSnapshot,
   ByokChatProviderConfig,
@@ -83,6 +85,27 @@ const API_MODE_AGENT_IDS = new Set([
   'aihubmix-api',
   'bedrock-api',
 ]);
+
+const PROJECT_GIT_WORKTREE_INITIALIZATION_PHASES = new Set([
+  'started',
+  'succeeded',
+  'failed',
+]);
+
+function isProjectGitWorktreeInitializationDiagnostic(
+  data: ChatSseDiagnosticPayload,
+): data is ProjectGitWorktreeInitializationDiagnostic {
+  return (
+    data.type === 'project_git_worktree_initialization'
+    && typeof data.runId === 'string'
+    && data.runId !== ''
+    && typeof data.projectId === 'string'
+    && data.projectId !== ''
+    && typeof data.phase === 'string'
+    && PROJECT_GIT_WORKTREE_INITIALIZATION_PHASES.has(data.phase)
+    && (data.error === undefined || typeof data.error === 'string')
+  );
+}
 
 export function latestUserPromptFromHistory(history: ChatMessage[]): string {
   for (let i = history.length - 1; i >= 0; i -= 1) {
@@ -301,6 +324,10 @@ export interface DaemonStreamHandlers extends StreamHandlers {
    * tool name so the UI can gate the live preview to code-writing tools.
    */
   onToolInputDelta?: (id: string, name: string, delta: string) => void;
+  /** Live-only Git worktree initialization state used by the composer. */
+  onProjectGitWorktreeInitialization?: (
+    diagnostic: ProjectGitWorktreeInitializationDiagnostic,
+  ) => void;
 }
 
 export interface DaemonStreamOptions {
@@ -395,6 +422,10 @@ export interface DaemonReattachOptions {
   onRunStatus?: (status: ChatRunStatus) => void;
   onArtifactPaths?: (paths: string[], gitInputPaths?: string[]) => void;
   onRunEventId?: (eventId: string) => void;
+  /** Live-only Git worktree initialization diagnostics. */
+  onProjectGitWorktreeInitialization?: (
+    diagnostic: ProjectGitWorktreeInitializationDiagnostic,
+  ) => void;
   /** Publish a current-run success outcome to the app-level upgrade gate. */
   publishRunFinishedEvent?: boolean;
   /** Called when reattach discovers a newer active Run in the same task. */
@@ -1474,6 +1505,13 @@ async function consumeDaemonPhysicalRun({
               handlers.onDelta(translated.text);
             }
             handlers.onAgentEvent(translated);
+            continue;
+          }
+
+          if (event.event === 'diagnostic') {
+            if (isProjectGitWorktreeInitializationDiagnostic(event.data)) {
+              handlers.onProjectGitWorktreeInitialization?.(event.data);
+            }
             continue;
           }
 

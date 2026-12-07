@@ -1,6 +1,7 @@
 import { CardActionMenu } from './CardActionMenu';
 import { PageEmptyState } from './PageEmptyState';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
+import { ModulePageHeader } from './ModulePageHeader';
 // Hi广场 — community plaza surface.
 //
 // Reached from the nav rail's "Hi广场" item under Community. Mirrors
@@ -1068,17 +1069,12 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
         }]} />
       ) : null}
       <div className={isMyPublishes ? styles.headerGroup : styles.scrollHeader}>
-      <header className={`${styles.header} ${isMyPublishes ? styles.secondaryHeader : ''}`}>
-        <div className={styles.titleBlock}>
-          <h1 id="square-title" className={styles.title}>{title}</h1>
-          {!isMyPublishes ? (
-            <span className={styles.subtitle}>
-              <span className={styles.dot} aria-hidden />
-              {subtitle}
-            </span>
-          ) : null}
-        </div>
-        <div className={styles.headerActions}>
+      <ModulePageHeader
+        titleId="square-title"
+        title={title}
+        subtitle={isMyPublishes ? undefined : subtitle}
+        withBreadcrumb={isMyPublishes}
+        actions={<>
           <button
             type="button"
             className={styles.solidBtn}
@@ -1097,6 +1093,8 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
               <span>{t('squareScope.myPublishes')}</span>
             </button>
           ) : null}
+        </>}
+      />
        {publishOpen ? (
          <PublishDialog
              initialCategory={activeTab}
@@ -1213,9 +1211,6 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
            />
           ) : null}
 
-        </div>
-      </header>
-
       <div className={communityStyles.toolbar}>
       <div className={`${styles.typeTabs} ${communityStyles.tabs}`} role="tablist">
         {TABS.map((tab) => (
@@ -1233,7 +1228,11 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             );
           }}
           >
-            <Icon name={tab.icon} size={16} aria-hidden />
+            <Icon
+              name={!isMyPublishes && tab.id === 'projects' ? 'quill-pen-ai' : tab.icon}
+              size={16}
+              aria-hidden
+            />
             <span>{t(tab.labelKey)}</span>
           </button>
         ))}

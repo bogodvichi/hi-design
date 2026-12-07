@@ -62,13 +62,15 @@ export function ShareLinkRevokeConfirmation({ description, busy, onCancel, onCon
     busy={busy} onCancel={onCancel} onConfirm={onConfirm} />;
 }
 
-export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke }: {
+export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke, onRecompile, recompileDisabled }: {
   url?: string;
   hint: string;
   emptyHint?: string;
   status?: 'querying' | 'sharingToTeam' | 'generating';
   error?: string;
   onRevoke?: () => void;
+  onRecompile?: () => void;
+  recompileDisabled?: boolean;
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
@@ -98,6 +100,17 @@ export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke }
           <Button onClick={() => void copy()} className={styles.copyBtn}>{t(copied ? 'share.copied' : 'share.copyLink')}</Button>
         </div>
         <div className={styles.linkActions}>
+          {onRecompile ? (
+            <Button
+              variant="primary"
+              className={styles.recompileBtn}
+              onClick={onRecompile}
+              disabled={recompileDisabled}
+            >
+              <Icon name="refresh" size={14} aria-hidden />
+              <span>{t('share.vueRecompile')}</span>
+            </Button>
+          ) : null}
           <a href={url} target="_blank" rel="noopener noreferrer" className={styles.openPreview}>
             {t('share.openPreview')}
             <RemixIcon name="external-link-line" size={14} />

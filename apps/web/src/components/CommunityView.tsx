@@ -1,4 +1,5 @@
 import { Icon, type IconName } from './Icon';
+import { ModulePageHeader } from './ModulePageHeader';
 import { Toast } from './Toast';
 import { userFacingError } from '../utils/userFacingError';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -247,15 +248,16 @@ export function CommunityView({ onRemixTemplate, onUsePrompt, onUsePlugin }: Com
     <section className="community-template-view" aria-labelledby="community-template-title">
       {/* Header (title + search + filter rows) scrolls away with the grid. */}
       <div className="community-template-view__header">
-      <header className="community-template-view__hero">
-        <div>
-          <h1 id="community-template-title" className="entry-section__title">模板</h1>
-        </div>
-        <div className="community-template-view__search" role="search">
-          <Icon name="search" size={16} />
-          <input type="search" placeholder={t('community.searchPlaceholder')} aria-label={t('community.searchAria')} readOnly />
-        </div>
-      </header>
+      <ModulePageHeader
+        titleId="community-template-title"
+        title="模板"
+        actions={
+          <div className="community-template-view__search" role="search">
+            <Icon name="search" size={16} />
+            <input type="search" placeholder={t('community.searchPlaceholder')} aria-label={t('community.searchAria')} readOnly />
+          </div>
+        }
+      />
 
       <div className="community-template-view__filters" aria-label={t('community.filtersAria')}>
         <div className="community-template-view__filter-main">

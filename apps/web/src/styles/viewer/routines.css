@@ -1047,8 +1047,8 @@
   padding: 0 10px 0 12px;
   border: 0;
   border-radius: 12px;
-  background: #fff;
-  color: var(--text);
+  background: light-dark(#fff, var(--bg-panel));
+  color: var(--tab-foreground);
   font-family: inherit;
   font-size: 13px;
   text-align: left;
@@ -1058,7 +1058,6 @@
 .workspace-tabs-dropdown__icon {
   display: inline-flex;
   flex: 0 0 auto;
-  color: var(--text-muted);
 }
 .workspace-tabs-dropdown__label {
   flex: 1 1 auto;
@@ -1067,7 +1066,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
-  color: var(--text-strong);
 }
 .workspace-tabs-dropdown__trigger > svg:last-child {
   flex: 0 0 auto;
@@ -1117,19 +1115,18 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--text);
+  color: var(--tab-foreground-muted);
   font-family: inherit;
   font-size: 13px;
   text-align: left;
 }
-.workspace-tabs-dropdown__row-main > svg:first-child {
-  flex: 0 0 auto;
-  color: var(--text-muted);
+.workspace-tabs-dropdown__row.is-active .workspace-tabs-dropdown__row-main {
+  color: var(--tab-foreground);
 }
 .workspace-tabs-dropdown__row.is-active .workspace-tabs-dropdown__row-label {
   font-weight: 600;
 }
-.workspace-tabs-dropdown__row-main > svg:last-child:not(:first-child) {
+.workspace-tabs-dropdown__row-main > svg {
   flex: 0 0 auto;
   color: var(--accent);
 }
@@ -1145,12 +1142,13 @@
      icon lands on the IDENTICAL x in both chrome states — docked (this
      button) and undocked (the strip's pinned entry tab). Without it the icon
      jumped 10px left on every entry→project→entry trip. */
-  margin-left: 10px;
-  width: var(--workspace-home-tab-width);
-  height: var(--workspace-home-tab-height, 32px);
+  --workspace-home-button-inset: calc((var(--workspace-home-tab-width) - var(--workspace-home-button-width)) / 2);
+  margin-inline: calc(10px + var(--workspace-home-button-inset)) var(--workspace-home-button-inset);
+  width: var(--workspace-home-button-width);
+  height: var(--workspace-home-button-height);
   padding: 0;
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-large, 8px);
   background: transparent;
   color: var(--text);
   display: inline-flex;
@@ -1159,10 +1157,6 @@
   cursor: pointer;
   flex: 0 0 auto;
   -webkit-app-region: no-drag;
-}
-.workspace-tabs-home-chrome:hover {
-  background: color-mix(in srgb, var(--bg-panel) 78%, transparent);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 5%, transparent);
 }
 .app .split-chat-slot {
   /* Column: the docked strip sits above the chat card. */
@@ -1194,7 +1188,8 @@
   box-shadow: none;
 }
 .workspace-shell--desktop[data-host-platform='win32'] .workspace-tabs-chrome.app-chrome-header {
-  --workspace-home-tab-height: var(--workspace-chrome-tab-height);
+  --workspace-home-button-width: var(--workspace-home-tab-width);
+  --workspace-home-button-height: var(--workspace-chrome-tab-height);
   /* The rail icon center is 35px plus the nav button border. The Home
      controls contribute 30px; a real border matches the rail at any scale. */
   padding-left: 5px;
@@ -1261,6 +1256,10 @@
 .workspace-shell .workspace-tab.is-dragging + .workspace-tab::before {
   opacity: 0;
 }
+/* Home separates the navigation control from the first visible tab. */
+.workspace-shell .workspace-tab.is-pinned ~ .workspace-tab:nth-child(2 of .workspace-tab:not(.is-overflow-hidden))::before {
+  opacity: 1;
+}
 /* The pinned Home tab is fixed: it never shrinks with the project tabs and
    stays stuck to the left edge so it remains fully visible after the rest
    overflow into horizontal scroll. The opaque tab-bar background keeps scrolled
@@ -1279,48 +1278,34 @@
   background: var(--workspace-tab-bar-bg);
 }
 .workspace-shell .workspace-tab.is-pinned {
-  --workspace-tab-height: var(--workspace-home-tab-height, 32px);
+  --workspace-tab-height: var(--workspace-home-button-height);
 }
-/* Active Home tab now shows only the sidebar toggle (no icon + divider), so it
-   is a single centered column. */
-.workspace-shell .workspace-tab.is-pinned:has(.workspace-tab__rail-toggle) {
-  display: grid;
-  align-items: center;
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
-  padding: 0;
-}
-.workspace-shell .workspace-tab.is-pinned .workspace-tab__rail-toggle {
-  /* Fill the whole pinned tab so the hover target is a full tab-sized box
-     (matching the Home button / a normal tab hover) instead of a cramped 20px
-     icon square. The glyph stays centered via the button's own flex centering. */
-  justify-self: stretch;
-  width: 100%;
-  height: 100%;
-  border-radius: 8px;
+.workspace-shell .workspace-tab.is-pinned > button {
+  flex: 0 0 auto;
+  width: var(--workspace-home-button-width);
+  height: var(--workspace-home-button-height);
+  padding-inline: 0;
+  border-radius: var(--radius-large, 8px);
 }
 .workspace-shell .workspace-tab.is-active {
-  background: #ffffff;
+  background: light-dark(#ffffff, var(--bg-panel));
   border-color: var(--workspace-active-tab-border);
   box-shadow:
     0 1px 2px color-mix(in srgb, var(--text) 6%, transparent),
     0 0 0 0.5px color-mix(in srgb, var(--bg-panel) 82%, transparent) inset;
   z-index: 2;
 }
-.workspace-shell .workspace-tab.is-active:not(.is-pinned) {
-  color: #202020;
+.workspace-shell .workspace-tab:not(.is-pinned) .workspace-tab__main {
+  color: var(--tab-foreground-muted);
+}
+.workspace-shell .workspace-tab.is-active:not(.is-pinned) .workspace-tab__main {
+  color: var(--tab-foreground);
+}
+.workspace-shell .workspace-tab:not(.is-pinned) .workspace-tab__icon {
+  opacity: 1;
 }
 .workspace-shell .workspace-tab.is-active:not(.is-pinned) .workspace-tab__close {
   color: #595959;
-}
-/* Home view: the pinned tab is just the sidebar toggle — keep it flat (no
-   white "active pill" fill / border / shadow) so it sits like the other tabs
-   on the bar rather than a filled button. Uses the opaque bar fill so scrolled
-   tabs can't bleed through; the toggle's own ghost hover is the affordance. */
-.workspace-shell .workspace-tab.is-pinned.is-active:has(.workspace-tab__rail-toggle) {
-  background: var(--workspace-tab-bar-bg);
-  border-color: transparent;
-  box-shadow: none;
 }
 .workspace-shell .workspace-tab:not(.is-active):hover,
 .workspace-shell .workspace-tab:not(.is-active):focus-within {
@@ -1330,19 +1315,22 @@
      a whisper of drop shadow keeps the slight lift. */
   box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 5%, transparent);
 }
-/* The sticky Home tab must stay opaque on hover/focus: the translucent panel
-   wash above (color-mix(… 78%, transparent)) would otherwise let horizontally
-   scrolled project tabs bleed through the pinned tab when the strip is crowded.
-   Re-lay the opaque tab-bar background under that same wash so the hover/focus
-   affordance is preserved while the tab keeps blocking what scrolls behind it. */
-.workspace-shell .workspace-tab.is-pinned:not(.is-active):hover,
-.workspace-shell .workspace-tab.is-pinned:not(.is-active):focus-within {
-  background:
-    linear-gradient(
-      color-mix(in srgb, var(--bg-panel) 78%, transparent),
-      color-mix(in srgb, var(--bg-panel) 78%, transparent)
-    ),
-    var(--workspace-tab-bar-bg);
+/* The pinned slot keeps an opaque surface over the scrolling tabs. */
+.workspace-shell .workspace-tab.is-pinned.is-active,
+.workspace-shell .workspace-tab.is-pinned:hover,
+.workspace-shell .workspace-tab.is-pinned:focus-within {
+  background: var(--workspace-tab-bar-bg);
+  border-color: transparent;
+  box-shadow: none;
+}
+.workspace-shell .workspace-tab.is-pinned > button:hover,
+.workspace-shell .workspace-tab.is-pinned > button:focus-visible,
+.workspace-shell .workspace-tabs-home-chrome:hover,
+.workspace-shell .workspace-tabs-home-chrome:focus-visible {
+  background: var(--bg-subtle);
+  border-color: transparent;
+  color: var(--text);
+  box-shadow: none;
 }
 .workspace-shell .workspace-tab.is-dragging {
   background: var(--bg-panel);
@@ -1355,10 +1343,12 @@
   gap: 4px;
   padding-inline: 8px 4px;
 }
-.workspace-shell .workspace-tab.is-pinned .workspace-tab__main {
-  width: 100%;
-  padding-inline: 0;
-  justify-content: center;
+.workspace-tab[data-task-tab] .workspace-tab__main {
+  gap: var(--tab-icon-gap);
+}
+.workspace-tab[data-task-tab] .workspace-tab__icon {
+  width: var(--tab-icon-size);
+  height: var(--tab-icon-size);
 }
 /* Windows uses the same Home button appearance in the active entry tab,
    the inactive entry tab and the standalone button above a docked strip. */

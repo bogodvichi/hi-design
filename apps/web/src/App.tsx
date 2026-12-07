@@ -57,6 +57,7 @@ import appStyles from './App.module.css';
 import type {
   ProjectRenameFenceToken,
   ProjectNameAuthorityResolution,
+  ProjectWorkspaceLayout,
 } from './components/ProjectView';
 import { ProjectCreationPendingView } from './components/ProjectCreationPendingView';
 import { BackToTopButton } from './components/BackToTopButton';
@@ -1018,6 +1019,21 @@ function AppInner() {
   } = workspaceContextState;
   const currentWorkspaceIdentity = workspaceIdentityCacheKey(workspaceContext);
   const workspaceAccountGeneration = currentWorkspaceAccountGeneration();
+  // Task views remount on navigation, but an open tab keeps its own layout.
+  const taskTabLayouts = useMemo(
+    () => new Map<string, { workspaceId: string | null; layout: ProjectWorkspaceLayout }>(),
+    [workspaceAccountGeneration],
+  );
+  const saveTaskTabLayout = useCallback((
+    projectId: string,
+    workspaceId: string | null,
+    layout: ProjectWorkspaceLayout,
+  ) => {
+    taskTabLayouts.set(projectId, { workspaceId, layout });
+  }, [taskTabLayouts]);
+  const clearTaskTabLayout = useCallback((projectId: string) => {
+    taskTabLayouts.delete(projectId);
+  }, [taskTabLayouts]);
   // Catalog display state is account-scoped in addition to Workspace-scoped.
   // During an unseeded identity transition the hook intentionally retains the
   // previous context while the replacement account is resolved; a pending
@@ -5792,6 +5808,7 @@ if (fetchedProject) {
         </div>
       );
     } else if (activeProject) {
+      const savedLayout = taskTabLayouts.get(activeProject.id);
       appMain = (
         <div className={`app ${appStyles.taskSurface}`}>
         <Suspense fallback={<CenteredLoader label={t('entry.loadingWorkspace')} />}>
@@ -5804,6 +5821,12 @@ if (fetchedProject) {
           project={activeProject}
           shouldRetainTaskPreview={shouldRetainTaskPreview}
           initialDesignFilesCollapsed={newTaskChatEntryRef.current === activeProject.id}
+          initialWorkspaceLayout={
+            savedLayout?.workspaceId === (activeProject.workspaceId ?? null)
+              ? savedLayout.layout
+              : undefined
+          }
+          onWorkspaceLayoutChange={saveTaskTabLayout}
           initialSharedWithMe={
             recentlyOpenedSharedWithMeWorkspaceId(activeProject.id) !== null
           }
@@ -5935,6 +5958,7 @@ if (fetchedProject) {
           identityScopeKey={workspaceTabsIdentityScopeKey}
           loadProjectName={daemonLive ? loadWorkspaceTabProjectName : undefined}
           onActivateProjectTab={restoreProjectTab}
+          onCloseProjectTab={clearTaskTabLayout}
         />
         {/* Avatar + credits keep their home-view spot (the fixed top-right
             corner over the tabs chrome) while a project or tool tab is open. EntryShell

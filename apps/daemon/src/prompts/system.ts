@@ -1559,7 +1559,7 @@ function renderMetadataBlock(
   if (metadata.framework === 'vue' && metadata.vueArtifactCheck?.status === 'confirmed') {
     lines.push(`- **framework**: vue`);
     lines.push(
-      '- **Vue artifact boundary**: build outputs and cloud-syncable deliverables belong inside directories named `dist`, `build`, `output`, or `.output`, at any depth below the task directory. HDW/Vela transfer uses only those subtrees and preserves their task-relative paths; never place required deliverables outside them.',
+      '- **Vue artifact boundary**: build outputs and cloud-syncable deliverables belong inside directories named `dist`, `build`, `output`, `.output`, or `preview-dist`, at any depth below the task directory. HDW/Vela transfer uses only those subtrees and preserves their task-relative paths; never place required deliverables outside them.',
     );
   } else if (metadata.vueArtifactCheck?.status === 'not-applicable') {
     lines.push('- **framework**: not Vue');

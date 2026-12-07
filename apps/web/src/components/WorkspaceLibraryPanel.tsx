@@ -205,7 +205,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
 
   return <>
     {primaryActions && (headerActionsTarget === undefined
-      ? <div className={teamStyles.headerActions}>{primaryActions}</div>
+      ? <div className={styles.inlineActions}>{primaryActions}</div>
       : headerActionsTarget ? createPortal(primaryActions, headerActionsTarget) : null)}
     {controlsTarget === undefined ? controls : controlsTarget ? createPortal(controls, controlsTarget) : null}
     <div className={styles.library} data-testid="workspace-library-panel">

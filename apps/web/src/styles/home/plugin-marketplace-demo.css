@@ -33,33 +33,16 @@
   padding: 0;
 }
 
-/* The header (title + search + both filter rows) scrolls away with the grid
-   as normal flow content — no sticky pinning, no fill. */
-.plugin-marketplace__hero,
-.community-template-view__hero {
+/* The marketplace header scrolls with the grid. */
+.plugin-marketplace__hero {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 18px;
   margin-bottom: 18px;
 }
 
-/* The 扩展 hero lost its description line, so it's just the title + the 新增
-   button — vertically center them against each other. */
-.plugin-marketplace__hero {
-  align-items: center;
-}
-
 .plugin-marketplace__hero .entry-section__title {
-  font-size: var(--module-title-size, 24px);
-  line-height: 1.25;
-}
-
-.community-template-view__hero {
-  align-items: center;
-}
-
-.community-template-view__hero .entry-section__title {
   font-size: var(--module-title-size, 24px);
   line-height: 1.25;
 }
@@ -72,8 +55,7 @@
   text-underline-offset: 3px;
 }
 
-.plugin-marketplace__hero p,
-.community-template-view__hero p {
+.plugin-marketplace__hero p {
   margin: 8px 0 0;
   max-width: 680px;
   color: var(--text-muted);
@@ -183,8 +165,9 @@
 }
 
 .community-template-view__search {
-  width: min(260px, 100%);
-  flex: 0 0 min(260px, 34%);
+  width: 260px;
+  max-width: 100%;
+  height: 36px;
 }
 
 .plugin-marketplace__search input,
@@ -1802,8 +1785,7 @@
 }
 
 @media (max-width: 720px) {
-  .plugin-marketplace__hero,
-  .community-template-view__hero {
+  .plugin-marketplace__hero {
     flex-direction: column;
   }
 

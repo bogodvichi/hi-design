@@ -531,6 +531,7 @@ interface Props {
    * unmounting the editor or discarding an unsent draft. */
   composerVisible?: boolean;
   streaming: boolean;
+  gitWorktreeInitializing?: boolean;
   loading?: boolean;
   error: string | null;
   // Identifies a pane-level error produced by an assistant run. This lets the
@@ -914,6 +915,7 @@ export function ChatPane({
   workspaceName,
   composerVisible = true,
   streaming,
+  gitWorktreeInitializing = false,
   loading = false,
   sendDisabled = false,
   viewerOnly = false,
@@ -2339,6 +2341,7 @@ export function ChatPane({
       activeProjectFileName={activeProjectFileName}
      skills={skills}
      streaming={streaming}
+     gitWorktreeInitializing={gitWorktreeInitializing}
       onSkillsRefresh={onSkillsRefresh}
      sendDisabled={sendDisabled || compactBusy}
       nativeCompactAvailable={nativeCompactAvailable}

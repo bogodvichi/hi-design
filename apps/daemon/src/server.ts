@@ -640,6 +640,7 @@ import {
   completeVueArtifactDetectionFromMetadata,
   inspectProjectVueArtifacts,
 } from './projects/vue-artifact.js';
+import { inspectProjectVueFromSharedContext } from './projects/vue-workspace-inspection.js';
 import { validateArtifactManifestInput } from './artifacts/manifest.js';
 import {
   appendMessageStatusEvent,
@@ -11437,7 +11438,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const finishRun = (status, code = null, signal = null) => {
       cleanupOdNextRunInputProjection();
       finalizeRunMessageEvents(db, run);
-      return design.runs.finish(run, status, code, signal);
+      const finished = design.runs.finish(run, status, code, signal);
+      if (status === 'succeeded' && titleGeneration !== true && !projectGitWorkspaceIntent) {
+        void inspectProjectVueAfterNormalConversation();
+      }
+      return finished;
     };
     const failRun = (code, message) => {
       cleanupOdNextRunInputProjection();
@@ -11609,16 +11614,42 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           && (chatMeta.defaultGitBranch.worktreeState === 'pending'
             || chatMeta.defaultGitBranch.worktreeState === 'switching')
         ) {
+          const shouldEmitInitializationDiagnostic =
+            chatMeta.defaultGitBranch.worktreeState === 'pending';
+          if (shouldEmitInitializationDiagnostic) {
+            design.runs.emit(run, 'diagnostic', {
+              type: 'project_git_worktree_initialization',
+              runId,
+              projectId,
+              phase: 'started',
+            });
+          }
           try {
             const activatedMetadata = await activateProjectGitWorktreeForRun(
               projectId,
               chatMeta,
             );
+            if (shouldEmitInitializationDiagnostic) {
+              design.runs.emit(run, 'diagnostic', {
+                type: 'project_git_worktree_initialization',
+                runId,
+                projectId,
+                phase: 'succeeded',
+              });
+            }
             if (activatedMetadata) {
               chatMeta = activatedMetadata;
               projectGitWorktreeInitializedForRun = true;
             }
           } catch (error) {
+            if (shouldEmitInitializationDiagnostic) {
+              design.runs.emit(run, 'diagnostic', {
+                type: 'project_git_worktree_initialization',
+                runId,
+                projectId,
+                phase: 'failed',
+              });
+            }
             console.error(
               `[project-git-worktree] activation failed for ${projectId}`,
               error,
@@ -11834,6 +11865,34 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         });
       }
     }
+    const inspectProjectVueAfterNormalConversation = async () => {
+      const inspectProjectId = typeof projectId === 'string' && projectId
+        ? projectId
+        : run.projectId;
+      if (!inspectProjectId) return;
+      try {
+        const inspected = await inspectProjectVueFromSharedContext({
+          db,
+          projectId: inspectProjectId,
+          dataDir: RUNTIME_DATA_DIR,
+          projectsRoot: PROJECTS_DIR,
+          ...(cwd ? { projectRoot: cwd } : {}),
+        });
+        if (!inspected) return;
+        projectRecord = inspected.project;
+        run.projectMetadata = projectRecord.metadata;
+        emitProjectEvent(projectRecord.id, {
+          type: 'project-metadata-changed',
+          projectId: projectRecord.id,
+          at: Date.now(),
+        });
+      } catch (error) {
+        console.warn(
+          '[vue-artifact] post-conversation inspection failed:',
+          error instanceof Error ? error.message : error,
+        );
+      }
+    };
     const projectGitWorktreeHint = projectRecord
       ? renderProjectGitWorktreeHint(
           projectRecord.metadata,

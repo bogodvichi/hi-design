@@ -31,7 +31,7 @@ import {
   commentSendSucceeded,
   type CommentSendResult,
 } from './comment-send-result';
-import { applyProjectFileTextEdits, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
+import { applyProjectFileTextEdits, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
 import { PREVIEW_URL_GUARD_MAX_HTML_BYTES } from '@open-design/contracts/runtime/preview-guards';
 import {
@@ -71,6 +71,7 @@ import {
 } from './markdown-scroll-sync';
 import { useT, useI18n } from '../i18n';
 import { useDismissOnOutsideInteraction } from '../hooks/useDismissOnOutsideInteraction';
+import { useVueShareCompileGate } from '../hooks/useVueShareCompileGate';
 import {
   currentWorkspaceAccountGeneration,
   notifyTeamProjectsChanged,
@@ -1614,6 +1615,7 @@ interface OverviewCommentControls {
 interface Props {
   projectId: string;
   projectKind: TrackingProjectKind;
+  projectFramework?: 'vue' | 'other' | null;
   file: ProjectFile;
   liveHtml?: string;
   previewProjectFiles?: readonly ProjectFile[];
@@ -1646,6 +1648,11 @@ interface Props {
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
   presentation?: WorkspacePresentation;
   previewConversationId?: string | null;
+  onDevelopmentPrompt?: (
+    prompt: string,
+    action: DevelopmentAction,
+  ) => Promise<unknown> | unknown;
+  onDevelopmentError?: (message: string) => void;
   commentActivationRequest?: PreviewCommentActivationRequest | null;
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
@@ -1701,6 +1708,7 @@ function FileViewerLoading() {
 function FileViewerContent({
   projectId,
   projectKind,
+  projectFramework,
   file,
   liveHtml,
   previewProjectFiles,
@@ -1724,6 +1732,8 @@ function FileViewerContent({
   onOpenFileReplacing,
   presentation,
   previewConversationId,
+  onDevelopmentPrompt,
+  onDevelopmentError,
   commentActivationRequest,
   onCommentActivationConsumed,
   commentPortalId,
@@ -1802,6 +1812,7 @@ function FileViewerContent({
       <HtmlViewer
         projectId={projectId}
         projectKind={projectKind}
+        projectFramework={projectFramework}
         file={file}
         liveHtml={liveHtml}
         previewProjectFiles={previewProjectFiles}
@@ -1825,6 +1836,8 @@ function FileViewerContent({
         onOpenFileReplacing={onOpenFileReplacing}
         presentation={presentation}
         previewConversationId={previewConversationId}
+        onDevelopmentPrompt={onDevelopmentPrompt}
+        onDevelopmentError={onDevelopmentError}
         commentActivationRequest={commentActivationRequest}
         onCommentActivationConsumed={onCommentActivationConsumed}
         commentPortalId={commentPortalId}
@@ -7594,6 +7607,7 @@ const PageEditPilot = lazy(async () => ({ default: (await import('../page-edit-p
 function HtmlViewer({
   projectId,
   projectKind,
+  projectFramework,
   file,
   liveHtml,
   previewProjectFiles,
@@ -7617,6 +7631,8 @@ function HtmlViewer({
   onOpenFileReplacing,
   presentation,
   previewConversationId,
+  onDevelopmentPrompt,
+  onDevelopmentError,
   commentActivationRequest,
   onCommentActivationConsumed,
   commentPortalId,
@@ -7641,6 +7657,7 @@ function HtmlViewer({
 }: {
   projectId: string;
   projectKind: TrackingProjectKind;
+  projectFramework?: 'vue' | 'other' | null;
   file: ProjectFile;
   liveHtml?: string;
   previewProjectFiles?: readonly ProjectFile[];
@@ -7664,6 +7681,11 @@ function HtmlViewer({
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
   presentation?: WorkspacePresentation;
   previewConversationId?: string | null;
+  onDevelopmentPrompt?: (
+    prompt: string,
+    action: DevelopmentAction,
+  ) => Promise<unknown> | unknown;
+  onDevelopmentError?: (message: string) => void;
   commentActivationRequest?: PreviewCommentActivationRequest | null;
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
@@ -8147,6 +8169,20 @@ function HtmlViewer({
  const [deployMenuOpen, setDeployMenuOpen] = useState(false);
  const [unifiedActionTab, setUnifiedActionTab] = useState<'share' | 'export'>('share');
   const [unifiedShareOpen, setUnifiedShareOpen] = useState(false);
+  const isVueProject = projectFramework === 'vue';
+  const {
+    state: vueShareCompileState,
+    compileArtifact: compileVueArtifactForShare,
+  } = useVueShareCompileGate({
+    open: unifiedShareOpen,
+    enabled: isVueProject,
+    projectId,
+    conversationId: previewConversationId,
+    workspaceContext,
+    compileDisabled: streaming,
+    onDevelopmentPrompt,
+    onDevelopmentError,
+  });
 // 评审下拉与历史评审 Modal。下拉与「分享」「导出」共用 chrome-actions；
 const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
 const [downloadMenuOpenForPixso, setDownloadMenuOpenForPixso] = useState(false);
@@ -17743,6 +17779,15 @@ async function openReviewListModal() {
         canGenerateLink={canGenerateProjectLink}
         canRevokeLink={collab.isOwner && !viewerOnly}
         publishBeforeGenerate={!viewerOnly}
+        vueCompileRequired={isVueProject}
+        vueCompileState={vueShareCompileState}
+        vueCompileDisabled={
+          !isVueProject
+          || !previewConversationId
+          || !onDevelopmentPrompt
+          || streaming
+        }
+        onCompileArtifact={compileVueArtifactForShare}
         onClose={() => setUnifiedShareOpen(false)}
       />
     ) : null}
