@@ -75,6 +75,7 @@ import { recoverManagedProjects } from '../../services/managed-project-recovery.
 import {
   completeVueArtifactDetectionFromMetadata,
   copyVueArtifactMetadata,
+  isConfirmedVueProjectMetadata,
   withoutVueArtifactMetadata,
   type VueArtifactDetection,
 } from '../../projects/vue-artifact.js';
@@ -2075,23 +2076,78 @@ function markNewProjectGitWorktreePending(
 }
 
 function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, unknown> {
-  const sourceMetadata =
+  const sourceMetadata: Record<string, unknown> =
     sourceProject?.metadata && typeof sourceProject.metadata === 'object'
       ? { ...sourceProject.metadata }
       : {};
   delete sourceMetadata.baseDir;
   delete sourceMetadata.projectLocationId;
   delete sourceMetadata.fromTrustedPicker;
+  if (
+    sourceMetadata.importedFrom === 'folder'
+    || sourceMetadata.importedFrom === 'project-location'
+  ) {
+    delete sourceMetadata.importedFrom;
+  }
   delete sourceMetadata.orchestratorWorkspace;
-  // A managed Git task owns its partial clone and detached task worktree. A copy is a
-  // plain task: it receives files only and must not attach `.git` or reuse
-  // the source branch.
-  delete sourceMetadata.defaultGitBranch;
-  return {
+  delete sourceMetadata.sharedProjectPlaceholderAt;
+  // A managed Git task owns its partial clone and detached task worktree. A
+  // copy keeps the selected repository/branch, but its own worktree must be
+  // initialized separately and must not attach the source `.git`.
+  return markNewProjectGitWorktreePending({
     ...sourceMetadata,
     sourceProjectId: sourceProject.id,
     sourceProjectName: sourceProject.name,
-  };
+  });
+}
+
+function shouldDuplicateVueGitArtifactsOnly(metadata: unknown): boolean {
+  const branch = (metadata as ProjectMetadata | null | undefined)?.defaultGitBranch;
+  return Boolean(
+    branch?.repositoryUrl?.trim()
+    && branch?.branch?.trim()
+    && isConfirmedVueProjectMetadata(metadata),
+  );
+}
+
+const VUE_ARTIFACT_DUPLICATE_PRIORITY = [
+  'preview-dist',
+  'dist',
+  'output',
+  '.output',
+  'build',
+] as const;
+
+function vueArtifactFilePathPriority(name: string): number | null {
+  let priority: number | null = null;
+  for (const segment of String(name).replaceAll('\\', '/').split('/')) {
+    const index = VUE_ARTIFACT_DUPLICATE_PRIORITY.indexOf(
+      segment.toLowerCase() as typeof VUE_ARTIFACT_DUPLICATE_PRIORITY[number],
+    );
+    if (index >= 0 && (priority === null || index < priority)) {
+      priority = index;
+    }
+  }
+  return priority;
+}
+
+function selectProjectFilesForDuplicate(
+  sourceFiles: Array<{ name: unknown }>,
+  sourceMetadata: unknown,
+): Array<{ name: unknown }> {
+  if (!shouldDuplicateVueGitArtifactsOnly(sourceMetadata)) return sourceFiles;
+
+  const selectedFiles = sourceFiles.flatMap((file) => {
+    if (typeof file.name !== 'string') return [];
+    const priority = vueArtifactFilePathPriority(file.name);
+    return priority === null ? [] : [{ file, priority }];
+  });
+  const selectedPriority = Math.min(
+    ...selectedFiles.map(({ priority }) => priority),
+  );
+  return selectedFiles
+    .filter(({ priority }) => priority === selectedPriority)
+    .map(({ file }) => file);
 }
 
 export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDeps) {
@@ -5791,8 +5847,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
+        const selectedSourceFiles = selectProjectFilesForDuplicate(
+          sourceFiles,
+          sourceProject.metadata,
+        );
         const copiedFiles: string[] = [];
-        for (const file of sourceFiles) {
+        for (const file of selectedSourceFiles) {
           if (!file?.name || typeof file.name !== 'string') continue;
           const sourceFile = await readProjectFile(
             PROJECTS_DIR,
@@ -5813,11 +5873,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           );
           copiedFiles.push(sourceFile.name);
         }
-        await copyPreparedApplicationBuilds(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata),
-          resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceFiles, sourceProject.metadata,
-          await enforceLocalProjectDataPlaneRequest({ req, projectId: sourceProject.id,
-            options: { mode: 'write', capability: 'writeFiles' }, db,
-            getWorkspaceProject, getWorkspaceProjectByProjectId }));
+        if (!shouldDuplicateVueGitArtifactsOnly(sourceProject.metadata)) {
+          await copyPreparedApplicationBuilds(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata),
+            resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceFiles, sourceProject.metadata,
+            await enforceLocalProjectDataPlaneRequest({ req, projectId: sourceProject.id,
+              options: { mode: 'write', capability: 'writeFiles' }, db,
+              getWorkspaceProject, getWorkspaceProjectByProjectId }));
+        }
 
         const now = Date.now();
         const project = insertProject(db, {
@@ -6018,8 +6080,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
+        const selectedSourceFiles = selectProjectFilesForDuplicate(
+          sourceFiles,
+          sourceProject.metadata,
+        );
         const copiedFiles: string[] = [];
-        for (const file of sourceFiles) {
+        for (const file of selectedSourceFiles) {
           if (!file?.name || typeof file.name !== 'string') continue;
           const sourceFile = await readProjectFile(
             PROJECTS_DIR,
@@ -6040,11 +6106,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           );
           copiedFiles.push(sourceFile.name);
         }
-        await copyPreparedApplicationBuilds(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata),
-          resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceFiles, sourceProject.metadata,
-          await enforceLocalProjectDataPlaneRequest({ req, projectId: sourceProject.id,
-            options: { mode: 'write', capability: 'writeFiles' }, db,
-            getWorkspaceProject, getWorkspaceProjectByProjectId }));
+        if (!shouldDuplicateVueGitArtifactsOnly(sourceProject.metadata)) {
+          await copyPreparedApplicationBuilds(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata),
+            resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceFiles, sourceProject.metadata,
+            await enforceLocalProjectDataPlaneRequest({ req, projectId: sourceProject.id,
+              options: { mode: 'write', capability: 'writeFiles' }, db,
+              getWorkspaceProject, getWorkspaceProjectByProjectId }));
+        }
 
         const now = Date.now();
         const project = insertProject(db, {

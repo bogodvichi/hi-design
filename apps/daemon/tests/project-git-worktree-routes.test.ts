@@ -354,7 +354,7 @@ describe('project routes materialize selected git branches', () => {
     expect(getProject(db, id)?.metadata?.defaultGitBranch).toBeUndefined();
   });
 
-  it('copies a managed git task as a plain task without git state', async () => {
+  it('copies a managed git task with branch metadata and only prioritized artifacts', async () => {
     const id = `git-worktree-copy-${randomUUID()}`;
     createdProjects.push(id);
     const createResponse = await fetch(`${baseUrl}/api/projects`, {
@@ -366,6 +366,12 @@ describe('project routes materialize selected git branches', () => {
 
     const activeMetadata = {
       kind: 'prototype',
+      framework: 'vue',
+      vueArtifactCheck: {
+        status: 'confirmed',
+        checkedAt: Date.now(),
+        source: 'daemon',
+      },
       defaultGitBranch: {
         repositoryUrl,
         branch: 'feature/created',
@@ -382,7 +388,23 @@ describe('project routes materialize selected git branches', () => {
       dataDir,
     });
     if (!prepared) throw new Error('expected managed worktree preparation to succeed');
-    writeFileSync(resolve(prepared.targetDir, 'index.html'), '<p>managed output</p>', 'utf8');
+    mkdirSync(resolve(prepared.targetDir, 'preview-dist', 'assets'), { recursive: true });
+    mkdirSync(resolve(prepared.targetDir, 'dist'), { recursive: true });
+    mkdirSync(resolve(prepared.targetDir, 'build'), { recursive: true });
+    mkdirSync(resolve(prepared.targetDir, 'src'), { recursive: true });
+    writeFileSync(
+      resolve(prepared.targetDir, 'preview-dist', 'index.html'),
+      '<p>managed output</p>',
+      'utf8',
+    );
+    writeFileSync(
+      resolve(prepared.targetDir, 'preview-dist', 'assets', 'app.css'),
+      'body { color: inherit; }',
+      'utf8',
+    );
+    writeFileSync(resolve(prepared.targetDir, 'dist', 'index.js'), 'dist', 'utf8');
+    writeFileSync(resolve(prepared.targetDir, 'build', 'bundle.js'), 'build', 'utf8');
+    writeFileSync(resolve(prepared.targetDir, 'src', 'App.vue'), 'source', 'utf8');
 
     const duplicateResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}/duplicate`, {
       method: 'POST',
@@ -394,8 +416,16 @@ describe('project routes materialize selected git branches', () => {
       project: {
         id: string;
         metadata?: {
-          defaultGitBranch?: unknown;
+          defaultGitBranch?: {
+            repositoryUrl?: string;
+            branch?: string;
+            gitRefId?: string;
+            worktreeState?: string;
+          };
           sourceProjectId?: string;
+          sourceProjectName?: string;
+          framework?: string;
+          vueArtifactCheck?: { status?: string };
         };
       };
       copiedFiles: string[];
@@ -403,15 +433,29 @@ describe('project routes materialize selected git branches', () => {
     const targetId = duplicate.project.id;
     createdProjects.push(targetId);
     expect(duplicate.project.id).toBe(targetId);
-    expect(duplicate.project.metadata?.defaultGitBranch).toBeUndefined();
+    expect(duplicate.project.metadata?.defaultGitBranch).toEqual({
+      repositoryUrl,
+      branch: 'feature/created',
+      gitRefId,
+      worktreeState: 'pending',
+    });
     expect(duplicate.project.metadata?.sourceProjectId).toBe(id);
-    expect(duplicate.copiedFiles).toContain('index.html');
+    expect(duplicate.project.metadata?.sourceProjectName).toBe('Git worktree copy source');
+    expect(duplicate.project.metadata?.framework).toBe('vue');
+    expect(duplicate.project.metadata?.vueArtifactCheck?.status).toBe('confirmed');
+    expect([...duplicate.copiedFiles].sort()).toEqual([
+      'preview-dist/assets/app.css',
+      'preview-dist/index.html',
+    ]);
 
     expect(existsSync(resolve(projectsRoot, id, '.git'))).toBe(true);
-    expect(existsSync(resolve(projectsRoot, id, 'index.html'))).toBe(true);
+    expect(existsSync(resolve(projectsRoot, id, 'preview-dist', 'index.html'))).toBe(true);
     expect(existsSync(resolve(projectsRoot, targetId, '.git'))).toBe(false);
-    expect(existsSync(resolve(projectsRoot, targetId, 'index.html'))).toBe(true);
-    expect(readFileSync(resolve(projectsRoot, targetId, 'index.html'), 'utf8'))
+    expect(existsSync(resolve(projectsRoot, targetId, 'preview-dist', 'index.html'))).toBe(true);
+    expect(existsSync(resolve(projectsRoot, targetId, 'dist', 'index.js'))).toBe(false);
+    expect(existsSync(resolve(projectsRoot, targetId, 'build', 'bundle.js'))).toBe(false);
+    expect(existsSync(resolve(projectsRoot, targetId, 'src', 'App.vue'))).toBe(false);
+    expect(readFileSync(resolve(projectsRoot, targetId, 'preview-dist', 'index.html'), 'utf8'))
       .toBe('<p>managed output</p>');
 
     const remoteBranches = await execFileAsync(
