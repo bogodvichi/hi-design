@@ -640,7 +640,7 @@ import {
   completeVueArtifactDetectionFromMetadata,
   inspectProjectVueArtifacts,
 } from './projects/vue-artifact.js';
-import { inspectProjectVueFromSharedContext } from './projects/vue-workspace-inspection.js';
+import { inspectProjectVueAfterConversation } from './projects/vue-workspace-inspection.js';
 import { validateArtifactManifestInput } from './artifacts/manifest.js';
 import {
   appendMessageStatusEvent,
@@ -11472,7 +11472,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       cleanupOdNextRunInputProjection();
       finalizeRunMessageEvents(db, run);
       const finished = design.runs.finish(run, status, code, signal);
-      if (status === 'succeeded' && titleGeneration !== true && !projectGitWorkspaceIntent) {
+      if (status === 'succeeded' && titleGeneration !== true) {
         void inspectProjectVueAfterNormalConversation();
       }
       return finished;
@@ -11852,11 +11852,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ? getProject(db, projectRecord.id) ?? projectRecord
       : null;
     const inspectProjectVue = async (force = false) => {
-      // Non-Git task directories are the publication root directly; they do
-      // not need a Vue classification and must not trigger a recursive scan.
-      if (!projectRecord || !usesProjectGitWorktree(projectRecord.metadata)) return;
+      if (!projectRecord) return;
       if (!force && completeVueArtifactDetectionFromMetadata(projectRecord.metadata)) return;
       try {
+        const gitBacked = usesProjectGitWorktree(projectRecord.metadata);
         const inspected = await inspectProjectVueArtifacts({
           db,
           projectId: projectRecord.id,
@@ -11876,7 +11875,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
                 dataDir: RUNTIME_DATA_DIR,
               }
             : {}),
-          gitBacked: true,
+          gitBacked,
           force,
         });
         projectRecord = inspected.project;
@@ -11904,7 +11903,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         : run.projectId;
       if (!inspectProjectId) return;
       try {
-        const inspected = await inspectProjectVueFromSharedContext({
+        const inspected = await inspectProjectVueAfterConversation({
           db,
           projectId: inspectProjectId,
           dataDir: RUNTIME_DATA_DIR,
