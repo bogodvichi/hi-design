@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
-vi.mock('../../src/auth/LoginGate', () => import('../helpers/auth-gate'));
+vi.mock('../../src/auth/LoginGate', async () => ({
+  ...await import('../helpers/auth-gate'),
+  useAuth: vi.fn(),
+}));
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
@@ -11,6 +14,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from '../../src/App';
+import { useAuth } from '../../src/auth/LoginGate';
 import { notifyAmrLoginStatusChanged } from '../../src/components/amrLoginPolling';
 import type {
   ProjectNameAuthorityResolution,
@@ -864,7 +868,17 @@ function stubWorkspaceContext(
 }
 
 describe('App project creation routing', () => {
+  let accountSequence = 0;
+  const mockedUseAuth = vi.mocked(useAuth);
   beforeEach(() => {
+    // App keeps a per-account model catalogue for sign-out/sign-in recovery.
+    // Give each race test a distinct account so that module-level state cannot
+    // seed the next test's initial model selection.
+    mockedUseAuth.mockReturnValue({
+      username: `project-race-account-${++accountSequence}`,
+      userInfo: null,
+      lanzAccount: null,
+    });
     // Clear queued one-shot responses as well as call counts between races.
     [
       mockedDaemonIsLive,
@@ -1139,7 +1153,7 @@ describe('App project creation routing', () => {
     ));
   });
 
-  it('rolls back new-task creation when the team move fails before sending', async () => {
+  it('keeps the new task in the Team space when the team move fails before sending', async () => {
     const source = {
       ...workspaceContext('ws-source', 'wm-source'),
       workspaceType: 'personal' as const,
@@ -1147,6 +1161,7 @@ describe('App project creation routing', () => {
     const target = workspaceContext('ws-target', 'wm-target');
     let createdId = '';
     const requestPaths: string[] = [];
+    const referenceRequests: RequestInit[] = [];
 
     mockedCreateProject.mockImplementation(async (input) => {
       createdId = input.id ?? 'project-new';
@@ -1159,7 +1174,7 @@ describe('App project creation routing', () => {
         conversationId: 'conv-new',
       };
     });
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const pathname = new URL(String(input), 'http://d.local').pathname;
       requestPaths.push(pathname);
       if (pathname.endsWith('/move')) {
@@ -1172,6 +1187,10 @@ describe('App project creation routing', () => {
             },
           },
         }, { status: 503 });
+      }
+      if (pathname.endsWith('/library-references')) {
+        referenceRequests.push(init!);
+        return Response.json({ references: [], results: [] });
       }
       if (pathname.endsWith('/auth/valid')) {
         return Response.json({ ok: true, username: 'test-user', userInfo: {} });
@@ -1199,21 +1218,23 @@ describe('App project creation routing', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Create prompted team project' }));
 
-    await waitFor(() => expect(mockedDeleteProject).toHaveBeenCalledWith(
-      createdId,
-      expect.objectContaining({
-        workspaceId: source.workspaceId,
-        workspaceMemberId: source.workspaceMemberId,
-      }),
-    ));
-    expect(await screen.findByText(/Couldn't move the new task into the selected project/))
-      .toBeInTheDocument();
-    expect(requestPaths.some((pathname) => pathname.endsWith('/library-references'))).toBe(false);
-    expect(mockedUploadProjectFiles).not.toHaveBeenCalled();
-    expect(workspaceTabsHarness.projectIds.has(createdId)).toBe(false);
-    expect(screen.queryByTestId('project-view')).toBeNull();
-    expect(window.sessionStorage.getItem(`od:auto-send-first:${createdId}`)).toBeNull();
-    expect(window.sessionStorage.getItem(`od:auto-send-prompt:${createdId}`)).toBeNull();
+    // The daemon rolled the binding back to personal, but the task stays in
+    // the Team space with its first prompt intact: no local delete, and the
+    // project view opens so the user can retry the sync manually.
+    await screen.findByTestId('project-view');
+    expect(mockedDeleteProject).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Couldn't move the new task into the selected project/)).toBeNull();
+    expect(screen.getByTestId('project-workspace-id').textContent).toBe(target.workspaceId);
+    expect(screen.getByTestId('project-route-workspace-context').textContent).toBe('ws-target:wm-target');
+    expect(workspaceTabsHarness.projectIds.has(createdId)).toBe(true);
+    expect(mockedUploadProjectFiles).toHaveBeenCalledWith(
+      createdId, expect.any(Array), undefined,
+      expect.objectContaining({ workspaceId: target.workspaceId, workspaceMemberId: target.workspaceMemberId }),
+    );
+    expect(referenceRequests).toHaveLength(1);
+    expect(new Headers(referenceRequests[0]!.headers).get('x-od-workspace-id')).toBe(target.workspaceId);
+    expect(window.sessionStorage.getItem(`od:auto-send-first:${createdId}`)).toBe('1');
+    expect(window.sessionStorage.getItem(`od:auto-send-prompt:${createdId}`)).toBe('Build a team page');
   });
 
   it('activates the task draft surface without creating a persisted task', async () => {

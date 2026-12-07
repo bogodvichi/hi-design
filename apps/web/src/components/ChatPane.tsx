@@ -22,7 +22,6 @@ import panelControls from './WorkspacePanelControls.module.css';
 import {
   hasOdCard,
   OD_NEXT_STRATEGY_ID,
-  isActiveProjectGitWorktreeState,
   isContextSizeError,
   isRequestBodySizeError,
   parseCompactCommand,
@@ -532,6 +531,7 @@ interface Props {
    * unmounting the editor or discarding an unsent draft. */
   composerVisible?: boolean;
   streaming: boolean;
+  gitWorktreeInitializing?: boolean;
   loading?: boolean;
   error: string | null;
   // Identifies a pane-level error produced by an assistant run. This lets the
@@ -689,8 +689,6 @@ interface Props {
   // "Import repo" CTA). The nonce lets the same text fire more than once.
   composerDraftSignal?: { text: string; nonce: number };
   projectMetadata?: ProjectMetadata;
-  /** Determines whether the project-level git branch choice is still editable. */
-  conversationStarted?: boolean;
   // Authoritative post-patch project from the daemon — see ChatComposer's
   // prop of the same name for the recency invariant.
   onProjectMetadataChange?: (updated: Project) => void;
@@ -745,6 +743,8 @@ interface Props {
   projectHeader?: ReactNode;
   designSystemPicker?: ReactNode;
   config?: AppConfig;
+  /** Persistent notice above the transcript, e.g. a Team project whose publish failed. */
+  topNotice?: { message: string; actionLabel: string; busy?: boolean; onAction: () => void };
 }
 
 const AMR_PROFILE_ENV_KEY = 'OPEN_DESIGN_AMR_PROFILE';
@@ -915,6 +915,7 @@ export function ChatPane({
   workspaceName,
   composerVisible = true,
   streaming,
+  gitWorktreeInitializing = false,
   loading = false,
   sendDisabled = false,
   viewerOnly = false,
@@ -994,7 +995,6 @@ export function ChatPane({
   onConnectRepo,
   composerDraftSignal,
   projectMetadata,
-  conversationStarted = false,
   onProjectMetadataChange,
   activeWorkspaceContext,
   activeFileContextActivation,
@@ -1029,6 +1029,7 @@ export function ChatPane({
   projectHeader,
   designSystemPicker,
   config,
+  topNotice,
 }: Props) {
   const { workspaceContext } = useProjectCollabContext();
   const libraryCapture = useWorkspaceLibraryCapture(workspaceContext, projectId && activeConversationId ? { taskId: projectId, conversationId: activeConversationId } : undefined);
@@ -1061,23 +1062,11 @@ export function ChatPane({
     [messages, projectMetadata],
   );
   const amrProfile = config?.agentCliEnv?.amr?.[AMR_PROFILE_ENV_KEY] ?? null;
-  const activeConversationHasActivity = useMemo(() => {
-    if (streaming || queuedItems.length > 0) return true;
-    if (activeConversationId === null) return false;
-    if (messagesConversationId === activeConversationId) return displayMessages.length > 0;
-    const conversation = conversations.find((item) => item.id === activeConversationId);
-    return Boolean(conversation?.messageCount);
-  }, [
-    activeConversationId,
-    conversations,
-    displayMessages,
-    messagesConversationId,
-    queuedItems.length,
-    streaming,
-  ]);
-  const gitBranchLocked = conversationStarted
-    || activeConversationHasActivity
-    || isActiveProjectGitWorktreeState(projectMetadata?.defaultGitBranch?.worktreeState);
+  // The Git binding is decided when the project is created: the daemon locks
+  // `defaultGitBranch` at that point, so a linked branch is frozen and an
+  // unlinked project never offers a picker. ChatPane only renders for an
+  // existing project; the pre-creation picker lives in the home composer.
+  const gitBranchLocked = Boolean(projectId);
   const [inlineAmrLoginStatus, setInlineAmrLoginStatus] =
     useState<VelaLoginStatus | null>(null);
   const amrAuthRetrySignedOutWitnessRef =
@@ -2352,6 +2341,7 @@ export function ChatPane({
       activeProjectFileName={activeProjectFileName}
      skills={skills}
      streaming={streaming}
+     gitWorktreeInitializing={gitWorktreeInitializing}
       onSkillsRefresh={onSkillsRefresh}
      sendDisabled={sendDisabled || compactBusy}
       nativeCompactAvailable={nativeCompactAvailable}
@@ -2613,6 +2603,20 @@ export function ChatPane({
       /> : null}
       {tab === 'chat' ? (
         <>
+          {topNotice ? (
+            <div className="chat-top-notice" role="status" data-testid="chat-top-notice">
+              <Icon name="alert-triangle" size={16} />
+              <span className="chat-top-notice-text">{topNotice.message}</span>
+              <Button
+                className="chat-top-notice-action"
+                variant="subtle"
+                disabled={topNotice.busy}
+                onClick={topNotice.onAction}
+              >
+                {topNotice.actionLabel}
+              </Button>
+            </div>
+          ) : null}
           <div className={`chat-log-wrap${chatLogTray ? ' has-chat-log-tray' : ''}`}>
             <ChatMessageRail
               messages={displayMessages}

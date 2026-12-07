@@ -206,6 +206,20 @@ export interface StrategyTaskContinuationDiagnostic extends ChatSseDiagnosticPay
   taskRunIndex: number | null;
 }
 
+export type ProjectGitWorktreeInitializationPhase =
+  | 'started'
+  | 'succeeded'
+  | 'failed';
+
+export interface ProjectGitWorktreeInitializationDiagnostic
+  extends ChatSseDiagnosticPayload {
+  type: 'project_git_worktree_initialization';
+  runId: string;
+  projectId: string;
+  phase: ProjectGitWorktreeInitializationPhase;
+  error?: string;
+}
+
 export type ChatSseEvent =
   | SseTransportEvent<'start', ChatSseStartPayload>
   | SseTransportEvent<'agent', DaemonAgentPayload>

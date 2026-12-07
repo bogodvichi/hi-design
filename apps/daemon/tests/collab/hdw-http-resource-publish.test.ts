@@ -167,12 +167,14 @@ describe('HDW resource blob uploads', () => {
     try {
       await mkdir(join(source, 'apps/web/dist/assets'), { recursive: true });
       await mkdir(join(source, 'packages/ui/.output'), { recursive: true });
+      await mkdir(join(source, 'preview-dist'), { recursive: true });
       await mkdir(join(source, 'src'), { recursive: true });
       await writeFile(join(source, 'index.html'), '<script type="module" src="/src/main.js"></script>');
       await writeFile(join(source, 'src/main.js'), 'console.log("source")');
       await writeFile(join(source, 'apps/web/dist/index.html'), '<script type="module" src="./assets/main.js"></script>');
       await writeFile(join(source, 'apps/web/dist/assets/main.js'), 'console.log("prepared")');
       await writeFile(join(source, 'packages/ui/.output/index.html'), '<html></html>');
+      await writeFile(join(source, 'preview-dist/index.html'), '<h1>Compiled preview</h1>');
       const metadata = {
         framework: 'vue' as const,
         vueArtifactCheck: {
@@ -217,6 +219,7 @@ describe('HDW resource blob uploads', () => {
         'apps/web/dist/assets/main.js',
         'apps/web/dist/index.html',
         'packages/ui/.output/index.html',
+        'preview-dist/index.html',
       ]);
       expect(disposeCalled).toBe(true);
     } finally { await rm(source, { recursive: true, force: true }); }

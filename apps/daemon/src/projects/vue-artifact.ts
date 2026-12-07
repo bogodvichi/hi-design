@@ -24,6 +24,7 @@ export const VUE_ARTIFACT_DIRECTORY_NAMES = new Set([
   'build',
   'dist',
   'output',
+  'preview-dist',
 ]);
 
 const IGNORED_DIRECTORY_NAMES = new Set([

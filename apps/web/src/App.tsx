@@ -57,6 +57,7 @@ import appStyles from './App.module.css';
 import type {
   ProjectRenameFenceToken,
   ProjectNameAuthorityResolution,
+  ProjectWorkspaceLayout,
 } from './components/ProjectView';
 import { ProjectCreationPendingView } from './components/ProjectCreationPendingView';
 import { BackToTopButton } from './components/BackToTopButton';
@@ -1018,6 +1019,21 @@ function AppInner() {
   } = workspaceContextState;
   const currentWorkspaceIdentity = workspaceIdentityCacheKey(workspaceContext);
   const workspaceAccountGeneration = currentWorkspaceAccountGeneration();
+  // Task views remount on navigation, but an open tab keeps its own layout.
+  const taskTabLayouts = useMemo(
+    () => new Map<string, { workspaceId: string | null; layout: ProjectWorkspaceLayout }>(),
+    [workspaceAccountGeneration],
+  );
+  const saveTaskTabLayout = useCallback((
+    projectId: string,
+    workspaceId: string | null,
+    layout: ProjectWorkspaceLayout,
+  ) => {
+    taskTabLayouts.set(projectId, { workspaceId, layout });
+  }, [taskTabLayouts]);
+  const clearTaskTabLayout = useCallback((projectId: string) => {
+    taskTabLayouts.delete(projectId);
+  }, [taskTabLayouts]);
   // Catalog display state is account-scoped in addition to Workspace-scoped.
   // During an unseeded identity transition the hook intentionally retains the
   // previous context while the replacement account is resolved; a pending
@@ -1440,8 +1456,6 @@ function AppInner() {
     if (functional && templates) setSkillsLoading(false);
   }, []);
   const [projectsLoading, setProjectsLoading] = useState(true);
-  const [unavailableProjectList, setUnavailableProjectList] = useState<ProjectListRequest | null>(null);
-  const [projectListRetry, setProjectListRetry] = useState(0);
   const [promptTemplatesLoading, setPromptTemplatesLoading] = useState(true);
   // Goes true once the daemon-persisted config (agentId/designSystemId/etc.)
   // has merged into local state. Auto-selection effects below wait on this
@@ -1767,9 +1781,6 @@ function AppInner() {
       return true;
     }
     latestAppliedProjectListGenerationRef.current = request.generation;
-    setUnavailableProjectList((failure) =>
-      failure?.displayKey === request.displayKey && failure.generation <= request.generation ? null : failure,
-    );
     setAppliedProjectListWitness({
       scopeKey: request.scopeKey,
       generation: request.generation,
@@ -2570,13 +2581,6 @@ function AppInner() {
   const reportProjectListRefreshFailure = useCallback((error: unknown, request: ProjectListRequest) => {
     if (request.displayKey !== projectDisplayKeyRef.current
       || request.generation < latestAppliedProjectListGenerationRef.current) return;
-    const status = (error as { status?: number } | null)?.status;
-    if (status === 502 || status === 503) {
-      setUnavailableProjectList((failure) =>
-        failure && failure.generation > request.generation ? failure : request,
-      );
-      return;
-    }
     console.error('[projects] failed to refresh workspace projects', error);
   }, []);
 
@@ -2652,7 +2656,6 @@ function AppInner() {
     currentProjectDisplayKey,
     effectiveWorkspaceProjectView,
     listCurrentWorkspaceProjects,
-    projectListRetry,
     reconcileFetchedProjects,
     reportProjectListRefreshFailure,
   ]);
@@ -3240,14 +3243,17 @@ function AppInner() {
           notifyTeamProjectsChanged();
         } catch (err) {
           console.warn('[App] failed to move project to team/folder', err);
-          try {
-            await deleteProjectApi(result.project.id, createWorkspaceContext);
-          } catch (cleanupError) {
-            console.warn('[App] failed to clean up a project that stayed in the source workspace', cleanupError);
-          }
-          rollbackOptimisticProject();
-          setProjectCreateError(t('home.projectTeamMoveFailed'));
-          return false;
+          // The daemon rolls the binding back to personal but records
+          // sync_failed, so the project stays listed in the Team space. Keep
+          // the local conversation and let the project view offer a manual
+          // retry; deleting it here would throw away the user's first prompt.
+          project = {
+            ...project,
+            workspaceId: input.targetWorkspaceId,
+            workspaceVisibility: 'personal',
+            createdByWorkspaceMemberId: createWorkspaceContext?.workspaceMemberId ?? null,
+          };
+          notifyTeamProjectsChanged();
         }
       }
       if (optimisticProjectId) {
@@ -5802,6 +5808,7 @@ if (fetchedProject) {
         </div>
       );
     } else if (activeProject) {
+      const savedLayout = taskTabLayouts.get(activeProject.id);
       appMain = (
         <div className={`app ${appStyles.taskSurface}`}>
         <Suspense fallback={<CenteredLoader label={t('entry.loadingWorkspace')} />}>
@@ -5814,6 +5821,12 @@ if (fetchedProject) {
           project={activeProject}
           shouldRetainTaskPreview={shouldRetainTaskPreview}
           initialDesignFilesCollapsed={newTaskChatEntryRef.current === activeProject.id}
+          initialWorkspaceLayout={
+            savedLayout?.workspaceId === (activeProject.workspaceId ?? null)
+              ? savedLayout.layout
+              : undefined
+          }
+          onWorkspaceLayoutChange={saveTaskTabLayout}
           initialSharedWithMe={
             recentlyOpenedSharedWithMeWorkspaceId(activeProject.id) !== null
           }
@@ -5945,6 +5958,7 @@ if (fetchedProject) {
           identityScopeKey={workspaceTabsIdentityScopeKey}
           loadProjectName={daemonLive ? loadWorkspaceTabProjectName : undefined}
           onActivateProjectTab={restoreProjectTab}
+          onCloseProjectTab={clearTaskTabLayout}
         />
         {/* Avatar + credits keep their home-view spot (the fixed top-right
             corner over the tabs chrome) while a project or tool tab is open. EntryShell
@@ -6048,20 +6062,6 @@ if (fetchedProject) {
           role="alert"
           tone="error"
           onDismiss={() => setProjectOpenError(null)}
-        />
-      ) : null}
-      {unavailableProjectList?.displayKey === currentProjectDisplayKey && entrySurfaceActive ? (
-        <Toast
-          message={t(projects.length > 0 ? 'recentProjects.updateUnavailable' : 'recentProjects.loadUnavailable')}
-          role="alert"
-          ttlMs={0}
-          actionLabel={t(projects.length > 0 ? 'recentProjects.retryUpdate' : 'recentProjects.retryLoad')}
-          actionIcon="refresh"
-          onAction={() => {
-            setUnavailableProjectList(null);
-            setProjectListRetry((attempt) => attempt + 1);
-          }}
-          onDismiss={() => setUnavailableProjectList(null)}
         />
       ) : null}
       {/* First-run privacy consent banner. It waits for daemon config

@@ -73,7 +73,7 @@ import {
   type ProjectFile,
   type ProjectFolder,
 } from '../types';
-import { type WorkspaceCollabContext, type WorkspaceContextItem } from '@open-design/contracts';
+import { type DevelopmentAction, type WorkspaceCollabContext, type WorkspaceContextItem } from '@open-design/contracts';
 import {
   notifyTeamProjectsChanged,
   TEAM_PROJECTS_CHANGED_EVENT,
@@ -169,6 +169,7 @@ interface Props {
   projectId: string;
   projectKind: TrackingProjectKind;
   projectName?: string;
+  projectFramework?: 'vue' | 'other' | null;
   // Basename of the project's chosen working directory (e.g. "openclaw").
   // Threaded to DesignFilesPanel as the breadcrumb root label. Undefined for
   // default-storage projects.
@@ -225,6 +226,11 @@ interface Props {
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onBrandExtractionStopRequest?: () => void;
   onRequestBrowserUsePrompt?: (prompt: string) => void;
+  onDevelopmentPrompt?: (
+    prompt: string,
+    action: DevelopmentAction,
+  ) => Promise<unknown> | unknown;
+  onDevelopmentError?: (message: string) => void;
   developmentPreviewEditing?: DevelopmentPreviewEditing;
   onPluginFolderAgentAction?: (
     relativePath: string,
@@ -623,6 +629,7 @@ export function FileWorkspace({
   projectId,
   projectKind,
   projectName,
+  projectFramework,
   rootDirName,
   reloading,
   resolvedDir,
@@ -656,6 +663,8 @@ export function FileWorkspace({
   onSendBoardCommentAttachments,
   onBrandExtractionStopRequest,
   onRequestBrowserUsePrompt,
+  onDevelopmentPrompt,
+  onDevelopmentError,
   developmentPreviewEditing,
   onPluginFolderAgentAction,
   activePluginActionPaths,
@@ -2718,9 +2727,12 @@ export function FileWorkspace({
     <FileViewer
       projectId={projectId}
       projectKind={projectKind}
+      projectFramework={projectFramework}
       file={file}
       previewProjectFiles={previewProjectFiles}
       previewConversationId={conversationId}
+      onDevelopmentPrompt={onDevelopmentPrompt}
+      onDevelopmentError={onDevelopmentError}
       filesRefreshKey={filesRefreshKey}
       isDeck={isDeck}
       streaming={streaming}
@@ -3696,6 +3708,12 @@ export function FileWorkspace({
           >
             <DesignBrowserPanel
               projectId={projectId}
+              projectName={projectName}
+              projectFramework={projectFramework}
+              activeConversationId={activeConversationId}
+              developmentCompileDisabled={Boolean(streaming)}
+              onDevelopmentPrompt={onDevelopmentPrompt}
+              onDevelopmentError={onDevelopmentError}
               browserTabId={browserTab.id}
               resolvedDir={resolvedDir}
               initialIconUrl={browserTab.iconUrl}

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { cloneElement, useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ProjectView } from '../../src/components/ProjectView';
+import { ProjectView, type ProjectWorkspaceLayout } from '../../src/components/ProjectView';
 import { streamViaDaemon } from '../../src/providers/daemon';
 import type { DaemonStreamOptions } from '../../src/providers/daemon';
 import {
@@ -14,7 +14,8 @@ import {
   patchPreviewCommentStatus,
   writeProjectTextFile,
 } from '../../src/providers/registry';
-import { listMessages, saveMessage } from '../../src/state/projects';
+import { navigate } from '../../src/router';
+import { listMessages, loadTabs, saveMessage } from '../../src/state/projects';
 import type { ModelCheckResult } from '../../src/state/model-connections';
 import { playSound } from '../../src/utils/notifications';
 import { liveArtifactTabId } from '../../src/types';
@@ -440,6 +441,60 @@ describe('ProjectView API empty response handling', () => {
     expect(screen.getByRole('button', { name: 'Collapse design files' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Collapse design files' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('design-files-full-view-toggle')).toBeTruthy();
+  });
+
+  it('restores each task layout after switching to another task and back', async () => {
+    const otherProject = { ...project, id: 'project-2' };
+    const layouts = new Map<string, ProjectWorkspaceLayout>();
+    const saveLayout = (taskId: string, _workspaceId: string | null, layout: ProjectWorkspaceLayout) => {
+      layouts.set(taskId, layout);
+    };
+    const taskView = (task: Project) => cloneElement(projectViewElement(task, []), {
+      key: task.id,
+      routeFileName: task.id === otherProject.id ? 'design.html' : null,
+      initialWorkspaceLayout: layouts.get(task.id),
+      onWorkspaceLayoutChange: saveLayout,
+    });
+    const view = render(taskView(project));
+
+    fireEvent.click(await screen.findByTestId('design-files-full-view-toggle'));
+    expect(screen.getByTestId('workspace-focus-toggle')).toBeTruthy();
+
+    view.rerender(taskView(otherProject));
+    fireEvent.click(await screen.findByRole('button', { name: 'Collapse design files' }));
+    expect(await screen.findByRole('button', { name: 'Expand design files' })).toBeTruthy();
+
+    view.rerender(taskView(project));
+    fireEvent.click(await screen.findByTestId('workspace-focus-toggle'));
+    expect(screen.getByTestId('design-files-full-view-toggle')).toBeTruthy();
+
+    view.rerender(taskView(otherProject));
+    expect(await screen.findByRole('button', { name: 'Expand design files' })).toBeTruthy();
+    expect(screen.getByTestId('file-workspace')).toHaveAttribute('data-open-request-name', 'design.html');
+
+    view.rerender(cloneElement(taskView(otherProject), { routeFileName: 'another.html' }));
+    expect(await screen.findByRole('button', { name: 'Collapse design files' })).toBeTruthy();
+    expect(screen.getByTestId('file-workspace')).toHaveAttribute('data-open-request-name', 'another.html');
+
+    view.rerender(taskView(project));
+    expect(await screen.findByTestId('design-files-full-view-toggle')).toBeTruthy();
+    expect(screen.queryByTestId('workspace-focus-toggle')).toBeNull();
+
+    // A restored file selection can also arrive through the workspace's URL sync.
+    view.rerender(taskView(otherProject));
+    fireEvent.click(await screen.findByRole('button', { name: 'Collapse design files' }));
+    expect(await screen.findByRole('button', { name: 'Expand design files' })).toBeTruthy();
+    view.rerender(taskView(project));
+
+    vi.mocked(navigate).mockClear();
+    vi.mocked(loadTabs).mockResolvedValueOnce({ tabs: ['design.html'], active: 'design.html' });
+    view.rerender(cloneElement(taskView(otherProject), { routeFileName: null }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: otherProject.id, fileName: 'design.html' }),
+      { replace: true },
+    ));
+    view.rerender(taskView(otherProject));
+    expect(await screen.findByRole('button', { name: 'Expand design files' })).toBeTruthy();
   });
 
   it('moves the design-files toggle between panes without remounting their content', async () => {

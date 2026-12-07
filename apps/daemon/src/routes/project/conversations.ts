@@ -14,6 +14,7 @@ import { backfillBrandExtractionTranscriptForProject } from '../../brands/index.
 import type { RouteDeps } from '../../server-context.js';
 import type { BoundWorkspaceResourceMutationGate } from '../../collab/workspace-resource-mutation.js';
 import type { AuthorizeProjectRequest } from '../../collab/project-request-authority.js';
+import { isUnmaterializedSharedPlaceholder } from '../../collab/shared-project-placeholder.js';
 import { TERMINAL_RUN_STATUSES } from '../../runtimes/runs.js';
 import { strategyTaskTurnsForRunIds } from '../../strategies/task-store.js';
 
@@ -164,11 +165,17 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
   // ---- Conversations --------------------------------------------------------
 
   app.get('/api/projects/:id/conversations', async (req, res) => {
-    if (!getProject(db, req.params.id)) {
+    const project = getProject(db, req.params.id);
+    if (!project) {
       return res.status(404).json({ error: 'project not found' });
     }
     if (!await authorizeProjectRequest(req, res, req.params.id, { mode: 'read' })) return;
-    res.json({ conversations: listConversations(db, req.params.id) });
+    const conversations = listConversations(db, req.params.id);
+    if (conversations.length === 0 && isUnmaterializedSharedPlaceholder(project)) {
+      // Let the shared-task client retry until the mirror provides a comment route.
+      return sendApiError(res, 404, 'PROJECT_MATERIALIZATION_PENDING', 'Project conversations are still syncing');
+    }
+    res.json({ conversations });
   });
 
   app.post('/api/projects/:id/conversations', async (req, res) => {

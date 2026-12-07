@@ -1,4 +1,4 @@
-import { FilterChip, FilterChipCount } from '@open-design/components';
+import { Button, FilterChip, FilterChipCount } from '@open-design/components';
 import {
   lazy,
   Suspense,
@@ -18,6 +18,7 @@ import {
   clearHostBrowserData,
   isOpenDesignHostAvailable,
 } from '@open-design/host';
+import type { DevelopmentAction } from '@open-design/contracts';
 import type { TrackingReferenceBoardCategory } from '@open-design/contracts/analytics';
 import { useAnalytics } from '../analytics/provider';
 import {
@@ -30,6 +31,7 @@ import {
   writeProjectBase64File,
   writeProjectTextFile,
 } from '../providers/registry';
+import { useVueShareCompileGate } from '../hooks/useVueShareCompileGate';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
 import {
@@ -90,6 +92,7 @@ import { BoardComposerPopover } from './BoardComposerPopover';
 import { BrowserAiEditPopover } from './BrowserAiEditPopover';
 import { PreviewDrawOverlay } from './PreviewDrawOverlay';
 import { RemixIcon } from './RemixIcon';
+import { UnifiedShareDialog } from './UnifiedShareDialog';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { currentUserDirectoryEntry } from '../collab/useTeamMembers';
 
@@ -291,6 +294,15 @@ interface DesignBrowserPanelProps {
   initialIconUrl?: string;
   initialTitle?: string;
   initialUrl?: string;
+  projectName?: string;
+  projectFramework?: 'vue' | 'other' | null;
+  activeConversationId?: string | null;
+  developmentCompileDisabled?: boolean;
+  onDevelopmentPrompt?: (
+    prompt: string,
+    action: DevelopmentAction,
+  ) => Promise<unknown> | unknown;
+  onDevelopmentError?: (message: string) => void;
   navigateRequest?: { url: string; nonce: number };
   attentionRequest?: { action: 'download-page'; nonce: number };
   projectId: string;
@@ -939,6 +951,12 @@ export function DesignBrowserPanel({
   initialIconUrl,
   initialTitle,
   initialUrl,
+  projectName,
+  projectFramework,
+  activeConversationId,
+  developmentCompileDisabled = false,
+  onDevelopmentPrompt,
+  onDevelopmentError,
   navigateRequest,
   attentionRequest,
   projectId,
@@ -965,7 +983,7 @@ export function DesignBrowserPanel({
 }: DesignBrowserPanelProps) {
   const t = useT();
   const collab = useProjectCollabContext();
-  const { workspaceContext } = collab;
+  const { workspaceContext, viewerOnly } = collab;
   const desktopHostAvailable = isOpenDesignHostAvailable();
   const initialState = initialBrowserState(initialUrl, initialTitle);
   // `loadUrl` is the navigation target bound to the <webview>/<iframe> `src`.
@@ -984,11 +1002,38 @@ export function DesignBrowserPanel({
   const [navigationIndex, setNavigationIndex] = useState(initialState.navigationIndex);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [unifiedShareOpen, setUnifiedShareOpen] = useState(false);
   const [browserUseOpen, setBrowserUseOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [webviewNode, setWebviewNode] = useState<WebviewElement | null>(null);
   const [drawOverlayOpen, setDrawOverlayOpen] = useState(false);
   const [viewport, setViewportState] = useState<BrowserViewportId>(() => loadBrowserViewport(projectId));
+  const isVueProject = projectFramework === 'vue';
+  const isTeamGuest = workspaceContext?.workspaceType === 'team' && workspaceContext.role === 'guest';
+  const activeTeamViewer = workspaceContext?.workspaceType === 'team'
+    && workspaceContext.memberStatus === 'active'
+    && workspaceContext.lifecycleState === 'active';
+  const canInitiateTeamShare = activeTeamViewer && !isTeamGuest;
+  const canInspectExistingTeamLink = activeTeamViewer;
+  const canOpenShareDialog = !viewerOnly || canInspectExistingTeamLink;
+  const canShareProjectFile = !isTeamGuest && (!viewerOnly || canInitiateTeamShare);
+  const canGenerateProjectLink = !isTeamGuest && (!viewerOnly || canInitiateTeamShare);
+  const canCompileVueArtifact = isVueProject
+    && Boolean(activeConversationId && onDevelopmentPrompt)
+    && !developmentCompileDisabled;
+  const {
+    state: vueShareCompileState,
+    compileArtifact: compileVueArtifactForShare,
+  } = useVueShareCompileGate({
+    open: unifiedShareOpen,
+    enabled: isVueProject,
+    projectId,
+    conversationId: activeConversationId,
+    workspaceContext,
+    compileDisabled: developmentCompileDisabled,
+    onDevelopmentPrompt,
+    onDevelopmentError,
+  });
   const setViewport = useCallback((nextViewport: BrowserViewportId) => {
     saveBrowserViewport(projectId, nextViewport);
     setViewportState(nextViewport);
@@ -2646,6 +2691,21 @@ export function DesignBrowserPanel({
           >
             <Icon name="more-circle" size={16} />
           </IconTooltipButton>
+          <Button
+            variant="primary"
+            className="db-share-button"
+            disabled={pageEditing || !canOpenShareDialog}
+            title={!canOpenShareDialog ? t('fileViewer.readonlySharedNoExport') : undefined}
+            onClick={() => {
+              setMenuOpen(false);
+              setBrowserUseOpen(false);
+              setSuggestionsOpen(false);
+              setUnifiedShareOpen(true);
+            }}
+          >
+            <RemixIcon name="share-forward-line" size={16} />
+            <span>{t('fileViewer.share')}</span>
+          </Button>
           {menuOpen ? (
             <div className="db-menu" role="menu">
               <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setBrowserUseOpen(true); }}>
@@ -2697,6 +2757,25 @@ export function DesignBrowserPanel({
                 {t('designBrowser.menu.clearAllData')}
               </button>
             </div>
+          ) : null}
+          {unifiedShareOpen ? (
+            <UnifiedShareDialog
+              projectId={projectId}
+              workspaceId={workspaceContext?.workspaceId || ''}
+              projectName={projectName || ''}
+              entryFile={null}
+              workspaceContext={workspaceContext}
+              canPublishToCommunity={collab.isOwner && !viewerOnly && !isTeamGuest}
+              canShareFile={canShareProjectFile}
+              canGenerateLink={canGenerateProjectLink}
+              canRevokeLink={collab.isOwner && !viewerOnly}
+              publishBeforeGenerate={!viewerOnly}
+              vueCompileRequired={isVueProject}
+              vueCompileState={vueShareCompileState}
+              vueCompileDisabled={!canCompileVueArtifact}
+              onCompileArtifact={compileVueArtifactForShare}
+              onClose={() => setUnifiedShareOpen(false)}
+            />
           ) : null}
         </div>
       </div>

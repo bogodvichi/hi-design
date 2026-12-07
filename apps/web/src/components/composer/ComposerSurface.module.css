@@ -52,3 +52,64 @@
     0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent),
     var(--composer-surface-shadow);
 }
+
+.focusBeam {
+  position: absolute;
+  inset: calc(-1 * var(--stroke-thin));
+  z-index: 3;
+  display: none;
+  border: var(--stroke-thin) solid transparent;
+  border-radius: inherit;
+  mask: linear-gradient(#fff 0 0) padding-box, linear-gradient(#fff 0 0) border-box;
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 500ms, display 500ms allow-discrete;
+}
+
+.input:focus-within > .focusBeam {
+  display: block;
+  opacity: 1;
+  transition-duration: 600ms;
+}
+
+@starting-style {
+  .input:focus-within > .focusBeam {
+    opacity: 0;
+  }
+}
+
+:global(.composer-readonly) .input > .focusBeam {
+  display: none;
+  opacity: 0;
+  transition: none;
+}
+
+.focusBeam::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 280px;
+  aspect-ratio: 1;
+  background: radial-gradient(ellipse, #00ff08, #00fbff, transparent, transparent);
+  offset-path: inset(0);
+  offset-rotate: 0deg;
+  animation: focus-beam-orbit 8s linear infinite;
+}
+
+@keyframes focus-beam-orbit {
+  to {
+    offset-distance: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .focusBeam,
+  .input:focus-within > .focusBeam {
+    transition: none;
+  }
+
+  .focusBeam::before {
+    animation: none;
+  }
+}

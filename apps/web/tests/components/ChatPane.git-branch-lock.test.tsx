@@ -5,7 +5,7 @@ import { forwardRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatPane } from '../../src/components/ChatPane';
-import type { ChatMessage, Conversation, ProjectMetadata } from '../../src/types';
+import type { ChatMessage, ProjectMetadata } from '../../src/types';
 
 const translate = (key: string) => key;
 
@@ -45,126 +45,54 @@ afterEach(() => {
 });
 
 describe('ChatPane git branch locking', () => {
-  it('leaves the branch editable while a new worktree is pending', () => {
-    render(chatPaneElement({
-      messages: [],
-      conversations: [conversation({ id: 'conv-1', messageCount: 0 })],
-      activeConversationId: 'conv-1',
-      messagesConversationId: 'conv-1',
-      projectMetadata: projectMetadata('pending'),
-    }));
+  it('reports the binding as decided for a project without a linked branch', () => {
+    render(chatPaneElement({ projectMetadata: { kind: 'prototype' } }));
+    expect(composerProps.conversationStarted).toBe(true);
+  });
 
+  it('reports the binding as decided while a new worktree is pending', () => {
+    render(chatPaneElement({ projectMetadata: projectMetadata('pending') }));
+    expect(composerProps.conversationStarted).toBe(true);
+  });
+
+  it('reports the binding as decided once the managed worktree is active', () => {
+    render(chatPaneElement({ projectMetadata: projectMetadata('active') }));
+    expect(composerProps.conversationStarted).toBe(true);
+  });
+
+  it('leaves the binding open before a project exists', () => {
+    render(chatPaneElement({ projectMetadata: { kind: 'prototype' }, projectId: null }));
+
+    // The pre-creation picker lives in the home composer, not ChatPane, but the
+    // nullable prop keeps that boundary honest.
     expect(composerProps.conversationStarted).toBe(false);
-  });
-
-  it('locks the branch once the live conversation has messages', () => {
-    render(chatPaneElement({
-      messages: [userMessage('m1')],
-      conversations: [conversation({ id: 'conv-1', messageCount: 0 })],
-      activeConversationId: 'conv-1',
-      messagesConversationId: 'conv-1',
-    }));
-
-    expect(composerProps.conversationStarted).toBe(true);
-  });
-
-  it('locks the branch for persisted history before its messages finish loading', () => {
-    render(chatPaneElement({
-      messages: [],
-      conversations: [conversation({ id: 'conv-1', messageCount: 4 })],
-      activeConversationId: 'conv-1',
-      messagesConversationId: null,
-    }));
-
-    expect(composerProps.conversationStarted).toBe(true);
-  });
-
-  it('locks the branch while a turn is streaming', () => {
-    render(chatPaneElement({
-      messages: [],
-      conversations: [conversation({ id: 'conv-1', messageCount: 0 })],
-      activeConversationId: 'conv-1',
-      messagesConversationId: 'conv-1',
-      streaming: true,
-    }));
-
-    expect(composerProps.conversationStarted).toBe(true);
-  });
-
-  it('locks the branch after the managed worktree is active', () => {
-    render(chatPaneElement({
-      messages: [],
-      conversations: [conversation({ id: 'conv-1', messageCount: 0 })],
-      activeConversationId: 'conv-1',
-      messagesConversationId: 'conv-1',
-      projectMetadata: projectMetadata('active'),
-    }));
-
-    expect(composerProps.conversationStarted).toBe(true);
-  });
-
-  it('locks the branch for legacy active worktree metadata without an explicit state', () => {
-    render(chatPaneElement({
-      messages: [],
-      conversations: [conversation({ id: 'conv-1', messageCount: 0 })],
-      activeConversationId: 'conv-1',
-      messagesConversationId: 'conv-1',
-      projectMetadata: projectMetadata(),
-    }));
-
-    expect(composerProps.conversationStarted).toBe(true);
   });
 });
 
 function chatPaneElement({
-  messages,
-  conversations,
-  activeConversationId,
-  messagesConversationId,
-  streaming = false,
+  projectId = 'project-1',
   projectMetadata: metadata = projectMetadata(),
 }: {
-  messages: ChatMessage[];
-  conversations: Conversation[];
-  activeConversationId: string | null;
-  messagesConversationId: string | null;
-  streaming?: boolean;
+  projectId?: string | null;
   projectMetadata?: ProjectMetadata;
 }) {
   return (
     <ChatPane
-      messages={messages}
-      streaming={streaming}
+      messages={[]}
+      streaming={false}
       error={null}
-      projectId="project-1"
+      projectId={projectId}
       projectFiles={[]}
       onEnsureProject={async () => 'project-1'}
       onSend={vi.fn()}
       onStop={vi.fn()}
       projectMetadata={metadata}
-      conversations={conversations}
-      activeConversationId={activeConversationId}
-      messagesConversationId={messagesConversationId}
+      conversations={[]}
+      activeConversationId={null}
       onSelectConversation={vi.fn()}
       onDeleteConversation={vi.fn()}
     />
   );
-}
-
-function conversation(
-  overrides: Partial<Conversation> & { id: string },
-): Conversation {
-  return {
-    projectId: 'project-1',
-    title: null,
-    createdAt: 1,
-    updatedAt: 1,
-    ...overrides,
-  };
-}
-
-function userMessage(id: string): ChatMessage {
-  return { id, role: 'user', content: 'hello', createdAt: 1 };
 }
 
 function projectMetadata(

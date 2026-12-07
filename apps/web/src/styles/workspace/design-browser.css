@@ -144,6 +144,12 @@
   outline: 2px solid var(--text-soft);
   outline-offset: 2px;
 }
+.db-chrome .db-share-button {
+  flex: 0 0 auto;
+  height: 32px;
+  border-radius: var(--radius-md);
+  padding-inline: var(--spacing-12, 12px) !important;
+}
 .db-icon-btn.is-spinning svg {
   animation: db-spin 900ms linear infinite;
 }

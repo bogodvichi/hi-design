@@ -1,23 +1,25 @@
 /* FileWorkspace owns these overrides; legacy classes retain hover/focus behavior. */
 .tab.tab.tab {
-  --file-tab-text: light-dark(#1a1c1f, #dfdfdf);
-  --file-tab-muted: light-dark(rgb(26 28 31 / 50%), rgb(255 255 255 / 50%));
   height: 30px;
   min-height: 30px;
-  gap: 6px;
+  gap: var(--tab-icon-gap);
   padding-inline: 10px;
   border-radius: 8px;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   font-size: 13px;
   font-weight: 430;
-  color: var(--file-tab-muted);
+  color: var(--tab-foreground-muted);
   flex-basis: var(--file-tab-width, 90px);
   width: var(--file-tab-width, 90px);
   max-width: none;
 }
-.tab.tab.tab:global(.active) { color: var(--file-tab-text); }
+.tab.tab.tab:global(.active) { color: var(--tab-foreground); }
 .tab.tab.tab:global(.design-files-tab) { flex-basis: 95px; width: 95px; border-width: 0; }
-.tab.tab.tab :global(.tab-icon) { width: 16px; height: 16px; color: inherit; }
+.tab.tab.tab :global(.tab-icon) {
+  width: var(--tab-icon-size);
+  height: var(--tab-icon-size);
+  color: inherit;
+}
 .tab.tab.tab :global(.ws-tab-label) { max-width: none; min-width: 0; }
 .tab.tab.tab :global(.ws-tab-text) { min-width: 0; flex: 1 1 auto; }
 .tab.tab.tab + .tab.tab.tab::before { height: 12px; }
@@ -45,7 +47,7 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--file-tab-muted);
+  color: var(--tab-foreground-muted);
   line-height: 1;
   cursor: pointer;
   display: none;

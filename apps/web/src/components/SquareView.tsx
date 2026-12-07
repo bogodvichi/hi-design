@@ -1228,7 +1228,11 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             );
           }}
           >
-            <Icon name={tab.icon} size={16} aria-hidden />
+            <Icon
+              name={!isMyPublishes && tab.id === 'projects' ? 'quill-pen-ai' : tab.icon}
+              size={16}
+              aria-hidden
+            />
             <span>{t(tab.labelKey)}</span>
           </button>
         ))}

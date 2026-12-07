@@ -5,6 +5,7 @@ import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMockOpenDesignHost } from '@open-design/host/testing';
 
+import { requestDeveloperToolsMock } from '../helpers/developer-tools-mock';
 import { DesignBrowserPanel } from '../../src/components/DesignBrowserPanel';
 import { I18nProvider } from '../../src/i18n';
 import { writeProjectTextFile } from '../../src/providers/registry';
@@ -23,6 +24,33 @@ vi.mock('../../src/providers/registry', async () => {
   };
 });
 
+vi.mock('../../src/components/UnifiedShareDialog', () => ({
+  UnifiedShareDialog: (props: {
+    projectName: string;
+    entryFile: string | null;
+    vueCompileState?: string;
+    onCompileArtifact?: () => void;
+    onClose: () => void;
+  }) => (
+    <div
+      role="dialog"
+      aria-label="Share"
+      data-entry-file={props.entryFile ?? ''}
+      data-vue-state={props.vueCompileState}
+    >
+      {props.projectName}
+      {props.onCompileArtifact ? (
+        <button type="button" onClick={props.onCompileArtifact}>mock-compile</button>
+      ) : null}
+      <button type="button" onClick={props.onClose}>mock-close</button>
+    </div>
+  ),
+}));
+
+vi.mock('../../src/providers/developer-tools', () => ({
+  requestDeveloperTools: requestDeveloperToolsMock,
+}));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let restoreHost: (() => void) | null = null;
@@ -30,6 +58,7 @@ let restoreHost: (() => void) | null = null;
 beforeEach(() => {
   window.localStorage.clear();
   vi.mocked(writeProjectTextFile).mockResolvedValue(null);
+  requestDeveloperToolsMock.mockReset();
   // Makes isOpenDesignHostAvailable() true so the panel renders the desktop
   // <webview> branch (rather than the iframe fallback).
   restoreHost = installMockOpenDesignHost();
@@ -561,6 +590,108 @@ describe('DesignBrowserPanel <webview> navigation', () => {
     expect(prompt).toContain('- title: Example');
     expect(prompt).toContain('- url: https://example.com');
     expect(prompt).toContain('browser-use / browser-harness style evidence');
+  });
+
+  it('opens the project share dialog from a primary browser action', () => {
+    render(
+      <I18nProvider initial="zh-CN">
+        <DesignBrowserPanel
+          projectId="proj-webview-share"
+          projectName="分享项目"
+          initialUrl="https://example.com"
+          onOpenFile={() => {}}
+          onRefreshFiles={() => {}}
+        />
+      </I18nProvider>,
+    );
+
+    const shareButton = screen.getByRole('button', { name: '分享' });
+    expect(shareButton).toHaveClass('db-share-button');
+    expect(shareButton).toHaveClass('primary');
+    fireEvent.click(shareButton);
+
+    const dialog = screen.getByRole('dialog', { name: 'Share' });
+    expect(dialog).toHaveTextContent('分享项目');
+    expect(dialog.getAttribute('data-entry-file')).toBe('');
+  });
+
+  it('gates Vue browser sharing on compiled artifact state', async () => {
+    const developerToolsStatus = (buildStatus: 'building' | 'ready' | null) => ({
+      preview: {
+        state: 'stopped',
+        url: null,
+        pid: null,
+        error: null,
+        output: '',
+        canRestart: false,
+        generation: 0,
+      },
+      build: buildStatus ? {
+        id: 'build-1',
+        status: buildStatus,
+        sourceFile: 'index.html',
+        outputFile: 'preview-dist/index.html',
+        sourceDigest: null,
+        outputDigest: null,
+        startedAt: 1,
+        completedAt: null,
+        error: null,
+      } : null,
+    });
+    requestDeveloperToolsMock
+      .mockResolvedValueOnce({ status: developerToolsStatus(null) })
+      .mockResolvedValueOnce({
+        status: developerToolsStatus('building'),
+        prompt: 'AI:prompt-build',
+      })
+      .mockResolvedValue({ status: developerToolsStatus('building') });
+    const onDevelopmentPrompt = vi.fn(async () => undefined);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <DesignBrowserPanel
+          projectId="proj-webview-vue-share"
+          projectName="Vue 项目"
+          projectFramework="vue"
+          activeConversationId="conversation-1"
+          onDevelopmentPrompt={onDevelopmentPrompt}
+          initialUrl="https://example.com"
+          onOpenFile={() => {}}
+          onRefreshFiles={() => {}}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '分享' }));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog', { name: 'Share' }).getAttribute('data-vue-state')).toBe('uncompiled');
+    });
+    expect(requestDeveloperToolsMock).toHaveBeenCalledWith(
+      'proj-webview-vue-share',
+      'conversation-1',
+      null,
+      undefined,
+      expect.any(AbortSignal),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'mock-compile' }));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog', { name: 'Share' }).getAttribute('data-vue-state')).toBe('building');
+    });
+    expect(requestDeveloperToolsMock).toHaveBeenCalledWith(
+      'proj-webview-vue-share',
+      'conversation-1',
+      null,
+      { action: 'prompt-build' },
+    );
+    expect(onDevelopmentPrompt).toHaveBeenCalledWith('AI:prompt-build', 'build');
+
+    requestDeveloperToolsMock.mockResolvedValue({ status: developerToolsStatus('ready') });
+    fireEvent.click(screen.getByRole('button', { name: 'mock-close' }));
+    fireEvent.click(screen.getByRole('button', { name: '分享' }));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog', { name: 'Share' }).getAttribute('data-vue-state')).toBe('ready');
+    });
   });
 
   it('pins the webview src to the load target when the guest commits a redirected URL', () => {
