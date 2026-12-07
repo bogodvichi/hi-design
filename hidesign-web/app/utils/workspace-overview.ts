@@ -173,7 +173,7 @@ async function resolveReference(db: Knex, workspaceId: string, itemId: string) {
   return { ...result, task: task!, sourceId: item.sourceId, manifest: head.manifest_digest };
 }
 
-async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, keyFor?: (path: string) => string, files: Entry[] = [], preparedHtml?: Entry) {
+async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, keyFor?: (path: string) => string, files: Entry[] = [], preparedHtml?: Entry, documentPath = file.path) {
   const info = describeFile(file.path);
   const filename = posix.basename(file.path);
   const extension = posix.extname(filename).toLowerCase();
@@ -210,7 +210,7 @@ async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, k
       ctx.body = '<!doctype html><meta charset="utf-8"><p>此成果物的运行依赖尚未随预览发布，请联系会话创建者重新同步。</p>';
       return;
     }
-    const content = preparedHtml ? source : rewriteOverviewShareAssets(source, file.path, rewritable, files, keyFor);
+    const content = preparedHtml ? source : rewriteOverviewShareAssets(source, file.path, rewritable, files, keyFor, documentPath);
     ctx.body = primary && rewritable === 'html' ? injectOverviewReviewBridge(content) : content;
     return;
   }
@@ -278,7 +278,7 @@ export function serveWorkspaceOverviewShareFile(ctx: Context, db: Knex) {
       || !validOverviewAssetKey(ctx.query.asset_key, keyFor(asset))))) fail(404, 'NOT_FOUND');
     ctx.set('Access-Control-Allow-Origin', '*');
     await serveReferenceFile(ctx, file, primary, keyFor, reference.files,
-      primary && describeFile(file.path).preview === 'html' ? reference.preparedHtml : undefined);
+      primary && describeFile(file.path).preview === 'html' ? reference.preparedHtml : undefined, reference.file.path);
   }, ctx);
 }
 

@@ -48,12 +48,19 @@ test('overview and its public link resolve the latest directory and references, 
     };
     const html = await digest('<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><script type="module" src="../app.js"></script><p>Release page</p>');
     const css = await digest('p { color: red; }');
-    const app = await digest("import { title } from './art.js'; document.body.textContent = title;");
+    const app = await digest("import { title } from './art.js'; import './scripts/hui-data.js'; document.body.textContent = title;");
     const artSource = "export const title = 'Module loaded';";
     const art = await digest(artSource);
+    const imagePath = 'pages/hui-media/icon.svg';
+    const imageSource = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>';
+    const image = await digest(imageSource);
+    const huiData = await digest(`export const assets = [
+      {"src":"hui-media/icon.svg"}, {src:'hui-media/missing.svg'}, {src:'https://example.test/icon.svg'},
+      {label:'hui-media/icon.svg'},
+    ];`);
     const v1 = await digest(JSON.stringify({ entries: [
       file('pages/index.html', html), file('pages/style.css', css), file('private.txt', css),
-      file('app.js', app), file('art.js', art),
+      file('app.js', app), file('art.js', art), file('scripts/hui-data.js', huiData), file(imagePath, image),
     ] }));
     const edited = await digest('<link href="style.css" rel="stylesheet"><p>New version</p>');
     const prepared = await digest('<script type="module" src="data:text/javascript,export{}"></script><p>New version prepared</p>');
@@ -211,6 +218,22 @@ test('overview and its public link resolve the latest directory and references, 
     const artKey = artImport.exec(sharedApp.body)![1];
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'art.js' })).status, 404);
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'art.js' }, { asset_key: artKey })).body, artSource);
+    const dataKey = /\.\/scripts\/hui-data\.js\?asset_key=([\w-]+)/.exec(sharedApp.body)?.[1];
+    assert.ok(dataKey);
+    const sharedData = await shareRequest('overviewFile', { itemId: 'ref', asset: 'scripts/hui-data.js' }, { asset_key: dataKey });
+    const imageKey = /"src":".*?hui-media\/icon\.svg\?asset_key=([\w-]+)"/.exec(sharedData.body)?.[1];
+    assert.ok(imageKey, 'the image URL assigned by the data module must authorize the published image');
+    assert.match(sharedData.body, /"src":"\.\.\/pages\/hui-media\/icon\.svg\?asset_key=/);
+    assert.match(sharedData.body, /src:'hui-media\/missing\.svg'/);
+    assert.match(sharedData.body, /src:'https:\/\/example\.test\/icon\.svg'/);
+    assert.match(sharedData.body, /label:'hui-media\/icon\.svg'/);
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: imagePath })).status, 404);
+    const sharedImage = await shareRequest('overviewFile', { itemId: 'ref', asset: imagePath }, { asset_key: imageKey });
+    assert.equal(sharedImage.status, 200);
+    assert.equal(sharedImage.type, '.svg');
+    const imageChunks: Buffer[] = [];
+    for await (const chunk of sharedImage.body) imageChunks.push(chunk);
+    assert.equal(Buffer.concat(imageChunks).toString(), imageSource);
 
     rows.resource_versions.push({ resource_id: 'resource', version: 2, manifest_digest: v2, created_at: new Date(2000) });
     Object.assign(rows['resource_refs as ref'][0], rows.resource_versions[1]);
