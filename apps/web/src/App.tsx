@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
 import { useAuth } from './auth/LoginGate';
+import { createTaskActivityExpansion, TaskActivityExpansionContext } from './components/TaskActivityExpansion';
 import { amrProfileForConfig, configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
 import type { ModelCheckResult } from './state/model-connections';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
@@ -1032,9 +1033,11 @@ function AppInner() {
   ) => {
     taskTabLayouts.set(projectId, { workspaceId, layout });
   }, [taskTabLayouts]);
-  const clearTaskTabLayout = useCallback((projectId: string) => {
+  const taskActivityExpansion = useMemo(createTaskActivityExpansion, [workspaceAccountGeneration]);
+  const clearTaskTabState = useCallback((projectId: string) => {
     taskTabLayouts.delete(projectId);
-  }, [taskTabLayouts]);
+    taskActivityExpansion.clearTask(projectId);
+  }, [taskTabLayouts, taskActivityExpansion]);
   // Catalog display state is account-scoped in addition to Workspace-scoped.
   // During an unseeded identity transition the hook intentionally retains the
   // previous context while the replacement account is resolved; a pending
@@ -6011,7 +6014,7 @@ if (fetchedProject) {
           identityScopeKey={workspaceTabsIdentityScopeKey}
           loadProjectName={daemonLive ? loadWorkspaceTabProjectName : undefined}
           onActivateProjectTab={restoreProjectTab}
-          onCloseProjectTab={clearTaskTabLayout}
+          onCloseProjectTab={clearTaskTabState}
         />
         {/* Avatar + credits keep their home-view spot (the fixed top-right
             corner over the tabs chrome) while a project or tool tab is open. EntryShell
@@ -6053,7 +6056,9 @@ if (fetchedProject) {
         ) : null}
         <div className="workspace-shell__body">
           {entrySurface}
-          {appMain}
+          <TaskActivityExpansionContext.Provider value={taskActivityExpansion}>
+            {appMain}
+          </TaskActivityExpansionContext.Provider>
           <HiMindWorkspaceFrame
             key={workspaceTabsIdentityScopeKey ?? 'pending'}
             route={route}
