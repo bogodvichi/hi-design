@@ -432,7 +432,7 @@ const footerActionDisabled =
       >
         <div className={styles.vueCompilePanel}>
           <div className={styles.vueCompileIcon} aria-hidden="true">
-            <RemixIcon name="building-2-line" size={24} />
+            <RemixIcon name="hammer-line" size={24} />
           </div>
           <p className={styles.vueCompileTitle}>
             {compiling ? t('share.vueCompilingTitle') : t('share.vueCompileRequiredTitle')}
