@@ -177,11 +177,12 @@ async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, k
   const info = describeFile(file.path);
   const filename = posix.basename(file.path);
   const extension = posix.extname(filename).toLowerCase();
+  const isDistPage = /(?:^|\/)dist\//.test(file.path);
   ctx.set('X-Content-Type-Options', 'nosniff');
   if (keyFor && info.preview === 'html') {
     // Standalone bundles embed modules as data URLs. Vue's runtime compiler
     // also needs evaluation, which remains confined to the opaque sandbox.
-    const embeddedRuntime = preparedHtml ? " data: blob: 'unsafe-eval'" : '';
+    const embeddedRuntime = preparedHtml || isDistPage ? " data: blob: 'unsafe-eval'" : '';
     ctx.set('Content-Security-Policy',
       `sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline' https:${embeddedRuntime}; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' https: data:; frame-src 'self'; base-uri 'none'; form-action 'none'`);
   } else {
@@ -211,7 +212,7 @@ async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, k
       return;
     }
     const content = preparedHtml ? source : rewriteOverviewShareAssets(source, file.path, rewritable, files, keyFor, documentPath);
-    ctx.body = primary && rewritable === 'html' ? injectOverviewReviewBridge(content) : content;
+    ctx.body = primary && rewritable === 'html' ? injectOverviewReviewBridge(content, isDistPage) : content;
     return;
   }
   // The authenticated shell reads HTML as source and mounts it in an opaque iframe.

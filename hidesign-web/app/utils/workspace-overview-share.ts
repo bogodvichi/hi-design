@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { WorkspaceOverviewItem, WorkspaceOverviewSource } from '../../../packages/contracts/src/api/workspace-overview.ts';
+import { buildPreviewSandboxShim } from '../../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
 import { buildShareCommentSelection } from './share-preview-comments.ts';
 
 export const overviewSharePath = (path: string) => path.split('/').map(part =>
@@ -41,10 +42,10 @@ export function overviewPreviewData(
   return { files, overview: { title, directory } };
 }
 
-export function injectOverviewReviewBridge(html: string) {
+export function injectOverviewReviewBridge(html: string, isDistPage: boolean) {
   // Keep the executable artifact opaque to the share page. The bridge exchanges
   // viewport coordinates only; comment text, session and mutations stay in the parent.
-  const script = `<script>(function(){
+  const script = `${isDistPage ? buildPreviewSandboxShim() : ''}<script>(function(){
     if (window.parent === window) return;
     function reportScroll() {
       window.parent.postMessage({type:'overview-review-scroll', x:window.scrollX, y:window.scrollY,
@@ -83,13 +84,19 @@ export function rewriteOverviewShareAssets(
 ) {
   const manifest = new Set(files.map(file => file.path));
   const origin = 'https://overview.invalid';
+  const documentParts = documentPath.split('/');
+  const distIndex = documentParts.lastIndexOf('dist', documentParts.length - 2);
+  const distDirectory = distIndex < 0 ? null : documentParts.slice(0, distIndex + 1).join('/');
   function asset(ref: string, from = owner) {
     if (!ref || ref.startsWith('#')) return ref;
     try {
       const url = new URL(ref, `${origin}/${overviewSharePath(from)}`);
       const blob = /\/hdw\/api\/workspaces\/[^/]+\/blobs\/([a-f0-9]{64})$/.exec(url.pathname);
-      const path = blob ? files.find(file => file.digest === blob[1])?.path
+      let path = blob ? files.find(file => file.digest === blob[1])?.path
         : url.origin === origin ? decodeURIComponent(url.pathname.slice(1)) : undefined;
+      if (!blob && path && distDirectory && ref.startsWith('/') && manifest.has(`${distDirectory}/${path}`)) {
+        path = `${distDirectory}/${path}`;
+      }
       if (!path || !manifest.has(path)) return ref;
       // Root-level module imports still need an explicit relative prefix.
       const relativeRoot = '../'.repeat(from.split('/').length - 1) || './';

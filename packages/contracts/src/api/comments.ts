@@ -14,6 +14,8 @@ export interface PreviewCommentInteractionStep {
   trigger?: string;
   /** Identifies the active content of a reused dialog or view. */
   contentKey?: string;
+  /** Same-document hash for a routed view. An empty value represents its default route. */
+  routeHash?: string;
 }
 
 export function normalizePreviewCommentInteractionSteps(input: unknown): PreviewCommentInteractionStep[] | undefined {
@@ -21,12 +23,15 @@ export function normalizePreviewCommentInteractionSteps(input: unknown): Preview
   const steps: PreviewCommentInteractionStep[] = [];
   for (const item of input) {
     if (!item || typeof item !== 'object') return undefined;
-    const { kind, selector, trigger, contentKey } = item as Partial<PreviewCommentInteractionStep>;
+    const { kind, selector, trigger, contentKey, routeHash } = item as Partial<PreviewCommentInteractionStep>;
     if (kind !== 'tab' && kind !== 'dialog' && kind !== 'details' && kind !== 'popover' && kind !== 'view') return undefined;
     if (typeof selector !== 'string' || !selector.trim() || selector.length > 1024) return undefined;
     if (trigger !== undefined && (typeof trigger !== 'string' || !trigger.trim() || trigger.length > 1024)) return undefined;
     if (contentKey !== undefined && ((kind !== 'dialog' && kind !== 'view') || typeof contentKey !== 'string' || !/^[0-9a-z]{1,7}$/.test(contentKey))) return undefined;
-    steps.push({ kind, selector, ...(trigger ? { trigger } : {}), ...(contentKey ? { contentKey } : {}) });
+    if (routeHash !== undefined && (kind !== 'view' || typeof routeHash !== 'string' || routeHash.length > 1024
+      || (routeHash !== '' && !routeHash.startsWith('#/')) || /\s/.test(routeHash))) return undefined;
+    steps.push({ kind, selector, ...(trigger ? { trigger } : {}), ...(contentKey ? { contentKey } : {}),
+      ...(routeHash === undefined ? {} : { routeHash }) });
   }
   return steps;
 }
