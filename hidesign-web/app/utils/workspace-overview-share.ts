@@ -81,7 +81,8 @@ export function rewriteOverviewShareAssets(
   files: readonly { path: string; digest: string }[], keyFor: (path: string) => string,
 ) {
   const manifest = new Set(files.map(file => file.path));
-  const ascend = '../'.repeat(owner.split('/').length - 1);
+  // Root-level module imports still need an explicit relative prefix.
+  const relativeRoot = '../'.repeat(owner.split('/').length - 1) || './';
   const origin = 'https://overview.invalid';
   function asset(ref: string) {
     if (!ref || ref.startsWith('#')) return ref;
@@ -91,7 +92,7 @@ export function rewriteOverviewShareAssets(
       const path = blob ? files.find(file => file.digest === blob[1])?.path
         : url.origin === origin ? decodeURIComponent(url.pathname.slice(1)) : undefined;
       if (!path || !manifest.has(path)) return ref;
-      return `${ascend}${overviewSharePath(path)}?asset_key=${keyFor(path)}${url.hash}`;
+      return `${relativeRoot}${overviewSharePath(path)}?asset_key=${keyFor(path)}${url.hash}`;
     } catch {
       return ref;
     }
