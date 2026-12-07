@@ -356,31 +356,6 @@ describe('AssistantMessage feedback gate', () => {
     expect(onForkFromMessage).toHaveBeenCalledTimes(1);
   });
 
-  it('reaches Contribute (share to HiDesign) through the More -> Share cascade', () => {
-    const onShare = vi.fn();
-
-    render(
-      <AssistantMessage
-        message={baseMessage({ producedFiles: [producedFile('landing.html')] })}
-        streaming={false}
-        projectId="proj-1"
-        isLast
-        nextStepVariant="design-system"
-        onFeedback={vi.fn()}
-        onShareToOpenDesign={onShare}
-      />,
-    );
-
-    // Contribute lives behind the next-step card's More -> Share flyout; the busy
-    // guard in NextStepActions (and the menu closing on click) prevent a second
-    // submit, replacing the old always-visible disabled button.
-    fireEvent.mouseEnter(screen.getByTestId('next-step-toolbox-more'));
-    fireEvent.mouseEnter(screen.getByTestId('next-step-more-share'));
-    fireEvent.click(screen.getByTestId('next-step-share-contribute'));
-
-    expect(onShare).toHaveBeenCalledTimes(1);
-  });
-
   it('does not show the fork action while the assistant is streaming', () => {
     render(
       <AssistantMessage
@@ -1304,7 +1279,7 @@ describe('AssistantMessage question forms', () => {
     expect(screen.getByText('Warm Japanese editorial')).toBeTruthy();
   });
 
-  it('does not recommend next steps for a question-only turn', () => {
+  it('renders an answered summary for a question-only turn', () => {
     const form = [
       '<question-form id="discovery" title="Quick brief — tailored">',
       JSON.stringify({
@@ -1322,14 +1297,12 @@ describe('AssistantMessage question forms', () => {
       content: form,
       events: [{ kind: 'text', text: form } as ChatMessage['events'][number]],
     });
-    const onNextStepPromptAction = vi.fn();
     const { rerender } = render(
       <AssistantMessage
         message={questionMessage}
         streaming={false}
         projectId="proj-1"
         isLast
-        onNextStepPromptAction={onNextStepPromptAction}
       />,
     );
 
@@ -1342,7 +1315,6 @@ describe('AssistantMessage question forms', () => {
         projectId="proj-1"
         isLast
         nextUserContent={'[form answers for discovery]\n- Who is this for?: Product evaluators'}
-        onNextStepPromptAction={onNextStepPromptAction}
       />,
     );
     expect(screen.getByTestId('question-form-summary')).toBeTruthy();
@@ -1354,7 +1326,6 @@ describe('AssistantMessage question forms', () => {
         streaming={false}
         projectId="proj-1"
         isLast
-        onNextStepPromptAction={onNextStepPromptAction}
       />,
     );
     expect(screen.queryByTestId('next-step-actions')).toBeNull();

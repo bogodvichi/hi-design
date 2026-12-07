@@ -73,6 +73,7 @@ import {
   type ByokMediaDefaults,
   type ByokChatProtocol,
   type ChatTaskExecutionAnalytics,
+  type ProjectGitWorktreeInitializationDiagnostic,
   type ProjectWorkspaceScope,
   type ResearchOptions,
 } from '@open-design/contracts';
@@ -97,7 +98,6 @@ import {
   trackComposerBarClick,
   trackConversationForkClick,
   trackConversationForkResult,
-  trackDesignSystemEnrichClick,
   trackPageView,
   trackOnboardingPromptPrefilled,
   trackOnboardingFirstPromptSent,
@@ -155,39 +155,26 @@ import {
 } from '../runtime/amr-balance-gate';
 import {
   cancelBrandExtraction,
-  continueBrandExtraction,
-  extractBrandFromHtml,
 } from '../runtime/brands';
-import { isOpenDesignHostAvailable } from '@open-design/host';
 import {
-  getBrandBrowser,
   BRAND_BROWSER_TAB_ID,
-  type BrandBrowserPageSnapshotResult,
 } from '../runtime/brand-browser-bridge';
 import {
-  BROWSER_PAGE_ARCHIVE_INDEX_FILE,
-  BROWSER_SERIALIZE_HTML_SCRIPT,
-  BROWSER_SERIALIZE_STYLES_SCRIPT,
   DEVELOPMENT_PREVIEW_TAB_ID,
-  isBrowserPageArchiveManifest,
   type BrowserElementSnapshot,
 } from './design-browser-tools';
 import { requestDeveloperTools } from '../providers/developer-tools';
-import type { BrandBrowserAssistConfirm, BrandBrowserAssistResult } from './OdCard';
 import {
-  buildBrandEnrichmentPrompt,
-  installedBrandEnrichmentSkillIds,
   isProgrammaticBrandExtractionProject,
 } from '../runtime/brand-enrichment';
-import { useSingleFlightCallback } from '../runtime/useSingleFlightCallback';
 import { useBrandExtractionStatus } from '../runtime/useBrandExtractionStatus';
 import { isLiveArtifactTabId, liveArtifactTabId } from '../types';
 import {
   DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE,
   isDesignSystemWorkspacePrompt,
 } from '../design-system-auto-prompt';
-import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
-import type { AppliedPluginSnapshot, BrandStatus, ChatAnalyticsEntryFrom, ChatSessionMode, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem, WorkspaceDirectoryItem } from '@open-design/contracts';
+import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, moveWorkspaceProject, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
+import type { AppliedPluginSnapshot, BrandStatus, ChatAnalyticsEntryFrom, ChatSessionMode, DevelopmentAction, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type {
   AgentEvent,
   AgentInfo,
@@ -241,6 +228,7 @@ import { captureAndUploadCover, captureCoverForEditedHtml } from '../lib/capture
 import { updateRecentlyOpenedProjectCover } from '../lib/recently-opened-projects';
 import {
   currentWorkspaceAccountGeneration,
+  notifyTeamProjectsChanged,
   readWorkspaceDirectoryForCurrentGeneration,
   useWorkspaceContext,
   workspaceIdentityCanBillAmr,
@@ -286,7 +274,6 @@ import {
 import {
   type PluginFolderAgentAction,
 } from './design-files/pluginFolderActions';
-import { SHARE_TO_COMMUNITY_PROMPT } from './share-to-community/shareToCommunityPrompt';
 import { CenteredLoader } from './Loading';
 import viewerToolbarStyles from './FileViewerToolbar.module.css';
 import type { SettingsSection } from './SettingsDialog';
@@ -334,14 +321,11 @@ import {
 } from '../lib/resolve-finalize-request';
 import type { CommentSendResult } from './comment-send-result';
 
-type BrandBrowserSnapshot =
-  | { status: 'ready'; html: string; css: string; baseUrl: string }
-  | { status: 'unavailable'; message: string }
-  | { status: 'read-failed'; message: string };
-
-type BrandBrowserSnapshotExtractionResult =
-  | { status: 'handled' }
-  | { status: 'miss'; message: string | null };
+interface ProjectGitWorktreeInitializationState {
+  projectId: string;
+  conversationId: string;
+  runId: string;
+}
 
 type ProjectChatSendMeta = ChatSendMeta & {
   /** Stable persisted row ids for a replayable handoff such as Home auto-send. */
@@ -568,25 +552,10 @@ export function normalizeConversationMessageOrder(messages: ChatMessage[]): Chat
   return normalized ?? messages;
 }
 
-function ensureConversationPresent(
-  conversations: Conversation[],
-  conversationId: string,
-  projectId: string,
-): Conversation[] {
-  if (conversations.some((conversation) => conversation.id === conversationId)) {
-    return conversations;
-  }
-  const now = Date.now();
-  return [
-    {
-      id: conversationId,
-      projectId,
-      title: null,
-      createdAt: now,
-      updatedAt: now,
-    },
-    ...conversations,
-  ];
+export interface ProjectWorkspaceLayout {
+  // Undefined lets shared tasks continue to use their existing default.
+  fullView: boolean | undefined;
+  designFilesCollapsed: boolean;
 }
 
 interface Props {
@@ -607,6 +576,12 @@ interface Props {
   initialSharedWithMe?: boolean;
   /** Local creation-entry layout hint; existing task opens keep their default. */
   initialDesignFilesCollapsed?: boolean;
+  initialWorkspaceLayout?: ProjectWorkspaceLayout;
+  onWorkspaceLayoutChange?: (
+    projectId: string,
+    workspaceId: string | null,
+    layout: ProjectWorkspaceLayout,
+  ) => void;
   /** Workspace/member authorization lifetime for async title reads. */
   projectAuthorizationKey?: string;
   amrAuthRetryContinuation?: AmrAuthRetryContinuation | null;
@@ -917,52 +892,6 @@ function designSystemFeedbackAttachments(
       kind: file.kind === 'image' ? 'image' : 'file',
       size: file.size,
     }));
-}
-
-function brandExtractionPreviewFileName(projectFiles: readonly ProjectFile[]): string {
-  return (
-    projectFiles.find((file) => file.name === 'brand.html')?.name ??
-    projectFiles.find((file) => file.name.endsWith('/brand.html'))?.name ??
-    'brand.html'
-  );
-}
-
-function buildBrandAgentExtractionContinuationPrompt(input: {
-  promptSeed?: string | null;
-  metadata?: ProjectMetadata | null;
-  projectFiles: readonly ProjectFile[];
-}): string {
-  const trimmed = input.promptSeed?.trim() ?? '';
-  const brandId = input.metadata?.brandId?.trim() || '(current brand id)';
-  const sourceUrl = input.metadata?.brandSourceUrl?.trim() || 'the source website';
-  const base = /DESIGN SYSTEM EXTRACTION|ready design system is NOT guaranteed/i.test(trimmed)
-    ? trimmed
-    : [
-        `Continue the AI design-system extraction for ${sourceUrl}.`,
-        `Brand id: ${brandId}`,
-        '',
-        'The programmatic pass has not produced a ready design system yet. Continue from the current brand.html scaffold and saved project files; do not assume the design system is ready, and do not create a duplicate design-system id.',
-        '',
-        'Inspect brand.html, brand.json, DESIGN.md, BRAND.md, context/, logos/, imagery/, fonts/, and system assets. Measure the source website when reachable. If the live page is an anti-bot verification interstitial, ask the user to clear it in the Browser tab before continuing.',
-        '',
-        `Write valid partial brand.json updates progressively, run od brand preview ${brandId} after meaningful field groups, then run od brand finalize ${brandId} when the kit is complete. Fix validation errors and keep updating the same registered design system in place.`,
-      ].join('\n');
-  const visibleFiles = input.projectFiles
-    .filter((file) => file.name.trim())
-    .slice(0, 80)
-    .map((file) => `  - ${file.name}${file.size > 0 ? ` (${Math.round(file.size / 1024)}KB)` : ''}`);
-  if (visibleFiles.length === 0 || base.includes('Current brand extraction continuation context:')) {
-    return base;
-  }
-  return [
-    base,
-    '',
-    'Current brand extraction continuation context:',
-    `- Source URL: ${sourceUrl}`,
-    `- Brand id: ${brandId}`,
-    '- Files visible in the project right now:',
-    ...visibleFiles,
-  ].join('\n');
 }
 
 function designSystemNameForSourceProject(project: Project): string {
@@ -1406,58 +1335,6 @@ function isBrandStatusValue(value: unknown): value is BrandStatus {
 
 function brandExtractionAllowsEditing(status: BrandStatus | null): boolean {
   return status === 'ready' || status === 'failed';
-}
-
-function normalizedBrandBrowserHost(parsed: URL): string {
-  const hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
-  return parsed.port ? `${hostname}:${parsed.port}` : hostname;
-}
-
-type BrowserExtractionUrlParts = {
-  host: string;
-  pathname: string;
-  search: string;
-};
-
-function normalizedBrandBrowserPathname(pathname: string): string {
-  const withoutTrailingSlash = pathname.replace(/\/+$/, '');
-  return withoutTrailingSlash || '/';
-}
-
-function browserExtractionUrlParts(value: string | null | undefined): BrowserExtractionUrlParts | null {
-  const url = value?.trim();
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    return {
-      host: normalizedBrandBrowserHost(parsed),
-      pathname: normalizedBrandBrowserPathname(parsed.pathname),
-      search: parsed.search,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function isBrandBrowserHomeRedirectPath(pathname: string): boolean {
-  if (pathname === '/home') return true;
-  return /^\/[a-z]{2}(?:-[a-z]{2})?$/i.test(pathname);
-}
-
-function brandBrowserSnapshotMatchesSource(
-  snapshotBaseUrl: string,
-  sourceUrl: string | null | undefined,
-): boolean {
-  const snapshot = browserExtractionUrlParts(snapshotBaseUrl);
-  const source = browserExtractionUrlParts(sourceUrl);
-  if (!snapshot || !source || snapshot.host !== source.host) return false;
-  if (snapshot.pathname === source.pathname && snapshot.search === source.search) return true;
-  return (
-    source.pathname === '/'
-    && source.search === ''
-    && snapshot.search === ''
-    && isBrandBrowserHomeRedirectPath(snapshot.pathname)
-  );
 }
 
 function workspaceContextItemEqual(
@@ -2055,6 +1932,8 @@ export function ProjectView({
   initialSharedWithMe = false,
   shouldRetainTaskPreview,
   initialDesignFilesCollapsed = false,
+  initialWorkspaceLayout,
+  onWorkspaceLayoutChange,
   projectAuthorizationKey = project.id,
   amrAuthRetryContinuation = null,
   onArmAmrAuthRetryContinuation,
@@ -2543,6 +2422,10 @@ export function ProjectView({
     () => conversations.find((conversation) => conversation.id === activeConversationId) ?? null,
     [conversations, activeConversationId],
   );
+  const conversationWriterAuthorized =
+    resolvedProjectScope?.kind === 'personal'
+    || resolvedProjectScope?.kind === 'unbound'
+    || (resolvedProjectScope?.kind === 'team' && projectCollab.writerAuthority === 'allowed');
   const executionSaveQueue = useRef<Promise<unknown>>(Promise.resolve());
   useLayoutEffect(() => {
     setLocalExecution(activeConversation?.executionSelection ?? null);
@@ -2564,13 +2447,14 @@ export function ProjectView({
   };
   const initializedExecutionConversations = useRef(new Set<string>());
   useEffect(() => {
+    if (!conversationWriterAuthorized) return;
     if (!activeConversation || activeConversation.executionSelection || initializedExecutionConversations.current.has(activeConversation.id)) return;
     if (!defaultConfig.executionSelection && !modelConnections.length) return;
     const selection = selectionForConfig(defaultConfig);
     if (!selection || (selection.kind === 'api' && !selection.model)) return;
     initializedExecutionConversations.current.add(activeConversation.id);
     void saveConversationExecution(activeConversation.id, selection);
-  }, [activeConversation, modelConnections, defaultConfig]);
+  }, [activeConversation, modelConnections, defaultConfig, conversationWriterAuthorized]);
   // Team collaboration: persist a comment that drifted to `lost` so its ghost
   // pin survives reload. Only ProjectView has the active conversation id the
   // anchor route needs; fed to the drift ladder through the collab context.
@@ -2634,6 +2518,36 @@ export function ProjectView({
   // streaming, so the renderer can place the live card at the tool call's
   // position in the message (text before it = preamble, after it = hedging).
   const [liveToolInput, setLiveToolInput] = useState<Record<string, { name: string; text: string; seq: number }>>({});
+  const [projectGitWorktreeInitialization, setProjectGitWorktreeInitialization] =
+    useState<ProjectGitWorktreeInitializationState | null>(null);
+  const clearProjectGitWorktreeInitialization = useCallback((runId?: string) => {
+    setProjectGitWorktreeInitialization((current) => {
+      if (!current || (runId && current.runId !== runId)) return current;
+      return null;
+    });
+  }, []);
+  const handleProjectGitWorktreeInitialization = useCallback((
+    diagnostic: ProjectGitWorktreeInitializationDiagnostic,
+    conversationId: string | null,
+  ) => {
+    if (!conversationId || diagnostic.projectId !== project.id) return;
+    setProjectGitWorktreeInitialization((current) => {
+      if (diagnostic.phase === 'started') {
+        return {
+          projectId: diagnostic.projectId,
+          conversationId,
+          runId: diagnostic.runId,
+        };
+      }
+      if (current?.runId !== diagnostic.runId) return current;
+      return null;
+    });
+  }, [project.id]);
+  // Conversation and project switches replace the composer instance, but clear
+  // the ephemeral marker as well so a later return never replays stale state.
+  useEffect(() => {
+    setProjectGitWorktreeInitialization((current) => (current ? null : current));
+  }, [project.id, activeConversationId]);
   // True once the initial DB read for the active conversation has settled.
   // Auto-send gates on this so it can't fire before listMessages resolves and
   // race-clobber the freshly-pushed user + assistant placeholder. Without
@@ -2721,7 +2635,18 @@ export function ProjectView({
   const projectFilesRequestSeqRef = useRef(0);
   const [liveArtifacts, setLiveArtifacts] = useState<LiveArtifactSummary[]>([]);
   const [liveArtifactEvents, setLiveArtifactEvents] = useState<LiveArtifactEventItem[]>([]);
-  const [workspaceFocusRequested, setWorkspaceFocusRequested] = useState(false);
+  const initialLayout = initialWorkspaceLayout ?? {
+    fullView: undefined,
+    designFilesCollapsed: initialDesignFilesCollapsed,
+  };
+  const [layoutState, setLayoutState] = useState(() => ({ projectId: project.id, layout: initialLayout }));
+  if (layoutState.projectId !== project.id) {
+    setLayoutState({ projectId: project.id, layout: initialLayout });
+  }
+  const { layout } = layoutState;
+  useLayoutEffect(() => {
+    onWorkspaceLayoutChange?.(project.id, project.workspaceId ?? null, layout);
+  }, [layout, onWorkspaceLayoutChange, project.id, project.workspaceId]);
   // Mutation safety and layout state intentionally have different thresholds.
   // `projectMutationReadOnly` fails closed during transient status/scope
   // revalidation, but using that transient bit to collapse the chat pane makes
@@ -2760,20 +2685,27 @@ export function ProjectView({
   );
   const readOnlyPreview = stableReadOnlyFocus || openingSharedPreview;
   const standalonePreview = useContext(TaskPreviewTabContext)?.taskId === project.id;
-  const workspaceFocused = standalonePreview || readOnlyPreview || workspaceFocusRequested;
-  const [collapsedDesignFilesProjectId, setCollapsedDesignFilesProjectId] = useState<string | null>(
-    () => initialDesignFilesCollapsed ? project.id : null,
-  );
-  const designFilesCollapsed = collapsedDesignFilesProjectId === project.id && !workspaceFocused;
+  const workspaceFocused = standalonePreview || readOnlyPreview || layout.fullView === true;
+  const designFilesCollapsed = layout.designFilesCollapsed && !workspaceFocused;
   const designFilesToggleFocusPending = useRef(false);
   const fullViewToggleFocusPending = useRef(false);
   const toggleDesignFiles = useCallback(() => {
     designFilesToggleFocusPending.current = true;
-    setCollapsedDesignFilesProjectId(current => current === project.id ? null : project.id);
-  }, [project.id]);
+    setLayoutState(current => ({
+      ...current,
+      layout: { ...current.layout, designFilesCollapsed: !current.layout.designFilesCollapsed },
+    }));
+  }, []);
+  const expandDesignFiles = useCallback(() => {
+    setLayoutState(current => current.layout.designFilesCollapsed
+      ? { ...current, layout: { ...current.layout, designFilesCollapsed: false } }
+      : current);
+  }, []);
   const setWorkspaceFocused = useCallback((next: boolean) => {
     if (stableReadOnlyFocus && !next) return;
-    setWorkspaceFocusRequested(next);
+    setLayoutState(current => current.layout.fullView === next
+      ? current
+      : { ...current, layout: { ...current.layout, fullView: next } });
   }, [stableReadOnlyFocus]);
   // Read by `renderPreferredChatPanelWidth` instead of closing over
   // `workspaceFocused` directly, so that callback's identity (and therefore
@@ -2854,6 +2786,46 @@ export function ProjectView({
     ttlMs?: number;
     scope?: 'chat-pane';
   } | null>(null);
+  // A Team publish that failed was rolled back to personal with sync_failed.
+  // Keep the task in the Team space, retry it automatically once when its
+  // retry notice becomes available, and leave the button available after that.
+  const [teamSyncRetryBusy, setTeamSyncRetryBusy] = useState(false);
+  const teamSyncRetryInFlightRef = useRef(false);
+  const teamSyncAutoRetryAttemptedRef = useRef(false);
+  const handleRetryTeamSync = async () => {
+    const targetWorkspaceId = project.workspaceId;
+    if (!targetWorkspaceId || teamSyncRetryInFlightRef.current) return;
+    teamSyncRetryInFlightRef.current = true;
+    setTeamSyncRetryBusy(true);
+    try {
+      await moveWorkspaceProject({
+        projectId: project.id,
+        visibility: 'team',
+        workspaceContext: projectRunWorkspaceContext,
+        targetWorkspaceId,
+        ...(projectDetail.folderId ? { targetFolderId: projectDetail.folderId } : {}),
+      });
+      notifyTeamProjectsChanged();
+      projectCollab.checkStatusNow();
+    } catch (retryError) {
+      console.warn('[ProjectView] failed to retry the Team publish', retryError);
+      setProjectActionsToast({
+        message: retryError instanceof Error ? retryError.message : String(retryError),
+        details: null,
+        tone: 'error',
+        scope: 'chat-pane',
+      });
+    } finally {
+      teamSyncRetryInFlightRef.current = false;
+      setTeamSyncRetryBusy(false);
+    }
+  };
+  const showTeamSyncRetryNotice = projectCollab.syncState === 'sync_failed' && projectCollab.isOwner;
+  useEffect(() => {
+    if (!showTeamSyncRetryNotice || teamSyncAutoRetryAttemptedRef.current) return;
+    teamSyncAutoRetryAttemptedRef.current = true;
+    void handleRetryTeamSync();
+  }, [showTeamSyncRetryNotice, handleRetryTeamSync]);
   const {
     status: polledBrandExtractionStatus,
     ready: brandReady,
@@ -3001,16 +2973,10 @@ export function ProjectView({
   // tab still focuses it.
   const [openRequest, setOpenRequest] = useState<{ name: string; nonce: number } | null>(null);
   const [browserOpenRequest, setBrowserOpenRequest] = useState<BrowserOpenRequest | null>(null);
-  // Like `openRequest`, but additionally asks the preview workspace to open the
-  // file's Share/Export menu. Drives the "Share" next-step action: it reuses the
-  // existing export/deploy surface rather than introducing a new share backend.
-  const [shareRequest, setShareRequest] = useState<{ name: string; nonce: number } | null>(null);
-  // Parallel to shareRequest, but opens the workspace's Download/Export menu.
-  const [downloadRequest, setDownloadRequest] = useState<{ name: string; nonce: number } | null>(null);
   // When a queued chat send starts processing, ask the workspace to flip the
   // deck preview to the slide its marked element lives on, so the user watches
-  // the edit land in context instead of staying parked on slide 1. Mirrors the
-  // `shareRequest` nonce signal: FileWorkspace matches `name` against the open
+  // the edit land in context instead of staying parked on slide 1.
+  // FileWorkspace matches `name` against the open
   // file and FileViewer consumes each nonce once.
   const [slideNavRequest, setSlideNavRequest] = useState<
     { name: string; slideIndex: number; nonce: number } | null
@@ -3146,6 +3112,11 @@ export function ProjectView({
       && failedMessagesConversationId !== activeConversationId,
   );
   const currentConversationStreaming = streaming && streamingConversationId === activeConversationId;
+  const currentConversationGitWorktreeInitializing = Boolean(
+    projectGitWorktreeInitialization
+      && projectGitWorktreeInitialization.projectId === project.id
+      && projectGitWorktreeInitialization.conversationId === activeConversationId,
+  );
   const currentConversationControlStreaming =
     currentConversationStreaming || currentConversationHasProgrammaticBrandExtractionRun;
   const currentConversationBusy = currentConversationLoading
@@ -3383,13 +3354,6 @@ export function ProjectView({
     routeConversationId,
   ]);
 
-  const emptyConversationWriterAuthorized =
-    projectWorkspaceScopeState.scope?.kind === 'personal'
-    || projectWorkspaceScopeState.scope?.kind === 'unbound'
-    || (
-      projectWorkspaceScopeState.scope?.kind === 'team'
-      && projectCollab.writerAuthority === 'allowed'
-    );
   const emptyConversationReadOnlySettled =
     pendingEmptyConversationSeed?.projectId === project.id
     && pendingEmptyConversationSeed.authorityKey === projectRunAuthorityKey
@@ -3399,7 +3363,7 @@ export function ProjectView({
       !pendingEmptyConversationSeed
       || pendingEmptyConversationSeed.projectId !== project.id
       || pendingEmptyConversationSeed.authorityKey !== projectRunAuthorityKey
-      || !emptyConversationWriterAuthorized
+      || !conversationWriterAuthorized
     ) {
       return;
     }
@@ -3433,7 +3397,7 @@ export function ProjectView({
     };
   }, [
     pendingEmptyConversationSeed,
-    emptyConversationWriterAuthorized,
+    conversationWriterAuthorized,
     project.id,
     projectRunAuthorityKey,
   ]);
@@ -3467,15 +3431,10 @@ export function ProjectView({
     setActiveConversationId(routeConversationId);
   }, [routeConversationId, conversations, activeConversationId]);
 
-  // Reset chat pane to the open default on project switch. A positive denied
-  // writer decision (including a confirmed shared non-owner) collapses once and
-  // is then latched for this visit; transient pending/unknown refreshes do not
-  // participate in layout.
-  const sharedNonOwnerChatDefaultAppliedRef = useRef<string | null>(null);
+  // A denied writer decision is latched for this visit, independently of
+  // the user's saved tab layout.
   useEffect(() => {
-    setWorkspaceFocusRequested(false);
     setReadOnlyFocusProjectId(null);
-    sharedNonOwnerChatDefaultAppliedRef.current = null;
   }, [project.id]);
 
   useEffect(() => {
@@ -3484,7 +3443,6 @@ export function ProjectView({
   }, [project.id, projectCollab.writerAuthority]);
 
   useEffect(() => {
-    if (sharedNonOwnerChatDefaultAppliedRef.current === project.id) return;
     if (
       !shouldDefaultCollapseChatForSharedNonOwner({
         enabled: projectCollab.enabled,
@@ -3493,8 +3451,9 @@ export function ProjectView({
     ) {
       return;
     }
-    setWorkspaceFocusRequested(true);
-    sharedNonOwnerChatDefaultAppliedRef.current = project.id;
+    setLayoutState(current => current.layout.fullView === undefined
+      ? { ...current, layout: { ...current.layout, fullView: true } }
+      : current);
   }, [project.id, projectCollab.enabled, projectCollab.isSharedNonOwner]);
 
   // Load messages whenever the active conversation changes. This happens
@@ -4229,14 +4188,14 @@ export function ProjectView({
   }, [openTabsState.active, openTabsState.tabs.length, persistTabsState, projectFiles, routeFileName]);
 
   const requestOpenDevelopmentPreview = useCallback((url: string) => {
-    setCollapsedDesignFilesProjectId(null);
+    expandDesignFiles();
     setBrowserOpenRequest({ tabId: DEVELOPMENT_PREVIEW_TAB_ID, url, nonce: Date.now() });
-  }, []);
+  }, [expandDesignFiles]);
   const requestOpenFile = useCallback((name: string) => {
     if (!name) return;
-    setCollapsedDesignFilesProjectId(current => current === project.id ? null : current);
+    expandDesignFiles();
     setOpenRequest({ name, nonce: Date.now() });
-  }, [project.id]);
+  }, [expandDesignFiles]);
 
   useEffect(() => {
     const designSystemId = brandReady?.designSystemId;
@@ -4805,10 +4764,17 @@ const coalescedCoverRefresh = useCoalescedCallback(
   // When the URL points at a specific file, fire an open request so the
   // FileWorkspace promotes it to an active tab. We watch routeFileName
   // (the parsed segment) so back/forward navigation triggers the same path.
+  // Restoring a file from the tab or syncing the workspace's own selection
+  // to the URL keeps its saved pane collapsed.
+  const restoredRouteFileRef = useRef(initialWorkspaceLayout?.designFilesCollapsed ? routeFileName : null);
+  const lastSyncedRouteFileRef = useRef<string | null>(null);
   useEffect(() => {
+    const restoringFile = routeFileName === restoredRouteFileRef.current;
+    if (!restoringFile) restoredRouteFileRef.current = null;
     if (!routeFileName) return;
-    requestOpenFile(routeFileName);
-  }, [routeFileName, requestOpenFile]);
+    if (!restoringFile && routeFileName !== lastSyncedRouteFileRef.current) expandDesignFiles();
+    setOpenRequest({ name: routeFileName, nonce: Date.now() });
+  }, [routeFileName, expandDesignFiles]);
 
   // Sync the URL when the active tab changes, so reload + share-link both
   // land back on the same view. Replace (not push) on tab activation so the
@@ -4841,6 +4807,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     const nextKey = `${effectiveConversationId ?? ''}:${target ?? ''}`;
     if (nextKey === lastSyncedRouteKeyRef.current) return;
     lastSyncedRouteKeyRef.current = nextKey;
+    lastSyncedRouteFileRef.current = target;
     lastSyncedConversationIdRef.current = effectiveConversationId;
     // PerishCode + Codex P1 on PR #1508: the prior version of this
     // sync stripped any `/conversations/:cid` segment from the URL as
@@ -4961,185 +4928,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
       }
     },
     [activeConversationId, project.id, projectRunWorkspaceContext],
-  );
-
-  const readLocalBrowserPageArchiveSnapshot = useCallback(
-    async (sourceUrl: string | null | undefined): Promise<BrandBrowserSnapshot> => {
-      const manifestText = await fetchProjectFileText(project.id, BROWSER_PAGE_ARCHIVE_INDEX_FILE, {
-        cache: 'no-store',
-        cacheBustKey: Date.now(),
-        workspaceContext: projectRunWorkspaceContext,
-      });
-      if (!manifestText) {
-        return { status: 'unavailable', message: t('chat.brandBrowserLocalSnapshotMissing') };
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(manifestText);
-      } catch {
-        return { status: 'read-failed', message: t('chat.brandBrowserLocalSnapshotReadFailed') };
-      }
-      if (!isBrowserPageArchiveManifest(parsed)) {
-        return { status: 'read-failed', message: t('chat.brandBrowserLocalSnapshotReadFailed') };
-      }
-      if (!brandBrowserSnapshotMatchesSource(parsed.baseUrl || parsed.url, sourceUrl)) {
-        return { status: 'unavailable', message: t('chat.brandBrowserLocalSnapshotMissing') };
-      }
-      const [html, css] = await Promise.all([
-        fetchProjectFileText(project.id, parsed.htmlFile, {
-          cache: 'no-store',
-          cacheBustKey: parsed.capturedAt,
-          workspaceContext: projectRunWorkspaceContext,
-        }),
-        fetchProjectFileText(project.id, parsed.cssFile, {
-          cache: 'no-store',
-          cacheBustKey: parsed.capturedAt,
-          workspaceContext: projectRunWorkspaceContext,
-        }),
-      ]);
-      if (!html?.trim()) {
-        return { status: 'read-failed', message: t('chat.brandBrowserLocalSnapshotReadFailed') };
-      }
-      return {
-        status: 'ready',
-        html,
-        css: css ?? '',
-        baseUrl: parsed.baseUrl || parsed.url,
-      };
-    },
-    [project.id, projectRunWorkspaceContext, t],
-  );
-
-  const readBrandBrowserSnapshot = useCallback(
-    async (tabId = BRAND_BROWSER_TAB_ID, timeoutMs = 8000): Promise<BrandBrowserSnapshot> => {
-      const handle = getBrandBrowser(project.id, tabId);
-      if (!handle || !handle.isDesktopWebview) {
-        return { status: 'unavailable', message: t('chat.brandBrowserAssistDesktopOnly') };
-      }
-      // Guard against a tab that never actually navigated/loaded — reading a
-      // blank webview would otherwise look like an empty page.
-      const tabUrl = handle.getURL();
-      if (!tabUrl || tabUrl === 'about:blank') {
-        return { status: 'read-failed', message: t('chat.brandBrowserAssistReadFailed') };
-      }
-      // Electron's executeJavaScript never times out on its own; a tab still on a
-      // challenge wall / mid-redirect / hung renderer would freeze the recovery
-      // forever. Cap each read so the UI surfaces a retryable error instead.
-      const readTab = (script: string): Promise<string> => {
-        const promise = handle.executeJavaScript<string>(script, true);
-        if (!promise) return Promise.resolve('');
-        return Promise.race([
-          promise,
-          new Promise<string>((_, reject) =>
-            window.setTimeout(
-              () => reject(new Error(t('chat.brandBrowserAssistReadFailed'))),
-              timeoutMs,
-            ),
-          ),
-        ]);
-      };
-      let html = '';
-      let css = '';
-      try {
-        // Read the DOM and the computed-style digest CONCURRENTLY: serially they
-        // stacked two full timeout windows back-to-back (a slow page meant ~16s
-        // per attempt, and the retry loop multiplied that into a minute-long
-        // spinner). The CSS digest is best-effort — a sparse/empty palette no
-        // longer fails extraction server-side — so it must never reject the read.
-        [html, css] = await Promise.all([
-          readTab(BROWSER_SERIALIZE_HTML_SCRIPT),
-          readTab(BROWSER_SERIALIZE_STYLES_SCRIPT).catch(() => ''),
-        ]);
-      } catch (err) {
-        return {
-          status: 'read-failed',
-          message: err instanceof Error ? err.message : t('chat.brandBrowserAssistReadFailed'),
-        };
-      }
-      if (!html.trim()) {
-        return { status: 'read-failed', message: t('chat.brandBrowserAssistReadFailed') };
-      }
-      const baseUrl = handle.getURL() || tabUrl;
-      return { status: 'ready', html, css, baseUrl };
-    },
-    [project.id, t],
-  );
-
-  const downloadBrandBrowserPageArchive = useCallback(
-    async (
-      sourceUrl: string | null | undefined,
-      tabId = BRAND_BROWSER_TAB_ID,
-      // The page-snapshot download now persists only page.html + styles.css
-      // (extraction reads nothing else), so it completes in well under a
-      // second. This race is just a generous safety ceiling for serializing a
-      // very large DOM, not a budget for asset fetching.
-      timeoutMs = 30_000,
-    ): Promise<BrandBrowserSnapshot> => {
-      const handle = getBrandBrowser(project.id, tabId);
-      if (!handle || !handle.isDesktopWebview || !handle.downloadPageSnapshot) {
-        return { status: 'unavailable', message: t('chat.brandBrowserAssistDesktopOnly') };
-      }
-      const result: BrandBrowserPageSnapshotResult = await Promise.race<BrandBrowserPageSnapshotResult>([
-        handle.downloadPageSnapshot(),
-        new Promise<BrandBrowserPageSnapshotResult>((_, reject) =>
-          window.setTimeout(
-            () => reject(new Error(t('chat.brandBrowserSnapshotSaveFailed'))),
-            timeoutMs,
-          ),
-        ),
-      ]).catch((err): BrandBrowserPageSnapshotResult => ({
-        ok: false,
-        message: err instanceof Error ? err.message : t('chat.brandBrowserSnapshotSaveFailed'),
-      }));
-      if (!result.ok) {
-        return { status: 'read-failed', message: result.message || t('chat.brandBrowserSnapshotSaveFailed') };
-      }
-      return readLocalBrowserPageArchiveSnapshot(sourceUrl || result.baseUrl || '');
-    },
-    [project.id, readLocalBrowserPageArchiveSnapshot, t],
-  );
-
-  const readBrandBrowserSnapshotWithRetry = useCallback(
-    async (tabId = BRAND_BROWSER_TAB_ID): Promise<BrandBrowserSnapshot> => {
-      // The pinned webview can still be mounting/registering right after a
-      // workspace remount, and a freshly-focused tab may not have committed its
-      // post-wall URL yet — so a single read can spuriously report the live DOM
-      // unreadable. Re-read a few times before giving up. Only meaningful on the
-      // desktop host: the web-only host never exposes a webview, so retrying
-      // can't change an `unavailable` verdict.
-      let snapshot = await readBrandBrowserSnapshot(tabId, 8000);
-      if (snapshot.status === 'ready' || !isOpenDesignHostAvailable()) return snapshot;
-      // Retries cover the mount/registration race only — a ready webview resolves
-      // these reads almost instantly. Use a short per-retry cap so a genuinely
-      // hung/walled page fails fast instead of stacking full timeout windows.
-      for (let attempt = 0; attempt < 3 && snapshot.status !== 'ready'; attempt += 1) {
-        await new Promise((resolve) => {
-          window.setTimeout(resolve, 500);
-        });
-        snapshot = await readBrandBrowserSnapshot(tabId, 3000);
-      }
-      return snapshot;
-    },
-    [readBrandBrowserSnapshot],
-  );
-
-  // Client-side handler for the brand-browser-assist od-card's button: open or
-  // focus the bound Browser tab, surface the Download Page menu action, and let
-  // Continue extraction consume the saved snapshot or live DOM.
-  const handleBrandBrowserAssistConfirm = useCallback<BrandBrowserAssistConfirm>(
-    async (card): Promise<BrandBrowserAssistResult> => {
-      const url = card.url?.trim() || currentProject.metadata?.brandSourceUrl?.trim() || '';
-      if (!url) return { ok: false, message: t('chat.brandBrowserAssistReadFailed') };
-      const nonce = Date.now();
-      setBrowserOpenRequest({
-        tabId: card.browserTabId || BRAND_BROWSER_TAB_ID,
-        url,
-        nonce,
-        attentionAction: 'download-page',
-      });
-      return { ok: true, action: 'opened' };
-    },
-    [currentProject.metadata?.brandSourceUrl, t],
   );
 
   // Identity for host-authored chat messages (the brand browser-assist prompt
@@ -6412,6 +6200,14 @@ const coalescedCoverRefresh = useCoalescedCallback(
             authoritativeReattachArtifactPaths = paths;
             reattachGitInputPaths = inputs;
           },
+          onProjectGitWorktreeInitialization: (
+            diagnostic: ProjectGitWorktreeInitializationDiagnostic,
+          ) => {
+            handleProjectGitWorktreeInitialization(
+              diagnostic,
+              reattachConversationId,
+            );
+          },
           onStrategyTaskSettled: (strategyTask) => {
             const settledFields = strategySettledMessageFields(strategyTask);
             if (!settledFields) return;
@@ -6473,6 +6269,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               daemonArtifactCount = count;
             },
             onDone: async () => {
+              clearProjectGitWorktreeInitialization(activeReattachRunId);
               // A reattached run interrupted by a "send now" still receives a
               // late onDone from the daemon. Decide ownership first, then bail
               // BEFORE any current-run side effect (committing buffered text,
@@ -6655,6 +6452,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               onProjectsRefresh();
             },
             onError: async (err) => {
+              clearProjectGitWorktreeInitialization(activeReattachRunId);
               const errorCode = (err as Error & { code?: string }).code;
               const resumable = (err as Error & { resumable?: boolean }).resumable === true;
               let skipFinalPersistNow = false;
@@ -8172,7 +7970,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
             },
           }));
         },
+        onProjectGitWorktreeInitialization: (
+          diagnostic: ProjectGitWorktreeInitializationDiagnostic,
+        ) => {
+          handleProjectGitWorktreeInitialization(diagnostic, runConversationId);
+        },
         onDone: (fullText = '') => {
+          clearProjectGitWorktreeInitialization(currentRunId);
           // The daemon delivers onDone even for a canceled run, so a run
           // superseded by a "send now" interrupt can still land here and must
           // not apply its completion side effects over the replacement. A run
@@ -8437,6 +8241,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onProjectsRefresh();
         },
         onError: async (err: Error) => {
+          clearProjectGitWorktreeInitialization(currentRunId);
           // Disconnect-time stamp, used as-is for non-generic-disconnect
           // failures. When the generic-disconnect retry-cap probe below
           // resolves a terminal daemon status, this is advanced to that
@@ -9193,6 +8998,14 @@ const coalescedCoverRefresh = useCoalescedCallback(
     [activeConversationId, byokOpenCodeDetecting, config, handleSend, projectAuthorizationKey, restoredAgents, t, waitForModelCheck],
   );
 
+  const handleDevelopmentPrompt = useCallback(
+    (prompt: string, developmentAction: DevelopmentAction) => {
+      setWorkspaceFocused(false);
+      return handleComposerSend(prompt, [], [], { developmentAction });
+    },
+    [handleComposerSend],
+  );
+
   // Cancel every in-flight run for the current conversation (the user's own
   // streaming turn plus any reattached runs), mark their assistant messages
   // canceled, and drop the streaming state. Defined here — ahead of the
@@ -9937,34 +9750,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
     ],
   );
 
-  // "Share to HiDesign" — kicks off the bundled `od-share-to-community`
-  // scenario in the active conversation. We just inject the trigger prompt
-  // through the standard chat-send path; the agent then loads SKILL.md and
-  // drives the rest. Keep this preparing state alive for the resulting chat
-  // run so the action reads as async packaging instead of instant sharing.
-  const [shareToOpenDesignBusyMessageId, setShareToOpenDesignBusyMessageId] = useState<string | null>(null);
-  const shareToOpenDesignBusyMessageIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!shareToOpenDesignBusyMessageIdRef.current || currentConversationBusy) return;
-    shareToOpenDesignBusyMessageIdRef.current = null;
-    setShareToOpenDesignBusyMessageId(null);
-  }, [currentConversationBusy]);
-  const handleShareToOpenDesign = useCallback((assistantMessageId: string) => {
-    if (currentConversationActionDisabled || shareToOpenDesignBusyMessageIdRef.current) return;
-    shareToOpenDesignBusyMessageIdRef.current = assistantMessageId;
-    setShareToOpenDesignBusyMessageId(assistantMessageId);
-    void Promise.resolve(handleSend(SHARE_TO_COMMUNITY_PROMPT, [], []))
-      .then((started) => {
-        if (started) return;
-        shareToOpenDesignBusyMessageIdRef.current = null;
-        setShareToOpenDesignBusyMessageId(null);
-      })
-      .catch(() => {
-        shareToOpenDesignBusyMessageIdRef.current = null;
-        setShareToOpenDesignBusyMessageId(null);
-      });
-  }, [currentConversationActionDisabled, handleSend]);
-
   const sentDesignSystemReviewTaskKeysRef = useRef<Set<string>>(new Set());
   const persistDesignSystemReviewEntry = useCallback((
     sectionTitle: string,
@@ -10180,31 +9965,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
     );
     setMessageLoadRetryNonce((nonce) => nonce + 1);
   }, [activeConversationId, commitPreviewComments, failedMessagesConversationId, project.id, openTabsState.active]);
-
-  const refreshConversationsForProgrammaticBrandRetry = useCallback(
-    async (conversationId: string): Promise<boolean> => {
-      const capturedProjectId = project.id;
-      const myToken = ++conversationsRefreshTokenRef.current;
-      try {
-        const list = await listConversations(capturedProjectId, {
-          workspaceContext: projectRunWorkspaceContext,
-        });
-        if (projectIdRef.current !== capturedProjectId) return false;
-        if (conversationsRefreshTokenRef.current !== myToken) return false;
-        setConversations(ensureConversationPresent(list, conversationId, capturedProjectId));
-        return true;
-      } catch (err) {
-        if (projectIdRef.current !== capturedProjectId) return false;
-        if (conversationsRefreshTokenRef.current !== myToken) return false;
-        console.warn('Failed to refresh conversations after brand extraction retry', err);
-        setConversations((curr) =>
-          ensureConversationPresent(curr, conversationId, capturedProjectId),
-        );
-        return true;
-      }
-    },
-    [project.id, projectRunWorkspaceContext],
-  );
 
   const handleDeleteConversation = useCallback(
     async (id: string) => {
@@ -10560,11 +10320,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
     ],
   );
 
-  const activeDesignSystemSummary = useMemo(() => {
-    if (!projectDesignSystemId) return null;
-    return designSystems.find((d) => d.id === projectDesignSystemId) ?? null;
-  }, [designSystems, projectDesignSystemId]);
-
   const designSystemProject = useMemo(() => {
     if (!projectIsDesignSystemProject || !projectDesignSystemId) return null;
     return designSystems.find((d) => d.id === projectDesignSystemId)
@@ -10729,27 +10484,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
       onOpenSettings('composio');
     }
   }, [githubConnected, onOpenSettings, designSystemProject, projectFiles]);
-
-  // "Next step" affordance handlers (shown under the last assistant message
-  // once it produced a previewable HTML artifact). Share reuses the preview
-  // workspace's existing Share/Export menu. The featured design-toolbox rows are
-  // driven by ChatPane's composer ref, so ProjectView no longer wires them here.
-  const handleArtifactShare = useCallback(
-    (fileName: string) => {
-      requestOpenFile(fileName);
-      setShareRequest({ name: fileName, nonce: Date.now() });
-    },
-    [requestOpenFile],
-  );
-  // Mirrors share, but opens the workspace's Download/Export menu (PDF / image /
-  // zip / standalone HTML / save-as-template) instead of a bare file download.
-  const handleArtifactDownload = useCallback(
-    (fileName: string) => {
-      requestOpenFile(fileName);
-      setDownloadRequest({ name: fileName, nonce: Date.now() });
-    },
-    [requestOpenFile],
-  );
 
   const handleBrowserUsePrompt = useCallback((text: string) => {
     setWorkspaceFocused(false);
@@ -11168,307 +10902,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       ...(entry.useCases && entry.useCases.length > 0 ? { use_cases: entry.useCases } : {}),
     });
   }, [chatInitialDraft, analytics.track]);
-  const brandEnrichmentPromptSeed =
-    project.pendingPrompt?.trim() ||
-    (initialDraft?.projectId === project.id ? initialDraft.value.trim() : '');
-  const [brandEnrichmentPromptSeedCache, setBrandEnrichmentPromptSeedCache] = useState(
-    () => brandEnrichmentPromptSeed,
-  );
-  const [brandEnrichmentStarting, setBrandEnrichmentStarting] = useState(false);
-  const [brandAgentExtractionStarting, setBrandAgentExtractionStarting] = useState(false);
-  const [brandProgrammaticContinueStarting, setBrandProgrammaticContinueStarting] = useState(false);
-  const brandProgrammaticContinueStartingRef = useRef(false);
-  const [projectDesignSystemCreateStarting, setProjectDesignSystemCreateStarting] = useState(false);
   const [projectDuplicateStarting, setProjectDuplicateStarting] = useState(false);
-  useEffect(() => {
-    if (brandEnrichmentPromptSeed) {
-      setBrandEnrichmentPromptSeedCache(brandEnrichmentPromptSeed);
-    }
-  }, [brandEnrichmentPromptSeed]);
-
-  const handleContinueBrandExtraction = useCallback(() => {
-    if (brandProgrammaticContinueStartingRef.current) return;
-    const brandId = currentProject.metadata?.brandId?.trim();
-    if (!projectIsProgrammaticBrandExtraction || !brandId) return;
-    brandProgrammaticContinueStartingRef.current = true;
-    setBrandProgrammaticContinueStarting(true);
-    setBrandExtractionStatusOverride({ brandId, status: 'extracting' });
-    const brandPreviewFile = brandExtractionPreviewFileName(projectFiles);
-    const brandExtractionSourceUrl =
-      currentProject.metadata?.brandSourceUrl?.trim() ||
-      brandBrowserAssist?.sourceUrl?.trim() ||
-      '';
-
-    const refreshAfterProgrammaticContinue = async (
-      status: string,
-      conversationId?: string | null,
-    ) => {
-      setBrandExtractionStatusOverride({
-        brandId,
-        status: isBrandStatusValue(status) ? status : 'extracting',
-      });
-      dismissBrandBrowserAssist();
-      await Promise.allSettled([
-        projectDetail.refresh(),
-        Promise.resolve(onProjectsRefresh()),
-        Promise.resolve(onDesignSystemsRefresh?.()),
-        refreshWorkspaceItems(),
-      ]);
-      bumpFilesRefresh();
-      requestOpenFile(brandPreviewFile);
-      const returnedConversationId = conversationId?.trim() || null;
-      if (returnedConversationId) {
-        const stillCurrent = await refreshConversationsForProgrammaticBrandRetry(returnedConversationId);
-        if (!stillCurrent) return;
-        if (
-          returnedConversationId !== activeConversationId
-          || failedMessagesConversationId === returnedConversationId
-        ) {
-          handleSelectConversation(returnedConversationId);
-        } else {
-          scheduleConversationMessageRefresh(returnedConversationId);
-        }
-        return;
-      }
-      if (activeConversationId) scheduleConversationMessageRefresh(activeConversationId);
-    };
-
-    void (async () => {
-      const delay = (ms: number) =>
-        new Promise<void>((resolve) => {
-          window.setTimeout(resolve, ms);
-        });
-      const snapshotMessage = (snapshot: BrandBrowserSnapshot): string | null =>
-        snapshot.status === 'ready' ? null : snapshot.message;
-      const hasBrowserFallback = (): boolean => {
-        const handle = getBrandBrowser(project.id, BRAND_BROWSER_TAB_ID);
-        return Boolean(handle?.isDesktopWebview);
-      };
-      const extractSnapshot = async (
-        snapshot: BrandBrowserSnapshot,
-        options: { recoverableFailureIsMiss?: boolean } = {},
-      ): Promise<BrandBrowserSnapshotExtractionResult> => {
-        if (snapshot.status !== 'ready') {
-          return { status: 'miss', message: snapshot.message };
-        }
-        if (!brandBrowserSnapshotMatchesSource(snapshot.baseUrl, brandExtractionSourceUrl)) {
-          // The Browser tab/saved archive is for a different page than the brand
-          // source. Stop instead of extracting a design system for the wrong site.
-          setBrandExtractionStatusOverride({ brandId, status: 'needs_input' });
-          setProjectActionsToast({
-            message: t('chat.brandBrowserAssistReadFailed'),
-            details: null,
-            tone: 'error',
-            ttlMs: 7000,
-            scope: 'chat-pane',
-          });
-          return { status: 'handled' };
-        }
-        const outcome = await extractBrandFromHtml(brandId, {
-          html: snapshot.html,
-          css: snapshot.css,
-          baseUrl: snapshot.baseUrl,
-        });
-        if (!outcome.ok) {
-          if (options.recoverableFailureIsMiss) {
-            return { status: 'miss', message: outcome.error };
-          }
-          // Recoverable, not terminal: the read may have caught the page mid-load
-          // / still on the wall. Keep the kit in the calm `needs_input` state (a
-          // retry or the agent fallback can still finish it) instead of flashing
-          // the red "Extraction failed" terminal. The toast explains the retry.
-          setBrandExtractionStatusOverride({ brandId, status: 'needs_input' });
-          setProjectActionsToast({
-            message: outcome.error,
-            details: null,
-            tone: 'error',
-            ttlMs: 6000,
-            scope: 'chat-pane',
-          });
-          return { status: 'handled' };
-        }
-        await refreshAfterProgrammaticContinue('ready');
-        return { status: 'handled' };
-      };
-
-      const localSnapshot = await readLocalBrowserPageArchiveSnapshot(brandExtractionSourceUrl);
-      const localExtract = await extractSnapshot(localSnapshot, { recoverableFailureIsMiss: true });
-      if (localExtract.status === 'handled') return;
-
-      const daemonOutcome = await continueBrandExtraction(brandId);
-      let fallbackMessage: string | null = localExtract.message;
-      if (daemonOutcome.ok) {
-        await refreshAfterProgrammaticContinue(
-          daemonOutcome.result.status,
-          daemonOutcome.result.conversationId,
-        );
-        if (daemonOutcome.result.status === 'ready') return;
-        if (!isOpenDesignHostAvailable() && !hasBrowserFallback()) return;
-      } else {
-        fallbackMessage = daemonOutcome.error;
-        if (!isOpenDesignHostAvailable() && !hasBrowserFallback()) {
-          setBrandExtractionStatusOverride({ brandId, status: 'needs_input' });
-          setProjectActionsToast({
-            message: daemonOutcome.error,
-            details: null,
-            tone: 'error',
-            ttlMs: 5000,
-            scope: 'chat-pane',
-          });
-          return;
-        }
-      }
-
-      // Foreground the pinned Browser tab before either live DOM communication
-      // or invoking its page-snapshot downloader. When the user clicks Continue
-      // from the preview tab, the browser <webview> may be `display:none` and
-      // Electron can throttle its renderer; a focus-only request wakes it
-      // without navigating/re-triggering a wall.
-      if (isOpenDesignHostAvailable() && brandExtractionSourceUrl) {
-        setBrowserOpenRequest({
-          tabId: BRAND_BROWSER_TAB_ID,
-          url: brandExtractionSourceUrl,
-          nonce: Date.now(),
-          focusOnly: true,
-        });
-        await delay(600);
-      }
-
-      const liveSnapshot = await readBrandBrowserSnapshotWithRetry(BRAND_BROWSER_TAB_ID);
-      requestOpenFile(brandPreviewFile);
-      if ((await extractSnapshot(liveSnapshot)).status === 'handled') return;
-
-      const archivedSnapshot = await downloadBrandBrowserPageArchive(brandExtractionSourceUrl);
-      requestOpenFile(brandPreviewFile);
-      if ((await extractSnapshot(archivedSnapshot)).status === 'handled') return;
-
-      // Still no readable local source. Recoverable — clear/settle/download the
-      // Browser page and click Continue again, or use the agent fallback.
-      setBrandExtractionStatusOverride({ brandId, status: 'needs_input' });
-      if (isOpenDesignHostAvailable() && brandExtractionSourceUrl) {
-        setBrowserOpenRequest({
-          tabId: BRAND_BROWSER_TAB_ID,
-          url: brandExtractionSourceUrl,
-          nonce: Date.now(),
-          attentionAction: 'download-page',
-        });
-      }
-      setProjectActionsToast({
-        message:
-          snapshotMessage(archivedSnapshot) ||
-          snapshotMessage(liveSnapshot) ||
-          fallbackMessage ||
-          t('chat.brandBrowserAssistReadFailed'),
-        details: null,
-        tone: 'error',
-        ttlMs: 7000,
-        scope: 'chat-pane',
-      });
-    })()
-      .catch((err) => {
-        setBrandExtractionStatusOverride({ brandId, status: 'needs_input' });
-        setProjectActionsToast({
-          message: err instanceof Error ? err.message : t('chat.brandBrowserAssistReadFailed'),
-          details: null,
-          tone: 'error',
-          ttlMs: 5000,
-          scope: 'chat-pane',
-        });
-      })
-      .finally(() => {
-        brandProgrammaticContinueStartingRef.current = false;
-        setBrandProgrammaticContinueStarting(false);
-      });
-  }, [
-    activeConversationId,
-    brandBrowserAssist?.sourceUrl,
-    currentProject.metadata,
-    dismissBrandBrowserAssist,
-    failedMessagesConversationId,
-    handleSelectConversation,
-    onDesignSystemsRefresh,
-    onProjectsRefresh,
-    projectDetail,
-    project.id,
-    projectFiles,
-    projectIsProgrammaticBrandExtraction,
-    downloadBrandBrowserPageArchive,
-    readLocalBrowserPageArchiveSnapshot,
-    readBrandBrowserSnapshotWithRetry,
-    refreshConversationsForProgrammaticBrandRetry,
-    refreshWorkspaceItems,
-    requestOpenFile,
-    scheduleConversationMessageRefresh,
-    t,
-  ]);
-
-  const handleBrandAgentExtraction = useCallback(() => {
-    if (brandAgentExtractionStarting) return;
-    const brandId = currentProject.metadata?.brandId?.trim();
-    if (brandId) setBrandExtractionStatusOverride({ brandId, status: 'extracting' });
-    const prompt = buildBrandAgentExtractionContinuationPrompt({
-      promptSeed: brandEnrichmentPromptSeed || brandEnrichmentPromptSeedCache,
-      metadata: currentProject.metadata,
-      projectFiles,
-    });
-    setBrandAgentExtractionStarting(true);
-    requestOpenFile(brandExtractionPreviewFileName(projectFiles));
-    void handleSend(prompt, [], []).finally(() => setBrandAgentExtractionStarting(false));
-  }, [
-    brandAgentExtractionStarting,
-    brandEnrichmentPromptSeed,
-    brandEnrichmentPromptSeedCache,
-    currentProject.metadata,
-    handleSend,
-    projectFiles,
-    requestOpenFile,
-  ]);
-
-  // Run the deeper "AI Optimize" enrichment pass on a programmatically-extracted
-  // brand: send the hidden seeded enrichment prompt + the default design-system
-  // skill bundle, refining the SAME registered design system in place. Shared by
-  // the chat "Continue" affordance and the ready-toast "AI Optimize" nudge.
-  // The synchronous single-flight wrapper below (not this state flag) is what
-  // stops a double trigger: `brandEnrichmentStarting` only updates after a
-  // re-render, so it cannot reject a second call inside the same tick.
-  const startBrandEnrichment = useCallback(() => {
-    if (config.mode !== 'daemon') return;
-    const system = designSystemProject ?? activeDesignSystemSummary;
-    const skillIds = installedBrandEnrichmentSkillIds(skills);
-    trackDesignSystemEnrichClick(analytics.track, {
-      page_name: 'design_system_project',
-      area: 'design_system_enrich',
-      element: 'ai_optimize',
-      design_system_id: projectDesignSystemId ?? undefined,
-      project_kind: 'design_system',
-    });
-    setBrandEnrichmentStarting(true);
-    return handleSend(
-      buildBrandEnrichmentPrompt(brandEnrichmentPromptSeed || brandEnrichmentPromptSeedCache, {
-        metadata: currentProject.metadata,
-        designSystemId: system?.id,
-        designSystemTitle: system?.title,
-        projectFiles,
-      }),
-      [],
-      [],
-      { ...(skillIds.length > 0 ? { skillIds } : {}), dsEnrichment: true },
-    ).finally(() => setBrandEnrichmentStarting(false));
-  }, [
-    activeDesignSystemSummary,
-    analytics,
-    brandEnrichmentPromptSeed,
-    brandEnrichmentPromptSeedCache,
-    config.mode,
-    designSystemProject,
-    handleSend,
-    currentProject.metadata,
-    projectDesignSystemId,
-    projectFiles,
-    skills,
-  ]);
-  const handleBrandEnrichment = useSingleFlightCallback(startBrandEnrichment);
-
   const handleDuplicateProject = useCallback(() => {
     if (projectDuplicateStarting || !onDuplicateProject) return;
     setProjectDuplicateStarting(true);
@@ -11870,6 +11304,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               key={`${project.id}:${activeConversationId ?? 'conversation-unavailable'}:${chatSeed?.id ?? 'ready'}`}
               messages={messages}
               streaming={currentConversationControlStreaming}
+              gitWorktreeInitializing={currentConversationGitWorktreeInitializing}
               liveToolInput={liveToolInput}
               loading={currentConversationLoading}
               // A read-only viewer of a team-shared project cannot drive artifact
@@ -11923,8 +11358,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
               onRequestPluginFolderAgentAction={handlePluginFolderAgentAction}
               activePluginActionPaths={activePluginActionPaths}
               hiddenPluginActionPaths={hiddenAssistantPluginActionPaths}
-              onShareToOpenDesign={handleShareToOpenDesign}
-              shareToOpenDesignBusyMessageId={shareToOpenDesignBusyMessageId}
               forceStreamingMessageIds={forceStreamingPluginMessageIds}
               initialDraft={chatInitialDraft}
               onboardingStarterPath={onboardingEntryRef.current?.productType ?? null}
@@ -11987,8 +11420,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
               }}
               onContinueRemainingTasks={handleContinueRemainingTasks}
               onAssistantFeedback={handleAssistantFeedback}
-              onArtifactShare={handleArtifactShare}
-              onArtifactDownload={handleArtifactDownload}
               onForkFromMessage={
                 projectMutationReadOnly ? undefined : handleForkFromMessage
               }
@@ -12029,15 +11460,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
               connectRepoNeeded={connectRepoNeeded}
               githubConnected={githubConnected}
               onConnectRepo={handleConnectRepo}
-              brandExtractionComplete={effectiveBrandExtractionStatus === 'ready' || Boolean(brandReady)}
-              brandEnrichmentEligible={brandEnrichmentEligibleForProject}
-              onContinueBrandEnrichment={handleBrandEnrichment}
-              brandEnrichmentBusy={brandEnrichmentStarting}
-              onContinueBrandAgentExtraction={handleBrandAgentExtraction}
-              continueBrandAgentExtractionBusy={brandAgentExtractionStarting}
-              onContinueBrandExtraction={handleContinueBrandExtraction}
-              continueBrandExtractionBusy={brandProgrammaticContinueStarting}
-              onBrandBrowserAssistConfirm={handleBrandBrowserAssistConfirm}
               chatLogTray={
                 projectActionsToastInChatPane ? (
                   <div className="project-actions-toast-anchor">
@@ -12072,6 +11494,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
               }}
               designFilesControl={designFilesCollapsed ? designFilesToggle : null}
               backLabel={t('project.backToProjects')}
+              topNotice={showTeamSyncRetryNotice ? {
+                message: t('chat.projectSyncFailed'),
+                actionLabel: t('chat.projectSyncRetry'),
+                busy: teamSyncRetryBusy,
+                onAction: () => void handleRetryTeamSync(),
+              } : undefined}
               composerFooterAccessory={executionControls}
               composerWorkingDirRowAccessory={
                 activeConversationId && isConfirmedVueProject(currentProject) ? (
@@ -12087,14 +11515,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
                     disabled={projectMutationReadOnly}
                     aiDisabled={currentConversationSendDisabled}
                     streaming={currentConversationControlStreaming}
-                    onPrompt={(prompt, developmentAction) => {
-                      setWorkspaceFocused(false);
-                      return handleComposerSend(prompt, [], [], { developmentAction });
-                    }}
+                    onPrompt={handleDevelopmentPrompt}
                     onOpenPreview={requestOpenDevelopmentPreview}
                     onOpenBuild={async file => {
                       await refreshProjectFiles({ fresh: true });
-                      setCollapsedDesignFilesProjectId(null);
                       requestOpenFile(file);
                     }}
                     onError={message => setProjectActionsToast({
@@ -12191,6 +11615,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           designFilesControl={!designFilesCollapsed ? designFilesToggle : null}
           projectId={project.id}
           projectName={currentProject.name}
+          projectFramework={currentProject.metadata?.framework ?? null}
           viewerOnly={projectViewerOnlyPresentation}
           mutationBlocked={projectMutationReadOnly}
           materializationPending={projectCollab.materializationPending}
@@ -12225,8 +11650,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           openRequest={openRequest}
           browserOpenRequest={browserOpenRequest}
           pinnedBrowserTabId={projectIsProgrammaticBrandExtraction ? BRAND_BROWSER_TAB_ID : null}
-          shareRequest={shareRequest}
-          downloadRequest={downloadRequest}
           slideNavRequest={slideNavRequest}
           liveArtifactEvents={liveArtifactEvents}
           designSystemActivityEvents={designSystemActivityEvents}
@@ -12243,6 +11666,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
           }
           onBrandExtractionStopRequest={projectIsProgrammaticBrandExtraction ? handleStop : undefined}
           onRequestBrowserUsePrompt={handleBrowserUsePrompt}
+          onDevelopmentPrompt={handleDevelopmentPrompt}
+          onDevelopmentError={message => setProjectActionsToast({
+            message,
+            details: null,
+            tone: 'error',
+            scope: 'chat-pane',
+          })}
           developmentPreviewEditing={{
             disabled: currentConversationQueueDisabled,
             conversationId: activeConversationId,

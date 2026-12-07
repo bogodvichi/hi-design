@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { ProjectMetadata } from '@open-design/contracts';
 import {
   bufferedAntigravityGeminiFirstTokenAt,
   composeLiveInstructionPrompt,
@@ -33,6 +34,7 @@ import {
   ensureWorkspaceProject,
   ensureWorkspaceResource,
   getProject,
+  updateProject,
   upsertMessage,
 } from '../src/db.js';
 import { teamResourceWorkspaceRoot } from '../src/collab/team-resource-materialization.js';
@@ -95,6 +97,74 @@ describe('/api/chat', () => {
   const originalPath = process.env.PATH;
   const originalAgentHome = process.env.OD_AGENT_HOME;
   const tempDirs: string[] = [];
+
+  function runGitFixture(args: readonly string[], cwd: string): void {
+    execFileSync('git', args, { cwd, windowsHide: true });
+  }
+
+  function makeLocalGitRemoteFixture(): string {
+    const root = mkdtempSync(join(tmpdir(), 'od-chat-route-git-'));
+    tempDirs.push(root);
+    const seedDir = join(root, 'seed');
+    const remoteDir = join(root, 'remote.git');
+    mkdirSync(seedDir, { recursive: true });
+    runGitFixture(['init', '-b', 'main'], seedDir);
+    runGitFixture(['config', 'user.name', 'Test User'], seedDir);
+    runGitFixture(['config', 'user.email', 'test@example.com'], seedDir);
+    writeFileSync(join(seedDir, 'README.md'), 'main\n', 'utf8');
+    runGitFixture(['add', 'README.md'], seedDir);
+    runGitFixture(['commit', '-m', 'initial'], seedDir);
+    mkdirSync(remoteDir, { recursive: true });
+    runGitFixture(['init', '--bare', '-b', 'main', remoteDir], root);
+    runGitFixture(['remote', 'add', 'origin', remoteDir], seedDir);
+    runGitFixture(['push', 'origin', 'main:refs/heads/main'], seedDir);
+    return remoteDir;
+  }
+
+  async function createProjectWithGitWorktreeStateFixture(
+    repositoryUrl: string,
+    worktreeState: 'pending' | 'switching',
+  ): Promise<string> {
+    if (!process.env.OD_DATA_DIR) {
+      throw new Error('OD_DATA_DIR is required for Git worktree diagnostic tests');
+    }
+    const projectId = `proj-${randomUUID()}`;
+    const createProjectResponse = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'Git worktree diagnostic fixture' }),
+    });
+    expect(createProjectResponse.ok).toBe(true);
+
+    const metadata: ProjectMetadata = {
+      kind: 'prototype',
+      skipDiscoveryBrief: true,
+      defaultGitBranch: {
+        repositoryUrl,
+        branch: 'main',
+        worktreeState,
+      },
+    };
+    const sqlite = new Database(resolve(process.env.OD_DATA_DIR, 'app.sqlite'));
+    try {
+      updateProject(sqlite as never, projectId, { metadata });
+    } finally {
+      sqlite.close();
+    }
+    return projectId;
+  }
+
+  function worktreeInitializationPhases(events: string): string[] {
+    return events
+      .split('\n')
+      .filter((line) => line.startsWith('data: '))
+      .map((line) => JSON.parse(line.slice('data: '.length)) as {
+        type?: string;
+        phase?: string;
+      })
+      .filter((payload) => payload.type === 'project_git_worktree_initialization')
+      .map((payload) => payload.phase ?? 'missing');
+  }
 
   async function createPersonalWorkspaceBoundProjectFixture(label: string) {
     if (!process.env.OD_DATA_DIR) {
@@ -3049,6 +3119,73 @@ setInterval(() => {}, 1000);
         process.env.OD_CHAT_RUN_INACTIVITY_TIMEOUT_MS = previous;
       }
     }
+  });
+
+  it('emits Git worktree initialization diagnostics only while initializing', { timeout: 120_000 }, async () => {
+    const repositoryUrl = makeLocalGitRemoteFixture();
+    const failingRepositoryUrl = join(tmpdir(), `od-missing-remote-${randomUUID()}`);
+    await withFakeAgent(
+      'opencode',
+      `
+console.log(JSON.stringify({ type: 'step_start' }));
+console.log(JSON.stringify({ type: 'text', part: { text: 'done' } }));
+process.exit(0);
+`,
+      async () => {
+        const pendingProjectId = await createProjectWithGitWorktreeStateFixture(
+          repositoryUrl,
+          'pending',
+        );
+        const pendingResponse = await fetch(`${baseUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            agentId: 'opencode',
+            projectId: pendingProjectId,
+            message: 'build the project',
+            developmentAction: 'build',
+          }),
+        });
+        expect(pendingResponse.ok).toBe(true);
+        expect(worktreeInitializationPhases(await pendingResponse.text()))
+          .toEqual(['started', 'succeeded']);
+
+        const failedProjectId = await createProjectWithGitWorktreeStateFixture(
+          failingRepositoryUrl,
+          'pending',
+        );
+        const failedResponse = await fetch(`${baseUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            agentId: 'opencode',
+            projectId: failedProjectId,
+            message: 'build the project',
+            developmentAction: 'build',
+          }),
+        });
+        expect(failedResponse.ok).toBe(true);
+        expect(worktreeInitializationPhases(await failedResponse.text()))
+          .toEqual(['started', 'failed']);
+
+        const switchingProjectId = await createProjectWithGitWorktreeStateFixture(
+          repositoryUrl,
+          'switching',
+        );
+        const switchingResponse = await fetch(`${baseUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            agentId: 'opencode',
+            projectId: switchingProjectId,
+            message: 'build the project',
+            developmentAction: 'build',
+          }),
+        });
+        expect(switchingResponse.ok).toBe(true);
+        expect(worktreeInitializationPhases(await switchingResponse.text())).toEqual([]);
+      },
+    );
   });
 
   it('keeps Claude stream runs alive while structured output is still flowing', async () => {

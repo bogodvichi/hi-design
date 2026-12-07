@@ -5208,6 +5208,8 @@ export async function startServer({
     resolveSharedProject,
     resolveSharedProjectOwner,
     resolveSharedProjectOwnerForStatus,
+    readFailedTeamProjectBinding: (projectId) =>
+      getWorkspaceProjectByProjectId(db, projectId) ?? null,
     isTeamProjectRevoked: (projectId) =>
       revokedTeamProjectMirrors.has(projectId),
     // Non-destructive revocation flag for a pulled team mirror: the pull gate
@@ -11616,16 +11618,42 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           && (chatMeta.defaultGitBranch.worktreeState === 'pending'
             || chatMeta.defaultGitBranch.worktreeState === 'switching')
         ) {
+          const shouldEmitInitializationDiagnostic =
+            chatMeta.defaultGitBranch.worktreeState === 'pending';
+          if (shouldEmitInitializationDiagnostic) {
+            design.runs.emit(run, 'diagnostic', {
+              type: 'project_git_worktree_initialization',
+              runId,
+              projectId,
+              phase: 'started',
+            });
+          }
           try {
             const activatedMetadata = await activateProjectGitWorktreeForRun(
               projectId,
               chatMeta,
             );
+            if (shouldEmitInitializationDiagnostic) {
+              design.runs.emit(run, 'diagnostic', {
+                type: 'project_git_worktree_initialization',
+                runId,
+                projectId,
+                phase: 'succeeded',
+              });
+            }
             if (activatedMetadata) {
               chatMeta = activatedMetadata;
               projectGitWorktreeInitializedForRun = true;
             }
           } catch (error) {
+            if (shouldEmitInitializationDiagnostic) {
+              design.runs.emit(run, 'diagnostic', {
+                type: 'project_git_worktree_initialization',
+                runId,
+                projectId,
+                phase: 'failed',
+              });
+            }
             console.error(
               `[project-git-worktree] activation failed for ${projectId}`,
               error,

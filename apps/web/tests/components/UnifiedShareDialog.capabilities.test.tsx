@@ -344,6 +344,57 @@ describe('UnifiedShareDialog capabilities', () => {
     });
   });
 
+  it('gates Vue sharing behind a compiled artifact', () => {
+    const onCompileArtifact = vi.fn();
+    renderDialog({
+      vueCompileRequired: true,
+      vueCompileState: 'uncompiled',
+      onCompileArtifact,
+    });
+
+    expect(screen.queryByRole('tab', { name: '社区' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '分享文件' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '分享链接' })).toBeNull();
+    expect(screen.getByText('先编译当前任务关联 Vue 工程，点击右下角的“编译成果物”以创建分享链接。')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '编译成果物' }));
+    expect(onCompileArtifact).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a compiling state for Vue artifacts', () => {
+    const onCompileArtifact = vi.fn();
+    renderDialog({
+      vueCompileRequired: true,
+      vueCompileState: 'building',
+      onCompileArtifact,
+    });
+
+    expect(screen.getByText('正在编译成果物…', { selector: 'p' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '正在编译成果物…' })).toBeDisabled();
+    expect(onCompileArtifact).not.toHaveBeenCalled();
+  });
+
+  it('offers Vue recompilation from the full link sharing view', async () => {
+    stubHdwFetch({ existingData: { token: 'existing-token' } });
+    const onCompileArtifact = vi.fn();
+    renderDialog({
+      canPublishToCommunity: true,
+      canShareFile: true,
+      vueCompileRequired: true,
+      vueCompileState: 'ready',
+      onCompileArtifact,
+    });
+
+    expect(screen.getByRole('tab', { name: '社区' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '分享文件' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '分享链接' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: '分享链接' }));
+
+    const recompileButton = await screen.findByRole('button', { name: '重新编译' });
+    fireEvent.click(recompileButton);
+    expect(onCompileArtifact).toHaveBeenCalledTimes(1);
+  });
+
   it('requests the runtime share base and prefers the full URL returned by HDW', async () => {
     const fullUrl = 'https://share.example.test/published/existing-token';
     const fetchMock = stubHdwFetch({

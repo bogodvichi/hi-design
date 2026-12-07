@@ -268,4 +268,54 @@ describe('reattachDaemonRun SSE reader reconnection', () => {
     ) as [string, RequestInit | undefined][];
     expect(eventCalls.length).toBe(1);
   });
+
+  it('forwards only valid Git worktree initialization diagnostics', async () => {
+    const reader = makeFiniteReader([
+      enc(sseEvent(1, 'diagnostic', {
+        type: 'project_git_worktree_initialization',
+        runId: 'test-run-worktree',
+        projectId: 'project-1',
+        phase: 'started',
+      })),
+      enc(sseEvent(2, 'diagnostic', {
+        type: 'project_git_worktree_initialization',
+        projectId: 'project-1',
+        phase: 'succeeded',
+      })),
+      enc(sseEvent(3, 'diagnostic', { type: 'unknown_diagnostic' })),
+      enc(sseEvent(4, 'diagnostic', {
+        type: 'project_git_worktree_initialization',
+        runId: 'test-run-worktree',
+        projectId: 'project-1',
+        phase: 'succeeded',
+      })),
+      enc(sseEvent(5, 'end', { status: 'succeeded', code: 0, artifactCount: 0 })),
+    ]);
+
+    globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+      const u = typeof url === 'string' ? url : url.toString();
+      if (u.includes('/events')) return streamResponse(reader);
+      return jsonResponse({}, 404);
+    }) as unknown as typeof globalThis.fetch;
+
+    const diagnostics: string[] = [];
+    const controller = new AbortController();
+
+    await reattachDaemonRun({
+      runId: 'test-run-worktree',
+      signal: controller.signal,
+      handlers: {
+        onDelta: () => {},
+        onDone: () => {},
+        onError: () => {},
+        onAgentEvent: () => {},
+        onProjectGitWorktreeInitialization: (diagnostic) => {
+          diagnostics.push(diagnostic.phase);
+        },
+      },
+      onRunStatus: () => {},
+    });
+
+    expect(diagnostics).toEqual(['started', 'succeeded']);
+  });
 });

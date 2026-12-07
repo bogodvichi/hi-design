@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TeamSpaceView } from '../../src/components/TeamSpaceView';
+import { FolderView, TeamSpaceView } from '../../src/components/TeamSpaceView';
 import { I18nProvider } from '../../src/i18n';
 import { useRoute } from '../../src/router';
 import type { CollabMemberRole, WorkspaceKind } from '@open-design/contracts';
@@ -25,7 +25,9 @@ let overviewReviewId: string | null;
 
 function RoutedTeamSpace() {
   const route = useRoute();
-  if (route.kind !== 'home' || route.view !== 'team-space') return null;
+  if (route.kind !== 'home') return null;
+  if (route.view === 'team-folder') return <FolderView teamId={route.teamId} folderId={route.folderId} />;
+  if (route.view !== 'team-space') return null;
   return <TeamSpaceView teamId={route.teamId} tab={route.tab} />;
 }
 
@@ -63,6 +65,9 @@ beforeEach(() => {
     }
     if (url === '/api/hdw/api/team/team-1') {
       return Response.json({ code: 0, data: { irdms_project_id: 'IRDMS-001' } });
+    }
+    if (url === '/api/hdw/api/folder/detail?folder_id=folder-1') {
+      return Response.json({ code: 0, data: { folder_id: 'folder-1', folder_name: 'Design folder' } });
     }
     if (url === '/api/hik/uedro/projectList') {
       return Response.json({ ok: true, data: { list: [
@@ -122,6 +127,21 @@ afterEach(() => {
 });
 
 describe('team space tab navigation', () => {
+  it('opens deliverables from the project root after returning from a folder', async () => {
+    window.history.replaceState(null, '', '/team/team-1/folder/folder-1');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+
+    expect(await screen.findByRole('heading', { name: 'Design folder' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'New task' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New folder' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Project overview' })).not.toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Design Team' }));
+    const deliverables = await screen.findByRole('tab', { name: 'Deliverables preview' });
+    await act(async () => { fireEvent.click(deliverables); });
+    expect(await screen.findByRole('button', { name: 'New reference' })).toBeInTheDocument();
+  });
+
   it('keeps library upload in the header, opens folder creation from its dialog and clears actions when switching tabs', async () => {
     window.history.replaceState(null, '', '/team/team-1/library');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);

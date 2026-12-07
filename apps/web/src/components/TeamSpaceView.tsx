@@ -35,10 +35,12 @@ import { ReviewAddModal } from './ReviewAddModal';
 import { WorkspaceLibraryPanel } from './WorkspaceLibraryPanel';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
 import {
+  currentWorkspaceAccountGeneration,
   invalidateWorkspaceDirectory,
   lastResolvedTeamProjects,
   notifyTeamProjectsChanged,
   notifyWorkspaceContextRefresh,
+  readVerifiedWorkspaceSelection,
   readWorkspaceDirectoryForCurrentGeneration,
   subscribeTeamProjectCatalog,
   workspaceContextFromDirectoryItem,
@@ -173,33 +175,42 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
     };
   }, [activeTab, loading]);
 
-  // Resolve the team name from the workspace directory by id. The directory
-  // is the same source the left rail tree uses, so the title always matches
-  // the selected node.
+  // Open from the server-verified selection while the directory catches up.
   useEffect(() => {
     if (!teamId) { setTeamName(null); setLoading(false); return; }
-    setLoading(true);
+    const verifiedContext = readVerifiedWorkspaceSelection(teamId);
+    const accountGeneration = currentWorkspaceAccountGeneration();
     let cancelled = false;
+    const isCurrent = () => !cancelled && accountGeneration === currentWorkspaceAccountGeneration();
+    setLoading(!verifiedContext);
+    if (verifiedContext) {
+      setTeamName(verifiedContext.workspaceName || verifiedContext.teamName || null);
+      setTeamWorkspaceContext(verifiedContext);
+    }
     void (async () => {
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
-        if (cancelled) return;
-       setWorkspaceDirectoryItems(body.items ?? []);
-       const match = body.items?.find((item) => item.workspaceId === teamId);
-       setTeamName(match?.workspaceName ?? null);
-       if (match) {
-         setTeamWorkspaceContext(workspaceContextFromDirectoryItem(match));
-       } else {
-         setTeamWorkspaceContext(null);
-       }
-       if (!match) {
+        if (!isCurrent()) return;
+        setWorkspaceDirectoryItems(body.items ?? []);
+        const match = body.items?.find((item) => item.workspaceId === teamId);
+        if (match) {
+          const directoryContext = workspaceContextFromDirectoryItem(match);
+          setTeamName(match.workspaceName);
+          setTeamWorkspaceContext((current) => (
+            verifiedContext && current?.workspaceMemberId === match.workspaceMemberId
+              && directoryContext.workspaceKind === 'irdms'
+              ? { ...directoryContext, irdmsProjectId: current.irdmsProjectId }
+              : directoryContext
+          ));
+        } else if (!verifiedContext) {
+          setTeamName(null);
+          setTeamWorkspaceContext(null);
           navigate({ kind: 'home', view: 'home' }, { replace: true });
-          return;
         }
       } catch {
         // Leave the fallback title in place.
       } finally {
-        if (!cancelled) setLoading(false);
+        if (isCurrent()) setLoading(false);
       }
     })();
    return () => { cancelled = true; };
@@ -482,7 +493,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
     void target.requestFullscreen().catch(() => setDeliverablesFullscreen(true));
   }
  const workspaceSubtitleKey =
-   teamWorkspaceContext?.workspaceKind === 'irdms' ? 'newTeam.tabIrdms' : 'newTeam.tabOther';
+   teamWorkspaceContext?.workspaceKind === 'irdms' ? 'newTeam.tabIrdms' : 'newTeam.tabNormal';
  const projectNumber = teamWorkspaceContext?.workspaceKind === 'irdms'
    ? teamWorkspaceContext.irdmsProjectId?.trim() ?? ''
    : '';
@@ -662,7 +673,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
               ? `${styles.deliverablesSurface} ${styles.deliverablesSurfaceFullscreen}`
               : styles.deliverablesSurface}
           >
-            {deliverablesFullscreen ? <PreviewHeader title={title} showAvatar={false}>
+            {deliverablesFullscreen ? <PreviewHeader title={title}>
               <div ref={setFullscreenCommentActionsEl} />
               {overviewReviewAction}
               {teamId && active ? <WorkspaceOverviewShare workspaceId={teamId} workspaceName={title}
@@ -730,7 +741,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
             open={projectMutationMode != null}
             mode={projectMutationMode ?? 'change'}
             workspaceId={teamId}
-            currentName={title}
+            currentName={teamName ?? undefined}
             operatorMemberId={operator?.memberId}
             stacked
             onClose={() => setProjectMutationMode(null)}
@@ -2186,10 +2197,6 @@ export function FolderView({ teamId, folderId, onCreateTask, designSystems = [],
           <h1 id="folder-view-title" className={styles.title} title={title}>{title}</h1>
       </div>
     <div className={styles.headerActions}>
-       {teamId ? <button type="button" className={styles.outlineBtn} onClick={() => navigate({ kind: 'home', view: 'team-space', teamId, tab: 'deliverables' })}>
-         <Icon name="layers-filled" size={16} aria-hidden />
-         <span>{t('workspaceOverview.title')}</span>
-       </button> : null}
        {canCreateProjects ? (
           <button
             type="button"

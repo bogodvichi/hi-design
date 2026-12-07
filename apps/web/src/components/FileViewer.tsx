@@ -15,7 +15,7 @@ import toolbarStyles from './FileViewerToolbar.module.css';
 import { FileViewerActionBar, FileViewerActionsActiveContext } from './FileViewerActionBar';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
 import presentHeaderStyles from './FileViewerPresentHeader.module.css';
-import { PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
+import { PreviewHeader, PreviewHeaderButton, PreviewHeaderDivider } from './PreviewHeader';
 import { PreviewPageSidebar } from './PreviewPageSidebar';
 import { FileViewerZoomControls } from './FileViewerZoomControls';
 import type { ActionMenuEntry } from '@open-design/components';
@@ -31,7 +31,7 @@ import {
   commentSendSucceeded,
   type CommentSendResult,
 } from './comment-send-result';
-import { applyProjectFileTextEdits, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
+import { applyProjectFileTextEdits, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
 import { PREVIEW_URL_GUARD_MAX_HTML_BYTES } from '@open-design/contracts/runtime/preview-guards';
 import {
@@ -71,6 +71,7 @@ import {
 } from './markdown-scroll-sync';
 import { useT, useI18n } from '../i18n';
 import { useDismissOnOutsideInteraction } from '../hooks/useDismissOnOutsideInteraction';
+import { useVueShareCompileGate } from '../hooks/useVueShareCompileGate';
 import {
   currentWorkspaceAccountGeneration,
   notifyTeamProjectsChanged,
@@ -171,7 +172,7 @@ import { resolvePoweredPreviewUrl } from '../runtime/powered-preview';
 import { useApplicationPreview } from '../runtime/use-application-preview';
 import { canUseScopedModulePreview } from '../runtime/preview-module-preloads';
 import { parseRoute } from '../router';
-import { artifactPreviewHref, liveArtifactBrowserPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
+import { artifactPreviewHref, artifactPreviewNewTabMode, liveArtifactBrowserPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
 import { TaskPreviewTabContext } from './TaskPreviewTabContext';
 import { saveTemplate } from '../state/projects';
 import type {
@@ -1614,6 +1615,7 @@ interface OverviewCommentControls {
 interface Props {
   projectId: string;
   projectKind: TrackingProjectKind;
+  projectFramework?: 'vue' | 'other' | null;
   file: ProjectFile;
   liveHtml?: string;
   previewProjectFiles?: readonly ProjectFile[];
@@ -1646,12 +1648,17 @@ interface Props {
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
   presentation?: WorkspacePresentation;
   previewConversationId?: string | null;
+  onDevelopmentPrompt?: (
+    prompt: string,
+    action: DevelopmentAction,
+  ) => Promise<unknown> | unknown;
+  onDevelopmentError?: (message: string) => void;
   commentActivationRequest?: PreviewCommentActivationRequest | null;
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
   overviewComments?: OverviewCommentControls;
-  externalCommentToolbar?: { actionsTarget: HTMLElement | null };
+  externalCommentToolbar?: { actionsTarget: HTMLElement | null; showShare?: boolean };
   // Bumped nonce asking this viewer to open its Share/Export menu (chat-side
   // "Share" next-step action). Only HTML artifacts expose a Share menu.
   shareRequest?: { nonce: number } | null;
@@ -1701,6 +1708,7 @@ function FileViewerLoading() {
 function FileViewerContent({
   projectId,
   projectKind,
+  projectFramework,
   file,
   liveHtml,
   previewProjectFiles,
@@ -1724,6 +1732,8 @@ function FileViewerContent({
   onOpenFileReplacing,
   presentation,
   previewConversationId,
+  onDevelopmentPrompt,
+  onDevelopmentError,
   commentActivationRequest,
   onCommentActivationConsumed,
   commentPortalId,
@@ -1802,6 +1812,7 @@ function FileViewerContent({
       <HtmlViewer
         projectId={projectId}
         projectKind={projectKind}
+        projectFramework={projectFramework}
         file={file}
         liveHtml={liveHtml}
         previewProjectFiles={previewProjectFiles}
@@ -1825,6 +1836,8 @@ function FileViewerContent({
         onOpenFileReplacing={onOpenFileReplacing}
         presentation={presentation}
         previewConversationId={previewConversationId}
+        onDevelopmentPrompt={onDevelopmentPrompt}
+        onDevelopmentError={onDevelopmentError}
         commentActivationRequest={commentActivationRequest}
         onCommentActivationConsumed={onCommentActivationConsumed}
         commentPortalId={commentPortalId}
@@ -7594,6 +7607,7 @@ const PageEditPilot = lazy(async () => ({ default: (await import('../page-edit-p
 function HtmlViewer({
   projectId,
   projectKind,
+  projectFramework,
   file,
   liveHtml,
   previewProjectFiles,
@@ -7617,6 +7631,8 @@ function HtmlViewer({
   onOpenFileReplacing,
   presentation,
   previewConversationId,
+  onDevelopmentPrompt,
+  onDevelopmentError,
   commentActivationRequest,
   onCommentActivationConsumed,
   commentPortalId,
@@ -7641,6 +7657,7 @@ function HtmlViewer({
 }: {
   projectId: string;
   projectKind: TrackingProjectKind;
+  projectFramework?: 'vue' | 'other' | null;
   file: ProjectFile;
   liveHtml?: string;
   previewProjectFiles?: readonly ProjectFile[];
@@ -7664,12 +7681,17 @@ function HtmlViewer({
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
   presentation?: WorkspacePresentation;
   previewConversationId?: string | null;
+  onDevelopmentPrompt?: (
+    prompt: string,
+    action: DevelopmentAction,
+  ) => Promise<unknown> | unknown;
+  onDevelopmentError?: (message: string) => void;
   commentActivationRequest?: PreviewCommentActivationRequest | null;
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
   overviewComments?: OverviewCommentControls;
-  externalCommentToolbar?: { actionsTarget: HTMLElement | null };
+  externalCommentToolbar?: { actionsTarget: HTMLElement | null; showShare?: boolean };
   shareRequest?: { nonce: number } | null;
   downloadRequest?: { nonce: number } | null;
   slideNavRequest?: { slideIndex: number; nonce: number } | null;
@@ -8147,6 +8169,20 @@ function HtmlViewer({
  const [deployMenuOpen, setDeployMenuOpen] = useState(false);
  const [unifiedActionTab, setUnifiedActionTab] = useState<'share' | 'export'>('share');
   const [unifiedShareOpen, setUnifiedShareOpen] = useState(false);
+  const isVueProject = projectFramework === 'vue';
+  const {
+    state: vueShareCompileState,
+    compileArtifact: compileVueArtifactForShare,
+  } = useVueShareCompileGate({
+    open: unifiedShareOpen,
+    enabled: isVueProject,
+    projectId,
+    conversationId: previewConversationId,
+    workspaceContext,
+    compileDisabled: streaming,
+    onDevelopmentPrompt,
+    onDevelopmentError,
+  });
 // 评审下拉与历史评审 Modal。下拉与「分享」「导出」共用 chrome-actions；
 const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
 const [downloadMenuOpenForPixso, setDownloadMenuOpenForPixso] = useState(false);
@@ -14588,6 +14624,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       conversationId,
       workspaceId: workspaceContext?.workspaceId,
       title: projectName,
+      openMode: artifactPreviewNewTabMode,
     });
     const opened = await openArtifactPreview(href).catch(() => false);
     if (!opened) {
@@ -16539,6 +16576,14 @@ async function openReviewListModal() {
     </section>
   ) : null;
 
+  const previewShareButton = (
+    <PreviewHeaderButton
+      icon="share"
+      label={t('common.share')}
+      disabled={!rawCanShare || !canOpenShareDialog}
+      onClick={() => setUnifiedShareOpen(true)}
+    />
+  );
   const commentActionsTarget = externalCommentToolbar?.actionsTarget ?? overviewComments?.actionsTarget;
   return (
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
@@ -16551,6 +16596,10 @@ async function openReviewListModal() {
           count={commentButtonCount} active={commentPanelOpen}
           aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
           onClick={event => toggleCommentMode(event.currentTarget)} />,
+        commentActionsTarget,
+      )}
+      {workspaceActive && externalCommentToolbar?.showShare && commentActionsTarget && createPortal(
+        previewShareButton,
         commentActionsTarget,
       )}
       {!overviewComments && !externalCommentToolbar && <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
@@ -17336,7 +17385,6 @@ async function openReviewListModal() {
           <PreviewHeader
             title={projectName || file.name}
             className={presentHeaderStyles.overlay}
-            showAvatar={!projectResourceReadBlocked}
             navigation={presentNavigationExpanded !== null ? (
                 <PreviewHeaderButton
                   aria-expanded={presentNavigationExpanded}
@@ -17362,12 +17410,8 @@ async function openReviewListModal() {
                 title={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
                 onClick={(event) => toggleCommentMode(event.currentTarget)}
               />
-              <PreviewHeaderButton
-                icon="share"
-                disabled={!rawCanShare || !canOpenShareDialog}
-                label={t('common.share')}
-                onClick={() => setUnifiedShareOpen(true)}
-              />
+              {previewShareButton}
+              <PreviewHeaderDivider />
               <PreviewHeaderButton
                 icon="minimize"
                 data-testid="present-exit"
@@ -17735,6 +17779,15 @@ async function openReviewListModal() {
         canGenerateLink={canGenerateProjectLink}
         canRevokeLink={collab.isOwner && !viewerOnly}
         publishBeforeGenerate={!viewerOnly}
+        vueCompileRequired={isVueProject}
+        vueCompileState={vueShareCompileState}
+        vueCompileDisabled={
+          !isVueProject
+          || !previewConversationId
+          || !onDevelopmentPrompt
+          || streaming
+        }
+        onCompileArtifact={compileVueArtifactForShare}
         onClose={() => setUnifiedShareOpen(false)}
       />
     ) : null}

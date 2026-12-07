@@ -19,10 +19,6 @@ import styles from './FirstArtifactHint.module.css';
 // refresh or streaming blip unmounting and remounting this component) can't
 // silently burn the hint before anyone reads it. Remounts before dismissal
 // simply show it again, which matches the spec: visible until closed or used.
-// Kept deliberately small and non-modal so it never stacks as a second guide
-// against the post-turn NextStepActions card (spec §8.5: one main guide at a
-// time) — it sits in the preview corner while NextStepActions lives in the
-// chat.
 export function FirstArtifactHint() {
   const t = useT();
   const analytics = useAnalytics();

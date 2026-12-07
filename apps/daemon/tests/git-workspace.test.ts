@@ -250,6 +250,52 @@ describe('prepareProjectGitWorktree', () => {
     expect(await git(['status', '--porcelain'], worktreeRoot)).toBe('');
   });
 
+  it('activates a deferred worktree around files an earlier run left behind', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/pending');
+    const projectId = 'git-workspace-pending-existing-files';
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    // A plain chat run creates the task root without Git intent, so the
+    // agent may already have written deliverables before the first Git run.
+    await mkdir(path.join(worktreeRoot, 'nevms-preview', 'assets'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'nevms-preview', 'index.html'), '<h1>preview</h1>\n', 'utf8');
+    await writeFile(path.join(worktreeRoot, 'nevms-preview', 'assets', 'app.css'), 'body{}\n', 'utf8');
+    await writeFile(path.join(worktreeRoot, 'preview-server.py'), 'print("preview")\n', 'utf8');
+    await writeFile(path.join(worktreeRoot, 'preview.config.json'), '{"port": 4173}\n', 'utf8');
+
+    const activeMetadata = await activateProjectGitWorktreeSelection({
+      metadata: pendingMetadata('feature/pending', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+
+    expect(activeMetadata.defaultGitBranch?.worktreeState).toBe('active');
+    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect(await currentBranch(worktreeRoot)).toBe('HEAD');
+    expect(await git(['rev-parse', 'HEAD'], worktreeRoot))
+      .toBe(await git(['rev-parse', 'refs/heads/feature/pending'], seedDir));
+    expect(await readFile(path.join(worktreeRoot, 'nevms-preview', 'index.html'), 'utf8'))
+      .toBe('<h1>preview</h1>\n');
+    expect(await readFile(path.join(worktreeRoot, 'nevms-preview', 'assets', 'app.css'), 'utf8'))
+      .toBe('body{}\n');
+    expect(await readFile(path.join(worktreeRoot, 'preview-server.py'), 'utf8'))
+      .toBe('print("preview")\n');
+    expect(await readFile(path.join(worktreeRoot, 'preview.config.json'), 'utf8'))
+      .toBe('{"port": 4173}\n');
+    // The earlier output survives as untracked content in the new worktree.
+    const status = await git(['status', '--porcelain', '--untracked-files=normal'], worktreeRoot);
+    expect(status.split('\n').sort()).toEqual([
+      '?? nevms-preview/',
+      '?? preview-server.py',
+      '?? preview.config.json',
+    ]);
+    expect((await readdir(path.dirname(worktreeRoot))).sort()).toEqual([projectId]);
+  });
+
   it('refreshes the shared context checkout when pulling the selected branch', { timeout: 120_000 }, async () => {
     const dataDir = await makeDataRoot();
     const projectsRoot = path.join(dataDir, 'projects');

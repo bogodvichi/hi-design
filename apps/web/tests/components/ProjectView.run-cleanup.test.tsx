@@ -224,13 +224,6 @@ async function waitForReadyChatPaneProps() {
     expect(chatPaneSpy.mock.calls.at(-1)?.[0]?.sendDisabled).toBe(false);
   });
   return chatPaneSpy.mock.calls.at(-1)?.[0] as {
-    onBrandBrowserAssistConfirm?: (card: {
-      brandId: string;
-      browserTabId?: string;
-      reason?: string;
-      url?: string;
-    }) => Promise<{ ok: boolean; action?: string; message?: string } | void> | { ok: boolean; action?: string; message?: string } | void;
-    onContinueBrandExtraction?: () => void;
     onSend?: (prompt: string, attachments: unknown[], comments: unknown[]) => Promise<void>;
     initialDraft?: string;
   };
@@ -1039,85 +1032,6 @@ describe('ProjectView daemon cleanup', () => {
     } finally {
       window.sessionStorage.removeItem('od:auto-send-first:project-2');
     }
-  });
-
-
-
-  it('opens browser assist without adding a global download-guide toast', async () => {
-    listConversations.mockResolvedValue([{ id: 'conv-brand', title: 'Conversation' }]);
-    listMessages.mockResolvedValue([]);
-    fetchPreviewComments.mockResolvedValue([]);
-    loadTabs.mockResolvedValue({ tabs: [], activeTabId: null });
-    fetchProjectFiles.mockResolvedValue([]);
-    fetchLiveArtifacts.mockResolvedValue([]);
-    fetchSkill.mockResolvedValue(null);
-    fetchDesignSystem.mockResolvedValue(null);
-    getTemplate.mockResolvedValue(null);
-    listActiveChatRuns.mockResolvedValue([]);
-    streamViaDaemon.mockResolvedValue(undefined);
-
-    chatPaneSpy.mockClear();
-    fileWorkspaceSpy.mockClear();
-
-    render(
-      <ProjectView
-        project={{
-          id: 'brand-project',
-          name: 'Refly Design System',
-          skillId: null,
-          designSystemId: null,
-          metadata: {
-            kind: 'brand',
-            importedFrom: 'brand-extraction',
-            brandId: 'refly-ai',
-            brandSourceUrl: 'https://refly.ai/',
-          },
-          createdAt: 1,
-          updatedAt: 1,
-        } as never}
-        routeFileName={null}
-        config={{ mode: 'daemon', agentId: 'agent-1', notifications: undefined, agentModels: {} } as never}
-        agents={[{ id: 'agent-1', name: 'OpenCode', models: [] } as never]}
-        skills={[]}
-        designTemplates={[]}
-        designSystems={[]}
-        daemonLive
-        onModeChange={() => {}}
-        onAgentChange={() => {}}
-        onAgentModelChange={() => {}}
-        onRefreshAgents={() => {}}
-        onOpenSettings={() => {}}
-        onBack={() => {}}
-        onClearPendingPrompt={() => {}}
-        onTouchProject={() => {}}
-        onProjectChange={() => {}}
-        onProjectsRefresh={() => {}}
-      />,
-    );
-
-    const chatProps = await waitForReadyChatPaneProps();
-    expect(chatProps.onBrandBrowserAssistConfirm).toBeTypeOf('function');
-
-    let result: { ok: boolean; action?: string; message?: string } | void = undefined;
-    await act(async () => {
-      result = await chatProps.onBrandBrowserAssistConfirm?.({
-        brandId: 'refly-ai',
-        browserTabId: 'brand-browser-tab',
-        reason: 'Cloudflare',
-        url: 'https://refly.ai/',
-      });
-    });
-
-    expect(result).toMatchObject({ ok: true, action: 'opened' });
-    await waitFor(() => {
-      expect(fileWorkspaceSpy.mock.calls.at(-1)?.[0]?.browserOpenRequest).toMatchObject({
-        tabId: 'brand-browser-tab',
-        url: 'https://refly.ai/',
-        attentionAction: 'download-page',
-      });
-    });
-
-    expect(document.querySelector('.project-actions-toast-anchor .od-toast')).toBeNull();
   });
 
 

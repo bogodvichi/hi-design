@@ -402,7 +402,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
                 else delete label.dataset.tooltip;
               }}>{node.label}</span>}
             renderIcon={node => { const item = items.find(candidate => candidate.id === node.id)!; return <Icon name={item.kind === 'folder' ? 'folder' : 'file'} size={16} />; }}
-            renderActions={node => { const item = items.find(candidate => candidate.id === node.id)!; return <>{status(item)}<Button variant="ghost" size="icon" className={styles.more} aria-haspopup="menu" aria-expanded={menu?.item.id === item.id} aria-label={t('workspaceOverview.more', { name: item.name })} onClick={event => openMenu(item, event.currentTarget)}><Icon name="more-horizontal" size={16} /></Button></>; }} />
+            renderActions={node => { const item = items.find(candidate => candidate.id === node.id)!; return <>{status(item)}<Button variant="ghost" size="icon" className={`${styles.more} od-tooltip`} data-tooltip={t('nextStep.more')} data-tooltip-placement="bottom" aria-haspopup="menu" aria-expanded={menu?.item.id === item.id} aria-label={t('workspaceOverview.more', { name: item.name })} onClick={event => openMenu(item, event.currentTarget)}><Icon name="more-horizontal" size={16} /></Button></>; }} />
           {filtered.length === 0 && <p className={styles.noResults}>{t(items.length === 0 ? 'workspaceOverview.directoryEmpty' : 'workspaceOverview.directoryNoMatches')}</p>}
         </div>
         {editing?.error && <p id="overview-rename-error" className={styles.error} role="alert">{editing.error}</p>}

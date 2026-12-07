@@ -40,13 +40,16 @@ export function ComposerSurfaceOutside({ className, ...props }: SurfacePartProps
   );
 }
 
-export function ComposerSurfaceInput({ className, ...props }: SurfacePartProps) {
+export function ComposerSurfaceInput({ className, children, ...props }: SurfacePartProps) {
   return (
     <div
       {...props}
       className={classes('home-hero__input-card', styles.input, className)}
       data-composer-surface-part="input"
-    />
+    >
+      {children}
+      <span className={styles.focusBeam} aria-hidden="true" />
+    </div>
   );
 }
 

@@ -1018,9 +1018,10 @@ export const zhCN: Dict = {
   "newTeam.close": "关闭",
   "newTeam.tabsLabel": "项目类型",
   "newTeam.tabIrdms": "IRDMS项目",
-  "newTeam.tabOther": "其他项目",
+  "newTeam.tabNormal": "普通项目",
   "newTeam.irdmsProjectNameLabel": "项目名称",
   "newTeam.irdmsProjectNamePlaceholder": "搜索IRDMS项目",
+  "newTeam.irdmsLinked": "已关联",
   "newTeam.irdmsLoading": "正在加载IRDMS项目…",
   "newTeam.irdmsLoadFailed": "IRDMS项目加载失败，请重试。",
   "newTeam.irdmsMembersHint": "可继续添加成员，所有成员都可移除。",
@@ -1028,7 +1029,7 @@ export const zhCN: Dict = {
   "newTeam.irdmsMembersLoadFailed": "IRDMS项目成员加载失败，请重试。",
   "newTeam.memberDuplicate": "该成员已添加。",
   "newTeam.irdmsEmptyPrefix": "无对应irdms项目，",
-  "newTeam.irdmsEmptyAction": "创建为其他项目",
+  "newTeam.irdmsEmptyAction": "创建为普通项目",
   "newTeam.clearInput": "清除输入",
   "newTeam.clearSelection": "清除已选项目",
   "newTeam.nameLabel": "项目名称",
@@ -1829,10 +1830,6 @@ export const zhCN: Dict = {
   "designSystemPicker.previewFrameTitle": "{title} 预览",
   "designSystemPicker.fullscreenFrameTitle": "{title} 全屏预览",
   "recentProjects.title": "最近任务",
-  "recentProjects.loadUnavailable": "暂时无法加载任务列表",
-  "recentProjects.retryLoad": "重试加载任务",
-  "recentProjects.updateUnavailable": "暂时无法更新任务列表",
-  "recentProjects.retryUpdate": "重试更新任务",
   "recentProjects.viewAll": "查看全部",
   "recentProjects.empty": "还没有任务 — 输入 Prompt 即可开始。",
   "recentProjects.ownerAll": "所有",
@@ -3055,6 +3052,8 @@ export const zhCN: Dict = {
   "chat.newConversationsTitle": "新建对话",
   "chat.conversationsHeading": "对话",
   "chat.new": "新建",
+  "chat.projectSyncFailed": "未同步到项目，请重试",
+  "chat.projectSyncRetry": "重试",
   "chat.emptyConversations": "还没有对话。",
   "chat.searchConversations": "搜索对话",
   "chat.clearConversationSearch": "清空搜索",
@@ -3482,175 +3481,6 @@ export const zhCN: Dict = {
   "browserUse.action.terminal_run_background.output":
     "后台任务 id 和最近输出。",
   "browserUse.action.terminal_read.output": "共享终端最近输出。",
-  "chat.designToolbox.title": "设计百宝箱",
-  "chat.designToolbox.tooltip": "设计百宝箱",
-  "chat.designToolbox.aria": "打开设计百宝箱",
-  "chat.designToolbox.searchPlaceholder":
-    "搜索 skills / MCP / plugins / connectors / design files…",
-  "chat.designToolbox.searchAria": "搜索设计百宝箱资源",
-  "chat.designToolbox.followupSection": "后续动作",
-  "chat.designToolbox.resourcesSection": "全局资源",
-  "chat.designToolbox.selected": "已选",
-  "chat.designToolbox.noResources": "没有找到“{query}”相关资源。",
-  "chat.designToolbox.badge.video": "视频",
-  "chat.designToolbox.badge.image": "图像",
-  "chat.designToolbox.badge.motion": "动效",
-  "chat.designToolbox.badge.polish": "润色",
-  "chat.designToolbox.action.auto-match.title": "智能匹配下一步",
-  "chat.designToolbox.action.auto-match.badge": "匹配",
-  "chat.designToolbox.action.auto-match.description":
-    "先定义好看标准，再全局匹配 skills / MCP / plugins / connectors / files。",
-  "chat.designToolbox.action.asset-search.title": "找图 / 找参考图",
-  "chat.designToolbox.action.asset-search.badge": "素材",
-  "chat.designToolbox.action.asset-search.description":
-    "为当前设计搜索可用图片、参考截图、moodboard 和素材来源候选。",
-  "chat.designToolbox.action.icon-workflow.title": "找 icon / 替换 icon",
-  "chat.designToolbox.action.icon-workflow.badge": "图标",
-  "chat.designToolbox.action.icon-workflow.description":
-    "查找、生成或替换图标、SVG、Lucide icon 和视觉符号，并保持风格一致。",
-  "chat.designToolbox.action.image-replace.title": "替换页面图片",
-  "chat.designToolbox.action.image-replace.badge": "换图",
-  "chat.designToolbox.action.image-replace.description":
-    "审查当前配图，把薄弱的 hero、分区、背景或卡片图片替换成更合适的素材。",
-  "chat.designToolbox.action.reference-extract.title": "参考图获取 / 风格提取",
-  "chat.designToolbox.action.reference-extract.badge": "参考",
-  "chat.designToolbox.action.reference-extract.description":
-    "分析参考截图或网站，提取配色、字体、布局姿态、动效和素材方向。",
-  "chat.designToolbox.action.motion.title": "加动画 / 动效",
-  "chat.designToolbox.action.motion.badge": "动画",
-  "chat.designToolbox.action.motion.description":
-    "给当前 HTML 或页面元素加入入场、滚动、状态切换和微交互。",
-  "chat.designToolbox.action.motion-polish.title": "动效润色",
-  "chat.designToolbox.action.motion-polish.badge": "节奏",
-  "chat.designToolbox.action.motion-polish.description":
-    "检查现有动效的节奏、缓动、性能和 reduced-motion 兜底。",
-  "chat.designToolbox.action.transition-motion.title": "设计过场动画",
-  "chat.designToolbox.action.transition-motion.badge": "过场",
-  "chat.designToolbox.action.transition-motion.description":
-    "设计页面、场景、加载和状态切换过场，并补上克制节奏和 reduced-motion 兜底。",
-  "chat.designToolbox.action.threejs-scene.title": "3D / Three.js 场景",
-  "chat.designToolbox.action.threejs-scene.badge": "3D",
-  "chat.designToolbox.action.threejs-scene.description":
-    "加入或规划 Three.js、Spline、Vanta、粒子、WebGL、地图或 deck.gl 风格交互视觉。",
-  "chat.designToolbox.action.anti-ai-polish.title": "反 AI 味美化",
-  "chat.designToolbox.action.anti-ai-polish.badge": "去味",
-  "chat.designToolbox.action.anti-ai-polish.description":
-    "移除模板感、AI 紫蓝渐变、廉价卡片堆叠和空泛 copy。",
-  "chat.designToolbox.action.visual-polish.title": "设计润色 / 可交付",
-  "chat.designToolbox.action.visual-polish.badge": "润色",
-  "chat.designToolbox.action.visual-polish.description":
-    "审一次视觉层级、排版、间距、响应式、可访问性和交付状态。",
-  "chat.designToolbox.action.image-gen.title": "生图 / 视觉参考",
-  "chat.designToolbox.action.image-gen.badge": "生图",
-  "chat.designToolbox.action.image-gen.description":
-    "为当前页面生成分区视觉参考、素材、图标、社媒图或 moodboard。",
-  "chat.designToolbox.action.chart-gen.title": "图表 / 图解生成",
-  "chat.designToolbox.action.chart-gen.badge": "图表",
-  "chat.designToolbox.action.chart-gen.description":
-    "生成 ECharts、React Flow、图解、数据看板、关系图或数据可视化素材。",
-  "chat.designToolbox.action.logo-gen.title": "logo / 品牌标识生成",
-  "chat.designToolbox.action.logo-gen.badge": "Logo",
-  "chat.designToolbox.action.logo-gen.description":
-    "为当前品牌创建 logo 路线、字标、组合标、符号和身份系统生成 prompt。",
-  "chat.designToolbox.action.plan-outline.title": "基于想法生成 PPT 大纲",
-  "chat.designToolbox.action.plan-outline.badge": "规划",
-  "chat.designToolbox.action.plan-outline.description":
-    "先把粗略想法变成可编辑的 Markdown PPT 大纲，再创建幻灯片。",
-  "chat.designToolbox.action.video-gen.title": "生视频 / 动画脚本",
-  "chat.designToolbox.action.video-gen.badge": "视频",
-  "chat.designToolbox.action.video-gen.description":
-    "把设计转成短视频、Remotion / Hyperframes 分镜或可生成视频的 prompt。",
-  "chat.designToolbox.kind.skill": "技能",
-  "chat.designToolbox.kind.plugin": "插件",
-  "chat.designToolbox.kind.mcp": "MCP",
-  "chat.designToolbox.kind.mcpTemplate": "MCP 模板",
-  "chat.designToolbox.kind.connector": "连接器",
-  "chat.designToolbox.kind.designFile": "设计文件",
-  "chat.designToolbox.context.browser": "浏览器",
-  "chat.designToolbox.context.designFiles": "设计文件",
-  "chat.designToolbox.context.designSystem": "设计体系",
-  "chat.designToolbox.context.folder": "文件夹",
-  "chat.designToolbox.context.terminal": "终端",
-  "chat.designToolbox.context.sideChat": "侧边对话",
-  "chat.designToolbox.context.liveArtifact": "实时看板",
-  "chat.designToolbox.context.file": "文件",
-  "chat.designToolbox.prompt.contextGeneric":
-    "当前目标：当前打开的 HTML / 设计文件 / 网页元素。",
-  "chat.designToolbox.prompt.contextSpecific": "当前目标：{kind} · {label}。",
-  "chat.designToolbox.prompt.preserveDraft":
-    "保留我输入框里已有的意图：{draft}",
-  "chat.designToolbox.prompt.selectedSkill":
-    "已选 skill：{skill}。请把它作为本轮主要工作流。",
-  "chat.designToolbox.prompt.noSkill":
-    "如果没有匹配到具体 skill，请先从当前可用 skills / MCP / plugins / connectors / design files 中选择最合适的组合。",
-  "chat.designToolbox.prompt.autoMatchIntro":
-    "请作为 Creative Director 总调度完成一套设计流程：",
-  "chat.designToolbox.prompt.autoMatchStep1":
-    "1. 先帮我定义“什么是好看的设计”：受众、业务目标、品牌气质、风格参考、信息密度、色彩/字体/动效/素材标准，以及不能出现的 AI 味/模板感。",
-  "chat.designToolbox.prompt.autoMatchStep2":
-    "2. 搜索并匹配上面的全量资源索引，不要只看设计百宝箱推荐项；需要时组合 skills、MCP、plugins、connectors 和 design files。",
-  "chat.designToolbox.prompt.autoMatchStep3":
-    "3. 如果目标或审美标准还不够清楚，用结构化 question-form 引导我选择，给出推荐默认项，并确保每个有限选项问题都有可编辑的自定义填写入口；如果已经足够清楚，直接执行下一步。",
-  "chat.designToolbox.prompt.autoMatchStep4":
-    "4. 按“诊断 -> 风格方向 -> 资源选择 -> 具体改动/生成 -> 验证”的顺序走完全程。每一步说明为什么选这些资源，以及下一步需要我确认什么。",
-  "chat.designToolbox.prompt.assetSearch":
-    "为当前设计寻找最合适的图片/参考素材。搜索现有文件、connectors、MCP、浏览器截图和生成工具，给出具体候选、使用方式、必要的授权/来源提醒；如果没有可用素材，给出可执行的生图 prompt。",
-  "chat.designToolbox.prompt.iconWorkflow":
-    "优化当前设计的 icon 系统：找出缺失图标，替换薄弱图标，保持描边/填充/圆角/线宽一致；优先使用现有图标库，库里没有合适图标时再生成 SVG/icon prompt。",
-  "chat.designToolbox.prompt.imageReplace":
-    "审查当前设计里的每个图片位，找出占位感或质量弱的配图，然后替换或指定更好的 hero、分区、背景、卡片和社媒图。保持布局不乱，并给出明确文件/prompt/来源选择。",
-  "chat.designToolbox.prompt.referenceExtract":
-    "把当前参考图/参考网站/design file 当作视觉输入，提取配色、字号阶梯、布局节奏、组件姿态、动效线索和素材风格，再应用到当前设计；不要逐字复制受保护的品牌资产。",
-  "chat.designToolbox.prompt.motion":
-    "请基于当前 HTML / 页面元素加入高质量动效：入场、滚动、状态切换、过场、Rive/Lottie 风格图标动效或 GSAP/Motion 微交互任选最有效的 1-2 处。保持克制，优先 transform / opacity，并加 prefers-reduced-motion 兜底。",
-  "chat.designToolbox.prompt.planOutline":
-    "基于这个想法创建或更新一份 Markdown PPT/Deck 规划文档。暂时不要生成最终 PPT。请包含逐页标题、页面目标、内容要点、视觉方向、所需数据/素材和开放问题。把它保存为 Design Files 里的 `.md` 文件，并告诉我需要 review 哪个文件。",
-  "chat.designToolbox.prompt.motionPolish":
-    "请审查并润色现有动效的节奏、缓动、性能和可访问性。修掉突兀、廉价或影响阅读的动画；必要时改成更细腻的时间线。",
-  "chat.designToolbox.prompt.transitionMotion":
-    "为当前设计规划高质量过场动画：页面/场景切换、加载承接、状态变化和分区衔接。需要时使用 GSAP/Motion/CSS，保持性能和克制节奏，并提供 reduced-motion 行为。",
-  "chat.designToolbox.prompt.threejsScene":
-    "为当前设计规划或实现一个聚焦的 Three.js/WebGL 视觉。可考虑 Three.js、Spline 风格场景、Vanta 背景、粒子系统、Mapbox/deck.gl 数据层或浏览器 Portal 效果，但必须有用并验证可渲染。",
-  "chat.designToolbox.prompt.antiAiPolish":
-    "请做一次反 AI 味美化：移除模板化布局、廉价渐变/光晕、无意义卡片堆叠和空泛文案；保持信息不丢失，直接改到更像真实设计师交付。",
-  "chat.designToolbox.prompt.visualPolish":
-    "请把这个设计打磨到可交付：检查视觉层级、排版、间距、响应式、按钮状态、空/加载/错误状态和可访问性，并直接完成最重要的修正。",
-  "chat.designToolbox.prompt.imageGen":
-    "请为当前设计生成下一步视觉资产方案：可以是分区参考图、hero 素材、插画、icon、社媒图或 moodboard。先判断最缺哪类图，再给可执行的生成 prompt / 文件计划。",
-  "chat.designToolbox.prompt.chartGen":
-    "为当前设计生成最合适的图表、图解或数据可视化。根据数据和用户目标，在 ECharts、React Flow、SVG/CSS 图解、雷达图、关系图、看板或 deck.gl/地图可视化之间选择。",
-  "chat.designToolbox.prompt.logoGen":
-    "为当前品牌创建 logo 和身份方向。输出多条字标、符号、组合标、配色、使用规则和生成 prompt 路线；确保结果原创，并能落到当前 artifact 里。",
-  "chat.designToolbox.prompt.videoGen":
-    "请把当前设计转成视频方向：生成短视频分镜、Hyperframes / Remotion 帧结构或 Sora/fal 可用 prompt。优先让现有 HTML / 页面内容自然变成镜头。",
-  "chat.designToolbox.prompt.useSkill": "使用 {skill} 处理当前设计。",
-  "chat.designToolbox.prompt.skillInstruction":
-    "请先判断最合适的加工目标，再直接完成一轮具体改动；如果它依赖外部素材或 API，请给出可运行的替代方案或明确需要我补充什么。",
-  "chat.designToolbox.prompt.selectedResource":
-    "已选资源：{kind} · {title}（{id}）。",
-  "chat.designToolbox.prompt.resourceDescription": "资源说明：{description}",
-  "chat.designToolbox.prompt.pluginResource":
-    "请把这个 plugin 当作当前设计流程的主要上下文。如果它暴露输入项或 GenUI，请在需要时引导我选择；如果不适合当前目标，请改选更合适的全局资源并说明原因。",
-  "chat.designToolbox.prompt.mcpResource":
-    "请优先使用这个 MCP 能力完成当前设计下一步。需要外部素材、网页截图、图像/视频生成或数据时，先判断它能否完成，再给出可执行计划。",
-  "chat.designToolbox.prompt.mcpTemplateResource":
-    "这个 MCP 是可配置模板。如果它是完成当前设计最需要的工具，请先引导我完成配置；如果已有替代资源可用，请先用替代资源继续。",
-  "chat.designToolbox.prompt.connectorResource":
-    "请在需要真实数据、素材、账号内容或外部工作流时使用这个 connector；使用前先说明会读取/写入什么，必要时让我确认。",
-  "chat.designToolbox.prompt.fileResource":
-    "请把这个 design file 作为当前设计对象或参考资产，基于它完成下一步加工；如果需要同时比较其他文件，请从全量 design files 中继续搜索。",
-  "chat.designToolbox.prompt.resourceIndex":
-    "全局资源索引：skills({skills})、plugins({plugins})、MCP({mcpEnabled} enabled / {mcpTemplates} templates)、connectors({connectors} connected)、design files({files})。",
-  "chat.designToolbox.prompt.searchableSkills": "可搜索 skills",
-  "chat.designToolbox.prompt.searchablePlugins": "可搜索 plugins",
-  "chat.designToolbox.prompt.availableMcp": "可用 MCP",
-  "chat.designToolbox.prompt.connectedConnectors": "已连接 connectors",
-  "chat.designToolbox.prompt.referenceDesignFiles": "可参考 design files",
-  "chat.designToolbox.prompt.mcpTemplateName": "{name} template",
-  "chat.designToolbox.prompt.processRule":
-    "流程规则：先定义审美目标和约束，再搜索/匹配资源；需要用户选择时生成结构化 question-form，并为有限选项保留可编辑的自定义答案，确认后继续执行。",
-  "chat.designToolbox.prompt.moreSuffix": "，+{count} more",
-  "chat.designToolbox.prompt.compactLine": "{label}：{values}{suffix}。",
   "chat.mentionTabsAria": "提及来源",
   "chat.mentionTabAll": "全部",
   "chat.mentionTabTabs": "标签页",
@@ -4582,34 +4412,6 @@ export const zhCN: Dict = {
   "assistant.downloadFile": "下载",
   "nextStep.title": "下一步",
   "nextStep.more": "更多",
-  "nextStep.share": "分享",
-  "nextStep.download": "下载",
-  "nextStep.contribute": "贡献社区",
-  "nextStep.planGenerateTitle": "生成产物",
-  "nextStep.planGenerateBody":
-    "以已确认的 Markdown 规划文档为依据生成下一版产物。",
-  "nextStep.planImproveTitle": "继续优化文档",
-  "nextStep.planImproveBody": "先把当前规划文档补完整，再进入最终生成。",
-  "nextStep.planGeneratePrompt":
-    "以 `{file}` 作为唯一事实来源。先读取这份文档，保留其中已经确定的决策，然后生成与文档匹配的最终设计产物。如果它是逐页大纲，就生成 PPT/Deck；如果它是 PRD 或原型规划，就生成原型或线框图；如果它是分镜或创意 brief，就生成对应的视觉/媒体产物。生成前请指出你无法自行解决的阻塞 TODO 或矛盾点。",
-  "nextStep.planImprovePrompt":
-    "读取 `{file}`，并直接在原文件中优化这份可编辑规划文档。收紧范围，补齐薄弱章节，增加验收标准；仍需要用户输入的地方保留 TODO / open question。暂时不要生成最终设计产物。",
-  "nextStep.planImproveArtifactTitle": "继续优化产物",
-  "nextStep.planImproveArtifactBody":
-    "基于当前产物继续打磨，而不是回到规划阶段。",
-  "nextStep.planImproveArtifactPrompt":
-    "直接优化 `{artifact}`。保留当前已经可用的产物和行为，优先改进产品结构、视觉层级、交互细节和内容表达。完成后总结改动文件和仍需注意的风险。",
-  "nextStep.planMergeTitle": "融合文档与产物",
-  "nextStep.planMergeBody": "把规划意图和已生成产物对齐，让两者一起推进。",
-  "nextStep.planMergePrompt":
-    "同时读取 `{document}` 和 `{artifact}`。把文档视为意图来源，把产物视为当前实现，然后融合两者：让产物对齐已确认决策，只在文档过时时更新文档，仍未确定的内容保留 TODO / open question。保留当前已可用的行为，最后总结文档和产物分别改了什么。",
-  "nextStep.brandAiOptimizeTitle": "深化抽取设计系统",
-  "nextStep.brandAiOptimizeBody":
-    "启动 agent 消耗模型 token，重新抽取来源内容，并原地更新这个设计系统。",
-  "nextStep.brandCreateDesignTitle": "用此系统新建设计",
-  "nextStep.brandCreateDesignBody":
-    "基于已抽取的颜色、字体、素材和设计规范创建一个新设计。",
-  "nextStep.createDesignBusy": "正在新建设计...",
   "assistant.thinking": "思考中",
   "assistant.thought": "思考完毕",
   "assistant.thoughtFor": "已深度思考（用时 {s} 秒）",
@@ -5129,10 +4931,7 @@ export const zhCN: Dict = {
   "artifact.odCardBrandAssistDone": "已确认浏览器辅助",
   "artifact.odCardBrandAssistKicker": "需要浏览器辅助：{reason}",
   "artifact.odCardBrandAssistBody":
-    "在浏览器中打开品牌网站，让 HiDesign 继续提取此设计体系。",
-  "artifact.odCardBrandAssistError": "无法启动浏览器辅助，请重试。",
-  "artifact.odCardBrandAssistWorking": "正在启动...",
-  "artifact.odCardBrandAssistConfirm": "打开浏览器辅助",
+    "此会话的品牌抽取曾因网站验证而暂停。",
   "settings.memoryIndex": "MEMORY.md（索引）",
   "settings.memoryIndexSave": "保存索引",
   "settings.memoryIndexReset": "重置",
@@ -5330,21 +5129,6 @@ export const zhCN: Dict = {
   'fileViewer.versions.restoring': '切换中...',
   'fileViewer.versions.restoreFailed': '无法切换到此版本。',
   'fileViewer.versions.restoreSuccess': '已切换到此版本。',
-  'nextStep.createDesignSystemTitle': '创建设计系统',
-  'nextStep.createDesignSystemBody': '复制当前任务为设计系统工作区，并基于所有当前文件和参考启动 agent 生成。',
-  'nextStep.createDesignSystemBusy': '正在创建设计系统...',
-  'nextStep.projectContinueTitle': '继续处理',
-  'nextStep.projectGenerateArtifactTitle': '生成产物',
-  'nextStep.designSystemAiRefineTitle': 'AI 优化设计系统',
-  'nextStep.designSystemAuditKitTitle': '审查 tokens 和组件套件',
-  'nextStep.brandCreateDesignPrompt': '用「{designSystem}」设计系统创建一个新设计。',
-  'nextStep.brandContinueExtractionTitle': '继续抽取',
-  'nextStep.brandContinueExtractionBody': 'Browser 标签页完成验证后，读取当前页面并继续填充已保存的设计系统。',
-  'nextStep.brandContinueExtractionBusy': '正在继续抽取...',
-  'nextStep.brandContinueAiExtractionTitle': '继续 agent 抽取',
-  'nextStep.brandContinueAiExtractionProgrammaticBody': '如果程序化抽取仍无法完成，使用当前 agent 从已保存草稿继续抽取。',
-  'nextStep.brandContinueAiExtractionAiBody': '从当前品牌脚手架恢复 agent 抽取，并完成同一个设计系统。',
-  'nextStep.brandContinueAiExtractionBusy': '正在继续 agent 抽取...',
 
 
   "newsletter.label": "邮箱地址（选填）",
@@ -6120,7 +5904,6 @@ export const zhCN: Dict = {
 
   // Project-level material library (frontend preview).
   // Project overview (frontend preview).
-  "workspaceOverview.title": "项目总览",
   "workspaceOverview.directory": "目录",
   "workspaceOverview.loadFailed": "总览或来源文件加载失败",
   "workspaceOverview.saveFailed": "总览保存失败",
@@ -6847,6 +6630,12 @@ export const zhCN: Dict = {
   'share.generateLink': "生成链接",
   'share.generateLinkHint': '点击右下角的"生成链接"以创建分享链接。',
   'share.regenerateLink': "重新生成链接",
+  'share.vueCompileRequiredTitle': "需要先编译 Vue 工程",
+  'share.vueCompileRequired': "先编译当前任务关联 Vue 工程，点击右下角的“编译成果物”以创建分享链接。",
+  'share.vueCompileChecking': "正在检查编译状态…",
+  'share.vueCompilingTitle': "正在编译成果物",
+  'share.vueCompiling': "正在编译成果物…",
+  'share.vueRecompile': "重新编译",
  'share.publish': "发布",
  'share.confirm': "确定",
   'share.publishing': "正在发布…",

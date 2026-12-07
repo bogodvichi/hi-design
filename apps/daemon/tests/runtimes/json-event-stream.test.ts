@@ -49,6 +49,31 @@ test('opencode json stream emits text and usage events', () => {
   ]);
 });
 
+test('OpenCode streams root text early and reconciles the final part without duplication', () => {
+  const { events, handler } = collectEvents('opencode');
+  const feed = (event: JsonStreamEvent) => handler.feed(`${JSON.stringify(event)}\n`);
+  const delta = (sessionID: string, messageID: string, id: string, offset: number, text: string) =>
+    feed({ type: 'od_text_delta', sessionID, part: { id, messageID }, offset, delta: text });
+  const visible = () => events.filter((event) => event.type === 'text_delta').map((event) => event.delta);
+  feed({ type: 'step_start', sessionID: 'root', part: { messageID: 'answer' } });
+  delta('child', 'answer', 'part', 0, 'private child output');
+  delta('root', 'old', 'part', 0, 'previous message');
+  delta('root', 'answer', 'part', 0, '你 ');
+  delta('root', 'answer', 'part', 0, '你 ');
+  assert.deepEqual(visible(), ['你']);
+  delta('root', 'answer', 'part', 2, '好\n');
+  delta('root', 'answer', 'part', 5, 'skipped a character');
+  assert.deepEqual(visible(), ['你', ' 好']);
+  feed({ type: 'text', sessionID: 'root', part: { id: 'part', messageID: 'answer', text: '你 好\n世界' } });
+  delta('root', 'answer', 'part', 4, '世界');
+  assert.deepEqual(visible(), ['你', ' 好', '\n世界']);
+
+  delta('root', 'answer', 'second', 0, '下一段\n');
+  feed({ type: 'text', sessionID: 'root', part: { id: 'second', messageID: 'answer', text: '下一段' } });
+  feed({ type: 'text', sessionID: 'root', part: { id: 'legacy', messageID: 'answer', text: '旧版正文' } });
+  assert.deepEqual(visible(), ['你', ' 好', '\n世界', '下一段', '旧版正文']);
+});
+
 test('nested OpenCode steps keep the root session as the native resume handle', () => {
   const { events, handler } = collectEvents('opencode');
   for (const sessionID of ['root', 'child']) {
