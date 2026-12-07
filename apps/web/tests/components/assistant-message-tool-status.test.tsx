@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AssistantMessage } from '../../src/components/AssistantMessage';
+import { createTaskActivityExpansion, TaskActivityExpansionContext } from '../../src/components/TaskActivityExpansion';
 import type { AgentEvent, ChatMessage } from '../../src/types';
 
 function messageWithEvents(events: AgentEvent[]): ChatMessage {
@@ -459,6 +460,8 @@ describe('AssistantMessage tool status', () => {
     const activity = screen.getByTestId('task-activity-toggle');
     expect(activity.textContent).toContain('Working');
     expect(screen.getByText('Run command')).toBeTruthy();
+    expect(activity.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(activity);
     openActionGroup();
     expect(screen.getByRole('button', { name: 'Run command', expanded: false })).toBeTruthy();
     expect(activity.getAttribute('data-run-state')).toBe('running');
@@ -468,7 +471,7 @@ describe('AssistantMessage tool status', () => {
     expect(container.querySelector('.op-status-done')).toBeNull();
   });
 
-  it('keeps a streaming task disclosure open for live code and collapses it when settled', () => {
+  it('keeps a manually expanded task disclosure open when live code settles', () => {
     const streamingEvents = [
       {
         kind: 'tool_use' as const,
@@ -499,7 +502,8 @@ describe('AssistantMessage tool status', () => {
     );
 
     const liveActivity = screen.getByTestId('task-activity-toggle');
-    expect(liveActivity.getAttribute('aria-expanded')).toBe('true');
+    expect(liveActivity.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(liveActivity);
     const step = screen.getByRole('group', { name: 'Writing the result now.' });
     openActionGroup(step);
     fireEvent.click(within(step).getByRole('button', { name: 'Write file result.ts' }));
@@ -521,7 +525,48 @@ describe('AssistantMessage tool status', () => {
       />,
     );
 
-    expect(screen.getByTestId('task-activity-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('task-activity-toggle').getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('remembers each reply disclosure across task switches and clears it on close', () => {
+    const store = createTaskActivityExpansion();
+    const message = messageWithEvents([{ kind: 'thinking', text: 'Reviewing the request.' }]);
+    const view = (taskId: string | null, replyId = message.id) => (
+      <TaskActivityExpansionContext.Provider value={store}>
+        {taskId && (
+          <AssistantMessage
+            key={taskId}
+            projectId={taskId}
+            conversationId="conv-1"
+            message={{ ...message, id: replyId }}
+            streaming={false}
+          />
+        )}
+      </TaskActivityExpansionContext.Provider>
+    );
+    const { rerender } = render(view('task-a'));
+    const toggle = () => screen.getByTestId('task-activity-toggle');
+
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle());
+    rerender(view('task-a', 'assistant-2'));
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+
+    rerender(view('task-b'));
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle());
+    rerender(view('task-a'));
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(toggle());
+
+    rerender(view('task-b'));
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true');
+    rerender(view('task-a'));
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+
+    store.clearTask('task-b');
+    rerender(view('task-b'));
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('keeps the stream cursor on prose after task activity is split out', () => {
@@ -612,7 +657,8 @@ describe('AssistantMessage tool status', () => {
     ));
     expect(screen.getByTestId('task-activity-toggle')).toBe(header);
     expect(header.disabled).toBe(false);
-    expect(header.getAttribute('aria-expanded')).toBe('true');
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(header);
     openActionGroup();
     expect(screen.getByText('source.ts')).toBeTruthy();
     fireEvent.click(header);
@@ -660,7 +706,8 @@ describe('AssistantMessage tool status', () => {
     );
 
     const timeline = screen.getByTestId('task-activity-toggle');
-    expect(timeline.getAttribute('aria-expanded')).toBe('true');
+    expect(timeline.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(timeline);
     const activity = document.getElementById(timeline.getAttribute('aria-controls')!)!;
     const toggle = activity.querySelector<HTMLButtonElement>('.thinking-toggle');
     expect(toggle).not.toBeNull();
@@ -776,13 +823,9 @@ describe('AssistantMessage tool status', () => {
     const { container, rerender } = render(view([first]));
     const toggle = screen.getByTestId('task-activity-toggle');
     const timeline = document.getElementById(toggle.getAttribute('aria-controls')!)!;
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(container.querySelector('.assistant-flow > .prose-block')).toBeNull();
-    expect(within(timeline).getByText(first.text)).toBeTruthy();
-    expect(screen.queryByTestId('task-activity-preview')).toBeNull();
-
-    fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('.assistant-flow > .prose-block')).toBeNull();
+    expect(within(timeline).queryByText(first.text)).toBeNull();
     const preview = screen.getByTestId('task-activity-preview');
     const narration = within(preview).getByText(first.text);
     expect(narration.closest('.prose-block')?.querySelector('svg')).toBeNull();
@@ -849,6 +892,7 @@ describe('AssistantMessage tool status', () => {
 
     rerender(view([read]));
     const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+    fireEvent.click(toggle);
     await advance(120_000);
     expect(within(panel).queryByRole('status')).toBeNull();
     expect(screen.queryByTestId('task-activity-preview')).toBeNull();
@@ -895,9 +939,10 @@ describe('AssistantMessage tool status', () => {
     const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!;
     rerender(view([read, warning, warning]));
     const notice = 'Detected 8 consecutive tool failures · Latest action: Read file';
+    expect(within(screen.getByTestId('task-activity-preview')).getByText(notice)).toBeTruthy();
+    fireEvent.click(toggle);
     expect(within(panel).getAllByText(notice)).toHaveLength(1);
     fireEvent.click(toggle);
-    expect(within(screen.getByTestId('task-activity-preview')).getByText(notice)).toBeTruthy();
 
     rerender(view([read, warning, halted]));
     const preview = screen.getByTestId('task-activity-preview');
@@ -958,6 +1003,7 @@ describe('AssistantMessage tool status', () => {
       <AssistantMessage message={messageWithEvents(events)} streaming={streaming} projectId="project-1" />
     );
     const { rerender, unmount } = render(view([before, tool, started], true));
+    fireEvent.click(screen.getByTestId('task-activity-toggle'));
     expect(screen.getByText('Compacting context…')).toBeTruthy();
     rerender(view([before, tool, started, completed], true));
     const current = screen.getByRole('button', { name: 'Context compacted' });
