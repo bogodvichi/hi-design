@@ -1,7 +1,8 @@
-import { open, readdir, realpath } from 'node:fs/promises';
+import { open, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathContains } from '@open-design/platform';
 import type { DeveloperToolsStatus } from '@open-design/contracts';
+import { load } from 'cheerio';
 import { isIgnoredProjectDirName } from '../project-ignored-dirs.js';
 
 type Capabilities = NonNullable<DeveloperToolsStatus['capabilities']>;
@@ -9,6 +10,7 @@ type Actions = Pick<Capabilities, 'preview' | 'build'>;
 const generated = new Set(['dist', 'build', 'out', 'output', 'coverage', 'preview-dist', 'vendor', 'target', 'storybook-static']);
 const preferred = new Set(['source', 'apps', 'web', 'frontend', 'client', 'packages']);
 const configFile = /^(?:vite|webpack|next|nuxt|svelte|astro)\.config\.[cm]?[jt]s$/;
+const browserFrameworks = ['vue', 'react-dom', 'preact', 'svelte', 'solid-js', '@angular/core'];
 
 async function directoryEntries(directory: string) {
   return readdir(directory, { withFileTypes: true }).catch(() => []);
@@ -29,6 +31,35 @@ async function readPrefix(root: string, file: string, bytes = 64 * 1024) {
   } finally {
     await handle.close();
   }
+}
+
+async function isLocalModule(root: string, directory: string, value: unknown): Promise<boolean> {
+  if (typeof value !== 'string' || /^(?:[a-z][\w+.-]*:|\/\/)|\\/i.test(value)) return false;
+  const name = value.split(/[?#]/, 1)[0]!;
+  if (!/\.[cm]?[jt]sx?$/i.test(name)) return false;
+  const target = name.startsWith('/') ? path.resolve(root, `.${name}`) : path.resolve(directory, name);
+  const canonical = await realpath(target).catch(() => null);
+  return Boolean(canonical && pathContains(root, canonical) && (await stat(canonical).catch(() => null))?.isFile());
+}
+
+async function browserModuleActions(root: string, directory: string): Promise<Actions> {
+  const html = await readPrefix(root, path.join(directory, 'index.html'));
+  if (!/<script\b[^>]*\btype\s*=\s*["']?module\b/i.test(html)) return { preview: false, build: false };
+  const $ = load(html);
+  const entries = $('script[type="module" i][src]').toArray().slice(0, 8);
+  const localEntries = await Promise.all(entries.map(script => isLocalModule(root, directory, $(script).attr('src'))));
+  if (!localEntries.some(Boolean)) return { preview: false, build: false };
+  // A checked-in browser runtime can support single-file compilation even
+  // when package.json only runs a static server and has no npm dependencies.
+  const importMap = $('script[type="importmap" i]').first().text();
+  if (!importMap) return { preview: true, build: false };
+  try {
+    const imports = JSON.parse(importMap)?.imports;
+    for (const name of browserFrameworks) {
+      if (await isLocalModule(root, directory, imports?.[name])) return { preview: true, build: true };
+    }
+  } catch { /* A malformed import map cannot identify the framework. */ }
+  return { preview: true, build: false };
 }
 
 async function packageActions(root: string, directory: string, files: Set<string>, dirs: Set<string>): Promise<Actions> {
@@ -62,7 +93,7 @@ async function packageActions(root: string, directory: string, files: Set<string
     return { preview: true, build: offline || generate || (metaFramework.config === 'astro' ? !matches : matches) };
   }
   if (files.has('angular.json') && (deps['@angular/core'] || usesCli('@angular/cli', /\bng\s+(serve|build)\b/))) return { preview: true, build: true };
-  const framework = ['vue', 'react-dom', 'preact', 'svelte', 'solid-js', '@angular/core'].some(name => deps[name]);
+  const framework = browserFrameworks.some(name => deps[name]);
   const builtIn = usesCli('vite', /(?:^|\s)vite(?:\s|$)/m) || hasConfig('vite') || usesCli('react-scripts', /\breact-scripts\s/)
     || usesCli('@vue/cli-service', /\bvue-cli-service\s/) || usesCli('parcel', /\bparcel\s/);
   const toolchain = builtIn || usesCli('webpack', /\bwebpack(?:-dev-server)?(?:\s|$)/m) || hasConfig('webpack');
@@ -90,9 +121,10 @@ async function inspectTree(directory: string, actions: Actions) {
       actions.preview ||= found.preview;
       actions.build ||= found.build;
     }
-    if (!actions.preview && files.has('index.html')) {
-      const html = await readPrefix(root, path.join(current.directory, 'index.html'), 16 * 1024);
-      actions.preview = /<script\b(?=[^>]*\btype\s*=\s*["']module["'])(?=[^>]*\bsrc\s*=\s*["'](?![a-z]+:|\/\/))[^>]*>/i.test(html);
+    if (!(actions.preview && actions.build) && files.has('index.html')) {
+      const found = await browserModuleActions(root, current.directory);
+      actions.preview ||= found.preview;
+      actions.build ||= found.build;
     }
     if (current.depth < 3) {
       dirs.sort((a, b) => Number(preferred.has(b)) - Number(preferred.has(a)) || a.localeCompare(b));

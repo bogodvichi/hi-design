@@ -12,7 +12,7 @@ const root = new URL('../../../../', import.meta.url);
 // Opt-in embedded PostgreSQL. Never load the application's database config.
 // HDW_TEST_PGLITE_MODULE points to an independently installed PGlite module.
 const pgliteModule = process.env.HDW_TEST_PGLITE_MODULE;
-test('isolated PostgreSQL migration: rollback, retry, ownership, snapshots and department catalog', { skip: !pgliteModule }, async () => {
+test('isolated PostgreSQL migration, publication lifecycle and Skill name policy', { skip: !pgliteModule }, async () => {
   const { PGlite } = require(pgliteModule!);
   const db = new PGlite();
   const k = require('../../../../node_modules/knex')({ client: 'pg' });
@@ -151,5 +151,47 @@ test('isolated PostgreSQL migration: rollback, retry, ownership, snapshots and d
       assert.deepEqual(restored.metadata, original.metadata);
     }
     assert.equal((await k('resource_refs').where({ resource_id: 'skill' }).first()).version_id, 'v1');
+
+    await db.exec(readFileSync(new URL('scripts/020_resource_name_registry.sql', root), 'utf8'));
+    await k('resource_name_registry_state').where({ id: 'global' }).update({ ready: true });
+    const alice = ids.getSharedSpaceMemberId('alice');
+    const bob = ids.getSharedSpaceMemberId('bob');
+    await k('workspace_members').insert({
+      workspace_id: personal, workspace_member_id: alice, username: 'alice', role: 'member',
+    }).onConflict().ignore();
+    const title = 'hui-design-demo';
+    async function skillRequest(operation: 'check' | 'publish', username: string, resourceId: string, body = {}, query = {}) {
+      const controller = Object.create(ResourceController.prototype);
+      controller.ctx = {
+        params: { workspaceId: personal, resourceId }, request: { body }, query,
+        state: { user: { username } }, logger: { error(_label: string, error: Error) { throw error; } },
+      };
+      controller.getKnex = () => k;
+      await controller[operation]();
+      return controller.ctx;
+    }
+    const publish = (username: string, member: string, id: string, scope?: string, metadata = {}) =>
+      skillRequest('publish', username, id, {
+        kind: 'skill', ownerMemberId: member, scope, manifest: { entries: [] }, metadata: { title, ...metadata },
+      });
+    const check = (scope?: string) => skillRequest('check', 'alice', '', {}, { kind: 'skill', name: ' HUI-DESIGN-DEMO ', scope });
+    const localImport = { publicationSourceType: 'local_import' };
+    assert.equal((await publish('bob', bob, 'bob-published', 'department:platform', localImport)).body.version, 1);
+    assert.equal((await check()).body.exists, false);
+    assert.equal((await check('community')).body.conflict, 'community');
+    assert.equal((await publish('alice', alice, 'alice-direct-before', 'public', localImport)).body.error, 'SKILL_COMMUNITY_NAME_CONFLICT');
+
+    assert.equal((await publish('alice', alice, 'alice-source')).body.version, 1);
+    assert.equal((await check('community')).body.conflict, 'personal');
+    assert.equal((await publish('alice', alice, 'alice-direct-both', 'public', localImport)).body.error, 'RESOURCE_NAME_CONFLICT');
+    const reference = { publicationSourceType: 'reference', communitySourceResourceId: 'alice-source' };
+    assert.equal((await publish('alice', alice, 'alice-published', 'public', reference)).body.error, 'SKILL_COMMUNITY_NAME_CONFLICT');
+
+    assert.equal((await setPublication('bob', 'platform', 'skill', 'bob-published', 'unpublished')).body.publicationStatus, 'unpublished');
+    assert.equal((await publish('alice', alice, 'alice-published', 'public', reference)).body.version, 1);
+    assert.equal((await setPublication('bob', 'platform', 'skill', 'bob-published', 'published')).body.error, 'SKILL_COMMUNITY_NAME_CONFLICT');
+    assert.equal((await k('resources').where({ id: 'bob-published' }).first()).scope, 'community-unpublished');
+    assert.equal((await setPublication('alice', 'platform', 'skill', 'alice-published', 'unpublished')).body.publicationStatus, 'unpublished');
+    assert.equal((await setPublication('bob', 'platform', 'skill', 'bob-published', 'published')).body.publicationStatus, 'published');
   } finally { await k.destroy(); await db.close(); await rm(dir, { recursive: true, force: true }); }
 });

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../src/i18n';
 import * as auth from '../../src/auth/auth';
 import { PublishDialog } from '../../src/components/PublishDialog';
+import { ToastProvider } from '../../src/components/ToastProvider';
 import { buildZip } from '../../src/runtime/zip';
 
 const {
@@ -325,7 +326,7 @@ describe('PublishDialog Skill category', () => {
       workspaceContext: expect.objectContaining({ workspaceId: 'team', workspaceMemberId: 'team-member' }) })));
   });
 
-  it('publishes an owned community source without a Team selector and retains source provenance', async () => {
+  it.each([false, true])('publishes an owned source from its original workspace (community conflict=%s)', async (conflict) => {
     const onPublish = vi.fn();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -336,11 +337,17 @@ describe('PublishDialog Skill category', () => {
       if (url === '/api/workspace/skills/cloud?owner_member_id=member-1') return jsonResponse({ skills: [
         { localId: 'requirement-analysis', homeWorkspaceId: 'team-a', homeWorkspaceMemberId: 'member-a', homeWorkspaceType: 'team', resourceId: 'skill-team-a-requirement-analysis', title: 'Requirement analysis' },
       ] });
-      if (url === '/api/workspace/skills/skill-team-a-requirement-analysis/share?scope=public') return jsonResponse({ shared: true, version: 3 });
+      if (url === '/api/workspace/skills/skill-team-a-requirement-analysis/share?scope=public') {
+        return conflict
+          ? Response.json({ error: 'SKILL_COMMUNITY_NAME_CONFLICT', message: 'Name already in use' }, { status: 409 })
+          : jsonResponse({ shared: true, version: 3 });
+      }
       return jsonResponse({ skills: [] });
     });
     vi.stubGlobal('fetch', fetchMock);
-    render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill" onClose={() => {}} onPublish={onPublish} /></I18nProvider>);
+    render(<I18nProvider initial="zh-CN"><ToastProvider>
+      <PublishDialog initialCategory="skill" onClose={() => {}} onPublish={onPublish} />
+    </ToastProvider></I18nProvider>);
     expect(screen.queryByRole('button', { name: /技术平台部/ })).toBeNull();
     fireEvent.click(await screen.findByText('Requirement analysis'));
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
@@ -348,7 +355,12 @@ describe('PublishDialog Skill category', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认发布' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/workspace/skills/skill-team-a-requirement-analysis/share?scope=public',
       expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ 'x-od-workspace-id': 'team-a', 'x-od-workspace-member-id': 'member-a' }) })));
-    await waitFor(() => expect(onPublish).toHaveBeenCalledWith(expect.objectContaining({ name: 'Requirement analysis' })));
+    if (conflict) {
+      expect(await screen.findByText('该名称已在社区使用')).toBeTruthy();
+      expect(onPublish).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(onPublish).toHaveBeenCalledWith(expect.objectContaining({ name: 'Requirement analysis' })));
+    }
   });
 
   beforeEach(() => {
@@ -554,13 +566,14 @@ describe('PublishDialog Skill category', () => {
     { fileName: 'review.md', content: ' ', error: 'SKILL.md 内容为空，请补充内容后重新选择。' },
     { fileName: 'review.md', content: '# Review', error: 'SKILL.md 缺少 name 字段，请补充后重新选择。' },
     { fileName: 'review.txt', content: '---\nname: review\n---', error: '单文件导入仅支持 Markdown（.md）文件，请重新选择。' },
-    { fileName: 'review.md', content: '---\nname: review\n---', duplicate: true, error: '已存在同名 Skill，请更换 SKILL.md 中的 name 后重新选择。' },
-  ])('blocks invalid single-file Skill content: $error', async ({ fileName, content, duplicate, error }) => {
-    if (duplicate) {
+    { fileName: 'review.md', content: '---\nname: review\n---', conflict: 'personal', error: '该名称已在个人所有中使用' },
+    { fileName: 'review.md', content: '---\nname: review\n---', conflict: 'community', error: '该名称已在社区使用' },
+  ])('blocks invalid single-file Skill content: $error', async ({ fileName, content, conflict, error }) => {
+    if (conflict) {
       const fetchOriginal = globalThis.fetch;
       vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => (
-        String(input).startsWith('/api/workspace/skills/cloud/check?')
-          ? jsonResponse({ exists: true })
+        String(input) === '/api/workspace/skills/cloud/check?title=review&scope=community'
+          ? jsonResponse({ exists: true, conflict })
           : fetchOriginal(input)
       )));
     }

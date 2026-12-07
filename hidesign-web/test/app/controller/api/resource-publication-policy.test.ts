@@ -21,7 +21,7 @@ runInNewContext(controllerSource, {
 });
 const ResourceController = module.exports;
 
-function fixture(seed = [], { ready = true } = {}) {
+function fixture(seed = [], { ready = true, members = [] } = {}) {
   const resources = [...seed];
   const claims = seed.filter(row => !row.deleted_at && ['skill', 'mcp'].includes(row.kind)
     && !metaOf(row).communitySourceResourceId).map(row => ({
@@ -42,28 +42,58 @@ function fixture(seed = [], { ready = true } = {}) {
     assert.ok(rows, 'unexpected table: ' + table);
     const filters = {};
     const notFilters = {};
-    let active = false;
+    const nullFields = [];
+    let joinResources = false;
+    let joinMembers = false;
     let refSource = null;
     let communityOnly = false;
-    const matching = () => rows.filter(row =>
-      Object.entries(filters).every(([key, value]) => row[key] === value)
-      && Object.entries(notFilters).every(([key, value]) => row[key] !== value)
-      && (!active || row.deleted_at == null)
-      && (!communityOnly || row.scope === 'public' || /^department:.+/.test(row.scope || ''))
-      && (refSource === null || metaOf(row).communitySourceResourceId === refSource));
+    const matching = () => {
+      let candidates = rows;
+      if (joinResources) {
+        candidates = rows.flatMap(claim => resources.filter(row => row.id === claim.resource_id).map(row => ({
+          ...claim, 'r.scope': row.scope, 'r.deleted_at': row.deleted_at, resource: row,
+        })));
+      }
+      if (joinMembers) {
+        candidates = candidates.flatMap(row => members
+          .filter(member => member.workspace_id === row.resource.workspace_id && member.workspace_member_id === row.resource.owner_member_id)
+          .map(member => ({ ...row, 'wm.username': member.username })));
+      }
+      return candidates.filter(row =>
+        Object.entries(filters).every(([key, value]) => row[key] === value)
+        && Object.entries(notFilters).every(([key, value]) => row[key] !== value)
+        && nullFields.every(field => row[field] == null)
+        && (!communityOnly || row.scope === 'public' || /^department:.+/.test(row.scope || ''))
+        && (refSource === null || metaOf(row).communitySourceResourceId === refSource));
+    };
     return {
-      where(fields) { Object.assign(filters, fields); return this; },
-      whereNot(key, value) { notFilters[key] = value; return this; },
+      where(fields) {
+        for (const [key, value] of Object.entries(fields)) filters[key.replace(/^resource_name_registry\./, '')] = value;
+        return this;
+      },
+      whereNot(key, value) { notFilters[key.replace(/^resource_name_registry\./, '')] = value; return this; },
+      join(tableName) {
+        if (tableName === 'resources as r') joinResources = true;
+        else if (tableName === 'workspace_members as wm') joinMembers = true;
+        else assert.fail('unexpected join: ' + tableName);
+        return this;
+      },
       whereRaw(sql, values) {
         if (sql.includes('scope LIKE')) { communityOnly = true; return this; }
         assert.match(sql, /communitySourceResourceId/);
         refSource = values[0];
         return this;
       },
-      whereNull(field) { if (field === 'deleted_at') active = true; return this; },
+      whereNull(field) { nullFields.push(field); return this; },
       forUpdate() { return this; },
       async first() { return matching()[0] ? { ...matching()[0] } : undefined; },
-      async select() { throw new Error('Full table scan forbidden in name validation'); },
+      async select(column) {
+        assert.equal(table, 'resources');
+        assert.equal(filters.kind, 'skill');
+        assert.ok(communityOnly, 'restrict the lookup to community publications');
+        assert.equal(column, 'metadata');
+        return matching().map(({ metadata }) => ({ metadata }));
+      },
       insert(fields) {
         const prior = table === 'resources' ? rows.find(row => row.id === fields.id) : null;
         if (!prior) rows.push({ ...fields, ...(table === 'resources' ? { deleted_at: null } : {}) });
@@ -97,10 +127,10 @@ function fixture(seed = [], { ready = true } = {}) {
   };
   db.raw = async (sql, params) => { locks.push([sql, params]); return { rows: [] }; };
   db.transaction = async fn => fn(db);
-  async function call(operation, workspaceId, resourceId, body = {}, query = {}) {
+  async function call(operation, workspaceId, resourceId, body = {}, query = {}, username = body.ownerMemberId ?? 'alice') {
     const ctrl = new ResourceController();
     ctrl.ctx = {
-      params: { workspaceId, resourceId }, request: { body }, query,
+      params: { workspaceId, resourceId }, request: { body }, query, state: { user: { username } },
       logger: { error(_label, e) { throw e; } },
     };
     ctrl.getKnex = () => db;
@@ -120,23 +150,58 @@ const nameOf = (kind, meta) => {
 };
 
 
-test('globally unique logical Skill/MCP names across owners and workspaces', async () => {
+test('MCP names remain globally unique across owners and workspaces', async () => {
   const f = fixture();
   const first = await f.call('create', 'personal', '', {
-    kind: 'skill', ownerMemberId: 'alice', metadata: { title: ' Ｍｅｍｏｒｙ ' },
+    kind: 'mcp', ownerMemberId: 'alice', metadata: { label: ' Ｍｅｍｏｒｙ ' },
   });
   assert.equal(first.body.code, 0);
   const second = await f.call('create', 'team', '', {
-    kind: 'skill', ownerMemberId: 'bob', metadata: { title: 'memory' },
+    kind: 'mcp', ownerMemberId: 'bob', metadata: { label: 'memory' },
   });
   assert.equal(second.status, 409);
   assert.equal(second.body.error, 'RESOURCE_NAME_CONFLICT');
   const otherKind = await f.call('create', 'team', '', {
-    kind: 'mcp', ownerMemberId: 'bob', metadata: { label: 'memory' },
+    kind: 'skill', ownerMemberId: 'bob', metadata: { title: 'memory' },
   });
   assert.equal(otherKind.body.code, 0);
   assert.equal(f.resources.length, 2);
   assert.ok(f.locks.every(([sql]) => sql.includes('pg_advisory_xact_lock')));
+});
+
+test('a previous publisher cannot reserve a Skill name for another account', async () => {
+  const title = 'hui-design-demo';
+  const query = { kind: 'skill', name: title };
+  const f = fixture([
+    { id: 'original', workspace_id: 'personal', owner_member_id: 'original-owner',
+      kind: 'skill', scope: null, metadata: { title } },
+    { id: 'withdrawn', workspace_id: 'personal', owner_member_id: 'original-owner',
+      kind: 'skill', scope: 'community-unpublished',
+      metadata: { title, publicationSourceType: 'local_import', communityUnpublishedScope: 'public' } },
+  ], { members: [
+    { workspace_id: 'personal', workspace_member_id: 'original-owner', username: 'original' },
+    { workspace_id: 'personal', workspace_member_id: 'yebo-member', username: 'yebo' },
+    { workspace_id: 'project', workspace_member_id: 'yebo-project-member', username: 'yebo' },
+  ] });
+  assert.equal((await f.call('check', 'personal', '', {}, query, 'yebo')).body.exists, false);
+
+  const upload = { kind: 'skill', ownerMemberId: 'yebo-member', manifest: { entries: [] }, metadata: { title } };
+  const published = await f.call('publish', 'personal', 'new-publication', {
+    ...upload, scope: 'public', metadata: { title, publicationSourceType: 'local_import' },
+  }, {}, 'yebo');
+  assert.equal(published.body.versionId, 'offline-test-version');
+  assert.equal((await f.call('check', 'personal', '', {}, query, 'yebo')).body.exists, false);
+
+  const personal = await f.call('publish', 'personal', 'new-source', upload, {}, 'yebo');
+  assert.equal(personal.body.versionId, 'offline-test-version');
+  assert.equal((await f.call('check', 'project', '', {}, query, 'yebo')).body.exists, true);
+  const duplicate = await f.call('publish', 'project', 'duplicate-source', {
+    ...upload, ownerMemberId: 'yebo-project-member', metadata: { title: ' HUI-DESIGN-DEMO ' },
+  }, {}, 'yebo');
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.body.error, 'RESOURCE_NAME_CONFLICT');
+  assert.deepEqual(f.resources.map(row => row.id), ['original', 'withdrawn', 'new-publication', 'new-source']);
+  assert.ok(f.locks.some(([, params]) => params[0].includes('yebo')));
 });
 
 for (const publicationScope of ['public', 'department:platform']) test(`reference ${publicationScope} snapshots preserve sources and reject duplicates`, async () => {

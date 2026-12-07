@@ -6,11 +6,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { startServer, type StartServerResult } from '../../src/server.js';
 import { ensureWorkspaceResource, openDatabase } from '../../src/db.js';
 import { teamResourceMaterializationDir } from '../../src/collab/team-resource-materialization.js';
+import { HdwCloudError } from '../../src/integrations/hdw-cloud.js';
 import type { TeamResourceRequestScope } from '../../src/collab/team-resource-share.js';
 import type { WorkspaceTeamResourceRefreshInput, WorkspaceTeamResourceRefreshResult } from '../../src/collab/workspace-resources-reconciler.js';
 
 const remote = vi.hoisted(() => ({
   getResource: vi.fn(), pullResource: vi.fn(), downloadBlob: vi.fn(), listResources: vi.fn(), publishResource: vi.fn(),
+  uploadBlob: vi.fn(), removeResource: vi.fn(),
+  checkResource: vi.fn(),
   getMaasSkill: vi.fn(), downloadMaasSkill: vi.fn(), listMaasSkills: vi.fn(),
   request: vi.fn(), queryCommunityStats: vi.fn(),
   refreshTeam: undefined as undefined | ((input: WorkspaceTeamResourceRefreshInput<TeamResourceRequestScope>) => Promise<WorkspaceTeamResourceRefreshResult>),
@@ -236,6 +239,53 @@ it('updates the exact installation, preserves it on failure, and reports the pul
   expect(skills.find((skill) => skill.id === skillId)).toMatchObject({
     cloudResourceId: skillId, installedCloudVersionId: 'pulled-version',
   });
+});
+
+it('keeps personal name checks separate from the community upload precheck', async () => {
+  const requestHeaders = { ...headers, 'x-od-workspace-id': 'test-personal' };
+  const url = `${runtime.url}/api/workspace/skills/cloud/check?title=hui-design-demo`;
+  remote.checkResource.mockResolvedValueOnce({ exists: false }).mockResolvedValueOnce({ exists: true, conflict: 'community' });
+  const personal = await fetch(url, { headers: requestHeaders });
+  const community = await fetch(url + '&scope=community', { headers: requestHeaders });
+  expect([personal.status, community.status]).toEqual([200, 200]);
+  expect(await personal.json()).toEqual({ exists: false });
+  expect(await community.json()).toEqual({ exists: true, conflict: 'community' });
+  expect(remote.checkResource.mock.calls).toEqual([
+    ['test-personal', 'skill', 'hui-design-demo', false],
+    ['test-personal', 'skill', 'hui-design-demo', true],
+  ]);
+});
+
+it('isolates new same-name uploads while keeping one resource ID across upload phases', async () => {
+  const workspaceId = 'test-personal';
+  const requestHeaders = { ...headers, 'x-od-workspace-id': workspaceId };
+  const upload = () => {
+    const form = new FormData();
+    form.append('files', new Blob(['---\nname: hui-design-demo\n---\n# New instructions']), 'SKILL.md');
+    return fetch(`${runtime.url}/api/workspace/skills/cloud/upload`, { method: 'POST', headers: requestHeaders, body: form });
+  };
+  remote.publishResource
+    .mockImplementationOnce(async (_workspace, _resource, request) => ({
+      version: 1, versionId: 'pending', missingBlobs: [request.manifest.entries[0].digest],
+    }))
+    .mockResolvedValueOnce({ version: 1, versionId: 'first', missingBlobs: [] })
+    .mockRejectedValueOnce(new HdwCloudError(409, 'RESOURCE_NAME_CONFLICT'));
+  remote.uploadBlob.mockResolvedValue(undefined);
+  remote.removeResource.mockResolvedValue(undefined);
+
+  const first = await upload();
+  expect(first.status).toBe(200);
+  const { resourceId } = await first.json() as { resourceId: string };
+  expect(resourceId).not.toBe('skill-test-personal-hui-design-demo');
+  expect(remote.publishResource.mock.calls.map(call => call[1])).toEqual([resourceId, resourceId]);
+  expect(remote.uploadBlob).toHaveBeenCalledOnce();
+
+  const duplicate = await upload();
+  expect(duplicate.status).toBe(409);
+  await expect(duplicate.json()).resolves.toMatchObject({ error: 'RESOURCE_NAME_CONFLICT' });
+  const attemptedId = remote.publishResource.mock.calls[2]?.[1];
+  expect(attemptedId).not.toBe(resourceId);
+  expect(remote.removeResource).toHaveBeenCalledExactlyOnceWith(workspaceId, attemptedId);
 });
 
 it.each([null, 'public'] as const)('replaces a Skill package with scope %s under the same resource ID', async (scope) => {

@@ -34,6 +34,7 @@ const CODE_KEYS: Record<string, FeedbackKey> = {
   PROJECT_DELETE_FORBIDDEN: 'feedback.operationDenied',
   WORKSPACE_RESOURCE_ID_CONFLICT: 'feedback.skillInstallConflict',
   RESOURCE_NAME_CONFLICT: 'feedback.nameConflict',
+  SKILL_COMMUNITY_NAME_CONFLICT: 'feedback.skillCommunityNameConflict',
   SOURCE_HAS_PUBLICATION: 'feedback.publicationExists',
   RESOURCE_NOT_FOUND: 'feedback.contentDeleted',
   PROJECT_NOT_FOUND: 'feedback.contentDeleted',

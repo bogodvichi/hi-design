@@ -18,7 +18,7 @@ afterEach(async () => {
 
 async function fixture(options: {
   owner?: string; kind?: string; missing?: boolean;
-  snapshotMissing?: boolean; updateCode?: number; canShare?: boolean;
+  snapshotMissing?: boolean; updateCode?: number; canShare?: boolean; nameConflict?: boolean;
 } = {}) {
   const updates: Array<{ path: string; body: Record<string, unknown> }> = [];
   const manifest = { entries: [{ path: 'SKILL.md', digest: 'source-digest', size: 15 }] };
@@ -33,6 +33,7 @@ async function fixture(options: {
         version: 3,
       });
     }
+    if (method === 'GET' && path.endsWith('/resources')) return Response.json({ resources: [] });
     if (method === 'POST' && path.endsWith('/resources/' + resourceId + '/materialize')) {
       if (options.snapshotMissing) return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
       return Response.json({ version: 3, versionId: 'source-v3', manifest, missingBlobs: [] });
@@ -40,6 +41,7 @@ async function fixture(options: {
     if (method === 'PUT' && /\/resources\/community-skill-[^/]+\/versions$/u.test(path)) {
       updates.push({ path, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
       if (options.updateCode === -1) return Response.json({ error: 'UPSTREAM_ERROR' }, { status: 500 });
+      if (options.nameConflict) return Response.json({ error: 'SKILL_COMMUNITY_NAME_CONFLICT' }, { status: 409 });
       return Response.json({ version: 1, versionId: 'publication-v1', missingBlobs: [] });
     }
     throw new Error('Unexpected HDW request: ' + method + ' ' + path);
@@ -99,6 +101,14 @@ describe('publishing an existing cloud Skill to the community', () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: 'SOURCE_SKILL_SNAPSHOT_INCOMPLETE' });
     expect(f.updates).toHaveLength(0);
+  });
+
+  it('returns the community name conflict from HDW when publishing a personal source', async () => {
+    const f = await fixture({ nameConflict: true });
+    const response = await f.publish();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'SKILL_COMMUNITY_NAME_CONFLICT' });
+    expect(f.updates).toHaveLength(1);
   });
 
   it.each([{ owner: 'someone-else' }, { kind: 'plugin' }, { canShare: false }])('rejects unauthorized publication %j', async (options) => {

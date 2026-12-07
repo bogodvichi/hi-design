@@ -28,10 +28,10 @@ const isPublication = meta =>
 const isCommunityScope = scope => scope === 'public' || (typeof scope === 'string' && scope.startsWith('department:'));
 
 /**
- * Global logical-source names are registered by resource_id and indexed by
- * (kind, normalized_name). Existing legacy duplicates may retain their names;
- * new names cannot collide. Registration and resource writes share one
- * transaction and an advisory lock on the normalized name.
+ * Logical-source names are indexed by (kind, normalized_name). Skill claims
+ * are resolved against the authenticated account's active personal sources;
+ * MCP names are global. Existing legacy duplicates may retain their names.
+ * Registration and writes share a transaction and an advisory name lock.
  *
  * Deploy 020_resource_name_registry.sql and its backfill before this code.
  * Missing registry tables intentionally fail closed instead of allowing
@@ -46,6 +46,45 @@ async function assertRegistryReady(k) {
     throw error;
   }
 }
+
+function resourceNameClaims(k, kind, name, username) {
+  const claims = k('resource_name_registry').where({
+    'resource_name_registry.kind': kind,
+    'resource_name_registry.normalized_name': name,
+  });
+  if (kind === 'skill') {
+    claims.join('resources as r', 'r.id', 'resource_name_registry.resource_id')
+      .join('workspace_members as wm', function () {
+        this.on('wm.workspace_id', 'r.workspace_id').andOn('wm.workspace_member_id', 'r.owner_member_id');
+      })
+      .whereNull('r.deleted_at')
+      .whereNull('r.scope')
+      .where({ 'wm.username': username });
+  }
+  return claims;
+}
+
+async function hasCommunitySkillName(k, name, resourceId) {
+  // Reference publications have their own displayed names and no registry entries.
+  const publications = k('resources').where({ kind: 'skill' }).whereNull('deleted_at')
+    .whereRaw('(scope = ? OR scope LIKE ?)', ['public', 'department:_%']);
+  if (resourceId) publications.whereNot('id', resourceId);
+  const rows = await publications.select('metadata');
+  return rows.some(row => resourceName('skill', metadataOf(row)) === name);
+}
+
+function lockCommunitySkillName(trx, name) {
+  return trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', ['community-skill-name:' + name]);
+}
+
+async function reserveCommunitySkillName(trx, name, resourceId) {
+  if (!name) throw Object.assign(new Error('Resource name is required'), { code: 'RESOURCE_NAME_REQUIRED' });
+  await lockCommunitySkillName(trx, name);
+  if (await hasCommunitySkillName(trx, name, resourceId)) {
+    throw Object.assign(new Error('This name is already in use in the community'), { code: 'SKILL_COMMUNITY_NAME_CONFLICT' });
+  }
+}
+
 async function validateResourceIdentity(trx, kind, id, metadata, options = {}) {
   if (!RESOURCE_NAME_KINDS.has(kind)) return;
   await assertRegistryReady(trx);
@@ -58,6 +97,7 @@ async function validateResourceIdentity(trx, kind, id, metadata, options = {}) {
   const reference = isReferencePublication(metadata);
   const existing = await trx('resources').where({ id }).first();
   const previousMeta = existing ? metadataOf(existing) : {};
+  const nameUnchanged = existing && resourceName(kind, previousMeta) === name;
   if (existing && (existing.kind !== kind
     || isReferencePublication(previousMeta) !== reference
     || (reference && previousMeta.communitySourceResourceId !== metadata.communitySourceResourceId)
@@ -68,7 +108,7 @@ async function validateResourceIdentity(trx, kind, id, metadata, options = {}) {
   }
   const key = reference
     ? 'community-ref:' + kind + ':' + metadata.communitySourceResourceId
-    : 'source-name:' + kind + ':' + name;
+    : 'source-name:' + kind + ':' + (kind === 'skill' ? JSON.stringify([options.username, name]) : name);
   await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [key]);
   if (reference) {
     // Serialize all community visibility ranges for the same source.
@@ -91,18 +131,20 @@ async function validateResourceIdentity(trx, kind, id, metadata, options = {}) {
       error.code = 'PUBLICATION_SOURCE_INVALID';
       throw error;
     }
-    return;
+  } else if (!nameUnchanged) {
+    const collision = await resourceNameClaims(trx, kind, name, options.username)
+      .whereNot('resource_name_registry.resource_id', id).first('resource_name_registry.resource_id');
+    if (collision) {
+      const error = new Error(kind === 'skill'
+        ? 'This name is already in use in your personal library'
+        : 'Platform resource with the same name already exists');
+      error.code = 'RESOURCE_NAME_CONFLICT';
+      throw error;
+    }
   }
-  // Keep existing historic same-name resources fully editable. New names,
-  // including renames, must not conflict with ANY historic claim.
-  if (existing && !isReferencePublication(previousMeta)
-    && resourceName(kind, previousMeta) === name) return;
-  const collision = await trx('resource_name_registry')
-    .where({ kind, normalized_name: name }).whereNot('resource_id', id).first();
-  if (collision) {
-    const error = new Error('Platform resource with the same name already exists');
-    error.code = 'RESOURCE_NAME_CONFLICT';
-    throw error;
+  // Existing active publications may keep their names when updating content.
+  if (kind === 'skill' && isCommunityScope(options.scope) && !(nameUnchanged && isCommunityScope(existing.scope))) {
+    await reserveCommunitySkillName(trx, name, id);
   }
 }
 async function syncResourceNameRegistry(trx, kind, id, metadata) {
@@ -133,7 +175,7 @@ const policyFailure = (ctx, error) => {
     ctx.body = { error: error.code, message: error.message };
     return true;
   }
-  if (!['RESOURCE_NAME_CONFLICT', 'RESOURCE_ALREADY_PUBLISHED', 'PUBLICATION_SOURCE_INVALID', 'SOURCE_HAS_PUBLICATION', 'RESOURCE_NAME_REQUIRED', 'RESOURCE_OWNER_CONFLICT', 'RESOURCE_IDENTITY_CONFLICT', 'SKILL_UPDATE_TARGET_CHANGED'].includes(error?.code)) return false;
+  if (!['RESOURCE_NAME_CONFLICT', 'SKILL_COMMUNITY_NAME_CONFLICT', 'RESOURCE_ALREADY_PUBLISHED', 'PUBLICATION_SOURCE_INVALID', 'SOURCE_HAS_PUBLICATION', 'RESOURCE_NAME_REQUIRED', 'RESOURCE_OWNER_CONFLICT', 'RESOURCE_IDENTITY_CONFLICT', 'SKILL_UPDATE_TARGET_CHANGED'].includes(error?.code)) return false;
   ctx.status = error.code === 'RESOURCE_NAME_REQUIRED' ? 400 : 409;
   ctx.body = { error: error.code, message: error.message };
   return true;
@@ -193,8 +235,7 @@ class ResourceController extends Controller {
     try {
       const k = this.getKnex();
 
-      // Atomically reserve globally unique logical-source names (or the
-      // source->publication relationship) before creating a published version.
+      // Reserve the logical-source name or publication reference before creating a version.
       await k.transaction(async trx => {
         const existing = await trx('resources').where({ id: resourceId }).forUpdate().first();
         if (checkTarget) {
@@ -218,7 +259,9 @@ class ResourceController extends Controller {
           }
           effectiveMetadata.communityUnpublishedScope = unpublishedScope;
         }
-        await validateResourceIdentity(trx, kind, resourceId, effectiveMetadata, { workspaceId, ownerMemberId });
+        await validateResourceIdentity(trx, kind, resourceId, effectiveMetadata, {
+          workspaceId, ownerMemberId, username: ctx.state.user.username, scope: scope ?? existing?.scope,
+        });
         await trx('resources').insert({
           id: resourceId, workspace_id: workspaceId, kind,
           owner_member_id: existing?.owner_member_id || ownerMemberId,
@@ -360,6 +403,7 @@ class ResourceController extends Controller {
 
         let scope;
         if (publicationStatus === 'unpublished') {
+          if (kind === 'skill') await lockCommunitySkillName(trx, resourceName(kind, metadata));
           metadata.communityUnpublishedScope = row.scope;
           // Imported publications and snapshots have no workspace-facing source identity.
           scope = kind === 'tool' || isPublication(metadata) ? 'community-unpublished' : null;
@@ -369,6 +413,7 @@ class ResourceController extends Controller {
           if (scope !== 'public' && (!department || scope !== `department:${department}`)) {
             throw Object.assign(new Error('DEPARTMENT_SCOPE_FORBIDDEN'), { status: 403 });
           }
+          if (kind === 'skill') await reserveCommunitySkillName(trx, resourceName(kind, metadata), resourceId);
           delete metadata.communityUnpublishedScope;
           delete metadata.legacyCommunityUnpublishedAt;
         }
@@ -376,6 +421,7 @@ class ResourceController extends Controller {
       });
       ctx.body = { ok: true, publicationStatus };
     } catch (err) {
+      if (policyFailure(ctx, err)) return;
       if (err.status) {
         ctx.status = err.status;
         ctx.body = { error: err.message };
@@ -551,7 +597,9 @@ class ResourceController extends Controller {
     try {
       const k = this.getKnex();
       await k.transaction(async trx => {
-        await validateResourceIdentity(trx, kind, id, metadata, { workspaceId, ownerMemberId });
+        await validateResourceIdentity(trx, kind, id, metadata, {
+          workspaceId, ownerMemberId, username: ctx.state.user.username, scope,
+        });
         await trx('resources').insert({
           id, workspace_id: workspaceId, kind,
           owner_member_id: ownerMemberId,
@@ -620,11 +668,13 @@ class ResourceController extends Controller {
           }
           metadata.communityUnpublishedScope = unpublishedScope;
         }
+        const changesScope = Object.prototype.hasOwnProperty.call(body, 'scope');
         await validateResourceIdentity(trx, row.kind, resourceId, metadata, {
-          workspaceId, ownerMemberId: row.owner_member_id,
+          workspaceId, ownerMemberId: row.owner_member_id, username: ctx.state.user.username,
+          scope: changesScope ? body.scope : row.scope,
         });
         const updateFields = { metadata: JSON.stringify(metadata) };
-        if (Object.prototype.hasOwnProperty.call(body, 'scope')) {
+        if (changesScope) {
           updateFields.scope = body.scope || null;
         }
         const affected = await trx('resources')
@@ -839,10 +889,16 @@ class ResourceController extends Controller {
     try {
       const k = this.getKnex();
       await assertRegistryReady(k);
-      const exists = Boolean(await k('resource_name_registry')
-        .where({ kind, normalized_name: name }).first());
+      const personalExists = Boolean(await resourceNameClaims(k, kind, name, ctx.state.user.username)
+        .first('resource_name_registry.resource_id'));
 
-      ctx.body = { exists };
+      if (kind === 'skill' && ctx.query.scope === 'community') {
+        if (personalExists) ctx.body = { exists: true, conflict: 'personal' };
+        else if (await hasCommunitySkillName(k, name)) ctx.body = { exists: true, conflict: 'community' };
+        else ctx.body = { exists: false };
+      } else {
+        ctx.body = { exists: personalExists };
+      }
     } catch (err) {
       if (policyFailure(ctx, err)) return;
       ctx.logger.error('[hdw] resource check error:', err);

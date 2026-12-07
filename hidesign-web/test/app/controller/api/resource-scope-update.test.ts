@@ -50,6 +50,7 @@ function fixture({ kind = 'mcp', scope = 'public', workspaceId = 'ws-owner' } = 
     return {
       where(conditions) { Object.assign(filters, conditions); return this; },
       whereNot(key, value) { notFilters[key] = value; return this; },
+      join() { return this; },
       whereNull(name) { if (name === 'deleted_at') onlyActive = true; return this; },
       forUpdate() { return this; },
       async select() { return matching() ? [{ ...target }] : []; },
@@ -67,6 +68,7 @@ function fixture({ kind = 'mcp', scope = 'public', workspaceId = 'ws-owner' } = 
     const body = { metadata, ...(hasScope ? { scope: nextScope } : {}) };
     const ctx = {
       params: { workspaceId: requestedWorkspace, resourceId: resource.id },
+      state: { user: { username: 'owner' } },
       request: { body },
       logger: { error(errorLabel, err) { throw new Error(errorLabel + ': ' + err.message); } },
     };
