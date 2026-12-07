@@ -1238,7 +1238,7 @@ export const zhCN: Dict = {
   "personalScope.mcpFormSubmitting": "创建中…",
   "personalScope.mcpFormSuccess": "MCP 模板已创建",
   "personalScope.mcpDuplicateLabel": "已存在同名 MCP，请修改名称。",
-  "personalScope.skillDuplicateName": "已存在同名 Skill，请修改名称。",
+  "personalScope.skillDuplicateName": "该名称已在个人所有中使用",
   "personalScope.mcpFormCommandRequired": "当前为 stdio 类型，请填写启动命令（command）。",
   "personalScope.mcpFormUrlRequired": "当前为 http/sse 类型，请填写服务地址（URL）。",
 "personalScope.emptyNoteShared": "分享给你的内容将显示在这里。",

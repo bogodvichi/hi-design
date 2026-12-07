@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CloudSkillList } from '../../src/components/CloudSkillList';
+import { ToastProvider } from '../../src/components/ToastProvider';
 import { I18nProvider } from '../../src/i18n';
 import { parseRoute } from '../../src/router';
 
@@ -91,6 +92,31 @@ it('shows HiDesign Community as the source for another user’s publications', a
 });
 
 describe('community Skill publication menus', () => {
+  it('shows a community name conflict when restoring a withdrawn Skill', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/workspace/skills/cloud?')) return Response.json({ skills: [{
+        resourceId: 'withdrawn', localId: 'hui-design-demo', title: 'hui-design-demo',
+        ownerMemberId: 'publisher', canManage: true, publicationStatus: 'unpublished',
+      }] });
+      if (url === '/api/workspace/skills/cloud/withdrawn/republish') {
+        return Response.json({ error: 'SKILL_COMMUNITY_NAME_CONFLICT' }, { status: 409 });
+      }
+      return Response.json({ skills: [] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<I18nProvider initial="zh-CN"><ToastProvider><CloudSkillList
+      mode="square" scope="community" ownerMemberId="publisher"
+      workspaceId="team" workspaceMemberId="publisher" workspaceType="team"
+    /></ToastProvider></I18nProvider>);
+    await screen.findByText('hui-design-demo');
+    openMenu('hui-design-demo');
+    fireEvent.click(screen.getByRole('menuitem', { name: '发布' }));
+    expect(await screen.findByText('该名称已在社区使用')).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith('/api/workspace/skills/cloud/withdrawn/republish',
+      expect.objectContaining({ method: 'POST' }));
+  });
+
   it('reference publication offers cancellation/manual update but not destructive deletion', async () => {
     const fetchMock = fixture();
     await screen.findByText('Referenced Skill');

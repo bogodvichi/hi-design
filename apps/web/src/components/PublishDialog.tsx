@@ -1,6 +1,7 @@
 import { useCommunityWorkspaceContext } from '../collab/useCommunityWorkspaceContext';
 import { SkillUploadSummary } from './SkillUploadSummary';
 import { skillUploadErrorMessage } from '../utils/skill-upload-error';
+import { responseError } from '../utils/userFacingError';
 // Publish dialog for the Square (Hi广场) community surface. Project, Skill,
 // and MCP publishing start from resources already owned by the user, with a
 // secondary local-import/manual-entry path for a new resource.
@@ -20,7 +21,7 @@ import { Icon, type IconName } from './Icon';
 import { useI18n, useT } from '../i18n';
 import type { Dict, Locale } from '../i18n/types';
 import type { Project } from '../types';
-import type { CloudMcpTemplate, PublishCloudSkillRequest, PublishCloudSkillResponse, WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
+import type { CloudMcpTemplate, CloudSkillNameCheckResponse, PublishCloudSkillRequest, PublishCloudSkillResponse, WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
 import {
   importProjectFiles,
   importProjectZip,
@@ -1548,21 +1549,20 @@ function SkillTab({
   useEffect(() => { onCanConfirmChange?.(canConfirm); }, [canConfirm, onCanConfirmChange]);
 
 
-  async function checkCloudSkillDuplicate(name: string): Promise<boolean> {
+  async function checkCloudSkillDuplicate(name: string): Promise<CloudSkillNameCheckResponse['conflict']> {
     try {
       const headers = workspaceContext ? workspaceProjectHeaders(workspaceContext) : {};
       const checkRes = await fetch(
-        `/api/workspace/skills/cloud/check?title=${encodeURIComponent(name)}`,
+        `/api/workspace/skills/cloud/check?title=${encodeURIComponent(name)}&scope=community`,
         { cache: 'no-store', headers },
       );
       if (checkRes.ok) {
-        const checkBody = await checkRes.json();
-        return Boolean(checkBody.exists);
+        const checkBody = await checkRes.json() as CloudSkillNameCheckResponse;
+        if (checkBody.exists) return checkBody.conflict ?? 'personal';
       }
     } catch {
       // network failure — let the server reject later
     }
-    return false;
   }
 
   async function validateSkillUploadSource(
@@ -1672,12 +1672,9 @@ function SkillTab({
       };
     }
 
-    if (await checkCloudSkillDuplicate(name)) {
-      return {
-        name: null,
-        error: localeText(locale, '已存在同名 Skill，请更换 SKILL.md 中的 name 后重新选择。', 'A Skill with this name already exists. Change the name in SKILL.md and choose it again.'),
-      };
-    }
+    const conflict = await checkCloudSkillDuplicate(name);
+    if (conflict === 'personal') return { name: null, error: t('personalScope.skillDuplicateName') };
+    if (conflict === 'community') return { name: null, error: t('feedback.skillCommunityNameConflict') };
 
     return { name, error: null };
   }
@@ -1824,10 +1821,9 @@ function SkillTab({
             body: JSON.stringify({ logoKey, category } satisfies PublishCloudSkillRequest),
           },
         );
-        const body = (await response.json().catch(() => ({}))) as Partial<PublishCloudSkillResponse> & { message?: string; error?: string };
-        if (!response.ok || !body.shared) {
-          throw new Error(body.message || body.error || t('pluginsView.shareFailed', { title: selectedSkill.name }));
-        }
+        const body = (await response.json().catch(() => ({}))) as Partial<PublishCloudSkillResponse>;
+        if (!response.ok) throw await responseError(response, body);
+        if (!body.shared) throw new Error(t('pluginsView.shareFailed', { title: selectedSkill.name }));
         window.dispatchEvent(new CustomEvent('personal:skill-refresh'));
         onPublish({
           name: selectedSkill.name,
