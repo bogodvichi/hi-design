@@ -10,6 +10,169 @@ const { injectOverviewReviewBridge } = createRequire(import.meta.url)('../../hid
 const { previewNavigation } = createRequire(import.meta.url)('../../packages/components/src/preview-navigation.ts') as
   typeof import('../../packages/components/src/preview-navigation.ts');
 
+test('interactive share pins follow responsive HTML and hide with the collapsed navigation', async ({ page }) => {
+  const shell = await readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8');
+  const token = 'responsiveshare0001';
+  const url = 'http://localhost/share/' + token;
+  const json = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
+  const html = shell
+    .replace('<!-- PREVIEW_NAV_OPEN -->', () => previewNavigation.openButton)
+    .replace('<!-- PREVIEW_NAV_SIDEBAR -->', () => previewNavigation.sidebar)
+    .replace('/* PREVIEW_NAV_SCRIPT */', () => previewNavigation.script)
+    .replace('/*LIVE_REVIEW*/false', 'true')
+    .replace('/*SHARED_COMMENTS*/null', () => json(makeShareCommentDocument()))
+    .replace('/*HTML_FILES_DATA*/[]', () => json([{ name: 'index.html', filePath: 'index.html', url: '/artifact' }]));
+  const comments = [
+    { id: 'banner', selector: '#banner', label: 'section', htmlHint: '<section id="banner">', text: 'Banner',
+      position: { x: 40, y: 80, width: 1020, height: 200, mx: 510, my: 150,
+        contentPoint: { x: 550, y: 230, containerSelector: '#content',
+          documentPoint: { x: 550, y: 230 }, viewportWidth: 1100, viewportHeight: 600 } } },
+    { id: 'below', selector: '#content', label: 'main', htmlHint: '<main id="content">',
+      position: { x: 0, y: 0, width: 1100, height: 600, mx: 550, my: 308,
+        contentPoint: { x: 550, y: 308, containerSelector: '#content',
+          documentPoint: { x: 550, y: 308 }, viewportWidth: 1100, viewportHeight: 600,
+          flowAnchor: { selector: '#banner', y: 80, height: 200 } } } },
+    { id: 'navigation', selector: '#navigation', label: 'aside', htmlHint: '<aside id="navigation" aria-label="Navigation">',
+      position: { x: 0, y: 0, width: 200, height: 600, mx: 95, my: 130,
+        contentPoint: { x: 95, y: 130, viewportWidth: 1100 } } },
+  ].map(c => ({ ...c, filePath: 'index.html', elementId: 'dom:' + c.selector,
+    note: 'Comment on ' + c.id, memberId: 'reviewer', displayName: 'Reviewer', status: 'open', createdAt: Date.now() }));
+  await page.route('http://localhost/**', async route => {
+    if (route.request().url() === url + '/review') {
+      return route.fulfill({ json: { comments, actor: { id: 'reviewer', displayName: 'Reviewer' } } });
+    }
+    return route.fulfill({ contentType: 'text/html', body: route.request().url().startsWith(url) ? html : `
+      <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+        body{margin:0}
+        #content{position:absolute;inset:0;overflow:auto}
+        #content > div{height:1400px}
+        #banner{position:relative;margin:80px 40px 0;height:200px}
+        #navigation{position:fixed;left:0;top:0;width:200px;height:100vh;background:white}
+        [data-action=nav-open]{display:none;position:absolute;left:36px}
+        @media(max-width:780px) {
+          #banner{margin-top:50px;height:120px}
+          #navigation{transform:translateX(calc(-100% + 20px))}
+          #navigation.open{transform:translateX(0)}
+          [data-action=nav-open]{display:block}
+        }
+      </style></head><body>
+        <button data-action="nav-open" onclick="navigationPanel.classList.add('open')">Open navigation</button>
+        <main id="content"><div><section id="banner">Banner</section></div></main>
+        <aside id="navigation" aria-label="Navigation">Navigation</aside>
+        <script>const navigationPanel = document.getElementById('navigation');</script>
+      </body></html>` });
+  });
+  await page.setViewportSize({ width: 1450, height: 760 });
+  await page.goto(url);
+  await page.getByRole('button', { name: '打开评论' }).click();
+  const surface = page.frameLocator('iframe[title="分享预览"]');
+  const artifact = surface.frameLocator('iframe#preview');
+  await expect(surface.locator('iframe#preview')).toHaveAttribute('sandbox', 'allow-scripts');
+  const banner = artifact.locator('#banner');
+  const markerBox = async (id: string) => {
+    const marker = surface.locator('button[data-comment-id="' + id + '"]');
+    return await marker.isVisible() ? marker.boundingBox() : null;
+  };
+  await expect(banner).toHaveCSS('height', '200px');
+  await expect.poll(() => markerBox('navigation')).not.toBeNull();
+  const navigationComment = surface.locator('[data-comment-card][data-comment-id="navigation"]');
+  const popover = surface.locator('#comment-popover');
+  await navigationComment.click();
+  await expect(popover).toContainText('Comment on navigation');
+  await expect(popover).toBeVisible();
+
+  await page.setViewportSize({ width: 690, height: 760 });
+  await expect(banner).toHaveCSS('height', '120px');
+  await expect.poll(() => markerBox('navigation')).toBeNull();
+  await expect(popover).toBeHidden();
+  await expect.poll(async () => {
+    const [pin, section] = await Promise.all([markerBox('banner'), banner.boundingBox()]);
+    return pin && section ? Math.round(pin.y + pin.height / 2 - section.y) : null;
+  }).toBe(90);
+  let belowY: number | undefined;
+  const gap = async () => {
+    const [pin, section] = await Promise.all([markerBox('below'), banner.boundingBox()]);
+    if (pin) belowY = pin.y;
+    return pin && section ? Math.round(pin.y + pin.height / 2 - section.y - section.height) : null;
+  };
+  await expect.poll(gap).toBe(28);
+  const beforeScroll = belowY!;
+  await artifact.locator('#content').evaluate(node => { node.scrollTop = 70; });
+  await expect.poll(async () => Math.round(beforeScroll - ((await markerBox('below'))?.y ?? beforeScroll))).toBe(70);
+  await expect.poll(gap).toBe(28);
+  await navigationComment.click();
+  await expect(artifact.locator('#navigation')).toHaveClass('open');
+  await expect.poll(() => markerBox('navigation')).not.toBeNull();
+  await expect(popover).toBeVisible();
+
+  const content = artifact.locator('#content');
+  await banner.evaluate(node => node.remove());
+  await expect.poll(async () => {
+    const [pin, area, scrolled] = await Promise.all([
+      markerBox('banner'), content.boundingBox(), content.evaluate(node => node.scrollTop),
+    ]);
+    return pin && area ? Math.round(pin.y + pin.height / 2 - area.y + scrolled) : null;
+  }).toBe(230);
+});
+
+test('share URL fallback hides an open thread with its responsive navigation pin', async ({ page }) => {
+  const shell = await readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8');
+  const url = 'http://localhost/share/fallbacksidebar0001';
+  const json = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
+  const html = shell
+    .replace('<!-- PREVIEW_NAV_OPEN -->', () => previewNavigation.openButton)
+    .replace('<!-- PREVIEW_NAV_SIDEBAR -->', () => previewNavigation.sidebar)
+    .replace('/* PREVIEW_NAV_SCRIPT */', () => previewNavigation.script)
+    .replace('/*LIVE_REVIEW*/false', 'true')
+    .replace('/*SHARED_COMMENTS*/null', () => json(makeShareCommentDocument()))
+    .replace('/*HTML_FILES_DATA*/[]', () => json([{ name: 'index.html', filePath: 'index.html', url: '/artifact' }]));
+  await page.route('http://localhost/**', async route => {
+    if (route.request().url() === url + '/review') {
+      return route.fulfill({ json: {
+        actor: { id: 'reviewer', displayName: 'Reviewer' },
+        comments: [{
+          id: 'navigation', filePath: 'index.html', elementId: 'dom:button.nav-item.active',
+          selector: 'button.nav-item.active', label: 'button.nav-item.active', note: 'Navigation thread',
+          position: { x: 0, y: 40, width: 180, height: 40, mx: 90, my: 20 },
+          memberId: 'reviewer', displayName: 'Reviewer', status: 'open', createdAt: Date.now(),
+        }],
+      } });
+    }
+    if (route.request().resourceType() === 'fetch') return route.abort();
+    return route.fulfill({ contentType: 'text/html', body: route.request().url().startsWith(url) ? html : `
+      <!doctype html><style>
+        aside { position:fixed; inset:0 auto 0 0; width:200px; padding-top:40px }
+        button { width:180px; height:40px }
+        @media(max-width:780px) { aside { transform:translateX(-100%) } }
+        @media(max-width:500px) { aside { display:none } }
+      </style><aside><button class="nav-item active">Assets</button></aside>` });
+  });
+  await page.setViewportSize({ width: 1450, height: 760 });
+  await page.goto(url);
+  await page.getByRole('button', { name: '打开评论' }).click();
+  const surface = page.frameLocator('iframe[title="分享预览"]');
+  await expect(surface.locator('iframe#preview')).toHaveAttribute('sandbox', 'allow-same-origin');
+  const pin = surface.locator('button[data-comment-id="navigation"]');
+  const popover = surface.locator('#comment-popover');
+  const navigation = surface.frameLocator('iframe#preview').locator('aside');
+  await pin.click();
+  await expect(popover).toBeVisible();
+
+  await page.setViewportSize({ width: 690, height: 760 });
+  await expect(navigation).toHaveCSS('transform', 'matrix(1, 0, 0, 1, -200, 0)');
+  await expect(popover).toBeHidden();
+  await expect(pin).toBeHidden();
+
+  await page.setViewportSize({ width: 1450, height: 760 });
+  await expect(pin).toBeVisible();
+  await expect(popover).toBeVisible();
+
+  await page.setViewportSize({ width: 490, height: 760 });
+  await expect(navigation).toBeHidden();
+  await expect(pin).toBeHidden();
+  await expect(popover).toBeHidden();
+});
+
 for (const overview of [false, true]) {
   const title = overview ? 'Overview share' : 'Task share';
   test(title + ' links comments and pins, saves replies, and stacks the narrow dock', async ({ page }) => {
@@ -117,7 +280,9 @@ for (const overview of [false, true]) {
           const operation = request.postDataJSON();
           if (operation.action === 'create') {
             expect(operation).toMatchObject({
-              filePath: 'index.html', position: { pageId: 'detail' }, note: 'New detail comment',
+              filePath: 'index.html', position: { pageId: 'detail', contentPoint: {
+                x: expect.any(Number), y: expect.any(Number), viewportWidth: expect.any(Number), viewportHeight: expect.any(Number),
+              } }, note: 'New detail comment',
             });
             const { filePath, selector, elementId, position, note } = operation;
             comments.push({ ...comments[0]!, id: 'new', filePath, selector, elementId, position, note });

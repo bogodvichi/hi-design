@@ -11614,6 +11614,68 @@ describe('FileViewer tweaks toolbar', () => {
     expect(legacyPin?.style.top).toBe('0px');
   });
 
+  it.each(['scrolling', 'zooming'])('projects saved HTML comment points while %s the preview', async (interaction) => {
+    const projectId = `saved-comment-point-${interaction}`;
+    const target = {
+      elementId: 'hero',
+      selector: '[data-od-id="hero"]',
+      label: 'Hero',
+      text: 'Hero',
+      htmlHint: '<main data-od-id="hero">Hero</main>',
+      position: { x: 120, y: 240, width: 200, height: 96 },
+    };
+    const comment: PreviewComment = {
+      ...target,
+      id: 'comment-hero',
+      projectId,
+      conversationId: 'conversation-1',
+      filePath: 'preview.html',
+      position: { ...target.position, mx: 24, my: 32, contentPoint: { x: 144, y: 272 } },
+      note: 'Pinned at the click',
+      status: 'open',
+      createdAt: 10,
+      updatedAt: 10,
+    };
+    render(
+      <FileViewer projectId={projectId} projectKind="prototype" file={htmlPreviewFile()}
+        liveHtml={target.htmlHint} previewComments={[comment]} />,
+    );
+    changeZoom(100);
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const previewWindow = installSandboxedPreviewWindow(frame);
+    const postTarget = (x: number, y: number) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: previewWindow,
+        data: { type: 'od:comment-targets', targets: [{ ...target, position: { ...target.position, x, y } }], hiddenCommentIds: [] },
+      }));
+    });
+    const postOrigin = (x: number, y: number) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: previewWindow,
+        data: { type: 'od:comment-content-origins', origins: [{ selector: '', x, y, scaleX: 1, scaleY: 1 }] },
+      }));
+    });
+    postOrigin(0, 0);
+    postTarget(120, 240);
+    const marker = await screen.findByTestId('comment-saved-marker-hero');
+    const pin = within(marker).getByRole('button');
+    const pinPosition = () => ({
+      x: parseFloat(marker.style.left) + (parseFloat(pin.style.left) || 0),
+      y: parseFloat(marker.style.top) + (parseFloat(pin.style.top) || 0),
+    });
+    expect(pinPosition()).toEqual({ x: 144, y: 272 });
+    if (interaction === 'scrolling') {
+      postOrigin(-30, -100);
+      postTarget(90, 140);
+      expect(pinPosition()).toEqual({ x: 114, y: 172 });
+    } else {
+      changeZoom(150);
+      expect(frame.parentElement?.closest('[style*="scale(1.5)"]')).toBeTruthy();
+      expect(pinPosition()).toEqual({ x: 216, y: 408 });
+    }
+  });
+
   it('lets element comments queue to chat while a task is running', async () => {
     const onSendBoardCommentAttachments = vi.fn().mockResolvedValue({
       status: 'queued',
@@ -11775,17 +11837,21 @@ describe('FileViewer tweaks toolbar', () => {
   });
 
   it('keeps the comment anchor at the mouse point when target geometry refreshes', async () => {
+    const onSavePreviewComment = vi.fn().mockResolvedValue(null);
     render(
       <FileViewer
-        projectId="project-1"
+        projectId="draft-comment-point"
         projectKind="prototype"
         file={htmlPreviewFile()}
         liveHtml='<html><body><main data-od-id="hero">Hero</main><p data-od-id="mood">Mood</p></body></html>'
+        onSavePreviewComment={onSavePreviewComment}
       />,
     );
 
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    changeZoom(100);
     clickAgentTool('chrome-comment-panel-toggle');
+    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const previewWindow = installSandboxedPreviewWindow(frame);
 
     const heroTarget = {
       elementId: 'hero',
@@ -11796,61 +11862,80 @@ describe('FileViewer tweaks toolbar', () => {
       hoverPoint: { x: 200, y: 100 },
       htmlHint: '<main data-od-id="hero">Hero</main>',
     };
-    window.dispatchEvent(new MessageEvent('message', {
-      source: frame.contentWindow,
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      source: previewWindow,
       data: { ...heroTarget, type: 'od:comment-target' },
-    }));
+    })));
 
     expect((await screen.findByTestId('comment-active-pin')).style.left).toBe('200px');
-    window.dispatchEvent(new MessageEvent('message', {
-      source: frame.contentWindow,
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      source: previewWindow,
       data: {
         ...heroTarget,
         hoverPoint: undefined,
         type: 'od:comment-active-target-update',
       },
-    }));
+    })));
     await waitFor(() => {
       expect(screen.getByTestId('comment-active-pin').style.left).toBe('200px');
       expect(screen.getByTestId('comment-active-pin').style.top).toBe('100px');
     });
 
+    changeZoom(125);
     const moodTarget = {
       elementId: 'mood',
       selector: '[data-od-id="mood"]',
       label: 'Mood',
       text: 'Mood',
-      position: { x: 80, y: 240, width: 200, height: 60 },
+      position: { x: 80, y: 240, width: 200, height: 60, contentPoint: { x: 420, y: 300 } },
       hoverPoint: { x: 420, y: 300 },
       htmlHint: '<p data-od-id="mood">Mood</p>',
     };
-    window.dispatchEvent(new MessageEvent('message', {
-      source: frame.contentWindow,
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      source: previewWindow,
       data: { ...moodTarget, type: 'od:comment-target' },
-    }));
+    })));
     await waitFor(() => {
-      expect(screen.getByTestId('comment-active-pin').style.left).toBe('420px');
+      expect(screen.getByTestId('comment-active-pin').style.left).toBe('525px');
     });
 
     const refreshedMoodTarget = {
       ...moodTarget,
-      position: { ...moodTarget.position, y: 140 },
+      position: { x: 80, y: 140, width: 200, height: 60 },
       hoverPoint: undefined,
     };
-    window.dispatchEvent(new MessageEvent('message', {
-      source: frame.contentWindow,
-      data: { ...refreshedMoodTarget, type: 'od:comment-active-target-update' },
-    }));
-    window.dispatchEvent(new MessageEvent('message', {
-      source: frame.contentWindow,
-      data: { type: 'od:comment-targets', targets: [refreshedMoodTarget] },
-    }));
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: previewWindow,
+        data: { type: 'od:comment-content-origins', origins: [{ selector: '', x: 0, y: -100, scaleX: 1, scaleY: 1 }] },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        source: previewWindow,
+        data: { ...refreshedMoodTarget, type: 'od:comment-active-target-update' },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        source: previewWindow,
+        data: { type: 'od:comment-targets', targets: [refreshedMoodTarget], hiddenCommentIds: [] },
+      }));
+    });
 
     await waitFor(() => {
       const pin = screen.getByTestId('comment-active-pin');
-      expect(pin.style.left).toBe('420px');
-      expect(pin.style.top).toBe('200px');
+      expect(pin.style.left).toBe('525px');
+      expect(pin.style.top).toBe('250px');
     });
+    changeZoom(75);
+    expect(frame.parentElement?.closest('[style*="scale(0.75)"]')).toBeTruthy();
+    expect(screen.getByTestId('comment-active-pin').style.left).toBe('315px');
+    expect(screen.getByTestId('comment-active-pin').style.top).toBe('150px');
+    fireEvent.change(screen.getByTestId('comment-popover-input'), { target: { value: 'Fixed point' } });
+    fireEvent.click(screen.getByTestId('comment-popover-save'));
+    expect(onSavePreviewComment).toHaveBeenCalledWith(
+      expect.objectContaining({ position: expect.objectContaining({ contentPoint: { x: 420, y: 300 } }) }),
+      'Fixed point',
+      false,
+      undefined,
+    );
   });
 
   it.each(['before selection', 'after selection', 'after returning to the element'])(

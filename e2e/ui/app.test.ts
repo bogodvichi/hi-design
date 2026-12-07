@@ -265,25 +265,17 @@ test('[P0] sending preview comments opens the refreshed follow-up artifact', asy
   await waitForLoadingToClear(page);
   await expect(artifactPreview(page)).toBeVisible();
 
-  await page.getByTestId('board-mode-toggle').click();
-  await page.getByTestId('comment-panel-toggle').click();
+  await page.getByTestId('chrome-comment-panel-toggle').click();
   await clickCommentTargetInPreview(page, '[data-od-id="hero-title"]');
   await expect(page.getByTestId('comment-popover')).toBeVisible();
   await page.getByTestId('comment-popover-input').fill('Make the headline more specific.');
   await page.getByTestId('comment-popover-save').click();
-  await expect(page.getByTestId('comment-saved-marker-hero-title')).toBeVisible();
+  await expect(artifactPreviewFrame(page).getByTestId('comment-saved-marker-hero-title')).toBeVisible();
 
   const sidePanel = page.getByTestId('comment-side-panel');
   await expect(sidePanel).toBeVisible();
-  await expect(sidePanel.getByTestId('comment-side-item').filter({ hasText: 'Make the headline more specific.' }).first()).toBeVisible();
-  await expect
-    .poll(async () => {
-      const selectAll = sidePanel.getByRole('button', { name: /select all/i }).first();
-      if ((await selectAll.count()) === 0) return false;
-      await selectAll.evaluate((element: HTMLButtonElement) => element.click());
-      return (await page.getByTestId('comment-side-send-claude').count()) > 0;
-    })
-    .toBe(true);
+  await sidePanel.getByRole('button', { name: 'Multi-select' }).click();
+  await sidePanel.getByRole('checkbox', { name: 'Select all' }).check();
   await expect(page.getByTestId('comment-side-send-claude')).toBeVisible();
 
   const runRequest = page.waitForRequest(isCreateRunRequest);
@@ -291,7 +283,7 @@ test('[P0] sending preview comments opens the refreshed follow-up artifact', asy
     const url = new URL(response.url());
     return url.pathname.startsWith('/api/runs/') && url.pathname.endsWith('/events');
   });
-  await page.getByTestId('comment-side-send-claude').click();
+  await page.getByTestId('comment-side-send-claude').press('Enter');
   const body = (await runRequest).postDataJSON() as {
     message?: string;
     commentAttachments?: Array<{
@@ -718,35 +710,27 @@ async function runCommentAttachmentFlow(
   page: Page,
   entry: UiScenario,
 ) {
-  await page.getByTestId('board-mode-toggle').click();
-  await page.getByTestId('comment-panel-toggle').click();
+  await page.getByTestId('chrome-comment-panel-toggle').click();
   await clickCommentTargetInPreview(page, '[data-od-id="hero-title"]');
   await expect(page.getByTestId('comment-popover')).toBeVisible();
   await page.getByTestId('comment-popover-input').fill('Make the headline more specific.');
   await page.getByTestId('comment-popover-save').click();
 
-  await expect(page.getByTestId('comment-saved-marker-hero-title')).toBeVisible();
+  await expect(artifactPreviewFrame(page).getByTestId('comment-saved-marker-hero-title')).toBeVisible();
   await expect(page.getByTestId('staged-comment-attachments')).toHaveCount(0);
   await expect(page.getByTestId('comment-popover')).toHaveCount(0);
 
   const sidePanel = page.getByTestId('comment-side-panel');
   await expect(sidePanel).toBeVisible();
   await expect(sidePanel).toContainText('Make the headline more specific.');
-  await expect(sidePanel.getByTestId('comment-side-item').filter({ hasText: 'Make the headline more specific.' }).first()).toBeVisible();
-  await expect
-    .poll(async () => {
-      const selectAll = sidePanel.getByRole('button', { name: /select all/i }).first();
-      if ((await selectAll.count()) === 0) return false;
-      await selectAll.evaluate((element: HTMLButtonElement) => element.click());
-      return (await page.getByTestId('comment-side-send-claude').count()) > 0;
-    })
-    .toBe(true);
+  await sidePanel.getByRole('button', { name: 'Multi-select' }).click();
+  await sidePanel.getByRole('checkbox', { name: 'Select all' }).check();
   await expect(page.getByTestId('comment-side-send-claude')).toBeVisible();
 
   const runRequest = page.waitForRequest(
     isCreateRunRequest,
   );
-  await page.getByTestId('comment-side-send-claude').click();
+  await page.getByTestId('comment-side-send-claude').press('Enter');
   const request = await runRequest;
   const body = request.postDataJSON() as {
     message?: string;

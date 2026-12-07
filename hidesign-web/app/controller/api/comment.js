@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const blobStore = require('../../utils/blob-store.js');
 const { readPreviewData } = require('./share_link');
 const { ReviewOaError, verifyReviewPassword } = require('../../utils/share-review-oa');
-const { normalizePreviewCommentPageAnchor, normalizePreviewCommentInteractionSteps } =
+const { normalizePreviewCommentPageAnchor, normalizePreviewCommentInteractionSteps, normalizePreviewCommentContentPoint } =
   require('../../../../packages/contracts/src/api/comments.ts');
 
 const VALID_ROLES = new Set(['owner', 'admin', 'member', 'guest']);
@@ -144,7 +144,7 @@ class CommentController extends Controller {
     const link = ctx.state.reviewLink;
     const overview = ctx.state.overviewReview;
     const reviewReadOnly = ctx.state.reviewReadOnly === true;
-    const { action, nickname, id, filePath, note, position, selector, elementId, label, htmlHint } = ctx.request.body || {};
+    const { action, nickname, id, filePath, note, position, selector, elementId, label, htmlHint, text: anchorText } = ctx.request.body || {};
     if (ctx.method === 'POST' && action === 'logout') {
       ctx.append('Set-Cookie', 'hdw_review_account=; Max-Age=0; HttpOnly; SameSite=Strict; Secure');
       ctx.append('Set-Cookie', 'hdw_review_desktop=; Max-Age=0; HttpOnly; SameSite=Strict; Secure');
@@ -316,28 +316,36 @@ class CommentController extends Controller {
       const targetPath = parent ? parent.file_path : filePath;
       if (!filePaths.has(targetPath)) ctx.throw(400, 'INVALID_FILE');
       const anchor = parent ? parseJsonb(parent.position) : position;
+      const contentPoint = !parent && normalizePreviewCommentContentPoint(anchor?.contentPoint);
+      const hasSelector = typeof selector === 'string' && selector.length > 0 && selector.length <= 1024;
       if (!parent && (!anchor || ![anchor.x, anchor.y].every(
-        value => Number.isFinite(value) && value >= 0 && value <= 10000000,
+        value => Number.isFinite(value) && ((contentPoint && hasSelector) || value >= 0) && Math.abs(value) <= 10000000,
       ))) ctx.throw(400, 'INVALID_POSITION');
       const commentId = crypto.randomUUID();
-      const anchored = !parent && typeof selector === 'string'
-        && selector.length > 0 && selector.length <= 1024
+      const anchored = !parent && hasSelector
         && [anchor.width, anchor.height, anchor.mx, anchor.my].every(value =>
           Number.isFinite(value) && value >= 0 && value <= 10000000);
       const pageAnchor = parent ? {} : normalizePreviewCommentPageAnchor(anchor);
-      const interactionSteps = anchored && normalizePreviewCommentInteractionSteps(anchor.interactionSteps);
+      const interactionSteps = !parent && (anchored || contentPoint) && normalizePreviewCommentInteractionSteps(anchor.interactionSteps);
+      const positionMetadata = {
+        ...pageAnchor,
+        ...(contentPoint ? { contentPoint } : {}),
+        ...(interactionSteps ? { interactionSteps } : {}),
+      };
       ctx.request.body = { comment: {
         id: commentId, filePath: targetPath, note: text,
         position: parent ? anchor : anchored
           ? { x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height, mx: anchor.mx, my: anchor.my,
-            ...pageAnchor, ...(interactionSteps ? { interactionSteps } : {}) }
-          : { x: anchor.x, y: anchor.y, width: 0, height: 0, ...pageAnchor },
+            ...positionMetadata }
+          : { x: anchor.x, y: anchor.y, width: 0, height: 0, ...positionMetadata },
         selector: parent ? parent.selector : anchored ? selector : undefined,
         elementId: parent ? parent.element_id : typeof elementId === 'string'
-          && (/^share-[0-9a-f-]{36}$/.test(elementId) || (pageAnchor.pagePoint && /^pin-[0-9a-f-]{36}$/.test(elementId)))
+          && (/^share-[0-9a-f-]{36}$/.test(elementId)
+            || ((pageAnchor.pagePoint || contentPoint) && /^pin-[0-9a-f-]{36}$/.test(elementId)))
           ? elementId : undefined,
         label: parent ? parent.label : anchored && typeof label === 'string' ? label.slice(0, 120) : undefined,
         htmlHint: parent ? parent.html_hint : anchored && typeof htmlHint === 'string' ? htmlHint.slice(0, 180) : undefined,
+        text: parent ? parent.text : anchored && typeof anchorText === 'string' ? anchorText.slice(0, 160) : undefined,
         memberId: actor.id, displayName: actor.displayName, username: actor.username,
         parentId: parent?.id, rootCommentId: parent && (parent.root_comment_id || parent.parent_id || parent.id),
       } };

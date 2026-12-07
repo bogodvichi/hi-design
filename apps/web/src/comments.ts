@@ -1,4 +1,4 @@
-import { normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, type WorkspaceCollabContext } from '@open-design/contracts';
+import { normalizePreviewCommentContentPoint, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, type WorkspaceCollabContext } from '@open-design/contracts';
 import type {
   ChatCommentAttachment,
   ChatCommentSelectionKind,
@@ -133,10 +133,33 @@ export function targetFromSnapshot(snapshot: PreviewCommentSnapshot): PreviewCom
   };
 }
 
+export function isHtmlCommentLayoutElement(label: string): boolean {
+  return /^(?:body|main|section|article|aside|header|footer|div|figure|nav|form)(?:[.#]|$)/i.test(label);
+}
+
+export function legacyCommentElementPoint(
+  comment: Pick<PreviewComment, 'elementId' | 'label' | 'position'>,
+): { x: number; y: number } | undefined {
+  const { mx, my, width, height, contentPoint, pagePoint } = comment.position;
+  // Older background picks recorded a pixel offset in the surrounding layout element.
+  if (!comment.elementId.startsWith('dom:') || contentPoint || pagePoint
+    || !isHtmlCommentLayoutElement(comment.label)
+    || mx == null || my == null || ![mx, my, width, height].every(Number.isFinite)
+    || width <= 0 || height <= 0 || mx < 0 || mx > width || my < 0 || my > height) return undefined;
+  return { x: mx / width, y: my / height };
+}
+
 export function savedCommentHoverPoint(
   position: PreviewComment['position'] | undefined,
   currentPosition?: PreviewComment['position'],
+  elementPoint?: { x: number; y: number },
 ): { x: number; y: number } | undefined {
+  if (currentPosition && elementPoint) {
+    return {
+      x: currentPosition.x + currentPosition.width * elementPoint.x,
+      y: currentPosition.y + currentPosition.height * elementPoint.y,
+    };
+  }
   const offsetX = optionalFinite(position?.mx);
   const offsetY = optionalFinite(position?.my);
   const currentX = optionalFinite((currentPosition ?? position)?.x);
@@ -211,6 +234,16 @@ export function commentSnapshotOverlayEqual(
     && positionA.pageId === positionB.pageId
     && positionA.pagePoint?.x === positionB.pagePoint?.x
     && positionA.pagePoint?.y === positionB.pagePoint?.y
+    && positionA.contentPoint?.x === positionB.contentPoint?.x
+    && positionA.contentPoint?.y === positionB.contentPoint?.y
+    && positionA.contentPoint?.containerSelector === positionB.contentPoint?.containerSelector
+    && positionA.contentPoint?.documentPoint?.x === positionB.contentPoint?.documentPoint?.x
+    && positionA.contentPoint?.documentPoint?.y === positionB.contentPoint?.documentPoint?.y
+    && positionA.contentPoint?.viewportWidth === positionB.contentPoint?.viewportWidth
+    && positionA.contentPoint?.viewportHeight === positionB.contentPoint?.viewportHeight
+    && positionA.contentPoint?.flowAnchor?.selector === positionB.contentPoint?.flowAnchor?.selector
+    && positionA.contentPoint?.flowAnchor?.y === positionB.contentPoint?.flowAnchor?.y
+    && positionA.contentPoint?.flowAnchor?.height === positionB.contentPoint?.flowAnchor?.height
     && (a.slideIndex ?? -1) === (b.slideIndex ?? -1)
   );
 }
@@ -272,8 +305,8 @@ export function liveSnapshotForComment(
   if (snapshot && snapshot.filePath === comment.filePath && (!comment.position.pageId || snapshot.position.pageId === comment.position.pageId) && isValidCommentOverlayPosition(snapshot.position)) {
     return withSavedCommentHoverPoint(snapshot, comment);
   }
-  if (comment.position.pageId) return null;
-  if (!comment.position.pageId && comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
+  if ((comment.position.contentPoint || (!comment.position.pageId && comment.elementId.startsWith('pin-')))
+    && isValidCommentOverlayPosition(comment.position)) {
     return ghostSnapshotFromComment(comment);
   }
   return null;
@@ -314,7 +347,11 @@ export function resolveCommentAnchor(
   if (!comment.position.pageId && comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
     return { state: anchoredOrReanchored(comment, currentVersion), snapshot: ghostSnapshotFromComment(comment) };
   }
-  if (comment.position.pageId) return { state: 'lost', snapshot: null };
+  if (comment.position.pageId) return {
+    state: 'lost',
+    snapshot: comment.position.contentPoint && isValidCommentOverlayPosition(comment.position)
+      ? ghostSnapshotFromComment(comment) : null,
+  };
   const fuzzy = fuzzyFindSnapshot(comment, snapshots);
   if (fuzzy) {
     return { state: 'stale', snapshot: withSavedCommentHoverPoint(fuzzy, comment) };
@@ -751,6 +788,8 @@ function normalizePosition(input: PreviewComment['position']): PreviewComment['p
   };
   const mx = optionalFinite(input?.mx);
   const my = optionalFinite(input?.my);
+  const contentPoint = normalizePreviewCommentContentPoint(input?.contentPoint);
+  if (contentPoint) position.contentPoint = contentPoint;
   if (mx !== undefined && my !== undefined) {
     position.mx = mx;
     position.my = my;
@@ -770,8 +809,14 @@ function withSavedCommentHoverPoint(
   snapshot: PreviewCommentSnapshot,
   comment: PreviewComment,
 ): PreviewCommentSnapshot {
-  const hoverPoint = savedCommentHoverPoint(comment.position, snapshot.position);
-  return hoverPoint ? { ...snapshot, hoverPoint } : snapshot;
+  const hoverPoint = savedCommentHoverPoint(comment.position, snapshot.position, legacyCommentElementPoint(comment));
+  const contentPoint = normalizePreviewCommentContentPoint(snapshot.position.contentPoint ?? comment.position.contentPoint);
+  if (!hoverPoint && !contentPoint) return snapshot;
+  return {
+    ...snapshot,
+    ...(hoverPoint ? { hoverPoint } : {}),
+    ...(contentPoint ? { position: { ...snapshot.position, contentPoint } } : {}),
+  };
 }
 
 function normalizeSelectionKind(

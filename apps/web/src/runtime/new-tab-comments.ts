@@ -6,7 +6,7 @@ import type {
   PreviewCommentStatus,
   PreviewCommentTarget,
 } from '@open-design/contracts';
-import { normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor } from '@open-design/contracts';
+import { normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, normalizePreviewCommentContentPoint } from '@open-design/contracts';
 import { taskCommentPinNumbers } from '../comments';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
 
@@ -202,6 +202,8 @@ function cleanPosition(value: unknown): PreviewCommentTarget['position'] | null 
   }
   const interactionSteps = normalizePreviewCommentInteractionSteps(value.interactionSteps);
   if (interactionSteps) position.interactionSteps = interactionSteps;
+  const contentPoint = normalizePreviewCommentContentPoint(value.contentPoint);
+  if (contentPoint) position.contentPoint = contentPoint;
   return position;
 }
 
