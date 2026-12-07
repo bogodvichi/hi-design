@@ -38,6 +38,16 @@ it('updates the directory toolbar when a project appears or is removed', async (
   expect(screen.queryByRole('button', { name: 'Developer tools' })).toBeNull();
 });
 
+it('treats a confirmed Vue project as capable before discovery responds', async () => {
+  state.capabilities = { preview: false, build: false, checkoutPending: false };
+  render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} assumedCapabilities
+    onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
+  expect((screen.getByRole('button', { name: 'Developer tools' }) as HTMLButtonElement).disabled).toBe(false);
+  menu();
+  expect((screen.getByRole('menuitem', { name: 'Start preview service' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByRole('menuitem', { name: /^Compile artifact/ })).toBeTruthy();
+});
+
 it('offers compilation independently and explains when Git preparation blocks it', async () => {
   state.capabilities = { preview: false, build: true, checkoutPending: true };
   view(); await settle(); menu();

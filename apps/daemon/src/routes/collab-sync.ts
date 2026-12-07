@@ -60,6 +60,7 @@ import {
 import { readVelaControlApiContext } from '../integrations/vela.js';
 import { readProjectManifest } from '../project-locations.js';
 import { hasGitWorktreeMetadata } from '../projects.js';
+import { VUE_BUILD_OUTPUT_MISSING } from '../collab/vue-project-transfer.js';
 import {
   copyVueArtifactMetadata,
   isVueArtifactCheckComplete,
@@ -1747,6 +1748,9 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         ({ version: nextPublishedVersion } = await requestTeamShare(projectId, principal ?? sharerMemberId));
       } catch (error) {
         console.warn('[od] failed to publish team-shared project bytes:', error);
+        if ((error as { code?: unknown } | null)?.code === VUE_BUILD_OUTPUT_MISSING) {
+          return res.status(502).json({ error: VUE_BUILD_OUTPUT_MISSING });
+        }
         return res.status(502).json({ error: 'TEAM_PROJECT_PUBLISH_UNAVAILABLE' });
       }
       if (nextPublishedVersion == null) {

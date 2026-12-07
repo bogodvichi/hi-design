@@ -1,6 +1,7 @@
 import { notifyToast } from './toast-context';
 import { userFacingError } from '../utils/userFacingError';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
+import { ModulePageHeader } from './ModulePageHeader';
 // Folder view for the "/personal/folder/:folderId" route. Mirrors
 // TeamSpaceView's FolderView + FoldersPanel but operates on the local
 // SQLite folders table via `/api/folders` instead of the HDW proxy.
@@ -147,11 +148,7 @@ const [showCreateFolder, setShowCreateFolder] = useState(false);
           onNavigate: () => navigate({ kind: 'home', view: 'personal-folder', folderId: item.folderId }),
         })),
       ]} />
-      <header className={`${styles.header} ${styles.secondaryHeader}`}>
-        <div className={styles.titleBlock}>
-          <h1 id="personal-folder-title" className={styles.title}>{title}</h1>
-        </div>
-    <div className={styles.headerActions}>
+      <ModulePageHeader titleId="personal-folder-title" title={title} withBreadcrumb actions={<>
       <button
          type="button"
           className={styles.solidBtn}
@@ -178,8 +175,7 @@ const [showCreateFolder, setShowCreateFolder] = useState(false);
             <Icon name="folder" size={16} aria-hidden />
             <span>{t('teamSpace.newSubFolder')}</span>
           </button>
-        </div>
-      </header>
+      </>} />
 
       <div className={styles.content} role="tabpanel">
      <PersonalFoldersPanel

@@ -25,7 +25,6 @@
   min-height: 0;
 }
 
-.overviewView .header,
 .overviewView .typeTabsRow {
   flex-shrink: 0;
 }
@@ -51,72 +50,9 @@
   outline-offset: -2px;
 }
 
-.header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 18px;
-  margin-bottom: 18px;
-}
-
-.headerActions {
-  display: flex;
-  flex-wrap: wrap;
-  max-width: 100%;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-  padding-top: 2px;
-}
-
-.headerActions:empty {
-  display: none;
-}
-
-.headerActionSlot {
-  display: contents;
-}
-
-.titleBlock {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  gap: 8px;
-}
-
-.titleRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.titleRow .projectSettingsButton {
-  flex: none;
+.view .projectSettingsButton {
   min-width: 30px;
   height: 30px;
-  color: var(--text-muted);
-}
-
-.title {
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--serif);
-  font-size: var(--module-title-size, 24px);
-  font-weight: 600;
-  color: var(--text-strong);
-  letter-spacing: -0.01em;
-  line-height: 1.25;
-}
-
-.subtitle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
   color: var(--text-muted);
 }
 
@@ -178,14 +114,6 @@
 .projectNumberCopyButton:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
   outline-offset: 1px;
-}
-
-.dot {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--text-faint);
-  flex: 0 0 auto;
 }
 
 .typeTabsRow {
@@ -1319,32 +1247,6 @@
 .pluginCardRetry:hover {
   background: var(--bg-subtle);
   color: var(--text-strong);
-}
-
-/* Secondary module pages place ancestors above a shared title/action row. */
-.secondaryHeader {
-  align-items: center;
-  flex-wrap: wrap;
-  margin-bottom: 20px;
-}
-
-.secondaryHeader .titleBlock {
-  min-width: 0;
-  flex: 1 1 200px;
-}
-
-.secondaryHeader .title {
-  overflow-wrap: anywhere;
-}
-
-.secondaryHeader .headerActions {
-  padding-top: 0;
-  flex-wrap: wrap;
-  max-width: 100%;
-}
-
-.headerActions svg {
-  flex-shrink: 0;
 }
 
 .outlineBtn:disabled {

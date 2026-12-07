@@ -76,6 +76,12 @@ export interface PublishCloudSkillResponse {
   version?: number | null;
 }
 
+/** Name precheck. The community upload precheck reports the personal conflict first. */
+export interface CloudSkillNameCheckResponse {
+  exists: boolean;
+  conflict?: 'personal' | 'community';
+}
+
 /** Multipart upload, or replacement of an existing owned Skill via resource_id. */
 export interface CloudSkillUploadResponse {
   shared: boolean;

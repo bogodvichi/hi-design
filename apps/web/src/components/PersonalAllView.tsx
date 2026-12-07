@@ -14,6 +14,7 @@ import { CloudMcpList } from './CloudMcpList';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { Modal } from './Modal';
 import { Icon } from './Icon';
+import { ModulePageHeader } from './ModulePageHeader';
 import { CenteredLoader } from './Loading';
 import { FolderCardMenu } from './FolderCardMenu';
 import { FolderSelectionCheck } from './FolderSelectionCheck';
@@ -730,15 +731,7 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
  return (
    <section className={`${styles.view} ${styles.scrollView}`} aria-labelledby="personal-all-title">
      <div className={styles.scrollHeader}>
-     <header className={styles.header}>
-       <div className={styles.titleBlock}>
-         <h1 id="personal-all-title" className={styles.title}>{title}</h1>
-         <span className={styles.subtitle}>
-           <span className={styles.dot} aria-hidden />
-           {subtitle}
-         </span>
-       </div>
-       <div className={styles.headerActions}>
+     <ModulePageHeader titleId="personal-all-title" title={title} subtitle={subtitle} actions={<>
           {activeTab === 'projects' && workspaceId ? (
             <>
               <button
@@ -784,8 +777,7 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
             </button>
           ) : null}
 
-        </div>
-      </header>
+      </>} />
 
      <div className={styles.typeTabsRow}>
      <div ref={setTypeTabsEl} className={styles.typeTabs} role="tablist">

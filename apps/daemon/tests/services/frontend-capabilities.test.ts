@@ -63,6 +63,19 @@ it('offers preview only for native module HTML with a local external script', as
   expect(await frontendCapabilities(root, null)).toMatchObject({ preview: true, build: false });
 });
 
+it('offers compilation for a vendored Vue project even when preview was detected first', async () => {
+  await file('preview.config.json', '{}');
+  await file('prototype/package.json', JSON.stringify({ scripts: { start: 'node server.mjs' } }));
+  await file('prototype/index.html', [
+    '<script type="importmap">{"imports":{"vue":"./vendor/vue.esm.browser.js"}}</script>',
+    '<script type="module" src="./src/app.js"></script>',
+  ].join(''));
+  await file('prototype/src/app.js', 'import { createApp } from "vue";');
+  expect(await frontendCapabilities(root, null)).toMatchObject({ preview: true, build: false });
+  await file('prototype/vendor/vue.esm.browser.js', 'export function createApp() {}');
+  expect(await frontendCapabilities(root, null)).toMatchObject({ preview: true, build: true });
+});
+
 it('ignores standalone HTML, dependencies and generated output, and checks an existing Git reference read-only', async () => {
   await file('task/index.html', '<h1>Design</h1>');
   await file('task/guide.md');

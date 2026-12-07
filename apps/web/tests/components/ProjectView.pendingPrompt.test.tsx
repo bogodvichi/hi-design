@@ -355,11 +355,11 @@ describe('ProjectView pending prompt seeding', () => {
     expect(onClearPendingPrompt).toHaveBeenCalledTimes(1);
   });
 
-  it('shows developer tools only for confirmed Vue projects', async () => {
+  it('mounts developer tools for every project and assumes capabilities only for confirmed Vue projects', async () => {
     const cases: Array<{
       id: string;
       metadata: Project['metadata'];
-      shown: boolean;
+      assumedCapabilities: boolean;
     }> = [
       {
         id: 'confirmed-vue',
@@ -368,7 +368,7 @@ describe('ProjectView pending prompt seeding', () => {
           framework: 'vue',
           vueArtifactCheck: { status: 'confirmed' },
         },
-        shown: true,
+        assumedCapabilities: true,
       },
       {
         id: 'unresolved-vue',
@@ -377,7 +377,7 @@ describe('ProjectView pending prompt seeding', () => {
           framework: 'vue',
           vueArtifactCheck: { status: 'unresolved' },
         },
-        shown: false,
+        assumedCapabilities: false,
       },
       {
         id: 'confirmed-other',
@@ -386,12 +386,13 @@ describe('ProjectView pending prompt seeding', () => {
           framework: 'other',
           vueArtifactCheck: { status: 'not-applicable' },
         },
-        shown: false,
+        assumedCapabilities: false,
       },
-      { id: 'unclassified', metadata: { kind: 'prototype' }, shown: false },
+      { id: 'unclassified', metadata: { kind: 'prototype' }, assumedCapabilities: false },
     ];
 
     for (const currentCase of cases) {
+      developerToolsMenuSpy.mockClear();
       const currentProject: Project = {
         ...project(currentCase.id),
         metadata: currentCase.metadata,
@@ -401,11 +402,14 @@ describe('ProjectView pending prompt seeding', () => {
         expect(screen.getByTestId('active-conversation').textContent)
           .toBe(`conv-${currentProject.id}`);
       });
-      if (currentCase.shown) {
-        expect(screen.getByTestId('developer-tools')).toBeInTheDocument();
-      } else {
-        expect(screen.queryByTestId('developer-tools')).not.toBeInTheDocument();
-      }
+      expect(screen.getByTestId('developer-tools')).toBeInTheDocument();
+      expect(developerToolsMenuSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          taskId: currentProject.id,
+          conversationId: `conv-${currentProject.id}`,
+          assumedCapabilities: currentCase.assumedCapabilities,
+        }),
+      );
       cleanup();
     }
   });

@@ -34,11 +34,13 @@ const CODE_KEYS: Record<string, FeedbackKey> = {
   PROJECT_DELETE_FORBIDDEN: 'feedback.operationDenied',
   WORKSPACE_RESOURCE_ID_CONFLICT: 'feedback.skillInstallConflict',
   RESOURCE_NAME_CONFLICT: 'feedback.nameConflict',
+  SKILL_COMMUNITY_NAME_CONFLICT: 'feedback.skillCommunityNameConflict',
   SOURCE_HAS_PUBLICATION: 'feedback.publicationExists',
   RESOURCE_NOT_FOUND: 'feedback.contentDeleted',
   PROJECT_NOT_FOUND: 'feedback.contentDeleted',
   FOLDER_NOT_FOUND: 'feedback.contentDeleted',
   FILE_EDIT_CONFLICT: 'feedback.editConflict',
+  VUE_BUILD_OUTPUT_MISSING: 'feedback.vueBuildOutputMissing',
   MANUAL_EDIT_LAST_RENDERED_ELEMENT: 'feedback.lastRenderedElement',
   UPSTREAM_UNAVAILABLE: 'feedback.serviceUnavailable',
 };

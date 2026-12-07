@@ -1235,7 +1235,7 @@ export const en: Dict = {
   'personalScope.mcpFormSubmitting': 'Creating...',
   'personalScope.mcpFormSuccess': 'MCP template created',
   'personalScope.mcpDuplicateLabel': 'An MCP with the same name already exists on the platform. Rename it.',
-  'personalScope.skillDuplicateName': 'A Skill with the same name already exists on the platform. Rename it.',
+  'personalScope.skillDuplicateName': 'This name is already in use in your personal library',
   'personalScope.mcpFormCommandRequired': 'Command is required for stdio transport',
   'personalScope.mcpFormUrlRequired': 'URL is required for http/sse transport',
 'personalScope.emptyNoteShared': 'Content shared with you will appear here.',
@@ -1883,6 +1883,8 @@ export const en: Dict = {
   'recentProjects.confirmCopyToPersonal': 'Confirm copy',
   'recentProjects.copyToPersonalSuccess': 'Copied to personal tasks',
   'recentProjects.copyToPersonalFailed': 'Copy failed',
+  'recentProjects.copyRetainedAfterUpstreamFailure':
+    'The copy was created, but team synchronization is temporarily unavailable. Move it again later.',
   'recentProjects.copyInProgress': 'Copying…',
  'recentProjects.treeNoWorkspaces': 'No workspaces available',
  'recentProjects.moveAuthorNotInTeam': 'The author is not in this project',

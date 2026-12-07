@@ -147,8 +147,18 @@ vi.mock('../../src/components/Loading', () => ({
 }));
 
 vi.mock('../../src/components/ChatPane', () => ({
-  ChatPane: ({ activeConversationId, sendDisabled }: { activeConversationId?: string; sendDisabled?: boolean }) => (
-    <div data-testid="chat-pane" data-conversation-id={activeConversationId} data-send-disabled={sendDisabled} />
+  ChatPane: ({ activeConversationId, sendDisabled, composerWorkingDirRowAccessory }: {
+    activeConversationId?: string; sendDisabled?: boolean; composerWorkingDirRowAccessory?: ReactNode;
+  }) => (
+    <div data-testid="chat-pane" data-conversation-id={activeConversationId} data-send-disabled={sendDisabled}>
+      {composerWorkingDirRowAccessory}
+    </div>
+  ),
+}));
+
+vi.mock('../../src/components/DeveloperToolsMenu', () => ({
+  DeveloperToolsMenu: ({ taskId, conversationId }: { taskId: string; conversationId: string }) => (
+    <span data-testid="developer-tools" data-task-id={taskId} data-chat-id={conversationId} />
   ),
 }));
 
@@ -234,6 +244,14 @@ describe('ProjectView tab URL hydration', () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it('mounts developer tools for the active conversation without Vue publication metadata', async () => {
+    renderProjectView({ routeConversationId: conversation.id, routeFileName: 'prototype/index.html' });
+    const tools = await screen.findByTestId('developer-tools');
+    expect(tools.closest('[data-testid="chat-pane"]')).not.toBeNull();
+    expect(tools.dataset.taskId).toBe(project.id);
+    expect(tools.dataset.chatId).toBe(conversation.id);
   });
 
   it('preserves a library file deep link while the new conversation tabs are hydrating', async () => {

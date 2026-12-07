@@ -46,10 +46,14 @@ test('overview and its public link resolve the latest directory and references, 
       await blobs.writeBlob(key, bytes);
       return key;
     };
-    const html = await digest('<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><p>Release page</p>');
+    const html = await digest('<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><script type="module" src="../app.js"></script><p>Release page</p>');
     const css = await digest('p { color: red; }');
+    const app = await digest("import { title } from './art.js'; document.body.textContent = title;");
+    const artSource = "export const title = 'Module loaded';";
+    const art = await digest(artSource);
     const v1 = await digest(JSON.stringify({ entries: [
       file('pages/index.html', html), file('pages/style.css', css), file('private.txt', css),
+      file('app.js', app), file('art.js', art),
     ] }));
     const edited = await digest('<link href="style.css" rel="stylesheet"><p>New version</p>');
     const prepared = await digest('<script type="module" src="data:text/javascript,export{}"></script><p>New version prepared</p>');
@@ -199,6 +203,14 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/style.css' })).status, 404);
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/style.css' }, { asset_key: assetKey })).body, 'p { color: red; }');
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'private.txt' }, { asset_key: assetKey })).status, 404);
+    const appKey = /src="\.\.\/app\.js\?asset_key=([\w-]+)"/.exec(preview.body)?.[1];
+    assert.ok(appKey);
+    const sharedApp = await shareRequest('overviewFile', { itemId: 'ref', asset: 'app.js' }, { asset_key: appKey });
+    const artImport = /from '\.\/art\.js\?asset_key=([\w-]+)'/;
+    assert.match(sharedApp.body, artImport);
+    const artKey = artImport.exec(sharedApp.body)![1];
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'art.js' })).status, 404);
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'art.js' }, { asset_key: artKey })).body, artSource);
 
     rows.resource_versions.push({ resource_id: 'resource', version: 2, manifest_digest: v2, created_at: new Date(2000) });
     Object.assign(rows['resource_refs as ref'][0], rows.resource_versions[1]);

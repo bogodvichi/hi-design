@@ -7,6 +7,7 @@ import { userFacingError } from '../utils/userFacingError';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon, type IconName } from './Icon';
+import { ModulePageHeader } from './ModulePageHeader';
 import { Toast } from './Toast';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
@@ -272,15 +273,11 @@ export function PersonalResourceView({ kind }: { kind: ResourceKind }) {
 
   return (
     <section className={sharedStyles.view} aria-labelledby={`personal-${kind}-title`}>
-      <header className={sharedStyles.header}>
-        <div className={sharedStyles.titleBlock}>
-          <h1 id={`personal-${kind}-title`} className={sharedStyles.title}>{t(config.titleKey)}</h1>
-          <span className={sharedStyles.subtitle}>
-            <span className={sharedStyles.dot} aria-hidden />
-            {t(config.subtitleKey)}
-          </span>
-        </div>
-        <div className={sharedStyles.headerActions}>
+      <ModulePageHeader
+        titleId={`personal-${kind}-title`}
+        title={t(config.titleKey)}
+        subtitle={t(config.subtitleKey)}
+        actions={
           <button
             type="button"
             className={sharedStyles.inviteBtn}
@@ -290,8 +287,8 @@ export function PersonalResourceView({ kind }: { kind: ResourceKind }) {
             <span>{t(config.addKey)}</span>
           </button>
 
-        </div>
-      </header>
+        }
+      />
 
       <div className={sharedStyles.content} role="tabpanel">
         <div className={sharedStyles.panel}>

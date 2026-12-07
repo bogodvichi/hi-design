@@ -4,9 +4,9 @@ import path from 'node:path';
 import { isConfirmedVueProjectMetadata } from '../projects/vue-artifact.js';
 
 /**
- * Resolve the transfer root. Vue classification is optional publication
- * metadata: a missing or incomplete check does not block the transfer. Once a
- * project is confirmed as Vue, adapters select whitelist subtrees.
+ * Resolve the transfer root for a project that is not confirmed as Vue.
+ * Publication callers run the Vue classification gate before reaching this
+ * fallback, so an unclassified task directory is never published unscanned.
  */
 export function resolveProjectTransferDir(
   projectRoot: string,

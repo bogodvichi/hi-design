@@ -18,6 +18,7 @@ import {
 } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { DesignFilesToggle } from './DesignFilesToggle';
+import { TaskHeaderTitle } from './TaskHeaderTitle';
 import { WorkspaceFullViewToggle } from './WorkspaceFullViewToggle';
 import splitStyles from './ProjectView.module.css';
 import { Button } from '@open-design/components';
@@ -2316,9 +2317,9 @@ export function ProjectView({
     t('workspaceSwitcher.draftsTooltip'),
     t('entry.navAllProjects'),
   );
-  let projectTitleTooltip = currentProject.name;
-  if (projectMutationReadOnly) projectTitleTooltip = t('workspace.readonlyNotice');
-  if (projectCollab.materializationPending) projectTitleTooltip = t('designFiles.syncing');
+  const taskTitleStatus = projectCollab.materializationPending
+    ? t('designFiles.syncing')
+    : projectMutationReadOnly ? t('workspace.readonlyNotice') : undefined;
   // Legacy bindings and metadata do not reactivate retired workflows.
   const projectDesignSystemId = null;
   const runtimeDesignSystemId = null;
@@ -11502,11 +11503,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
               } : undefined}
               composerFooterAccessory={executionControls}
               composerWorkingDirRowAccessory={
-                activeConversationId && isConfirmedVueProject(currentProject) ? (
+                activeConversationId ? (
                   <DeveloperToolsMenu
                     key={`${project.id}:${activeConversationId}:${projectRunAuthorityKey}`}
                     taskId={project.id}
                     conversationId={activeConversationId}
+                    assumedCapabilities={isConfirmedVueProject(currentProject)}
                     refreshKey={JSON.stringify([
                       committedFilesRefreshKey,
                       project.metadata?.defaultGitBranch,
@@ -11531,36 +11533,15 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 ) : null
               }
               projectHeader={(
-                <span className="chat-project-title-line has-project-location">
-                  <span
-                    className="chat-project-path"
-                    title={projectLocationLabel}
-                  >
-                    {projectLocationLabel}
-                  </span>
-                  <span className="chat-project-path-separator" aria-hidden>/</span>
-                  <span
-                    className={`title${projectMutationReadOnly ? ' readonly' : ' editable'}`}
-                    data-testid="project-title"
-                    title={projectTitleTooltip}
-                    tabIndex={projectMutationReadOnly ? -1 : 0}
-                    role={projectMutationReadOnly ? undefined : 'textbox'}
-                    suppressContentEditableWarning
-                    contentEditable={!projectMutationReadOnly}
-                    onBlur={(e) => {
-                      if (projectMutationReadOnly) return;
-                      handleProjectRename(e.currentTarget.textContent ?? '');
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        (e.currentTarget as HTMLElement).blur();
-                      }
-                    }}
-                  >
-                    {currentProject.name}
-                  </span>
-                </span>
+                <TaskHeaderTitle
+                  key={project.id}
+                  location={projectLocationLabel}
+                  name={currentProject.name}
+                  designFilesCollapsed={designFilesCollapsed}
+                  readOnly={projectMutationReadOnly === true}
+                  status={taskTitleStatus}
+                  onRename={handleProjectRename}
+                />
               )}
             />
           ) : (

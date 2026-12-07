@@ -933,6 +933,7 @@ import {
 } from './collab/project-share-dir.js';
 import { prepareVueProjectPublicationFiles } from './collab/vue-project-transfer.js';
 import { isConfirmedVueProjectMetadata } from './projects/vue-artifact.js';
+import { ensureProjectVueClassificationBeforePublication } from './collab/vue-publication-gate.js';
 import { hasProjectContent } from './collab/project-content-probe.js';
 import { createTeamProjectsLister } from './collab/team-projects.js';
 import {
@@ -3954,6 +3955,15 @@ export async function startServer({
       return resolveProjectPullTransferDir(projectRoot, transferMetadata);
     },
     prepareProjectFiles: async projectId => {
+      // A task directory may only leave the daemon after its Vue classification
+      // is known, so a freshly generated Vue skeleton is staged from whitelist
+      // build output instead of being published as source.
+      await ensureProjectVueClassificationBeforePublication({
+        db,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      });
       const project = getProject(db, projectId);
       const metadata = project?.metadata;
       if (isConfirmedVueProjectMetadata(metadata)) {
@@ -7314,16 +7324,14 @@ export async function startServer({
     }
     const scope = resolution.scope;
     const workspaceId = scope.principal.teamId;
-    const ownerMemberId = scope.principal.memberId;
     const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
     if (!title) {
       return res.status(400).json({ error: 'title is required' });
     }
     if (!hdwCloudClient) return res.status(503).json({ error: 'NAME_CHECK_UNAVAILABLE' });
     try {
-      // Central HDW checks all workspaces; create repeats this under a transaction.
-      const exists = await hdwCloudClient.checkResource(workspaceId, 'skill', title);
-      res.json({ exists });
+      const result = await hdwCloudClient.checkResource(workspaceId, 'skill', title, req.query.scope === 'community');
+      res.json(result);
    } catch (err: any) {
      res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill check failed' });
    }
@@ -7932,7 +7940,10 @@ export async function startServer({
      return res.status(status).json({ error: message });
    }
 
-   let communityImportId: string | null = null;
+   const workspaceId = scope.principal.teamId;
+   const newResourceId = targetId ? null : isCommunityPublicationScope(resourceScope)
+     ? `community-import-skill-${randomUUID()}`
+     : `skill-${workspaceId.replace(/[^a-zA-Z0-9_-]/g, '-')}-upload-${randomUUID()}`;
    try {
      if (existingSkill) {
        const manifest = await fs.promises.readFile(path.join(prepared.dir, 'SKILL.md'), 'utf8');
@@ -7952,20 +7963,12 @@ export async function startServer({
        ...(prepared.description ? { description: prepared.description } : {}),
        ...(requestedLogoKey ? { logoKey: requestedLogoKey } : {}),
      };
-     // Personal uploads preserve their stable logical-source ID. Each local
-     // Community import gets a fresh publication identity, so repeating an
-     // upload of the same name is rejected by HDW's global name registry
-     // rather than silently overwriting an existing Community publication.
-     communityImportId = isCommunityPublicationScope(resourceScope) ? `community-import-skill-${randomUUID()}` : null;
-     const sanitizeResourceIdSegment = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, '-');
-     const scopedIdPrefixFor = (principal?: { teamId?: string } | null) =>
-       principal?.teamId ? `skill-${sanitizeResourceIdSegment(principal.teamId)}` : 'skill';
-     const resourceIdFor = (id: string, principal?: { teamId?: string } | null) =>
-       targetId || communityImportId || `${scopedIdPrefixFor(principal)}-${sanitizeResourceIdSegment(id)}`;
      const adapter = createHdwHttpResourceAdapter({
        resolveProjectDir: async () => prepared!.dir,
        describeProject: async () => metadata,
-       resourceIdFor,
+       // Use one fresh ID across both upload phases. Only explicit updates
+       // reuse a resource ID, including those created by older clients.
+       resourceIdFor: () => newResourceId ?? targetId,
        kind: 'skill',
        updateOnly: !!existingSkill,
        hasTeamIdentity: () => true,
@@ -7984,11 +7987,9 @@ export async function startServer({
       } satisfies CloudSkillUploadResponse & { category?: string });
    } catch (err: any) {
      // HDW's two-phase upload may have reserved a name before blobs arrived.
-     // Roll back only this newly-generated community import on failure; never
-     // delete a pre-existing personal/team Skill or an unrelated publication.
-     if (communityImportId) {
-       await hdwCloudClient.removeResource(scope.principal.teamId, communityImportId)
-         .catch((cleanupError: unknown) => console.warn('[skill-upload] could not clean incomplete community import', cleanupError));
+     if (newResourceId) {
+       await hdwCloudClient.removeResource(workspaceId, newResourceId)
+         .catch((cleanupError: unknown) => console.warn('[skill-upload] could not clean incomplete upload', cleanupError));
      }
      if (err instanceof HdwCloudError) return res.status(err.status).json({ error: err.code, message: err.message });
      res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill upload failed' });
@@ -9560,6 +9561,29 @@ const projectRouteResult = registerProjectRoutes(app, {
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
+    authorizeProjectToolRequest, auth: authDeps, isApiTokenAuthorization,
+    findRunConversation: (runId) => {
+      const run = design.runs.get(runId);
+      return run && typeof run.projectId === 'string' && typeof run.conversationId === 'string'
+        ? { projectId: run.projectId, conversationId: run.conversationId }
+        : null;
+    },
+    onBuildCompleted: (projectId) => {
+      void ensureProjectVueClassificationBeforePublication({
+        db,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      })
+        .then((classification) => {
+          if (!classification.confirmed) return;
+          collab.scheduler.notifyChanged(projectId, 'build');
+          collab.scheduler.runBoundary(projectId);
+        })
+        .catch((error) => {
+          console.warn(`[od] Vue classification after build failed (${projectId}):`, error);
+        });
+    },
   });
   registerTerminalRoutes(app, {
     db,

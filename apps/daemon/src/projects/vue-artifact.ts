@@ -359,10 +359,11 @@ export async function detectVueArtifactOutput(
   const scanComplete = projectScan.scanComplete
     && (!input.contextRoot || contextScan === null || contextScan.scanComplete);
 
+  if (hasVueEvidence) {
+    return { framework: 'vue', status: 'confirmed', scanComplete };
+  }
   if (scanComplete) {
-    return hasVueEvidence
-      ? { framework: 'vue', status: 'confirmed', scanComplete: true }
-      : { framework: 'other', status: 'not-applicable', scanComplete: true };
+    return { framework: 'other', status: 'not-applicable', scanComplete: true };
   }
   return unavailableDetection(
     budget.timedOut

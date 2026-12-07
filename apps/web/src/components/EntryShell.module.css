@@ -62,6 +62,10 @@
   box-shadow: var(--content-frame-stroke), var(--content-frame-shadow);
 }
 
+.contentFrame:has([data-module-page-header]) {
+  container-type: inline-size;
+}
+
 .contentFrame > :global(.entry-main) {
   margin: 0;
 }

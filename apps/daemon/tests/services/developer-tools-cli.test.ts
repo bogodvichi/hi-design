@@ -7,12 +7,13 @@ import { runDeveloperToolsCli } from '../../src/services/developer-tools-cli.js'
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 it('associates Skill registrations with the current physical Run and exact runtime workspace', async () => {
   vi.stubEnv('OD_DEVTOOLS_CONTEXT', JSON.stringify({ task: 'task', conversation: 'conversation', runId: 'run', workspace: 'space', member: 'member', workspaceType: 'team' }));
+  vi.stubEnv('OD_TOOL_TOKEN', 'odtt_test');
   const request = vi.fn(async () => new Response(JSON.stringify({ status: { preview: { state: 'running' } } })));
   vi.stubGlobal('fetch', request); vi.spyOn(console, 'log').mockImplementation(() => {});
   await runDeveloperToolsCli(['attach-preview', '--url', 'http://127.0.0.1:5173', '--json'], async () => 'http://127.0.0.1:1234');
   expect(request).toHaveBeenCalledWith(expect.stringContaining('/task/conversations/conversation/'), expect.objectContaining({
     body: JSON.stringify({ action: 'attach-preview', url: 'http://127.0.0.1:5173', runId: 'run' }),
-    headers: expect.objectContaining({ 'x-od-workspace-id': 'space', 'x-od-workspace-member-id': 'member' }),
+    headers: expect.objectContaining({ authorization: 'Bearer odtt_test', 'x-od-workspace-id': 'space', 'x-od-workspace-member-id': 'member' }),
   }));
 });
 it('forwards launch argv and explicit workspace identity to the same API as the web menu', async () => {
