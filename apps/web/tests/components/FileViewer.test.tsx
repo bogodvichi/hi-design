@@ -11614,6 +11614,60 @@ describe('FileViewer tweaks toolbar', () => {
     expect(legacyPin?.style.top).toBe('0px');
   });
 
+  it.each([
+    {
+      source: 'signed OA',
+      avatarUrl: 'https://moa.hikvision.com/imavatar/person?uid=embedded-test&bizType=avatar&sign=fixture',
+      requestUrl: '/api/auth/avatar/thumbnail',
+    },
+    {
+      source: 'synced HDW',
+      avatarUrl: `/api/hdw/api/community/avatar/${'a'.repeat(64)}`,
+      requestUrl: `/api/hdw/api/community/avatar/${'a'.repeat(64)}`,
+    },
+  ])('sends thumbnail pixels to an embedded comment pin for a $source avatar', async ({ avatarUrl, requestUrl }) => {
+    const png = new Uint8Array([137, 80, 78, 71]);
+    if (requestUrl === avatarUrl) {
+      vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ width: 640, height: 640, close: vi.fn() }));
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+        .mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+      vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,iVBORw==');
+    }
+    const fetchAvatar = vi.spyOn(globalThis, 'fetch');
+    const originalFetch = fetchAvatar.getMockImplementation();
+    fetchAvatar.mockImplementation((input, init) => input === requestUrl
+      ? Promise.resolve(new Response(png, { headers: { 'Content-Type': 'image/png' } }))
+      : originalFetch!(input, init));
+    try {
+      render(<FileViewer projectId="comment-avatar-thumbnail" projectKind="prototype"
+        file={htmlPreviewFile()} liveHtml="<main>Preview</main>"
+        previewComments={[{
+          id: 'avatar-pin', elementId: 'pin-avatar', selector: '', label: 'Pinned point',
+          text: '', htmlHint: '', note: 'Saved comment', status: 'open', createdAt: 1, updatedAt: 1,
+          projectId: 'comment-avatar-thumbnail', conversationId: 'conversation-1', filePath: 'preview.html',
+          position: { x: 10, y: 10, width: 1, height: 1, contentPoint: { x: 10, y: 10 } },
+          authorAvatarUrl: avatarUrl,
+        }]} />);
+      fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+      const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      const previewWindow = installSandboxedPreviewWindow(frame);
+      const postMessage = vi.spyOn(previewWindow, 'postMessage');
+      act(() => window.dispatchEvent(new MessageEvent('message', { source: previewWindow, data: {
+        type: 'od:comment-content-origins', pinSession: 'avatar-pin-session',
+        origins: [{ selector: '', x: 0, y: 0, scaleX: 1, scaleY: 1 }],
+      } })));
+
+      await waitFor(() => expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'od:comment-pin-layer',
+        markers: [expect.objectContaining({ id: 'avatar-pin', avatar: 'data:image/png;base64,iVBORw==' })],
+      }), '*'));
+      expect(JSON.stringify(postMessage.mock.calls)).not.toContain(avatarUrl);
+      expect(fetchAvatar.mock.calls.filter(([input]) => input === requestUrl)).toHaveLength(1);
+    } finally {
+      fetchAvatar.mockImplementation(originalFetch!);
+    }
+  });
+
   it.each(['scrolling', 'zooming'])('projects saved HTML comment points while %s the preview', async (interaction) => {
     const projectId = `saved-comment-point-${interaction}`;
     const target = {

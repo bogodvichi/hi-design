@@ -8,6 +8,7 @@ import type {
 } from '@open-design/contracts';
 import { normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, normalizePreviewCommentContentPoint } from '@open-design/contracts';
 import { taskCommentPinNumbers } from '../comments';
+import { loadCommentPinAvatarThumbnail } from './comment-pin-avatar';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
 
 export const NEW_TAB_COMMENT_CHANNEL_PREFIX = 'hi-design:new-tab-comments:';
@@ -66,6 +67,7 @@ export interface NewTabCommentSnapshot {
   authorMemberId?: string;
   authorDisplayName?: string;
   authorAvatarUrl?: string;
+  pinAvatarDataUrl?: string;
   authorAvatarColor?: string;
   canDelete: boolean;
 }
@@ -418,21 +420,34 @@ export function createNewTabCommentSession(
     capabilities.canChangeStatus && (options.canChangeCommentStatus?.(comment) ?? true);
   const canSendComment = (comment: PreviewComment) =>
     Boolean(options.onSendComments && options.canSendComment?.(comment));
-  const snapshot = (comment: PreviewComment): NewTabCommentSnapshot => ({
-    ...snapshotComment(comment, options.filePath, options.resolveAuthor, origin, canDeleteComment(comment)),
-    taskPinNumber: comment.taskPinNumber ?? pinNumbers.get(comment.id),
-    targetType: options.describeTarget?.(comment),
-    canSend: canSendComment(comment),
-    canEdit: canEditComment(comment),
-    canChangeStatus: canChangeStatus(comment),
-  });
+  const snapshot = (comment: PreviewComment, pendingAvatars?: Set<Promise<void>>): NewTabCommentSnapshot => {
+    const value = snapshotComment(comment, options.filePath, options.resolveAuthor, origin, canDeleteComment(comment));
+    const avatar = value.parentId ? undefined : loadCommentPinAvatarThumbnail(value.authorAvatarUrl);
+    if (avatar?.pending) pendingAvatars?.add(avatar.pending);
+    return {
+      ...value,
+      ...(avatar ? { pinAvatarDataUrl: avatar.dataUrl } : {}),
+      taskPinNumber: comment.taskPinNumber ?? pinNumbers.get(comment.id),
+      targetType: options.describeTarget?.(comment),
+      canSend: canSendComment(comment),
+      canEdit: canEditComment(comment),
+      canChangeStatus: canChangeStatus(comment),
+    };
+  };
 
+  let snapshotRevision = 0;
   const postSnapshot = (): void => {
-    post({
+    const revision = ++snapshotRevision;
+    const pendingAvatars = new Set<Promise<void>>();
+    const send = () => post({
       type: 'comments-snapshot',
-      comments: comments.map(snapshot),
+      comments: comments.map(comment => snapshot(comment, pendingAvatars)),
       capabilities,
     });
+    send();
+    if (pendingAvatars.size) {
+      void Promise.all(pendingAvatars).then(() => { if (!closed && revision === snapshotRevision) send(); });
+    }
   };
 
   const operationResult = (

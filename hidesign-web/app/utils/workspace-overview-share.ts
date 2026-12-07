@@ -79,19 +79,20 @@ export function validOverviewAssetKey(value: unknown, expected: string) {
 export function rewriteOverviewShareAssets(
   source: string, owner: string, type: 'html' | 'css' | 'js',
   files: readonly { path: string; digest: string }[], keyFor: (path: string) => string,
+  documentPath = owner,
 ) {
   const manifest = new Set(files.map(file => file.path));
-  // Root-level module imports still need an explicit relative prefix.
-  const relativeRoot = '../'.repeat(owner.split('/').length - 1) || './';
   const origin = 'https://overview.invalid';
-  function asset(ref: string) {
+  function asset(ref: string, from = owner) {
     if (!ref || ref.startsWith('#')) return ref;
     try {
-      const url = new URL(ref, `${origin}/${overviewSharePath(owner)}`);
+      const url = new URL(ref, `${origin}/${overviewSharePath(from)}`);
       const blob = /\/hdw\/api\/workspaces\/[^/]+\/blobs\/([a-f0-9]{64})$/.exec(url.pathname);
       const path = blob ? files.find(file => file.digest === blob[1])?.path
         : url.origin === origin ? decodeURIComponent(url.pathname.slice(1)) : undefined;
       if (!path || !manifest.has(path)) return ref;
+      // Root-level module imports still need an explicit relative prefix.
+      const relativeRoot = '../'.repeat(from.split('/').length - 1) || './';
       return `${relativeRoot}${overviewSharePath(path)}?asset_key=${keyFor(path)}${url.hash}`;
     } catch {
       return ref;
@@ -117,6 +118,14 @@ export function rewriteOverviewShareAssets(
   if (type === 'html' || type === 'js') {
     source = source.replace(/(\b(?:from\s+|import\s*(?:\(\s*)?))(["'])((?:\.{1,2}\/|\/)[^"'\r\n]+)\2/g,
       (_match, prefix, quote, ref) => `${prefix}${quote}${asset(ref)}${quote}`);
+  }
+  if (type === 'js') {
+    // Preview data assigns these image paths to DOM src, relative to the HTML.
+    source = source.replace(/([,{]\s*(?:"src"|'src'|src)\s*:\s*)(["'])([^"'\\\r\n]+)\2/g,
+      (match, prefix, quote, ref: string) => {
+        if (!/\.(?:svg|png|jpe?g|webp|gif|ico|avif|bmp)(?:[?#]|$)/i.test(ref)) return match;
+        return `${prefix}${quote}${asset(ref, documentPath)}${quote}`;
+      });
   }
   return source;
 }

@@ -20,6 +20,8 @@ import { avatarColorForDisplayName } from '../../src/utils/avatarColor';
 const FILE_PATH = 'pages/review.html';
 const OTHER_FILE_PATH = 'pages/other.html';
 const ORIGIN = 'https://open-design.test';
+const SIGNED_AVATAR = 'https://moa.hikvision.com/imavatar/person?uid=new-tab-test&bizType=avatar&sign=fixture';
+const PIN_AVATAR = 'data:image/png;base64,iVBORw==';
 
 const LABELS: NewTabCommentLabels = {
   comments: 'Comments',
@@ -223,6 +225,40 @@ describe('new-tab comment protocol', () => {
       canDelete: true,
       canChangeStatus: true,
     });
+  });
+
+  it('updates the standalone snapshot with a shared thumbnail for repeated signed avatars', async () => {
+    const fetchThumbnail = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'Content-Type': 'image/png' } }),
+    );
+    try {
+      const { session, channel } = makeSession({
+        filePath: FILE_PATH,
+        comments: ['first', 'second'].map(id => makeComment(id, { authorAvatarUrl: SIGNED_AVATAR })),
+        onChangeStatus: vi.fn(),
+      });
+      channel.emit(channelMessage(session, 'ready'));
+      expect(channel.posted.at(-1)?.comments).toEqual([
+        expect.objectContaining({ pinAvatarDataUrl: '' }),
+        expect.objectContaining({ pinAvatarDataUrl: '' }),
+      ]);
+      await vi.waitFor(() => expect(channel.posted.at(-1)?.comments).toEqual([
+        expect.objectContaining({ id: 'first', pinAvatarDataUrl: PIN_AVATAR }),
+        expect.objectContaining({ id: 'second', pinAvatarDataUrl: PIN_AVATAR }),
+      ]));
+      channel.emit(channelMessage(session, 'change-comment-status', {
+        requestId: 'resolve-with-avatar', commentId: 'first', status: 'resolved',
+      }));
+      await flushOperations();
+      expect(channel.posted.at(-1)).toMatchObject({
+        type: 'operation-result',
+        ok: true,
+        comment: { id: 'first', status: 'resolved', pinAvatarDataUrl: PIN_AVATAR },
+      });
+      expect(fetchThumbnail).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchThumbnail.mockRestore();
+    }
   });
 
   it('carries resolved author metadata and stable avatar colors for comments and replies', () => {
@@ -741,10 +777,15 @@ describe('new-tab comments wrapper', () => {
       expect(document.querySelector<HTMLTextAreaElement>('#new-comment-input')?.value).toBe('Continue this draft');
 
       const pagePoint = { x: 0.4, y: 0.5 };
-      const detail = makeComment('detail-pin', {
-        elementId: 'pin-detail',
-        position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint },
-      });
+      const loopbackAvatar = ORIGIN + '/api/hdw/api/community/avatar/' + 'a'.repeat(64);
+      const detail = {
+        ...makeComment('detail-pin', {
+          elementId: 'pin-detail',
+          authorAvatarUrl: loopbackAvatar,
+          position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint },
+        }),
+        pinAvatarDataUrl: '',
+      };
       channel.emit({
         type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
         capabilities: { canCreate: true }, comments: [detail],
@@ -766,8 +807,17 @@ describe('new-tab comments wrapper', () => {
       expect(document.querySelector('.comment-saved-pin')).toBeNull();
       expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
         type: 'od:comment-pin-layer', pinSession: 'preview-session',
-        markers: [expect.objectContaining({ id: detail.id, pagePoint })],
+        markers: [expect.objectContaining({ id: detail.id, pagePoint, avatar: '' })],
       }), '*');
+      channel.emit({
+        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
+        capabilities: { canCreate: true }, comments: [{ ...detail, pinAvatarDataUrl: PIN_AVATAR }],
+      });
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+        type: 'od:comment-pin-layer', pinSession: 'preview-session',
+        markers: [expect.objectContaining({ id: detail.id, avatar: PIN_AVATAR })],
+      }), '*');
+      expect(JSON.stringify(postMessage.mock.calls)).not.toContain(loopbackAvatar);
       postMessage.mockClear();
       fromFrame({ type: 'od:comment-content-origins', pinSession: 'preview-session', origins: [{ ...origins[0], y: -30 }] });
       expect(postMessage).not.toHaveBeenCalled();

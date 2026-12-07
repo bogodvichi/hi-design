@@ -222,6 +222,7 @@ import {
   type AnchorWriteBack,
   type PreviewCommentSnapshot,
 } from '../comments';
+import { loadCommentPinAvatarThumbnail } from '../runtime/comment-pin-avatar';
 import {
   useProjectCollabContext,
   type ProjectResourceAuthority,
@@ -6264,7 +6265,7 @@ function CommentPreviewOverlays({
           title: `${markerNumber}. ${label}${anchorState !== 'anchored' ? ` · ${anchorStateLabel(anchorState)}` : ''}`,
           initial: commentAuthorInitials(authorName),
           color: avatarColorForDisplayName(authorName),
-          avatar: embeddedCommentAvatar(comment.authorAvatarUrl?.trim() || author?.avatarUrl),
+          avatarSource: comment.authorAvatarUrl?.trim() || author?.avatarUrl,
         };
       }),
     ...(showActivePin && !activeExistingCommentId && embeddedDraft && activeTarget ? [{
@@ -6305,9 +6306,19 @@ function CommentPreviewOverlays({
   }, [pinBridge]);
   useEffect(() => {
     if (!pinBridge || !embeddedPins) return;
-    pinBridge.frame.contentWindow?.postMessage({
-      type: 'od:comment-pin-layer', pinSession: pinBridge.session, markers: JSON.parse(embeddedPins), scale,
+    const markers = JSON.parse(embeddedPins) as Array<Record<string, unknown> & { avatarSource?: string }>;
+    const avatars = markers.map(({ avatarSource }) => loadCommentPinAvatarThumbnail(avatarSource));
+    const postPins = () => pinBridge.frame.contentWindow?.postMessage({
+      type: 'od:comment-pin-layer', pinSession: pinBridge.session, scale,
+      markers: markers.map(({ avatarSource, ...marker }, index) => ({
+        ...marker, avatar: avatars[index]?.dataUrl ?? embeddedCommentAvatar(avatarSource),
+      })),
     }, '*');
+    postPins();
+    const pending = avatars.flatMap(avatar => avatar?.pending ? [avatar.pending] : []);
+    let current = true;
+    if (pending.length) void Promise.all(pending).then(() => { if (current) postPins(); });
+    return () => { current = false; };
   }, [pinBridge, embeddedPins, scale]);
   // Memoize the saved-marker subtree. While the user draws a pod lasso,
   // `strokePoints` updates on every pointermove and re-renders this overlay;
