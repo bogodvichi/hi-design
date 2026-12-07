@@ -3,7 +3,13 @@ import { createServer } from 'node:http';
 import { expect, it, vi } from 'vitest';
 import { registerDeveloperToolsRoutes, type RegisterDeveloperToolsRoutesDeps } from '../../src/routes/developer-tools.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
-import type { AuthorizeProjectRequest } from '../../src/collab/project-request-authority.js';
+import type {
+  AuthorizedProjectToolRequest,
+  AuthorizeProjectRequest,
+  AuthorizeProjectToolRequest,
+} from '../../src/collab/project-request-authority.js';
+import { createToolRequestAuth } from '../../src/http/tool-request-auth.js';
+import { ToolTokenRegistry } from '../../src/tool-tokens.js';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -70,6 +76,46 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
   }
 });
 
+it('reports a completed build so an already shared project republishes its artifacts', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'development-build-notify-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  const app = express(); app.use(express.json());
+  const service = createDeveloperToolsService();
+  const onBuildCompleted = vi.fn();
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true, onBuildCompleted,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const post = (body: unknown) => fetch(
+    `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+  );
+  const read = (response: Response) => response.json() as Promise<DeveloperToolsResponse>;
+  try {
+    await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(root, 'review.html'), '<button onclick="this.textContent=1">0</button>');
+    const { status } = await read(await post({ action: 'begin-build', file: 'review.html', sourceFile: 'source.html' }));
+    expect(onBuildCompleted).not.toHaveBeenCalled();
+    const complete = await post({ action: 'build-complete', buildId: status.build!.id, file: 'review.html', sourceFile: 'source.html' });
+    expect(complete.ok, await complete.text()).toBe(true);
+    expect(onBuildCompleted).toHaveBeenCalledOnce();
+    expect(onBuildCompleted).toHaveBeenCalledWith('task');
+  } finally {
+    await service.shutdown();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('starts the last successful managed launch after service recreation and retains it through a failed launch', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'repeat-preview-'));
   const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
@@ -128,4 +174,73 @@ it('checks task/conversation ownership and write authority before invoking devel
     expect((await prepare({ kind: 'file', file: '../other/index.html' })).status).toBe(400);
     expect((await prepare({ kind: 'preview', conversationId: 'valid', url: 'http://127.0.0.1:5144/' })).status).toBe(400);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await service.shutdown(); }
+});
+
+it('authorizes a run-scoped tool token against the current workspace binding instead of stale headers', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'development-tool-token-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  upsertMessage(db, 'conversation', { id: 'a', role: 'assistant', content: 'Answer', runId: 'run' });
+  const registry = new ToolTokenRegistry();
+  const authorizeProjectRequest = vi.fn<AuthorizeProjectRequest>(async (_req, res) => { res.sendStatus(403); return false; });
+  const authorizeProjectToolRequest = vi.fn<AuthorizeProjectToolRequest>(async (): Promise<AuthorizedProjectToolRequest> => ({
+    workspace: { workspaceId: 'current-space', workspaceMemberId: 'current-member' },
+  }));
+  const app = express(); app.use(express.json());
+  const service = createDeveloperToolsService();
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest, authorizeProjectToolRequest,
+    auth: createToolRequestAuth(registry), isApiTokenAuthorization: () => false,
+    findRunConversation: (runId: string) => runId === 'run' ? { projectId: 'task', conversationId: 'conversation' }
+      : runId === 'other-conversation' ? { projectId: 'task', conversationId: 'elsewhere' } : null,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test port');
+  const post = (token: string | null, body: unknown) => fetch(
+    `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        'x-od-workspace-id': 'stale-space', 'x-od-workspace-member-id': 'stale-member', 'x-od-workspace-type': 'team',
+      },
+      body: JSON.stringify(body),
+    },
+  );
+  try {
+    const grant = registry.mint({ runId: 'run', projectId: 'task' });
+    const response = await post(grant.token, { action: 'prompt-build', runId: 'run' });
+    const text = await response.text();
+    expect(response.status, text).toBe(200);
+    const { prompt } = JSON.parse(text) as { prompt: string };
+    expect(prompt).toContain('--workspace "current-space"');
+    expect(prompt).toContain('--workspace-member "current-member"');
+    expect(prompt).not.toContain('stale-space');
+    expect(prompt).not.toContain('--workspace-type');
+    expect(authorizeProjectToolRequest).toHaveBeenCalledWith(expect.anything(), 'task', { mode: 'write', capability: 'writeFiles' });
+    expect(authorizeProjectRequest).not.toHaveBeenCalled();
+
+    const foreignProject = registry.mint({ runId: 'foreign-run', projectId: 'other' });
+    expect((await post(foreignProject.token, { action: 'prompt-build', runId: 'foreign-run' })).status).toBe(403);
+    const foreignConversation = registry.mint({ runId: 'other-conversation', projectId: 'task' });
+    expect((await post(foreignConversation.token, { action: 'prompt-build', runId: 'other-conversation' })).status).toBe(403);
+    expect(authorizeProjectToolRequest).toHaveBeenCalledOnce();
+
+    expect((await post(null, { action: 'prompt-build' })).status).toBe(403);
+    expect(authorizeProjectRequest).toHaveBeenCalledOnce();
+    expect(authorizeProjectRequest).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'task', { mode: 'write', capability: 'writeFiles' });
+  } finally {
+    registry.clear();
+    await service.shutdown();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase();
+    await rm(root, { recursive: true, force: true });
+  }
 });

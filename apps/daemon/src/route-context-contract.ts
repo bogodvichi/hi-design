@@ -34,7 +34,7 @@ type AllRegisteredRouteDeps =
   & RegisterActiveContextRoutesDeps
   & RegisterAutomationRoutesDeps
   & RegisterChatRoutesDeps
-  & Omit<RegisterDeveloperToolsRoutesDeps, 'developerTools' | 'authorizeProjectRequest'>
+  & Omit<RegisterDeveloperToolsRoutesDeps, 'developerTools' | 'authorizeProjectRequest' | 'findRunConversation'>
   & RegisterDeployRoutesDeps
   & RegisterDeploymentCheckRoutesDeps
   & RegisterFinalizeRoutesDeps

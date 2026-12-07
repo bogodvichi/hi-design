@@ -202,6 +202,23 @@ describe('Vue project transfer boundary', () => {
     }
   });
 
+  it('refuses to publish a confirmed Vue project without whitelist build output', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-vue-upload-empty-'));
+    try {
+      await mkdir(path.join(root, 'src'), { recursive: true });
+      await mkdir(path.join(root, 'dist'), { recursive: true });
+      await writeFile(path.join(root, 'src', 'App.vue'), '<template />');
+
+      await expect(prepareVueProjectPublicationFiles({
+        projectRoot: root,
+        metadata: vueMetadata,
+        getMetadata: () => vueMetadata,
+      })).rejects.toMatchObject({ code: 'VUE_BUILD_OUTPUT_MISSING' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('transfers an unclassified Git task root without filtering', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-unclassified-git-pull-'));
     const materialized = await mkdtemp(path.join(tmpdir(), 'od-unclassified-git-pull-src-'));
@@ -327,7 +344,7 @@ describe('detectVueArtifactOutput', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('fails closed on Vue evidence when the scan is incomplete', async () => {
+  it.skipIf(process.platform === 'win32')('treats Vue evidence as decisive when the scan is incomplete', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-vue-detect-link-evidence-'));
     const outside = await mkdtemp(path.join(tmpdir(), 'od-vue-detect-outside-evidence-'));
     try {
@@ -337,8 +354,8 @@ describe('detectVueArtifactOutput', () => {
       await expect(
         detectVueArtifactOutput({ projectRoot: root }),
       ).resolves.toMatchObject({
-        framework: null,
-        status: 'unresolved',
+        framework: 'vue',
+        status: 'confirmed',
         scanComplete: false,
       });
     } finally {

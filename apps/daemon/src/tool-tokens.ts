@@ -21,6 +21,7 @@ export const HYPERFRAMES_SCAFFOLD_TOOL_ENDPOINT = '/api/tools/media/hyperframes/
 export const PROJECT_EXPORT_TOOL_ENDPOINT = '/api/projects/:id/export/:format';
 export const PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT = '/api/projects/:id/dependencies/acquire';
 export const PROJECT_CONTEXT_TOOL_ENDPOINT = '/api/projects/:id/context';
+export const DEVELOPER_TOOLS_TOOL_ENDPOINT = '/api/projects/:id/conversations/:conversationId/developer-tools';
 
 export const CHAT_TOOL_ENDPOINTS = [
   '/api/tools/live-artifacts/create',
@@ -35,6 +36,7 @@ export const CHAT_TOOL_ENDPOINTS = [
   PROJECT_EXPORT_TOOL_ENDPOINT,
   PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT,
   PROJECT_CONTEXT_TOOL_ENDPOINT,
+  DEVELOPER_TOOLS_TOOL_ENDPOINT,
   TASK_COMMAND_LOGS_API_PATH,
   TASK_SCRATCH_API_PATH,
   TASK_FILE_DELETE_REQUEST_API_PATH,
@@ -56,6 +58,8 @@ export const CHAT_TOOL_OPERATIONS = [
   'project:export',
   'project:acquire-dependency',
   'project:context',
+  'developer-tools:status',
+  'developer-tools:execute',
   'task-process:command-logs',
   'task-process:scratch',
   'task-process:file-delete',

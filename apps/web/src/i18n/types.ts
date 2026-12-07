@@ -2165,6 +2165,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'recentProjects.confirmCopyToPersonal': string;
   'recentProjects.copyToPersonalSuccess': string;
   'recentProjects.copyToPersonalFailed': string;
+  'recentProjects.copyRetainedAfterUpstreamFailure': string;
   'recentProjects.copyInProgress': string;
  'recentProjects.treeNoWorkspaces': string;
  'recentProjects.moveAuthorNotInTeam': string;
