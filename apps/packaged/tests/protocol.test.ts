@@ -99,6 +99,23 @@ describe('od:// protocol proxy', () => {
     expect(captured[0]!.method).toBe('POST');
   });
 
+  it.each([
+    ['GET', '/api/projects/task/preview/scope-123/prototype/src/app.js', 'od://app', 'null'],
+    ['GET', '/api/projects/task/preview/scope-123/prototype/vendor/vue.esm.browser.js', 'null', 'null'],
+    ['GET', '/api/projects/task/preview/scope-123/prototype/src/app.js', 'https://example.invalid', 'https://example.invalid'],
+    ['POST', '/api/projects/task/preview/scope-123/renew', 'od://app', 'od://app'],
+    ['GET', '/api/projects/task/conversations/chat/developer-tools', 'od://app', 'od://app'],
+  ])('preserves the opaque preview boundary when forwarding %s %s (Origin: %s)', async (method, path, origin, expected) => {
+    const request = new Request(`od://app${path}`, { method, headers: { origin } });
+    const fetchImpl = vi.fn(async (upstream: Request) =>
+      new Response(null, { status: upstream.headers.get('origin') === expected ? 200 : 403 }));
+    const result = await handleOdRequest(request, 'http://127.0.0.1:17579', fetchImpl);
+
+    expect(result.status).toBe(200);
+    expect(fetchImpl.mock.calls[0]?.[0].headers.get('origin')).toBe(expected);
+    expect(request.headers.get('origin')).toBe(origin);
+  });
+
   // Font loads are CORS-mode requests per the CSS Fonts spec; without an
   // ACAO header on the proxied response Chromium fails them closed and
   // every packaged icon glyph renders as a tofu square (while plain

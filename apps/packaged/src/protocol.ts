@@ -5,6 +5,8 @@ const OD_SCHEME = "od";
 import { isHarmlessSocketOptionError } from "./logging.js";
 
 const OD_ENTRY_URL = `${OD_SCHEME}://app/`;
+const OD_APP_ORIGIN = OD_ENTRY_URL.slice(0, -1);
+const SCOPED_PREVIEW_PATH = /^\/api\/projects\/[^/]+\/preview\/[A-Za-z0-9_-]{8,128}\/.+$/u;
 type OdProtocolFetch = (request: Request) => Promise<Response>;
 
 /**
@@ -268,10 +270,20 @@ async function fetchOdTargetOnce(
     if (request.signal.aborted) controller.abort();
     else request.signal.addEventListener("abort", abortUpstream, { once: true });
   }
+  let headers = request.headers;
+  // Sandboxed Blob-backed previews can send our custom scheme as the
+  // Origin of module requests. Preserve their opaque-origin permissions
+  // through both proxy transports. The daemon still validates the scope
+  // and workspace access before serving the file.
+  if (request.method === "GET" && request.url.startsWith(OD_ENTRY_URL)
+    && headers.get("origin") === OD_APP_ORIGIN && SCOPED_PREVIEW_PATH.test(new URL(target).pathname)) {
+    headers = new Headers(headers);
+    headers.set("origin", "null");
+  }
   const upstream = await fetchImpl(
     new Request(target, {
       method: request.method,
-      headers: request.headers,
+      headers,
       body: request.body,
       // @ts-expect-error -- duplex is required by undici/net.fetch for
       // streaming request bodies and absent from the lib.dom Request typings.

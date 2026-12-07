@@ -11503,7 +11503,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               } : undefined}
               composerFooterAccessory={executionControls}
               composerWorkingDirRowAccessory={
-                activeConversationId && isConfirmedVueProject(currentProject) ? (
+                activeConversationId ? (
                   <DeveloperToolsMenu
                     key={`${project.id}:${activeConversationId}:${projectRunAuthorityKey}`}
                     taskId={project.id}
