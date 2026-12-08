@@ -1,3 +1,4 @@
+import { DeleteCommentButton } from './DeleteCommentButton';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { Button, Textarea } from '@open-design/components';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
@@ -806,16 +807,15 @@ export function BoardComposerPopover({
         ) : null}
         <span className="comment-popover-header-actions">
           {existing && onDeleteComment && canDeleteComment ? (
-            <button
-              type="button"
+            <DeleteCommentButton
+              key={existing.id}
               data-comment-action=""
               data-testid="comment-popover-delete"
-              aria-label={t('common.delete')}
-              title={t('common.delete')}
-              onClick={() => void onDeleteComment(existing.id)}
-            >
-              <Icon name="trash" size={16} />
-            </button>
+              t={t}
+              iconSize={16}
+              isReply={Boolean(existing.parentId)}
+              onDelete={() => onDeleteComment(existing.id)}
+            />
           ) : null}
           {existing && canChangeCommentStatus && onChangeCommentStatus ? (
             <button

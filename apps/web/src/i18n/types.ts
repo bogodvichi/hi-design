@@ -3649,6 +3649,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.comments.markResolved': string;
   'chat.comments.reopen': string;
   'chat.comments.deleteComment': string;
+  'chat.comments.deleteConfirmMessage': string;
   'chat.comments.deleteReply': string;
   'chat.comments.sortNewest': string;
   'chat.comments.sortOldest': string;
@@ -6315,6 +6316,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'skillDetail.markdownNotice': string;
   'skillDetail.loadFailed': string;
   'skillDetail.previewAria': string;
+  'common.showMore': string;
+  'common.showLess': string;
   'common.dismiss': string;
   'campaign.deepseekV4Flash.headline': string;
   'campaign.deepseekV4Flash.description': string;

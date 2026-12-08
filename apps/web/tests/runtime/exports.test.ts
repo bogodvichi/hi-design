@@ -1303,6 +1303,7 @@ describe('sandboxed preview Blob exports', () => {
           markResolved: 'Resolve',
           reopen: 'Reopen',
           deleteComment: 'Delete',
+          deleteConfirmMessage: 'This comment will be permanently deleted.',
           deleteReply: 'Delete reply',
           reply: 'Reply',
           nReplies: '{n} replies',

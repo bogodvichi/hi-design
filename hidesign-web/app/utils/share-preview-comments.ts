@@ -6,7 +6,7 @@ import { buildNativeScrollbarsScript } from '../../../packages/components/src/ov
 import { PREVIEW_OVERLAY_BUTTON_CSS } from '../../../packages/components/src/preview-overlay-css.ts';
 import { PREVIEW_COMMENT_PAGE_ID_PATTERN } from '../../../packages/contracts/src/api/comments.ts';
 import { buildPreviewSelectionBridge, DEFAULT_COMMENT_ALT_HINT } from '../../../packages/preview-comments/src/selection.ts';
-export { COMMENT_POINTER_FACTORY } from '../../../packages/preview-comments/src/selection.ts';
+export { COMMENT_ELEMENT_ANNOTATOR, COMMENT_POINTER_FACTORY } from '../../../packages/preview-comments/src/selection.ts';
 
 export function buildShareCommentSelection() {
   const { style, script } = buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, { shareReview: true });
@@ -40,6 +40,7 @@ export function makeShareCommentDocument() {
       markResolved: '解决',
       reopen: '重新打开',
       deleteComment: '删除评论',
+      deleteConfirmMessage: '这条评论删除后无法恢复。',
       deleteReply: '删除回复',
       edit: '编辑',
       save: '保存',

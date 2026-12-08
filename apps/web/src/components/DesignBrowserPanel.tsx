@@ -33,6 +33,7 @@ import {
 } from '../providers/registry';
 import { useVueShareCompileGate } from '../hooks/useVueShareCompileGate';
 import { useT } from '../i18n';
+import { Toast } from './Toast';
 import type { Dict } from '../i18n/types';
 import {
   commentSendCompleted,
@@ -2788,33 +2789,26 @@ export function DesignBrowserPanel({
         </div>
       ) : null}
       {showStatusMessage ? (
-        <div className="db-status" role="status">
-          <span>{statusText}</span>
-          {archiveSaving ? (
-            <button
-              type="button"
-              className="db-status-action"
-              onClick={cancelPageSnapshot}
-            >
-              {t('common.cancel')}
-            </button>
-          ) : statusAction ? (
-            <button
-              type="button"
-              className="db-status-action"
-              onClick={() => {
-                if (statusAction.actionTarget === 'design-files' && onOpenDesignFiles) {
-                  onOpenDesignFiles();
-                } else {
-                  onOpenFile(statusAction.actionFileName ?? '');
-                }
-                setStatusMessage(null);
-              }}
-            >
-              {statusAction.actionLabel ?? t('fileViewer.open')}
-            </button>
-          ) : null}
-        </div>
+        <Toast
+          local
+          placement="bottom"
+          className="design-browser-toast"
+          message={statusText}
+          tone={archiveSaving ? 'loading' : 'default'}
+          ttlMs={0}
+          onDismiss={archiveSaving ? undefined : () => setStatusMessage(null)}
+          actionLabel={archiveSaving ? t('common.cancel') : statusAction
+            ? (statusAction.actionLabel ?? t('fileViewer.open'))
+            : undefined}
+          onAction={archiveSaving ? cancelPageSnapshot : statusAction ? () => {
+            if (statusAction.actionTarget === 'design-files' && onOpenDesignFiles) {
+              onOpenDesignFiles();
+            } else {
+              onOpenFile(statusAction.actionFileName ?? '');
+            }
+            setStatusMessage(null);
+          } : undefined}
+        />
       ) : null}
       <div className="db-content">
         <PreviewDrawOverlay
