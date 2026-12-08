@@ -46,10 +46,39 @@ test('overview and its public link resolve the latest directory and references, 
       await blobs.writeBlob(key, bytes);
       return key;
     };
-    const html = await digest('<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><p>Release page</p>');
+    const html = await digest('<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><script type="module" src="../app.js"></script><p>Release page</p>');
+    const staticHtml = await digest('<p>Static preview</p><template><script>ignored()</script></template><script type="application/json">{}</script>');
     const css = await digest('p { color: red; }');
+    const app = await digest("import { title } from './art.js'; import './scripts/hui-data.js'; document.body.textContent = title;");
+    const artSource = "export const title = 'Module loaded';";
+    const art = await digest(artSource);
+    const imagePath = 'pages/hui-media/icon.svg';
+    const imageSource = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>';
+    const image = await digest(imageSource);
+    const builtHtml = await digest('<link rel="stylesheet" href="/assets/main.css"><script type="module" src="/assets/main.js"></script><div id="app"></div>');
+    const builtJsSource = 'document.querySelector("#app").textContent = localStorage.getItem("value") ?? new Function("return 42")();';
+    const builtJs = await digest(builtJsSource);
+    const builtCss = await digest('#app { color: rgb(12, 34, 56); }');
+    const builtDirectories = ['dist', 'preview-dist', 'dist-', '-dist', 'nested/custom'];
+    const prototypeDirectories = ['prototype', 'nested/source'];
+    const prototypeHtml = await digest(`<div id="app"></div>
+      <script type="importmap">{"imports":{"vue":"./vendor/vue.esm.browser.js","external":"https://example.test/vue.js"},"scopes":{"./src/app.js":{"vue":"./vendor/vue.esm.browser.js"}}}</script>
+      <script type="module" src="./src/app.js"></script>`);
+    const prototypeJs = await digest("import { template } from 'vue'; document.querySelector('#app').textContent = new Function(template)();");
+    const vue = await digest('export const template = "return 42";');
+    const huiData = await digest(`export const assets = [
+      {"src":"hui-media/icon.svg"}, {src:'hui-media/missing.svg'}, {src:'https://example.test/icon.svg'},
+      {label:'hui-media/icon.svg'},
+    ];`);
     const v1 = await digest(JSON.stringify({ entries: [
-      file('pages/index.html', html), file('pages/style.css', css), file('private.txt', css),
+      file('pages/index.html', html), file('pages/static.html', staticHtml), file('pages/style.css', css), file('private.txt', css),
+      file('app.js', app), file('art.js', art), file('scripts/hui-data.js', huiData), file(imagePath, image),
+      ...builtDirectories.flatMap(dir => [
+        file(`${dir}/index.html`, builtHtml), file(`${dir}/assets/main.js`, builtJs), file(`${dir}/assets/main.css`, builtCss),
+      ]),
+      ...prototypeDirectories.flatMap(dir => [
+        file(`${dir}/index.html`, prototypeHtml), file(`${dir}/src/app.js`, prototypeJs), file(`${dir}/vendor/vue.esm.browser.js`, vue),
+      ]),
     ] }));
     const edited = await digest('<link href="style.css" rel="stylesheet"><p>New version</p>');
     const prepared = await digest('<script type="module" src="data:text/javascript,export{}"></script><p>New version prepared</p>');
@@ -156,10 +185,17 @@ test('overview and its public link resolve the latest directory and references, 
     assert.deepEqual(download.ctx.body, cover);
     const list = await call('GET', '/sources/:taskId', { taskId: 'task' });
     const selection = list.body.sources.find((entry: any) => entry.path === 'pages/index.html');
+    const htmlReferences = [...builtDirectories, ...prototypeDirectories].map((dir, index) => ({
+      id: `build-ref-${index}`, kind: 'reference', name: `Page ${index}`, parentId: null,
+      sourceId: list.body.sources.find((entry: any) => entry.path === `${dir}/index.html`).id, linkedAt: 0,
+    }));
+    const staticReference = { id: 'static-ref', kind: 'reference', name: 'Static page', parentId: null,
+      sourceId: list.body.sources.find((entry: any) => entry.path === 'pages/static.html').id, linkedAt: 0 };
     const notesList = await call('GET', '/sources/:taskId', { taskId: 'notes-task' });
     const body = { revision: 0, requestId: randomUUID(), folderSequence: 1, items: [
       folder('folder', 'Folder 1'), { id: 'ref', kind: 'reference', name: 'Release', parentId: 'folder', sourceId: selection.id, linkedAt: 0 },
       { id: 'notes-ref', kind: 'reference', name: 'Notes', parentId: null, sourceId: notesList.body.sources[0].id, linkedAt: 0 },
+      ...htmlReferences, staticReference,
     ] };
     const saved = await call('PUT', '', {}, body);
     assert.equal(saved.body.revision, 1);
@@ -182,6 +218,7 @@ test('overview and its public link resolve the latest directory and references, 
     assert.match(shared.body, /Folder 1/);
     assert.match(shared.body, /references\/ref\/content\/pages\/index\.html/);
     assert.match(shared.body, /references\/notes-ref\/content\/notes\.txt/);
+    assert.match(shared.body, /references\/build-ref-0\/content\/dist\/index\.html/);
     assert.equal(shared.headers.get('Cache-Control'), 'no-store');
     const sharedNotes = await shareRequest('overviewFile', { itemId: 'notes-ref', asset: 'notes.txt' });
     assert.equal(sharedNotes.body, 'Notes from another task');
@@ -190,6 +227,49 @@ test('overview and its public link resolve the latest directory and references, 
     assert.match(preview.body, /overview-review-measure/);
     assert.match(preview.body, /https:\/\/runtime\.example\.test\/home\.js/);
     assert.match(preview.headers.get('Content-Security-Policy'), /^sandbox allow-scripts;.*script-src [^;]*https:/);
+    const staticPreview = await shareRequest('overviewFile', { itemId: 'static-ref', asset: 'pages/static.html' });
+    assert.match(staticPreview.body, /Static preview/);
+    assert.doesNotMatch(staticPreview.body, /data-od-sandbox-shim/);
+    assert.doesNotMatch(staticPreview.headers.get('Content-Security-Policy'), /'unsafe-eval'/);
+    for (const [index, dir] of builtDirectories.entries()) {
+      const itemId = htmlReferences[index]!.id;
+      const builtPreview = await shareRequest('overviewFile', { itemId, asset: `${dir}/index.html` });
+      assert.match(builtPreview.headers.get('Content-Security-Policy'), /^sandbox allow-scripts;.*script-src [^;]*'unsafe-eval'/, dir);
+      assert.match(builtPreview.body, /data-od-sandbox-shim/);
+      for (const [filename, tag, expected] of [
+        ['main.js', 'src', builtJsSource], ['main.css', 'href', '#app { color: rgb(12, 34, 56); }'],
+      ] as const) {
+        const asset = `${dir}/assets/${filename}`;
+        const ref = new RegExp(`${tag}="([^"]+/${filename}[^"]*)"`).exec(builtPreview.body)?.[1];
+        assert.ok(ref, `the share URL must resolve ${asset}`);
+        const target = new URL(ref, `https://example.test/content/${dir}/index.html`);
+        assert.equal(target.pathname, `/content/${asset}`);
+        const asset_key = target.searchParams.get('asset_key');
+        assert.ok(asset_key, `${asset} needs its own authorization`);
+        assert.equal((await shareRequest('overviewFile', { itemId, asset }, { asset_key })).body, expected);
+      }
+    }
+    for (const [index, dir] of prototypeDirectories.entries()) {
+      const itemId = htmlReferences[builtDirectories.length + index]!.id;
+      const prototypePreview = await shareRequest('overviewFile', { itemId, asset: `${dir}/index.html` });
+      const importMap = /<script type="importmap">([^<]+)<\/script>/.exec(prototypePreview.body);
+      assert.ok(importMap);
+      const { imports, scopes } = JSON.parse(importMap[1]!);
+      const asset = `${dir}/vendor/vue.esm.browser.js`;
+      const url = new URL(imports.vue, `https://example.test/content/${dir}/index.html`);
+      assert.equal(url.pathname, `/content/${asset}`);
+      const asset_key = url.searchParams.get('asset_key');
+      assert.ok(asset_key, 'the Vue module URL in the import map must be signed');
+      assert.match(prototypePreview.headers.get('Content-Security-Policy'), /^sandbox allow-scripts;.*script-src [^;]*'unsafe-eval'/);
+      assert.equal(imports.external, 'https://example.test/vue.js');
+      const [scope, scopedImports] = Object.entries<Record<string, string>>(scopes)[0]!;
+      const scopeUrl = new URL(scope, `https://example.test/content/${dir}/index.html`);
+      assert.equal(scopeUrl.pathname, `/content/${dir}/src/app.js`);
+      assert.ok(scopeUrl.searchParams.get('asset_key'));
+      assert.equal(scopedImports.vue, imports.vue);
+      assert.equal((await shareRequest('overviewFile', { itemId, asset })).status, 404);
+      assert.equal((await shareRequest('overviewFile', { itemId, asset }, { asset_key })).body, 'export const template = "return 42";');
+    }
     const reviewDb = db as unknown as Knex;
     assert.deepEqual(await resolveWorkspaceOverviewReview(reviewDb, share, 'ref'),
       { projectId: 'task', filePath: 'pages/index.html', ownerMemberId: 'admin' });
@@ -199,6 +279,30 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/style.css' })).status, 404);
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/style.css' }, { asset_key: assetKey })).body, 'p { color: red; }');
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'private.txt' }, { asset_key: assetKey })).status, 404);
+    const appKey = /src="\.\.\/app\.js\?asset_key=([\w-]+)"/.exec(preview.body)?.[1];
+    assert.ok(appKey);
+    const sharedApp = await shareRequest('overviewFile', { itemId: 'ref', asset: 'app.js' }, { asset_key: appKey });
+    const artImport = /from '\.\/art\.js\?asset_key=([\w-]+)'/;
+    assert.match(sharedApp.body, artImport);
+    const artKey = artImport.exec(sharedApp.body)![1];
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'art.js' })).status, 404);
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'art.js' }, { asset_key: artKey })).body, artSource);
+    const dataKey = /\.\/scripts\/hui-data\.js\?asset_key=([\w-]+)/.exec(sharedApp.body)?.[1];
+    assert.ok(dataKey);
+    const sharedData = await shareRequest('overviewFile', { itemId: 'ref', asset: 'scripts/hui-data.js' }, { asset_key: dataKey });
+    const imageKey = /"src":".*?hui-media\/icon\.svg\?asset_key=([\w-]+)"/.exec(sharedData.body)?.[1];
+    assert.ok(imageKey, 'the image URL assigned by the data module must authorize the published image');
+    assert.match(sharedData.body, /"src":"\.\.\/pages\/hui-media\/icon\.svg\?asset_key=/);
+    assert.match(sharedData.body, /src:'hui-media\/missing\.svg'/);
+    assert.match(sharedData.body, /src:'https:\/\/example\.test\/icon\.svg'/);
+    assert.match(sharedData.body, /label:'hui-media\/icon\.svg'/);
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: imagePath })).status, 404);
+    const sharedImage = await shareRequest('overviewFile', { itemId: 'ref', asset: imagePath }, { asset_key: imageKey });
+    assert.equal(sharedImage.status, 200);
+    assert.equal(sharedImage.type, '.svg');
+    const imageChunks: Buffer[] = [];
+    for await (const chunk of sharedImage.body) imageChunks.push(chunk);
+    assert.equal(Buffer.concat(imageChunks).toString(), imageSource);
 
     rows.resource_versions.push({ resource_id: 'resource', version: 2, manifest_digest: v2, created_at: new Date(2000) });
     Object.assign(rows['resource_refs as ref'][0], rows.resource_versions[1]);
@@ -209,7 +313,8 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal(changed.body.sources[0].updatedAt, 2000);
     assert.equal(changed.body.sources[0].publishedVersion, 2);
     const refreshed = await call('PUT', '', {}, { ...body, revision: 1, requestId: randomUUID(),
-      items: changed.body.items.map((item: any) => item.id === 'folder' ? { ...item, name: 'Renamed folder' } : item),
+      items: changed.body.items.filter((item: any) => item.id !== staticReference.id && !htmlReferences.some(reference => reference.id === item.id))
+        .map((item: any) => item.id === 'folder' ? { ...item, name: 'Renamed folder' } : item),
     });
     assert.equal(refreshed.body.revision, 2);
     const sharedAgain = await shareRequest('view');

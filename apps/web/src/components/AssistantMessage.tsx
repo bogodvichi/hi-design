@@ -2,6 +2,7 @@ import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo,
 import { Button } from "@open-design/components";
 import { TodoCard, ToolCard, TOOL_CATEGORY_ICON, summarizeToolActivity } from "./ToolCard";
 import { ChatDisclosure } from "./ChatDisclosure";
+import { useTaskActivityExpansion } from "./TaskActivityExpansion";
 import questionFormStyles from "./QuestionForm.module.css";
 import { FileOpsSummary } from "./FileOpsSummary";
 import {
@@ -759,6 +760,9 @@ function AssistantMessageImpl({
         {taskActivity || streaming ? (
           <TaskActivityCard
             key={message.id}
+            taskId={projectId}
+            conversationId={conversationId}
+            messageId={message.id}
             entries={taskActivity?.entries ?? []}
             trailingBlockKind={taskActivity?.trailingBlockKind}
             runStreaming={streaming}
@@ -3481,6 +3485,9 @@ function ToolGroupCard({
  * restores the chronological evidence with a semantic icon for each activity.
  */
 function TaskActivityCard({
+  taskId,
+  conversationId,
+  messageId,
   entries,
   trailingBlockKind,
   runStreaming,
@@ -3497,6 +3504,9 @@ function TaskActivityCard({
   onThinkingLinkClick,
   renderNarration,
 }: {
+  taskId: string | null;
+  conversationId: string | null;
+  messageId: string;
   entries: TaskActivityEntry[];
   trailingBlockKind: Block["kind"] | undefined;
   runStreaming: boolean;
@@ -3515,11 +3525,7 @@ function TaskActivityCard({
 }) {
   const t = useT();
   const panelId = useId();
-  const [open, setOpen] = useState(runStreaming);
-  const [userToggled, setUserToggled] = useState(false);
-  useEffect(() => {
-    if (!userToggled) setOpen(runStreaming);
-  }, [runStreaming, userToggled]);
+  const { open, toggle } = useTaskActivityExpansion(taskId, conversationId, messageId);
   const toolItems = entries
     .filter((entry): entry is Extract<TaskActivityEntry, { kind: "tool" }> => entry.kind === "tool")
     .map((entry) => entry.item);
@@ -3611,10 +3617,7 @@ function TaskActivityCard({
         <button
           type="button"
           className={`action-card-toggle task-state-${runState}${running ? " running" : ""}`}
-          onClick={() => {
-            setUserToggled(true);
-            setOpen((value) => !value);
-          }}
+          onClick={toggle}
           disabled={!hasActivity}
           aria-expanded={hasActivity ? open : undefined}
           aria-controls={hasActivity ? panelId : undefined}

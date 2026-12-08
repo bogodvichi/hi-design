@@ -9,11 +9,13 @@ export type PreviewCommentStatus =
   | 'failed';
 
 export interface PreviewCommentInteractionStep {
-  kind: 'tab' | 'dialog' | 'details' | 'popover';
+  kind: 'tab' | 'dialog' | 'details' | 'popover' | 'view';
   selector: string;
   trigger?: string;
-  /** Identifies the content displayed in a reused dialog. */
+  /** Identifies the active content of a reused dialog or view. */
   contentKey?: string;
+  /** Same-document hash for a routed view. An empty value represents its default route. */
+  routeHash?: string;
 }
 
 export function normalizePreviewCommentInteractionSteps(input: unknown): PreviewCommentInteractionStep[] | undefined {
@@ -21,12 +23,15 @@ export function normalizePreviewCommentInteractionSteps(input: unknown): Preview
   const steps: PreviewCommentInteractionStep[] = [];
   for (const item of input) {
     if (!item || typeof item !== 'object') return undefined;
-    const { kind, selector, trigger, contentKey } = item as Partial<PreviewCommentInteractionStep>;
-    if (kind !== 'tab' && kind !== 'dialog' && kind !== 'details' && kind !== 'popover') return undefined;
+    const { kind, selector, trigger, contentKey, routeHash } = item as Partial<PreviewCommentInteractionStep>;
+    if (kind !== 'tab' && kind !== 'dialog' && kind !== 'details' && kind !== 'popover' && kind !== 'view') return undefined;
     if (typeof selector !== 'string' || !selector.trim() || selector.length > 1024) return undefined;
     if (trigger !== undefined && (typeof trigger !== 'string' || !trigger.trim() || trigger.length > 1024)) return undefined;
-    if (contentKey !== undefined && (kind !== 'dialog' || typeof contentKey !== 'string' || !/^[0-9a-z]{1,7}$/.test(contentKey))) return undefined;
-    steps.push({ kind, selector, ...(trigger ? { trigger } : {}), ...(contentKey ? { contentKey } : {}) });
+    if (contentKey !== undefined && ((kind !== 'dialog' && kind !== 'view') || typeof contentKey !== 'string' || !/^[0-9a-z]{1,7}$/.test(contentKey))) return undefined;
+    if (routeHash !== undefined && (kind !== 'view' || typeof routeHash !== 'string' || routeHash.length > 1024
+      || (routeHash !== '' && !routeHash.startsWith('#/')) || /\s/.test(routeHash))) return undefined;
+    steps.push({ kind, selector, ...(trigger ? { trigger } : {}), ...(contentKey ? { contentKey } : {}),
+      ...(routeHash === undefined ? {} : { routeHash }) });
   }
   return steps;
 }
@@ -49,6 +54,30 @@ export function normalizePreviewCommentPageAnchor(input: unknown): Pick<PreviewC
   return { pageId, ...(valid(x) && valid(y) ? { pagePoint: { x, y } } : {}) };
 }
 
+export function normalizePreviewCommentContentPoint(input: unknown): PreviewCommentPosition['contentPoint'] {
+  if (!input || typeof input !== 'object') return undefined;
+  const { x, y, containerSelector, documentPoint, viewportWidth, viewportHeight, flowAnchor } =
+    input as NonNullable<PreviewCommentPosition['contentPoint']>;
+  const valid = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1_000_000;
+  if (!valid(x) || !valid(y)) return undefined;
+  if (containerSelector !== undefined && (typeof containerSelector !== 'string'
+    || !containerSelector.trim() || containerSelector.length > 1024)) return undefined;
+  const documentX = documentPoint?.x;
+  const documentY = documentPoint?.y;
+  return {
+    x, y,
+    ...(containerSelector ? { containerSelector } : {}),
+    ...(valid(documentX) && valid(documentY) ? { documentPoint: { x: documentX, y: documentY } } : {}),
+    ...(valid(viewportWidth) && viewportWidth > 0 ? { viewportWidth } : {}),
+    ...(valid(viewportHeight) && viewportHeight > 0 ? { viewportHeight } : {}),
+    ...(containerSelector && flowAnchor && typeof flowAnchor.selector === 'string'
+      && flowAnchor.selector.trim() && flowAnchor.selector.length <= 1024
+      && valid(flowAnchor.y) && valid(flowAnchor.height) && flowAnchor.height > 0
+      ? { flowAnchor: { selector: flowAnchor.selector, y: flowAnchor.y, height: flowAnchor.height } } : {}),
+  };
+}
+
 export interface PreviewCommentPosition {
   x: number;
   y: number;
@@ -62,6 +91,19 @@ export interface PreviewCommentPosition {
    */
   mx?: number;
   my?: number;
+  /** Fixed HTML content coordinates before preview zoom. A selector scopes the point to a nested scroller. */
+  contentPoint?: {
+    x: number;
+    y: number;
+    containerSelector?: string;
+    /** Original document position, also available after a nested scroller is deleted. */
+    documentPoint?: { x: number; y: number };
+    /** Layout viewport width at capture, before preview zoom. */
+    viewportWidth?: number;
+    viewportHeight?: number;
+    /** Content-space bounds of the nearby block at capture. */
+    flowAnchor?: { selector: string; y: number; height: number };
+  };
   interactionSteps?: PreviewCommentInteractionStep[];
   /** Stable page within a single HTML prototype. */
   pageId?: string;

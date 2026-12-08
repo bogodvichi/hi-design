@@ -20,6 +20,8 @@ import { avatarColorForDisplayName } from '../../src/utils/avatarColor';
 const FILE_PATH = 'pages/review.html';
 const OTHER_FILE_PATH = 'pages/other.html';
 const ORIGIN = 'https://open-design.test';
+const SIGNED_AVATAR = 'https://moa.hikvision.com/imavatar/person?uid=new-tab-test&bizType=avatar&sign=fixture';
+const PIN_AVATAR = 'data:image/png;base64,iVBORw==';
 
 const LABELS: NewTabCommentLabels = {
   comments: 'Comments',
@@ -226,6 +228,40 @@ describe('new-tab comment protocol', () => {
     });
   });
 
+  it('updates the standalone snapshot with a shared thumbnail for repeated signed avatars', async () => {
+    const fetchThumbnail = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'Content-Type': 'image/png' } }),
+    );
+    try {
+      const { session, channel } = makeSession({
+        filePath: FILE_PATH,
+        comments: ['first', 'second'].map(id => makeComment(id, { authorAvatarUrl: SIGNED_AVATAR })),
+        onChangeStatus: vi.fn(),
+      });
+      channel.emit(channelMessage(session, 'ready'));
+      expect(channel.posted.at(-1)?.comments).toEqual([
+        expect.objectContaining({ pinAvatarDataUrl: '' }),
+        expect.objectContaining({ pinAvatarDataUrl: '' }),
+      ]);
+      await vi.waitFor(() => expect(channel.posted.at(-1)?.comments).toEqual([
+        expect.objectContaining({ id: 'first', pinAvatarDataUrl: PIN_AVATAR }),
+        expect.objectContaining({ id: 'second', pinAvatarDataUrl: PIN_AVATAR }),
+      ]));
+      channel.emit(channelMessage(session, 'change-comment-status', {
+        requestId: 'resolve-with-avatar', commentId: 'first', status: 'resolved',
+      }));
+      await flushOperations();
+      expect(channel.posted.at(-1)).toMatchObject({
+        type: 'operation-result',
+        ok: true,
+        comment: { id: 'first', status: 'resolved', pinAvatarDataUrl: PIN_AVATAR },
+      });
+      expect(fetchThumbnail).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchThumbnail.mockRestore();
+    }
+  });
+
   it('carries resolved author metadata and stable avatar colors for comments and replies', () => {
     const root = makeComment('root', {
       authorMemberId: 'member-stored',
@@ -357,13 +393,19 @@ describe('new-tab comment protocol', () => {
 
     channel.emit(channelMessage(session, 'save-comment', {
       requestId: 'save-1',
-      target: makeTarget({ filePath: OTHER_FILE_PATH }),
+      target: makeTarget({
+        filePath: OTHER_FILE_PATH,
+        position: { ...makeTarget().position, contentPoint: { x: 120, y: 240 } },
+      }),
       note: 'Please tighten this',
     }));
     await flushOperations();
 
     expect(onSave).toHaveBeenCalledWith(
-      expect.objectContaining({ filePath: FILE_PATH }),
+      expect.objectContaining({
+        filePath: FILE_PATH,
+        position: expect.objectContaining({ contentPoint: { x: 120, y: 240 } }),
+      }),
       'Please tighten this',
     );
     expect(channel.posted).toEqual([
@@ -663,7 +705,7 @@ describe('new-tab comments wrapper', () => {
             taskPinNumber: 7,
             authorDisplayName: 'Mei',
             authorAvatarUrl: 'https://open-design.test/avatars/mei.png',
-            position: { ...makeTarget().position, mx: 110, my: 30 },
+            position: { ...makeTarget().position, mx: 110, my: 30, contentPoint: { x: 180, y: 96 } },
           }),
           makeComment('reply', { parentId: 'thread' }),
           makeComment('resolved', { status: 'resolved' }),
@@ -676,6 +718,11 @@ describe('new-tab comments wrapper', () => {
       expect(button.getAttribute('aria-label')).toBe('Comments (1)');
 
       button.click();
+      const frame = document.querySelector<HTMLIFrameElement>('#preview')!;
+      window.dispatchEvent(new window.MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od:comment-content-origins', origins: [{ selector: '', x: 0, y: 0, scaleX: 1, scaleY: 1 }] },
+      }));
       expect(panel.hidden).toBe(false);
       expect(button.title).toBe('Close comments');
       expect(button.getAttribute('aria-pressed')).toBe('true');
@@ -696,6 +743,8 @@ describe('new-tab comments wrapper', () => {
       expect(sortToggle.getAttribute('aria-expanded')).toBe('false');
       const pin = document.querySelector<HTMLButtonElement>('.comment-saved-pin')!;
       const avatar = pin.querySelector('img')!;
+      expect(pin.style.left).toBe('180px');
+      expect(pin.style.top).toBe('96px');
       expect(pin.title).toBe('#7 · Comment: Mei');
       expect(avatar.src).toBe('https://open-design.test/avatars/mei.png');
       avatar.dispatchEvent(new window.Event('load'));
@@ -730,7 +779,6 @@ describe('new-tab comments wrapper', () => {
       expect(closedPin.getAttribute('aria-expanded')).toBe('false');
       expect(document.activeElement).toBe(closedPin);
 
-      const frame = document.querySelector<HTMLIFrameElement>('#preview')!;
       const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
       window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Alt', altKey: true }));
       window.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Alt' }));
@@ -747,6 +795,13 @@ describe('new-tab comments wrapper', () => {
         source: frame.contentWindow,
         data: { ...makeTarget(), type: 'od:comment-focus-result', requestId: focus.requestId },
       }));
+      window.dispatchEvent(new window.MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od:comment-content-origins', origins: [{ selector: '', x: -10, y: -30, scaleX: 1, scaleY: 1 }] },
+      }));
+      const focusedPin = document.querySelector<HTMLButtonElement>('.comment-saved-pin')!;
+      expect(focusedPin.style.left).toBe('170px');
+      expect(focusedPin.style.top).toBe('66px');
       popover.click();
       expect(popover.hidden).toBe(false);
       document.querySelector<HTMLElement>('#stage')!.click();
@@ -785,10 +840,15 @@ describe('new-tab comments wrapper', () => {
       expect(document.querySelector<HTMLTextAreaElement>('#new-comment-input')?.value).toBe('Continue this draft');
 
       const pagePoint = { x: 0.4, y: 0.5 };
-      const detail = makeComment('detail-pin', {
-        elementId: 'pin-detail',
-        position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint },
-      });
+      const loopbackAvatar = ORIGIN + '/api/hdw/api/community/avatar/' + 'a'.repeat(64);
+      const detail = {
+        ...makeComment('detail-pin', {
+          elementId: 'pin-detail',
+          authorAvatarUrl: loopbackAvatar,
+          position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint },
+        }),
+        pinAvatarDataUrl: '',
+      };
       channel.emit({
         type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
         capabilities: { canCreate: true }, comments: [detail],
@@ -804,6 +864,62 @@ describe('new-tab comments wrapper', () => {
       }), '*');
       fromFrame({ type: 'od:comment-targets', pageId: 'detail', hiddenCommentIds: [], targets: [detail] });
       expect(document.querySelector('.comment-saved-pin')?.getAttribute('data-comment-id')).toBe('detail-pin');
+
+      const origins = [{ selector: '', x: 0, y: 0, scaleX: 1, scaleY: 1 }];
+      fromFrame({ type: 'od:comment-content-origins', pinSession: 'preview-session', origins });
+      expect(document.querySelector('.comment-saved-pin')).toBeNull();
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+        type: 'od:comment-pin-layer', pinSession: 'preview-session',
+        markers: [expect.objectContaining({ id: detail.id, pagePoint, avatar: '' })],
+      }), '*');
+      channel.emit({
+        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
+        capabilities: { canCreate: true }, comments: [{ ...detail, pinAvatarDataUrl: PIN_AVATAR }],
+      });
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+        type: 'od:comment-pin-layer', pinSession: 'preview-session',
+        markers: [expect.objectContaining({ id: detail.id, avatar: PIN_AVATAR })],
+      }), '*');
+      expect(JSON.stringify(postMessage.mock.calls)).not.toContain(loopbackAvatar);
+      postMessage.mockClear();
+      fromFrame({ type: 'od:comment-content-origins', pinSession: 'preview-session', origins: [{ ...origins[0], y: -30 }] });
+      expect(postMessage).not.toHaveBeenCalled();
+      fromFrame({ type: 'od:comment-pin-action', pinSession: 'preview-session', id: detail.id, action: 'enter' });
+      expect(document.querySelector('[data-comment-card][data-comment-id="detail-pin"]')?.hasAttribute('data-comment-hovered')).toBe(true);
+
+      const dialog = makeComment('dialog-pin', {
+        position: { ...makeTarget().position, interactionSteps: [{ kind: 'dialog', selector: '#dialog' }] },
+      });
+      channel.emit({
+        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
+        capabilities: { canCreate: true }, comments: [detail, dialog],
+      });
+      expect(document.querySelector('.comment-saved-pin')?.getAttribute('data-comment-id')).toBe('dialog-pin');
+
+      const moved = makeComment('moved-pin', {
+        elementId: 'dom:main > section',
+        selector: 'main > section',
+        label: 'section.hero',
+        htmlHint: '<section data-id="prism">',
+        position: { ...makeTarget().position, mx: 150, my: 20 },
+      });
+      channel.emit({
+        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
+        capabilities: { canCreate: true }, comments: [moved],
+      });
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+        type: 'od:comment-pin-layer', markers: [],
+      }), '*');
+      fromFrame({ type: 'od:comment-targets', hiddenCommentIds: [], targets: [{
+        ...makeTarget(), commentId: moved.id, elementId: 'dom:main > div > section',
+        selector: 'main > div > section',
+      }] });
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+        type: 'od:comment-pin-layer',
+        markers: [expect.objectContaining({
+          id: moved.id, selector: 'main > div > section', elementPoint: { x: 0.75, y: 0.25 },
+        })],
+      }), '*');
     } finally {
       window.close();
     }

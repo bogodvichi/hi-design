@@ -8,7 +8,10 @@ import { collectProcessTreePids, createCommandInvocation, listProcessSnapshots, 
 import type { BuildRecipe, DevelopmentResult, DeveloperToolsStatus, PreviewLaunchConfig, RepresentativePageObservation } from '@open-design/contracts';
 import type { SqliteDb } from '../db.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
-import { beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, failCompiledArtifact, readCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import {
+  abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, readCompiledArtifactStatus,
+  failCompiledArtifact,
+} from '../artifacts/compiled-artifact.js';
 
 type Entry = {
   key: string; root: string; config?: PreviewLaunchConfig; lastLaunch?: PreviewLaunchConfig;
@@ -19,6 +22,7 @@ type Entry = {
 };
 const emptyStatus = (): DeveloperToolsStatus => ({
   preview: { state: 'stopped', url: null, pid: null, error: null, output: '', canRestart: false, generation: 0 }, build: null,
+  artifactPresent: false,
 });
 
 /** Realpath containment also rejects task-relative symlinks escaping an imported workspace. */
@@ -278,7 +282,9 @@ export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: s
     },
     async status(key: string, root: string) {
       const entry = entryFor(key, root);
-      entry.status.build = await readCompiledArtifact(root, key);
+      const artifact = await readCompiledArtifactStatus(root, key);
+      entry.status.build = artifact.build;
+      entry.status.artifactPresent = artifact.artifactPresent;
       if (entry.status.preview.ownership === 'external' && entry.status.preview.url) {
         try {
           const response = await fetch(entry.status.preview.url, { redirect: 'manual', signal: AbortSignal.timeout(1500) });
@@ -348,6 +354,12 @@ export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: s
     async failBuild(key: string, root: string, buildId: string, error: string) {
       const entry = entryFor(key, root);
       entry.status.build = await failCompiledArtifact(root, key, buildId, error);
+      return snapshot(entry);
+    },
+    /** A stopped conversation run must not leave a build pending forever. */
+    async abandonBuild(key: string, root: string, reason: string) {
+      const entry = entryFor(key, root);
+      entry.status.build = await abandonCompiledArtifact(root, key, reason);
       return snapshot(entry);
     },
     async shutdown() {

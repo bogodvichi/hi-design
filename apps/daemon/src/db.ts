@@ -16,7 +16,7 @@ import type {
   PreviewCommentPosition,
   SharedGitRepositoryOption,
 } from '@open-design/contracts';
-import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, parseFormAnswers } from '@open-design/contracts';
+import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, normalizePreviewCommentContentPoint, parseFormAnswers } from '@open-design/contracts';
 import { migrateCollabSyncSnapshots } from './collab/sync-snapshot-store.js';
 import { migrateCommentRelayOutbox } from './collab/comment-relay-outbox.js';
 import { migratePublicFilePublications } from './collab/public-file-publication-store.js';
@@ -4325,7 +4325,7 @@ export function upsertPreviewComment(
   const label = cleanRequiredString(target.label, 'label');
   const text = typeof target.text === 'string' ? compactWhitespace(target.text).slice(0, 160) : '';
   const htmlHint = typeof target.htmlHint === 'string' ? compactWhitespace(target.htmlHint).slice(0, 180) : '';
-  const { pageId, pagePoint, ...position } = normalizePosition(target.position);
+  const { pageId, pagePoint, contentPoint, ...position } = normalizePosition(target.position);
   const selectionKind = target.selectionKind === 'pod' ? 'pod' : 'element';
   const podMembers = selectionKind === 'pod' ? normalizePodMembers(target.podMembers) : [];
   const style = normalizeAnnotationStyle(target.style);
@@ -4401,6 +4401,10 @@ export function upsertPreviewComment(
         : parentId;
   }
   const id = existing?.id ?? requestedId ?? randomCommentId();
+  const existingPosition = parseJsonOrUndef(existing?.positionJson) as PreviewCommentPosition | undefined;
+  const savedContentPoint = existing
+    ? normalizePreviewCommentContentPoint(existingPosition?.contentPoint)
+    : contentPoint;
   const createdAt = existing?.createdAt ?? now;
   const existingAttachments = normalizePreviewCommentAttachments(parseJsonOrUndef(existing?.attachmentsJson));
   const attachments = attachmentsProvided ? incomingAttachments : existingAttachments;
@@ -4482,8 +4486,9 @@ export function upsertPreviewComment(
     JSON.stringify({
       ...position,
       ...(existing
-        ? normalizePreviewCommentPageAnchor(parseJsonOrUndef(existing.positionJson))
+        ? normalizePreviewCommentPageAnchor(existingPosition)
         : normalizePreviewCommentPageAnchor({ pageId, pagePoint })),
+      ...(savedContentPoint ? { contentPoint: savedContentPoint } : {}),
     }),
     htmlHint,
     selectionKind,
@@ -5242,6 +5247,8 @@ function normalizePosition(input: unknown) {
   }
   const interactionSteps = normalizePreviewCommentInteractionSteps(value.interactionSteps);
   if (interactionSteps) position.interactionSteps = interactionSteps;
+  const contentPoint = normalizePreviewCommentContentPoint(value.contentPoint);
+  if (contentPoint) position.contentPoint = contentPoint;
   return position;
 }
 

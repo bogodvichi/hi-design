@@ -2,32 +2,45 @@
   height: 100%;
 }
 
-.pane,
-.body {
+.pane {
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
 
 .body {
+  --draft-composer-controls-height: 120px;
+  --draft-composer-bottom-padding: 16px;
+  --draft-composer-rest-height: calc(66px + var(--draft-composer-controls-height) + var(--draft-composer-bottom-padding));
+
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  /* Center the welcome in the same space it had above the empty composer. */
+  grid-template-rows: minmax(24px, 1fr) auto minmax(24px, 1fr) var(--draft-composer-rest-height);
   flex: 1;
+  min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable both-edges;
 }
 
 .welcome {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  padding: 24px;
+  grid-area: 2 / 1;
+  min-width: 0;
+  padding-inline: 24px;
   text-align: center;
 }
 
 .composer {
+  grid-area: 3 / 1 / 5;
+  justify-self: center;
+  container-type: size;
+  display: flex;
+  flex-direction: column;
+  justify-content: safe flex-end;
   box-sizing: border-box;
   width: 100%;
   max-width: calc(var(--chat-centered-content-width) + 2 * var(--project-composer-inset, 8px));
-  margin-inline: auto;
-  padding: 0 12px 16px;
+  padding: 12px 12px var(--draft-composer-bottom-padding);
 }
 
 .composer :global(.home-view) {
@@ -36,4 +49,9 @@
 
 .composer :global(.home-hero) {
   padding: 0;
+}
+
+.composer :global(.home-hero__lexical .composer-input-editor) {
+  /* Size the editor from the space left after the controls. */
+  max-height: min(var(--home-hero-prompt-max-height), calc(100cqh - var(--draft-composer-controls-height)));
 }

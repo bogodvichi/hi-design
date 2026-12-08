@@ -18,7 +18,7 @@ it('scopes diagnostic storage and file deletion decisions to the active task Run
   const registry = new ToolTokenRegistry();
   const grant = registry.mint({ runId: 'active-run', projectId: 'task' });
   const inactive = registry.mint({ runId: 'other-run', projectId: 'task' });
-  const scope = { cwd, protectedOutputs: true, projectId: 'task', conversationId: 'chat',
+  const scope = { cwd, projectId: 'task', conversationId: 'chat',
     actorIdentity: null, isActive: () => true, onApprovalWait: vi.fn() };
   const app = express();
   app.use(express.json());
@@ -53,7 +53,6 @@ it('scopes diagnostic storage and file deletion decisions to the active task Run
     expect(logScope).toEqual({
       taskRoot: await realpath(cwd),
       logDirectory: expect.stringMatching(/^\.od-process\/active-run\/command-[a-zA-Z0-9]+$/),
-      protectedOutputs: true,
     });
     const post = (route: string, body: unknown, headers: Record<string, string>, signal?: AbortSignal) =>
       fetch(base + route, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },

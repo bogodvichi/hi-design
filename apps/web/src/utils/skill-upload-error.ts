@@ -64,8 +64,11 @@ export function skillUploadErrorMessage(error: unknown, locale: string): string 
   if (/skill_update_target_changed/.test(lower)) {
     return localize('Skill 已变更或移除，请刷新列表后重试。', 'The Skill changed or was removed. Refresh the list and try again.');
   }
+  if (/skill_community_name_conflict/.test(lower)) {
+    return localize('该名称已在社区使用', 'This name is already in use in the community');
+  }
   if (/resource_name_conflict|platform resource with the same name/.test(lower)) {
-    return localize('平台中已有相同 Skill，请重新命名。', 'A Skill with the same name already exists on the platform. Rename it.');
+    return localize('该名称已在个人所有中使用', 'This name is already in use in your personal library');
   }
   return null;
 }

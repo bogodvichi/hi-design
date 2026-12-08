@@ -225,9 +225,11 @@ export function createHdwHttpResourceAdapter(
   return {
    async publish({ projectId, principal, reason, resourceScope, metadata: metadataOverride }) {
       return gated(principal, async () => {
+       const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
+       // Describing after preparation keeps the published metadata aligned
+       // with the classification that gated this publication.
        const describedMetadata = await options.describeProject?.(projectId);
        const moves = kind === PROJECT_KIND ? (describedMetadata?.metadata as ProjectMetadata | undefined)?.overviewFileMoves : undefined;
-       const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
        if (
          kind === PROJECT_KIND
          && !prepared

@@ -1330,6 +1330,7 @@
 .chat-composer-slot {
   --project-composer-radius: 20px;
   --project-composer-inset: 8px;
+  --project-composer-shell-inset: var(--spacing-4);
   --project-chat-surface: var(--bg-panel);
 }
 .app {
@@ -2012,7 +2013,7 @@
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-shell,
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer.composer-readonly .composer-shell {
   /* The outer composer inset supplies the directory row's bottom spacing. */
-  padding: var(--spacing-4) var(--spacing-4) 0;
+  padding: var(--spacing-4) var(--project-composer-shell-inset) 0;
   gap: 8px;
   border: none;
   border-radius: var(--project-composer-radius);
@@ -2733,7 +2734,8 @@
 .app .df-file-row + .df-file-row .df-cell-menu {
   border-top: 1px solid var(--border-soft);
 }
-.app .df-file-row:hover {
+.app .df-file-row:hover,
+.app .df-dir-row:hover {
   background: color-mix(in srgb, var(--bg-subtle) 62%, transparent);
 }
 /* A selected row must keep its blue fill on hover — otherwise the generic

@@ -151,6 +151,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
   if (body && runId) body.runId = runId;
   if (body && (body.action === 'stop' || body.action === 'restart') && values['instance-id']) body.instanceId = values['instance-id'];
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (process.env.OD_TOOL_TOKEN) headers.authorization = `Bearer ${process.env.OD_TOOL_TOKEN}`;
   if (values.workspace) headers['x-od-workspace-id'] = values.workspace;
   if (values['workspace-member']) headers['x-od-workspace-member-id'] = values['workspace-member'];
   if (values['workspace-type']) headers['x-od-workspace-type'] = values['workspace-type'];

@@ -53,6 +53,26 @@ export interface GetCurrentUserAvatarResponse {
   avatarUrl: string | null;
 }
 
+/** Request for a raster PNG thumbnail of a signed OA profile avatar. */
+export interface CommentAvatarThumbnailRequest {
+  avatarUrl: string;
+}
+
+export function parseSignedOaAvatarUrl(value: unknown): URL | null {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  try {
+    const url = new URL(value);
+    if (
+      url.origin !== 'https://moa.hikvision.com' || url.pathname !== '/imavatar/person'
+      || url.username || url.password || url.hash
+      || !url.searchParams.get('uid') || !url.searchParams.get('bizType') || !url.searchParams.get('sign')
+    ) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
 /** Successful response from `POST /api/auth/himind/launch`. */
 export interface HiMindLaunchResponse {
   ok: true;

@@ -161,6 +161,47 @@ function setupBridgeDom(
 }
 
 describe('selection bridge — empty annotation surface (#890)', () => {
+  it('hides and restores the same comment when navigation reuses the main element', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<aside aria-label="Navigation"><button aria-current="page">Library</button><button id="favorites">Favorites</button></aside>'
+      + '<main id="view"><h1>Library</h1><article id="card">Artwork</article></main>',
+      'comment', ['#view', 'h1', '#card'],
+    );
+    try {
+      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { data, source: win.parent }));
+      win.document.querySelector('#card')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: 35, clientY: 35 }));
+      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
+      const position = picked?.position as { interactionSteps?: unknown[]; contentPoint: unknown };
+      expect(position.interactionSteps).toEqual([expect.objectContaining({ kind: 'view', selector: '#view' })]);
+      const anchor = { id: 'pin', elementId: picked!.elementId, selector: picked!.selector, interactionSteps: position.interactionSteps };
+      const legacy = { id: 'legacy', elementId: 'dom:#view', selector: '#view', htmlHint: '<main id="view">', text: 'Library Artwork' };
+      fromHost({ type: 'od:comment-watch-anchors', comments: [anchor, legacy] });
+      const [origins] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-content-origins');
+      fromHost({ type: 'od:comment-pin-layer', pinSession: origins!.pinSession, markers: [
+        { ...anchor, point: position.contentPoint, label: 'Comment', testId: 'chosen-pin' },
+      ] });
+      const marker = win.document.querySelector('[data-od-comment-pin-layer]')!.shadowRoot!.querySelector('[data-testid="chosen-pin"]')!;
+      const frame = () => new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
+      expect(marker.hasAttribute('hidden')).toBe(false);
+      const originalView = win.document.querySelector('[aria-current="page"]')!;
+      const favorites = win.document.querySelector('#favorites')!;
+      originalView.removeAttribute('aria-current');
+      favorites.classList.add('active');
+      win.document.querySelector('h1')!.textContent = 'Favorites';
+      await frame();
+      expect(marker.hasAttribute('hidden')).toBe(true);
+      expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)?.hiddenCommentIds).toEqual(['pin', 'legacy']);
+      favorites.classList.remove('active');
+      originalView.setAttribute('aria-current', 'page');
+      win.document.querySelector('h1')!.textContent = 'Library';
+      await frame();
+      expect(marker.hasAttribute('hidden')).toBe(false);
+      expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)?.hiddenCommentIds).toEqual([]);
+    } finally {
+      win.close();
+    }
+  });
+
   it('opens the original card for an old dialog image comment with a unique saved alt', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
       '<article><img alt="Lakeside walk"><button type="button">查看详情</button></article>'
@@ -563,7 +604,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     expect(clickMessages[0].clickedDescendant).toBeUndefined();
   });
 
-  it('marks empty generated layout as blank without changing what can be annotated', () => {
+  it('creates a coordinate pin for empty generated layout and keeps text anchors', () => {
     const { win, parentPostMessage } = setupBridgeDom(
       '<div id="blank" data-od-id="path-0"></div><p id="copy" data-od-id="path-1">Copy</p>',
       'comment',
@@ -575,9 +616,9 @@ describe('selection bridge — empty annotation surface (#890)', () => {
 
     const targets = postedMessages(parentPostMessage, 'od:comment-target');
     expect(targets).toHaveLength(2);
-    expect(targets[0]).toMatchObject({ elementId: 'path-0', blankArea: true });
+    expect(targets[0]).toMatchObject({ elementId: expect.stringMatching(/^pin-/), freePin: true });
     expect(targets[1]).toMatchObject({ elementId: 'path-1' });
-    expect(targets[1]).not.toHaveProperty('blankArea');
+    expect(targets[1]).not.toHaveProperty('freePin');
   });
 
   it('refreshes the active comment target when its text node mutates after picking it', async () => {

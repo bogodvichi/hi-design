@@ -18,6 +18,8 @@ import {
 } from '../src/git-workspace.js';
 import { resolveProjectDir, usesProjectGitWorktree } from '../src/projects.js';
 
+let beforeGitCommand: ((args: readonly string[] | null | undefined) => Promise<void>) | undefined;
+
 vi.mock(import('node:child_process'), async (importOriginal) => {
   const original = await importOriginal();
   const { promisify } = await import('node:util');
@@ -26,6 +28,7 @@ vi.mock(import('node:child_process'), async (importOriginal) => {
   const refspec = `+refs/heads/${branch}:refs/heads/${branch}`;
   const execFile = Object.defineProperty(original.execFile.bind(null), promisify.custom, {
     value: async (...args: Parameters<typeof runGit>) => {
+      await beforeGitCommand?.(args[1]);
       try {
         return await runGit(...args);
       } catch (error) {
@@ -43,6 +46,7 @@ const execFileAsync = promisify(execFile);
 const temporaryRoots: string[] = [];
 
 afterEach(async () => {
+  beforeGitCommand = undefined;
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, {
     recursive: true,
     force: true,
@@ -368,6 +372,32 @@ describe('prepareProjectGitWorktree', () => {
     expect(await git(['rev-parse', 'HEAD'], contextPath)).toBe(nextCommit);
   });
 
+  it('checks out a shared context under a data directory long enough to overflow GIT_DIR', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const targetLength = Math.max(root.length + 2, 78);
+    const dataDir = path.join(root, 'd'.repeat(targetLength - root.length - 1));
+    await mkdir(dataDir, { recursive: true });
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/long-path');
+    const worktreeAdds: string[][] = [];
+    beforeGitCommand = async (args) => {
+      if (args?.[0] === 'worktree' && args[1] === 'add') worktreeAdds.push([...args]);
+    };
+
+    const contextPath = await getSharedProjectGitContextCheckout({
+      repositoryUrl: remoteDir,
+      branch: 'feature/long-path',
+      dataDir,
+    });
+
+    expect(contextPath.length).toBeGreaterThan(220);
+    expect(worktreeAdds.some((args) => args.includes('--no-checkout')
+      && args.at(-2) === contextPath)).toBe(true);
+    expect(await currentBranch(contextPath)).toBe('HEAD');
+    expect((await readFile(path.join(contextPath, 'README.md'), 'utf8')).trim())
+      .toBe('feature/long-path');
+  });
+
   it('serializes concurrent preparation for the same workspace', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
@@ -545,6 +575,80 @@ describe('prepareProjectGitWorktree', () => {
     expect((await stat(path.join(processRoot, 'command.json'))).isFile()).toBe(true);
     expect(await git(['check-ignore', '.od-process/run-1/command.json'], worktreeRoot))
       .toBe('.od-process/run-1/command.json');
+  });
+
+  it('keeps pre-existing task output when the first pull attaches the worktree', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/prebuilt');
+    const projectId = 'git-workspace-prebuilt';
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    const metadata = pendingMetadata('feature/prebuilt', remoteDir);
+    await mkdir(path.join(worktreeRoot, 'dist'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'dist', 'index.html'), '<html></html>\n', 'utf8');
+    await writeFile(path.join(worktreeRoot, '.cover.png'), 'cover\n', 'utf8');
+
+    // The strict default still refuses to adopt a task root it does not know.
+    await expect(prepareProjectGitWorktree({
+      metadata, projectId, projectsRoot, dataDir,
+    })).rejects.toThrow('task directory already contains files outside Git metadata');
+
+    const result = await fetchSelectedProjectGitBranch({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+
+    expect(result.upstreamCommit)
+      .toBe(await git(['rev-parse', 'refs/heads/feature/prebuilt'], remoteDir));
+    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect(await readFile(path.join(worktreeRoot, 'dist', 'index.html'), 'utf8'))
+      .toBe('<html></html>\n');
+    expect(await readFile(path.join(worktreeRoot, '.cover.png'), 'utf8')).toBe('cover\n');
+    const status = await git(['status', '--porcelain'], worktreeRoot);
+    expect(status).toContain('?? dist/');
+    expect(status).toContain('?? .cover.png');
+  });
+
+  it('sweeps files written into the task root while the worktree is being attached', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir);
+    const projectId = 'git-workspace-late-writer';
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    await mkdir(path.join(worktreeRoot, 'dist'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'dist', 'index.html'), '<html></html>\n', 'utf8');
+    const lateCover = path.join(worktreeRoot, '.cover.png');
+    let worktreeAddAttempts = 0;
+    // Simulate a daemon writer that recreates a cover after the task root was
+    // emptied and right before `git worktree add` runs.
+    beforeGitCommand = async (args) => {
+      if (args?.[0] !== 'worktree' || args[1] !== 'add' || !args.includes(worktreeRoot)) return;
+      worktreeAddAttempts += 1;
+      if (worktreeAddAttempts === 1) await writeFile(lateCover, 'late cover\n', 'utf8');
+    };
+
+    const result = await prepareProjectGitWorktree({
+      metadata: branchMetadata('main', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+      preferLocalReference: true,
+      preserveExistingFiles: true,
+    });
+
+    expect(worktreeAddAttempts).toBe(2);
+    expect(result?.worktreeCreated).toBe(true);
+    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect(await readFile(path.join(worktreeRoot, 'dist', 'index.html'), 'utf8'))
+      .toBe('<html></html>\n');
+    expect(await readFile(lateCover, 'utf8')).toBe('late cover\n');
+    const status = await git(['status', '--porcelain'], worktreeRoot);
+    expect(status).toContain('?? dist/');
+    expect(status).toContain('?? .cover.png');
+    expect((await readdir(projectsRoot)).filter((name) => name.includes('.git-prepare-')))
+      .toEqual([]);
   });
 
   it('settles cloud-pulled content on the linked branch without a task branch', { timeout: 120_000 }, async () => {

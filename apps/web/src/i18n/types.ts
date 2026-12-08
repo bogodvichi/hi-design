@@ -2165,6 +2165,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'recentProjects.confirmCopyToPersonal': string;
   'recentProjects.copyToPersonalSuccess': string;
   'recentProjects.copyToPersonalFailed': string;
+  'recentProjects.copyRetainedAfterUpstreamFailure': string;
   'recentProjects.copyInProgress': string;
  'recentProjects.treeNoWorkspaces': string;
  'recentProjects.moveAuthorNotInTeam': string;
@@ -4733,6 +4734,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.zoomOut': string;
   'fileViewer.zoomIn': string;
   'fileViewer.resetZoom': string;
+  'fileViewer.zoomFitWindow': string;
+  'fileViewer.imageLabel': string;
   'fileViewer.viewportAria': string;
   'fileViewer.viewportDesktop': string;
   'fileViewer.viewportDesktopTitle': string;
@@ -6397,6 +6400,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'share.vueCompileRequiredTitle': string;
   'share.vueCompileRequired': string;
   'share.vueCompileChecking': string;
+  'share.vueRecompileHint': string;
   'share.vueCompilingTitle': string;
   'share.vueCompiling': string;
   'share.vueRecompile': string;

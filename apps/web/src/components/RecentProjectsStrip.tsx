@@ -1714,7 +1714,13 @@ function requestDelete(project: Project) {
       });
     }).catch((err) => {
       console.warn('[RecentProjectsStrip] duplicate project failed:', err);
-      notifyToast({ message: userFacingError(err, t, 'recentProjects.copyToPersonalFailed'), tone: 'error' });
+      const retained = workspaceProjectMoveErrorCode(err) === 'UPSTREAM_UNAVAILABLE';
+      notifyToast({
+        message: retained
+          ? t('recentProjects.copyRetainedAfterUpstreamFailure')
+          : userFacingError(err, t, 'recentProjects.copyToPersonalFailed'),
+        tone: 'error',
+      });
       trackWorkspaceProjectActionResult(analytics.track, {
         page_name: analyticsPage,
         area: 'project_collection',
@@ -1724,7 +1730,7 @@ function requestDelete(project: Project) {
         succeeded_count: 0,
         failed_count: 1,
         duration_ms: Math.round(performance.now() - startedAt),
-        error_code: 'request_failed',
+        error_code: workspaceProjectMoveErrorCode(err) ?? 'request_failed',
         ...workspaceDimensions,
       });
     }).finally(() => {

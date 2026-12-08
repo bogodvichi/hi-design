@@ -948,6 +948,31 @@ describe('connected project overview', () => {
     await screen.findByRole('treeitem', { name: 'Renamed reference' });
   });
 
+  it('runs a published script-based page when the local snapshot is unavailable', async () => {
+    const context = workspaceContextFixture({ workspaceId: 'overview-live', workspaceMemberId: 'overview-member', role: 'member' });
+    vi.mocked(fetch).mockImplementation(async input => {
+      const request = String(input);
+      if (request === url) return Response.json({
+        items: [item], revision: 1, role: 'member', canEdit: false, folderSequence: 0,
+        sources: [{ ...source, path: 'custom-output/index.html', publishedVersion: 3 }],
+      });
+      if (request.startsWith('/api/projects/task/preview-url?')) return new Response(null, { status: 409 });
+      if (request === `${url}/references/ref/content/custom-output/index.html`) {
+        return new Response('<main id="app"></main><script>document.querySelector("#app").textContent = "Built app";</script>');
+      }
+      throw new Error(request);
+    });
+    render(<I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId="overview-live" workspaceContext={context} /></I18nProvider>);
+
+    const frame = await screen.findByTitle('index.html');
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+    const document = new DOMParser().parseFromString(frame.getAttribute('srcdoc')!, 'text/html');
+    expect(document.head.firstElementChild?.getAttribute('http-equiv')).toBe('Content-Security-Policy');
+    expect(document.head.querySelector('[data-od-sandbox-shim]')).not.toBeNull();
+    expect(document.body.querySelector('script')?.textContent).toContain('Built app');
+    expect(document.head.querySelector('meta[http-equiv]')?.getAttribute('content')).toContain("script-src 'unsafe-inline'");
+  });
+
   it('reloads the directory and preview when switching projects or accounts', async () => {
     const otherUrl = '/api/hdw/api/workspaces/overview-other/overview';
     const contentPath = '/references/ref/content/pages/index.html';

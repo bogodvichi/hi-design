@@ -3,13 +3,13 @@ import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView, installNativeScrollbars } from '@open-design/components';
 import { validOverviewPath, WORKSPACE_LIBRARY_NAME_MAX_LENGTH, type CollabMemberRole, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
-import { previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
+import { buildPreviewRedirectGuard, buildPreviewSandboxShim, isPreviewExecutableScriptType, previewHtmlHasLoadTimeLocationNavigation, previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
 import { getStoredUsername } from '../auth/auth';
 import { workspaceIdentityCacheKey } from '../collab/workspace-identity';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
 import { useProjectFileEvents } from '../providers/project-events';
-import { fetchProjectPreviewBaseHref } from '../providers/registry';
+import { fetchProjectPreviewDocument } from '../providers/registry';
 import { randomUUID } from '../utils/uuid';
 import { Icon, type IconName } from './Icon';
 import { OD_PREVIEW_KEEP_ALIVE, PooledIframe } from './IframeKeepAlivePool';
@@ -478,8 +478,8 @@ function OverviewPreviewLoading() {
   return <div className={styles.previewLoading} role="status" aria-busy="true" aria-label={t('fileViewer.loading')}><CenteredLoader label={t('fileViewer.loading')} /></div>;
 }
 
-function OverviewHtmlFrame({ name, src, srcDoc, cacheKey, publishedUrl, onLoad }: {
-  name: string; src?: string; srcDoc?: string; cacheKey?: string; publishedUrl?: string; onLoad?: () => void;
+function OverviewHtmlFrame({ name, src, srcDoc, cacheKey, publishedUrl, allowScripts, onLoad }: {
+  name: string; src?: string; srcDoc?: string; cacheKey?: string; publishedUrl?: string; allowScripts?: boolean; onLoad?: () => void;
 }) {
   const [loadedContent, setLoadedContent] = useState<string>();
   const [linkedSrc, setLinkedSrc] = useState<string>();
@@ -522,7 +522,7 @@ function OverviewHtmlFrame({ name, src, srcDoc, cacheKey, publishedUrl, onLoad }
     {loading && <OverviewPreviewLoading />}
   </>;
   return <>
-    {content && <iframe ref={frame} title={name} className={styles.frame} sandbox={src || cacheKey ? 'allow-scripts' : ''} referrerPolicy="no-referrer"
+    {content && <iframe ref={frame} title={name} className={styles.frame} sandbox={src || cacheKey || allowScripts ? 'allow-scripts' : ''} referrerPolicy="no-referrer"
       src={linkedSrc ?? src} srcDoc={linkedSrc ? undefined : srcDoc} aria-busy={loading} onLoad={handleLoad} />}
     {loading && <OverviewPreviewLoading />}
   </>;
@@ -550,13 +550,13 @@ function OverviewLivePreview({ source, url, context, active, generation, onRunti
       .then(async text => {
         if (controller.signal.aborted) return;
         if (preview === 'html' && taskId && path && previewHtmlNeedsDocumentUrl(text)) {
-          const scope = await fetchProjectPreviewBaseHref(taskId, path);
-          if (!controller.signal.aborted) setContent({ text, runtime: scope && { url: new URL(encodeURIComponent(name), scope.href).href, expiresAt: scope.expiresAt } });
+          const scope = await fetchProjectPreviewDocument(taskId, path, controller.signal, context);
+          if (!controller.signal.aborted) setContent({ text, runtime: scope && { url: scope.documentUrl, expiresAt: scope.expiresAt } });
         } else setContent({ text });
       })
       .catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
-  }, [url, preview, taskId, path, name, parkedPublishedSource, hasPublishedPreview, published.pending]);
+  }, [url, preview, taskId, path, context, parkedPublishedSource, hasPublishedPreview, published.pending]);
 
   if (parkedPublishedSource) return null;
   if (published.preview) {
@@ -584,11 +584,13 @@ function OverviewLivePreview({ source, url, context, active, generation, onRunti
   return <iframe title={name} className={styles.frame} sandbox="" referrerPolicy="no-referrer" src={url} />;
 }
 
-function OverviewHtmlPreview({ html, name, baseUrl }: { html: string; name: string; baseUrl?: string }) {
-  const [srcDoc, setSrcDoc] = useState('');
+function OverviewHtmlPreview({ html, name, baseUrl }: {
+  html: string; name: string; baseUrl?: string;
+}) {
+  const [previewDocument, setPreviewDocument] = useState({ srcDoc: '', allowScripts: false });
   useEffect(() => {
     const preview = new DOMParser().parseFromString(html, 'text/html');
-    // Install CSS before serialization: the isolated frame does not run scripts.
+    const allowScripts = Array.from(preview.scripts).some(script => isPreviewExecutableScriptType(script.getAttribute('type')));
     installNativeScrollbars(preview.documentElement);
     if (baseUrl) {
       preview.querySelectorAll('base, meta[http-equiv]').forEach(node => node.remove());
@@ -598,11 +600,18 @@ function OverviewHtmlPreview({ html, name, baseUrl }: { html: string; name: stri
       policy.httpEquiv = 'Content-Security-Policy';
       const origin = new URL(base.href).origin;
       policy.content = `default-src 'none'; base-uri ${origin}; style-src ${origin} 'unsafe-inline'; img-src ${origin} data:; font-src ${origin} data:; media-src ${origin}; form-action 'none'`;
+      if (allowScripts) {
+        const assets = new URL('./', base.href).href;
+        policy.content += `; script-src 'unsafe-inline' 'unsafe-eval' ${assets} data: blob:`;
+        preview.head.insertAdjacentHTML('afterbegin', buildPreviewSandboxShim() + buildPreviewRedirectGuard({
+          blockLoadTimeScriptRedirect: previewHtmlHasLoadTimeLocationNavigation(html),
+        }));
+      }
       preview.head.prepend(policy, base);
     }
-    setSrcDoc(`<!doctype html>${preview.documentElement.outerHTML}`);
+    setPreviewDocument({ srcDoc: `<!doctype html>${preview.documentElement.outerHTML}`, allowScripts });
   }, [html, baseUrl]);
-  return <OverviewHtmlFrame name={name} srcDoc={srcDoc} />;
+  return <OverviewHtmlFrame name={name} srcDoc={previewDocument.srcDoc} allowScripts={previewDocument.allowScripts} />;
 }
 
 function OverviewActionDialog({ action, session, loadCatalog, workspaceId, workspaceName, workspaceKind, onClose, onSave }: { action: Action; session: OverviewSession; loadCatalog?: boolean; workspaceId: string; workspaceName?: string; workspaceKind?: WorkspaceKind; onClose: () => void; onSave: (next: OverviewSession, selectedId?: string) => void }) {

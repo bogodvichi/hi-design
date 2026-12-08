@@ -60,6 +60,9 @@
   inset: calc(-1 * var(--stroke-thin));
   z-index: 3;
   display: none;
+  /* Keep the glow visible on the border without enlarging the scroll area. */
+  overflow: clip;
+  overflow-clip-margin: border-box;
   border: var(--stroke-thin) solid transparent;
   border-radius: inherit;
   mask: linear-gradient(#fff 0 0) padding-box, linear-gradient(#fff 0 0) border-box;

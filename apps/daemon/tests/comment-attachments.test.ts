@@ -42,13 +42,13 @@ afterEach(() => {
 });
 
 describe('preview comment persistence', () => {
-  it('preserves a page anchor on reload, edits and team merge while reading legacy positions', () => {
+  it('preserves page and content coordinates on reload, edits and team merge while reading legacy positions', () => {
     const db = seededDb();
     const legacyTarget = target({ elementId: 'pin-legacy' });
     const pagePoint = { x: 0.375, y: 0.65 };
     const scopedTarget = target({
       elementId: 'pin-detail',
-      position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint },
+      position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint, contentPoint: { x: 0, y: 32 } },
     });
     const legacy = upsertPreviewComment(db, 'project-1', 'conversation-1', { target: legacyTarget, note: 'Legacy' });
     const saved = upsertPreviewComment(db, 'project-1', 'conversation-1', { target: scopedTarget, note: 'Detail' });
@@ -68,6 +68,31 @@ describe('preview comment persistence', () => {
     } as Parameters<typeof mergeSyncedPreviewComment>[3])).toBe(true);
     expect(listPreviewComments(db, 'project-1', 'conversation-1').find(({ id }) => id === 'from-teammate')?.position)
       .toEqual(scopedTarget.position);
+  });
+
+  it('keeps the content point from creation when a comment is edited', () => {
+    const db = seededDb();
+    const contentPoint = {
+      x: 120, y: 240, containerSelector: '#scroll-area',
+      viewportWidth: 1080, viewportHeight: 720,
+      flowAnchor: { selector: '#banner', y: 20, height: 200 },
+    };
+    const original = target({
+      position: { x: 10, y: 20, width: 24, height: 24, contentPoint },
+    });
+    const saved = upsertPreviewComment(db, 'project-1', 'conversation-1', { target: original, note: 'Original' });
+    if (!saved) throw new Error('comment upsert failed');
+
+    upsertPreviewComment(db, 'project-1', 'conversation-1', {
+      id: saved.id,
+      target: { ...original, position: { ...original.position, y: -200, contentPoint: { x: 500, y: 500 } } },
+      note: 'Edited after scrolling',
+    });
+
+    expect(listPreviewComments(db, 'project-1', 'conversation-1')[0]?.position).toMatchObject({
+      y: -200,
+      contentPoint,
+    });
   });
 
   it('keeps critique migration wired while adding pod columns on a fresh database', () => {

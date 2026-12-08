@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeE
 import { createPortal, flushSync } from 'react-dom';
 
 import { Icon } from './Icon';
+import { AttachmentImagePreview } from './AttachmentImagePreview';
 import { RemixIcon } from './RemixIcon';
 import { useT } from '../i18n';
 import type { PreviewVisualMarkKind } from '../types';
@@ -643,20 +644,6 @@ export function PreviewDrawOverlay({
       next.forEach((item) => URL.revokeObjectURL(item.url));
     };
   }, [extraFiles]);
-
-  // Escape closes the image preview first (capture phase so it runs before the
-  // overlay's own Escape-to-close handler).
-  useEffect(() => {
-    if (previewIndex === null) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        setPreviewIndex(null);
-      }
-    }
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [previewIndex]);
 
   function undoStroke() {
     if (sending) return;
@@ -1712,33 +1699,9 @@ export function PreviewDrawOverlay({
           </button>
           </div>
           </div>
-          {activePreview ? createPortal(
-            <div data-dialog-backdrop=""
-              className="staged-preview-modal"
-              role="dialog"
-              aria-modal="true"
-              aria-label={activePreview.file.name}
-            >
-              <div data-dialog-surface="workspace" className="staged-preview-card">
-                <div data-dialog-part="header" className="staged-preview-head">
-                  <span data-dialog-part="title" title={activePreview.file.name}>
-                    {activePreview.file.name}
-                  </span>
-                  <button
-                    data-dialog-part="close"
-                    type="button"
-                    className="icon-only"
-                    onClick={() => setPreviewIndex(null)}
-                    aria-label={t('common.close')}
-                    title={t('common.close')}
-                  >
-                    <Icon name="close" size={14} />
-                  </button>
-                </div>
-                <img src={activePreview.url} alt={activePreview.file.name} />
-              </div>
-            </div>,
-            document.body,
+          {activePreview ? (
+            <AttachmentImagePreview key={activePreview.url} src={activePreview.url} name={activePreview.file.name}
+              onClose={() => setPreviewIndex(null)} />
           ) : null}
         </>,
         resolvedToolbarHost,

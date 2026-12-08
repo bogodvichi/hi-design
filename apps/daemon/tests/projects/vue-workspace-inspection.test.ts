@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { closeDatabase, insertProject, openDatabase } from '../../src/db.js';
-import { inspectProjectVueFromSharedContext } from '../../src/projects/vue-workspace-inspection.js';
+import { inspectProjectVueAfterConversation } from '../../src/projects/vue-workspace-inspection.js';
 
 const execFileAsync = promisify(execFile);
 const roots: string[] = [];
@@ -85,10 +85,42 @@ async function makeProjectFixture(kind: 'vue' | 'other') {
   };
 }
 
-describe('inspectProjectVueFromSharedContext', () => {
+async function makeLocalProjectFixture(kind: 'vue' | 'other') {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'od-vue-local-inspection-'));
+  roots.push(dataDir);
+  const db = openDatabase(dataDir, { dataDir });
+  const projectId = `vue-local-${kind}`;
+  const projectsRoot = path.join(dataDir, 'projects');
+  const projectRoot = path.join(projectsRoot, projectId);
+  await mkdir(projectRoot, { recursive: true });
+  insertProject(db, {
+    id: projectId,
+    name: `Vue local ${kind}`,
+    metadata: { kind: 'prototype' },
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  return {
+    db,
+    dataDir,
+    projectRoot,
+    projectsRoot,
+    projectId,
+  };
+}
+
+async function writeVueProject(root: string): Promise<void> {
+  await writeFile(path.join(root, 'package.json'), JSON.stringify({
+    private: true,
+    dependencies: { vue: '^3.4.0' },
+  }), 'utf8');
+  await writeFile(path.join(root, 'vite.config.ts'), 'export default {};\n', 'utf8');
+}
+
+describe('inspectProjectVueAfterConversation', () => {
   it('classifies a pending Git-backed project without attaching task Git', async () => {
     const fixture = await makeProjectFixture('vue');
-    const inspected = await inspectProjectVueFromSharedContext({
+    const inspected = await inspectProjectVueAfterConversation({
       db: fixture.db,
       projectId: fixture.projectId,
       dataDir: fixture.dataDir,
@@ -115,7 +147,7 @@ describe('inspectProjectVueFromSharedContext', () => {
 
   it('classifies a repository without Vue evidence as not applicable', async () => {
     const fixture = await makeProjectFixture('other');
-    const inspected = await inspectProjectVueFromSharedContext({
+    const inspected = await inspectProjectVueAfterConversation({
       db: fixture.db,
       projectId: fixture.projectId,
       dataDir: fixture.dataDir,
@@ -134,14 +166,14 @@ describe('inspectProjectVueFromSharedContext', () => {
 
   it('skips a project whose Vue classification is already complete', async () => {
     const fixture = await makeProjectFixture('vue');
-    await inspectProjectVueFromSharedContext({
+    await inspectProjectVueAfterConversation({
       db: fixture.db,
       projectId: fixture.projectId,
       dataDir: fixture.dataDir,
       projectsRoot: fixture.projectsRoot,
       projectRoot: fixture.projectRoot,
     });
-    const skipped = await inspectProjectVueFromSharedContext({
+    const skipped = await inspectProjectVueAfterConversation({
       db: fixture.db,
       projectId: fixture.projectId,
       dataDir: fixture.dataDir,
@@ -151,4 +183,74 @@ describe('inspectProjectVueFromSharedContext', () => {
 
     expect(skipped).toBeNull();
   }, 120_000);
+
+  it('classifies a non-Git task directory directly', async () => {
+    const fixture = await makeLocalProjectFixture('vue');
+    await writeVueProject(fixture.projectRoot);
+    const inspected = await inspectProjectVueAfterConversation({
+      db: fixture.db,
+      projectId: fixture.projectId,
+      dataDir: fixture.dataDir,
+      projectsRoot: fixture.projectsRoot,
+      projectRoot: fixture.projectRoot,
+    });
+
+    expect(inspected?.detection).toMatchObject({
+      framework: 'vue',
+      status: 'confirmed',
+    });
+    expect(inspected?.project.metadata).toMatchObject({
+      framework: 'vue',
+      vueArtifactCheck: {
+        status: 'confirmed',
+      },
+    });
+    await expect(stat(path.join(fixture.projectRoot, '.git'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('classifies an empty non-Git task directory as not applicable', async () => {
+    const fixture = await makeLocalProjectFixture('other');
+    const inspected = await inspectProjectVueAfterConversation({
+      db: fixture.db,
+      projectId: fixture.projectId,
+      dataDir: fixture.dataDir,
+      projectsRoot: fixture.projectsRoot,
+      projectRoot: fixture.projectRoot,
+    });
+
+    expect(inspected?.detection).toMatchObject({
+      framework: 'other',
+      status: 'not-applicable',
+    });
+  });
+
+  it('re-inspects a non-Git task after a Vue skeleton is generated', async () => {
+    const fixture = await makeLocalProjectFixture('other');
+    const first = await inspectProjectVueAfterConversation({
+      db: fixture.db,
+      projectId: fixture.projectId,
+      dataDir: fixture.dataDir,
+      projectsRoot: fixture.projectsRoot,
+      projectRoot: fixture.projectRoot,
+    });
+    expect(first?.detection).toMatchObject({
+      framework: 'other',
+      status: 'not-applicable',
+    });
+
+    await writeVueProject(fixture.projectRoot);
+    const second = await inspectProjectVueAfterConversation({
+      db: fixture.db,
+      projectId: fixture.projectId,
+      dataDir: fixture.dataDir,
+      projectsRoot: fixture.projectsRoot,
+      projectRoot: fixture.projectRoot,
+    });
+    expect(second?.detection).toMatchObject({
+      framework: 'vue',
+      status: 'confirmed',
+    });
+  });
 });

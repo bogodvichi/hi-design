@@ -396,9 +396,7 @@ import {
 } from './runtimes/codex-app-server.js';
 import {
   PROJECT_OUTPUT_CONTAINMENT_VIOLATION,
-  PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
   findProjectOutputContainmentViolation,
-  findProjectOutputDestructiveCommandViolation,
   resolveProjectOutputContainmentRoot,
 } from './runtimes/project-output-containment.js';
 import {
@@ -640,7 +638,7 @@ import {
   completeVueArtifactDetectionFromMetadata,
   inspectProjectVueArtifacts,
 } from './projects/vue-artifact.js';
-import { inspectProjectVueFromSharedContext } from './projects/vue-workspace-inspection.js';
+import { inspectProjectVueAfterConversation } from './projects/vue-workspace-inspection.js';
 import { validateArtifactManifestInput } from './artifacts/manifest.js';
 import {
   appendMessageStatusEvent,
@@ -658,6 +656,7 @@ import {
   getMessageTelemetryFinalizationState,
   getPreviewComment,
   getProjectCommentAnchorConversationId,
+  getProjectFolderId,
   getProjectPreviewComment,
   getProject,
   countWorkspaceProjectRefs,
@@ -933,6 +932,7 @@ import {
 } from './collab/project-share-dir.js';
 import { prepareVueProjectPublicationFiles } from './collab/vue-project-transfer.js';
 import { isConfirmedVueProjectMetadata } from './projects/vue-artifact.js';
+import { ensureProjectVueClassificationBeforePublication } from './collab/vue-publication-gate.js';
 import { hasProjectContent } from './collab/project-content-probe.js';
 import { createTeamProjectsLister } from './collab/team-projects.js';
 import {
@@ -3954,6 +3954,15 @@ export async function startServer({
       return resolveProjectPullTransferDir(projectRoot, transferMetadata);
     },
     prepareProjectFiles: async projectId => {
+      // A task directory may only leave the daemon after its Vue classification
+      // is known, so a freshly generated Vue skeleton is staged from whitelist
+      // build output instead of being published as source.
+      await ensureProjectVueClassificationBeforePublication({
+        db,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      });
       const project = getProject(db, projectId);
       const metadata = project?.metadata;
       if (isConfirmedVueProjectMetadata(metadata)) {
@@ -5211,6 +5220,8 @@ export async function startServer({
     resolveSharedProjectOwnerForStatus,
     readFailedTeamProjectBinding: (projectId) =>
       getWorkspaceProjectByProjectId(db, projectId) ?? null,
+    readProjectFolderId: (projectId, workspaceId) =>
+      getProjectFolderId(db, workspaceId, projectId),
     isTeamProjectRevoked: (projectId) =>
       revokedTeamProjectMirrors.has(projectId),
     // Non-destructive revocation flag for a pulled team mirror: the pull gate
@@ -7314,16 +7325,14 @@ export async function startServer({
     }
     const scope = resolution.scope;
     const workspaceId = scope.principal.teamId;
-    const ownerMemberId = scope.principal.memberId;
     const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
     if (!title) {
       return res.status(400).json({ error: 'title is required' });
     }
     if (!hdwCloudClient) return res.status(503).json({ error: 'NAME_CHECK_UNAVAILABLE' });
     try {
-      // Central HDW checks all workspaces; create repeats this under a transaction.
-      const exists = await hdwCloudClient.checkResource(workspaceId, 'skill', title);
-      res.json({ exists });
+      const result = await hdwCloudClient.checkResource(workspaceId, 'skill', title, req.query.scope === 'community');
+      res.json(result);
    } catch (err: any) {
      res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill check failed' });
    }
@@ -7932,7 +7941,10 @@ export async function startServer({
      return res.status(status).json({ error: message });
    }
 
-   let communityImportId: string | null = null;
+   const workspaceId = scope.principal.teamId;
+   const newResourceId = targetId ? null : isCommunityPublicationScope(resourceScope)
+     ? `community-import-skill-${randomUUID()}`
+     : `skill-${workspaceId.replace(/[^a-zA-Z0-9_-]/g, '-')}-upload-${randomUUID()}`;
    try {
      if (existingSkill) {
        const manifest = await fs.promises.readFile(path.join(prepared.dir, 'SKILL.md'), 'utf8');
@@ -7952,20 +7964,12 @@ export async function startServer({
        ...(prepared.description ? { description: prepared.description } : {}),
        ...(requestedLogoKey ? { logoKey: requestedLogoKey } : {}),
      };
-     // Personal uploads preserve their stable logical-source ID. Each local
-     // Community import gets a fresh publication identity, so repeating an
-     // upload of the same name is rejected by HDW's global name registry
-     // rather than silently overwriting an existing Community publication.
-     communityImportId = isCommunityPublicationScope(resourceScope) ? `community-import-skill-${randomUUID()}` : null;
-     const sanitizeResourceIdSegment = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, '-');
-     const scopedIdPrefixFor = (principal?: { teamId?: string } | null) =>
-       principal?.teamId ? `skill-${sanitizeResourceIdSegment(principal.teamId)}` : 'skill';
-     const resourceIdFor = (id: string, principal?: { teamId?: string } | null) =>
-       targetId || communityImportId || `${scopedIdPrefixFor(principal)}-${sanitizeResourceIdSegment(id)}`;
      const adapter = createHdwHttpResourceAdapter({
        resolveProjectDir: async () => prepared!.dir,
        describeProject: async () => metadata,
-       resourceIdFor,
+       // Use one fresh ID across both upload phases. Only explicit updates
+       // reuse a resource ID, including those created by older clients.
+       resourceIdFor: () => newResourceId ?? targetId,
        kind: 'skill',
        updateOnly: !!existingSkill,
        hasTeamIdentity: () => true,
@@ -7984,11 +7988,9 @@ export async function startServer({
       } satisfies CloudSkillUploadResponse & { category?: string });
    } catch (err: any) {
      // HDW's two-phase upload may have reserved a name before blobs arrived.
-     // Roll back only this newly-generated community import on failure; never
-     // delete a pre-existing personal/team Skill or an unrelated publication.
-     if (communityImportId) {
-       await hdwCloudClient.removeResource(scope.principal.teamId, communityImportId)
-         .catch((cleanupError: unknown) => console.warn('[skill-upload] could not clean incomplete community import', cleanupError));
+     if (newResourceId) {
+       await hdwCloudClient.removeResource(workspaceId, newResourceId)
+         .catch((cleanupError: unknown) => console.warn('[skill-upload] could not clean incomplete upload', cleanupError));
      }
      if (err instanceof HdwCloudError) return res.status(err.status).json({ error: err.code, message: err.message });
      res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill upload failed' });
@@ -9383,8 +9385,13 @@ const projectRouteResult = registerProjectRoutes(app, {
     // C-lane sync seam for D's project-visibility routes: a personal→team move
     // calls requestTeamShare on success to publish the project for the team.
     collabSync: {
-      requestTeamShare: async (projectId, ownerMemberId, coverDigest) => {
-        const result = await collab.requestTeamShare(projectId, ownerMemberId, coverDigest);
+      requestTeamShare: async (projectId, ownerMemberId, coverDigest, folderId) => {
+        const result = await collab.requestTeamShare(
+          projectId,
+          ownerMemberId,
+          coverDigest,
+          folderId,
+        );
         // The GET cache also contains the fallback "project is shared"
         // verdict when this Workspace has no authoritative presence stream.
         // A successful visibility mutation changes that verdict immediately.
@@ -9560,6 +9567,29 @@ const projectRouteResult = registerProjectRoutes(app, {
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
+    authorizeProjectToolRequest, auth: authDeps, isApiTokenAuthorization,
+    findRunConversation: (runId) => {
+      const run = design.runs.get(runId);
+      return run && typeof run.projectId === 'string' && typeof run.conversationId === 'string'
+        ? { projectId: run.projectId, conversationId: run.conversationId }
+        : null;
+    },
+    onBuildCompleted: (projectId) => {
+      void ensureProjectVueClassificationBeforePublication({
+        db,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      })
+        .then((classification) => {
+          if (!classification.confirmed) return;
+          collab.scheduler.notifyChanged(projectId, 'build');
+          collab.scheduler.runBoundary(projectId);
+        })
+        .catch((error) => {
+          console.warn(`[od] Vue classification after build failed (${projectId}):`, error);
+        });
+    },
   });
   registerTerminalRoutes(app, {
     db,
@@ -11448,7 +11478,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       cleanupOdNextRunInputProjection();
       finalizeRunMessageEvents(db, run);
       const finished = design.runs.finish(run, status, code, signal);
-      if (status === 'succeeded' && titleGeneration !== true && !projectGitWorkspaceIntent) {
+      if (status === 'succeeded' && titleGeneration !== true) {
         void inspectProjectVueAfterNormalConversation();
       }
       return finished;
@@ -11820,6 +11850,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         projectId: projectRecord.id,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
+        preserveExistingFiles: true,
       }));
       projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
       projectGitWorktreeInitializedForRun ||= preparedGitWorktree?.worktreeCreated === true;
@@ -11828,11 +11859,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ? getProject(db, projectRecord.id) ?? projectRecord
       : null;
     const inspectProjectVue = async (force = false) => {
-      // Non-Git task directories are the publication root directly; they do
-      // not need a Vue classification and must not trigger a recursive scan.
-      if (!projectRecord || !usesProjectGitWorktree(projectRecord.metadata)) return;
+      if (!projectRecord) return;
       if (!force && completeVueArtifactDetectionFromMetadata(projectRecord.metadata)) return;
       try {
+        const gitBacked = usesProjectGitWorktree(projectRecord.metadata);
         const inspected = await inspectProjectVueArtifacts({
           db,
           projectId: projectRecord.id,
@@ -11852,7 +11882,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
                 dataDir: RUNTIME_DATA_DIR,
               }
             : {}),
-          gitBacked: true,
+          gitBacked,
           force,
         });
         projectRecord = inspected.project;
@@ -11880,7 +11910,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         : run.projectId;
       if (!inspectProjectId) return;
       try {
-        const inspected = await inspectProjectVueFromSharedContext({
+        const inspected = await inspectProjectVueAfterConversation({
           db,
           projectId: inspectProjectId,
           dataDir: RUNTIME_DATA_DIR,
@@ -13295,6 +13325,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const validateDevelopmentCompletion = async (): Promise<'succeeded' | 'failed'> => {
       if (!developmentAction) return 'succeeded';
       let reason: string | undefined;
+      const chinese = typeof locale === 'string' && locale.startsWith('zh');
       try {
         if (cwd && run.conversationId) {
           const { results } = developmentResultMessage(db, run.conversationId, run.id);
@@ -13303,6 +13334,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           })) return 'succeeded';
           const build = results.find((result) => result.kind === 'build');
           if (developmentAction === 'build' && build?.build.status === 'failed') reason = build.build.error ?? undefined;
+          if (developmentAction === 'build') {
+            // A build turn that ends without a verified artifact must not leave a
+            // pending build receipt behind; the menu would otherwise stay busy.
+            const abandoned = await developerTools.abandonBuild(run.conversationId, cwd,
+              chinese ? '编译因对话结束而停止' : 'Build stopped because the conversation ended');
+            if (abandoned.build?.status === 'failed') reason = abandoned.build.error ?? reason;
+          }
           if (developmentAction === 'preview' && initialPreviewGeneration !== undefined) {
             const { preview } = await developerTools.status(run.conversationId, cwd);
             if (preview.state === 'failed' && preview.generation > initialPreviewGeneration) reason = preview.error ?? undefined;
@@ -13311,7 +13349,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       } catch {
         // The run cannot claim a result if its receipt or current state could not be verified.
       }
-      const chinese = typeof locale === 'string' && locale.startsWith('zh');
       if (previewStartBlocked && !reason) {
         send('error', createSseErrorPayload('DEVELOPER_TOOLS_FAILED', chinese
           ? 'Codex 执行策略拒绝了预览启动命令。请在开发工具中点击“启动预览服务”使用项目的标准 Vite 配置。'
@@ -14952,7 +14989,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ...(taskProcessEnabled && cwd ? {
           processScope: {
             projectId, conversationId: run.conversationId ?? conversationId, cwd, actorIdentity: toolActorIdentity,
-            protectedOutputs: Boolean(projectOutputContainmentRoot),
             isActive: processScopeIsActive,
             onApprovalWait: (expiresAt: number | null) => {
               if (!processScopeIsActive()) return;
@@ -15873,44 +15909,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       scheduleForcedChildShutdown();
     }
 
-    let destructiveProjectCommandAbortFired = false;
-    function abortForDestructiveProjectCommand(violation: {
-      requestedCommand: string;
-      matchedOperation: string;
-    }) {
-      if (destructiveProjectCommandAbortFired) return;
-      destructiveProjectCommandAbortFired = true;
-      projectOutputAbortErrorCode = PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED;
-      freezeProgressClock();
-      clearInactivityWatchdog();
-      clearFirstOutputWatchdog();
-      const recovery = violation.matchedOperation === 'shell output truncation inside the managed output directory'
-        ? 'Use the platform dev-tools run-logged command to save diagnostics, or keep them in the tool response with 2>&1.'
-        : violation.matchedOperation === 'shell deletion inside the managed output directory'
-          ? 'Use dev-tools scratch-release for a platform-allocated temporary directory, or dev-tools request-file-delete to ask permission to delete a task file.'
-          : 'Use git add, git commit, and git push only; do not clean, discard, or reset task output.';
-      send(
-        'error',
-        createSseErrorPayload(
-          PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
-          `Run terminated: ${violation.matchedOperation} can delete managed deliverables. ${recovery}`,
-          {
-            details: { command: violation.requestedCommand },
-            retryable: true,
-          },
-        ),
-      );
-      if (acpSession?.abort) {
-        try {
-          acpSession.abort();
-        } catch {
-          // ignore — best-effort
-        }
-      }
-      if (child && !child.killed) design.runs.signalChild(run, 'SIGTERM');
-      scheduleForcedChildShutdown();
-    }
-
     // Feed a normalized agent event into the loop guard and act on a verdict.
     // Safe to call for every event; non-tool events are ignored. Emit the
     // `tool_loop` warning to the UI/CLI, and on a halt verdict tear the run
@@ -15943,13 +15941,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // Copilot and ACP bypassed the guard by calling send('agent', …) directly.)
     function emitAgentEvent(ev: any) {
       if (projectOutputAbortErrorCode) return;
-      const destructiveCommandViolation = projectOutputContainmentRoot
-        ? findProjectOutputDestructiveCommandViolation(ev)
-        : null;
-      if (destructiveCommandViolation) {
-        abortForDestructiveProjectCommand(destructiveCommandViolation);
-        return;
-      }
       const containmentViolation = projectOutputContainmentRoot
         ? findProjectOutputContainmentViolation(ev, projectOutputContainmentRoot, effectiveCwd)
         : null;
@@ -17926,6 +17917,18 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
 
   registerRunRoutes(app, {
     db,
+    onRunCancelled: (run) => {
+      if (!run.projectId || !run.conversationId) return;
+      const projectId = run.projectId, conversationId = run.conversationId;
+      void (async () => {
+        try {
+          const project = projectStoreDeps.getProject(db, projectId);
+          if (!project) return;
+          const root = projectFileDeps.resolveProjectDir(PROJECTS_DIR, project.id, project.metadata);
+          await developerTools.abandonBuild(conversationId, root, 'Build stopped because the conversation was stopped');
+        } catch { /* the task may already have been removed */ }
+      })();
+    },
     onConversationMessagesChanged: (projectId, conversationId) => {
       emitProjectEvent(projectId, { type: 'conversation-messages-changed', projectId, conversationId });
     },

@@ -251,6 +251,13 @@ describe('test/app/data/preview_template.test.js', () => {
     assert.strictEqual(fallbackPoint.x, 1011);
     assert.strictEqual(fallbackPoint.y, 884);
 
+    const savedPoint = context.commentPinPoint({
+      ...comment,
+      position: { ...comment.position, contentPoint: { x: 20, y: 36, documentPoint: { x: 60, y: 180 } } },
+    }, invalidSelectorDoc);
+    assert.strictEqual(savedPoint.x, 60);
+    assert.strictEqual(savedPoint.y, 180);
+
     const basePoint = context.commentPinPoint({ position: { x: 24, y: 18 } }, doc);
     assert.strictEqual(basePoint.x, 24);
     assert.strictEqual(basePoint.y, 18);

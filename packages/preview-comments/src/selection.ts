@@ -1,3 +1,170 @@
+const COMMENT_PIN_LAYER_CSS = `
+.marker { position:absolute; width:1px; height:1px; pointer-events:none; }
+.marker[hidden], img[hidden] { display:none; }
+.pin {
+  appearance:none; position:absolute; left:0; top:0; display:grid; place-items:center;
+  box-sizing:border-box; width:36px; height:36px; margin:0; padding:0; overflow:hidden;
+  border:3px solid #fff; border-radius:50%; background:#8a65d1; color:#fff;
+  font:650 13px/1 system-ui,sans-serif; cursor:pointer; pointer-events:auto;
+  box-shadow:0 10px 22px rgba(33,24,18,.22);
+  transform:translate(-50%,-50%) scale(var(--inverse-scale,1));
+}
+button.pin[aria-expanded="true"] { outline:2px solid #363636; }
+button.pin:is(:hover, [data-comment-hovered]):not([aria-expanded="true"]) { width:44px; height:44px; }
+button.pin[data-status="resolved"] { filter:saturate(.45); opacity:.78; }
+img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; border-radius:inherit; }
+.draft .pin { pointer-events:none; width:32px; height:32px; border-radius:50% 50% 50% 10px; background:#d96a46; }
+`;
+
+// Run beside the artifact's scrollable content. The parent owns comment UI
+// and persistence. This layer only paints and hit-tests the supplied markers.
+const COMMENT_PIN_LAYER_FACTORY = `function(readPoint, emit){
+  var layers = new Map();
+  var nodes = new Map();
+  var inverseScale = '1';
+  function mount(container, inFlow){
+    var position = inFlow ? 'relative' : 'absolute';
+    var layer = layers.get(container);
+    if (layer?.host.isConnected) {
+      if (layer.host.style.position !== position) layer.host.style.position = position;
+      return layer;
+    }
+    var host = document.createElement('od-comment-pins');
+    host.setAttribute('data-od-comment-pin-layer', '');
+    host.style.cssText = 'all:initial;display:block;left:0;top:0;width:0;height:0;z-index:2147483644;pointer-events:none';
+    host.style.position = position;
+    host.style.setProperty('--inverse-scale', inverseScale);
+    var root = host.attachShadow({ mode:'open' });
+    var style = document.createElement('style');
+    style.textContent = ${JSON.stringify(COMMENT_PIN_LAYER_CSS)};
+    root.appendChild(style);
+    container.appendChild(host);
+    layer = { host:host, root:root };
+    layers.set(container, layer);
+    return layer;
+  }
+  function create(marker){
+    var node = document.createElement('div');
+    node.className = marker.draft ? 'marker draft' : 'marker';
+    var pin = document.createElement(marker.draft ? 'span' : 'button');
+    pin.className = 'pin';
+    if (marker.draft) {
+      node.setAttribute('aria-hidden', 'true');
+    } else {
+      pin.type = 'button';
+      pin.dataset.commentId = marker.id;
+      pin.addEventListener('click', function(event){
+        event.stopPropagation();
+        emit('click', marker.id, nodes.get(marker.id)?.marker.point);
+      });
+      pin.addEventListener('pointerenter', function(event){
+        if (event.pointerType !== 'touch') emit('enter', marker.id);
+      });
+      pin.addEventListener('pointerleave', function(){ emit('leave', marker.id); });
+    }
+    var text = document.createElement('span');
+    text.setAttribute('aria-hidden', 'true');
+    var image = document.createElement('img');
+    image.alt = '';
+    image.referrerPolicy = 'no-referrer';
+    image.hidden = true;
+    image.onload = function(){ image.hidden = false; };
+    image.onerror = function(){ image.hidden = true; };
+    pin.append(text, image);
+    node.appendChild(pin);
+    return { marker:marker, node:node, pin:pin, text:text, image:image, avatar:'' };
+  }
+  function updatePositions(scrollTarget){
+    var documentLayer = layers.get(document.documentElement);
+    var rect = documentLayer?.host.isConnected ? documentLayer.host.getBoundingClientRect() : null;
+    var rootScrolled = scrollTarget === document || scrollTarget === document.scrollingElement;
+    var measured = [];
+    nodes.forEach(function(entry){
+      var marker = entry.marker;
+      // A saved document coordinate moves natively with the page.
+      if (scrollTarget && marker.point && !marker.point.containerSelector) return;
+      if (scrollTarget && !rootScrolled && marker.point?.containerSelector) {
+        var container;
+        try { container = document.querySelector(marker.point.containerSelector); } catch (_) {}
+        if (container && scrollTarget !== container && !scrollTarget.contains?.(container)) return;
+      }
+      measured.push({ entry:entry, point:readPoint(marker) });
+    });
+    measured.forEach(function(item){
+      var entry = item.entry;
+      var point = item.point;
+      if (entry.node.hidden !== !point) entry.node.hidden = !point;
+      if (!point) return;
+      var origin = point.origin;
+      var inFlow = origin?.pinLayer === 'flow';
+      var layer = mount(point.container || document.documentElement, inFlow);
+      var x = point.x;
+      var y = point.y;
+      if (inFlow) {
+        var layerRect = layer.host.getBoundingClientRect();
+        x -= (layerRect.left - origin.x) / origin.scaleX;
+        y -= (layerRect.top - origin.y) / origin.scaleY;
+      } else if (!point.container) {
+        if (!rect) rect = layer.host.getBoundingClientRect();
+        x -= rect.left;
+        y -= rect.top;
+      }
+      var left = x + 'px';
+      var top = y + 'px';
+      if (entry.node.style.left !== left) entry.node.style.left = left;
+      if (entry.node.style.top !== top) entry.node.style.top = top;
+      if (entry.node.parentNode !== layer.root) layer.root.appendChild(entry.node);
+    });
+    layers.forEach(function(layer, container){
+      if (!layer.host.isConnected || layer.root.childElementCount === 1) {
+        layer.host.remove();
+        layers.delete(container);
+      }
+    });
+  }
+  function update(markers, nextScale){
+    var scale = Number.isFinite(nextScale) && nextScale > 0 ? nextScale : 1;
+    var nextInverseScale = String(1 / scale);
+    if (nextInverseScale !== inverseScale) {
+      inverseScale = nextInverseScale;
+      layers.forEach(function(layer){ layer.host.style.setProperty('--inverse-scale', inverseScale); });
+    }
+    var keep = new Set();
+    markers.forEach(function(marker){
+      keep.add(marker.id);
+      var entry = nodes.get(marker.id);
+      if (!entry) {
+        entry = create(marker);
+        nodes.set(marker.id, entry);
+      }
+      entry.marker = marker;
+      entry.node.dataset.testid = marker.testId;
+      if (marker.draft) return;
+      entry.pin.setAttribute('aria-expanded', marker.expanded ? 'true' : 'false');
+      entry.pin.setAttribute('aria-label', marker.label);
+      entry.pin.toggleAttribute('data-comment-hovered', marker.hovered);
+      entry.pin.toggleAttribute('data-status', Boolean(marker.status));
+      if (marker.status) entry.pin.dataset.status = marker.status;
+      entry.pin.title = marker.title;
+      entry.pin.style.backgroundColor = marker.color;
+      entry.text.textContent = marker.initial;
+      if (entry.avatar !== marker.avatar) {
+        entry.avatar = marker.avatar;
+        entry.image.hidden = true;
+        if (marker.avatar) entry.image.src = marker.avatar;
+        else entry.image.removeAttribute('src');
+      }
+    });
+    nodes.forEach(function(entry, id){
+      if (keep.has(id)) return;
+      entry.node.remove();
+      nodes.delete(id);
+    });
+    updatePositions();
+  }
+  return { update:update, position:updatePositions };
+}`;
+
 const COMMENT_ACTION_SELECTOR = [
   'button', 'a[href]', 'area[href]', 'input:not([type="hidden"])', 'textarea', 'select', 'label',
   'details > summary', 'audio[controls]', 'video[controls]', '[contenteditable]:not([contenteditable="false"])',
@@ -242,6 +409,48 @@ export function buildPreviewSelectionBridge(
       if (!commentStateVisible(parent, commentStateKind(parent))) return false;
     }
     return true;
+  }
+  function commentElementHidden(el){
+    var visibility = window.getComputedStyle(el).visibility;
+    if (visibility === 'hidden' || visibility === 'collapse') return true;
+    var target = el;
+    for (; el; el = el.parentElement) {
+      var style = window.getComputedStyle(el);
+      if (style.display === 'none' || Number(style.opacity) === 0 || style.contentVisibility === 'hidden') return true;
+      if (el.matches(commentStateSelector)) {
+        var kind = commentStateKind(el);
+        if (kind === 'details' && (el === target || target.closest('summary')?.parentElement === el)) continue;
+        if (!commentStateVisible(el, kind)) return true;
+      }
+    }
+    return false;
+  }
+  var commentNavigationPanel = 'aside[aria-label], nav, [role="navigation"]';
+  function fixedCommentLayer(el){
+    for (; el; el = el.parentElement) {
+      var style = window.getComputedStyle(el);
+      if (style.position === 'fixed') return { element:el, style:style };
+    }
+    return null;
+  }
+  function attachedCommentViewportPoint(rect, position){
+    var x = Number.isFinite(position?.mx) && position.width > 0 ? position.mx / position.width : 0.5;
+    var y = Number.isFinite(position?.my) && position.height > 0 ? position.my / position.height : 0.5;
+    return { x:rect.left + rect.width * x, y:rect.top + rect.height * y };
+  }
+  function offscreenCommentPanel(target, position){
+    var panel = fixedCommentLayer(target)?.element;
+    if (!panel) return null;
+    var rect = panel.getBoundingClientRect();
+    var width = window.innerWidth;
+    var height = window.innerHeight;
+    if (!rect.width || !rect.height) return null;
+    if (rect.right <= 0 || rect.left >= width || rect.bottom <= 0 || rect.top >= height) return panel;
+    if (rect.left >= 0 && rect.right <= width && rect.top >= 0 && rect.bottom <= height) return null;
+    // A closed panel can leave a thin strip on-screen while the marked spot is outside it.
+    var point = attachedCommentViewportPoint(target === panel ? rect : target.getBoundingClientRect(), position);
+    return (rect.left < 0 && point.x < 0) || (rect.right > width && point.x >= width)
+      || (rect.top < 0 && point.y < 0) || (rect.bottom > height && point.y >= height) ? panel : null;
   }
   function esc(value){ try { return window.CSS && CSS.escape ? CSS.escape(value) : String(value).replace(/"/g, '\\\\"'); } catch (_) { return String(value); } }
   // Recompute the selector from elementId rather than trusting the one in
@@ -502,6 +711,16 @@ function meaningfulDomFallbackTarget(el) {
     }
     return null;
   }
+  function commentPanelOpener(panel){
+    function visibleControl(control){
+      return safeCommentControl(control) && visibleTarget(control) && !offscreenCommentPanel(control);
+    }
+    var linked = findCommentControl(panel);
+    if (visibleControl(linked)) return linked;
+    if (!panel.matches(commentNavigationPanel)) return null;
+    var controls = Array.from(document.querySelectorAll('button[data-action="nav-open"]')).filter(visibleControl);
+    return controls.length === 1 ? controls[0] : null;
+  }
   function unmountedCommentTabControl(step, page){
     // A mounted tab can still identify its panel while the framework has unmounted it.
     var control = queryCommentElement(step.trigger);
@@ -511,16 +730,52 @@ function meaningfulDomFallbackTarget(el) {
   }
   var initialDialogContent = new WeakMap();
   var changingDialogs = new WeakSet();
-  function dialogContentKey(dialog){
-    var label = (dialog.getAttribute('aria-labelledby') || '').trim().split(/\\s+/)
+  function commentDialogTitle(dialog){
+    return (dialog.getAttribute('aria-labelledby') || '').trim().split(/\\s+/)
       .map(function(id){ return document.getElementById(id)?.textContent || ''; }).join(' ').trim()
       || dialog.querySelector('h1, h2, h3, [role="heading"]')?.textContent
       || dialog.getAttribute('aria-label') || '';
-    label = label.replace(/\\s+/g, ' ').trim().slice(0, 256);
+  }
+  function commentDialogKey(label){
+    label = (label || '').replace(/\\s+/g, ' ').trim().slice(0, 256);
     if (!label) return '';
     var hash = 2166136261;
     for (var i = 0; i < label.length; i++) hash = Math.imul(hash ^ label.charCodeAt(i), 16777619);
     return (hash >>> 0).toString(36);
+  }
+  function dialogContentKey(dialog){
+    return commentDialogKey(commentDialogTitle(dialog));
+  }
+  var commentAssetOpener = 'button[data-action="open"][data-id]';
+  function commentDialogControlKey(control){
+    var label = (control.getAttribute('aria-label') || '').trim();
+    var subject = /^(?:查看(.+)详情|View (.+) details|预览\\s*(.+)|Preview\\s+(.+))$/i.exec(label);
+    return subject ? commentDialogKey(subject[1] || subject[2] || subject[3] || subject[4]) : '';
+  }
+  function commentDialogOpener(step, page, dialog){
+    var saved = queryCommentElement(step.trigger);
+    if (safeCommentControl(saved) && (!page || page.contains(saved))) {
+      if (saved.matches(commentAssetOpener)
+        || (saved.matches('button[aria-label]') && step.contentKey && commentDialogControlKey(saved) === step.contentKey)
+        || (dialog && linkedCommentControl(saved, dialog))
+        || (saved.getAttribute('aria-controls') && saved.getAttribute('aria-haspopup') === 'dialog'
+          && step.selector === '#' + esc(saved.getAttribute('aria-controls')))) return saved;
+    }
+    var assetId = dialog?.querySelector('[data-action="download"][data-id]')?.getAttribute('data-id');
+    var matches = Array.from((page || document).querySelectorAll(commentAssetOpener + ', button[aria-label]')).filter(function(control){
+      if (!safeCommentControl(control)) return false;
+      if (assetId) return control.matches(commentAssetOpener) && control.getAttribute('data-id') === assetId;
+      return step.contentKey && commentDialogControlKey(control) === step.contentKey
+        && (control.matches(commentAssetOpener) || visibleTarget(control));
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function commentTriggerPath(control){
+    if (control?.matches(commentAssetOpener)) {
+      var selector = commentAssetOpener + '[data-id="' + esc(control.getAttribute('data-id')) + '"]';
+      if (queryCommentElement(selector) === control) return selector;
+    }
+    return control && commentStatePath(control);
   }
   function rememberDialogContent(){
     document.querySelectorAll('dialog, [role="dialog"], [aria-modal="true"]').forEach(function(dialog){
@@ -581,8 +836,80 @@ function meaningfulDomFallbackTarget(el) {
     try { replayingDialogButton.click(); } finally { replayingDialogButton = null; }
     return matches();
   }
+  function commentHasNavigation(){
+    return Boolean(document.querySelector('nav, [role="navigation"], [aria-current="page"], aside[aria-label] button.active'));
+  }
+  function commentViewHeading(main){
+    var heading = Array.from(main?.querySelectorAll('h1, [role="heading"][aria-level="1"]') || [])
+      .find(function(el){ return elementVisibleForComment(el, el.getBoundingClientRect()); });
+    return (heading?.textContent || '').replace(/\\s+/g, ' ').trim();
+  }
+  function commentViewTitleKey(title){
+    if (!title) return '';
+    var hash = 0;
+    for (var i = 0; i < title.length; i++) hash = (Math.imul(31, hash) + title.charCodeAt(i)) | 0;
+    return (hash >>> 0).toString(36);
+  }
+  function commentViewKey(main){
+    return commentViewTitleKey(commentViewHeading(main));
+  }
+  var commentViewControls = 'button[data-action="section"][data-section], button[data-action="category"][data-category]';
+  var knownCommentViewTriggers = new Map();
+  var knownCommentViewHashes = new Map();
+  function validCommentRouteHash(hash){
+    return typeof hash === 'string' && hash.length <= 1024 && (hash === '' || hash.startsWith('#/')) && !/\\s/.test(hash);
+  }
+  function currentCommentViewHash(){
+    var hash = window.location.hash;
+    if (hash && validCommentRouteHash(hash)) return hash;
+    if (knownCommentViewHashes.size || document.querySelector('a[href^="#/"]')) return '';
+  }
+  function rememberCommentView(){
+    var key = commentViewKey(document.querySelector('main, [role="main"]'));
+    if (!key) return;
+    // Legacy anchors have a view key but no route. Keep its first observed hash
+    // so an asynchronous render cannot associate the old view with the new hash.
+    if (!knownCommentViewHashes.has(key)) {
+      var hash = currentCommentViewHash();
+      if (hash !== undefined) knownCommentViewHashes.set(key, hash);
+    }
+    var controls = Array.from(document.querySelectorAll(commentViewControls)).filter(function(control){
+      return control.getAttribute('aria-current') === 'page' && safeCommentControl(control);
+    });
+    if (controls.length !== 1) return;
+    var control = controls[0];
+    var action = control.getAttribute('data-action');
+    var attribute = 'data-' + action;
+    knownCommentViewTriggers.set(key, 'button[data-action="' + action + '"][' + attribute + '="'
+      + esc(control.getAttribute(attribute)) + '"]');
+  }
+  function commentViewOpener(step){
+    var control = queryCommentElement(step.trigger || knownCommentViewTriggers.get(step.contentKey));
+    if (control?.matches(commentViewControls) && safeCommentControl(control)) return control;
+    var matches = Array.from(document.querySelectorAll(commentViewControls)).filter(function(button){
+      var name = (button.querySelector('span')?.textContent || button.textContent || '').trim();
+      return safeCommentControl(button) && commentViewTitleKey(name) === step.contentKey;
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function commentBackdropDialog(el){
+    if (!el?.matches('div[data-action="drawer-close"], div[data-action="modal-close"]')) return null;
+    var layer = el.querySelector(':scope > [role="dialog"], :scope > [aria-modal="true"]');
+    return layer && commentStateKind(layer) === 'dialog' ? layer : null;
+  }
+  function legacyCommentBackdrop(comment){
+    return !comment.interactionSteps?.length
+      && /^<div\\b[^>]*\\sdata-action="(?:drawer|modal)-close"/i.test(comment.htmlHint || '');
+  }
+  function legacyCommentBackdropMatches(comment, target){
+    var dialog = commentBackdropDialog(target);
+    var title = dialog && commentDialogTitle(dialog).trim();
+    return Boolean(title && commentStateVisible(dialog, 'dialog') && comment.text?.includes(title)
+      && (target.textContent || '').replace(/\\s+/g, ' ').trim().startsWith(comment.text.trim()));
+  }
   function commentInteractionSteps(el){
     var steps = [];
+    el = commentBackdropDialog(el) || el;
     for (var node = el; node && node !== document.body; node = node.parentElement) {
       if (!node.matches(commentStateSelector)) continue;
       var kind = commentStateKind(node);
@@ -592,10 +919,25 @@ function meaningfulDomFallbackTarget(el) {
       var selector = commentStatePath(node);
       if (!selector) continue;
       var trigger = kind === 'tab' || kind === 'dialog' || kind === 'popover' ? findCommentControl(node) : null;
-      var triggerSelector = trigger && commentStatePath(trigger);
       var contentKey = kind === 'dialog' && dialogContentKey(node);
+      if (kind === 'dialog' && !trigger) trigger = commentDialogOpener({ contentKey:contentKey }, node.closest(commentPageSelector), node);
+      var triggerSelector = commentTriggerPath(trigger);
       steps.unshift(Object.assign({ kind:kind, selector:selector },
         triggerSelector ? { trigger:triggerSelector } : {}, contentKey ? { contentKey:contentKey } : {}));
+    }
+    var hasDialog = steps.some(function(step){ return step.kind === 'dialog'; });
+    if ((!steps.length || hasDialog) && !el.closest(commentPageSelector) && commentHasNavigation()) {
+      var main = el.closest('main, [role="main"]') || (hasDialog ? document.querySelector('main, [role="main"]') : null);
+      var viewKey = commentViewKey(main);
+      var viewSelector = main && commentStatePath(main);
+      if (viewKey && viewSelector) {
+        rememberCommentView();
+        var viewTrigger = knownCommentViewTriggers.get(viewKey);
+        var routeHash = currentCommentViewHash();
+        if (!hasDialog || viewTrigger || routeHash !== undefined) {
+          steps.unshift({ kind:'view', selector:viewSelector, contentKey:viewKey, trigger:viewTrigger, routeHash:routeHash });
+        }
+      }
     }
     return steps.slice(0, 8);
   }
@@ -611,6 +953,7 @@ function meaningfulDomFallbackTarget(el) {
       && el.getClientRects().length > 0;
   }
   function commentStateMatches(el, step){
+    if (step.kind === 'view') return el && step.contentKey && commentViewKey(el) === step.contentKey;
     return el && commentStateKind(el) === step.kind && commentStateVisible(el, step.kind)
       && (step.kind !== 'dialog' || !dialogAwaitingContent(el))
       && (!step.contentKey || dialogContentKey(el) === step.contentKey);
@@ -620,6 +963,48 @@ function meaningfulDomFallbackTarget(el) {
       return (dialog.getAttribute('aria-modal') === 'true' || dialog.matches(':modal'))
         && commentStateVisible(dialog, 'dialog');
     }).at(-1);
+  }
+  function commentIdentityAttributes(hint){
+    return Array.from(hint.matchAll(/\\s(id|aria-label|data-id|data-category|data-section|data-key)="([^"&]+)"/g));
+  }
+  function positionalAnchorMismatch(comment, target){
+    if (!comment.htmlHint) return false;
+    if (!target) return true;
+    var savedTag = /^<([a-z][a-z0-9-]*)/i.exec(comment.htmlHint)?.[1];
+    if (savedTag && savedTag.toLowerCase() !== target.localName) return true;
+    for (var attribute of commentIdentityAttributes(comment.htmlHint)) {
+      if (target.getAttribute(attribute[1]) !== attribute[2]) return true;
+    }
+    if (!comment.interactionSteps?.length && comment.text && target.matches('main, [role="main"]') && commentHasNavigation()) {
+      var heading = commentViewHeading(target);
+      return Boolean(heading && !comment.text.includes(heading));
+    }
+    return false;
+  }
+  function findMovedCommentTarget(comment, page){
+    var hint = typeof comment.htmlHint === 'string' ? comment.htmlHint : '';
+    var tag = /^<([a-z][a-z0-9-]*)/i.exec(hint)?.[1];
+    if (!tag) return null;
+    var attribute = commentIdentityAttributes(hint)[0];
+    var text = typeof comment.text === 'string' ? comment.text.trim() : '';
+    if (!attribute && !text) return null;
+    var selector = tag + (attribute ? '[' + attribute[1] + '="' + esc(attribute[2]) + '"]' : '');
+    var steps = Array.isArray(comment.interactionSteps) ? comment.interactionSteps : [];
+    var layers = steps.filter(function(step){ return step && step.kind !== 'view'; })
+      .map(function(step){ return queryCommentElement(step.selector); });
+    var match = null;
+    for (var candidate of document.querySelectorAll(selector)) {
+      if (candidate.closest(commentPageSelector) !== (page || null)
+        || positionalAnchorMismatch(comment, candidate)
+        || layers.some(function(layer){ return !layer?.contains(candidate); })) continue;
+      var dialog = candidate.closest('dialog, [role="dialog"], [aria-modal="true"], [popover]');
+      if (dialog && !layers.includes(dialog)) continue;
+      if (!attribute && (candidate.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 160) !== text) continue;
+      // A matching identity must be unique within the saved page and interaction.
+      if (match) return null;
+      match = candidate;
+    }
+    return match;
   }
   function dialogSubmitControl(target){
     var control = target?.closest?.('button, input[type="submit"]');
@@ -638,6 +1023,288 @@ function meaningfulDomFallbackTarget(el) {
   }
   function commentPageId(page){
     return page?.getAttribute('data-od-page-id') || null;
+  }
+  function commentContentOrigin(selector, container = queryCommentElement(selector)){
+    if (!selector) return { x:-window.scrollX, y:-window.scrollY, scaleX:1, scaleY:1 };
+    if (!container || !container.clientWidth || !container.clientHeight) return null;
+    var rect = container.getBoundingClientRect();
+    var scaleX = rect.width / container.offsetWidth || 1;
+    var scaleY = rect.height / container.offsetHeight || 1;
+    var kind = commentStateKind(container);
+    var pinLayer;
+    if (kind === 'dialog' || kind === 'popover') {
+      // A zero-size flow anchor follows an unpositioned block drawer without
+      // changing the containing block of the artifact's own children.
+      var style = window.getComputedStyle(container);
+      if (style.position !== 'static') pinLayer = 'absolute';
+      else if (style.display === 'block') pinLayer = 'flow';
+    }
+    return {
+      x:rect.left + (container.clientLeft - container.scrollLeft) * scaleX,
+      y:rect.top + (container.clientTop - container.scrollTop) * scaleY,
+      scaleX:scaleX, scaleY:scaleY,
+      ...(pinLayer ? { pinLayer:pinLayer } : {}),
+      clip:{ x:container.scrollLeft, y:container.scrollTop, width:container.clientWidth, height:container.clientHeight }
+    };
+  }
+  var commentScrollableOverflow = /^(auto|scroll|hidden|overlay)$/;
+  var commentUserScrollableOverflow = /^(auto|scroll|overlay)$/;
+  function bodyScrollsIndependently(style){
+    var body = document.body;
+    if (!body || body === document.scrollingElement) return false;
+    style = style || window.getComputedStyle(body);
+    if (!commentUserScrollableOverflow.test(style.overflowX)
+      && !commentUserScrollableOverflow.test(style.overflowY)) return false;
+    // Visible root overflow can pass the body's scrollbars to the viewport.
+    var rootStyle = window.getComputedStyle(document.documentElement);
+    return Boolean(body.scrollTop || body.scrollLeft || rootStyle.overflowX !== 'visible' || rootStyle.overflowY !== 'visible');
+  }
+  function commentScrollerSelector(el){
+    if (el === document.scrollingElement || !el.clientWidth || !el.clientHeight) return '';
+    var style = window.getComputedStyle(el);
+    // A pane can start overflowing after a viewport resize.
+    if (!commentUserScrollableOverflow.test(style.overflowX)
+      && !commentUserScrollableOverflow.test(style.overflowY)) return '';
+    var selector = el === document.body ? (bodyScrollsIndependently(style) ? 'body' : '') : commentStatePath(el);
+    return queryCommentElement(selector) === el ? selector : '';
+  }
+  function commentContentPointFromClick(target, click){
+    var selector = '';
+    for (var el = target; el instanceof Element && el !== document.scrollingElement; el = el.parentElement) {
+      selector = commentScrollerSelector(el);
+      if (selector) break;
+    }
+    var origin = commentContentOrigin(selector) || commentContentOrigin('');
+    return {
+      x:(click.x - origin.x) / origin.scaleX,
+      y:(click.y - origin.y) / origin.scaleY,
+      ...(selector ? { containerSelector:selector } : {}),
+      documentPoint:{ x:click.x + window.scrollX, y:click.y + window.scrollY }
+    };
+  }
+  function legacyScrollerPoint(target, offset, requireFullArea){
+    if (!target || !Number.isFinite(offset?.x) || !Number.isFinite(offset?.y)) return;
+    var targetRect = target.getBoundingClientRect();
+    var x = targetRect.left + offset.x;
+    var y = targetRect.top + offset.y;
+    var nearest = null;
+    for (var el of [target].concat(Array.from(target.querySelectorAll('*')))) {
+      var rect = el.getBoundingClientRect();
+      // The wrapper and its full-area pane share an origin even when the
+      // saved coordinate is outside the current viewport after a resize.
+      var fullArea = Math.abs(rect.left - targetRect.left) < 1 && Math.abs(rect.top - targetRect.top) < 1
+        && Math.abs(rect.right - targetRect.right) < 1 && Math.abs(rect.bottom - targetRect.bottom) < 1;
+      if (!fullArea && (requireFullArea || nearest || x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom)) continue;
+      var selector = commentScrollerSelector(el);
+      if (!selector) continue;
+      var origin = commentContentOrigin(selector);
+      if (!origin) continue;
+      // Older comments on the scroller or its wrapper only stored the viewport offset.
+      // Use its unscrolled origin so opening the same comment mid-scroll gives the same point.
+      var point = {
+        x:(x - origin.x) / origin.scaleX - el.scrollLeft,
+        y:(y - origin.y) / origin.scaleY - el.scrollTop,
+        containerSelector:selector
+      };
+      if (point.x < 0 || point.y < 0) continue;
+      if (fullArea) return point;
+      if (point.x < el.clientWidth && point.y < el.clientHeight) nearest = point;
+    }
+    return nearest || undefined;
+  }
+  function restoreBlankBodyPoint(target, point, offset, pagePoint){
+    if (!point || point.documentPoint || point.containerSelector || !target || !document.body?.contains(target)
+      || !bodyScrollsIndependently()) return point;
+    var viewportPoint = pagePoint ? commentPagePoint(target, pagePoint) : null;
+    if (!viewportPoint && /^path-/.test(target.getAttribute('data-od-id') || '')
+      && !meaningfulDomFallbackTarget(target) && Number.isFinite(offset?.x) && Number.isFinite(offset?.y)) {
+      // Older blank comments saved the pointer offset from the generated container.
+      var rect = target.getBoundingClientRect();
+      viewportPoint = { x:rect.left + offset.x, y:rect.top + offset.y };
+    }
+    if (!viewportPoint) return point;
+    var restored = commentContentPointFromClick(target, viewportPoint);
+    return restored.containerSelector === 'body' ? restored : point;
+  }
+  function restoreCommentContentPoint(target, point, offset, pagePoint, documentPoint){
+    if (point?.documentPoint) return point;
+    var restored = restoreBlankBodyPoint(target, point, offset, pagePoint);
+    if (pagePoint || restored?.containerSelector) return restored;
+    if (!point) return legacyScrollerPoint(target, offset);
+    // Some older targets recorded the click in the document even when the
+    // target was a wrapper for an independent, full-area scrolling pane.
+    if (documentPoint && Math.abs(point.x - documentPoint.x) < 1 && Math.abs(point.y - documentPoint.y) < 1) {
+      return legacyScrollerPoint(target, offset, true) || point;
+    }
+    return point;
+  }
+  function availableCommentContentPoint(point){
+    if (point?.containerSelector && !queryCommentElement(point.containerSelector) && point.documentPoint) {
+      return point.documentPoint;
+    }
+    return point;
+  }
+  function projectCommentContentPoint(point){
+    point = availableCommentContentPoint(point);
+    if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return null;
+    var origin = commentContentOrigin(point.containerSelector);
+    return origin && { x:origin.x + point.x * origin.scaleX, y:origin.y + point.y * origin.scaleY };
+  }
+  var initialCommentViewportWidth = window.innerWidth;
+  var initialCommentViewportHeight = window.innerHeight;
+  var commentFlowBlock = 'section, article, [role="region"]';
+  var legacyCommentFlowAnchors = new Map();
+  function commentScrollSurface(target, rect, scope){
+    if (!scope || !target.contains(scope)) return false;
+    var bounds = scope.getBoundingClientRect();
+    return Math.abs(rect.left - bounds.left) < 2 && Math.abs(rect.right - bounds.right) < 2;
+  }
+  function commentFlowBlockSelector(block, scope){
+    var path = block.id ? '#' + esc(block.id) : annotatedSelectorFor(block);
+    if (path && document.querySelectorAll(path).length === 1) return path;
+    var prefix = (scope === document.body ? 'body' : commentStatePath(scope)) + ' ' + block.localName;
+    for (var attribute of ['aria-label', 'aria-labelledby']) {
+      var value = block.getAttribute(attribute);
+      var selector = value && prefix + '[' + attribute + '="' + esc(value) + '"]';
+      if (selector && document.querySelectorAll(selector).length === 1) return selector;
+    }
+    for (var className of block.classList) {
+      var selector = prefix + '.' + esc(className);
+      if (document.querySelectorAll(selector).length === 1) return selector;
+    }
+    return null;
+  }
+  function commentFlowBounds(block, origin){
+    var rect = block.getBoundingClientRect();
+    var style = window.getComputedStyle(block);
+    if (!rect.width || !rect.height || /^(?:absolute|fixed|sticky)$/.test(style.position)
+      || style.visibility === 'hidden') return null;
+    return { rect:rect, y:(rect.top - origin.y) / origin.scaleY, height:rect.height / origin.scaleY };
+  }
+  function nearerCommentFlowAnchor(current, candidate, y){
+    if (y < candidate.y || y > candidate.y + candidate.height + 64) return current;
+    if (!current) return candidate;
+    var currentGap = Math.max(0, y - current.y - current.height);
+    var candidateGap = Math.max(0, y - candidate.y - candidate.height);
+    return candidateGap < currentGap || (candidateGap === currentGap && candidate.height < current.height)
+      ? candidate : current;
+  }
+  function commentFlowAnchorAtPoint(scope, origin, point){
+    var x = origin.x + point.x * origin.scaleX;
+    var anchor = null;
+    for (var block of scope.querySelectorAll(commentFlowBlock)) {
+      var bounds = commentFlowBounds(block, origin);
+      if (!bounds || x < bounds.rect.left || x >= bounds.rect.right) continue;
+      var selector = commentFlowBlockSelector(block, scope);
+      if (selector) anchor = nearerCommentFlowAnchor(anchor, { selector:selector, y:bounds.y, height:bounds.height }, point.y);
+    }
+    return anchor;
+  }
+  function legacyCommentFlowAnchor(comment, point, scope, origin, atSavedSize){
+    var id = comment.id || comment.commentId;
+    var known = legacyCommentFlowAnchors.get(id);
+    if (known) return known;
+    var anchor = null;
+    for (var peer of watchedCommentsById.values()) {
+      var p = peer.position;
+      var q = peer.contentPoint;
+      if (!p || !q || q.containerSelector !== point.containerSelector || peer.pageId !== comment.pageId
+        || ![p.mx, p.my, p.width, p.height].every(Number.isFinite) || p.height <= 0
+        || point.x < q.x - p.mx || point.x > q.x - p.mx + p.width) continue;
+      var block = queryCommentElement(peer.selector);
+      if (!block?.matches(commentFlowBlock) || !scope.contains(block) || positionalAnchorMismatch(peer, block)) continue;
+      var selector = commentFlowBlockSelector(block, scope);
+      if (selector) anchor = nearerCommentFlowAnchor(anchor, { selector:selector, y:q.y - p.my, height:p.height }, point.y);
+    }
+    if (!anchor && atSavedSize) anchor = commentFlowAnchorAtPoint(scope, origin, point);
+    if (anchor && id) legacyCommentFlowAnchors.set(id, anchor);
+    return anchor;
+  }
+  function responsiveCommentPoint(comment, target, point){
+    var saved = comment?.position;
+    if (!point || !target || !saved || comment.elementId.startsWith('pin-')
+      || ![saved.mx, saved.my, saved.width, saved.height].every(Number.isFinite)
+      || saved.width <= 0 || saved.height <= 0) return point;
+    var rect = target.getBoundingClientRect();
+    if (!rect.width || !rect.height) return point;
+    if (!point.containerSelector) {
+      var layer = fixedCommentLayer(target);
+      if (layer?.element.matches(commentNavigationPanel)
+        && (layer.style.transform !== 'none' || (layer.style.translate && layer.style.translate !== 'none'))) {
+        var attached = attachedCommentViewportPoint(rect, saved);
+        return Object.assign({}, point, { x:attached.x + window.scrollX, y:attached.y + window.scrollY });
+      }
+    }
+    var scope = queryCommentElement(point.containerSelector);
+    var scrollSurface = commentScrollSurface(target, rect, scope);
+    var sameWidth = Math.abs(saved.width - rect.width) < 2;
+    var sameHeight = Math.abs(saved.height - rect.height) < 2;
+    var resized = point.viewportWidth
+      ? point.viewportWidth !== window.innerWidth || (point.viewportHeight ?? initialCommentViewportHeight) !== window.innerHeight
+      : Boolean(comment.contentPoint?.containerSelector) && (initialCommentViewportWidth !== window.innerWidth
+        || initialCommentViewportHeight !== window.innerHeight || !sameWidth || (scrollSurface && !sameHeight));
+    if (!resized && !scrollSurface) return point;
+    var text = comment.text?.trim();
+    if (!scrollSurface && text && !(target.textContent || '').replace(/\\s+/g, ' ').trim().startsWith(text)) return point;
+    var origin = commentContentOrigin(point.containerSelector, scope);
+    if (!origin) return point;
+    var ratioX = saved.mx / saved.width;
+    if (scrollSurface && ratioX >= 0 && ratioX <= 1) {
+      var anchor = point.flowAnchor || legacyCommentFlowAnchor(comment, point, scope, origin, sameWidth && sameHeight);
+      if (!resized) return point;
+      var block = queryCommentElement(anchor?.selector);
+      var bounds = block && scope.contains(block) && commentFlowBounds(block, origin);
+      var y = point.y;
+      if (bounds) {
+        var offset = point.y - anchor.y;
+        y = bounds.y + (offset <= anchor.height
+          ? offset * bounds.height / anchor.height
+          : bounds.height + offset - anchor.height);
+      }
+      var widthDelta = (rect.width - saved.width) / origin.scaleX;
+      return Object.assign({}, point, { x:point.x + widthDelta * ratioX, y:y });
+    }
+    if (!resized) return point;
+    var ratioY = saved.my / saved.height;
+    var position = projectCommentElementPoint(rect, { x:ratioX, y:ratioY });
+    if (!position) return point;
+    return Object.assign({}, point, {
+      x:(position.x - origin.x) / origin.scaleX, y:(position.y - origin.y) / origin.scaleY
+    });
+  }
+  function applySavedCommentGeometry(payload, comment, target){
+    if (payload && comment?.contentPoint) {
+      var offset = { x:comment.position?.mx, y:comment.position?.my };
+      var stored = restoreCommentContentPoint(target, originalCommentPoint(comment), offset, comment.pagePoint, comment.documentPoint);
+      var point = responsiveCommentPoint(comment, target, stored);
+      payload.position.contentPoint = point;
+      payload.hoverPoint = projectCommentContentPoint(point);
+    }
+    return payload;
+  }
+  function savedCoordinatePayload(comment, contentPoint, page){
+    if (page && !comment.pageId) return null;
+    var point = projectCommentContentPoint(contentPoint);
+    if (!point) return null;
+    return {
+      elementId:comment.elementId, selector:'', label:comment.label, text:comment.text, htmlHint:comment.htmlHint,
+      position:{ x:point.x - 12, y:point.y - 12, width:24, height:24, contentPoint:contentPoint,
+        pageId:commentPageId(page) || undefined },
+      hoverPoint:point
+    };
+  }
+  function originalCommentPoint(comment){
+    var point = comment.contentPoint;
+    if (point && (!point.containerSelector || point.documentPoint || queryCommentElement(point.containerSelector))) return point;
+    if (!comment.pagePoint && Number.isFinite(comment.documentPoint?.x)
+      && Number.isFinite(comment.documentPoint?.y)) {
+      return { x:comment.documentPoint.x, y:comment.documentPoint.y, documentPoint:comment.documentPoint };
+    }
+    return point;
+  }
+  function movedLegacyCommentPoint(comment, target){
+    if (target && comment.elementId.startsWith('dom:') && !comment.contentPoint
+      && target !== queryCommentElement(comment.selector)) return originalCommentPoint(comment);
   }
   function pageContentGeometry(page){
     var rect = page.getBoundingClientRect();
@@ -689,6 +1356,44 @@ function meaningfulDomFallbackTarget(el) {
   }
   var commentFocusRequest = 0;
   var latestCommentFocusId = '';
+  var completedCommentFocusId = '';
+  var revealedCommentElementId = null;
+  var undoCommentReveal = [];
+  function clearCommentReveal(){
+    revealedCommentElementId = null;
+    undoCommentReveal.splice(0).reverse().forEach(function(restore){ restore(); });
+  }
+  function revealHiddenCommentElement(target, elementId){
+    var ancestors = [];
+    for (var el = target; el; el = el.parentElement) ancestors.unshift(el);
+    function override(el, property, value){
+      var previous = el.style.getPropertyValue(property);
+      var priority = el.style.getPropertyPriority(property);
+      el.style.setProperty(property, value, 'important');
+      undoCommentReveal.push(function(){
+        if (el.style.getPropertyValue(property) === value && el.style.getPropertyPriority(property) === 'important') {
+          el.style.setProperty(property, previous, priority);
+        }
+      });
+    }
+    for (var el of ancestors) {
+      if (!el.style) continue;
+      if (el.hasAttribute('hidden') && !commentStateKind(el)) {
+        const node = el;
+        const hidden = node.getAttribute('hidden');
+        el.removeAttribute('hidden');
+        undoCommentReveal.push(function(){
+          if (!node.hasAttribute('hidden')) node.setAttribute('hidden', hidden);
+        });
+      }
+      var style = window.getComputedStyle(el);
+      if (style.display === 'none') override(el, 'display', 'revert');
+      if (style.visibility === 'hidden' || style.visibility === 'collapse') override(el, 'visibility', 'visible');
+      if (Number(style.opacity) === 0) override(el, 'opacity', '1');
+      if (style.contentVisibility === 'hidden') override(el, 'content-visibility', 'visible');
+    }
+    if (undoCommentReveal.length) revealedCommentElementId = elementId;
+  }
   var pendingCommentPageNavigation = null;
   function commentPageLink(id){
     var links = Array.from(document.querySelectorAll('[data-od-page-link]')).filter(function(control){
@@ -736,7 +1441,12 @@ function meaningfulDomFallbackTarget(el) {
     if (pendingCommentPageNavigation === navigation) pendingCommentPageNavigation = null;
     return result === false ? null : activeCommentPageForId(pageId);
   }
-  async function revealCommentAnchor(target, offset, request, pagePoint){
+  function projectCommentElementPoint(rect, point){
+    if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)
+      || point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) return null;
+    return { x:rect.left + rect.width * point.x, y:rect.top + rect.height * point.y };
+  }
+  async function revealCommentAnchor(target, offset, request, pagePoint, contentPoint, elementPoint){
     var x = Number.isFinite(offset?.x) ? offset.x : 0;
     var y = Number.isFinite(offset?.y) ? offset.y : 0;
     var reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -749,7 +1459,8 @@ function meaningfulDomFallbackTarget(el) {
     function scrollPoint(scroller, left, top, width, height){
       if (request !== commentFocusRequest || !target.isConnected || !scroller.scrollTo) return;
       var rect = target.getBoundingClientRect();
-      var point = pagePoint && commentPagePoint(target, pagePoint);
+      var point = contentPoint ? projectCommentContentPoint(contentPoint)
+        : pagePoint ? commentPagePoint(target, pagePoint) : projectCommentElementPoint(rect, elementPoint);
       var pointX = point ? point.x : rect.left + x;
       var pointY = point ? point.y : rect.top + y;
       var fromX = scroller.scrollLeft;
@@ -782,13 +1493,13 @@ function meaningfulDomFallbackTarget(el) {
       });
     }
     var root = document.scrollingElement || document.documentElement;
-    var scrollable = /^(auto|scroll|hidden|overlay)$/;
-    for (var ancestor = pagePoint ? target : target.parentElement; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
+    var start = contentPoint ? queryCommentElement(contentPoint.containerSelector) : pagePoint ? target : target.parentElement;
+    for (var ancestor = start; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
       var style = window.getComputedStyle(ancestor);
       var bounds = ancestor.getBoundingClientRect();
       await scrollPoint(ancestor, bounds.left + ancestor.clientLeft, bounds.top + ancestor.clientTop,
-        scrollable.test(style.overflowX) && ancestor.scrollWidth > ancestor.clientWidth ? ancestor.clientWidth : 0,
-        scrollable.test(style.overflowY) && ancestor.scrollHeight > ancestor.clientHeight ? ancestor.clientHeight : 0);
+        commentScrollableOverflow.test(style.overflowX) && ancestor.scrollWidth > ancestor.clientWidth ? ancestor.clientWidth : 0,
+        commentScrollableOverflow.test(style.overflowY) && ancestor.scrollHeight > ancestor.clientHeight ? ancestor.clientHeight : 0);
     }
     await scrollPoint(root, 0, 0, root.clientWidth || window.innerWidth, root.clientHeight || window.innerHeight);
   }
@@ -796,6 +1507,7 @@ function meaningfulDomFallbackTarget(el) {
     if (typeof data.requestId !== 'string' || data.requestId === latestCommentFocusId) return;
     latestCommentFocusId = data.requestId;
     var request = ++commentFocusRequest;
+    clearCommentReveal();
     var steps = Array.isArray(data.interactionSteps) ? data.interactionSteps.slice(0, 8) : [];
     var pageId = typeof data.pageId === 'string' && commentPageIdPattern.test(data.pageId)
       ? data.pageId : legacyCommentPageId(data);
@@ -807,16 +1519,23 @@ function meaningfulDomFallbackTarget(el) {
       if (!page) { finish(null); return; }
     }
     target = commentFocusTarget(data, page);
+    if (legacyCommentBackdrop(data) && !legacyCommentBackdropMatches(data, target)) {
+      finish(null, false, true);
+      return;
+    }
     rememberDialogContent();
     var savedDialogStep = steps.find(function(step){ return step?.kind === 'dialog' && step.contentKey; });
+    var hasSavedView = steps.some(function(step){ return step?.kind === 'view'; });
+    var legacyDialogOnHashRoute = savedDialogStep && !hasSavedView && currentCommentViewHash()?.startsWith('#/');
     var imageHint = target && savedDialogImageHint(data, target);
     var dialog = imageHint && target.closest('dialog');
-    if (dialog && !pageId && (!dialog.open || !matchesDialogImageHint(target, imageHint))) {
+    if (dialog && !pageId && (!dialog.open || !matchesDialogImageHint(target, imageHint))
+      && !(savedDialogStep && (hasSavedView || legacyDialogOnHashRoute || commentDialogOpener(savedDialogStep, page, null)))) {
       if (!restoreDialogImage(dialog, target, imageHint, savedDialogStep)) { finish(null, false, true); return; }
     }
     if (unidentifiedDialogAnchor(data, target)) { finish(null, false, true); return; }
     var freePin = typeof data.elementId === 'string' && data.elementId.indexOf('pin-') === 0;
-    if (shareReview && !pageId && !page && (!target || freePin || String(data.elementId || '').startsWith('file-comment-'))
+    if (shareReview && !data.contentPoint && !pageId && !page && (!target || freePin || String(data.elementId || '').startsWith('file-comment-'))
       && !steps.length && Number.isFinite(data.documentPoint?.x)
       && Number.isFinite(data.documentPoint?.y)) {
       window.scrollTo({ left:data.documentPoint.x - window.innerWidth / 2, top:data.documentPoint.y - window.innerHeight / 2 });
@@ -832,13 +1551,23 @@ function meaningfulDomFallbackTarget(el) {
     document.querySelectorAll('dialog[open]').forEach(function(dialog){
       if (!wantedDialogs.has(dialog) && !dialog.contains(target)) dialog.close();
     });
+    var modal = activeCommentModal();
+    if (modal && modal.tagName !== 'DIALOG' && !wantedDialogs.has(modal)
+      && !modal.contains(target) && modal !== commentBackdropDialog(target)) {
+      var dismiss = modal.querySelector('button[data-action="drawer-close"], button[data-action="modal-close"], button[data-dismiss="modal"], button[data-bs-dismiss="modal"]');
+      if (safeCommentControl(dismiss)) dismiss.click();
+    }
     var attempted = new Set();
+    var attemptedRouteHashes = new Set();
+    var requestedPanelOpen = false;
     var deadline = Date.now() + 1600;
     function finish(payload, stateOpened, unidentified){
       if (request !== commentFocusRequest) return;
+      completedCommentFocusId = data.requestId;
+      if (!payload && !stateOpened) clearCommentReveal();
       window.parent.postMessage(Object.assign({}, payload, {
         type:'od:comment-focus-result', requestId:data.requestId,
-        hidden:Boolean(!stateOpened && !payload && (pageId || page || target || steps.length)),
+        hidden:Boolean(!stateOpened && !payload && (unidentified || pageId || page || target || steps.length)),
         anchorUnavailable:Boolean(!stateOpened && !payload
           && (unidentified || pageId || page || steps.some(function(step){ return step?.contentKey; })))
       }), '*');
@@ -846,8 +1575,31 @@ function meaningfulDomFallbackTarget(el) {
     }
     function retry(){
       if (request !== commentFocusRequest) return;
-      if (Date.now() >= deadline) { finish(null); return; }
+      if (Date.now() >= deadline) {
+        finish(null, false, data.elementId?.startsWith('dom:') && Boolean(data.htmlHint));
+        return;
+      }
       window.setTimeout(apply, 50);
+    }
+    function restoreCommentRoute(routeHash){
+      if (attemptedRouteHashes.has(routeHash)) return true;
+      if (!validCommentRouteHash(routeHash) || window.location.hash === routeHash) return false;
+      try {
+        if (window.location.protocol === 'blob:') {
+          // The artifact base points to its assets. Keep the document on its
+          // Blob URL and notify the router without navigating the preview.
+          var oldURL = window.location.href;
+          window.history.replaceState(window.history.state, '', oldURL.split('#')[0] + routeHash);
+          if (window.location.hash !== routeHash) return false;
+          window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL:oldURL, newURL:window.location.href }));
+        } else {
+          window.location.hash = routeHash;
+        }
+        attemptedRouteHashes.add(routeHash);
+        return true;
+      } catch (_) {
+        return false;
+      }
     }
     async function apply(){
       if (request !== commentFocusRequest) return;
@@ -856,6 +1608,43 @@ function meaningfulDomFallbackTarget(el) {
         var step = steps[i];
         if (!step || typeof step !== 'object') continue;
         var el = queryCommentElement(step.selector);
+        if (step.kind === 'view') {
+          if (commentStateMatches(el, step)) continue;
+          var routeHash = validCommentRouteHash(step.routeHash)
+            ? step.routeHash : knownCommentViewHashes.get(step.contentKey);
+          if (restoreCommentRoute(routeHash)) { retry(); return; }
+          var viewControl = commentViewOpener(step);
+          if (!viewControl) { finish(null, false, true); return; }
+          if (!attempted.has(viewControl)) {
+            attempted.add(viewControl);
+            viewControl.click();
+          }
+          if (!commentStateMatches(queryCommentElement(step.selector), step)) { retry(); return; }
+          continue;
+        }
+        if (step.kind === 'dialog' && !commentStateMatches(el, step)) {
+          var opener = commentDialogOpener(step, page, el && !step.contentKey ? el : null);
+          // A legacy dialog anchor may only be reachable from the unfiltered view.
+          // Still require its saved content key before resolving the target.
+          if (!opener && step === savedDialogStep && legacyDialogOnHashRoute && restoreCommentRoute('')) {
+            if (el?.matches('dialog[open]')) el.close();
+            retry();
+            return;
+          }
+          if (opener) {
+            if (step.contentKey && el?.matches('dialog[open]') && dialogContentKey(el) !== step.contentKey) {
+              el.close();
+              retry();
+              return;
+            }
+            if (!attempted.has(opener)) {
+              attempted.add(opener);
+              opener.click();
+            }
+            el = queryCommentElement(step.selector);
+            if (!commentStateMatches(el, step)) { retry(); return; }
+          }
+        }
         if (!el && step.kind === 'tab') {
           var tab = unmountedCommentTabControl(step, page);
           if (tab && !attempted.has(tab)) {
@@ -887,6 +1676,14 @@ function meaningfulDomFallbackTarget(el) {
         if (!commentStateMatches(el, step)) { retry(); return; }
       }
       if (freePin) {
+        var freePoint = restoreBlankBodyPoint(page, data.contentPoint, null, data.pagePoint);
+        if (freePoint && projectCommentContentPoint(freePoint)) {
+          await revealCommentAnchor(document.documentElement, null, request, null, freePoint);
+          var freePayload = pageId ? pagePinPayload(data, activeCommentPageForId(pageId)) : null;
+          if (freePayload && freePoint !== data.contentPoint) freePayload.position.contentPoint = freePoint;
+          finish(freePayload, true);
+          return;
+        }
         if (!pageId && !page) { finish(null, true); return; }
         if (!pagePinPayload(data, page)) { finish(null); return; }
         await revealCommentAnchor(page, null, request, data.pagePoint);
@@ -904,17 +1701,41 @@ function meaningfulDomFallbackTarget(el) {
         return;
       }
       target = commentFocusTarget(data, page);
-      var payload = target && targetFrom(target, true, null, null, true, page);
-      if (!payload) {
-        if (page && !steps.length) finish(null);
-        else retry();
+      var offscreenPanel = offscreenCommentPanel(target, data.position);
+      if (offscreenPanel) {
+        if (!requestedPanelOpen) {
+          var opener = commentPanelOpener(offscreenPanel);
+          if (!opener) { finish(null, false, true); return; }
+          requestedPanelOpen = true;
+          opener.click();
+        }
+        retry();
         return;
       }
-      await revealCommentAnchor(target, data.anchorOffset, request);
+      if (target && commentElementHidden(target)) revealHiddenCommentElement(target, data.elementId);
+      var payload = target && targetFrom(target, true, null, null, true, page);
+      var contentPoint = movedLegacyCommentPoint(data, target)
+        || restoreCommentContentPoint(target, data.contentPoint && originalCommentPoint(data),
+          data.anchorOffset, null, data.documentPoint);
+      if (!payload) {
+        var originalPoint = originalCommentPoint(data);
+        if (!savedCoordinatePayload(data, originalPoint, page)) { retry(); return; }
+        await revealCommentAnchor(document.documentElement, null, request, null, originalPoint);
+        finish(savedCoordinatePayload(data, originalPoint, page));
+        return;
+      }
+      await revealCommentAnchor(target, data.anchorOffset, request, null,
+        responsiveCommentPoint(data, target, contentPoint), data.elementPoint);
       var focused = activeCommentPage() === page && target.isConnected
         ? targetFrom(target, true, null, null, true, page) : null;
+      if (focused && contentPoint) {
+        var focusedPoint = responsiveCommentPoint(data, target, contentPoint);
+        focused.position.contentPoint = focusedPoint;
+        focused.hoverPoint = projectCommentContentPoint(focusedPoint);
+      }
       if (focused && usesShareAnchorIdentity(data)) focused.elementId = data.elementId || focused.elementId;
-      finish(focused);
+      if (focused && revealedCommentElementId) revealedCommentElementId = focused.elementId;
+      finish(focused || (activeCommentPage() === page && savedCoordinatePayload(data, contentPoint, page)));
     }
     apply();
   }
@@ -956,6 +1777,13 @@ function meaningfulDomFallbackTarget(el) {
     if (typeof slideIndex === 'number') payload.slideIndex = slideIndex;
     if (clickPoint) {
       payload.hoverPoint = { x: Math.round(clickPoint.x), y: Math.round(clickPoint.y) };
+      var point = commentContentPointFromClick(clickedEl || el, clickPoint);
+      var scope = queryCommentElement(point.containerSelector);
+      if (commentScrollSurface(el, rect, scope)) {
+        var anchor = commentFlowAnchorAtPoint(scope, commentContentOrigin(point.containerSelector, scope), point);
+        if (anchor) point.flowAnchor = anchor;
+      }
+      position.contentPoint = Object.assign(point, { viewportWidth:window.innerWidth, viewportHeight:window.innerHeight });
     }
     if (clickedEl && clickedEl !== el) {
       var clickedTag = clickedEl.tagName ? clickedEl.tagName.toLowerCase() : 'element';
@@ -1035,6 +1863,7 @@ function meaningfulDomFallbackTarget(el) {
     window.requestAnimationFrame(function(){
       postPreviewScrollPending = false;
       postPreviewScroll();
+      postCommentContentOrigins();
     });
   }
   function requestPreviewScrollRestore(){
@@ -1082,15 +1911,23 @@ function meaningfulDomFallbackTarget(el) {
     }
   }
   function commentFocusTarget(comment, page){
-    if (!page) return findCommentTargetByIdentity(comment.elementId, comment.selector);
-    if (!comment.pageId && legacyCommentPageId(comment) !== commentPageId(page)) return null;
-    return findCommentTargetByIdentity(comment.elementId, comment.selector, page, !comment.pageId);
+    if (page && !comment.pageId && legacyCommentPageId(comment) !== commentPageId(page)) return null;
+    var target = findCommentTargetByIdentity(comment.elementId, comment.selector, page, !comment.pageId);
+    if ((!comment.elementId?.startsWith('dom:') && !/^share-[0-9a-f-]{36}$/.test(comment.elementId))
+      || (target && !positionalAnchorMismatch(comment, target))) return target;
+    return findMovedCommentTarget(comment, page);
   }
+  var activeSavedCommentId = null;
   function postActiveCommentTarget(){
     if (!active() || !activeCommentElementId) return;
-    var el = findCommentTargetByIdentity(activeCommentElementId, activeCommentSelector, activeCommentPage());
+    var saved = watchedCommentsById.get(activeSavedCommentId);
+    var page = activeCommentPage();
+    var el = saved ? commentFocusTarget(saved, page)
+      : findCommentTargetByIdentity(activeCommentElementId, activeCommentSelector, page);
     if (!el) return;
-    var payload = targetFrom(el, commentEnabled && mode === 'picker' && !inspectEnabled);
+    var payload = applySavedCommentGeometry(
+      targetFrom(el, commentEnabled && mode === 'picker' && !inspectEnabled, null, null, false, page), saved, el);
+    if (payload && saved) payload.elementId = activeCommentElementId;
     if (payload) window.parent.postMessage(Object.assign({}, payload, { type: 'od:comment-active-target-update' }), '*');
   }
   function schedulePostActiveCommentTarget(){
@@ -1102,6 +1939,131 @@ function meaningfulDomFallbackTarget(el) {
     });
   }
   var watchedComments = null;
+  var watchedCommentsById = new Map();
+  var draftContentContainer = '';
+  var pinContentContainers = new Set();
+  var hiddenPinIds = new Set();
+  var lastCommentVisibility;
+  var lastCommentOrigins;
+  var pinSession = String(Date.now()) + ':' + Math.random();
+  function commentPinTarget(marker, page){
+    var saved = watchedCommentsById.get(marker.id);
+    return commentFocusTarget(saved || marker, page);
+  }
+  function commentPinLayout(marker, page){
+    if (hiddenPinIds.has(marker.id)) return null;
+    if (marker.pageId && marker.pageId !== commentPageId(page)) return null;
+    if (marker.point) {
+      var comment = watchedCommentsById.get(marker.id);
+      var point = availableCommentContentPoint(responsiveCommentPoint(comment,
+        comment?.position ? commentFocusTarget(comment, page) : null, marker.point));
+      if (point.containerSelector && !queryCommentElement(point.containerSelector) && Number.isFinite(marker.x) && Number.isFinite(marker.y)) {
+        point = { x:marker.x, y:marker.y };
+      }
+      var container = queryCommentElement(point.containerSelector);
+      var origin = commentContentOrigin(point.containerSelector, container);
+      if (!origin) return null;
+      var clip = origin.clip;
+      if (clip && (point.x < clip.x || point.x >= clip.x + clip.width
+        || point.y < clip.y || point.y >= clip.y + clip.height)) return null;
+      if (origin.pinLayer) return { x:point.x, y:point.y, container:container, origin:origin };
+      return { x:origin.x + point.x * origin.scaleX, y:origin.y + point.y * origin.scaleY };
+    }
+    if (marker.pagePoint) return commentPagePoint(page, marker.pagePoint);
+    if (marker.selector) {
+      var target = commentPinTarget(marker, page);
+      var rect = target?.getBoundingClientRect();
+      if (target && (!rect?.width || !rect?.height)) return null;
+      if (!rect) return { x:marker.x - window.scrollX, y:marker.y - window.scrollY };
+      return projectCommentElementPoint(rect, marker.elementPoint) || { x:rect.left + marker.mx, y:rect.top + marker.my };
+    }
+    return { x:marker.x - window.scrollX, y:marker.y - window.scrollY };
+  }
+  var pinLayer = (${COMMENT_PIN_LAYER_FACTORY})(function(marker){
+    return commentPinLayout(marker, activeCommentPage());
+  }, function(action, id, point){
+    window.parent.postMessage({ type:'od:comment-pin-action', pinSession:pinSession, action:action, id:id, point:point }, '*');
+  });
+  var lastShareCommentPoints;
+  function postShareCommentPoints(){
+    if (!shareReview || !watchedComments) return;
+    var page = activeCommentPage();
+    var points = [];
+    for (var comment of watchedComments) {
+      if (!comment.contentPoint || hiddenPinIds.has(comment.id)) continue;
+      var target = commentFocusTarget(comment, page);
+      var offset = { x:comment.position?.mx, y:comment.position?.my };
+      var point = restoreCommentContentPoint(target, originalCommentPoint(comment), offset, comment.pagePoint, comment.documentPoint);
+      if (!point) continue;
+      var layout = commentPinLayout({ id:comment.id, point:point, pageId:comment.pageId }, page);
+      if (!layout) continue;
+      var origin = layout.origin;
+      var viewportPoint = origin ? {
+        x:origin.x + layout.x * origin.scaleX, y:origin.y + layout.y * origin.scaleY
+      } : { x:layout.x, y:layout.y };
+      if (viewportPoint.x < 0 || viewportPoint.x >= innerWidth || viewportPoint.y < 0 || viewportPoint.y >= innerHeight) continue;
+      points.push([comment.id, viewportPoint]);
+    }
+    var payload = JSON.stringify(points);
+    if (payload === lastShareCommentPoints) return;
+    lastShareCommentPoints = payload;
+    window.parent.postMessage({ type:'od:share-comment-points', points:points }, '*');
+  }
+  function postCommentContentOrigins(){
+    if (!commentEnabled) return;
+    postShareCommentPoints();
+    var selectors = new Set(['']);
+    if (bodyScrollsIndependently()) selectors.add('body');
+    pinContentContainers.forEach(function(selector){ selectors.add(selector); });
+    for (var comment of watchedComments || []) {
+      var selector = comment.contentPoint?.containerSelector;
+      if (selector) selectors.add(selector);
+    }
+    if (draftContentContainer) selectors.add(draftContentContainer);
+    var origins = [];
+    selectors.forEach(function(selector){
+      var origin = commentContentOrigin(selector);
+      if (origin) origins.push(Object.assign({ selector:selector }, origin));
+    });
+    var serialized = JSON.stringify(origins);
+    if (serialized === lastCommentOrigins) return;
+    lastCommentOrigins = serialized;
+    window.parent.postMessage({ type:'od:comment-content-origins', origins:origins, pinSession:pinSession }, '*');
+  }
+  var commentAnimations = new Set();
+  var commentMotionFrame = null;
+  function updateCommentMotion(){
+    commentMotionFrame = null;
+    if (!commentEnabled) return;
+    if (Array.from(commentAnimations).some(function(animation){
+      return fixedCommentLayer(animation.effect?.target);
+    })) syncCommentVisibility();
+    pinLayer.position();
+    postCommentContentOrigins();
+    postActiveCommentTarget();
+    commentAnimations.forEach(function(animation){
+      if (!animation.pending && animation.playState !== 'running') commentAnimations.delete(animation);
+    });
+    if (commentAnimations.size) commentMotionFrame = window.requestAnimationFrame(updateCommentMotion);
+  }
+  function trackCommentMotion(event){
+    if (!commentEnabled) return;
+    var animations = event ? event.target?.getAnimations?.() : document.getAnimations?.();
+    if (!animations?.length) return;
+    var page = activeCommentPage();
+    var anchors = [activeCommentSelector, draftContentContainer].concat(Array.from(pinContentContainers)).map(queryCommentElement);
+    for (var comment of watchedComments || []) {
+      anchors.push(queryCommentElement(comment.contentPoint?.containerSelector), commentFocusTarget(comment, page));
+    }
+    animations.forEach(function(animation){
+      var effect = animation.effect;
+      if (!effect?.target?.contains || !Number.isFinite(effect.getComputedTiming().endTime)) return;
+      if (anchors.some(function(anchor){ return effect.target.contains(anchor); })) commentAnimations.add(animation);
+    });
+    if (commentAnimations.size && commentMotionFrame === null) {
+      commentMotionFrame = window.requestAnimationFrame(updateCommentMotion);
+    }
+  }
   function hiddenCommentAnchors(page, pageMode){
     var modal = activeCommentModal();
     return (watchedComments || []).filter(function(comment){
@@ -1111,38 +2073,89 @@ function meaningfulDomFallbackTarget(el) {
       if (page && comment.pageId && Array.isArray(comment.members)) return !pagePodPayload(comment, page);
       if (page && comment.elementId.startsWith('pin-') && !pagePinPayload(comment, page)) return true;
       var target = commentFocusTarget(comment, page);
+      if (legacyCommentBackdrop(comment) && !legacyCommentBackdropMatches(comment, target)) return true;
       var steps = Array.isArray(comment.interactionSteps) ? comment.interactionSteps.slice(0, 8) : [];
+      if (!target && positionalAnchorMismatch(comment, target) && !steps.length && comment.text) {
+        // Older main-area pins used the heading to tell reused views apart.
+        var previous = queryCommentElement(comment.selector);
+        if (previous?.matches('main, [role="main"]') && commentHasNavigation() && positionalAnchorMismatch(comment, previous)) return true;
+      }
       if (unidentifiedDialogAnchor(comment, target)) return true;
       var imageHint = target?.closest('dialog') && savedDialogImageHint(comment, target);
       if (imageHint && !comment.pageId && !matchesDialogImageHint(target, imageHint)) return true;
       if (modal && !modal.contains(target) && !steps.some(function(step){
         return step?.kind === 'dialog' && modal.contains(queryCommentElement(step.selector));
       })) return true;
-      if (page && !target && !comment.elementId.startsWith('pin-')) return true;
-      if (target && !elementVisibleForComment(target, target.getBoundingClientRect())) return true;
+      if (!target && !comment.elementId.startsWith('pin-')
+        && ((page && !comment.pageId) || !originalCommentPoint(comment))) return true;
+      var container = queryCommentElement(comment.contentPoint?.containerSelector);
+      if (container && !elementVisibleForComment(container, container.getBoundingClientRect())) return true;
+      if (target && (commentElementHidden(target) || offscreenCommentPanel(target, comment.position)
+        || (!originalCommentPoint(comment) && !elementVisibleForComment(target, target.getBoundingClientRect())))) return true;
       return steps.some(function(step){
         return !step || !commentStateMatches(queryCommentElement(step.selector), step);
       });
     }).map(function(comment){ return comment.id; });
   }
+  function syncCommentVisibility(){
+    if (!commentEnabled || !watchedComments) return;
+    var page = activeCommentPage();
+    var pageId = commentPageId(page);
+    var hidden = hiddenCommentAnchors(page, Boolean(page || document.querySelector(commentPageSelector) || typeof window.odShowPage === 'function'));
+    var visibility = JSON.stringify([pageId, hidden]);
+    if (visibility !== lastCommentVisibility) {
+      lastCommentVisibility = visibility;
+      hiddenPinIds = new Set(hidden);
+      pinLayer.position();
+      window.parent.postMessage({ type:'od:comment-visibility', pageId:pageId, hiddenCommentIds:hidden }, '*');
+      postShareCommentPoints();
+      schedulePostTargets();
+    }
+    return hidden;
+  }
+  var visibilityPending = false;
+  function scheduleCommentVisibility(){
+    if (!commentEnabled || visibilityPending) return;
+    visibilityPending = true;
+    window.queueMicrotask(function(){
+      visibilityPending = false;
+      if (window.document?.documentElement) syncCommentVisibility();
+    });
+  }
   function postTargets(){
     if (!active()) return;
+    if (commentEnabled) pinLayer.position();
+    postCommentContentOrigins();
     rememberDialogContent();
+    rememberCommentView();
     var page = activeCommentPage();
-    var pageMode = Boolean(page || document.querySelector(commentPageSelector) || typeof window.odShowPage === 'function');
-    var hidden = watchedComments ? hiddenCommentAnchors(page, pageMode) : undefined;
+    var hidden = syncCommentVisibility();
     var targets = shareReview ? [] : allTargets(page);
     if (hidden) {
       var hiddenIds = new Set(hidden);
       watchedComments.forEach(function(comment){
         var shareAnchor = usesShareAnchorIdentity(comment);
-        if ((!shareAnchor && (!page || !comment.pageId)) || hiddenIds.has(comment.id)) return;
+        var positional = comment.elementId.startsWith('dom:');
+        if (hiddenIds.has(comment.id)) return;
+        if (!shareAnchor && !positional && !comment.contentPoint && (!page || !comment.pageId)) {
+          if (comment.selector && !comment.contentPoint && !Array.isArray(comment.members)
+            && !commentFocusTarget(comment, page)) {
+            var fallback = savedCoordinatePayload(comment, originalCommentPoint(comment), page);
+            if (fallback) targets.push(Object.assign(fallback, { commentId:comment.id }));
+          }
+          return;
+        }
         var payload = comment.elementId.startsWith('pin-') ? pagePinPayload(comment, page)
           : Array.isArray(comment.members) ? pagePodPayload(comment, page) : null;
-        if (shareAnchor && !payload) {
+        if ((shareAnchor || positional || (comment.contentPoint && !comment.elementId.startsWith('pin-'))) && !payload) {
           var target = commentFocusTarget(comment, page);
           payload = target && targetFrom(target, true, null, null, false, page);
-          if (payload) payload.elementId = comment.elementId;
+          payload = applySavedCommentGeometry(payload, comment, target);
+          var movedPoint = movedLegacyCommentPoint(comment, target);
+          if (payload && movedPoint) payload.position.contentPoint = movedPoint;
+          if (!payload) payload = savedCoordinatePayload(comment, originalCommentPoint(comment), page);
+          if (payload && shareAnchor) payload.elementId = comment.elementId;
+          if (payload && (positional || comment.contentPoint)) payload.commentId = comment.id;
         }
         if (payload) targets.push(payload);
       });
@@ -1408,8 +2421,43 @@ function meaningfulDomFallbackTarget(el) {
   window.addEventListener('message', function(ev){
     var data = ev && ev.data;
     if (!data || !data.type) return;
+    if (data.type === 'od:comment-pin-layer' && ev.source === window.parent && !shareReview) {
+      if (data.pinSession !== pinSession) return;
+      var markers = commentEnabled && Array.isArray(data.markers) ? data.markers : [];
+      var page = activeCommentPage();
+      var nextContainers = new Set();
+      pinLayer.update(markers.map(function(marker){
+        if (marker.point?.containerSelector) {
+          nextContainers.add(marker.point.containerSelector);
+          return marker;
+        }
+        if (marker.point?.documentPoint) return marker;
+        if (marker.pageId && marker.pageId !== commentPageId(page)) return marker;
+        var target = null;
+        if (marker.pagePoint) target = page;
+        else if (marker.selector) target = commentPinTarget(marker, page);
+        var offset = { x:marker.mx, y:marker.my };
+        var point = restoreCommentContentPoint(target, marker.point, offset, marker.pagePoint,
+          marker.documentPoint || { x:marker.x, y:marker.y });
+        if (point?.containerSelector) nextContainers.add(point.containerSelector);
+        return point === marker.point ? marker : Object.assign({}, marker, { point:point });
+      }), data.scale);
+      if (nextContainers.size !== pinContentContainers.size
+        || Array.from(nextContainers).some(function(selector){ return !pinContentContainers.has(selector); })) {
+        pinContentContainers = nextContainers;
+        postCommentContentOrigins();
+      }
+      return;
+    }
     if (data.type === 'od:comment-watch-anchors' && ev.source === window.parent) {
       watchedComments = Array.isArray(data.comments) ? data.comments : [];
+      watchedCommentsById = new Map(watchedComments.map(function(comment){ return [comment.id, comment]; }));
+      for (var id of legacyCommentFlowAnchors.keys()) {
+        if (!watchedCommentsById.has(id)) legacyCommentFlowAnchors.delete(id);
+      }
+      draftContentContainer = typeof data.draftContentContainer === 'string' ? data.draftContentContainer : '';
+      trackCommentMotion();
+      scheduleCommentVisibility();
       schedulePostTargets();
       return;
     }
@@ -1418,7 +2466,10 @@ function meaningfulDomFallbackTarget(el) {
       return;
     }
     if (data.type === 'od:comment-focus-cancel' && ev.source === window.parent) {
-      if (data.requestId === latestCommentFocusId) commentFocusRequest += 1;
+      if (data.requestId === latestCommentFocusId) {
+        commentFocusRequest += 1;
+        if (data.requestId !== completedCommentFocusId) clearCommentReveal();
+      }
       return;
     }
     if (data.type === 'od:preview-runtime-state-restore') {
@@ -1431,12 +2482,22 @@ function meaningfulDomFallbackTarget(el) {
     }
     if (data.type === 'od:comment-mode') {
       commentEnabled = !!data.enabled;
+      lastCommentOrigins = undefined;
       mode = data.mode === 'pod' ? 'pod' : 'picker';
       if (typeof data.altHint === 'string' && data.altHint.length <= 200) commentAltHint = data.altHint;
       document.documentElement.toggleAttribute('data-od-comment-mode', commentEnabled);
       document.documentElement.setAttribute('data-od-comment-mode-kind', mode);
       commentPointer.setEnabled(commentPickerActive(), commentAltHint);
       if (shareReview && commentEnabled) postPreviewScroll();
+      if (commentEnabled) trackCommentMotion();
+      else {
+        lastShareCommentPoints = undefined;
+        clearCommentReveal();
+        commentAnimations.clear();
+        if (commentMotionFrame !== null) window.cancelAnimationFrame(commentMotionFrame);
+        commentMotionFrame = null;
+        pinLayer.update([], 1);
+      }
       if (active()) setTimeout(postTargets, 0);
       else {
         commentFocusRequest += 1;
@@ -1464,8 +2525,10 @@ function meaningfulDomFallbackTarget(el) {
       return;
     }
     if (data.type === 'od:comment-active-target') {
+      if (revealedCommentElementId && data.elementId !== revealedCommentElementId) clearCommentReveal();
       activeCommentElementId = data.elementId ? String(data.elementId) : null;
       activeCommentSelector = data.selector ? String(data.selector) : null;
+      activeSavedCommentId = typeof data.commentId === 'string' ? data.commentId : null;
       schedulePostActiveCommentTarget();
       return;
     }
@@ -1573,6 +2636,7 @@ function meaningfulDomFallbackTarget(el) {
   document.addEventListener('click', function(ev){
     var commentPickerClick = commentPickerActive();
     if (!inspectEnabled && !commentPickerClick) return;
+    if (ev.target?.closest?.('[data-od-comment-pin-layer]')) return;
     if (replayingDialogButton?.contains(ev.target)) return;
     if (ev.target && ev.target.closest && ev.target.closest('.od-scrollbar-layer')) return;
     var control = commentPickerClick && commentPointer.controlAt(ev.target);
@@ -1580,20 +2644,18 @@ function meaningfulDomFallbackTarget(el) {
     if (commentPickerClick) commentFocusRequest += 1;
     var page = activeCommentPage();
     var result = control ? { target:control, clicked:ev.target } : closestTarget(ev);
-    // A generated container around blank page space is a coordinate pin.
-    var pageBlank = page && commentPickerClick && result
+    // A generated container around blank space is a coordinate pin.
+    var blankArea = commentPickerClick && result
       && !meaningfulDomFallbackTarget(result.target)
-      && (!result.target.hasAttribute('data-od-id') || /^path-/.test(result.target.getAttribute('data-od-id')));
-    if (result && !pageBlank) {
+      && (/^path-/.test(result.target.getAttribute('data-od-id') || '')
+        || (page && !result.target.hasAttribute('data-od-id')));
+    if (result && !blankArea) {
       ev.preventDefault();
       if (commentPickerClick) ev.stopImmediatePropagation();
       else ev.stopPropagation();
       var clickPoint = commentPickerClick ? { x: ev.clientX, y: ev.clientY } : null;
       var payload = targetFrom(result.target, commentPickerClick, result.clicked, clickPoint);
       if (payload) {
-        if (commentPickerClick && /^path-/.test(payload.elementId) && !meaningfulDomFallbackTarget(result.target)) {
-          payload.blankArea = true;
-        }
         activeCommentElementId = payload.elementId || activeCommentElementId;
         activeCommentSelector = payload.selector || activeCommentSelector;
         window.parent.postMessage(payload, '*');
@@ -1634,6 +2696,7 @@ function meaningfulDomFallbackTarget(el) {
     }
     var pinSteps = ev.target && ev.target.nodeType === 1 ? commentInteractionSteps(ev.target) : [];
     if (pinSteps.length) pinPayload.position.interactionSteps = pinSteps;
+    pinPayload.position.contentPoint = commentContentPointFromClick(ev.target, pinPayload.hoverPoint);
     pinPayload.elementId = pinId;
     if (typeof pinSlideIndex === 'number') pinPayload.slideIndex = pinSlideIndex;
     window.parent.postMessage(pinPayload, '*');
@@ -1641,6 +2704,7 @@ function meaningfulDomFallbackTarget(el) {
   // Pod drawing — only active in comment mode with the 'pod' tool.
   document.addEventListener('pointerdown', function(ev){
     if (!commentEnabled || mode !== 'pod' || ev.button !== 0) return;
+    if (ev.target?.closest?.('[data-od-comment-pin-layer]')) return;
     if (ev.target && ev.target.closest && ev.target.closest('.od-scrollbar-layer')) return;
     drawing = true;
     stroke = [relativePoint(ev)];
@@ -1670,8 +2734,19 @@ function meaningfulDomFallbackTarget(el) {
   }
   document.addEventListener('pointerup', finishStroke, true);
   document.addEventListener('pointercancel', finishStroke, true);
-  window.addEventListener('resize', schedulePostTargets);
-  document.addEventListener('scroll', function(){
+  window.addEventListener('resize', function(){
+    // The iframe has already reflowed. Paint the pins in this frame and
+    // leave the full target scan throttled during a window resize.
+    if (commentEnabled) {
+      scheduleCommentVisibility();
+      pinLayer.position();
+      postCommentContentOrigins();
+      schedulePostActiveCommentTarget();
+    }
+    schedulePostTargets();
+  });
+  document.addEventListener('scroll', function(event){
+    if (commentEnabled) pinLayer.position(event.target);
     schedulePostActiveCommentTarget();
     schedulePostTargets();
     schedulePostPreviewScroll();
@@ -1690,10 +2765,18 @@ function meaningfulDomFallbackTarget(el) {
     ev.preventDefault();
     dialog.close(control.value);
   });
-  document.addEventListener('click', schedulePostTargets, true);
+  document.addEventListener('click', function(ev){
+    if (ev.target?.closest?.('a[href^="#/"]')) rememberCommentView();
+    schedulePostTargets();
+  }, true);
+  window.addEventListener('hashchange', function(){ window.requestAnimationFrame(rememberCommentView); });
   document.addEventListener('change', schedulePostTargets, true);
   document.addEventListener('toggle', schedulePostTargets, true);
   document.addEventListener('close', schedulePostTargets, true);
+  document.addEventListener('toggle', scheduleCommentVisibility, true);
+  document.addEventListener('close', scheduleCommentVisibility, true);
+  document.addEventListener('animationstart', trackCommentMotion, true);
+  document.addEventListener('transitionrun', trackCommentMotion, true);
   document.addEventListener('transitionend', function(ev){
     if (ev.target?.matches?.(commentStateSelector)) schedulePostTargets();
   }, true);
@@ -1704,18 +2787,27 @@ function meaningfulDomFallbackTarget(el) {
     })) rememberDialogContent();
     if (!active()) return;
     if (records.some(function(record){
+      return ['style', 'class', 'id'].includes(record.attributeName) && !record.target.hasAttribute?.('data-od-comment-pin-layer');
+    })) scheduleCommentVisibility();
+    if (records.some(function(record){
       return record.type === 'childList'
-        || (record.type === 'characterData' && record.target.parentElement?.closest('dialog, [role="dialog"]'))
+        || (record.type === 'characterData' && record.target.parentElement?.closest('h1, [role="heading"][aria-level="1"], dialog, [role="dialog"]'))
         || record.attributeName === 'hidden'
+        || record.attributeName === 'aria-current'
+        || record.attributeName === 'aria-hidden'
+        || record.attributeName === 'aria-modal'
         || record.attributeName === 'aria-selected'
         || record.attributeName === 'data-od-page-id'
         || record.attributeName === 'data-od-page-active'
         || record.target.matches?.(commentStateSelector);
-    })) schedulePostTargets();
+    })) {
+      scheduleCommentVisibility();
+      schedulePostTargets();
+    }
   });
   mo.observe(document.documentElement, {
     subtree:true, childList:true, characterData:true, attributes:true,
-    attributeFilter:['class', 'style', 'hidden', 'aria-hidden', 'aria-selected', 'open', 'data-od-page-id', 'data-od-page-active']
+    attributeFilter:['class', 'style', 'id', 'hidden', 'aria-hidden', 'aria-current', 'aria-modal', 'aria-selected', 'open', 'data-od-page-id', 'data-od-page-active']
   });
   // The active comment marker still has to follow its own element's text and
   // attribute edits, but schedulePostActiveCommentTarget re-posts exactly ONE
@@ -1742,8 +2834,12 @@ function meaningfulDomFallbackTarget(el) {
   setTimeout(requestPreviewScrollRestore, 80);
   setTimeout(requestPreviewScrollRestore, 240);
   window.__odScheduleCommentTargets = schedulePostTargets;
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', postTargets);
-  else setTimeout(postTargets, 0);
+  function initializeCommentTargets(){
+    if (!active()) rememberCommentView();
+    postTargets();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initializeCommentTargets);
+  else setTimeout(initializeCommentTargets, 0);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', postPreviewScroll);
   else setTimeout(postPreviewScroll, 0);
 })();</script>`;

@@ -1,4 +1,4 @@
-import type { WorkspaceOverviewFileMove } from '@open-design/contracts';
+import type { CloudSkillNameCheckResponse, WorkspaceOverviewFileMove } from '@open-design/contracts';
 import { hdwSessionHeaders, type HdwSession } from '../http/hdw-session.js';
 import { readSsoConfigFile } from '../http/hik_logins/hicoo.js';
 // hdw cloud HTTP client — the transport layer for the hdw ResourceHub service.
@@ -359,17 +359,19 @@ export function createHdwCloudClient(options: HdwCloudClientOptions = {}) {
       workspaceId: string,
       kind: string,
       name: string,
-    ): Promise<boolean> {
+      includeCommunity = false,
+    ): Promise<CloudSkillNameCheckResponse> {
       const params = new URLSearchParams();
       params.set('kind', kind);
       params.set('name', name);
-      const { payload } = await request<{ exists: boolean }>(
+      if (includeCommunity) params.set('scope', 'community');
+      const { payload } = await request<CloudSkillNameCheckResponse>(
         'GET',
         `/api/workspaces/${encodeURIComponent(workspaceId)}/resources/check?${params}`,
         undefined,
         { 'x-hdw-workspace-id': workspaceId },
       );
-      return payload.exists ?? false;
+      return payload;
     },
 
     /** List team projects for a workspace. The HDW backend already

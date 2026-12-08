@@ -75,6 +75,7 @@ import { recoverManagedProjects } from '../../services/managed-project-recovery.
 import {
   completeVueArtifactDetectionFromMetadata,
   copyVueArtifactMetadata,
+  isConfirmedVueProjectMetadata,
   withoutVueArtifactMetadata,
   type VueArtifactDetection,
 } from '../../projects/vue-artifact.js';
@@ -2075,23 +2076,78 @@ function markNewProjectGitWorktreePending(
 }
 
 function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, unknown> {
-  const sourceMetadata =
+  const sourceMetadata: Record<string, unknown> =
     sourceProject?.metadata && typeof sourceProject.metadata === 'object'
       ? { ...sourceProject.metadata }
       : {};
   delete sourceMetadata.baseDir;
   delete sourceMetadata.projectLocationId;
   delete sourceMetadata.fromTrustedPicker;
+  if (
+    sourceMetadata.importedFrom === 'folder'
+    || sourceMetadata.importedFrom === 'project-location'
+  ) {
+    delete sourceMetadata.importedFrom;
+  }
   delete sourceMetadata.orchestratorWorkspace;
-  // A managed Git task owns its partial clone and detached task worktree. A copy is a
-  // plain task: it receives files only and must not attach `.git` or reuse
-  // the source branch.
-  delete sourceMetadata.defaultGitBranch;
-  return {
+  delete sourceMetadata.sharedProjectPlaceholderAt;
+  // A managed Git task owns its partial clone and detached task worktree. A
+  // copy keeps the selected repository/branch, but its own worktree must be
+  // initialized separately and must not attach the source `.git`.
+  return markNewProjectGitWorktreePending({
     ...sourceMetadata,
     sourceProjectId: sourceProject.id,
     sourceProjectName: sourceProject.name,
-  };
+  });
+}
+
+function shouldDuplicateVueGitArtifactsOnly(metadata: unknown): boolean {
+  const branch = (metadata as ProjectMetadata | null | undefined)?.defaultGitBranch;
+  return Boolean(
+    branch?.repositoryUrl?.trim()
+    && branch?.branch?.trim()
+    && isConfirmedVueProjectMetadata(metadata),
+  );
+}
+
+const VUE_ARTIFACT_DUPLICATE_PRIORITY = [
+  'preview-dist',
+  'dist',
+  'output',
+  '.output',
+  'build',
+] as const;
+
+function vueArtifactFilePathPriority(name: string): number | null {
+  let priority: number | null = null;
+  for (const segment of String(name).replaceAll('\\', '/').split('/')) {
+    const index = VUE_ARTIFACT_DUPLICATE_PRIORITY.indexOf(
+      segment.toLowerCase() as typeof VUE_ARTIFACT_DUPLICATE_PRIORITY[number],
+    );
+    if (index >= 0 && (priority === null || index < priority)) {
+      priority = index;
+    }
+  }
+  return priority;
+}
+
+function selectProjectFilesForDuplicate(
+  sourceFiles: Array<{ name: unknown }>,
+  sourceMetadata: unknown,
+): Array<{ name: unknown }> {
+  if (!shouldDuplicateVueGitArtifactsOnly(sourceMetadata)) return sourceFiles;
+
+  const selectedFiles = sourceFiles.flatMap((file) => {
+    if (typeof file.name !== 'string') return [];
+    const priority = vueArtifactFilePathPriority(file.name);
+    return priority === null ? [] : [{ file, priority }];
+  });
+  const selectedPriority = Math.min(
+    ...selectedFiles.map(({ priority }) => priority),
+  );
+  return selectedFiles
+    .filter(({ priority }) => priority === selectedPriority)
+    .map(({ file }) => file);
 }
 
 export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDeps) {
@@ -3233,21 +3289,27 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
     ctx: WorkspaceResourceContext | null,
     targetProjectId: string,
     now: number,
+    options: {
+      visibility?: 'personal' | 'team';
+      syncState?: 'local_only' | 'pending_upload' | 'synced' | 'sync_failed';
+      folderId?: string | null;
+    } = {},
   ) {
     if (ctx === null) return;
     learnAssertedWorkspaceType(ctx);
     ensureWorkspaceProject(db, {
       projectId: targetProjectId,
       workspaceId: ctx.workspaceId,
-      visibility: 'personal',
+      visibility: options.visibility ?? 'personal',
       resourceState: 'active',
       createdByWorkspaceMemberId: ctx.workspaceMemberId,
       updatedByWorkspaceMemberId: ctx.workspaceMemberId,
-      syncState: 'local_only',
+      syncState: options.syncState ?? 'local_only',
       resourceHubResourceId: null,
       cloudTombstonedAt: null,
       createdAt: now,
       updatedAt: now,
+      ...(options.folderId !== undefined ? { folderId: options.folderId } : {}),
     });
   }
   /**
@@ -4089,6 +4151,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
    ctx: WorkspaceProjectContext,
    destinationWorkspaceId: string,
    coverDigest?: string | null,
+    failedRows: any[] = rows,
  ) {
    let rollbackError: unknown;
    for (const row of rows) {
@@ -4101,6 +4164,20 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
    db.transaction((items: any[]) => {
      for (const item of items) restoreWorkspaceProjectRow(item);
    })(rows.filter(Boolean));
+  db.transaction((items: any[]) => {
+    for (const item of items) {
+      restoreWorkspaceProjectRow(item);
+      // A cross-workspace publication failure leaves the source binding in
+      // place and marks it for retry. It must not fake a destination binding
+      // that the remote catalog never confirmed.
+      updateWorkspaceProject(db, item.workspaceId, item.id, {
+        createdByWorkspaceMemberId: item.createdByWorkspaceMemberId ?? ctx.workspaceMemberId ?? null,
+        updatedByWorkspaceMemberId: item.updatedByWorkspaceMemberId ?? ctx.workspaceMemberId ?? null,
+        syncState: 'sync_failed',
+        updatedAt: SYNC_KEEPS_UPDATED_AT,
+      });
+    }
+  })(failedRows.filter(Boolean));
    if (rollbackError !== undefined) throw new TeamProjectSyncError(rollbackError);
  }
 
@@ -4381,6 +4458,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         transferMeta = await requestTeamVisibility([project.id], ctx, visibility, resolvedTargetWorkspaceId, targetMemberId, coverDigest,
           visibility === 'team' && hasExplicitTargetFolder ? targetFolderId : undefined);
        } catch (error) {
+        await rollbackWorkspaceProjectTransfers([], ctx, resolvedTargetWorkspaceId, coverDigest, [row]);
         throw new TeamProjectSyncError(error);
       }
        const movePatch = workspaceProjectMovePatch(project.id, summary, ctx, visibility, resolvedTargetWorkspaceId, targetMemberId, transferMeta);
@@ -4442,7 +4520,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         );
       } catch (error) {
         if (responseWorkspaceId !== ctx.workspaceId && resolvedTargetContext) {
-          await rollbackWorkspaceProjectTransfers([row], ctx, responseWorkspaceId, coverDigest);
+          await rollbackWorkspaceProjectTransfers([row], ctx, responseWorkspaceId, coverDigest, [row]);
         }
         throw new TeamProjectSyncError(error);
       }
@@ -4650,7 +4728,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
              visibility === 'team' ? batchTargetFolderId : undefined);
            if (transferMeta) transferMetas.set(id, transferMeta);
          } catch (error) {
-          await rollbackWorkspaceProjectTransfers(transferredRows, ctx, batchResolvedTargetWorkspaceId!, batchCoverDigest);
+          await rollbackWorkspaceProjectTransfers(
+            transferredRows,
+            ctx,
+            batchResolvedTargetWorkspaceId!,
+            batchCoverDigest,
+            [...transferredRows, previousRows.find((item: any) => item.id === id)],
+          );
           throw new TeamProjectSyncError(error);
         }
         // Keep every confirmed transfer bound to its real destination, even
@@ -4659,7 +4743,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           moveMany([id]);
           transferredRows.push(previousRows.find((item: any) => item.id === id));
         } catch (error) {
-           await rollbackWorkspaceProjectTransfers(transferredRows, ctx, batchResolvedTargetWorkspaceId!, batchCoverDigest);
+           await rollbackWorkspaceProjectTransfers(
+             transferredRows,
+             ctx,
+             batchResolvedTargetWorkspaceId!,
+             batchCoverDigest,
+             [...transferredRows, previousRows.find((item: any) => item.id === id)],
+           );
            throw new TeamProjectSyncError(error);
          }
        }
@@ -4732,7 +4822,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
        try { collabSync.invalidateTeamProjectCatalog?.(); } catch { /* cache only */ }
        if (folderSyncError) {
          if (batchIsCrossWorkspace) {
-           await rollbackWorkspaceProjectTransfers(previousRows, ctx, batchResolvedTargetWorkspaceId!, batchCoverDigest);
+          await rollbackWorkspaceProjectTransfers(previousRows, ctx, batchResolvedTargetWorkspaceId!, batchCoverDigest, previousRows);
          } else {
            db.transaction((items: any[]) => { for (const item of items) restoreWorkspaceProjectRow(item); })(previousRows.filter(Boolean));
          }
@@ -5752,6 +5842,47 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           'project is already a design-system workspace',
         );
       }
+      const requestedVisibility = req.body?.visibility;
+      if (
+        requestedVisibility !== undefined
+        && requestedVisibility !== 'personal'
+        && requestedVisibility !== 'team'
+      ) {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'invalid duplicate visibility');
+      }
+      const targetFolderId = req.body?.targetFolderId;
+      if (
+        targetFolderId !== undefined
+        && targetFolderId !== null
+        && typeof targetFolderId !== 'string'
+      ) {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'invalid duplicate target folder');
+      }
+      let teamPublishContext: WorkspaceProjectContext | null = null;
+      if (requestedVisibility === 'team') {
+        if (!createHome || createHome.workspaceType !== 'team') {
+          return sendApiError(
+            res,
+            403,
+            'WORKSPACE_PROJECT_SHARE_DENIED',
+            'project copy into the Team space is not allowed',
+          );
+        }
+        teamPublishContext = await verifiedWorkspaceProjectContext(req);
+        if (
+          !teamPublishContext
+          || teamPublishContext.workspaceId !== createHome.workspaceId
+          || teamPublishContext.workspaceType !== 'team'
+          || !teamPublishContext.canShareProjects
+        ) {
+          return sendApiError(
+            res,
+            403,
+            'WORKSPACE_PROJECT_SHARE_DENIED',
+            'project copy into the Team space is not allowed',
+          );
+        }
+      }
 
       const targetProjectId = randomId();
       const targetName = normalizeProjectDuplicateName(req.body?.name, sourceProject);
@@ -5763,8 +5894,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
+        const selectedSourceFiles = selectProjectFilesForDuplicate(
+          sourceFiles,
+          sourceProject.metadata,
+        );
         const copiedFiles: string[] = [];
-        for (const file of sourceFiles) {
+        for (const file of selectedSourceFiles) {
           if (!file?.name || typeof file.name !== 'string') continue;
           const sourceFile = await readProjectFile(
             PROJECTS_DIR,
@@ -5785,11 +5920,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           );
           copiedFiles.push(sourceFile.name);
         }
-        await copyPreparedApplicationBuilds(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata),
-          resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceFiles, sourceProject.metadata,
-          await enforceLocalProjectDataPlaneRequest({ req, projectId: sourceProject.id,
-            options: { mode: 'write', capability: 'writeFiles' }, db,
-            getWorkspaceProject, getWorkspaceProjectByProjectId }));
+        if (!shouldDuplicateVueGitArtifactsOnly(sourceProject.metadata)) {
+          await copyPreparedApplicationBuilds(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata),
+            resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceFiles, sourceProject.metadata,
+            await enforceLocalProjectDataPlaneRequest({ req, projectId: sourceProject.id,
+              options: { mode: 'write', capability: 'writeFiles' }, db,
+              getWorkspaceProject, getWorkspaceProjectByProjectId }));
+        }
 
         const now = Date.now();
         const project = insertProject(db, {
@@ -5804,7 +5941,11 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           updatedAt: now,
         });
         insertedProject = true;
-        bindDuplicateIntoRequestWorkspace(createHome, targetProjectId, now);
+        bindDuplicateIntoRequestWorkspace(createHome, targetProjectId, now, {
+          visibility: requestedVisibility === 'team' ? 'team' : 'personal',
+          syncState: requestedVisibility === 'team' ? 'pending_upload' : 'local_only',
+          ...(targetFolderId !== undefined ? { folderId: targetFolderId } : {}),
+        });
         const conversationId = randomId();
         insertConversation(db, {
           id: conversationId,
@@ -5821,14 +5962,51 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           // Open-tabs state is convenience metadata; file duplication succeeds
           // without it.
         }
+        if (requestedVisibility === 'team' && teamPublishContext) {
+          try {
+            const published = await collabSync.requestTeamShare(
+              targetProjectId,
+              workspaceProjectPrincipal(teamPublishContext),
+              sourceProject.coverDigest ?? null,
+              targetFolderId ?? null,
+            );
+            if (published.version == null) {
+              throw new Error('Team publish returned no version');
+            }
+            bindDuplicateIntoRequestWorkspace(createHome, targetProjectId, now, {
+              visibility: 'team',
+              syncState: 'synced',
+              ...(targetFolderId !== undefined ? { folderId: targetFolderId } : {}),
+            });
+          } catch (error) {
+            console.warn('[projects] failed to publish duplicated Team project; keeping local copy', error);
+            bindDuplicateIntoRequestWorkspace(createHome, targetProjectId, now, {
+              visibility: 'personal',
+              syncState: 'sync_failed',
+              ...(targetFolderId !== undefined ? { folderId: targetFolderId } : {}),
+            });
+          }
+        }
+        if (targetFolderId !== undefined && createHome) {
+          setProjectFolder(db, createHome.workspaceId, targetProjectId, targetFolderId);
+        }
        // After duplicating, generate a cover screenshot from the entry HTML
        // so the new project's list card shows a preview image immediately.
       coverHelpers.triggerCoverForProjectEntry(targetProjectId, { name: targetName, metadata });
 
-      /** @type {import('@open-design/contracts').DuplicateProjectResponse} */
+        const finalBinding = createHome
+          ? getWorkspaceProject(db, createHome.workspaceId, targetProjectId)
+          : null;
+       /** @type {import('@open-design/contracts').DuplicateProjectResponse} */
        const body = {
          project: createHome
-            ? { ...project, workspaceId: createHome.workspaceId }
+            ? {
+                ...project,
+                workspaceId: createHome.workspaceId,
+                ...(finalBinding?.visibility
+                  ? { workspaceVisibility: finalBinding.visibility }
+                  : {}),
+              }
             : project,
           conversationId,
           copiedFiles,
@@ -5990,8 +6168,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
+        const selectedSourceFiles = selectProjectFilesForDuplicate(
+          sourceFiles,
+          sourceProject.metadata,
+        );
         const copiedFiles: string[] = [];
-        for (const file of sourceFiles) {
+        for (const file of selectedSourceFiles) {
           if (!file?.name || typeof file.name !== 'string') continue;
           const sourceFile = await readProjectFile(
             PROJECTS_DIR,
@@ -6012,11 +6194,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           );
           copiedFiles.push(sourceFile.name);
         }
-        await copyPreparedApplicationBuilds(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata),
-          resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceFiles, sourceProject.metadata,
-          await enforceLocalProjectDataPlaneRequest({ req, projectId: sourceProject.id,
-            options: { mode: 'write', capability: 'writeFiles' }, db,
-            getWorkspaceProject, getWorkspaceProjectByProjectId }));
+        if (!shouldDuplicateVueGitArtifactsOnly(sourceProject.metadata)) {
+          await copyPreparedApplicationBuilds(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata),
+            resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceFiles, sourceProject.metadata,
+            await enforceLocalProjectDataPlaneRequest({ req, projectId: sourceProject.id,
+              options: { mode: 'write', capability: 'writeFiles' }, db,
+              getWorkspaceProject, getWorkspaceProjectByProjectId }));
+        }
 
         const now = Date.now();
         const project = insertProject(db, {
@@ -7371,11 +7555,12 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   const resolveProjectContext = async (task: { id: string }): Promise<TaskContextProject | undefined> => {
     try {
       const latest = getProject(db, task.id);
-      if (!latest || !hasGitWorktreeMetadata(latest.metadata)) return undefined;
+      if (!latest) return undefined;
       const cachedDetection = completeVueArtifactDetectionFromMetadata(latest.metadata);
-     if (cachedDetection) {
-       return taskContextProjectFromDetection(cachedDetection);
-     }
+      if (cachedDetection) {
+        return taskContextProjectFromDetection(cachedDetection);
+      }
+      if (!hasGitWorktreeMetadata(latest.metadata)) return undefined;
       return {
         framework: null,
         isVue: null,

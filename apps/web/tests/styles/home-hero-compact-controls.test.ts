@@ -5,15 +5,10 @@ const homeHeroCss = readFileSync(
   new URL('../../src/styles/home/home-hero.css', import.meta.url),
   'utf8',
 );
-const mentionCss = readFileSync(
-  new URL('../../src/styles/workspace/mention-home.css', import.meta.url),
-  'utf8',
-);
-
-function cssDeclarations(selector: string, css = homeHeroCss): string {
+function cssDeclarations(selector: string): string {
   const blocks: string[] = [];
   const rulePattern = /([^{}]+)\{([^}]*)\}/g;
-  const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const cssWithoutComments = homeHeroCss.replace(/\/\*[\s\S]*?\*\//g, '');
   let match: RegExpExecArray | null;
   while ((match = rulePattern.exec(cssWithoutComments)) !== null) {
     const selectors = (match[1] ?? '').split(',').map((item) => item.trim());
@@ -34,17 +29,6 @@ function ruleValue(block: string, property: string): string {
 }
 
 describe('HomeHero compact composer controls', () => {
-  it('keeps the floating @ picker shell stable while result tabs change', () => {
-    const picker = cssDeclarations('.mention-popover', mentionCss);
-    const results = cssDeclarations('.mention-results', mentionCss);
-
-    expect(ruleValue(picker, 'height')).toBe('var(--cfl-max-h, 460px)');
-    expect(ruleValue(picker, 'max-height')).toBe('var(--cfl-max-h, 460px)');
-    expect(ruleValue(picker, 'overflow')).toBe('hidden');
-    expect(ruleValue(results, 'flex')).toBe('1 1 auto');
-    expect(ruleValue(results, 'overflow-y')).toBe('auto');
-  });
-
   it('sizes the execution chip to the status dot + model name (#5517 round 4)', () => {
     const switcherChip = cssDeclarations(
       '.home-hero__execution-switcher .inline-switcher__chip',

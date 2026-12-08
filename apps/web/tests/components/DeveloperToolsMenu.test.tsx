@@ -38,6 +38,36 @@ it('updates the directory toolbar when a project appears or is removed', async (
   expect(screen.queryByRole('button', { name: 'Developer tools' })).toBeNull();
 });
 
+it('treats a confirmed Vue project as capable before discovery responds', async () => {
+  state.capabilities = { preview: false, build: false, checkoutPending: false };
+  render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} assumedCapabilities
+    onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
+  expect((screen.getByRole('button', { name: 'Developer tools' }) as HTMLButtonElement).disabled).toBe(false);
+  menu();
+  expect((screen.getByRole('menuitem', { name: 'Start preview service' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByRole('menuitem', { name: /^Compile artifact/ })).toBeTruthy();
+});
+
+it('keeps preview and build available while the chat is streaming', async () => {
+  state.capabilities = { preview: true, build: true, checkoutPending: false };
+  render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming
+    onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
+  await settle(); menu();
+  expect((screen.getByRole('menuitem', { name: 'Start preview service' }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('prepares a preview and a build in the same turn without blocking either', async () => {
+  state.capabilities = { preview: true, build: true, checkoutPending: false };
+  view(); await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' }));
+  menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: /^Compile artifact/ }));
+  await settle(); await settle();
+  expect(onPrompt).toHaveBeenCalledWith('AI:prompt-preview', 'preview');
+  expect(onPrompt).toHaveBeenCalledWith('AI:prompt-build', 'build');
+});
+
 it('offers compilation independently and explains when Git preparation blocks it', async () => {
   state.capabilities = { preview: false, build: true, checkoutPending: true };
   view(); await settle(); menu();
@@ -67,6 +97,26 @@ it('disables repeat compilation while a registered build is in progress', async 
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
   expect((screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it.each([
+  ['ready', 'ready'], ['stale', 'stale'], ['failed', 'failed'], [null, 'none'],
+] as const)('mirrors build state %s in the trigger and compile entry dots', async (status, expected) => {
+  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  if (status) state.build = { id: 'build', status, sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
+    sourceDigest: null, outputDigest: null, startedAt: 1, completedAt: 2, error: null };
+  view(); await settle();
+  const trigger = screen.getByRole('button', { name: 'Developer tools' });
+  expect(trigger.querySelector('[data-status]')?.getAttribute('data-status')).toBe(expected);
+  menu();
+  const entry = screen.getByRole('menuitem', { name: /^Compile artifact/ });
+  expect(entry.querySelector('[data-status]')?.getAttribute('data-status')).toBe(expected);
+});
+
+it('omits the build dot when the project cannot compile', async () => {
+  state.capabilities = { preview: true, build: false, checkoutPending: false };
+  view(); await settle();
+  expect(screen.getByRole('button', { name: 'Developer tools' }).querySelector('[data-status]')).toBeNull();
 });
 
 it('sends initial preparation to chat and opens only a newly ready managed preview once', async () => {

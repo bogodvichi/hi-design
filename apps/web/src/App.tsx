@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
 import { useAuth } from './auth/LoginGate';
+import { createTaskActivityExpansion, TaskActivityExpansionContext } from './components/TaskActivityExpansion';
 import { amrProfileForConfig, configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
 import type { ModelCheckResult } from './state/model-connections';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
@@ -210,6 +211,7 @@ import {
   patchProject,
   resolvedWorkspaceContextForWrite,
   moveWorkspaceProject,
+  workspaceProjectMoveErrorCode,
 } from './state/projects';
 import { useModalWindowDragGuard } from './hooks/useModalWindowDragGuard';
 import { resumeThumbnailLoads, suspendThumbnailLoads } from './lib/thumbnail-load-gate';
@@ -1031,9 +1033,11 @@ function AppInner() {
   ) => {
     taskTabLayouts.set(projectId, { workspaceId, layout });
   }, [taskTabLayouts]);
-  const clearTaskTabLayout = useCallback((projectId: string) => {
+  const taskActivityExpansion = useMemo(createTaskActivityExpansion, [workspaceAccountGeneration]);
+  const clearTaskTabState = useCallback((projectId: string) => {
     taskTabLayouts.delete(projectId);
-  }, [taskTabLayouts]);
+    taskActivityExpansion.clearTask(projectId);
+  }, [taskTabLayouts, taskActivityExpansion]);
   // Catalog display state is account-scoped in addition to Workspace-scoped.
   // During an unseeded identity transition the hook intentionally retains the
   // previous context while the replacement account is resolved; a pending
@@ -3554,12 +3558,36 @@ function AppInner() {
       ) {
         throw new Error('Workspace context is required to copy a project into its current folder');
       }
+      const sameWorkspaceTeamCopy = targetWorkspaceId !== undefined
+        && sourceWorkspaceContext?.workspaceId === targetWorkspaceId;
+      const sameWorkspacePersonalCopy = targetWorkspaceId === undefined
+        && targetFolderId !== undefined
+        && sourceWorkspaceContext !== null;
       const result = await duplicateProject(
         sourceProjectId,
-        name ? { name } : {},
+        {
+          ...(name ? { name } : {}),
+          ...(sameWorkspaceTeamCopy
+            ? { visibility: 'team' as const, targetFolderId }
+            : sameWorkspacePersonalCopy
+              ? { visibility: 'personal' as const, targetFolderId }
+              : {}),
+        },
         sourceWorkspaceContext,
       );
-      if (targetWorkspaceId !== undefined && sourceWorkspaceContext) {
+      const retainedProject = targetWorkspaceId && sourceWorkspaceContext
+        && targetWorkspaceId !== sourceWorkspaceContext.workspaceId
+        ? {
+          ...result.project,
+          workspaceId: sourceWorkspaceContext.workspaceId,
+          workspaceVisibility: 'personal' as const,
+        }
+        : result.project;
+      if (
+        targetWorkspaceId !== undefined
+        && sourceWorkspaceContext
+        && targetWorkspaceId !== sourceWorkspaceContext.workspaceId
+      ) {
         try {
           await moveWorkspaceProject({
             projectId: result.project.id,
@@ -3569,27 +3597,23 @@ function AppInner() {
             targetFolderId,
           });
         } catch (error) {
-          await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
-          throw error;
-        }
-      } else if (targetFolderId !== undefined && sourceWorkspaceContext) {
-        try {
-          await moveWorkspaceProject({
-            projectId: result.project.id,
-            visibility: 'personal',
-            workspaceContext: sourceWorkspaceContext,
-            targetWorkspaceId: sourceWorkspaceContext.workspaceId,
-            targetFolderId,
-          });
-        } catch (error) {
-          await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          if (workspaceProjectMoveErrorCode(error) === 'UPSTREAM_UNAVAILABLE') {
+            rememberLocalProject(result.project.id);
+            setProjects((curr) => [
+              retainedProject,
+              ...curr.filter((p) => p.id !== retainedProject.id),
+            ]);
+            window.dispatchEvent(new CustomEvent('personal:folders-updated'));
+          } else {
+            await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          }
           throw error;
         }
       }
       rememberLocalProject(result.project.id);
       setProjects((curr) => [
-        result.project,
-        ...curr.filter((p) => p.id !== result.project.id),
+        retainedProject,
+        ...curr.filter((p) => p.id !== retainedProject.id),
       ]);
       recordRecentlyOpenedProject(result.project);
       if (targetWorkspaceId !== undefined) {
@@ -3637,12 +3661,36 @@ function AppInner() {
       ) {
         throw new Error('Workspace context is required to copy a project into a folder');
       }
+      const sameWorkspaceTeamCopy = targetWorkspaceId !== undefined
+        && sourceWorkspaceContext?.workspaceId === targetWorkspaceId;
+      const sameWorkspacePersonalCopy = targetWorkspaceId === undefined
+        && targetFolderId !== undefined
+        && sourceWorkspaceContext !== null;
       const result = await duplicateProject(
         sourceProjectId,
-        name ? { name } : {},
+        {
+          ...(name ? { name } : {}),
+          ...(sameWorkspaceTeamCopy
+            ? { visibility: 'team' as const, targetFolderId }
+            : sameWorkspacePersonalCopy
+              ? { visibility: 'personal' as const, targetFolderId }
+              : {}),
+        },
         sourceWorkspaceContext,
       );
-      if (targetWorkspaceId !== undefined && sourceWorkspaceContext) {
+      const retainedProject = targetWorkspaceId && sourceWorkspaceContext
+        && targetWorkspaceId !== sourceWorkspaceContext.workspaceId
+        ? {
+          ...result.project,
+          workspaceId: sourceWorkspaceContext.workspaceId,
+          workspaceVisibility: 'personal' as const,
+        }
+        : result.project;
+      if (
+        targetWorkspaceId !== undefined
+        && sourceWorkspaceContext
+        && targetWorkspaceId !== sourceWorkspaceContext.workspaceId
+      ) {
         try {
           await moveWorkspaceProject({
             projectId: result.project.id,
@@ -3652,27 +3700,23 @@ function AppInner() {
             targetFolderId,
           });
         } catch (error) {
-          await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
-          throw error;
-        }
-      } else if (targetFolderId !== undefined && sourceWorkspaceContext) {
-        try {
-          await moveWorkspaceProject({
-            projectId: result.project.id,
-            visibility: 'personal',
-            workspaceContext: sourceWorkspaceContext,
-            targetWorkspaceId: sourceWorkspaceContext.workspaceId,
-            targetFolderId,
-          });
-        } catch (error) {
-          await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          if (workspaceProjectMoveErrorCode(error) === 'UPSTREAM_UNAVAILABLE') {
+            rememberLocalProject(result.project.id);
+            setProjects((curr) => [
+              retainedProject,
+              ...curr.filter((p) => p.id !== retainedProject.id),
+            ]);
+            window.dispatchEvent(new CustomEvent('personal:folders-updated'));
+          } else {
+            await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
+          }
           throw error;
         }
       }
       rememberLocalProject(result.project.id);
       setProjects((curr) => [
-        result.project,
-        ...curr.filter((p) => p.id !== result.project.id),
+        retainedProject,
+        ...curr.filter((p) => p.id !== retainedProject.id),
       ]);
       if (targetWorkspaceId !== undefined) {
         notifyTeamProjectsChanged({ kind: 'catalog', projectId: result.project.id });
@@ -5958,7 +6002,7 @@ if (fetchedProject) {
           identityScopeKey={workspaceTabsIdentityScopeKey}
           loadProjectName={daemonLive ? loadWorkspaceTabProjectName : undefined}
           onActivateProjectTab={restoreProjectTab}
-          onCloseProjectTab={clearTaskTabLayout}
+          onCloseProjectTab={clearTaskTabState}
         />
         {/* Avatar + credits keep their home-view spot (the fixed top-right
             corner over the tabs chrome) while a project or tool tab is open. EntryShell
@@ -6000,7 +6044,9 @@ if (fetchedProject) {
         ) : null}
         <div className="workspace-shell__body">
           {entrySurface}
-          {appMain}
+          <TaskActivityExpansionContext.Provider value={taskActivityExpansion}>
+            {appMain}
+          </TaskActivityExpansionContext.Provider>
           <HiMindWorkspaceFrame
             key={workspaceTabsIdentityScopeKey ?? 'pending'}
             route={route}

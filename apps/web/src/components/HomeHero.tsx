@@ -38,6 +38,7 @@ import type {
 } from '@open-design/contracts';
 import type { SkillSummary } from '../types';
 import { Icon, type IconName } from './Icon';
+import { AttachmentImagePreview } from './AttachmentImagePreview';
 import { Spinner } from './Loading';
 import { useAnalytics } from '../analytics/provider';
 import {
@@ -1193,15 +1194,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     if (previewHomeFileKey && !previewHomeFile) setPreviewHomeFileKey(null);
   }, [previewHomeFileKey, previewHomeFile]);
 
-  useEffect(() => {
-    if (!previewHomeFileKey) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') setPreviewHomeFileKey(null);
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [previewHomeFileKey]);
-
   // Shared by the imperative pulseSend() handle (plugin Use / preset picks
   // routed through HomeView) and the component-internal static
   // prompt-example path — every "composer just got seeded" flow shows the
@@ -2232,34 +2224,9 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
           {error}
         </div>
       ) : null}
-      {previewHomeFile && previewHomeFileUrl ? createPortal(
-        <div data-dialog-backdrop=""
-          className="staged-preview-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-label={previewHomeFile.name}
-        >
-          <div data-dialog-surface="workspace" className="staged-preview-card">
-            <div data-dialog-part="header" className="staged-preview-head">
-              <span data-dialog-part="title" title={previewHomeFile.name}>
-                {previewHomeFile.name}
-              </span>
-              <button
-                data-dialog-part="close"
-                type="button"
-                className="icon-only od-tooltip"
-                onClick={() => setPreviewHomeFileKey(null)}
-                aria-label={t('common.close')}
-                title={t('common.close')}
-                data-tooltip={t('common.close')}
-              >
-                <Icon name="close" size={14} />
-              </button>
-            </div>
-            <img src={previewHomeFileUrl} alt={previewHomeFile.name} />
-          </div>
-        </div>,
-        document.body,
+      {previewHomeFile && previewHomeFileUrl ? (
+        <AttachmentImagePreview key={previewHomeFileUrl} src={previewHomeFileUrl} name={previewHomeFile.name}
+          onClose={() => setPreviewHomeFileKey(null)} />
       ) : null}
     </section>
   );

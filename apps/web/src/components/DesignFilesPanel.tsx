@@ -146,6 +146,16 @@ const SECTION_ORDER: FileCategory[] = [
 
 const STYLESHEET_EXTENSIONS = new Set(['css', 'scss', 'sass', 'less']);
 const HTML_THUMBNAIL_INLINE_MAX_BYTES = 512 * 1024;
+const PAGE_CARD_NAME_LIMIT = 32;
+const pageCardNameSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+function truncatePageCardName(name: string): string {
+  if (name.length <= PAGE_CARD_NAME_LIMIT) return name;
+  const characters = Array.from(pageCardNameSegmenter.segment(name), ({ segment }) => segment);
+  return characters.length > PAGE_CARD_NAME_LIMIT
+    ? `${characters.slice(0, PAGE_CARD_NAME_LIMIT - 1).join('')}…`
+    : name;
+}
 
 // Incremental grid rendering: the page-card grid and the image masonry start
 // with this many entries and reveal the next batch when the invisible
@@ -1012,7 +1022,9 @@ export function DesignFilesPanel({
     const renameState = renaming?.name === f.name ? renaming : null;
     const { directory, baseName } = designFileNameParts(f.name);
     const displayName = currentDir ? baseName : `${directory}${baseName}`;
+    const cardName = truncatePageCardName(displayName);
     const openLabel = `${t('designFiles.previewOpen')} ${f.name}`;
+    const menuOpen = menuPos?.name === f.name;
     return (
       <div
         key={f.name}
@@ -1056,13 +1068,14 @@ export function DesignFilesPanel({
             filesRefreshKey={filesRefreshKey}
           />
         </button>
-        <div className="df-card-meta">
-          <div className="df-card-meta-text">
+        <div className="df-page-card-meta">
+          <div className="df-card-title-row">
             {renameState ? renderRenameInput(renameState) : (
               <button
                 type="button"
                 className={`df-card-name-btn ${viewerOnly ? '' : 'is-renamable'}`}
                 title={viewerOnly ? openLabel : t('common.rename')}
+                aria-label={displayName}
                 onClick={(e) => {
                   e.stopPropagation();
                   // Read-only viewers have no rename entry point, so the name
@@ -1074,39 +1087,30 @@ export function DesignFilesPanel({
                   startRename(f.name);
                 }}
               >
-                <span className="df-card-name" title={currentDir ? f.name.slice(currentDir.length + 1) : f.name}>{displayName}</span>
+                <span className="df-card-name" title={currentDir ? f.name.slice(currentDir.length + 1) : f.name}>{cardName}</span>
               </button>
             )}
-            <span className="df-card-sub">
-              {categoryLabel(category, t)} · {relativeTime(f.mtime, t)}
-            </span>
+            {viewerOnly ? null : (
+              <div className={`df-card-menu-trigger ${toolbarStyles.toolbar} ${toolbarStyles.inlineActions}`}>
+                <button
+                  type="button"
+                  data-testid={`design-file-menu-${f.name}`}
+                  className={`df-row-menu viewer-action viewer-action-icon${menuOpen ? ' active' : ''}`}
+                  aria-label={t('designFiles.rowMenu')}
+                  aria-expanded={menuOpen}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openMenuFor(f.name, e.currentTarget);
+                  }}
+                >
+                  <Icon name="more-circle" size={16} />
+                </button>
+              </div>
+            )}
           </div>
-          {viewerOnly ? (
-            // Read-only viewer: the ⋯ menu is a mutation entry point, so keep
-            // an inert placeholder that preserves the meta-strip layout.
-            <span className="df-row-menu df-row-menu-placeholder" aria-hidden />
-          ) : (
-            <span
-              data-testid={`design-file-menu-${f.name}`}
-              className="df-row-menu"
-              role="button"
-              tabIndex={0}
-              aria-label={t('designFiles.rowMenu')}
-              onClick={(e) => {
-                e.stopPropagation();
-                openMenuFor(f.name, e.target as HTMLElement);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  openMenuFor(f.name, e.currentTarget as HTMLElement);
-                }
-              }}
-            >
-              ⋯
-            </span>
-          )}
+          <span className="df-card-sub">
+            {categoryLabel(category, t)} · {relativeTime(f.mtime, t)}
+          </span>
         </div>
       </div>
     );
