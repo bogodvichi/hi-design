@@ -7467,11 +7467,12 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   const resolveProjectContext = async (task: { id: string }): Promise<TaskContextProject | undefined> => {
     try {
       const latest = getProject(db, task.id);
-      if (!latest || !hasGitWorktreeMetadata(latest.metadata)) return undefined;
+      if (!latest) return undefined;
       const cachedDetection = completeVueArtifactDetectionFromMetadata(latest.metadata);
-     if (cachedDetection) {
-       return taskContextProjectFromDetection(cachedDetection);
-     }
+      if (cachedDetection) {
+        return taskContextProjectFromDetection(cachedDetection);
+      }
+      if (!hasGitWorktreeMetadata(latest.metadata)) return undefined;
       return {
         framework: null,
         isVue: null,
