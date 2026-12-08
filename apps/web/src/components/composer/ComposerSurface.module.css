@@ -1,7 +1,7 @@
 /* Codex desktop 26.1111.71025: ComposerLayout surface and elevation-composer.
    Shared by Home and task chat; layout and corner radii remain host-owned. */
 .input {
-  --composer-surface-background: light-dark(#fff, #181818);
+  --composer-surface-background: #fff;
   --composer-surface-shadow:
     0 0 0 1px #0000000a,
     0 2px 8px 0 #0000000a,
@@ -26,11 +26,13 @@
 }
 
 :global([data-theme='dark']) .input {
+  --composer-surface-background: #181818;
   --composer-surface-shadow: inset 0 0 1px 0 #fff3;
 }
 
 @media (prefers-color-scheme: dark) {
   :global(html:not([data-theme])) .input {
+    --composer-surface-background: #181818;
     --composer-surface-shadow: inset 0 0 1px 0 #fff3;
   }
 }

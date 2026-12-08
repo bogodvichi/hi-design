@@ -44,14 +44,25 @@ describe('home hero composer visual contract', () => {
     );
     const outerCard = cssDeclarations('.home-hero__composer-card');
     const focusedOuterCard = cssDeclarations('.home-hero__composer-card:focus-within');
-    const innerCard = cssDeclarations(".input[data-composer-surface-part='input']", composerSurfaceCss);
+
 
     expect(ruleValue(page, 'background')).toBe('#e6e6e6');
     expect(ruleValue(outerCard, 'background')).toBe('#f5f5f5');
     expect(ruleValue(focusedOuterCard, 'background')).toBe('#f5f5f5');
+  });
+
+  it('uses explicit shared composer colors for light and dark themes', () => {
+    const innerCard = cssDeclarations(".input[data-composer-surface-part='input']", composerSurfaceCss);
     expect(ruleValue(innerCard, 'background')).toBe('var(--composer-surface-background)');
     expect(ruleValue(cssDeclarations('.input', composerSurfaceCss), '--composer-surface-background'))
-      .toBe('light-dark(#fff, #181818)');
+      .toBe('#fff');
+    const explicitDark = cssDeclarations(":global([data-theme='dark']) .input", composerSurfaceCss);
+    const systemDark = cssDeclarations(
+      ':global(html:not([data-theme])) .input',
+      composerSurfaceCss.split('@media (prefers-color-scheme: dark) {')[1] ?? '',
+    );
+    expect(ruleValue(explicitDark, '--composer-surface-background')).toBe('#181818');
+    expect(ruleValue(systemDark, '--composer-surface-background')).toBe('#181818');
   });
 
   it('uses the shared borderless elevation while resting and editing', () => {
