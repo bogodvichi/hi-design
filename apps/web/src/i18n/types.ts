@@ -4733,6 +4733,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.zoomOut': string;
   'fileViewer.zoomIn': string;
   'fileViewer.resetZoom': string;
+  'fileViewer.zoomFitWindow': string;
+  'fileViewer.imageLabel': string;
   'fileViewer.viewportAria': string;
   'fileViewer.viewportDesktop': string;
   'fileViewer.viewportDesktopTitle': string;

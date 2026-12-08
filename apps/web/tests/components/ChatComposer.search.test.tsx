@@ -622,33 +622,29 @@ describe('ChatComposer /search command', () => {
 
     fireEvent.click(previewTrigger);
 
-    const dialog = screen.getByRole('dialog', { name: longName });
-    expect(dialog).toBeTruthy();
-    expect(dialog.classList.contains('staged-preview-modal')).toBe(true);
-    expect(dialog.querySelector('.staged-preview-card')).toBeTruthy();
-    expect(dialog.querySelector('.staged-preview-head')).toBeTruthy();
+    const viewer = screen.getByRole('region', { name: longName });
+    expect(viewer.hasAttribute('data-image-viewer')).toBe(true);
+    expect(screen.queryByRole('dialog', { name: longName })).toBeNull();
     const previewImage = screen.getByRole('img', { name: longName }) as HTMLImageElement;
     expect(previewImage.src).toContain(`/api/projects/project-1/raw/uploads/${longName}`);
-    expect(dialog.querySelector('.staged-preview-card > img')).toBe(previewImage);
+    expect(viewer.contains(previewImage)).toBe(true);
+    expect(previewImage.hasAttribute('data-fit')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Zoom (100%)' })).toBeTruthy();
+    expect(viewer.querySelector('[data-preview-header]')).toBeNull();
+    expect(viewer.querySelectorAll('[data-preview-overlay-button]')).toHaveLength(2);
+    expect(screen.getByText('Image').getAttribute('data-tooltip')).toBe(longName);
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    expect(screen.queryByRole('dialog', { name: longName })).toBeNull();
+    expect(screen.queryByRole('region', { name: longName })).toBeNull();
   });
 
-  it('keeps staged image preview modal styling available', () => {
+  it('keeps staged image preview trigger styling available', () => {
     const css = readExpandedIndexCss();
 
-    expect(css).toContain('.staged-preview-modal');
-    expect(css).toContain('position: fixed;');
     expect(css).toContain('.staged-preview-trigger');
     expect(css).toContain('display: inline-flex;');
     expect(css).toContain('flex: 1 1 auto;');
     expect(css).toContain('.staged-preview-trigger .staged-name');
-    expect(css).toContain('.staged-preview-card');
-    expect(css).toContain('max-height: calc(100vh - 48px);');
-    expect(css).toContain('.staged-preview-head');
-    expect(css).toContain('.staged-preview-card > img');
-    expect(css).toContain('object-fit: contain;');
   });
 
   it('expands /search into a first-action research command prompt', async () => {

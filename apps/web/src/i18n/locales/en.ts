@@ -3917,6 +3917,8 @@ export const en: Dict = {
   'fileViewer.zoomOut': 'Zoom out',
   'fileViewer.zoomIn': 'Zoom in',
   'fileViewer.resetZoom': 'Reset zoom',
+  'fileViewer.zoomFitWindow': 'Zoom to fit window',
+  'fileViewer.imageLabel': 'Image',
   'fileViewer.viewportAria': 'Preview viewport',
   'fileViewer.viewportDesktop': 'Desktop',
   'fileViewer.viewportDesktopTitle': 'Full-width desktop preview',

@@ -12,7 +12,6 @@
   .prompt-template-modal-backdrop,
   .prompt-template-lightbox-backdrop,
   .project-ds-picker-fullscreen,
-  .staged-preview-modal,
   .qs-overlay
 ) {
   --modal-window-drag-strip-height: 56px;
@@ -29,7 +28,6 @@
   .prompt-template-modal-backdrop,
   .prompt-template-lightbox-backdrop,
   .project-ds-picker-fullscreen,
-  .staged-preview-modal,
   .qs-overlay
 )::before {
   content: '';

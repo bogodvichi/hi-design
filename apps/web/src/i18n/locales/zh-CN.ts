@@ -4010,6 +4010,8 @@ export const zhCN: Dict = {
   "fileViewer.zoomOut": "缩小",
   "fileViewer.zoomIn": "放大",
   "fileViewer.resetZoom": "重置缩放",
+  "fileViewer.zoomFitWindow": "缩放至适合窗口",
+  "fileViewer.imageLabel": "图像",
   "fileViewer.viewportAria": "预览视口",
   "fileViewer.viewportDesktop": "桌面端",
   "fileViewer.viewportDesktopTitle": "全宽桌面预览",

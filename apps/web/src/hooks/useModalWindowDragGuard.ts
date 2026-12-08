@@ -14,7 +14,6 @@ export const MODAL_WINDOW_DRAG_BACKDROP_SELECTOR = [
   '.prompt-template-lightbox-backdrop',
   '.home-hero-confirm__backdrop',
   '.project-ds-picker-fullscreen',
-  '.staged-preview-modal',
   '.qs-overlay',
 ].join(',');
 
