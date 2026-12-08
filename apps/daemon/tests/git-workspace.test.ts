@@ -372,6 +372,32 @@ describe('prepareProjectGitWorktree', () => {
     expect(await git(['rev-parse', 'HEAD'], contextPath)).toBe(nextCommit);
   });
 
+  it('checks out a shared context under a data directory long enough to overflow GIT_DIR', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const targetLength = Math.max(root.length + 2, 78);
+    const dataDir = path.join(root, 'd'.repeat(targetLength - root.length - 1));
+    await mkdir(dataDir, { recursive: true });
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/long-path');
+    const worktreeAdds: string[][] = [];
+    beforeGitCommand = async (args) => {
+      if (args?.[0] === 'worktree' && args[1] === 'add') worktreeAdds.push([...args]);
+    };
+
+    const contextPath = await getSharedProjectGitContextCheckout({
+      repositoryUrl: remoteDir,
+      branch: 'feature/long-path',
+      dataDir,
+    });
+
+    expect(contextPath.length).toBeGreaterThan(220);
+    expect(worktreeAdds.some((args) => args.includes('--no-checkout')
+      && args.at(-2) === contextPath)).toBe(true);
+    expect(await currentBranch(contextPath)).toBe('HEAD');
+    expect((await readFile(path.join(contextPath, 'README.md'), 'utf8')).trim())
+      .toBe('feature/long-path');
+  });
+
   it('serializes concurrent preparation for the same workspace', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');

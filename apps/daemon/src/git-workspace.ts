@@ -920,8 +920,11 @@ async function ensureSharedProjectGitContextCheckout(input: {
     // A stale rebuild removes the checkout directory, but its worktree
     // registration stays behind; prune it before re-adding the same path.
     await runGit(['worktree', 'prune'], cachePath);
+    // Skip the implicit checkout: `git worktree add` runs it in a child
+    // process with GIT_DIR pointing at `<contextPath>/.git`, and Git for
+    // Windows rejects an explicit GIT_DIR longer than 220 characters.
     await runGit(
-      ['worktree', 'add', '--detach', contextPath, revision],
+      ['worktree', 'add', '--detach', '--no-checkout', contextPath, revision],
       cachePath,
       GIT_CLONE_TIMEOUT_MS,
     );
@@ -929,6 +932,7 @@ async function ensureSharedProjectGitContextCheckout(input: {
       ['config', '--worktree', 'core.bare', 'false'],
       contextPath,
     );
+    await runGit(['checkout', '--detach'], contextPath);
     await runGit(
       ['config', '--worktree', 'od.repositoryUrl', repositoryUrl],
       contextPath,
