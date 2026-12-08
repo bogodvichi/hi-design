@@ -173,15 +173,16 @@ async function resolveReference(db: Knex, workspaceId: string, itemId: string) {
   return { ...result, task: task!, sourceId: item.sourceId, manifest: head.manifest_digest };
 }
 
-async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, keyFor?: (path: string) => string, files: Entry[] = [], preparedHtml?: Entry) {
+async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, keyFor?: (path: string) => string, files: Entry[] = [], preparedHtml?: Entry, documentPath = file.path) {
   const info = describeFile(file.path);
   const filename = posix.basename(file.path);
   const extension = posix.extname(filename).toLowerCase();
+  const isDistPage = /(?:^|\/)dist\//.test(file.path);
   ctx.set('X-Content-Type-Options', 'nosniff');
   if (keyFor && info.preview === 'html') {
     // Standalone bundles embed modules as data URLs. Vue's runtime compiler
     // also needs evaluation, which remains confined to the opaque sandbox.
-    const embeddedRuntime = preparedHtml ? " data: blob: 'unsafe-eval'" : '';
+    const embeddedRuntime = preparedHtml || isDistPage ? " data: blob: 'unsafe-eval'" : '';
     ctx.set('Content-Security-Policy',
       `sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline' https:${embeddedRuntime}; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' https: data:; frame-src 'self'; base-uri 'none'; form-action 'none'`);
   } else {
@@ -210,8 +211,8 @@ async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, k
       ctx.body = '<!doctype html><meta charset="utf-8"><p>此成果物的运行依赖尚未随预览发布，请联系会话创建者重新同步。</p>';
       return;
     }
-    const content = preparedHtml ? source : rewriteOverviewShareAssets(source, file.path, rewritable, files, keyFor);
-    ctx.body = primary && rewritable === 'html' ? injectOverviewReviewBridge(content) : content;
+    const content = preparedHtml ? source : rewriteOverviewShareAssets(source, file.path, rewritable, files, keyFor, documentPath);
+    ctx.body = primary && rewritable === 'html' ? injectOverviewReviewBridge(content, isDistPage) : content;
     return;
   }
   // The authenticated shell reads HTML as source and mounts it in an opaque iframe.
@@ -278,7 +279,7 @@ export function serveWorkspaceOverviewShareFile(ctx: Context, db: Knex) {
       || !validOverviewAssetKey(ctx.query.asset_key, keyFor(asset))))) fail(404, 'NOT_FOUND');
     ctx.set('Access-Control-Allow-Origin', '*');
     await serveReferenceFile(ctx, file, primary, keyFor, reference.files,
-      primary && describeFile(file.path).preview === 'html' ? reference.preparedHtml : undefined);
+      primary && describeFile(file.path).preview === 'html' ? reference.preparedHtml : undefined, reference.file.path);
   }, ctx);
 }
 

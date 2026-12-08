@@ -300,7 +300,7 @@ describe('project task-context Vue classification', () => {
     expect(inspect).not.toHaveBeenCalled();
   });
 
-  it('does not classify or inspect non-Git tasks', async () => {
+  it('returns cached classifications for non-Git tasks without inspection', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-context-vue-local-'));
     roots.push(root);
     const projectsDir = path.join(root, 'projects');
@@ -308,6 +308,85 @@ describe('project task-context Vue classification', () => {
     const project = {
       id,
       name: 'Local context project',
+      metadata: {
+        kind: 'prototype',
+        framework: 'other',
+        vueArtifactCheck: {
+          status: 'not-applicable',
+          checkedAt: 1,
+          source: 'daemon',
+        },
+      },
+    };
+    const prepare = vi.fn();
+    const inspect = vi.fn();
+    const app = express();
+    app.use(express.json());
+    registerProjectFileRoutes(app, {
+      db: {},
+      http: {
+        sendApiError: (res: express.Response, status: number, code: string, message: string) =>
+          res.status(status).json({ error: { code, message } }),
+      },
+      paths: {
+        PROJECTS_DIR: projectsDir,
+        RUNTIME_DATA_DIR: root,
+        DESIGN_SYSTEMS_DIR: '',
+        USER_DESIGN_SYSTEMS_DIR: '',
+      },
+      uploads: {},
+      node: {},
+      projectStore: {
+        getProject: () => project,
+        getWorkspaceProject: () => null,
+        getWorkspaceProjectByProjectId: () => null,
+        updateProject: vi.fn(),
+      },
+      projectFiles: {
+        ...projectFiles,
+        useTaskContext: async (): Promise<TaskContextResponse> => ({
+          operation: 'acquire',
+          context: { id: 'context-binding', source },
+        }),
+      },
+      documents: {},
+      artifacts: {},
+      projectPreviewScopes: {},
+      collabSync: {},
+      authorizeProjectRequest: async () => true,
+      prepareProjectGitWorktree: prepare,
+      inspectProjectVueArtifacts: inspect,
+    } as unknown as Parameters<typeof registerProjectFileRoutes>[1]);
+    const { server, url } = await listen(app);
+    servers.push(server);
+
+    const response = await fetch(`${url}/api/projects/${id}/context`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ operation: 'acquire', source }),
+    });
+
+    expect(response.status, await response.clone().text()).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      operation: 'acquire',
+      project: {
+        framework: 'other',
+        isVue: false,
+        status: 'not-applicable',
+      },
+    });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(inspect).not.toHaveBeenCalled();
+  });
+
+  it('does not inspect non-Git tasks without a cached classification', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-context-vue-local-unclassified-'));
+    roots.push(root);
+    const projectsDir = path.join(root, 'projects');
+    const id = 'local-context-unclassified-project';
+    const project = {
+      id,
+      name: 'Local context unclassified project',
       metadata: { kind: 'prototype' },
     };
     const prepare = vi.fn();

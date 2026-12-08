@@ -48,12 +48,24 @@ test('overview and its public link resolve the latest directory and references, 
     };
     const html = await digest('<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><script type="module" src="../app.js"></script><p>Release page</p>');
     const css = await digest('p { color: red; }');
-    const app = await digest("import { title } from './art.js'; document.body.textContent = title;");
+    const app = await digest("import { title } from './art.js'; import './scripts/hui-data.js'; document.body.textContent = title;");
     const artSource = "export const title = 'Module loaded';";
     const art = await digest(artSource);
+    const imagePath = 'pages/hui-media/icon.svg';
+    const imageSource = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>';
+    const image = await digest(imageSource);
+    const builtHtml = await digest('<link rel="stylesheet" href="/assets/main.css"><script type="module" src="/assets/main.js"></script><div id="app"></div>');
+    const builtJsSource = 'document.querySelector("#app").textContent = localStorage.getItem("value") ?? new Function("return 42")();';
+    const builtJs = await digest(builtJsSource);
+    const builtCss = await digest('#app { color: rgb(12, 34, 56); }');
+    const huiData = await digest(`export const assets = [
+      {"src":"hui-media/icon.svg"}, {src:'hui-media/missing.svg'}, {src:'https://example.test/icon.svg'},
+      {label:'hui-media/icon.svg'},
+    ];`);
     const v1 = await digest(JSON.stringify({ entries: [
       file('pages/index.html', html), file('pages/style.css', css), file('private.txt', css),
-      file('app.js', app), file('art.js', art),
+      file('app.js', app), file('art.js', art), file('scripts/hui-data.js', huiData), file(imagePath, image),
+      file('dist/index.html', builtHtml), file('dist/assets/main.js', builtJs), file('dist/assets/main.css', builtCss),
     ] }));
     const edited = await digest('<link href="style.css" rel="stylesheet"><p>New version</p>');
     const prepared = await digest('<script type="module" src="data:text/javascript,export{}"></script><p>New version prepared</p>');
@@ -160,10 +172,12 @@ test('overview and its public link resolve the latest directory and references, 
     assert.deepEqual(download.ctx.body, cover);
     const list = await call('GET', '/sources/:taskId', { taskId: 'task' });
     const selection = list.body.sources.find((entry: any) => entry.path === 'pages/index.html');
+    const buildSelection = list.body.sources.find((entry: any) => entry.path === 'dist/index.html');
     const notesList = await call('GET', '/sources/:taskId', { taskId: 'notes-task' });
     const body = { revision: 0, requestId: randomUUID(), folderSequence: 1, items: [
       folder('folder', 'Folder 1'), { id: 'ref', kind: 'reference', name: 'Release', parentId: 'folder', sourceId: selection.id, linkedAt: 0 },
       { id: 'notes-ref', kind: 'reference', name: 'Notes', parentId: null, sourceId: notesList.body.sources[0].id, linkedAt: 0 },
+      { id: 'build-ref', kind: 'reference', name: 'Built page', parentId: null, sourceId: buildSelection.id, linkedAt: 0 },
     ] };
     const saved = await call('PUT', '', {}, body);
     assert.equal(saved.body.revision, 1);
@@ -186,6 +200,7 @@ test('overview and its public link resolve the latest directory and references, 
     assert.match(shared.body, /Folder 1/);
     assert.match(shared.body, /references\/ref\/content\/pages\/index\.html/);
     assert.match(shared.body, /references\/notes-ref\/content\/notes\.txt/);
+    assert.match(shared.body, /references\/build-ref\/content\/dist\/index\.html/);
     assert.equal(shared.headers.get('Cache-Control'), 'no-store');
     const sharedNotes = await shareRequest('overviewFile', { itemId: 'notes-ref', asset: 'notes.txt' });
     assert.equal(sharedNotes.body, 'Notes from another task');
@@ -194,6 +209,18 @@ test('overview and its public link resolve the latest directory and references, 
     assert.match(preview.body, /overview-review-measure/);
     assert.match(preview.body, /https:\/\/runtime\.example\.test\/home\.js/);
     assert.match(preview.headers.get('Content-Security-Policy'), /^sandbox allow-scripts;.*script-src [^;]*https:/);
+    const builtPreview = await shareRequest('overviewFile', { itemId: 'build-ref', asset: 'dist/index.html' });
+    const builtAssetKey = /src="\.\.\/dist\/assets\/main\.js\?asset_key=([\w-]+)"/.exec(builtPreview.body)?.[1];
+    assert.ok(builtAssetKey, 'the share URL must load the script from the published dist directory');
+    const builtCssKey = /href="\.\.\/dist\/assets\/main\.css\?asset_key=([\w-]+)"/.exec(builtPreview.body)?.[1];
+    assert.ok(builtCssKey);
+    assert.match(builtPreview.headers.get('Content-Security-Policy'), /^sandbox allow-scripts;.*script-src [^;]*'unsafe-eval'/);
+    assert.match(builtPreview.body, /data-od-sandbox-shim/);
+    const builtScript = await shareRequest('overviewFile', { itemId: 'build-ref', asset: 'dist/assets/main.js' }, { asset_key: builtAssetKey });
+    assert.equal(builtScript.status, 200);
+    assert.equal(builtScript.body, builtJsSource);
+    const builtStyle = await shareRequest('overviewFile', { itemId: 'build-ref', asset: 'dist/assets/main.css' }, { asset_key: builtCssKey });
+    assert.equal(builtStyle.body, '#app { color: rgb(12, 34, 56); }');
     const reviewDb = db as unknown as Knex;
     assert.deepEqual(await resolveWorkspaceOverviewReview(reviewDb, share, 'ref'),
       { projectId: 'task', filePath: 'pages/index.html', ownerMemberId: 'admin' });
@@ -211,6 +238,22 @@ test('overview and its public link resolve the latest directory and references, 
     const artKey = artImport.exec(sharedApp.body)![1];
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'art.js' })).status, 404);
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'art.js' }, { asset_key: artKey })).body, artSource);
+    const dataKey = /\.\/scripts\/hui-data\.js\?asset_key=([\w-]+)/.exec(sharedApp.body)?.[1];
+    assert.ok(dataKey);
+    const sharedData = await shareRequest('overviewFile', { itemId: 'ref', asset: 'scripts/hui-data.js' }, { asset_key: dataKey });
+    const imageKey = /"src":".*?hui-media\/icon\.svg\?asset_key=([\w-]+)"/.exec(sharedData.body)?.[1];
+    assert.ok(imageKey, 'the image URL assigned by the data module must authorize the published image');
+    assert.match(sharedData.body, /"src":"\.\.\/pages\/hui-media\/icon\.svg\?asset_key=/);
+    assert.match(sharedData.body, /src:'hui-media\/missing\.svg'/);
+    assert.match(sharedData.body, /src:'https:\/\/example\.test\/icon\.svg'/);
+    assert.match(sharedData.body, /label:'hui-media\/icon\.svg'/);
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: imagePath })).status, 404);
+    const sharedImage = await shareRequest('overviewFile', { itemId: 'ref', asset: imagePath }, { asset_key: imageKey });
+    assert.equal(sharedImage.status, 200);
+    assert.equal(sharedImage.type, '.svg');
+    const imageChunks: Buffer[] = [];
+    for await (const chunk of sharedImage.body) imageChunks.push(chunk);
+    assert.equal(Buffer.concat(imageChunks).toString(), imageSource);
 
     rows.resource_versions.push({ resource_id: 'resource', version: 2, manifest_digest: v2, created_at: new Date(2000) });
     Object.assign(rows['resource_refs as ref'][0], rows.resource_versions[1]);
@@ -221,7 +264,8 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal(changed.body.sources[0].updatedAt, 2000);
     assert.equal(changed.body.sources[0].publishedVersion, 2);
     const refreshed = await call('PUT', '', {}, { ...body, revision: 1, requestId: randomUUID(),
-      items: changed.body.items.map((item: any) => item.id === 'folder' ? { ...item, name: 'Renamed folder' } : item),
+      items: changed.body.items.filter((item: any) => item.id !== 'build-ref')
+        .map((item: any) => item.id === 'folder' ? { ...item, name: 'Renamed folder' } : item),
     });
     assert.equal(refreshed.body.revision, 2);
     const sharedAgain = await shareRequest('view');

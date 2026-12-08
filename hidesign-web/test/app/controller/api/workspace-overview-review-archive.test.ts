@@ -70,6 +70,30 @@ test('packages the overview tree and transitive dependencies from distinct publi
   assert.deepEqual(snapshot.versions.map((task: { version: number }) => task.version), [3, 4]);
 });
 
+test('packages images assigned to src by runtime data relative to the reviewed HTML', async () => {
+  const { input, content } = fixture();
+  content['a/nested/helper.js'] = `export const previews = [
+    { src: 'hui-media/cover.png?size=2#preview' },
+    { 'src': \`/images/texture.png\` },
+    { title: 'hui-media/unused.png', src: 'video.mp4' },
+  ];`;
+  const digest = 'a/pages/hui-media/cover.png';
+  content[digest] = 'cover';
+  input.tasks[0]!.files.push({ path: 'pages/hui-media/cover.png', digest, size: 5 });
+  const manuscript = await buildOverviewReviewManuscript({ ...input, items: [...input.items] }, '1');
+  const zip = await JSZip.loadAsync(manuscript.bytes);
+  assert.equal(await zip.file('tasks/a/pages/hui-media/cover.png')?.async('string'), 'cover');
+  assert.equal(await zip.file('tasks/a/images/texture.png')?.async('string'), 'texture');
+  const script = await zip.file('tasks/a/nested/helper.js')!.async('string');
+  assert.match(script, /src: "\.\/hui-media\/cover\.png\?size=2#preview"/);
+  assert.match(script, /'src': "\.\.\/images\/texture\.png"/);
+  assert.match(script, /title: 'hui-media\/unused\.png', src: 'video\.mp4'/);
+
+  input.tasks[0]!.files.pop();
+  await assert.rejects(buildOverviewReviewArchive({ ...input, items: [...input.items] }),
+    /缺少评审文件：a\/pages\/hui-media\/cover\.png/);
+});
+
 test('a removed HTML reference is absent from the next overview manuscript and its navigation', async () => {
   const { content, input } = fixture();
   content['a/pages/main.html'] = '<p>Remaining page</p>';
