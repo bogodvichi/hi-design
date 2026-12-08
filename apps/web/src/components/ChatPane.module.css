@@ -40,18 +40,22 @@
   overflow-wrap: break-word;
 }
 
-/* Center the transcript and composer within the same outer width. */
+/* Center the transcript, pinned todo, and composer within the same outer width. */
 .centered {
   --chat-centered-content-width: 740px;
 }
 
 /* The same class follows the composer into its body portal. */
 .centered :global(.chat-log),
+.centered :global(.chat-pinned-todo),
 .centered :global(.composer) {
   box-sizing: border-box;
   width: 100%;
   max-width: calc(var(--chat-centered-content-width) + 2 * var(--project-composer-inset, 8px));
   margin-inline: auto;
+}
+.centered :global(.chat-pinned-todo) {
+  padding-inline: calc(var(--project-composer-inset) + var(--project-composer-shell-inset));
 }
 .developmentRequest {
   width: 100%;
