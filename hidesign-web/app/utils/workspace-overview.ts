@@ -22,7 +22,7 @@ import {
 import { validWorkspaceLibraryName, workspaceLibraryNameKey } from '../../../packages/contracts/src/api/workspace-library.ts';
 import type { LibraryActor } from './workspace-library.ts';
 import { WorkspaceTaskFileUnavailableError, workspaceTaskFileCatalog, type Entry, type TaskRow, type WorkspaceTaskFileBinding as Binding } from './workspace-task-files.ts';
-import { injectOverviewReviewBridge, overviewAssetKey, overviewPreviewData, rewriteOverviewShareAssets, validOverviewAssetKey } from './workspace-overview-share.ts';
+import { injectOverviewReviewBridge, overviewAssetKey, overviewPreviewData, overviewShareHasExecutableScripts, rewriteOverviewShareAssets, validOverviewAssetKey } from './workspace-overview-share.ts';
 import { ReviewArchiveError, type ReviewArchiveReference } from './workspace-overview-review-archive.ts';
 import { buildOverviewReviewManuscript } from './workspace-overview-review-manuscript.ts';
 
@@ -177,17 +177,8 @@ async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, k
   const info = describeFile(file.path);
   const filename = posix.basename(file.path);
   const extension = posix.extname(filename).toLowerCase();
-  const isDistPage = /(?:^|\/)dist\//.test(file.path);
   ctx.set('X-Content-Type-Options', 'nosniff');
-  if (keyFor && info.preview === 'html') {
-    // Standalone bundles embed modules as data URLs. Vue's runtime compiler
-    // also needs evaluation, which remains confined to the opaque sandbox.
-    const embeddedRuntime = preparedHtml || isDistPage ? " data: blob: 'unsafe-eval'" : '';
-    ctx.set('Content-Security-Policy',
-      `sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline' https:${embeddedRuntime}; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' https: data:; frame-src 'self'; base-uri 'none'; form-action 'none'`);
-  } else {
-    ctx.set('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'none'");
-  }
+  ctx.set('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'none'");
   if (info.preview === 'text' && primary) {
     if (file.size > 5 * 1024 * 1024) fail(413, 'PREVIEW_TOO_LARGE');
     const bytes = await blobs.readBlob(file.digest);
@@ -207,12 +198,19 @@ async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, k
     const bytes = await blobs.readBlob(preparedHtml?.digest ?? file.digest);
     ctx.type = { html: 'text/html', css: 'text/css', js: 'text/javascript' }[rewritable];
     const source = bytes.toString('utf8');
+    const allowRuntime = rewritable === 'html' && (Boolean(preparedHtml) || overviewShareHasExecutableScripts(source));
+    if (rewritable === 'html') {
+      // Executable previews may compile templates or embed modules in the opaque sandbox.
+      const embeddedRuntime = allowRuntime ? " data: blob: 'unsafe-eval'" : '';
+      ctx.set('Content-Security-Policy',
+        `sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline' https:${embeddedRuntime}; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' https: data:; frame-src 'self'; base-uri 'none'; form-action 'none'`);
+    }
     if (primary && rewritable === 'html' && !preparedHtml && source.includes('.od-resources/')) {
       ctx.body = '<!doctype html><meta charset="utf-8"><p>此成果物的运行依赖尚未随预览发布，请联系会话创建者重新同步。</p>';
       return;
     }
     const content = preparedHtml ? source : rewriteOverviewShareAssets(source, file.path, rewritable, files, keyFor, documentPath);
-    ctx.body = primary && rewritable === 'html' ? injectOverviewReviewBridge(content, isDistPage) : content;
+    ctx.body = primary && rewritable === 'html' ? injectOverviewReviewBridge(content, allowRuntime) : content;
     return;
   }
   // The authenticated shell reads HTML as source and mounts it in an opaque iframe.
