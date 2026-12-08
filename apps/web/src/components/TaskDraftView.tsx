@@ -57,7 +57,7 @@ export function TaskDraftView({ workspaceName, onBack, children }: Props) {
             </div>
             <div className={styles.body}>
               <div className={styles.welcome}>
-                <div className={chatStyles.emptyWelcomeContent}>
+                <div className={chatStyles.emptyWelcomeContent} data-testid="task-draft-welcome">
                   <img className={chatStyles.emptyWelcomeMark} src="/hidesign-task-welcome.svg" width={56} height={56} alt="HiDesign" draggable={false} />
                   <p className={chatStyles.emptyWelcomeText}>
                     {beforeName}<span className={chatStyles.emptyWelcomeProjectName}>{destinationName ?? workspaceName}</span>{afterName}

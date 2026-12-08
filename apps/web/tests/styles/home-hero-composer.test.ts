@@ -62,6 +62,13 @@ describe('home hero composer visual contract', () => {
     expect(homeHeroCss).not.toContain('.home-hero__input-card:focus-within');
   });
 
+  it('clips the shared focus animation at the outer edge of the border', () => {
+    const focusBeam = cssDeclarations('.focusBeam', composerSurfaceCss);
+
+    expect(ruleValue(focusBeam, 'overflow')).toBe('clip');
+    expect(ruleValue(focusBeam, 'overflow-clip-margin')).toBe('border-box');
+  });
+
   it('keeps the shared input frame out of entrance transforms', () => {
     const projectInput = cssDeclarations('.composer-surface--project > .home-hero__input-card');
 
