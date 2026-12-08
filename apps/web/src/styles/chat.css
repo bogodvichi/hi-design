@@ -42,7 +42,7 @@
 .chat-top-notice {
   position: relative;
   z-index: 5;
-  display: flex;
+  display: none;
   align-items: center;
   gap: 8px;
   flex: none;

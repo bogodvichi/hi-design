@@ -9,7 +9,6 @@ export interface TaskFileActionScope {
   projectId: string;
   conversationId: string;
   actorIdentity: string | null;
-  protectedOutputs: boolean;
   isActive(): boolean;
   onApprovalWait?(expiresAt: number | null): void;
 }

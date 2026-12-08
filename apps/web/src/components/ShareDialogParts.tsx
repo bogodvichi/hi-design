@@ -102,7 +102,6 @@ export function ShareLinkPanel({ url, hint, recompileHint, emptyHint, status, er
     <div className={styles.linkSymbol}><RemixIcon name="link" size={24} /></div>
     <p className={styles.linkHeading}>{t('share.linkLabel')}</p>
     <p className={styles.linkHint}>{hint}</p>
-    {recompileHint ? <p className={styles.recompileHint}>{recompileHint}</p> : null}
     {status ? <p className={styles.linkHint} role="status">{t(`share.${status}`)}</p>
       : error ? <p className={styles.error} role="alert">{error}</p>
       : url ? <>
@@ -123,5 +122,6 @@ export function ShareLinkPanel({ url, hint, recompileHint, emptyHint, status, er
           ) : null}
         </div>
       </> : emptyHint ? <p className={styles.linkHint}>{emptyHint}</p> : null}
+    {recompileHint ? <p className={styles.recompileHint}>{recompileHint}</p> : null}
   </div>;
 }

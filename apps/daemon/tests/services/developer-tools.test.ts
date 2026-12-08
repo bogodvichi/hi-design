@@ -201,6 +201,11 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   ]) {
     expect(instructions).toContain('sandbox="allow-scripts allow-downloads"');
   }
+  const recompile = developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' });
+  expect(recompile).toContain('重新编译');
+  expect(recompile).toContain('覆盖');
+  expect(recompile).toContain('物化');
+  expect(recompile).not.toContain('use-build');
   expect(build).toContain('页面已初始化');
   expect(build).toContain('run-logged --json --');
   expect(build).toContain('2>&1');

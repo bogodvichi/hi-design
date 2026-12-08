@@ -43,8 +43,8 @@ it('rejects an existing symlink at either process directory level', async () => 
 
 it('keeps complete command logs while returning bounded tails and the child exit code', async () => {
   const cwd = await fixture();
-  const scope = await allocateTaskCommandLogs(cwd, 'run-1', true);
-  const another = await allocateTaskCommandLogs(cwd, 'run-1', true);
+  const scope = await allocateTaskCommandLogs(cwd, 'run-1');
+  const another = await allocateTaskCommandLogs(cwd, 'run-1');
   await writeFile(path.join(cwd, 'stdout.log'), 'deliverable');
   const result = await runTaskCommandWithLogs({
     command: 'node', cwd, scope,
@@ -61,14 +61,20 @@ it('keeps complete command logs while returning bounded tails and the child exit
   await expect(runTaskCommandWithLogs({ command: 'node', args: ['-v'], cwd, scope })).rejects.toThrow('EEXIST');
 });
 
-it('rejects command logging outside the task and keeps managed command protection', async () => {
+it('rejects command logging outside the task and runs deletions inside it', async () => {
   const cwd = await fixture();
   const outside = await fixture();
-  const scope = await allocateTaskCommandLogs(cwd, 'run-1', true);
+  const scope = await allocateTaskCommandLogs(cwd, 'run-1');
+  const obsolete = path.join(cwd, 'obsolete.txt');
+  await writeFile(obsolete, 'build output');
   await expect(runTaskCommandWithLogs({ command: 'node', args: ['-v'], cwd: outside, scope }))
     .rejects.toThrow('inside the current task');
-  await expect(runTaskCommandWithLogs({ command: 'git', args: ['clean', '-fd'], cwd, scope }))
-    .rejects.toThrow('task output protection');
+  const result = await runTaskCommandWithLogs({
+    command: 'node', cwd, scope,
+    args: ['-e', "const fs = require('node:fs'); fs.rmSync('obsolete.txt')"],
+  });
+  expect(result.exitCode).toBe(0);
+  await expect(lstat(obsolete)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it.each(['../outside', 'nested/run', '', 'a\\b'])('rejects unsafe run identity %j', id => {

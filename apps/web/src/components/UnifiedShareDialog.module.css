@@ -262,8 +262,8 @@
 }
 
 .recompileHint {
-  margin-top: -4px;
-  color: var(--color-text-secondary, rgba(0, 0, 0, 0.55));
+  margin: 8px 0 0;
+  color: var(--blue, #1a74ff);
 }
 
 .vueCompilePanel {

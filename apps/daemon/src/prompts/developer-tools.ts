@@ -38,18 +38,21 @@ export function developerToolsPrompt(input: {
     const prior = input.previousBuild;
     const last = input.lastRecipe;
     const quotePath = (file: string) => "'" + file.replaceAll("'", (input.platform ?? process.platform) === 'win32' ? "''" : "'\\''") + "'";
-    const fileArgs = `--file ${quotePath(last?.outputFile ?? prior?.outputFile ?? input.existingBuildFile!)} --source-file ${quotePath(last?.sourceFile ?? prior?.sourceFile ?? 'index.html')}`;
+    const outputFile = last?.outputFile ?? prior?.outputFile ?? input.existingBuildFile ?? 'preview-dist/index.html';
+    const sourceFile = last?.sourceFile ?? prior?.sourceFile ?? 'index.html';
+    const fileArgs = `--file ${quotePath(outputFile)} --source-file ${quotePath(sourceFile)}`;
     const recipe = last ? `上次成功配置（使用前核对工作目录和命令用途）：${JSON.stringify(last.recipe)}。`
       : '旧记录仅保存了入口和输出位置。优先查找工程现有导出配置、脚本和验证用例，确认可用后沿用。';
-    if (input.existingBuildFile) return [cliContext, `复用已通过版本校验的 ${JSON.stringify(input.existingBuildFile)}。`,
-      ...(last ? [`验证目录和命令：${JSON.stringify({ cwd: last.recipe.cwd, verifyCommand: last.recipe.verifyCommand })}。`] : []), validate,
-      `验证通过后执行 use-build 关联本轮。验证失败或版本已变时，修复后执行 begin-build ${fileArgs}，按返回标识重编、验证并登记。`, saveRecipe,
-    ].join('\n\n');
     return [cliContext,
-      prior?.status === 'failed' ? `修复上次编译失败的步骤。上次错误：${redactSecrets(JSON.stringify(prior.error))}。` : '按现有导出流程重新编译当前源码。',
+      prior?.status === 'failed' ? `修复上次编译失败的步骤。上次错误：${redactSecrets(JSON.stringify(prior.error))}。`
+        : input.existingBuildFile
+          ? `任务目录已有编译成果物 ${JSON.stringify(outputFile)}。本次必须实际重新编译并覆盖该文件，不要仅做版本校验或复用旧文件。`
+          : '按现有导出流程重新编译当前源码。',
+      '重新编译允许覆盖已有输出、清理构建中间产物（如 dist、preview-dist）；保留源码和配置。编译所需文件可在任务目录内物化：若任务目录是稀疏 Git 工作树，fetch 成功不代表源码已检出。按托管 Git 工作区规则从只读参考检出复制运行所需的源码、配置及锁文件到任务内的原有相对目录；不要在参考检出中安装依赖或启动服务，不要因为任务根目录为空而反复拉取，也不要更改 Git 配置。',
       recipe, ...(last?.changed ? ['上次登记的构建配置或依赖清单已变化。先检查受影响的配置和命令，必要时更新。'] : []),
       `沿用现有 mock。准备完成后先执行 begin-build --build-id ${input.buildId} ${fileArgs} 捕获输入，再执行编译命令和验证命令。工作目录或导出位置有变化时使用当前实际路径。`,
-      validate, `通过后执行 build-complete --build-id ${input.buildId} ${fileArgs}；失败执行 build-failed --build-id ${input.buildId} --error <失败步骤及原因>。`, saveRecipe,
+      validate, `通过后执行 build-complete --build-id ${input.buildId} ${fileArgs}；失败执行 build-failed --build-id ${input.buildId} --error <失败步骤及原因>。`,
+      saveRecipe,
     ].join('\n\n');
   }
   const shared = [

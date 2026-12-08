@@ -177,6 +177,11 @@ export interface RegisterCollabSyncRoutesDeps {
     syncState: string;
     createdByWorkspaceMemberId: string | null;
   } | null;
+  /** Preserve an existing folder assignment when retrying a failed Team publish. */
+  readProjectFolderId?: (
+    projectId: string,
+    workspaceId: string,
+  ) => string | null;
   resolveSharedProject?: (
     projectId: string,
     scope?: TeamMirrorPullScope | null,
@@ -1745,7 +1750,13 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       }
       let nextPublishedVersion: number | null;
       try {
-        ({ version: nextPublishedVersion } = await requestTeamShare(projectId, principal ?? sharerMemberId));
+        const folderId = deps.readProjectFolderId?.(projectId, context!.workspaceId) ?? null;
+        ({ version: nextPublishedVersion } = await requestTeamShare(
+          projectId,
+          principal ?? sharerMemberId,
+          null,
+          folderId,
+        ));
       } catch (error) {
         console.warn('[od] failed to publish team-shared project bytes:', error);
         if ((error as { code?: unknown } | null)?.code === VUE_BUILD_OUTPUT_MISSING) {

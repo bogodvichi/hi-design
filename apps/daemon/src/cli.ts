@@ -7172,6 +7172,28 @@ async function postJsonToDaemon(base, route, body, headers = {}) {
         data:    data.error.data,
       });
     }
+    if (errCode === 'WORKSPACE_PROJECT_PERMISSION_DENIED') {
+      const details = data?.error?.details ?? data?.error?.data;
+      const expectedWorkspaceMemberId =
+        typeof details?.expectedWorkspaceMemberId === 'string'
+          ? details.expectedWorkspaceMemberId
+          : '';
+      const claimedWorkspaceMemberId =
+        typeof details?.claimedWorkspaceMemberId === 'string'
+          ? details.claimedWorkspaceMemberId
+          : '';
+      if (expectedWorkspaceMemberId) {
+        return exitWithStructuredError({
+          code: errCode,
+          message:
+            `${data?.error?.message ?? 'workspace project mutation is not allowed'}: `
+            + `project creator is workspace member ${expectedWorkspaceMemberId}; `
+            + `retry with --workspace-member ${expectedWorkspaceMemberId} `
+            + `if that is your member ID (claimed ${claimedWorkspaceMemberId || 'none'})`,
+          data: details,
+        });
+      }
+    }
     console.error(`POST ${route} failed: ${resp.status} ${JSON.stringify(data)}`);
     process.exit(1);
   }

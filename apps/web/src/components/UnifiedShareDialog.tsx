@@ -137,6 +137,7 @@ export function UnifiedShareDialog({
   const vueCompileBlocked = vueCompileRequired && (vueCompileState === 'checking'
     || vueCompileState === 'uncompiled'
     || (vueCompileState === 'building' && !vueArtifactPresent));
+  const vueCompiling = vueCompileRequired && vueCompileState === 'building';
   const canCompileVue = !vueCompileDisabled
     && vueCompileState === 'uncompiled'
     && Boolean(onCompileArtifact);
@@ -471,7 +472,9 @@ const footerActionDisabled =
        : undefined}
      secondaryAction={activeTab === 'link' && vueRecompileAvailable
        ? { label: t('share.vueRecompile'), onClick: () => void onCompileArtifact?.() }
-       : undefined}
+       : activeTab === 'link' && vueCompiling
+         ? { label: t('share.vueCompiling'), disabled: true, onClick: () => {} }
+         : undefined}
      toolbar={<DialogToolbar className={styles.tabs} role="tablist" aria-label={t('share.tabLabel')}>
        {tabs.map((tab) => (
          <button
@@ -555,7 +558,8 @@ const footerActionDisabled =
 
        {activeTab === 'link' && (
          <ShareLinkPanel url={shareLink} hint={t('share.linkHint')}
-           recompileHint={vueRecompileAvailable ? t('share.vueRecompileHint') : undefined}
+           recompileHint={vueRecompileAvailable ? t('share.vueRecompileHint')
+             : vueCompiling ? t('share.vueCompiling') : undefined}
            emptyHint={canGenerateLink ? t('share.generateLinkHint') : '暂无分享链接，请联系项目成员生成'}
            status={linkLoading ? 'querying' : sharingToTeam ? 'sharingToTeam' : linkGenerating ? 'generating' : undefined}
            onRevoke={canRevoke ? () => setConfirmRevoke(true) : undefined} />

@@ -98,7 +98,6 @@ export interface TaskCommandLogScope {
   taskRoot: string;
   /** Unique, task-relative directory for this command's output. */
   logDirectory: string;
-  protectedOutputs: boolean;
 }
 
 export function developerToolsApiPath(taskId: string, conversationId: string): string {

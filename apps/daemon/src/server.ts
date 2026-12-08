@@ -396,9 +396,7 @@ import {
 } from './runtimes/codex-app-server.js';
 import {
   PROJECT_OUTPUT_CONTAINMENT_VIOLATION,
-  PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
   findProjectOutputContainmentViolation,
-  findProjectOutputDestructiveCommandViolation,
   resolveProjectOutputContainmentRoot,
 } from './runtimes/project-output-containment.js';
 import {
@@ -658,6 +656,7 @@ import {
   getMessageTelemetryFinalizationState,
   getPreviewComment,
   getProjectCommentAnchorConversationId,
+  getProjectFolderId,
   getProjectPreviewComment,
   getProject,
   countWorkspaceProjectRefs,
@@ -5221,6 +5220,8 @@ export async function startServer({
     resolveSharedProjectOwnerForStatus,
     readFailedTeamProjectBinding: (projectId) =>
       getWorkspaceProjectByProjectId(db, projectId) ?? null,
+    readProjectFolderId: (projectId, workspaceId) =>
+      getProjectFolderId(db, workspaceId, projectId),
     isTeamProjectRevoked: (projectId) =>
       revokedTeamProjectMirrors.has(projectId),
     // Non-destructive revocation flag for a pulled team mirror: the pull gate
@@ -9384,8 +9385,13 @@ const projectRouteResult = registerProjectRoutes(app, {
     // C-lane sync seam for D's project-visibility routes: a personal→team move
     // calls requestTeamShare on success to publish the project for the team.
     collabSync: {
-      requestTeamShare: async (projectId, ownerMemberId, coverDigest) => {
-        const result = await collab.requestTeamShare(projectId, ownerMemberId, coverDigest);
+      requestTeamShare: async (projectId, ownerMemberId, coverDigest, folderId) => {
+        const result = await collab.requestTeamShare(
+          projectId,
+          ownerMemberId,
+          coverDigest,
+          folderId,
+        );
         // The GET cache also contains the fallback "project is shared"
         // verdict when this Workspace has no authoritative presence stream.
         // A successful visibility mutation changes that verdict immediately.
@@ -14983,7 +14989,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ...(taskProcessEnabled && cwd ? {
           processScope: {
             projectId, conversationId: run.conversationId ?? conversationId, cwd, actorIdentity: toolActorIdentity,
-            protectedOutputs: Boolean(projectOutputContainmentRoot),
             isActive: processScopeIsActive,
             onApprovalWait: (expiresAt: number | null) => {
               if (!processScopeIsActive()) return;
@@ -15904,44 +15909,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       scheduleForcedChildShutdown();
     }
 
-    let destructiveProjectCommandAbortFired = false;
-    function abortForDestructiveProjectCommand(violation: {
-      requestedCommand: string;
-      matchedOperation: string;
-    }) {
-      if (destructiveProjectCommandAbortFired) return;
-      destructiveProjectCommandAbortFired = true;
-      projectOutputAbortErrorCode = PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED;
-      freezeProgressClock();
-      clearInactivityWatchdog();
-      clearFirstOutputWatchdog();
-      const recovery = violation.matchedOperation === 'shell output truncation inside the managed output directory'
-        ? 'Use the platform dev-tools run-logged command to save diagnostics, or keep them in the tool response with 2>&1.'
-        : violation.matchedOperation === 'shell deletion inside the managed output directory'
-          ? 'Use dev-tools scratch-release for a platform-allocated temporary directory, or dev-tools request-file-delete to ask permission to delete a task file.'
-          : 'Use git add, git commit, and git push only; do not clean, discard, or reset task output.';
-      send(
-        'error',
-        createSseErrorPayload(
-          PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
-          `Run terminated: ${violation.matchedOperation} can delete managed deliverables. ${recovery}`,
-          {
-            details: { command: violation.requestedCommand },
-            retryable: true,
-          },
-        ),
-      );
-      if (acpSession?.abort) {
-        try {
-          acpSession.abort();
-        } catch {
-          // ignore — best-effort
-        }
-      }
-      if (child && !child.killed) design.runs.signalChild(run, 'SIGTERM');
-      scheduleForcedChildShutdown();
-    }
-
     // Feed a normalized agent event into the loop guard and act on a verdict.
     // Safe to call for every event; non-tool events are ignored. Emit the
     // `tool_loop` warning to the UI/CLI, and on a halt verdict tear the run
@@ -15974,13 +15941,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // Copilot and ACP bypassed the guard by calling send('agent', …) directly.)
     function emitAgentEvent(ev: any) {
       if (projectOutputAbortErrorCode) return;
-      const destructiveCommandViolation = projectOutputContainmentRoot
-        ? findProjectOutputDestructiveCommandViolation(ev)
-        : null;
-      if (destructiveCommandViolation) {
-        abortForDestructiveProjectCommand(destructiveCommandViolation);
-        return;
-      }
       const containmentViolation = projectOutputContainmentRoot
         ? findProjectOutputContainmentViolation(ev, projectOutputContainmentRoot, effectiveCwd)
         : null;
