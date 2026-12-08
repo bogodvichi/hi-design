@@ -1,3 +1,10 @@
+const scriptType = /^(?:module|(?:application|text)\/(?:x-)?(?:java|ecma)script|text\/(?:jscript|livescript|javascript1\.[0-5]))$/i;
+
+export function isPreviewExecutableScriptType(type: string | null | undefined): boolean {
+  const mime = type?.split(';')[0]?.trim();
+  return !mime || scriptType.test(mime);
+}
+
 export function buildPreviewSandboxShim(): string {
   return `<script data-od-sandbox-shim>(function(){
   function makeStore(){
