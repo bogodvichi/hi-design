@@ -66,6 +66,35 @@ it('prepares standalone HTML from both entrances', async () => {
   });
 });
 
+it('opens a registered export backed by browser Vue and JavaScript templates', async () => {
+  const entry = 'prototype/index.html', output = 'preview-dist/index.html';
+  const main = 'prototype/src/app.js', component = 'prototype/src/Workbench.js';
+  const template = 'export default { template: `<main><h1>Workbench</h1></main>` };';
+  vi.mocked(preparePagePilotVueWithVite).mockResolvedValueOnce(null);
+  await withTask({
+    [entry]: '<div id="app"></div><script type="importmap">{"imports":{"vue":"./vendor/vue.js"}}</script>'
+      + '<script type="module" src="./src/app.js"></script>',
+    [main]: 'import Vue from "vue"; import Workbench from "./Workbench.js"; new Vue(Workbench).$mount("#app");',
+    [component]: template,
+    'prototype/vendor/vue.js': 'export default function BrowserVue() {}',
+    [output]: '<div id="app"></div><script>mount()</script>',
+  }, async context => {
+    await beginCompiledArtifact(context.root, 'conversation', { file: output, sourceFile: entry });
+    const result = await preparePagePilotDocument({ ...context, target: { kind: 'file', file: output } });
+    expect(result).toMatchObject({ kind: 'ready', document: {
+      fileName: entry, requiresBuild: true, writableFiles: [entry, component],
+      vue: { components: [{ filePath: component, source: template }] },
+    } });
+    if (result.kind !== 'ready') return;
+    const preview = result.document.vue!;
+    expect(preview.components[0]!.nodes.find(node => node.tag === 'main')?.conditional).toBe(true);
+    const heading = preview.components[0]!.nodes.find(node => node.tag === 'h1')!;
+    expect(template.slice(heading.texts[0]!.range.startOffset, heading.texts[0]!.range.endOffset)).toBe('Workbench');
+    expect(preview.html).toContain('BrowserVue');
+    expect(preview.html).toContain(heading.id);
+  });
+});
+
 it('returns an explicit unmapped result for a generated shell without editable source', async () => {
   vi.mocked(preparePagePilotVueWithVite).mockClear();
   await withTask({ 'generated.html': '<div id="different-root"></div><script>run("<button>Ghost</button>")</script>' }, async context => {

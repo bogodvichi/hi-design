@@ -1403,6 +1403,7 @@
 .chat-composer-slot {
   --project-composer-radius: 20px;
   --project-composer-inset: 8px;
+  --project-composer-shell-inset: var(--spacing-4);
   --project-chat-surface: var(--bg-panel);
 }
 .app {
@@ -2085,7 +2086,7 @@
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-shell,
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer.composer-readonly .composer-shell {
   /* The outer composer inset supplies the directory row's bottom spacing. */
-  padding: var(--spacing-4) var(--spacing-4) 0;
+  padding: var(--spacing-4) var(--project-composer-shell-inset) 0;
   gap: 8px;
   border: none;
   border-radius: var(--project-composer-radius);
