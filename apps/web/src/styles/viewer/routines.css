@@ -2806,7 +2806,8 @@
 .app .df-file-row + .df-file-row .df-cell-menu {
   border-top: 1px solid var(--border-soft);
 }
-.app .df-file-row:hover {
+.app .df-file-row:hover,
+.app .df-dir-row:hover {
   background: color-mix(in srgb, var(--bg-subtle) 62%, transparent);
 }
 /* A selected row must keep its blue fill on hover — otherwise the generic
