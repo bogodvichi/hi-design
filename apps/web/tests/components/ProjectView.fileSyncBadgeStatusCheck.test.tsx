@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildWorkspacePermissions } from '@open-design/contracts';
-import type { ProjectWorkspaceScope, WorkspaceCollabContext } from '@open-design/contracts';
+import type { ProjectWorkspaceScope } from '@open-design/contracts';
 import { ProjectView } from '../../src/components/ProjectView';
 import { useIframeKeepAlivePool } from '../../src/components/IframeKeepAlivePool';
 import { useProjectCollab, type ProjectCollab } from '../../src/collab/useProjectCollab';
@@ -159,7 +159,7 @@ const mockedFetchPreviewComments = vi.mocked(fetchPreviewComments);
 const checkStatusNowMock = vi.fn();
 const applyContentTransferStateMock = vi.fn();
 
-const teamWorkspaceContext: WorkspaceCollabContext = {
+const teamWorkspaceContext: Extract<ProjectWorkspaceScope, { kind: 'team' }>['context'] = {
   workspaceId: 'ws-team',
   workspaceName: 'Team',
   workspaceType: 'team',
