@@ -118,6 +118,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         case 'prompt-preview': case 'prompt-build': {
           let status = await ctx.developerTools.status(key, root);
           const previousBuild = status.build;
+          const artifactPresent = status.artifactPresent === true;
           let previewConfig;
           let lastRecipe;
           if (body.action === 'prompt-preview') {
@@ -128,7 +129,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             if (prepared.attemptedProjectConfig && status.preview.state === 'failed') return await finish(status);
           } else {
             lastRecipe = await previousBuildRecipe(root, key);
-            if (previousBuild?.status !== 'ready') status = await ctx.developerTools.beginBuild(key, root);
+            if (previousBuild?.status !== 'building') status = await ctx.developerTools.beginBuild(key, root);
           }
           return res.json({ status, prompt: developerToolsPrompt({
             action: body.action, taskId: project.id, conversationId: conversation.id, cwd: root,
@@ -138,7 +139,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             workspaceType: toolGrant ? undefined : req.get('x-od-workspace-type'),
             buildId: status.build?.id,
             previousBuild, lastRecipe, previewConfig, preview: status.preview,
-            existingBuildFile: status.build?.status === 'ready' ? status.build.outputFile : undefined,
+            existingBuildFile: artifactPresent ? previousBuild?.outputFile : undefined,
           }) });
         }
         case 'begin-build':

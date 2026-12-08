@@ -9,13 +9,14 @@ import { RemixIcon } from './RemixIcon';
 import { notifyToast } from './toast-context';
 import styles from './UnifiedShareDialog.module.css';
 
-export function ShareDialogFrame({ title, onClose, portalHost, toolbar, bodyRef, action, children }: {
+export function ShareDialogFrame({ title, onClose, portalHost, toolbar, bodyRef, action, secondaryAction, children }: {
   title: string;
   onClose: () => void;
   portalHost?: HTMLElement | null;
   toolbar?: ReactNode;
   bodyRef?: Ref<HTMLDivElement>;
   action?: { label: string; disabled: boolean; onClick: () => void };
+  secondaryAction?: { label: string; disabled?: boolean; onClick: () => void };
   children: ReactNode;
 }) {
   const t = useT();
@@ -27,6 +28,16 @@ export function ShareDialogFrame({ title, onClose, portalHost, toolbar, bodyRef,
       <DialogBody className={styles.body} ref={bodyRef}>{children}</DialogBody>
       <DialogFooter className={styles.footer}>
         <Button onClick={onClose} className={styles.footerSecondary}>{t('share.close')}</Button>
+        {secondaryAction ? (
+          <Button
+            onClick={secondaryAction.onClick}
+            disabled={secondaryAction.disabled}
+            className={styles.footerSecondary}
+          >
+            <RemixIcon name="refresh-line" size={14} aria-hidden />
+            <span>{secondaryAction.label}</span>
+          </Button>
+        ) : null}
         {action ? <Button onClick={action.onClick} disabled={action.disabled} className={styles.footerAction}>
           {action.label}
         </Button> : null}
@@ -62,15 +73,14 @@ export function ShareLinkRevokeConfirmation({ description, busy, onCancel, onCon
     busy={busy} onCancel={onCancel} onConfirm={onConfirm} />;
 }
 
-export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke, onRecompile, recompileDisabled }: {
+export function ShareLinkPanel({ url, hint, recompileHint, emptyHint, status, error, onRevoke }: {
   url?: string;
   hint: string;
+  recompileHint?: string;
   emptyHint?: string;
   status?: 'querying' | 'sharingToTeam' | 'generating';
   error?: string;
   onRevoke?: () => void;
-  onRecompile?: () => void;
-  recompileDisabled?: boolean;
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
@@ -100,17 +110,6 @@ export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke, 
           <Button onClick={() => void copy()} className={styles.copyBtn}>{t(copied ? 'share.copied' : 'share.copyLink')}</Button>
         </div>
         <div className={styles.linkActions}>
-          {onRecompile ? (
-            <Button
-              variant="primary"
-              className={styles.recompileBtn}
-              onClick={onRecompile}
-              disabled={recompileDisabled}
-            >
-              <Icon name="refresh" size={14} aria-hidden />
-              <span>{t('share.vueRecompile')}</span>
-            </Button>
-          ) : null}
           <a href={url} target="_blank" rel="noopener noreferrer" className={styles.openPreview}>
             {t('share.openPreview')}
             <RemixIcon name="external-link-line" size={14} />
@@ -123,5 +122,6 @@ export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke, 
           ) : null}
         </div>
       </> : emptyHint ? <p className={styles.linkHint}>{emptyHint}</p> : null}
+    {recompileHint ? <p className={styles.recompileHint}>{recompileHint}</p> : null}
   </div>;
 }

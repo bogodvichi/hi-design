@@ -1810,6 +1810,34 @@ describe('collab sync routes', () => {
     expect((await api.json('/api/projects/p1/collab/status')).body.publishedVersion).toBe(1);
   });
 
+  it('forwards the existing folder assignment when retrying a failed Team publish', async () => {
+    const writes: Array<Record<string, unknown>> = [];
+    const api = await startSyncServer(
+      fixedShareContextProvider(true),
+      { readProjectFolderId: () => 'folder-7' },
+      {
+        adapter: {
+          publish: async () => ({ version: 1, versionId: 'version-1' }),
+          syncLatest: async () => ({ version: 1 }),
+        },
+        teamProjectCatalog: {
+          upsert: async (input) => {
+            writes.push(input);
+          },
+          remove: async () => {},
+        },
+      },
+    );
+
+    const res = await api.json('/api/projects/p1/collab/sync-intent', {
+      method: 'POST',
+      body: { event: 'project_team_share_requested', projectId: 'p1' },
+    });
+
+    expect(res.status).toBe(200);
+    expect(writes.some((write) => write.folderId === 'folder-7')).toBe(true);
+  });
+
   it('moves a team-shared project back to local_only on unshare intent', async () => {
     const api = await startSyncServer(fixedShareContextProvider(true));
     await api.json('/api/projects/p1/collab/sync-intent', {

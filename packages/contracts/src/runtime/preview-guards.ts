@@ -7,7 +7,7 @@
  */
 
 export { createPoweredPreviewScanner, htmlNeedsPoweredPreview } from './powered-preview-scan.js';
-export { buildPreviewSandboxShim } from './preview-sandbox-shim.js';
+export { buildPreviewSandboxShim, isPreviewExecutableScriptType } from './preview-sandbox-shim.js';
 
 export const PREVIEW_REDIRECT_GUARD_MAX_HOPS = 15;
 export const PREVIEW_REDIRECT_GUARD_WINDOW_MS = 4000;

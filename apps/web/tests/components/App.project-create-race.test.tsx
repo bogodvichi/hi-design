@@ -499,7 +499,11 @@ vi.mock('../../src/components/ProjectView', () => ({
     onCreateProjectFromDesignSystem?: (designSystemId: string, title: string) => Promise<void> | void;
     onDuplicateProject?: (
       sourceProjectId: string,
-      input?: { name?: string },
+      input?: {
+        name?: string;
+        targetWorkspaceId?: string;
+        targetFolderId?: string | null;
+      },
     ) => Promise<void> | void;
     onProjectsRefresh: () => Promise<void>;
     onProjectChange: (project: Project) => void;
@@ -557,6 +561,8 @@ vi.mock('../../src/components/ProjectView', () => ({
         type="button"
         onClick={() => void onDuplicateProject?.(project.id, {
           name: 'Scoped duplicate',
+          targetWorkspaceId: project.workspaceId ?? 'ws-source',
+          targetFolderId: 'folder-1',
         })}
       >
         Duplicate project
@@ -2098,10 +2104,12 @@ describe('App project creation routing', () => {
     const sourceProject = { ...existingProject, workspaceId: 'ws-source' };
     window.history.replaceState(null, '', `/projects/${sourceProject.id}`);
     mockedListProjects.mockResolvedValue([sourceProject]);
+    const requestPaths: string[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const pathname = new URL(String(input), 'http://d.local').pathname;
+        requestPaths.push(pathname);
         return {
           ok: true,
           json: async () =>
@@ -2124,13 +2132,18 @@ describe('App project creation routing', () => {
     await waitFor(() => {
       expect(mockedDuplicateProject).toHaveBeenCalledWith(
         sourceProject.id,
-        { name: 'Scoped duplicate' },
+        {
+          name: 'Scoped duplicate',
+          visibility: 'team',
+          targetFolderId: 'folder-1',
+        },
         expect.objectContaining({
           workspaceId: 'ws-source',
           workspaceMemberId: 'member-source',
         }),
       );
     });
+    expect(requestPaths.some((pathname) => pathname.endsWith('/move'))).toBe(false);
   });
 
   it('keeps a newly created project open when a post-create refresh resolves stale', async () => {

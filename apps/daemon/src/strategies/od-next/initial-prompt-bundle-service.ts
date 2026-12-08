@@ -315,6 +315,7 @@ export function createOdNextInitialPromptBundleService(
         projectId,
         projectsRoot: deps.projectsDir,
         dataDir: deps.runtimeDataDir,
+        preserveExistingFiles: true,
       });
       projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
     }

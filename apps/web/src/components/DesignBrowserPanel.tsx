@@ -1094,6 +1094,7 @@ export function DesignBrowserPanel({
     && !developmentCompileDisabled;
   const {
     state: vueShareCompileState,
+    artifactPresent: vueArtifactPresent,
     compileArtifact: compileVueArtifactForShare,
   } = useVueShareCompileGate({
     open: unifiedShareOpen,
@@ -2813,6 +2814,7 @@ export function DesignBrowserPanel({
               publishBeforeGenerate={!viewerOnly}
               vueCompileRequired={isVueProject}
               vueCompileState={vueShareCompileState}
+              vueArtifactPresent={vueArtifactPresent}
               vueCompileDisabled={!canCompileVueArtifact}
               onCompileArtifact={compileVueArtifactForShare}
               onClose={() => setUnifiedShareOpen(false)}

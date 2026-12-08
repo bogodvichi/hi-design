@@ -64,7 +64,11 @@ function requestNeedsCreator(request: RequestRecord): boolean {
   return true;
 }
 
-function authorize(request: RequestRecord): { status: number; code?: string } {
+function authorize(request: RequestRecord): {
+  status: number;
+  code?: string;
+  details?: Record<string, unknown>;
+} {
   if (projectIdForRequest(request) === 'unbound-project') return { status: 200 };
   const workspaceId = request.headers['x-od-workspace-id'];
   const memberId = request.headers['x-od-workspace-member-id'];
@@ -75,7 +79,14 @@ function authorize(request: RequestRecord): { status: number; code?: string } {
     return { status: 403, code: 'WORKSPACE_PROJECT_PERMISSION_DENIED' };
   }
   if (requestNeedsCreator(request) && memberId !== CREATOR_MEMBER_ID) {
-    return { status: 403, code: 'WORKSPACE_PROJECT_PERMISSION_DENIED' };
+    return {
+      status: 403,
+      code: 'WORKSPACE_PROJECT_PERMISSION_DENIED',
+      details: {
+        expectedWorkspaceMemberId: CREATOR_MEMBER_ID,
+        claimedWorkspaceMemberId: memberId,
+      },
+    };
   }
   return { status: 200 };
 }
@@ -142,6 +153,10 @@ function successResponse(request: RequestRecord, res: http.ServerResponse): void
     sendJson(res, 200, { ok: true });
     return;
   }
+  if (/\/git\/pull$/.test(request.url)) {
+    sendJson(res, 200, { selectedBranch: 'main', upstreamCommit: 'abc123' });
+    return;
+  }
   if (/\/figma\/import$/.test(request.url)) {
     sendJson(res, 200, {
       label: 'fixture.fig',
@@ -190,6 +205,7 @@ beforeAll(async () => {
           error: {
             code: authority.code,
             message: authority.code,
+            ...(authority.details ? { details: authority.details } : {}),
           },
         });
         return;
@@ -250,6 +266,11 @@ function workspaceFlags(
 }
 
 const commandFixtures: CommandFixture[] = [
+  {
+    label: 'project git pull',
+    args: (projectId) => ['project', 'git', 'pull', projectId, '--json'],
+    requests: (projectId) => [`POST /api/projects/${projectId}/git/pull`],
+  },
   {
     label: 'conversation new',
     args: (projectId) => ['conversation', 'new', projectId, '--json'],
@@ -433,6 +454,24 @@ describe('project command CLI explicit Workspace scope', () => {
     expect(result.code).not.toBe(0);
     expect(requests).toHaveLength(1);
     expect(requests[0]?.headers['x-od-workspace-id']).toBe(OTHER_WORKSPACE_ID);
+  });
+
+  it('names the project creator member when a bound write is denied', async () => {
+    requests = [];
+    const result = await runCli([
+      'project',
+      'git',
+      'pull',
+      'bound-project',
+      '--json',
+      ...workspaceFlags(OTHER_MEMBER_ID),
+      '--daemon-url',
+      baseUrl,
+    ]);
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain('creator-member');
+    expect(result.stderr).toContain('--workspace-member creator-member');
   });
 
   it.each([

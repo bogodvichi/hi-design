@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildSrcdoc } from '../../src/runtime/srcdoc';
 import {
-  createPilotSource, editableInteractionStates, editableTextAttributes, emptyDraft, marker, normalizeStyleValue, pilotVariableTarget,
+  addPilotVueSources, createPilotSource, editableInteractionStates, editableTextAttributes, emptyDraft, marker, normalizeStyleValue, pilotVariableTarget,
   renderPilotSource, renderPilotStylesheets, resolvedTokenValue, validTokenEdit,
 } from '../../src/page-edit-pilot/source';
 import { controlStateSelector, controlStyleAnchor, controlStyleMarker, previewStateSelector } from '../../src/page-edit-pilot/interaction-styles';
@@ -18,6 +18,29 @@ describe('page editing pilot source', () => {
     const draft = { ...emptyDraft, elements: { [button!.id]: { texts: { [button!.texts[0]!.key]: 'Find' } } } };
     expect(renderPilotSource(model, draft)).toBe(template.replace('>Search<', '>Find<') + runtime);
     expect(renderPilotSource(model, emptyDraft, true)).toContain(`<button ${marker}="${button!.id}">Search</button>`);
+  });
+  it('keeps edited copy inside a browser Vue component’s JavaScript literal', () => {
+    const filePath = 'src/Workbench.js';
+    const source = 'export default { template: `<h1>Workbench</h1>` };';
+    const textStart = source.indexOf('Workbench');
+    const endOffset = textStart + 'Workbench'.length;
+    const id = 'heading';
+    const html = createPilotSource('<div id="app"></div>');
+    const { files } = addPilotVueSources('index.html', html, {
+      html: '', entrySource: html.source, stylesheets: [],
+      components: [{ filePath, source, globalStyles: [], nodes: [{
+        id, tag: 'h1', parentId: null, attrs: [], conditional: false, boundStyle: false,
+        range: { startOffset: textStart - 4, endOffset: endOffset + 5 },
+        startTag: { startOffset: textStart - 4, endOffset: textStart },
+        endTag: { startOffset: endOffset, endOffset: endOffset + 5 },
+        texts: [{ key: 0, value: 'Workbench', range: { startOffset: textStart, endOffset } }],
+      }] }],
+    });
+    const value = 'A ` name ${tag} \\ path';
+    const saved = renderPilotSource(files.get(filePath)!, {
+      ...emptyDraft, elements: { [id]: { texts: { 0: value } } },
+    });
+    expect(saved).toBe('export default { template: `<h1>A &#96; name &#36;{tag} &#92; path</h1>` };');
   });
   it('applies the prototype sizing limits and accepts unitless pixel input', () => {
     expect(normalizeStyleValue('font-size', '24')).toBe('24px');

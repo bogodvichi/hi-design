@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView, installNativeScrollbars } from '@open-design/components';
 import { validOverviewPath, WORKSPACE_LIBRARY_NAME_MAX_LENGTH, type CollabMemberRole, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
-import { buildPreviewRedirectGuard, buildPreviewSandboxShim, previewHtmlHasLoadTimeLocationNavigation, previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
+import { buildPreviewRedirectGuard, buildPreviewSandboxShim, isPreviewExecutableScriptType, previewHtmlHasLoadTimeLocationNavigation, previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
 import { getStoredUsername } from '../auth/auth';
 import { workspaceIdentityCacheKey } from '../collab/workspace-identity';
 import { useT } from '../i18n';
@@ -533,7 +533,6 @@ function OverviewLivePreview({ source, url, context, active, generation, onRunti
 }) {
   const t = useT();
   const { preview, taskId, path, name, fileKind } = source;
-  const isDistPage = preview === 'html' && /(?:^|\/)dist\//.test(path ?? '');
   const published = usePublishedReadonlyPreview({ taskId, file: path, context, version: source.publishedVersion, refresh: generation,
     enabled: active && preview === 'html' });
   const parkedPublishedSource = !active && preview === 'html' && Boolean(context && source.publishedVersion);
@@ -575,7 +574,7 @@ function OverviewLivePreview({ source, url, context, active, generation, onRunti
       const { url: runtimeUrl, expiresAt } = content.runtime;
       return <OverviewHtmlFrame name={name} src={runtimeUrl} onLoad={() => onRuntimeLoaded(expiresAt)} />;
     }
-    return <OverviewHtmlPreview html={content.text} name={name} baseUrl={url} allowScripts={isDistPage} />;
+    return <OverviewHtmlPreview html={content.text} name={name} baseUrl={url} />;
   }
   if (preview === 'text') return <div className={styles.document}><h3>{name}</h3>{!content
     ? <p role="status">{t('common.loading')}</p> : <pre>{content.text}</pre>}</div>;
@@ -585,12 +584,13 @@ function OverviewLivePreview({ source, url, context, active, generation, onRunti
   return <iframe title={name} className={styles.frame} sandbox="" referrerPolicy="no-referrer" src={url} />;
 }
 
-function OverviewHtmlPreview({ html, name, baseUrl, allowScripts }: {
-  html: string; name: string; baseUrl?: string; allowScripts?: boolean;
+function OverviewHtmlPreview({ html, name, baseUrl }: {
+  html: string; name: string; baseUrl?: string;
 }) {
-  const [srcDoc, setSrcDoc] = useState('');
+  const [previewDocument, setPreviewDocument] = useState({ srcDoc: '', allowScripts: false });
   useEffect(() => {
     const preview = new DOMParser().parseFromString(html, 'text/html');
+    const allowScripts = Array.from(preview.scripts).some(script => isPreviewExecutableScriptType(script.getAttribute('type')));
     installNativeScrollbars(preview.documentElement);
     if (baseUrl) {
       preview.querySelectorAll('base, meta[http-equiv]').forEach(node => node.remove());
@@ -609,9 +609,9 @@ function OverviewHtmlPreview({ html, name, baseUrl, allowScripts }: {
       }
       preview.head.prepend(policy, base);
     }
-    setSrcDoc(`<!doctype html>${preview.documentElement.outerHTML}`);
-  }, [html, baseUrl, allowScripts]);
-  return <OverviewHtmlFrame name={name} srcDoc={srcDoc} allowScripts={allowScripts} />;
+    setPreviewDocument({ srcDoc: `<!doctype html>${preview.documentElement.outerHTML}`, allowScripts });
+  }, [html, baseUrl]);
+  return <OverviewHtmlFrame name={name} srcDoc={previewDocument.srcDoc} allowScripts={previewDocument.allowScripts} />;
 }
 
 function OverviewActionDialog({ action, session, loadCatalog, workspaceId, workspaceName, workspaceKind, onClose, onSave }: { action: Action; session: OverviewSession; loadCatalog?: boolean; workspaceId: string; workspaceName?: string; workspaceKind?: WorkspaceKind; onClose: () => void; onSave: (next: OverviewSession, selectedId?: string) => void }) {
