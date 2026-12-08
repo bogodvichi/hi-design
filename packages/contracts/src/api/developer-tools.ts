@@ -71,6 +71,8 @@ export interface DeveloperToolsStatus {
     representativePage?: RepresentativePageObservation & { runId: string };
   };
   build: CompiledArtifactBuild | null;
+  /** Whether a whitelisted compiled output exists on disk, regardless of the receipt status. */
+  artifactPresent?: boolean;
 }
 
 export type DeveloperToolsAction = (

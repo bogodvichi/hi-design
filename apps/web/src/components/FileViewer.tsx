@@ -8333,6 +8333,7 @@ function HtmlViewer({
   const isVueProject = projectFramework === 'vue';
   const {
     state: vueShareCompileState,
+    artifactPresent: vueArtifactPresent,
     compileArtifact: compileVueArtifactForShare,
   } = useVueShareCompileGate({
     open: unifiedShareOpen,
@@ -18106,6 +18107,7 @@ async function openReviewListModal() {
         publishBeforeGenerate={!viewerOnly}
         vueCompileRequired={isVueProject}
         vueCompileState={vueShareCompileState}
+        vueArtifactPresent={vueArtifactPresent}
         vueCompileDisabled={
           !isVueProject
           || !previewConversationId

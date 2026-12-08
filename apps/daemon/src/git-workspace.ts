@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { isActiveProjectGitWorktreeState } from '@open-design/contracts';
 import type {
@@ -22,6 +22,7 @@ import { projectGitOutputPathspec } from './project-ignored-dirs.js';
 
 const GIT_COMMAND_TIMEOUT_MS = 120_000;
 const GIT_CLONE_TIMEOUT_MS = 600_000;
+const WORKTREE_ADD_MAX_ATTEMPTS = 3;
 const GIT_OBJECT_CACHE_DIR_NAME = 'git-object-cache';
 const GIT_CONTEXT_CACHE_DIR_NAME = 'git-context-cache';
 const GIT_EMPTY_SPARSE_PATH = '/.od-no-checkout';
@@ -50,8 +51,8 @@ export interface PrepareProjectGitWorktreeInput {
   preferLocalReference?: boolean;
   /**
    * Keep untracked files already present in the task root. Cloud-pull
-   * settlement and deferred activation on a later run both need it: the agent
-   * may have written deliverables before the worktree was attached.
+   * settlement and every later run need it: deliverables such as `dist/` or a
+   * cover image may exist before the task root owns its `.git`.
    */
   preserveExistingFiles?: boolean;
 }
@@ -978,6 +979,7 @@ async function createSparseTaskWorktree(
   repositoryUrl: string,
   branch: string,
   rootExisted: boolean,
+  beforeWorktreeAdd: () => Promise<void>,
 ): Promise<PrepareProjectGitWorktreeResult> {
   const { cachePath } = await ensureGitObjectCache(
     repositoryUrl,
@@ -987,19 +989,33 @@ async function createSparseTaskWorktree(
 
   await runGit(['worktree', 'prune'], cachePath);
   await withGitObjectCacheOperation(cachePath, async () => {
-    await runGit(
-      [
-        'worktree',
-        'add',
-        '--detach',
-        '--no-checkout',
-        ...(rootExisted ? ['--force'] : []),
-        worktreeRoot,
-        `refs/heads/${branch}`,
-      ],
-      cachePath,
-      GIT_CLONE_TIMEOUT_MS,
-    );
+    for (let attempt = 1; ; attempt++) {
+      // The daemon can write into the task root (covers, file versions,
+      // process storage) while the object cache is being fetched, and
+      // `git worktree add` refuses a non-empty directory even with --force.
+      // Empty it again right before attaching and retry if a writer wins.
+      await beforeWorktreeAdd();
+      try {
+        await runGit(
+          [
+            'worktree',
+            'add',
+            '--detach',
+            '--no-checkout',
+            ...(rootExisted ? ['--force'] : []),
+            worktreeRoot,
+            `refs/heads/${branch}`,
+          ],
+          cachePath,
+          GIT_CLONE_TIMEOUT_MS,
+        );
+        break;
+      } catch (error) {
+        const occupied = (await readdir(worktreeRoot).catch(() => [] as string[]))
+          .some((entry) => entry !== '.git');
+        if (!occupied || attempt >= WORKTREE_ADD_MAX_ATTEMPTS) throw error;
+      }
+    }
     await runGit(
       ['config', '--worktree', 'core.bare', 'false'],
       worktreeRoot,
@@ -1131,39 +1147,72 @@ async function prepareProjectGitWorktreeUnlocked(
   await mkdir(worktreeRoot, { recursive: true });
   const stagedEntries = new Map<string, string>();
   let stageRoot: string | null = null;
-  const entriesToStage = input.preserveExistingFiles
-    ? [...unmanaged, ...daemonReservedEntries]
-    : daemonReservedEntries;
-  if (entriesToStage.length > 0) {
-    // `git worktree add` cannot attach into a non-empty directory. Existing
-    // task-root files and daemon-owned storage move aside for creation only.
-    stageRoot = path.join(
+  const stageEntry = async (entry: string): Promise<void> => {
+    stageRoot ??= path.join(
       path.dirname(worktreeRoot),
       `.${input.projectId}.git-prepare-${randomUUID()}`,
     );
     await mkdir(stageRoot, { recursive: true });
-    try {
-      for (const entry of entriesToStage) {
-        const stagedPath = path.join(stageRoot, entry);
-        await mkdir(path.dirname(stagedPath), { recursive: true });
-        await rename(path.join(worktreeRoot, entry), stagedPath);
-        stagedEntries.set(entry, stagedPath);
-      }
-    } catch (error) {
-      try {
-        for (const [entry, stagedPath] of stagedEntries) {
-          const restoredPath = path.join(worktreeRoot, entry);
-          await mkdir(path.dirname(restoredPath), { recursive: true });
-          await rename(stagedPath, restoredPath);
-        }
-        await rm(stageRoot, { recursive: true, force: true });
-      } catch (restoreError) {
-        console.error(`Preserved partially staged files at ${stageRoot}`);
-        console.error('Failed to restore partially staged files after git setup:', restoreError);
-      }
-      throw error;
+    const stagedPath = path.join(stageRoot, entry);
+    if (stagedEntries.has(entry)) {
+      // A daemon writer recreated this entry after it was staged; the new
+      // copy is the more recent one and replaces the staged snapshot.
+      await rm(stagedPath, { recursive: true, force: true });
     }
+    await mkdir(path.dirname(stagedPath), { recursive: true });
+    await rename(path.join(worktreeRoot, entry), stagedPath);
+    stagedEntries.set(entry, stagedPath);
+  };
+  // A daemon writer may recreate a path while the worktree is being
+  // attached. Its copy is newer, so directories merge and files keep the
+  // on-disk version instead of failing the whole preparation.
+  const restoreStagedEntry = async (stagedPath: string, restoredPath: string): Promise<void> => {
+    const stagedStat = await lstat(stagedPath);
+    const existing = await lstat(restoredPath).catch(() => null);
+    if (!existing) {
+      await mkdir(path.dirname(restoredPath), { recursive: true });
+      await rename(stagedPath, restoredPath);
+      return;
+    }
+    if (stagedStat.isDirectory() && existing.isDirectory()) {
+      for (const child of await readdir(stagedPath)) {
+        await restoreStagedEntry(path.join(stagedPath, child), path.join(restoredPath, child));
+      }
+      await rm(stagedPath, { recursive: true, force: true });
+      return;
+    }
+    await rm(stagedPath, { recursive: true, force: true });
+  };
+  const restoreStagedEntries = async (): Promise<void> => {
+    for (const [entry, stagedPath] of stagedEntries) {
+      await restoreStagedEntry(stagedPath, path.join(worktreeRoot, entry));
+      stagedEntries.delete(entry);
+    }
+  };
+  const entriesToStage = input.preserveExistingFiles
+    ? [...unmanaged, ...daemonReservedEntries]
+    : daemonReservedEntries;
+  // `git worktree add` cannot attach into a non-empty directory. Existing
+  // task-root files and daemon-owned storage move aside for creation only.
+  try {
+    for (const entry of entriesToStage) await stageEntry(entry);
+  } catch (error) {
+    try {
+      await restoreStagedEntries();
+      await rm(stageRoot!, { recursive: true, force: true });
+    } catch (restoreError) {
+      console.error(`Preserved partially staged files at ${stageRoot}`);
+      console.error('Failed to restore partially staged files after git setup:', restoreError);
+    }
+    throw error;
   }
+  const stageLateEntries = async (): Promise<void> => {
+    // Never stage `.git`: a partially attached worktree must stay in place
+    // for the failure path to clean up.
+    for (const entry of await readdir(worktreeRoot).catch(() => [] as string[])) {
+      if (entry !== '.git') await stageEntry(entry);
+    }
+  };
 
   let restored = false;
   try {
@@ -1174,13 +1223,10 @@ async function prepareProjectGitWorktreeUnlocked(
       repositoryUrl,
       branch,
       rootStat?.isDirectory() === true,
+      stageLateEntries,
     );
     try {
-      for (const [entry, stagedPath] of stagedEntries) {
-        const restoredPath = path.join(worktreeRoot, entry);
-        await mkdir(path.dirname(restoredPath), { recursive: true });
-        await rename(stagedPath, restoredPath);
-      }
+      await restoreStagedEntries();
       restored = true;
       return result;
     } finally {
@@ -1201,12 +1247,7 @@ async function prepareProjectGitWorktreeUnlocked(
     }
     if (stagedEntries.size > 0) {
       try {
-        for (const [entry, stagedPath] of stagedEntries) {
-          const restoredPath = path.join(worktreeRoot, entry);
-          await mkdir(path.dirname(restoredPath), { recursive: true });
-          await rename(stagedPath, restoredPath);
-        }
-        stagedEntries.clear();
+        await restoreStagedEntries();
         await rm(stageRoot!, { recursive: true, force: true });
       } catch (restoreError) {
         console.error(`Preserved staged files at ${stageRoot}`);
@@ -1281,6 +1322,9 @@ export async function fetchSelectedProjectGitBranch(input: {
     await prepareProjectGitWorktree({
       ...input,
       metadata: activeMetadata,
+      // The first pull may attach `.git` to a task root that already holds
+      // agent output or cloud-pulled deliverables.
+      preserveExistingFiles: true,
     });
   }
   const workspace = await assertActiveManagedGitWorkspace(

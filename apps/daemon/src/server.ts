@@ -11844,6 +11844,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         projectId: projectRecord.id,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
+        preserveExistingFiles: true,
       }));
       projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
       projectGitWorktreeInitializedForRun ||= preparedGitWorktree?.worktreeCreated === true;
@@ -13318,6 +13319,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const validateDevelopmentCompletion = async (): Promise<'succeeded' | 'failed'> => {
       if (!developmentAction) return 'succeeded';
       let reason: string | undefined;
+      const chinese = typeof locale === 'string' && locale.startsWith('zh');
       try {
         if (cwd && run.conversationId) {
           const { results } = developmentResultMessage(db, run.conversationId, run.id);
@@ -13326,6 +13328,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           })) return 'succeeded';
           const build = results.find((result) => result.kind === 'build');
           if (developmentAction === 'build' && build?.build.status === 'failed') reason = build.build.error ?? undefined;
+          if (developmentAction === 'build') {
+            // A build turn that ends without a verified artifact must not leave a
+            // pending build receipt behind; the menu would otherwise stay busy.
+            const abandoned = await developerTools.abandonBuild(run.conversationId, cwd,
+              chinese ? '编译因对话结束而停止' : 'Build stopped because the conversation ended');
+            if (abandoned.build?.status === 'failed') reason = abandoned.build.error ?? reason;
+          }
           if (developmentAction === 'preview' && initialPreviewGeneration !== undefined) {
             const { preview } = await developerTools.status(run.conversationId, cwd);
             if (preview.state === 'failed' && preview.generation > initialPreviewGeneration) reason = preview.error ?? undefined;
@@ -13334,7 +13343,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       } catch {
         // The run cannot claim a result if its receipt or current state could not be verified.
       }
-      const chinese = typeof locale === 'string' && locale.startsWith('zh');
       if (previewStartBlocked && !reason) {
         send('error', createSseErrorPayload('DEVELOPER_TOOLS_FAILED', chinese
           ? 'Codex 执行策略拒绝了预览启动命令。请在开发工具中点击“启动预览服务”使用项目的标准 Vite 配置。'
@@ -17949,6 +17957,18 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
 
   registerRunRoutes(app, {
     db,
+    onRunCancelled: (run) => {
+      if (!run.projectId || !run.conversationId) return;
+      const projectId = run.projectId, conversationId = run.conversationId;
+      void (async () => {
+        try {
+          const project = projectStoreDeps.getProject(db, projectId);
+          if (!project) return;
+          const root = projectFileDeps.resolveProjectDir(PROJECTS_DIR, project.id, project.metadata);
+          await developerTools.abandonBuild(conversationId, root, 'Build stopped because the conversation was stopped');
+        } catch { /* the task may already have been removed */ }
+      })();
+    },
     onConversationMessagesChanged: (projectId, conversationId) => {
       emitProjectEvent(projectId, { type: 'conversation-messages-changed', projectId, conversationId });
     },

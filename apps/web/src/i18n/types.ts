@@ -6395,6 +6395,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'share.vueCompileRequiredTitle': string;
   'share.vueCompileRequired': string;
   'share.vueCompileChecking': string;
+  'share.vueRecompileHint': string;
   'share.vueCompilingTitle': string;
   'share.vueCompiling': string;
   'share.vueRecompile': string;

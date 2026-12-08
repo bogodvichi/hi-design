@@ -674,6 +674,8 @@ function automaticOdNextFallbackDecision(
 
 export interface RegisterRunRoutesDeps {
   onConversationMessagesChanged?: (projectId: string, conversationId: string) => void;
+  /** A user-stopped run must also end any build receipt it left in progress. */
+  onRunCancelled?: (run: { projectId: string | null; conversationId: string | null }) => void;
   db: SqliteDb;
   design: RunRoutesDesignService;
   resources: RunRoutesSkillCatalogService;
@@ -4455,6 +4457,7 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
     // carries the terminal task projection and can never advertise a running
     // task after the cancel response already succeeded.
     await design.runs.cancel(cancelRun, 'user_stop');
+    ctx.onRunCancelled?.(cancelRun);
     const body = { ok: true, run: statusWithStrategyTask(cancelRun) };
     res.json(body);
   });
