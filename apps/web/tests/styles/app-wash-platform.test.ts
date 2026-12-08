@@ -1,17 +1,38 @@
 import { readFileSync } from 'node:fs';
+import postcss, { type Declaration, type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
 
 const appWashCss = readFileSync(
   new URL('../../src/styles/app-wash.css', import.meta.url),
   'utf8',
 );
+const entryShellCss = readFileSync(
+  new URL('../../src/components/EntryShell.module.css', import.meta.url),
+  'utf8',
+);
+const projectViewCss = readFileSync(
+  new URL('../../src/components/ProjectView.module.css', import.meta.url),
+  'utf8',
+);
 
-describe('desktop app wash platform contract', () => {
-  it('uses a neutral token mix only for Windows desktop hosts', () => {
-    expect(appWashCss).toMatch(
-      /html:has\(\.workspace-shell--desktop\[data-host-platform='win32'\]\)\s*{\s*--app-wash:\s*color-mix\(in srgb, var\(--bg-panel\) 50%, var\(--bg-subtle\)\);\s*}/,
-    );
-    expect(appWashCss).toContain('radial-gradient(');
+function ruleValue(css: string, selector: string, property: string): string | undefined {
+  const rule = postcss.parse(css).nodes.find(
+    (node): node is Rule => node.type === 'rule' && node.selector === selector,
+  );
+  return rule?.nodes.find(
+    (node): node is Declaration => node.type === 'decl' && node.prop === property,
+  )?.value;
+}
+
+describe('desktop background styles', () => {
+  it('paints a shared neutral workspace background over the body wash on active surfaces', () => {
+    const entryShell = ':global(.workspace-shell):has(> :global(.workspace-shell__body) > .activeShell)';
+    const projectShell = ':global(.workspace-shell):has(> :global(.workspace-shell__body) > :global(.app) > .contentFrame)';
+
+    expect(ruleValue(entryShellCss, entryShell, 'background')).toBe('var(--content-frame-ground)');
+    expect(ruleValue(projectViewCss, projectShell, '--project-content-frame-ground')).toBe('var(--content-frame-ground)');
+    expect(ruleValue(projectViewCss, projectShell, 'background')).toBe('var(--project-content-frame-ground)');
+    expect(ruleValue(appWashCss, '.workspace-shell[data-settings-page]', 'background')).toBe('var(--content-frame-ground)');
   });
 
   it('limits window-vibrancy material rules to macOS desktop hosts', () => {
