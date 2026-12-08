@@ -33,7 +33,7 @@ export type TaskContextBatchItemResult =
   | (TaskContextPageResult & { path: string })
   | { operation: 'error'; code: string; message: string };
 
-/** Git-backed tasks also return the daemon's project framework classification. */
+/** Tasks also return the daemon's cached project framework classification when available. */
 type TaskContextResponseBase = { project?: TaskContextProject };
 
 export type TaskContextResponse =

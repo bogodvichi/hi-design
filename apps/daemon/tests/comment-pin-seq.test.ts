@@ -91,6 +91,7 @@ describe('task comment pin numbers', () => {
   it('backfills saved roots in creation order without using their relay numbers', () => {
     const db = seededDb();
     const interactionSteps = [
+      { kind: 'view', selector: 'main', contentKey: '123abc', routeHash: '' },
       { kind: 'tab', selector: '#details', trigger: '#details-button' },
       { kind: 'dialog', selector: '#detail-dialog', contentKey: '19abc12' },
     ];
