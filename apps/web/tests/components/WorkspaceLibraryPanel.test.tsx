@@ -83,6 +83,33 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('project library frontend', () => {
+  it('loads a referenced HTML entry from its published preview scope', async () => {
+    const scopedUrl = '/api/projects/task/preview/library-scope/prototype/index.html';
+    seed([item('design', 'index (Prototype).html', { workspaceId, kind: 'website', text: undefined,
+      taskFile: { taskId: 'task', path: 'prototype/index.html' },
+    })]);
+    vi.mocked(fetch).mockImplementation(async input => {
+      const url = new URL(String(input), window.location.origin);
+      if (url.pathname === '/api/projects/task/collab/status') {
+        return Response.json({ publishedVersion: 3, materializedVersion: 3 });
+      }
+      if (url.pathname === '/api/projects/task/preview-url') {
+        expect(url.searchParams.get('file')).toBe('prototype/index.html');
+        expect(url.searchParams.get('publishedVersion')).toBe('3');
+        return Response.json({ url: scopedUrl, file: 'prototype/index.html', iframeSandbox: 'allow-scripts', expiresAt: Date.now() + 60_000 });
+      }
+      return new Response('<div id="app"></div><script type="module" src="./src/app.js"></script>');
+    });
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'index (Prototype).html' }));
+    const frame = await waitFor(() => {
+      const iframe = screen.getByRole('dialog').querySelector('iframe[title="index (Prototype).html"]');
+      expect(iframe?.getAttribute('src')).toBe(scopedUrl);
+      return iframe!;
+    });
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+  });
+
   it('refreshes a referenced file and displays the source update time in the overview badge style', async () => {
     const source = { taskId: 'task', path: 'screens/design.html' };
     seed([item('design', 'design.html', { kind: 'website', taskFile: source }), item('upload', 'upload.md')]);

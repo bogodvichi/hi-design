@@ -70,6 +70,25 @@ test('[P1] project library uploads, searches and manages materials across reload
   const exported = await page.request.post(`/api/projects/${taskId}/export/html`, { data: { fileName: 'index.html' } });
   expect(exported.ok(), await exported.text()).toBe(true);
   const html = await exported.text();
+  const moduleEntry = 'prototype/index.html';
+  const moduleHtml = '<div id="app"></div><script type="module" src="./src/app.js"></script>';
+  const scopePath = `/api/projects/${taskId}/preview/library-test`;
+  await page.route(`**/api/projects/${taskId}/collab/status`, route => route.fulfill({ json: { publishedVersion: 2, materializedVersion: 2 } }));
+  await page.route(`**/api/projects/${taskId}/preview-url?*`, route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('file') !== moduleEntry || params.get('publishedVersion') !== '2') return route.fallback();
+    return route.fulfill({ json: {
+      file: moduleEntry, url: `${scopePath}/${moduleEntry}`, iframeSandbox: 'allow-scripts', expiresAt: Date.now() + T.xlong,
+    } });
+  });
+  await page.route(`**${scopePath}/${moduleEntry}`, route => route.fulfill({ body: moduleHtml, contentType: 'text/html; charset=utf-8' }));
+  await page.route(`**${scopePath}/prototype/src/app.js`, route => route.fulfill({
+    body: `const button = document.createElement('button');
+      button.textContent = '打开原型';
+      button.addEventListener('click', () => { button.textContent = '原型已打开'; });
+      document.querySelector('#app').append(button);`,
+    contentType: 'text/javascript; charset=utf-8', headers: { 'access-control-allow-origin': '*' },
+  }));
   const materials = new Map<string, { item: WorkspaceLibraryMaterial; content?: string }>([
     ['revision', {
       item: { ...materialDefaults, id: 'revision', name: '修改记录.md', kind: 'document', pinned: true,
@@ -79,6 +98,8 @@ test('[P1] project library uploads, searches and manages materials across reload
     }],
     ['review', { item: { ...materialDefaults, id: 'review', name: '项目评审', kind: 'folder' } }],
     ['html', { item: { ...materialDefaults, id: 'html', name: 'index.html', kind: workspaceLibraryKind('index.html'), mime: 'text/html', size: Buffer.byteLength(html), taskFile: { taskId, path: 'index.html' } }, content: html }],
+    ['module-html', { item: { ...materialDefaults, id: 'module-html', name: '原型入口.html', kind: 'website', mime: 'text/html',
+      size: Buffer.byteLength(moduleHtml), taskFile: { taskId, path: moduleEntry } }, content: moduleHtml }],
   ]);
   await page.route(`**${libraryPath}**`, async route => {
     const request = route.request();
@@ -185,6 +206,15 @@ test('[P1] project library uploads, searches and manages materials across reload
   await testInfo.attach('library-reference-update', { body: await page.screenshot(), contentType: 'image/png' });
   await htmlRow.getByRole('button', { name: 'index.html', exact: true }).click();
   await expect(htmlPreview.getByRole('heading')).toHaveText('新版告警查询');
+  await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
+  const moduleLoaded = page.waitForResponse(response => new URL(response.url()).pathname === `${scopePath}/prototype/src/app.js`);
+  await panel.getByRole('button', { name: '原型入口.html', exact: true }).click();
+  expect((await moduleLoaded).ok()).toBe(true);
+  const modulePreview = dialog.frameLocator('iframe[title="原型入口.html"]');
+  const launchPrototype = modulePreview.getByRole('button', { name: '打开原型' });
+  await expect(launchPrototype).toBeVisible();
+  await launchPrototype.click();
+  await expect(modulePreview.getByRole('button', { name: '原型已打开' })).toBeVisible();
   await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
   const header = page.locator('section[aria-labelledby="team-space-title"] header');
   await expect(header.getByRole('button', { name: '新建文件夹', exact: true })).toHaveCount(0);
