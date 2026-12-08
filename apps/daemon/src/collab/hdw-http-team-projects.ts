@@ -17,8 +17,9 @@ import type { VelaTeamProjectCatalog } from './vela-cli-team-projects.js';
 import { projectResourceId } from './vela-cli-team-projects.js';
 
 function toTeamProject(record: HdwTeamProjectRecord): TeamProject | null {
-  // Hide non-synced rows so teammates never open empty project shells.
-  if (record.syncState !== 'synced') return null;
+  // A failed update can still be opened from the previous published version.
+  const hasPublishedFallback = record.syncState === 'failed' && record.lastSyncedVersionId?.trim();
+  if (record.syncState !== 'synced' && !hasPublishedFallback) return null;
   const project: TeamProject = {
     projectId: record.projectId,
     resourceId: record.resourceId,

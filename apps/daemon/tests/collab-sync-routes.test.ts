@@ -18,6 +18,8 @@ import {
   type WorkspaceCollabContext,
 } from '@open-design/contracts';
 import { runVelaResourceCommand } from '../src/collab/vela-cli-resource-adapter.js';
+import { createHdwHttpResourceAdapter } from '../src/collab/hdw-http-resource-adapter.js';
+import { createHdwHttpTeamProjectCatalog } from '../src/collab/hdw-http-team-projects.js';
 import {
   createCollabRuntime,
   type CollabRuntime,
@@ -46,6 +48,7 @@ import {
 import { SHARED_PROJECT_PLACEHOLDER_METADATA_KEY } from '../src/collab/shared-project-placeholder.js';
 import { withLastKnownWorkspaceContext } from '../src/collab/workspace-context.js';
 import { closeDatabase, getProject, openDatabase } from '../src/db.js';
+import type { HdwCloudClient, HdwTeamProjectRecord } from '../src/integrations/hdw-cloud.js';
 import { readVelaControlApiContext } from '../src/integrations/vela.js';
 import { projectResourceIdFor } from '../src/integrations/vela-team-projects.js';
 import {
@@ -482,6 +485,62 @@ async function startSyncServer(
 }
 
 describe('collab sync routes', () => {
+  it('lists a task after a failed update and opens its last published files for a new viewer', async () => {
+    const projectDir = await mkdtemp(path.join(tmpdir(), 'od-published-after-sync-failure-'));
+    tempDirs.push(projectDir);
+    const project: HdwTeamProjectRecord = {
+      id: 'catalog-row',
+      workspaceId: 'ws-1',
+      projectId: 'p1',
+      resourceId: 'transferred-resource',
+      ownerMemberId: 'wm-owner',
+      displayName: 'Published task',
+      folderId: 'folder-1',
+      syncState: 'failed',
+      lastSyncedVersionId: 'version-4',
+      createdAt: '2026-07-25T00:00:00.000Z',
+      updatedAt: '2026-07-26T00:00:00.000Z',
+    };
+    const unpublished = { ...project, projectId: 'p2', lastSyncedVersionId: null };
+    const publishedHtml = Buffer.from('<h1>Published version 4</h1>');
+    const pullResource = vi.fn<HdwCloudClient['pullResource']>().mockResolvedValue({
+      version: 4,
+      versionId: 'version-4',
+      manifest: { entries: [{ path: 'index.html', digest: 'published-html', size: publishedHtml.length }] },
+      missingBlobs: [],
+    });
+    const client = {
+      listTeamProjects: async () => [project, unpublished],
+      getTeamProject: async (_workspaceId: string, projectId: string) =>
+        [project, unpublished].find((row) => row.projectId === projectId) ?? null,
+      pullResource,
+      downloadBlob: async () => publishedHtml,
+    } as unknown as HdwCloudClient;
+    const catalog = createHdwHttpTeamProjectCatalog(client);
+    const api = await startSyncServer(fixedShareContextProvider(true), {
+      projectStore: fakeProjectStore(),
+      resolvePullDir: () => projectDir,
+      resolveSharedProject: async (projectId, scope) =>
+        scope ? catalog.get(projectId, scope.workspaceId) : null,
+    }, {
+      adapter: createHdwHttpResourceAdapter({
+        client,
+        hasTeamIdentity: (principal) => principal != null,
+        resolveProjectDir: () => projectDir,
+      }),
+    });
+
+    expect.soft(await catalog.list('ws-1', 'folder-1')).toEqual([
+      expect.objectContaining({ projectId: 'p1', folderId: 'folder-1' }),
+    ]);
+    const opened = await api.json('/api/projects/p1/collab/pull', { method: 'POST' });
+    expect(opened).toEqual({ status: 200, body: { ok: true, version: 4 } });
+    expect(await readFile(path.join(projectDir, 'index.html'))).toEqual(publishedHtml);
+    expect(await api.json('/api/projects/p2/collab/pull', { method: 'POST' }))
+      .toMatchObject({ status: 403 });
+    expect(pullResource).toHaveBeenCalledExactlyOnceWith('team-1', 'transferred-resource', 'published');
+  });
+
   it('keeps publish callbacks scoped to every workspace sharing the same project', async () => {
     const onPublished = vi.fn();
     const publish = vi.fn(async (input: { principal?: { memberId?: string } }) => ({
