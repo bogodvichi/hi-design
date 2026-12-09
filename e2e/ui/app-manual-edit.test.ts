@@ -1657,6 +1657,14 @@ test('[P1] powered WebGL HTML artifacts open through the isolated preview route'
 });
 
 test('[P1] design files and fullscreen preserve ordinary clicks and use the platform key to comment', async ({ page }) => {
+  // This fixture creates a local project through the daemon API. Keep the
+  // browser in the same scope when it opens the file directly.
+  await page.route('**/api/workspace/directory', (route) => route.fulfill({
+    json: { items: [], activeWorkspaceId: null },
+  }));
+  await page.route('**/api/workspace/context', (route) => route.fulfill({
+    json: { context: null },
+  }));
   await routeMockAgents(page);
   const projectId = await createProjectViaApi(page, 'Preview comment shortcuts');
   const fileName = 'comment-shortcuts.html';
@@ -1669,8 +1677,13 @@ test('[P1] design files and fullscreen preserve ordinary clicks and use the plat
     </main></body></html>`);
   const conversationId = await latestConversationId(page, projectId);
   const commentsPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
-  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
-  await openDesignFile(page, fileName);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  // The deep link owns tab selection. Wait for the authored control in the
+  // iframe after the file viewer and its preview route finish compiling.
+  await expect(artifactPreviewFrame(page).getByRole('button', { name: 'Design action' }))
+    .toBeVisible({ timeout: T.long });
 
   async function checkControl(frame: ReturnType<Page['frameLocator']>, label: string, surface: string) {
     const control = frame.getByRole('button', { name: label }).locator('span');
@@ -1718,9 +1731,8 @@ test('[P1] design files and fullscreen preserve ordinary clicks and use the plat
 
   await page.getByRole('button', { name: 'More', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Fullscreen preview', exact: true }).click();
-  const fullscreen = page.locator('.present-overlay:fullscreen');
+  const fullscreen = page.getByRole('dialog', { name: 'Present', exact: true });
   await expect(fullscreen).toBeVisible();
-  await fullscreen.locator('.present-toolbar-reveal').hover();
   await fullscreen.getByTestId('present-comment-toggle').click();
   await checkControl(fullscreen.frameLocator('iframe[title="present"]'), 'Fullscreen action', 'fullscreen');
 });
