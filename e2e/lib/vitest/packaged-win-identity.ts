@@ -42,7 +42,7 @@ export function resolvePackagedWinInstallIdentity(options: {
   return {
     displayName,
     namespaceToken,
-    productName: OPEN_DESIGN_PRODUCT_NAME,
+    productName: identity?.productName ?? OPEN_DESIGN_PRODUCT_NAME,
     systemName,
   };
 }

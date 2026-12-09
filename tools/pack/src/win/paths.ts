@@ -27,7 +27,7 @@ export function sanitizeNamespace(value: string): string {
 export function resolveWinPaths(config: ToolPackConfig): WinPaths {
   const namespaceToken = sanitizeNamespace(config.namespace);
   const namespaceRoot = config.roots.output.namespaceRoot;
-  const installDir = join(config.roots.runtime.namespaceRoot, "install", PRODUCT_NAME);
+  const installDir = join(config.roots.runtime.namespaceRoot, "install", config.productName);
   const identity = resolveWinInstallIdentity(config);
   return {
     appBuilderConfigPath: join(namespaceRoot, "builder-config.json"),
@@ -46,7 +46,7 @@ export function resolveWinPaths(config: ToolPackConfig): WinPaths {
     daemonSidecarPrebundlePath: join(namespaceRoot, "assembled", WIN_PREBUNDLED_DAEMON_SIDECAR_RELATIVE_PATH),
     exePath: join(namespaceRoot, "builder", `${PRODUCT_NAME}-${namespaceToken}.exe`),
     installDir,
-    installedExePath: join(installDir, `${PRODUCT_NAME}.exe`),
+    installedExePath: join(installDir, `${config.productName}.exe`),
     installerBasePayloadPath: join(namespaceRoot, "installer", "payload-base.7z"),
     installerOverlayPayloadPath: join(namespaceRoot, "installer", "payload-overlay.7z"),
     installerScriptPath: join(namespaceRoot, "installer", "installer.nsi"),
@@ -74,21 +74,21 @@ export function resolveWinPaths(config: ToolPackConfig): WinPaths {
     webSidecarPrebundleMetaPath: join(namespaceRoot, WIN_PREBUNDLE_META_DIR_NAME, "web-sidecar.meta.json"),
     webSidecarPrebundlePath: join(namespaceRoot, "assembled", WIN_PREBUNDLED_WEB_SIDECAR_RELATIVE_PATH),
     winIconPath: join(namespaceRoot, "resources", "win", "icon.ico"),
-    unpackedExePath: join(namespaceRoot, "builder", "win-unpacked", `${PRODUCT_NAME}.exe`),
+    unpackedExePath: join(namespaceRoot, "builder", "win-unpacked", `${config.productName}.exe`),
     unpackedRoot: join(namespaceRoot, "builder", "win-unpacked"),
   };
 }
 
-export function resolveWinProductUserDataRoot(): string {
-  return join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), PRODUCT_NAME);
+export function resolveWinProductUserDataRoot(config: Pick<ToolPackConfig, "productName">): string {
+  return join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), config.productName);
 }
 
 export function resolveWinUninstallLocalDataRoot(config: ToolPackConfig): string {
-  return config.portable ? `$APPDATA\\${PRODUCT_NAME}` : config.roots.runtime.namespaceRoot;
+  return config.portable ? `$APPDATA\\${config.productName}` : config.roots.runtime.namespaceRoot;
 }
 
 export function resolveWinProductNamespaceRoot(config: ToolPackConfig): string {
-  return join(resolveWinProductUserDataRoot(), "namespaces", config.namespace);
+  return join(resolveWinProductUserDataRoot(config), "namespaces", config.namespace);
 }
 
 export function resolveWinLocalDataRoot(config: ToolPackConfig): string {

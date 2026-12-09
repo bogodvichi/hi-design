@@ -146,6 +146,23 @@ describe("resolveToolPackConfig release channel", () => {
   it("does not infer a release channel from an arbitrary namespace", () => {
     expect(resolveToolPackConfig("mac", { namespace: "custom-beta" }).releaseChannel).toBeNull();
   });
+
+  it("prefers the version channel over the namespace and carries the beta identity", () => {
+    const config = resolveToolPackConfig("win", {
+      appVersion: "0.8.0-beta.4",
+      namespace: "release-stable-win",
+    });
+    expect(config.releaseChannel).toBe("beta");
+    expect(config.productName).toBe("Hi Design Team Beta");
+    expect(config.displayName).toBe("Hi Design Team Beta");
+  });
+
+  it("keeps stable builds on the canonical product identity", () => {
+    const config = resolveToolPackConfig("win", { appVersion: "0.8.0" });
+    expect(config.releaseChannel).toBe("stable");
+    expect(config.productName).toBe("Hi Design Team");
+    expect(config.displayName).toBe("Hi Design Team");
+  });
 });
 
 describe("resolveToolPackConfig telemetry relay", () => {
