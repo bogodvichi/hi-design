@@ -10,7 +10,7 @@ import type { SqliteDb } from '../db.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
 import {
   abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, readCompiledArtifactStatus,
-  failCompiledArtifact, syncCompiledArtifactOutputs,
+  failCompiledArtifact, syncCompiledArtifactOutputs
 } from '../artifacts/compiled-artifact.js';
 
 type Entry = {

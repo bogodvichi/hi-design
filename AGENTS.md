@@ -105,7 +105,7 @@ For tracker tasks, follow the [GitLab issue tracker guide](docs/agents/issue-tra
 
 - `beta` and `stable` directly build macOS arm64/x64 and Windows x64 from the selected ref. `stable` publishes a GitHub latest release; `beta` publishes a prerelease.
 - `prerelease` remains the tools-release/R2 validation lane. Dedicated `preview` and `betas` entrypoints are retired.
-- Build success is not packaged-client acceptance. Public identity remains `Hi Design Team`; channel distinction lives in namespaces, appIds, registry keys, and updater feeds.
+- Build success is not packaged-client acceptance. Stable identity remains `Hi Design Team`; the co-installable beta channel is branded `Hi Design Team Beta` so both clients can run side by side with isolated install, data, shortcut, registry, and single-instance identities. Channel distinction lives in namespaces, appIds, registry keys, and updater feeds.
 - Windows beta updater validation must use `release-beta-win`. See `tools/pack/AGENTS.md` for acceptance.
 
 ## Web conventions

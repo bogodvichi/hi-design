@@ -12,6 +12,11 @@ const preferred = new Set(['source', 'apps', 'web', 'frontend', 'client', 'packa
 const configFile = /^(?:vite|webpack|next|nuxt|svelte|astro)\.config\.[cm]?[jt]s$/;
 const browserFrameworks = ['vue', 'react-dom', 'preact', 'svelte', 'solid-js', '@angular/core'];
 
+type ConfirmedCapabilities = Pick<Capabilities, 'preview' | 'build'>;
+
+/** Positive capability discovery is sticky for the daemon process: repeated status reads must not rescan confirmed projects. */
+const confirmedCapabilities = new Map<string, ConfirmedCapabilities>();
+
 async function directoryEntries(directory: string) {
   return readdir(directory, { withFileTypes: true }).catch(() => []);
 }
@@ -136,8 +141,19 @@ async function inspectTree(directory: string, actions: Actions) {
 }
 
 export async function frontendCapabilities(root: string, git: { directory: string; preparing: boolean } | null): Promise<Capabilities> {
-  const result = { preview: false, build: false, checkoutPending: git?.preparing ?? false };
-  await inspectTree(root, result);
-  if (git && !(result.preview && result.build)) await inspectTree(git.directory, result);
+  const cacheKey = path.resolve(root);
+  const confirmed = confirmedCapabilities.get(cacheKey);
+  const result = {
+    preview: confirmed?.preview ?? false,
+    build: confirmed?.build ?? false,
+    checkoutPending: git?.preparing ?? false,
+  };
+  if (!(confirmed?.preview && confirmed?.build)) {
+    await inspectTree(root, result);
+    if (git && !(result.preview && result.build)) await inspectTree(git.directory, result);
+  }
+  if (result.preview || result.build) {
+    confirmedCapabilities.set(cacheKey, { preview: result.preview, build: result.build });
+  }
   return result;
 }

@@ -10,7 +10,6 @@ import {
 } from "../config/index.js";
 import { resolveToolPackLauncherLayout } from "../launcher/layout.js";
 import { winResources } from "../resources/index.js";
-import { PRODUCT_NAME } from "./constants.js";
 import { pathExists } from "./fs.js";
 import { resolveWinInstallIdentity } from "./identity.js";
 import { readPackagedVersion } from "./manifest.js";
@@ -25,14 +24,16 @@ const NSIS_LANGUAGES = [
   { macro: "LANG_SIMPCHINESE", name: "SimpChinese" },
 ] as const;
 
-const WIN_NSIS_OVERLAY_RELATIVE_PATHS = [
-  `${PRODUCT_NAME}.exe`,
-  "resources/app/package.json",
-  `resources/${PACKAGED_CONFIG_FILE_NAME}`,
-] as const;
-
 export const WIN_PAYLOAD_SEVEN_Z_CREATE_ARGS = ["-t7z", "-m0=LZMA2", "-mx=1", "-mf=off"] as const;
 const WIN_NSIS_PAYLOAD_SEVEN_Z_TIMEOUT_MS = 15 * 60_000;
+
+function resolveWinNsisOverlayRelativePaths(config: Pick<ToolPackConfig, "productName">): string[] {
+  return [
+    `${config.productName}.exe`,
+    "resources/app/package.json",
+    `resources/${PACKAGED_CONFIG_FILE_NAME}`,
+  ];
+}
 
 function escapeNsisString(value: string): string {
   return value.replace(/\$/g, "$$").replace(/"/g, '$\\"').replace(/\r?\n/g, "$\\r$\\n");
@@ -48,12 +49,15 @@ function normalizeArchivePath(relativePath: string): string {
   return relativePath.split("/").join("\\");
 }
 
-export function resolveWinNsisOverlayRequiredPaths(): string[][] {
-  return WIN_NSIS_OVERLAY_RELATIVE_PATHS.map((relativePath) => [relativePath]);
+export function resolveWinNsisOverlayRequiredPaths(config: Pick<ToolPackConfig, "productName">): string[][] {
+  return resolveWinNsisOverlayRelativePaths(config).map((relativePath) => [relativePath]);
 }
 
-export async function hashWinNsisBasePayloadInputs(builtApp: WinBuiltAppManifest): Promise<string> {
-  const excluded = new Set(WIN_NSIS_OVERLAY_RELATIVE_PATHS.map((entry) => entry.split("/").join("\\")));
+export async function hashWinNsisBasePayloadInputs(
+  builtApp: WinBuiltAppManifest,
+  config: Pick<ToolPackConfig, "productName">,
+): Promise<string> {
+  const excluded = new Set(resolveWinNsisOverlayRelativePaths(config).map((entry) => entry.split("/").join("\\")));
   const hash = createHash("sha256");
 
   async function visit(current: string): Promise<void> {
@@ -425,13 +429,13 @@ async function writeInstallerScript(config: ToolPackConfig, paths: WinPaths, pac
   const inviteProtocolCommand = createNsisQuotedCommandLiteral([`$INSTDIR\\${exeName}`, "%1"]);
   const inviteProtocolExecutablePrefix = createNsisQuotedCommandLiteral([`$INSTDIR\\${exeName}`]);
   const namespace = escapeNsisString(config.namespace);
-  const localDataRoot = `$APPDATA\\${escapeNsisString(PRODUCT_NAME)}\\namespaces\\${escapeNsisString(sanitizeNamespace(config.namespace))}`;
+  const localDataRoot = `$APPDATA\\${escapeNsisString(config.productName)}\\namespaces\\${escapeNsisString(sanitizeNamespace(config.namespace))}`;
   const localCacheRoot = `${localDataRoot}\\cache`;
   const localUpdateDownloadsRoot = `${localDataRoot}\\updates\\downloads`;
   const localUpdateReleasesRoot = `${localDataRoot}\\updates\\releases`;
   const localUpdateStagingRoot = `${localDataRoot}\\updates\\staging`;
   const nsisLogDirectory = config.portable
-    ? `$TEMP\\${escapeNsisString(PRODUCT_NAME)}\\${escapeNsisString(sanitizeNamespace(config.namespace))}`
+    ? `$TEMP\\${escapeNsisString(config.productName)}\\${escapeNsisString(sanitizeNamespace(config.namespace))}`
     : escapeNsisString(dirname(paths.nsisLogPath));
   const nsisLogPath = config.portable
     ? `${nsisLogDirectory}\\nsis.log`
@@ -1167,10 +1171,14 @@ async function buildWinNsisPayloadArchive(
   return timings;
 }
 
-async function stageWinNsisOverlayPayload(builtApp: WinBuiltAppManifest, stageRoot: string): Promise<void> {
+async function stageWinNsisOverlayPayload(
+  builtApp: WinBuiltAppManifest,
+  stageRoot: string,
+  config: Pick<ToolPackConfig, "productName">,
+): Promise<void> {
   await rm(stageRoot, { force: true, recursive: true });
   await mkdir(stageRoot, { recursive: true });
-  for (const relativePath of WIN_NSIS_OVERLAY_RELATIVE_PATHS) {
+  for (const relativePath of resolveWinNsisOverlayRelativePaths(config)) {
     const sourcePath = join(builtApp.unpackedRoot, ...relativePath.split("/"));
     const targetPath = join(stageRoot, ...relativePath.split("/"));
     await mkdir(dirname(targetPath), { recursive: true });
@@ -1181,6 +1189,7 @@ async function stageWinNsisOverlayPayload(builtApp: WinBuiltAppManifest, stageRo
 export async function buildWinNsisBasePayload(
   paths: WinPaths,
   builtApp: WinBuiltAppManifest,
+  config: Pick<ToolPackConfig, "productName">,
 ): Promise<WinPackTiming[]> {
   return buildWinNsisPayloadArchive(
     builtApp,
@@ -1191,7 +1200,7 @@ export async function buildWinNsisBasePayload(
       ...WIN_PAYLOAD_SEVEN_Z_CREATE_ARGS,
       paths.installerBasePayloadPath,
       ".\\*",
-      ...WIN_NSIS_OVERLAY_RELATIVE_PATHS.map((relativePath) => `-x!${normalizeArchivePath(relativePath)}`),
+      ...resolveWinNsisOverlayRelativePaths(config).map((relativePath) => `-x!${normalizeArchivePath(relativePath)}`),
     ],
   );
 }
@@ -1199,6 +1208,7 @@ export async function buildWinNsisBasePayload(
 export async function buildWinNsisOverlayPayload(
   paths: WinPaths,
   builtApp: WinBuiltAppManifest,
+  config: Pick<ToolPackConfig, "productName">,
 ): Promise<WinPackTiming[]> {
   assertWinInstallerBuildPlatform();
   const { runExecSegment, runSegment, timings } = createWinNsisTimingHelpers();
@@ -1214,7 +1224,7 @@ export async function buildWinNsisOverlayPayload(
   }, payloadSnapshotDetails);
   try {
     await runSegment("nsis:payload-overlay-7z:stage", async () => {
-      await stageWinNsisOverlayPayload(builtApp, stageRoot);
+      await stageWinNsisOverlayPayload(builtApp, stageRoot, config);
     });
     await runSegment("nsis:payload-overlay-7z", async () => {
       await runExecSegment(
