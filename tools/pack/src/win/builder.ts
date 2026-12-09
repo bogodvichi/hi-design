@@ -18,7 +18,7 @@ import {
   assertNodePtyRuntime,
   validateNodePtyRuntime,
 } from "../node-pty-runtime.js";
-import { winResources } from "../resources/index.js";
+import { winIconResource, winResources } from "../resources/index.js";
 import { electronBuilderVersionForAppVersion, versionCoreForAppVersion } from "../versioning/index.js";
 import {
   WIN_PREBUNDLED_DAEMON_CLI_RELATIVE_PATH,
@@ -548,7 +548,7 @@ export async function runElectronBuilder(
     : {};
   const afterPackHook = config.webOutputMode === "standalone" ? await hashPath(winResources.webStandaloneAfterPackHook) : null;
   const domToPptxBundle = await hashPath(domToPptxBundleResource(config).from);
-  const winIcon = await hashPath(winResources.icon);
+  const winIcon = await hashPath(winIconResource(config));
   const identity = resolveWinInstallIdentity(config);
   const electronBuilderKeyInput = {
     afterPackHook,

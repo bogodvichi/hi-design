@@ -1,21 +1,16 @@
 import { join } from "node:path";
 
 import type { ToolPackConfig } from "./config/index.js";
+import { runtimeIconResource, winIconResource } from "./resources/index.js";
 
 export function desktopIconResource(
-  config: Pick<ToolPackConfig, "workspaceRoot">,
+  config: Pick<ToolPackConfig, "workspaceRoot" | "releaseChannel">,
   platform: NodeJS.Platform,
 ): { from: string; to: string } {
   if (platform === "win32") {
-    return {
-      from: join(config.workspaceRoot, "tools", "pack", "resources", "win", "icon.ico"),
-      to: "app-icon.ico",
-    };
+    return { from: winIconResource(config), to: "app-icon.ico" };
   }
-  return {
-    from: join(config.workspaceRoot, "apps", "web", "public", "app-icon.png"),
-    to: "app-icon.png",
-  };
+  return { from: runtimeIconResource(config), to: "app-icon.png" };
 }
 
 export function domToPptxBundleResource(config: Pick<ToolPackConfig, "workspaceRoot">): { from: string; to: string } {
