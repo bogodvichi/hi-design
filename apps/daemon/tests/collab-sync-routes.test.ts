@@ -3606,6 +3606,82 @@ describe('collab sync pull handle (daemon-internal proactive pull)', () => {
       .toEqual(Array(9).fill(profileReceivedAtMs));
   });
 
+  it('uses the authorized staged transport for confirmed Vue resources too', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-authorized-vue-route-'));
+    tempDirs.push(root);
+    const liveDir = path.join(root, 'project');
+    const stageDir = path.join(root, '.project.od-pull-stage-test');
+    await mkdir(stageDir);
+    await writeFile(path.join(stageDir, 'index.html'), '<title>Staged Vue project</title>');
+    await writeProjectManifest(stageDir, {
+      schemaVersion: 1, id: 'authorized-vue', name: 'Staged Vue project', createdAt: 1, updatedAt: 2,
+      runtime: { schema: 'open-design.task-runtime.v1', applicationPreviewVersion: 1, dependencies: [] },
+    });
+    const store = fakeProjectStore();
+    store.projects.set('authorized-vue', {
+      id: 'authorized-vue',
+      name: 'Staged Vue project',
+      skillId: null,
+      designSystemId: null,
+      metadata: {
+        ...completeProjectMetadata(),
+        framework: 'vue',
+        vueArtifactCheck: { status: 'confirmed', checkedAt: 1, source: 'daemon' },
+      },
+      createdAt: 1,
+      updatedAt: 2,
+    });
+    const stage = vi.fn(async () => ({
+      stageDir,
+      identity: { dev: '1', ino: '2' },
+      receipt: authorizedReceipt('authorized-vue', 5),
+      cleanup: vi.fn(async () => undefined),
+    }));
+    const promote = vi.fn(async (input: {
+      commit: () => { localRecordChanged: boolean };
+      isExpectedVersion: () => boolean;
+      validateReceipt: () => void;
+    }) => input.commit());
+    const adapterPull = vi.fn(async () => ({ version: 5 }));
+    const api = await startSyncServer(fixedShareContextProvider(true), {
+      projectStore: store,
+      resolvePullDir: () => liveDir,
+      resolveSharedProject: resolvePulledSharedProject,
+      authorizedTeamProjectPull: {
+        journalDir: path.join(root, '.journals'),
+        getActiveWorkspaceSnapshot: () => ({
+          workspaceId: pullScope.workspaceId,
+          generation: 7,
+        }),
+        stage,
+        promote,
+      },
+    }, {
+      adapter: {
+        publish: vi.fn(async () => ({ version: 5 })),
+        pull: adapterPull,
+        syncLatest: vi.fn(async () => ({ version: 5 })),
+      },
+    });
+
+    const outcome = await invokeThroughProactivePull(
+      api.handle,
+      'authorized-vue',
+      pullScope,
+      5,
+      Date.now() - 100,
+    );
+
+    expect(outcome).toEqual({ status: 'pulled', version: 5 });
+    expect(stage).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: 'authorized-vue',
+      liveDir,
+      expectedVersion: 5,
+    }));
+    expect(promote).toHaveBeenCalledTimes(1);
+    expect(adapterPull).not.toHaveBeenCalled();
+  });
+
   it('re-acquires one fresh authorized stage when promotion outlives the receipt', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-authorized-retry-'));
     tempDirs.push(root);

@@ -58,10 +58,10 @@ For tracker tasks, follow the [GitLab issue tracker guide](docs/agents/issue-tra
 
 ## Runtime and lifecycle
 
-- Runtime target is Node `~24` and `pnpm@10.33.2`. Do not use Node 22.
+- Runtime target is Node `24.22.3` (pinned in `.node-version` and `mise.toml`; `package.json#engines` keeps `~24` for compatibility) and `pnpm@10.33.2`. Do not use Node 22.
 - TypeScript-first applies to project-owned entrypoints, modules, scripts, tests, reporters, and configs. Generated `dist/*.js` is runtime output.
 - New `.js`, `.mjs`, or `.cjs` files need an explicit generated/vendor/compatibility reason and must pass `pnpm guard`.
-- Windows native is best-effort. On Windows, install Node 24 and use `npm install -g pnpm@10.33.2`; `corepack enable` may fail with EPERM. `better-sqlite3` is built from source and requires Visual Studio Build Tools 2022 or newer.
+- Windows native is best-effort. On Windows, install Node 24.22.3 and use `npm install -g pnpm@10.33.2`; `corepack enable` may fail with EPERM. `better-sqlite3` is built from source and requires Visual Studio Build Tools 2022 or newer.
 - Use `pnpm tools-dev` as the only local development lifecycle entrypoint. Do not add or restore `pnpm dev`, `pnpm dev:all`, `pnpm daemon`, `pnpm preview`, or `pnpm start`.
 - `tools-dev` governs ports with `--daemon-port` and `--web-port`. It exports `OD_PORT` for the web proxy target and `OD_WEB_PORT` for the web listener; do not use `NEXT_PORT`.
 - Run `pnpm install` after changing package manifests, workspace layout, command entrypoints, bin/link-related content, or workspace package membership.

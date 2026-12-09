@@ -24,6 +24,9 @@ const emptyStatus = (): DeveloperToolsStatus => ({
   preview: { state: 'stopped', url: null, pid: null, error: null, output: '', canRestart: false, generation: 0 }, build: null,
   artifactPresent: false,
 });
+// A fresh Vite dev server can spend over a minute loading its config and
+// pre-bundling dependencies on Windows. Keep the wait bounded but generous.
+const PREVIEW_START_TIMEOUT_MS = 5 * 60_000;
 
 /** Realpath containment also rejects task-relative symlinks escaping an imported workspace. */
 export const developerToolsFile = compiledArtifactPath;
@@ -187,9 +190,9 @@ export function createDeveloperToolsService(
         Object.assign(entry.status.preview, { state: 'failed', error: message });
       }).catch(error => { entry.status.preview.error = String(error); });
     });
+    const deadline = Date.now() + PREVIEW_START_TIMEOUT_MS;
+    const readinessSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(PREVIEW_START_TIMEOUT_MS)]);
     try {
-      const deadline = Date.now() + 60_000;
-      const readinessSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
       const isVite = config.command === 'node' && config.args[0] === viteEntry;
       while (Date.now() < deadline) {
         controller.signal.throwIfAborted();
@@ -212,9 +215,11 @@ export function createDeveloperToolsService(
         }
         await delay(250, undefined, { signal: controller.signal });
       }
-      throw new Error('Preview did not become HTTP-ready within 60 seconds');
+      throw new Error(`Preview did not become HTTP-ready within ${PREVIEW_START_TIMEOUT_MS / 60_000} minutes`);
     } catch (error) {
-      const failure = controller.signal.aborted ? controller.signal.reason : error;
+      const failure = controller.signal.aborted ? controller.signal.reason
+        : readinessSignal.aborted ? new Error(`Preview did not become HTTP-ready within ${PREVIEW_START_TIMEOUT_MS / 60_000} minutes`)
+        : error;
       const message = failure instanceof Error ? failure.message : String(failure);
       await stopOwned(entry);
       Object.assign(entry.status.preview, { state: 'failed', error: message });

@@ -1,12 +1,9 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-import { isConfirmedVueProjectMetadata } from '../projects/vue-artifact.js';
-
 /**
- * Resolve the transfer root for a project that is not confirmed as Vue.
- * Publication callers run the Vue classification gate before reaching this
- * fallback, so an unclassified task directory is never published unscanned.
+ * Resolve the transfer root for a project. Team sharing syncs the whole task
+ * directory, so publication and pull materialization both use the task root.
  */
 export function resolveProjectTransferDir(
   projectRoot: string,
@@ -17,7 +14,7 @@ export function resolveProjectTransferDir(
 
 /**
  * Pull destinations may not exist yet on first materialization. The task root
- * is materialized; whitelist selection happens from the transfer manifest.
+ * is materialized and receives the whole filtered transfer tree.
  */
 export function resolveProjectPullTransferDir(
   projectRoot: string,
@@ -62,5 +59,3 @@ export function resolveProjectShareDir(
     project.metadata,
   );
 }
-
-export { isConfirmedVueProjectMetadata };

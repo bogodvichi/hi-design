@@ -276,6 +276,7 @@
 }
 
 .vueCompileIcon {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -285,6 +286,26 @@
   background: var(--color-bg-subtle, rgba(0, 0, 0, 0.04));
   color: var(--color-text, #333);
   margin-bottom: 4px;
+}
+
+.vueCompileIconLoading {
+  color: var(--color-accent, #3b82f6);
+}
+
+.vueCompileIconLoading::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 2px solid color-mix(in srgb, var(--color-accent, #3b82f6) 22%, transparent);
+  border-top-color: var(--color-accent, #3b82f6);
+  border-radius: 50%;
+  animation: vueCompileSpin 0.9s linear infinite;
+}
+
+@keyframes vueCompileSpin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .vueCompileTitle {

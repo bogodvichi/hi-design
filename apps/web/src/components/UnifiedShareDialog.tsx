@@ -450,19 +450,22 @@ const footerActionDisabled =
         }}
       >
         <div className={styles.vueCompilePanel}>
-          <div className={styles.vueCompileIcon} aria-hidden="true">
+          <div
+            className={`${styles.vueCompileIcon}${compiling ? ` ${styles.vueCompileIconLoading}` : ''}`}
+            aria-hidden="true"
+          >
             <RemixIcon name="hammer-line" size={24} />
           </div>
           <p className={styles.vueCompileTitle}>
             {compiling ? t('share.vueCompilingTitle') : t('share.vueCompileRequiredTitle')}
           </p>
-          <p className={styles.vueCompileHint}>
-            {vueCompileState === 'checking'
-              ? t('share.vueCompileChecking')
-              : compiling
-                ? t('share.vueCompiling')
+          {!compiling && (
+            <p className={styles.vueCompileHint}>
+              {vueCompileState === 'checking'
+                ? t('share.vueCompileChecking')
                 : t('share.vueCompileRequired')}
-          </p>
+            </p>
+          )}
         </div>
       </ShareDialogFrame>
     );

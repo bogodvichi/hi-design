@@ -26,62 +26,18 @@ import type { HdwCloudClient, HdwManifest, HdwManifestEntry } from '../integrati
 import type { PrepareProjectPublicationFiles, PublishedResourceVersion, ResourcePublishAdapter } from './publish-scheduler.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
 import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
-import { IGNORED_PROJECT_DIR_NAMES } from '../project-ignored-dirs.js';
-import {
-  isConfirmedVueProjectMetadata,
-} from '../projects/vue-artifact.js';
-import { isAllowedTransferPath } from './vue-project-transfer.js';
+import { isProjectTransferExcludedName } from './project-transfer-exclusions.js';
+import { isAllowedTransferPath } from './project-transfer.js';
 import type { TeamResourceVersionStore } from './team-resource-version-store.js';
 import { ConcurrencyGate } from './concurrency-gate.js';
 
 const PUBLISHED_REF = 'published';
 const PROJECT_KIND = 'project';
 
-// Same exclusion list as the vela CLI adapter — secret-bearing entries and
-// generated/installed trees must never leave the author's machine.
-const EXCLUDED_ENTRIES = new Set([
-  '.file-versions',
-  '.live-artifacts',
-  '.od-skills',
-  '.od-resources',
-  '.od-process',
-  '.od-frames',
-  '.git',
-  'node_modules',
-  '.npmrc',
-  '.yarnrc',
-  '.yarnrc.yml',
-  '.aws',
-  '.ssh',
-  '.azure',
-  '.docker',
-  '.gnupg',
-  '.kube',
-  '.pulumi',
-  '.terraform',
-  '.git-credentials',
-  '.netrc',
-  '.pypirc',
-  'terraform.tfstate',
-  'terraform.tfstate.backup',
-]);
-
-const EXCLUDED_PREFIXES = ['.env'];
-
-function shouldSkipEntry(name: string, isDirectory: boolean): boolean {
-  if (EXCLUDED_ENTRIES.has(name)) return true;
-  for (const prefix of EXCLUDED_PREFIXES) {
-    if (prefix.endsWith('/') && isDirectory && name === prefix.slice(0, -1)) return true;
-    if (!prefix.endsWith('/') && name.startsWith(prefix)) return true;
-  }
-  return false;
-}
-
 async function collectManifestEntries(
   dir: string,
   relDir = '',
   out: HdwManifestEntry[] = [],
-  prepared = false,
 ): Promise<HdwManifestEntry[]> {
   let entries;
   try {
@@ -91,19 +47,15 @@ async function collectManifestEntries(
     throw err;
   }
   for (const entry of entries) {
-    if (entry.name.startsWith('.') && !prepared) continue;
     if (entry.name.endsWith('.artifact.json')) continue;
+    if (isProjectTransferExcludedName(entry.name, entry.isDirectory())) continue;
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (shouldSkipEntry(entry.name, true)) continue;
-      // Also check against IGNORED_PROJECT_DIR_NAMES for directory-only matching
-      if (!prepared && IGNORED_PROJECT_DIR_NAMES.has(entry.name)) continue;
-      await collectManifestEntries(full, rel, out, prepared);
+      await collectManifestEntries(full, rel, out);
       continue;
     }
     if (!entry.isFile()) continue;
-    if (shouldSkipEntry(entry.name, false)) continue;
     try {
       const hash = createHash('sha256');
       for await (const chunk of createReadStream(full)) hash.update(chunk);
@@ -133,10 +85,9 @@ function sameContent(left: Record<string, string>, right: Record<string, string>
     && Object.entries(left).every(([path, digest]) => Object.hasOwn(right, path) && right[path] === digest);
 }
 
-function canTransferOwnerFile(path: string, metadata: unknown): boolean {
-  return !path.includes('\\') && isAllowedTransferPath(path, metadata)
-    && !path.endsWith('.artifact.json')
-    && path.split('/').every(part => !part.startsWith('.') && !shouldSkipEntry(part, false));
+function canTransferOwnerFile(path: string): boolean {
+  return !path.includes('\\') && isAllowedTransferPath(path)
+    && !path.endsWith('.artifact.json');
 }
 
 /** Check every existing component before creating any destination directories. */
@@ -226,22 +177,13 @@ export function createHdwHttpResourceAdapter(
    async publish({ projectId, principal, reason, resourceScope, metadata: metadataOverride }) {
       return gated(principal, async () => {
        const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
-       // Describing after preparation keeps the published metadata aligned
-       // with the classification that gated this publication.
        const describedMetadata = await options.describeProject?.(projectId);
        const moves = kind === PROJECT_KIND ? (describedMetadata?.metadata as ProjectMetadata | undefined)?.overviewFileMoves : undefined;
-       if (
-         kind === PROJECT_KIND
-         && !prepared
-         && isConfirmedVueProjectMetadata(describedMetadata?.metadata)
-       ) {
-         throw new Error('Vue artifact publication staging is unavailable');
-       }
        try {
        const dir = prepared?.dir ?? await options.resolveProjectDir(projectId);
        const resourceId = await resolveResourceId(projectId, principal);
        const workspaceId = principal!.teamId;
-       const entries = await collectManifestEntries(dir, '', [], Boolean(prepared));
+       const entries = await collectManifestEntries(dir);
        const ownerKey = kind === PROJECT_KIND && !prepared && ownerVersions
          ? ownerContentKey(projectId, resourceId, principal!)
          : null;
@@ -351,7 +293,7 @@ export function createHdwHttpResourceAdapter(
           }
           return { ...entry, path };
           })
-          .filter(entry => isAllowedTransferPath(entry.path, metadata));
+          .filter(entry => isAllowedTransferPath(entry.path));
         const blobCache = new Map<string, Buffer>();
         for (const entry of entries) {
           let data = blobCache.get(entry.digest);
@@ -394,7 +336,7 @@ export function createHdwHttpResourceAdapter(
         const dir = await resolvePullDir(projectId, metadata);
         const localEntries = await collectManifestEntries(dir);
         const local = contentDigests(localEntries);
-        const entries = result.manifest.entries.filter(entry => canTransferOwnerFile(entry.path, metadata));
+        const entries = result.manifest.entries.filter(entry => canTransferOwnerFile(entry.path));
         const incoming = contentDigests(entries);
         if (baseline) {
           // Accept incoming files already landed by an interrupted application.

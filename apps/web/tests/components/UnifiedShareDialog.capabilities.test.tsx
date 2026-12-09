@@ -388,7 +388,9 @@ describe('UnifiedShareDialog capabilities', () => {
       onCompileArtifact,
     });
 
-    expect(screen.getByText('正在编译成果物…', { selector: 'p' })).toBeTruthy();
+    expect(screen.getByText('正在编译成果物', { selector: 'p' })).toBeTruthy();
+    expect(screen.queryByText('正在编译成果物…', { selector: 'p' })).toBeNull();
+    expect(document.querySelector('[class*="vueCompileIconLoading"]')).toBeTruthy();
     expect(screen.getByRole('button', { name: '正在编译成果物…' })).toBeDisabled();
     expect(onCompileArtifact).not.toHaveBeenCalled();
   });
@@ -477,7 +479,9 @@ describe('UnifiedShareDialog capabilities', () => {
       onCompileArtifact: vi.fn(),
     });
 
-    expect(screen.getByText('正在编译成果物…', { selector: 'p' })).toBeTruthy();
+    expect(screen.getByText('正在编译成果物', { selector: 'p' })).toBeTruthy();
+    expect(screen.queryByText('正在编译成果物…', { selector: 'p' })).toBeNull();
+    expect(document.querySelector('[class*="vueCompileIconLoading"]')).toBeTruthy();
     expect(screen.queryByRole('tab', { name: '分享链接' })).toBeNull();
   });
 

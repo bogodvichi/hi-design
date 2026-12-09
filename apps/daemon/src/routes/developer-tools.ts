@@ -26,8 +26,8 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http
   findRunConversation: (runId: string) => { projectId: string; conversationId: string } | null;
   /**
    * A verified build artifact just landed. An already team-shared project uses
-   * this to republish immediately: Vue whitelist outputs can sit in watcher-
-   * ignored directories, so file events alone are not a reliable trigger.
+   * this to republish immediately: compiled outputs can sit in watcher-ignored
+   * directories, so file events alone are not a reliable trigger.
    */
   onBuildCompleted?: (projectId: string) => void;
 }

@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -12,8 +12,7 @@ import {
 import {
   isAllowedTransferPath,
   materializeFilteredProjectPull,
-  prepareVueProjectPublicationFiles,
-} from '../src/collab/vue-project-transfer.js';
+} from '../src/collab/project-transfer.js';
 import { detectVueArtifactOutput } from '../src/projects/vue-artifact.js';
 
 const vueMetadata = {
@@ -91,7 +90,7 @@ describe('resolveProjectShareDir', () => {
   });
 });
 
-describe('Vue project transfer boundary', () => {
+describe('Project transfer boundary', () => {
   it('uses the task root as the transfer destination before and after classification', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-vue-pull-'));
     try {
@@ -105,67 +104,19 @@ describe('Vue project transfer boundary', () => {
     }
   });
 
-  it('stages every nested whitelist subtree without source-only files', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'od-vue-upload-'));
-    try {
-      await mkdir(path.join(root, 'dist', 'assets'), { recursive: true });
-      await mkdir(path.join(root, 'apps', 'web', '.output'), { recursive: true });
-      await mkdir(path.join(root, 'packages', 'ui', 'output', 'node_modules'), { recursive: true });
-      await mkdir(path.join(root, 'preview-dist'), { recursive: true });
-      await mkdir(path.join(root, 'src'), { recursive: true });
-      await writeFile(path.join(root, 'dist', 'assets', 'app.js'), 'root output');
-      await writeFile(
-        path.join(root, 'apps', 'web', '.output', 'index.html'),
-        '<html></html>',
-      );
-      await writeFile(
-        path.join(root, 'preview-dist', 'index.html'),
-        '<h1>Compiled preview</h1>',
-      );
-      await writeFile(
-        path.join(root, 'packages', 'ui', 'output', 'node_modules', 'ignore.js'),
-        'never transfer',
-      );
-      await writeFile(path.join(root, 'secret.txt'), 'do not share');
-
-      const prepared = await prepareVueProjectPublicationFiles({
-        projectRoot: root,
-        metadata: vueMetadata,
-        getMetadata: () => vueMetadata,
-      });
-      try {
-        expect(prepared).not.toBeNull();
-        const files = await readdir(prepared!.dir, {
-          recursive: true,
-          withFileTypes: true,
-        });
-        const relativeFiles = files
-          .filter((entry) => entry.isFile())
-          .map((entry) => path.relative(prepared!.dir, path.join(entry.parentPath, entry.name)))
-          .sort();
-        expect(relativeFiles).toEqual([
-          path.join('apps', 'web', '.output', 'index.html'),
-          path.join('dist', 'assets', 'app.js'),
-          path.join('preview-dist', 'index.html'),
-        ]);
-        await expect(prepared!.check()).resolves.toBeUndefined();
-      } finally {
-        await prepared!.dispose();
-      }
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('filters a materialized pull to task-relative whitelist paths', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'od-vue-pull-materialize-'));
-    const materialized = await mkdtemp(path.join(tmpdir(), 'od-vue-pull-source-'));
+  it('filters a materialized pull to the task directory while excluding private and process entries', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-project-pull-materialize-'));
+    const materialized = await mkdtemp(path.join(tmpdir(), 'od-project-pull-source-'));
     try {
       await mkdir(path.join(root, 'src'), { recursive: true });
       await writeFile(path.join(root, 'src', 'App.vue'), '<template />');
       await mkdir(path.join(materialized, 'dist', 'node_modules'), { recursive: true });
       await mkdir(path.join(materialized, 'apps', 'web', '.output'), { recursive: true });
-      await writeFile(path.join(materialized, 'readme.md'), 'outside');
+      await mkdir(path.join(materialized, '.next'), { recursive: true });
+      await mkdir(path.join(materialized, '.od-process'), { recursive: true });
+      await mkdir(path.join(materialized, '.open-design'), { recursive: true });
+      await writeFile(path.join(materialized, 'readme.md'), 'task notes');
+      await writeFile(path.join(materialized, '.gitignore'), 'node_modules\n');
       await writeFile(path.join(materialized, 'dist', 'app.js'), 'root output');
       await writeFile(
         path.join(materialized, 'dist', 'node_modules', 'ignore.js'),
@@ -175,25 +126,48 @@ describe('Vue project transfer boundary', () => {
         path.join(materialized, 'apps', 'web', '.output', 'index.html'),
         '<html></html>',
       );
+      await writeFile(path.join(materialized, '.env.local'), 'SECRET=1');
+      await writeFile(
+        path.join(materialized, '.npmrc'),
+        '//registry.npmjs.org/:_authToken=secret',
+      );
+      await writeFile(path.join(materialized, '.next', 'app.js'), 'cache');
+      await writeFile(path.join(materialized, '.od-process', 'state.json'), '{}');
+      await writeFile(path.join(materialized, '.open-design', 'state.json'), '{}');
 
       await materializeFilteredProjectPull({
         projectRoot: root,
         materializedRoot: materialized,
-        metadata: vueMetadata,
       });
 
-      await expect(readFile(path.join(root, 'dist', 'app.js'), 'utf8'))
-        .resolves.toBe('root output');
+      await expect(readFile(path.join(root, 'readme.md'), 'utf8'))
+        .resolves.toBe('task notes');
+      await expect(readFile(path.join(root, '.gitignore'), 'utf8'))
+        .resolves.toBe('node_modules\n');
       await expect(readFile(
         path.join(root, 'apps', 'web', '.output', 'index.html'),
         'utf8',
       )).resolves.toBe('<html></html>');
       await expect(readFile(path.join(root, 'src', 'App.vue'), 'utf8'))
         .resolves.toBe('<template />');
+      await expect(readFile(path.join(root, 'dist', 'app.js'), 'utf8'))
+        .resolves.toBe('root output');
       await expect(lstat(path.join(root, 'dist', 'node_modules'))).rejects.toMatchObject({
         code: 'ENOENT',
       });
-      await expect(lstat(path.join(root, 'readme.md'))).rejects.toMatchObject({
+      await expect(lstat(path.join(root, '.env.local'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      await expect(lstat(path.join(root, '.npmrc'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      await expect(lstat(path.join(root, '.next'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      await expect(lstat(path.join(root, '.od-process'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      await expect(lstat(path.join(root, '.open-design'))).rejects.toMatchObject({
         code: 'ENOENT',
       });
     } finally {
@@ -202,72 +176,59 @@ describe('Vue project transfer boundary', () => {
     }
   });
 
-  it('refuses to publish a confirmed Vue project without whitelist build output', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'od-vue-upload-empty-'));
+  it.skipIf(process.platform === 'win32')('rejects a symbolic link in a materialized pull', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-project-pull-link-'));
+    const materialized = await mkdtemp(path.join(tmpdir(), 'od-project-pull-link-src-'));
+    const outside = await mkdtemp(path.join(tmpdir(), 'od-project-pull-outside-'));
     try {
-      await mkdir(path.join(root, 'src'), { recursive: true });
-      await mkdir(path.join(root, 'dist'), { recursive: true });
-      await writeFile(path.join(root, 'src', 'App.vue'), '<template />');
+      await symlink(outside, path.join(materialized, 'linked'), 'dir');
 
-      await expect(prepareVueProjectPublicationFiles({
+      await expect(materializeFilteredProjectPull({
         projectRoot: root,
-        metadata: vueMetadata,
-        getMetadata: () => vueMetadata,
-      })).rejects.toMatchObject({ code: 'VUE_BUILD_OUTPUT_MISSING' });
+        materializedRoot: materialized,
+      })).rejects.toThrow(/symbolic link/u);
     } finally {
       await rm(root, { recursive: true, force: true });
+      await rm(materialized, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
     }
   });
 
-  it('transfers an unclassified Git task root without filtering', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'od-unclassified-git-pull-'));
-    const materialized = await mkdtemp(path.join(tmpdir(), 'od-unclassified-git-pull-src-'));
+  it.skipIf(process.platform === 'win32')('ignores symbolic links inside excluded trees', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-project-pull-link-excluded-'));
+    const materialized = await mkdtemp(path.join(tmpdir(), 'od-project-pull-link-excluded-src-'));
+    const outside = await mkdtemp(path.join(tmpdir(), 'od-project-pull-outside-'));
     try {
-      await mkdir(path.join(materialized, 'src'), { recursive: true });
-      await writeFile(path.join(materialized, 'readme.md'), 'task output');
-      await writeFile(path.join(materialized, 'src', 'app.js'), 'console.log(1)');
+      await mkdir(path.join(materialized, 'node_modules'), { recursive: true });
+      await symlink(outside, path.join(materialized, 'node_modules', 'linked'), 'dir');
+      await writeFile(path.join(materialized, 'readme.md'), 'task notes');
 
       await materializeFilteredProjectPull({
         projectRoot: root,
         materializedRoot: materialized,
-        metadata: incompleteGitMetadata,
       });
 
-      await expect(readFile(path.join(root, 'readme.md'), 'utf8')).resolves.toBe('task output');
-      await expect(readFile(path.join(root, 'src/app.js'), 'utf8')).resolves.toBe('console.log(1)');
+      await expect(readFile(path.join(root, 'readme.md'), 'utf8')).resolves.toBe('task notes');
     } finally {
       await rm(root, { recursive: true, force: true });
       await rm(materialized, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
     }
   });
 
-  it.skipIf(process.platform === 'win32')('rejects a symbolic whitelist artifact subtree before staging', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'od-vue-upload-link-'));
-    const output = await mkdtemp(path.join(tmpdir(), 'od-vue-upload-real-'));
-    try {
-      await writeFile(path.join(output, 'app.js'), 'real output');
-      await symlink(output, path.join(root, 'dist'), 'dir');
-
-      await expect(prepareVueProjectPublicationFiles({
-        projectRoot: root,
-        metadata: vueMetadata,
-        getMetadata: () => vueMetadata,
-      })).rejects.toThrow(/artifact source is a symbolic link/u);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-      await rm(output, { recursive: true, force: true });
-    }
-  });
-
-  it('rejects unsafe and non-whitelist manifest paths', () => {
-    expect(isAllowedTransferPath('dist/app.js', vueMetadata)).toBe(true);
-    expect(isAllowedTransferPath('apps/web/.output/app.js', vueMetadata)).toBe(true);
-    expect(isAllowedTransferPath('preview-dist/index.html', vueMetadata)).toBe(true);
-    expect(isAllowedTransferPath('src/app.js', vueMetadata)).toBe(false);
-    expect(isAllowedTransferPath('dist/node_modules/app.js', vueMetadata)).toBe(false);
-    expect(isAllowedTransferPath('../app.js', vueMetadata)).toBe(false);
-    expect(isAllowedTransferPath('src/app.js', otherMetadata)).toBe(true);
-    expect(isAllowedTransferPath('node_modules/app.js', otherMetadata)).toBe(false);
+  it('rejects unsafe and excluded manifest paths', () => {
+    expect(isAllowedTransferPath('src/app.js')).toBe(true);
+    expect(isAllowedTransferPath('dist/app.js')).toBe(true);
+    expect(isAllowedTransferPath('apps/web/.output/app.js')).toBe(true);
+    expect(isAllowedTransferPath('preview-dist/index.html')).toBe(true);
+    expect(isAllowedTransferPath('.gitignore')).toBe(true);
+    expect(isAllowedTransferPath('node_modules/app.js')).toBe(false);
+    expect(isAllowedTransferPath('.env.local')).toBe(false);
+    expect(isAllowedTransferPath('.npmrc')).toBe(false);
+    expect(isAllowedTransferPath('.next/app.js')).toBe(false);
+    expect(isAllowedTransferPath('.git/config')).toBe(false);
+    expect(isAllowedTransferPath('../app.js')).toBe(false);
+    expect(isAllowedTransferPath('/etc/passwd')).toBe(false);
   });
 });
 

@@ -931,8 +931,6 @@ import {
   resolveProjectPullTransferDir,
   resolveProjectShareDir,
 } from './collab/project-share-dir.js';
-import { prepareVueProjectPublicationFiles } from './collab/vue-project-transfer.js';
-import { isConfirmedVueProjectMetadata } from './projects/vue-artifact.js';
 import { ensureProjectVueClassificationBeforePublication } from './collab/vue-publication-gate.js';
 import { hasProjectContent } from './collab/project-content-probe.js';
 import { createTeamProjectsLister } from './collab/team-projects.js';
@@ -3955,33 +3953,8 @@ export async function startServer({
       return resolveProjectPullTransferDir(projectRoot, transferMetadata);
     },
     prepareProjectFiles: async projectId => {
-      // A task directory may only leave the daemon after its Vue classification
-      // is known, so a freshly generated Vue skeleton is staged from whitelist
-      // build output instead of being published as source.
-      await ensureProjectVueClassificationBeforePublication({
-        db,
-        projectId,
-        projectsRoot: PROJECTS_DIR,
-        dataDir: RUNTIME_DATA_DIR,
-      });
       const project = getProject(db, projectId);
       const metadata = project?.metadata;
-      if (isConfirmedVueProjectMetadata(metadata)) {
-        const projectRoot = await ensureProject(
-          PROJECTS_DIR,
-          projectId,
-          metadata,
-        );
-        const prepared = await prepareVueProjectPublicationFiles({
-          projectRoot,
-          metadata,
-          getMetadata: () => getProject(db, projectId)?.metadata,
-        });
-        if (!prepared) {
-          throw new Error('Vue artifact publication staging is unavailable');
-        }
-        return prepared;
-      }
       if (metadata?.baseDir || (metadata?.applicationPreviewVersion !== 1 && !metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime'))) return null;
       if (!prepareRuntimePublication) throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'Task publication preparation is not ready');
       try {
@@ -4737,7 +4710,6 @@ export async function startServer({
     return shouldUseHdwHttpResourceTransport() && Boolean(hdwCloudClient && project)
       && !projectIsUnmaterializedSharedPlaceholder(projectId)
       && !hasGitWorktreeMetadata(metadata)
-      && !isConfirmedVueProjectMetadata(metadata)
       && !metadata?.baseDir
       && metadata?.applicationPreviewVersion !== 1
       && !metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime');
@@ -9589,14 +9561,15 @@ const projectRouteResult = registerProjectRoutes(app, {
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
       })
-        .then((classification) => {
-          if (!classification.confirmed) return;
+        .catch((error) => {
+          console.warn(`[od] Vue classification after build failed (${projectId}):`, error);
+        })
+        .then(() => {
+          // Compiled outputs are part of the whole task tree, so any completed
+          // build may change what members should receive.
           collab.scheduler.notifyChanged(projectId, 'build');
           collab.scheduler.runBoundary(projectId);
         })
-        .catch((error) => {
-          console.warn(`[od] Vue classification after build failed (${projectId}):`, error);
-        });
     },
   });
   registerTerminalRoutes(app, {
