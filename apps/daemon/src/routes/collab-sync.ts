@@ -1750,11 +1750,14 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       }
       let nextPublishedVersion: number | null;
       try {
-        const folderId = deps.readProjectFolderId?.(projectId, context!.workspaceId) ?? null;
+        // Only forward a folder that is actually recorded. Passing null here
+        // would be serialized as an explicit clear on the team catalog and
+        // could wipe an existing folder assignment (or cover digest).
+        const folderId = deps.readProjectFolderId?.(projectId, context!.workspaceId) ?? undefined;
         ({ version: nextPublishedVersion } = await requestTeamShare(
           projectId,
           principal ?? sharerMemberId,
-          null,
+          undefined,
           folderId,
         ));
       } catch (error) {

@@ -2041,9 +2041,11 @@ describe('collab sync routes', () => {
     expect(unpublish.status).toBe(200);
     if (compiledVue) {
       await writeFile(path.join(dir, 'package.json'), JSON.stringify({ dependencies: { vue: '3.5.1' } }));
+      // A whitelisted output stays deliverable after source edits; the share
+      // dialog only offers a recompilation instead of blocking the publish.
       const stale = await api.json('/api/projects/p1/files/index.html/publish-public', { method: 'POST' });
-      expect(stale.status).toBe(409);
-      expect(stale.body.error.code).toBe('COMPILED_ARTIFACT_REQUIRED');
+      expect(stale.status).toBe(200);
+      expect(stale.body.fileName).toBe('index.html');
     }
   });
 

@@ -3131,6 +3131,7 @@ describe('workspace project move authority boundaries', () => {
   function authorityDeps(input: {
     createdBy: string;
     visibility?: 'personal' | 'team';
+    syncState?: string;
     collabSync: Record<string, unknown>;
   }) {
     const deps = workspaceProjectRouteDeps({
@@ -3144,6 +3145,10 @@ describe('workspace project move authority boundaries', () => {
         visibility: input.visibility ?? 'personal',
         createdByWorkspaceMemberId: input.createdBy,
         updatedByWorkspaceMemberId: input.createdBy,
+        // A team-visible binding normally reaches the route only after its
+        // hub row exists. Model that instead of the never-uploaded default,
+        // which is reserved for the explicit pending-upload cases.
+        syncState: input.syncState ?? (input.visibility === 'team' ? 'synced' : 'local_only'),
       },
     }) as any;
     deps.fetchWorkspaceDirectory = async () => ({ ok: true, items: [{
@@ -3350,6 +3355,12 @@ describe('workspace project move authority boundaries', () => {
           body: JSON.stringify({ visibility: 'team', targetWorkspaceId }),
         });
         expect(response.status).toBe(code === 'forbidden' ? 403 : 503);
+        if (code !== 'forbidden') {
+          const body = await response.json() as { error?: { details?: { upstream?: unknown } } };
+          expect(body.error?.details).toEqual({
+            upstream: { status: code === 'source_not_published' ? 404 : 503, code },
+          });
+        }
         expect(requestTeamTransfer).toHaveBeenCalledTimes(1);
         expect(requestTeamShare).not.toHaveBeenCalled();
         expect(rebind.mock.calls.some(([, , patch]) =>
@@ -3358,6 +3369,37 @@ describe('workspace project move authority boundaries', () => {
       } finally { await close(routeServer.server); }
     },
   );
+
+  it('publishes a personal duplicate inside a team workspace before the cross-team transfer', async () => {
+    const requestTeamShare = vi.fn(async () => ({ version: 1 }));
+    const requestTeamTransfer = vi.fn()
+      .mockRejectedValueOnce(new HdwCloudError(404, 'source_not_published'))
+      .mockResolvedValueOnce({ targetOwnerMemberId: 'target-member' });
+    const deps = authorityDeps({
+      createdBy: 'project-creator',
+      visibility: 'personal',
+      collabSync: { requestTeamShare, requestTeamTransfer, invalidateTeamProjectCatalog: vi.fn() },
+    });
+    const persistRebind = deps.projectStore.rebindWorkspaceProject;
+    const rebind = vi.fn((...args: unknown[]) => persistRebind(...(args as [unknown, string, Record<string, unknown>])));
+    deps.projectStore.rebindWorkspaceProject = rebind;
+    const app = express(); app.use(express.json()); registerProjectRoutes(app, deps);
+    const routeServer = await listen(app);
+    try {
+      const response = await fetch(`${routeServer.url}/api/workspaces/${workspaceId}/projects/${projectId}/move`, {
+        method: 'POST', headers: moveHeaders('project-creator', 'member'),
+        body: JSON.stringify({ visibility: 'team', targetWorkspaceId }),
+      });
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(requestTeamTransfer).toHaveBeenCalledTimes(2);
+      expect(requestTeamShare).toHaveBeenCalledTimes(1);
+      expect(requestTeamShare).toHaveBeenCalledWith(projectId,
+        expect.objectContaining({ teamId: workspaceId, memberId: 'project-creator' }), null);
+      expect(rebind).toHaveBeenCalledWith(deps.db, projectId, expect.objectContaining({
+        workspaceId: targetWorkspaceId, visibility: 'team',
+      }));
+    } finally { await close(routeServer.server); }
+  });
 
   it.each([
     ['owner', 200, 1],

@@ -2369,12 +2369,18 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
       }
       return sendApiError(res, 403, 'WORKSPACE_ACCESS_DENIED', 'project transfer was denied by the cloud service');
     }
+    // Keep the stable client-facing code, but attach the upstream
+    // classification so a 503 can be diagnosed from the response alone
+    // instead of the generic "temporarily unavailable" message.
+    const upstream = cause instanceof HdwCloudError
+      ? { status: cause.status, code: cause.code }
+      : undefined;
     return sendApiError(
       res,
       503,
       'UPSTREAM_UNAVAILABLE',
       'team project synchronization is temporarily unavailable; retry the operation',
-      { retryable: true },
+      { retryable: true, ...(upstream ? { details: { upstream } } : {}) },
     );
   }
   function normalizeWorkspaceProjectRow(row: any, ctx: WorkspaceProjectContext) {
@@ -4035,11 +4041,17 @@ async function requestTeamVisibility(projectIds: string[], ctx: WorkspaceProject
          try {
            result = await collabSync.requestTeamTransfer(projectId, ctx.workspaceId, targetWorkspaceId, principal, effectiveCoverDigest, ...folderArgs);
          } catch (error) {
-           if (visibility !== 'team' || !isPersonalProjectWorkspace(ctx)
+           if (visibility !== 'team'
              || !(error instanceof HdwCloudError) || error.code !== 'source_not_published') throw error;
-           // A local personal project may never have been uploaded. Publish
-           // under the verified source identity, then use the atomic transfer.
+           // A freshly duplicated project is bound as a personal project even
+           // inside a team workspace, so it has no hub resource yet. Publish
+           // it under the verified source identity, then retry the atomic
+           // transfer. An already team-visible source must not be republished:
+           // that could create a mirror owned by the operator instead of the
+           // original author, so only a personal/unbound source qualifies.
            // Timeouts/permission failures must never enter this branch.
+           const sourceVisibility = getWorkspaceProject(db, ctx.workspaceId, projectId)?.visibility;
+           if (sourceVisibility === 'team' && !isPersonalProjectWorkspace(ctx)) throw error;
            await collabSync.requestTeamShare(projectId, workspaceProjectPrincipal(ctx), effectiveCoverDigest);
            result = await collabSync.requestTeamTransfer(projectId, ctx.workspaceId, targetWorkspaceId, principal, effectiveCoverDigest, ...folderArgs);
          }
@@ -4432,6 +4444,11 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       !isFailedTeamPublishRetry
       && hasExplicitTargetFolder
       && (!resolvedTargetWorkspaceId || resolvedTargetWorkspaceId === ctx.workspaceId)
+      // A team project that was never uploaded has no HDW team_projects row,
+      // so a folder-only write would fail remotely. Fall through to the full
+      // publish path, which creates the row before the folder is assigned.
+      && (summary.visibility !== 'team'
+        || (summary.syncState !== 'local_only' && summary.syncState !== 'pending_upload'))
        && (summary.visibility === visibility || (visibility === 'personal' && isPersonalProjectWorkspace(ctx)));
      let transferMeta: WorkspaceProjectTransferMeta | undefined;
      if (resolvedTargetWorkspaceId && resolvedTargetWorkspaceId !== ctx.workspaceId) {
