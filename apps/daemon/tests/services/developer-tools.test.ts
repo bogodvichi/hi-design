@@ -175,7 +175,8 @@ describe('managed development tools', () => {
       await expect(developmentRunIsReady(completion)).resolves.toBe(true);
       await writeFile(path.join(root, 'index.html'), '<script type="module" src="/src/changed.ts"></script>');
       await expect(developmentRunIsReady(completion)).resolves.toBe(false);
-      expect((await service.status('other', root)).build).toBeNull();
+      expect((await service.status('other', root)).build)
+        .toMatchObject({ status: 'stale', outputFile: file });
     } finally { await service.shutdown(); await rm(root, { recursive: true, force: true }); }
   });
 });
@@ -200,6 +201,11 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   ]) {
     expect(instructions).toContain('sandbox="allow-scripts allow-downloads"');
   }
+  const recompile = developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' });
+  expect(recompile).toContain('重新编译');
+  expect(recompile).toContain('覆盖');
+  expect(recompile).toContain('物化');
+  expect(recompile).not.toContain('use-build');
   expect(build).toContain('页面已初始化');
   expect(build).toContain('run-logged --json --');
   expect(build).toContain('2>&1');
@@ -266,5 +272,20 @@ it('checks the project registry with the selected pnpm executable before running
     await expect(installProjectPnpmDependencies({ cwd: root, pnpm })).resolves.toBe(7);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('abandons an in-progress build when its conversation run stops', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'abandoned-build-'));
+  const service = createDeveloperToolsService();
+  try {
+    await service.beginBuild('c', root);
+    expect((await service.status('c', root)).build?.status).toBe('building');
+    const reason = 'Build stopped because the conversation was stopped';
+    expect((await service.abandonBuild('c', root, reason)).build).toMatchObject({ status: 'failed', error: reason });
+    expect((await service.status('c', root)).build?.status).toBe('failed');
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });

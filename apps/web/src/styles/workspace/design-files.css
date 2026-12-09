@@ -1140,19 +1140,28 @@ button.df-card-thumb:focus:not(:disabled) {
   padding: 6px 8px 6px 6px;
   min-width: 0;
 }
-.df-card-meta-text {
-  flex: 1;
-  min-width: 0;
+.df-page-card-meta {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: 2px;
-  padding: 8px 10px;
+  padding: 14px 8px 14px 16px;
+}
+.df-card-title-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding-inline-end: 38px;
+}
+.df-card-menu-trigger {
+  display: flex;
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  transform: translateY(-50%);
 }
 .df-card-name-btn {
   all: unset;
   display: block;
-  max-width: 100%;
   min-width: 0;
   cursor: pointer;
   /* Padding + matching negative margin: the hover chip hugs the name text
@@ -1174,14 +1183,13 @@ button.df-card-thumb:focus:not(:disabled) {
   border-radius: 2px;
 }
 .df-card-name {
+  display: block;
   font-size: 13px;
   font-weight: 500;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 100%;
-  min-width: 0;
 }
 .df-card-sub {
   font-size: 12px;
@@ -1197,6 +1205,7 @@ button.df-card-thumb:focus:not(:disabled) {
   cursor: pointer;
 }
 .df-card:hover .df-row-menu,
+.df-card .df-row-menu[aria-expanded="true"],
 .df-card .df-row-menu:focus { opacity: 1; }
 /* Selection checkbox floats over the thumb's top-left corner on a small chip
    so it stays legible above arbitrary page content. */

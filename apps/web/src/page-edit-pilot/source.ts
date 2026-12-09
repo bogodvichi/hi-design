@@ -46,6 +46,7 @@ export type PilotNode = {
   conditional: boolean;
   repeated: boolean;
   boundStyle: boolean;
+  templateLiteral?: boolean;
   projection?: PilotTableProjection;
 };
 export type PilotToken = {
@@ -81,6 +82,7 @@ export type PilotSource = {
   tableStyles?: ReadonlyMap<string, TableStyle>;
   controlStyles?: ControlStyles;
   headEnd?: number;
+  templateLiteral?: boolean;
 };
 export type PilotElementEdit = {
   styles?: Partial<Record<StyleKey, string>>;
@@ -103,7 +105,7 @@ const disabledStateTags = new Set(['button', 'input', 'select', 'textarea', 'el-
 const interactiveRoles = new Set('button link tab menuitem checkbox radio switch option combobox textbox slider'.split(' '));
 
 export function editableInteractionStates(node: PilotNode): readonly PilotInteractionState[] | undefined {
-  if (node.boundStyle || node.projection || (node.tag === 'input' && node.attrs.get('type')?.toLowerCase() === 'hidden')) return;
+  if (node.templateLiteral || node.boundStyle || node.projection || (node.tag === 'input' && node.attrs.get('type')?.toLowerCase() === 'hidden')) return;
   if (disabledStateTags.has(node.tag) || interactiveRoles.has(node.attrs.get('role') ?? '')) return pilotInteractionStates;
   if (node.tag === 'summary' || node.tag === 'a' && ['href', ':href', 'v-bind:href'].some(name => node.attrs.has(name))) {
     return node.attrs.has('aria-disabled') ? pilotInteractionStates : pilotInteractionStates.filter(state => state !== 'disabled');
@@ -458,8 +460,9 @@ export function addPilotVueSources(fileName: string, html: PilotSource, vue?: Pa
   const combined = new Map(html.nodes);
   const tokens = [...html.tokens];
   for (const { filePath, source, nodes, globalStyles } of vue.components) {
+    const templateLiteral = /\.[cm]?[jt]s$/i.test(filePath);
     const componentNodes = new Map(nodes.map(({ id, tag, parentId, range, startTag, endTag, attrs, texts, conditional, repeated, boundStyle }): [string, PilotNode] => [id, {
-      id, tag, parentId, texts, conditional, repeated: !!repeated, boundStyle,
+      id, tag, parentId, texts, conditional, repeated: !!repeated, boundStyle, templateLiteral,
       attrs: new Map(attrs.map(({ name, value }) => [name, value])),
       location: { ...range, startTag, ...(endTag ? { endTag } : {}), attrs: Object.fromEntries(attrs.map(({ name, range }) => [name, range])) },
     }]));
@@ -473,7 +476,7 @@ export function addPilotVueSources(fileName: string, html: PilotSource, vue?: Pa
       }
       return findTokens(source.slice(startOffset, endOffset), startOffset).map(token => ({ ...token, sheet, id: `${filePath}:${token.id}` }));
     });
-    files.set(filePath, { source, nodes: componentNodes, tokens: componentTokens, stylesheets: [], stylesheetRefs: [], themes: [], controlStyles });
+    files.set(filePath, { source, nodes: componentNodes, tokens: componentTokens, stylesheets: [], stylesheetRefs: [], themes: [], controlStyles, templateLiteral });
     for (const [id, node] of componentNodes) combined.set(id, node);
     tokens.push(...componentTokens.map(token => ({ ...token, filePath })));
   }
@@ -671,6 +674,11 @@ export function renderPilotSource(model: PilotSource, draft: PilotDraft, annotat
     const existing = model.controlStyles;
     edits.push({ ...(existing?.range ?? { startOffset: at, endOffset: at }),
       value: existing ? `\n${code}\n` : `\n<style ${controlStyleMarker}>\n${code}\n</style>\n` });
+  }
+
+  // Keep generated HTML inside the original JavaScript literal. The Vue compiler decodes these entities.
+  if (model.templateLiteral) {
+    for (const edit of edits) edit.value = edit.value.replaceAll('\\', '&#92;').replaceAll('`', '&#96;').replaceAll('${', '&#36;{');
   }
 
   // Inner groups are resolved first so swapping outer cards carries their edits with them.

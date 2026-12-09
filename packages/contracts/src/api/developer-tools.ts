@@ -71,6 +71,8 @@ export interface DeveloperToolsStatus {
     representativePage?: RepresentativePageObservation & { runId: string };
   };
   build: CompiledArtifactBuild | null;
+  /** Whether a whitelisted compiled output exists on disk, regardless of the receipt status. */
+  artifactPresent?: boolean;
 }
 
 export type DeveloperToolsAction = (
@@ -96,7 +98,6 @@ export interface TaskCommandLogScope {
   taskRoot: string;
   /** Unique, task-relative directory for this command's output. */
   logDirectory: string;
-  protectedOutputs: boolean;
 }
 
 export function developerToolsApiPath(taskId: string, conversationId: string): string {

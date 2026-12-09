@@ -7721,26 +7721,6 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
   line-height: 1.5;
   color: var(--danger, #e53935);
 }
-.entry-invite__toast {
-  position: fixed;
-  top: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 10000;
-  padding: 10px 18px;
-  border-radius: var(--radius-sm, 8px);
-  background: var(--text-strong, #1a1a1a);
-  color: var(--accent-contrast, #fff);
-  font-size: 13px;
-  line-height: 1.5;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
-  pointer-events: none;
-  animation: entry-invite__toast-fade 2.5s ease forwards;
-}
-@keyframes entry-invite__toast-fade {
-  0%, 80% { opacity: 1; }
-  100% { opacity: 0; }
-}
 .entry-invite__submit {
   width: 100%;
   padding: 13px;

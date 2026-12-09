@@ -2854,3 +2854,50 @@ html[data-od-inspect-mode] body iframe { pointer-events: none !important; }
 </style>`;
   return { script, style };
 }
+
+export function sourcePathForElement(el: Element): string {
+  const parts: number[] = [];
+  let node: Element | null = el;
+  while (node && node !== node.ownerDocument.body) {
+    const parent: Element | null = node.parentElement;
+    if (!parent) break;
+    parts.unshift(Array.prototype.indexOf.call(parent.children, node));
+    node = parent;
+  }
+  return parts.length ? `path-${parts.join('-')}` : '';
+}
+
+/** Give structural elements the same generated IDs in client and shared previews. */
+export function annotatePreviewCommentElements(doc: Document): void {
+  // Only target divs that are direct children of semantic containers or body;
+  // deeply nested layout divs (e.g. flex/grid wrappers) create noise in the
+  // selection bridge without adding meaningful pickable targets.
+  const selector = [
+    'section', 'article', 'header', 'footer', 'nav', 'main', 'aside',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'button', 'a', '[id]',
+    'body > div[class]', 'body > div[id]',
+    'section > div[class]', 'section > div[id]',
+    'article > div[class]', 'article > div[id]',
+    'main > div[class]', 'main > div[id]',
+    'header > div[class]', 'header > div[id]',
+    'footer > div[class]', 'footer > div[id]',
+    'nav > div[class]', 'nav > div[id]',
+    'aside > div[class]', 'aside > div[id]',
+    '[id] > div[class]', '[id] > div[id]',
+  ].join(', ');
+  const skipTags = new Set(['script', 'style', 'template', 'noscript', 'iframe', 'object', 'embed']);
+  let fallbackIndex = 0;
+  doc.body.querySelectorAll(selector).forEach((el) => {
+    if (el.hasAttribute('data-od-id') || el.hasAttribute('data-screen-label')) return;
+    const tag = el.tagName.toLowerCase();
+    if (skipTags.has(tag)) return;
+    const path = sourcePathForElement(el);
+    el.setAttribute('data-od-id', path || `od-${tag}-${fallbackIndex++}`);
+  });
+}
+
+export const COMMENT_ELEMENT_ANNOTATOR = `(function(doc) {
+  ${sourcePathForElement.toString()}
+  (${annotatePreviewCommentElements.toString()})(doc);
+})`;

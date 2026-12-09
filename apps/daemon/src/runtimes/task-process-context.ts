@@ -40,14 +40,13 @@ export async function prepareTaskProcessDirectory(cwd: string, runId: string): P
 export async function allocateTaskCommandLogs(
   cwd: string,
   runId: string,
-  protectedOutputs: boolean,
 ): Promise<TaskCommandLogScope> {
   const taskRoot = await realpath(cwd);
   const processRoot = await prepareTaskProcessDirectory(taskRoot, runId);
   if (await realpath(processRoot) !== processRoot) throw new Error('Invalid task process directory');
   const directory = await mkdtemp(path.join(processRoot, 'command-'));
   if (await realpath(directory) !== directory) throw new Error('Invalid command log directory');
-  return { taskRoot, logDirectory: path.relative(taskRoot, directory).split(path.sep).join('/'), protectedOutputs };
+  return { taskRoot, logDirectory: path.relative(taskRoot, directory).split(path.sep).join('/') };
 }
 
 export function taskProcessPrompt(): string {

@@ -39,6 +39,22 @@ export type AuthorizeProjectToolRequest = (
   options: AuthorizeProjectRequestOptions,
 ) => Promise<AuthorizedProjectToolRequest | null>;
 
+/**
+ * The authority gate forwards this object as the ApiError init, so the creator
+ * witness nests under `details` to match the daemon error envelope.
+ */
+function creatorMismatchDetails(
+  row: WorkspaceResourceAccessInput,
+  claimedWorkspaceMemberId: string | undefined,
+): Record<string, unknown> {
+  return {
+    details: {
+      expectedWorkspaceMemberId: row.createdByWorkspaceMemberId ?? null,
+      claimedWorkspaceMemberId: claimedWorkspaceMemberId ?? null,
+    },
+  };
+}
+
 export async function enforceLocalProjectDataPlaneRequest(input: {
   req: any;
   projectId: string;
@@ -175,6 +191,7 @@ export async function enforceLocalProjectDataPlaneRequest(input: {
       403,
       'WORKSPACE_PROJECT_PERMISSION_DENIED',
       'workspace project mutation is not allowed',
+      creatorMismatchDetails(row, claimed?.workspaceMemberId),
     );
   }
 
@@ -190,6 +207,7 @@ export async function enforceLocalProjectDataPlaneRequest(input: {
       403,
       'WORKSPACE_PROJECT_PERMISSION_DENIED',
       'workspace project mutation is not allowed',
+      creatorMismatchDetails(row, claimed.workspaceMemberId),
     );
   }
   return true;

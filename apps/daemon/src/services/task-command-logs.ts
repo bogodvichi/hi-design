@@ -4,7 +4,6 @@ import { constants } from 'node:os';
 import path from 'node:path';
 import { TASK_COMMAND_LOGS_API_PATH, type TaskCommandLogScope } from '@open-design/contracts';
 import { createCommandInvocation, pathContains } from '@open-design/platform';
-import { findProjectOutputDestructiveCommandViolation } from '../runtimes/project-output-containment.js';
 
 const TAIL_BYTES = 4096;
 
@@ -36,13 +35,6 @@ export async function runTaskCommandWithLogs(input: {
   if (directory !== target || !pathContains(root, directory)
       || !/^\.od-process\/[a-zA-Z0-9_-]{1,128}\/command-[a-zA-Z0-9]+$/.test(scope.logDirectory)) {
     throw new Error('Invalid allocated command log directory');
-  }
-
-  if (scope.protectedOutputs) {
-    const requestedCommand = [path.basename(command), ...args]
-      .map((argument) => /[\s"]/u.test(argument) ? JSON.stringify(argument) : argument).join(' ');
-    const violation = findProjectOutputDestructiveCommandViolation({ type: 'tool_use', input: { command: requestedCommand } });
-    if (violation) throw new Error(`Command blocked by task output protection: ${violation.matchedOperation}`);
   }
 
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
@@ -89,8 +81,8 @@ export async function requestTaskCommandLogScope(): Promise<TaskCommandLogScope>
   });
   const scope = await response.json() as Partial<TaskCommandLogScope> & { error?: { message?: string } };
   if (!response.ok) throw new Error(scope.error?.message ?? `Could not allocate command logs (HTTP ${response.status})`);
-  if (typeof scope.taskRoot !== 'string' || typeof scope.logDirectory !== 'string' || typeof scope.protectedOutputs !== 'boolean') {
+  if (typeof scope.taskRoot !== 'string' || typeof scope.logDirectory !== 'string') {
     throw new Error('Invalid command log scope from daemon');
   }
-  return { taskRoot: scope.taskRoot, logDirectory: scope.logDirectory, protectedOutputs: scope.protectedOutputs };
+  return { taskRoot: scope.taskRoot, logDirectory: scope.logDirectory };
 }

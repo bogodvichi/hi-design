@@ -22,7 +22,7 @@ import {
   DECK_STRUCTURED_SLIDE_SELECTOR,
   injectDeckStageFallback,
 } from '@open-design/contracts/runtime/deck-stage-fallback';
-import { buildPreviewSelectionBridge } from '@open-design/preview-comments/selection';
+import { annotatePreviewCommentElements, buildPreviewSelectionBridge, sourcePathForElement } from '@open-design/preview-comments/selection';
 import { buildNativeScrollbarsScript } from '@open-design/components';
 import { PREVIEW_COMMENT_PAGE_ID_PATTERN, type ProjectPreviewUrlResponse } from '@open-design/contracts';
 import {
@@ -1358,60 +1358,16 @@ function annotateManualEditSourcePaths(doc: string): string {
   }
 }
 
-function sourcePathForElement(el: Element): string {
-  const parts: number[] = [];
-  let node: Element | null = el;
-  while (node && node !== node.ownerDocument.body) {
-    const parent: Element | null = node.parentElement;
-    if (!parent) break;
-    parts.unshift(Array.prototype.indexOf.call(parent.children, node));
-    node = parent;
-  }
-  return parts.length ? `path-${parts.join('-')}` : '';
-}
-
 function serializeHtmlDocument(doc: Document): string {
   const doctype = doc.doctype ? '<!doctype html>\n' : '';
   return `${doctype}${doc.documentElement.outerHTML}`;
 }
 
-/**
- * Auto-annotate structural HTML elements that lack `data-od-id` or
- * `data-screen-label` so that the selection bridge (Picker / Pods /
- * Tweaks) can target them. This fixes imported designs whose HTML was
- * generated outside of HiDesign and therefore carries no OD-specific
- * annotations.
- */
 function annotateMissingOdIds(doc: string): string {
   if (typeof DOMParser === 'undefined') return doc;
   try {
     const parsed = new DOMParser().parseFromString(doc, 'text/html');
-    // Only target divs that are direct children of semantic containers or body;
-    // deeply nested layout divs (e.g. flex/grid wrappers) create noise in the
-    // selection bridge without adding meaningful pickable targets.
-    const selector = [
-      'section', 'article', 'header', 'footer', 'nav', 'main', 'aside',
-      'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-      'button', 'a', '[id]',
-      'body > div[class]', 'body > div[id]',
-      'section > div[class]', 'section > div[id]',
-      'article > div[class]', 'article > div[id]',
-      'main > div[class]', 'main > div[id]',
-      'header > div[class]', 'header > div[id]',
-      'footer > div[class]', 'footer > div[id]',
-      'nav > div[class]', 'nav > div[id]',
-      'aside > div[class]', 'aside > div[id]',
-      '[id] > div[class]', '[id] > div[id]',
-    ].join(', ');
-    const skipTags = new Set(['script', 'style', 'template', 'noscript', 'iframe', 'object', 'embed']);
-    let fallbackIndex = 0;
-    parsed.body.querySelectorAll(selector).forEach((el) => {
-      if (el.hasAttribute('data-od-id') || el.hasAttribute('data-screen-label')) return;
-      const tag = el.tagName.toLowerCase();
-      if (skipTags.has(tag)) return;
-      const path = sourcePathForElement(el);
-      el.setAttribute('data-od-id', path || `od-${tag}-${fallbackIndex++}`);
-    });
+    annotatePreviewCommentElements(parsed);
     return serializeHtmlDocument(parsed);
   } catch {
     return doc;

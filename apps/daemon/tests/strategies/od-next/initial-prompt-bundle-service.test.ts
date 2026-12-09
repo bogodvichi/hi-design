@@ -161,6 +161,11 @@ describe('OD Next initial prompt bundle service', () => {
     expect(prepared.text).not.toContain(JSON.stringify(
       path.join(dataRoot, 'gitlabs', 'e356d5ed-1c14-4bc6-a755-30e090d96ea5'),
     ));
+    expect(mockedPrepareProjectGitWorktree).toHaveBeenCalledWith(expect.objectContaining({
+      projectId,
+      projectsRoot: dataRoot,
+      preserveExistingFiles: true,
+    }));
 
     mockedPrepareProjectGitWorktree.mockClear();
     const conversational = await service({

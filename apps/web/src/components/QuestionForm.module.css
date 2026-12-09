@@ -8,6 +8,8 @@
 .form.form :global(.question-form-head),
 .form.form :global(.question-form-foot) { background: var(--bg); }
 
+.form :global(.question-form-foot button) { border-radius: var(--radius-pill); }
+
 .form :global(.qf-label) { font-size: var(--qf-answer-font-size); }
 .form :global(.qf-required) {
   display: inline-flex;

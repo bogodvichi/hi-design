@@ -1,3 +1,4 @@
+import { Toast } from './Toast';
 import { notifyToast } from './toast-context';
 // Reusable "invite teammates" dialog for the team workspace.
 //
@@ -108,7 +109,6 @@ export function InviteDialog({
   const [toast, setToast] = useState<string | null>(null);
   const [operatorMemberId, setOperatorMemberId] = useState<string | null>(null);
   const autoCloseTimerRef = useRef<number | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -139,21 +139,12 @@ export function InviteDialog({
     if (autoCloseTimerRef.current === null) return;
     window.clearTimeout(autoCloseTimerRef.current);
     autoCloseTimerRef.current = null;
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = null;
-    }
   }, [open]);
 
   if (!open) return null;
 
   function showToast(message: string) {
     setToast(message);
-    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => {
-      toastTimerRef.current = null;
-      setToast(null);
-    }, 2500);
   }
 
   function closeDialog() {
@@ -280,9 +271,7 @@ export function InviteDialog({
             </p>
             <label className="entry-invite__label">{t('workspaceInvite.personLabel')}</label>
             {toast ? (
-              <div className="entry-invite__toast" role="alert">
-                {toast}
-              </div>
+              <Toast message={toast} tone="error" local onDismiss={() => setToast(null)} />
             ) : null}
             <div className="entry-invite__rows">
               {rows.map((row) => (

@@ -854,6 +854,8 @@ export interface CreateDesignSystemProjectFromProjectResponse extends ProjectRes
 
 export interface DuplicateProjectRequest {
   name?: string;
+  visibility?: ProjectVisibility;
+  targetFolderId?: string | null;
 }
 
 export interface DuplicateProjectResponse extends ProjectResponse {

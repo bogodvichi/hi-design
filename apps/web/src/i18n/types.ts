@@ -3650,6 +3650,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.comments.markResolved': string;
   'chat.comments.reopen': string;
   'chat.comments.deleteComment': string;
+  'chat.comments.deleteConfirmMessage': string;
   'chat.comments.deleteReply': string;
   'chat.comments.sortNewest': string;
   'chat.comments.sortOldest': string;
@@ -4733,6 +4734,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.zoomOut': string;
   'fileViewer.zoomIn': string;
   'fileViewer.resetZoom': string;
+  'fileViewer.zoomFitWindow': string;
+  'fileViewer.imageLabel': string;
   'fileViewer.viewportAria': string;
   'fileViewer.viewportDesktop': string;
   'fileViewer.viewportDesktopTitle': string;
@@ -6316,6 +6319,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'skillDetail.markdownNotice': string;
   'skillDetail.loadFailed': string;
   'skillDetail.previewAria': string;
+  'common.showMore': string;
+  'common.showLess': string;
   'common.dismiss': string;
   'campaign.deepseekV4Flash.headline': string;
   'campaign.deepseekV4Flash.description': string;
@@ -6395,6 +6400,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'share.vueCompileRequiredTitle': string;
   'share.vueCompileRequired': string;
   'share.vueCompileChecking': string;
+  'share.vueRecompileHint': string;
   'share.vueCompilingTitle': string;
   'share.vueCompiling': string;
   'share.vueRecompile': string;

@@ -2846,7 +2846,7 @@ button.comment-saved-pin:hover:not(:disabled) {
   position: relative;
   inset: auto;
   width: max-content;
-  max-width: min(480px, 100%);
+  max-width: min(640px, 100%);
   min-width: 0;
   transform: none;
   animation: none;

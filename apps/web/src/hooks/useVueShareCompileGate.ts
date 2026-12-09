@@ -7,14 +7,23 @@ import type {
 
 import { requestDeveloperTools } from '../providers/developer-tools';
 
-export type VueShareCompileState = 'checking' | 'uncompiled' | 'building' | 'ready';
+export type VueShareCompileState = 'checking' | 'uncompiled' | 'building' | 'ready' | 'stale';
 
 export function vueShareCompileStateFromBuild(
   status: { build: { status: string } | null },
 ): VueShareCompileState {
   if (status.build?.status === 'ready') return 'ready';
   if (status.build?.status === 'building') return 'building';
+  if (status.build?.status === 'stale') return 'stale';
   return 'uncompiled';
+}
+
+/** Older daemons do not report artifactPresent; ready/stale still imply an output. */
+export function vueArtifactPresentFromBuild(
+  status: { build: { status: string } | null; artifactPresent?: boolean },
+): boolean {
+  if (typeof status.artifactPresent === 'boolean') return status.artifactPresent;
+  return status.build?.status === 'ready' || status.build?.status === 'stale';
 }
 
 interface UseVueShareCompileGateOptions {
@@ -42,17 +51,20 @@ export function useVueShareCompileGate({
   onDevelopmentError,
 }: UseVueShareCompileGateOptions) {
   const [state, setState] = useState<VueShareCompileState>('checking');
+  const [artifactPresent, setArtifactPresent] = useState(false);
   const [pollKey, setPollKey] = useState(0);
 
   useEffect(() => {
     if (!open || !enabled) return;
     setState('checking');
+    setArtifactPresent(false);
   }, [conversationId, enabled, open, projectId]);
 
   useEffect(() => {
     if (!open || !enabled) return;
     if (!conversationId) {
       setState('uncompiled');
+      setArtifactPresent(false);
       return;
     }
 
@@ -71,13 +83,17 @@ export function useVueShareCompileGate({
         if (cancelled) return;
         const next = vueShareCompileStateFromBuild(result.status);
         setState(next);
-        if (next !== 'building') return;
+        setArtifactPresent(vueArtifactPresentFromBuild(result.status));
+        // The share dialog must keep reflecting the live artifact state: a
+        // finished build or a source edit changes what sharing is allowed to do.
+        if (!cancelled) timer = setTimeout(() => void poll(), next === 'building' ? 2500 : 5000);
+        return;
       } catch {
         if (cancelled) return;
         setState('uncompiled');
+        setArtifactPresent(false);
         return;
       }
-      if (!cancelled) timer = setTimeout(() => void poll(), 2500);
     };
 
     void poll();
@@ -119,13 +135,16 @@ export function useVueShareCompileGate({
         : undefined;
       if (outcome === 'restore-draft') {
         setState('uncompiled');
+        setArtifactPresent(false);
         return;
       }
       const next = vueShareCompileStateFromBuild(result.status);
       setState(next === 'uncompiled' && result.prompt ? 'building' : next);
+      setArtifactPresent(vueArtifactPresentFromBuild(result.status));
       setPollKey(value => value + 1);
     } catch (error) {
       setState('uncompiled');
+      setArtifactPresent(false);
       onDevelopmentError?.(error instanceof Error ? error.message : String(error));
     }
   }, [
@@ -140,6 +159,7 @@ export function useVueShareCompileGate({
 
   return {
     state,
+    artifactPresent,
     compileArtifact,
   };
 }

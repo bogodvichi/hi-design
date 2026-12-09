@@ -76,6 +76,23 @@ const LONG_NAME =
 const LONG_ROW_NAME = LONG_NAME.replace(/\.jpeg$/, '.txt');
 
 describe('DesignFilesPanel long filename truncation (#3260)', () => {
+  it('limits page names without splitting emoji or hiding the original filename', () => {
+    const emoji = '👩🏽‍💻';
+    const prefix = `${'a'.repeat(30)}${emoji}`;
+    const longestUntruncatedName = `${prefix}b`;
+    const longName = `${prefix}-extended-page-title.html`;
+    const { getByTestId } = renderPanel([
+      file({ name: `${longestUntruncatedName}.html`, kind: 'html', mime: 'text/html' }),
+      file({ name: longName, kind: 'html', mime: 'text/html' }),
+    ]);
+
+    const boundaryCard = getByTestId(`design-file-row-${longestUntruncatedName}.html`);
+    expect(boundaryCard.querySelector('.df-card-name')?.textContent).toBe(longestUntruncatedName);
+    const longCardName = getByTestId(`design-file-row-${longName}`).querySelector('.df-card-name');
+    expect(longCardName?.textContent).toBe(`${prefix}…`);
+    expect(longCardName?.getAttribute('title')).toBe(longName);
+  });
+
   it('renders the image card for a long filename without crashing', () => {
     const { container } = renderPanel([file({ name: LONG_NAME })]);
     const card = container.querySelector(`[data-testid="design-file-row-${LONG_NAME}"]`);

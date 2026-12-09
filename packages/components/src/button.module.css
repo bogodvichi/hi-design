@@ -100,3 +100,16 @@
   cursor: not-allowed;
   transform: none;
 }
+
+.linkText {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.linkText:hover:not(:disabled) {
+  background: transparent;
+  text-decoration: underline;
+}

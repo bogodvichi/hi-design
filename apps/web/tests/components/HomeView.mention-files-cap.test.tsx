@@ -1,23 +1,41 @@
 // @vitest-environment jsdom
 
-// Red spec for the Home "@" picker capping staged design files at 6.
-//
-// Repro: a user stages more than six design files, then opens the context
-// picker. On `origin/main` the "Design files" surface ran the staged files
-// through `.slice(0, 6)` BEFORE both the tab count and the rendered list, so
-// the tab badge read "6" and only six files were ever pickable — the 7th+
-// upload was unreachable through the picker. The dedicated Design files tab
-// must instead list every staged match and report the true total.
-
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { McpServerConfig, SkillSummary } from '@open-design/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/components/home-hero/PlaceholderCarousel', () => ({
   PlaceholderCarousel: () => null,
 }));
+vi.mock('../../src/components/AppWashKineticGrid', () => ({
+  AppWashKineticGrid: () => null,
+}));
 
 import { HomeView } from '../../src/components/HomeView';
 import { setHomeHeroPrompt } from '../helpers/home-hero-lexical';
+
+const designSkill: SkillSummary = {
+  id: 'design-review',
+  name: 'Design Review',
+  description: 'Review design files.',
+  triggers: ['design'],
+  mode: 'prototype',
+  previewType: 'html',
+  designSystemRequired: false,
+  defaultFor: [],
+  upstream: null,
+  hasBody: false,
+  examplePrompt: 'Review this design.',
+  aggregatesExamples: false,
+};
+
+const designServer: McpServerConfig = {
+  id: 'design-library',
+  label: 'Design Library',
+  transport: 'stdio',
+  enabled: true,
+  command: 'design-library',
+};
 
 async function settle() {
   await act(async () => {
@@ -34,7 +52,7 @@ function stubContextFetch() {
       });
     }
     if (typeof url === 'string' && url === '/api/mcp/servers') {
-      return new Response(JSON.stringify({ servers: [], templates: [] }), {
+      return new Response(JSON.stringify({ servers: [designServer], templates: [] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -42,10 +60,6 @@ function stubContextFetch() {
     throw new Error(`unexpected fetch ${url}`);
   });
   vi.stubGlobal('fetch', fetchMock);
-  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
-    cb(0);
-    return 0;
-  });
 }
 
 afterEach(() => {
@@ -55,100 +69,65 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('HomeView design-files mention picker', () => {
-  it('lists every staged design file and counts the true total when more than six are uploaded', async () => {
-    stubContextFetch();
+async function renderHomeWithPastedDesignFiles() {
+  stubContextFetch();
+  const files = Array.from(
+    { length: 7 },
+    (_, index) => new File(['x'], `design-${index + 1}.png`, { type: 'image/png' }),
+  );
+  const onSubmit = vi.fn();
+  render(
+    <HomeView
+      projects={[]}
+      skills={[designSkill]}
+      onSubmit={onSubmit}
+      onOpenProject={() => undefined}
+      onViewAllProjects={() => undefined}
+    />,
+  );
 
-    const files = Array.from(
-      { length: 7 },
-      (_, i) => new File(['x'], `design-${i + 1}.png`, { type: 'image/png' }),
-    );
-
-    render(
-      <HomeView
-        projects={[]}
-        onSubmit={() => undefined}
-        onOpenProject={() => undefined}
-        onViewAllProjects={() => undefined}
-      />,
-    );
-
-    const input = await screen.findByTestId('home-hero-input');
-    // Stage all seven uploads in one paste (Lexical's PastePlugin reads
-    // `clipboardData.files`).
-    fireEvent.paste(input, {
-      clipboardData: {
-        files,
-        items: files.map((file) => ({ kind: 'file', getAsFile: () => file })),
-      },
-    });
-
-    await waitFor(() => {
-      expect(within(screen.getByTestId('home-hero-staged-files')).getByText('design-1.png')).toBeTruthy();
-    });
-
-    // Open the context picker with a query that matches every staged file.
-    setHomeHeroPrompt('@design');
-    await settle();
-
-    // The "Design files" tab badge must report the true number staged (7),
-    // not the truncated preview (6).
-    const filesTab = await screen.findByRole('tab', { name: /design files/i });
-    expect(filesTab.textContent).toContain('7');
-
-    // Switching to the dedicated Design files tab must surface every match,
-    // including the 7th upload that the old `.slice(0, 6)` dropped.
-    fireEvent.click(filesTab);
-    await settle();
-
-    const picker = screen.getByTestId('home-hero-plugin-picker');
-    for (let i = 1; i <= 7; i += 1) {
-      expect(within(picker).getByText(`design-${i}.png`)).toBeTruthy();
-    }
+  fireEvent.paste(await screen.findByTestId('home-hero-input'), {
+    clipboardData: {
+      files,
+      items: files.map((file) => ({ kind: 'file', getAsFile: () => file })),
+    },
   });
 
-  it('keeps the All overview count aligned with its preview-sized render', async () => {
-    stubContextFetch();
+  const attachments = within(await screen.findByTestId('home-hero-outside-contexts'));
+  return { files, onSubmit, attachments };
+}
 
-    const files = Array.from(
-      { length: 7 },
-      (_, i) => new File(['x'], `design-${i + 1}.png`, { type: 'image/png' }),
-    );
+describe('HomeView staged design files and mentions', () => {
+  it('keeps and submits every attachment when more than six design files are pasted', async () => {
+    const { files, onSubmit, attachments } = await renderHomeWithPastedDesignFiles();
 
-    render(
-      <HomeView
-        projects={[]}
-        onSubmit={() => undefined}
-        onOpenProject={() => undefined}
-        onViewAllProjects={() => undefined}
-      />,
-    );
+    expect(attachments.getAllByRole('button', { name: /^Remove design-.*\.png$/ })).toHaveLength(files.length);
+    for (const file of files) {
+      expect(attachments.getByRole('button', { name: `Remove ${file.name}` })).toBeInTheDocument();
+    }
 
-    const input = await screen.findByTestId('home-hero-input');
-    fireEvent.paste(input, {
-      clipboardData: {
-        files,
-        items: files.map((file) => ({ kind: 'file', getAsFile: () => file })),
-      },
-    });
-    await waitFor(() => {
-      expect(within(screen.getByTestId('home-hero-staged-files')).getByText('design-1.png')).toBeTruthy();
-    });
+    setHomeHeroPrompt('Review these design files');
+    await settle();
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: 'Review these design files',
+      attachments: files,
+    }));
+  });
+
+  it('counts and shows only Skills and MCP in All when staged filenames also match', async () => {
+    await renderHomeWithPastedDesignFiles();
 
     setHomeHeroPrompt('@design');
     await settle();
+    const picker = within(await screen.findByRole('listbox', { name: 'Context search results' }));
+    expect(await picker.findByRole('tab', { name: /^All\s*2$/, selected: true })).toBeInTheDocument();
 
-    // The default All overview previews only the first six files, so its badge
-    // must read 6 — not the full 7 — and exactly six file options render. This
-    // prevents the count/content mismatch from relocating to the All tab.
-    const allTab = await screen.findByRole('tab', { name: /^all/i });
-    expect(allTab.textContent).toContain('6');
-    expect(allTab.textContent).not.toContain('7');
-
-    const picker = screen.getByTestId('home-hero-plugin-picker');
-    const shown = Array.from({ length: 7 }, (_, i) => `design-${i + 1}.png`).filter(
-      (name) => within(picker).queryByText(name) !== null,
-    );
-    expect(shown).toHaveLength(6);
+    expect(picker.getAllByRole('option')).toHaveLength(2);
+    expect(picker.getByRole('option', { name: /Design Review/ })).toBeInTheDocument();
+    expect(picker.getByRole('option', { name: /Design Library/ })).toBeInTheDocument();
+    expect(picker.queryByRole('tab', { name: /design files/i })).not.toBeInTheDocument();
   });
 });

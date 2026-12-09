@@ -409,6 +409,7 @@ describe('createAuthorizeProjectRequest', () => {
         403,
         'WORKSPACE_PROJECT_PERMISSION_DENIED',
         expect.any(String),
+        { details: { expectedWorkspaceMemberId: 'project-owner', claimedWorkspaceMemberId: 'workspace-owner' } },
       );
     },
   );
@@ -478,6 +479,7 @@ describe('createAuthorizeProjectRequest', () => {
       403,
       'WORKSPACE_PROJECT_PERMISSION_DENIED',
       expect.any(String),
+      { details: { expectedWorkspaceMemberId: 'project-owner', claimedWorkspaceMemberId: 'member-guest' } },
     );
   });
 
@@ -520,6 +522,7 @@ describe('createAuthorizeProjectRequest', () => {
         403,
         'WORKSPACE_PROJECT_PERMISSION_DENIED',
         expect.any(String),
+        { details: { expectedWorkspaceMemberId: null, claimedWorkspaceMemberId: 'mirror-viewer' } },
       );
     },
   );
@@ -615,6 +618,7 @@ describe('createAuthorizeProjectRequest', () => {
         403,
         'WORKSPACE_PROJECT_PERMISSION_DENIED',
         'workspace project mutation is not allowed',
+        { details: { expectedWorkspaceMemberId: 'project-owner', claimedWorkspaceMemberId: callerMemberId } },
       );
     },
   );

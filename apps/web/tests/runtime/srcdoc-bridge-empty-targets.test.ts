@@ -2,6 +2,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
+import { annotatePreviewCommentElements, COMMENT_ELEMENT_ANNOTATOR } from '@open-design/preview-comments/selection';
 import { buildSrcdoc } from '../../src/runtime/srcdoc';
 
 // Behavioral coverage for nexu-io/open-design#890. The Examples / Tweaks
@@ -24,6 +25,26 @@ import { buildSrcdoc } from '../../src/runtime/srcdoc';
 // The host-side hint switch lives in `apps/web/src/components/FileViewer.tsx`
 // (search for `inspect-empty-hint-no-targets`); these tests pin the
 // signal it depends on.
+
+it('restores client-generated anchors when publishing an unannotated page', () => {
+  const html = '<main data-od-page-id="home" data-od-page-active>'
+    + '<section><button>Sort</button><button data-od-id="saved">Save</button></section></main>';
+  const client = new JSDOM(html);
+  const share = new JSDOM(html, { runScripts: 'outside-only' });
+  try {
+    annotatePreviewCommentElements(client.window.document);
+    expect(share.window.document.querySelector('[data-od-id="path-0-0-0"]')).toBeNull();
+
+    share.window.eval(COMMENT_ELEMENT_ANNOTATOR + '(document)');
+    expect(share.window.document.body.innerHTML).toBe(client.window.document.body.innerHTML);
+    expect(share.window.document.querySelector('[data-od-page-id="home"] [data-od-id="path-0-0-0"]')
+      ?.textContent).toBe('Sort');
+    expect(share.window.document.querySelector('[data-od-id="saved"]')?.textContent).toBe('Save');
+  } finally {
+    client.window.close();
+    share.window.close();
+  }
+});
 
 function extractBridgeScript(srcdoc: string): string {
   // The bridge is wrapped in `<script data-od-selection-bridge>(function(){…})()</script>`.

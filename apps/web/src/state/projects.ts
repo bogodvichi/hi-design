@@ -16,6 +16,7 @@ import type {
   ApplyResult,
   ChatSessionMode,
   CollabProjectBootstrapResponse,
+  CollabSyncIntentResponse,
   CreateConversationRequest,
   CreateDesignSystemProjectFromProjectResponse,
   CreateProjectExampleReference,
@@ -264,6 +265,39 @@ export async function moveWorkspaceProject(input: {
   invalidateWorkspaceProjectLists(context);
   const json = (await resp.json()) as { project: WorkspaceProjectSummary };
   return json.project;
+}
+
+/** Re-run a failed Team publish without moving the project. */
+export async function requestTeamProjectSync(input: {
+  projectId: string;
+  workspaceContext: WorkspaceCollabContext | null;
+}): Promise<CollabSyncIntentResponse> {
+  const context = input.workspaceContext;
+  if (!context) throw new Error('Workspace context is required');
+  const resp = await fetch(
+    `/api/projects/${encodeURIComponent(input.projectId)}/collab/sync-intent`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...workspaceProjectHeaders(context),
+      },
+      body: JSON.stringify({ event: 'project_team_share_requested' }),
+    },
+  );
+  let body: CollabSyncIntentResponse | null = null;
+  try {
+    body = (await resp.json()) as CollabSyncIntentResponse;
+  } catch {
+    // Keep the status-based fallback when the error body is absent or invalid.
+  }
+  if (!resp.ok) {
+    throw new Error('Team project publish failed; please retry');
+  }
+  if (body?.syncState !== 'synced') {
+    throw new Error('Team project publish did not reach synced state');
+  }
+  return body;
 }
 
 /**
@@ -901,7 +935,11 @@ export async function createDesignSystemProjectFromProject(
 
 export async function duplicateProject(
   projectId: string,
-  input: { name?: string } = {},
+  input: {
+    name?: string;
+    visibility?: ProjectVisibility;
+    targetFolderId?: string | null;
+  } = {},
   workspaceContext?: WorkspaceCollabContext | null,
 ): Promise<DuplicateProjectResponse> {
   try {

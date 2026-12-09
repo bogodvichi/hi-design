@@ -16,12 +16,15 @@ vi.mock('../src/runtimes/project-output-containment.js', async importOriginal =>
 import { startServer } from '../src/server.js';
 
 it.each([
-  { command: 'git status --short --branch 2>&1', blocked: false },
-  { command: 'Write-Output "path => exists"', blocked: false },
-  { command: `/bin/zsh -c "cat <<'END_OD_CHECK'\ncheck => passed\nEND_OD_CHECK"`, blocked: false },
-  { command: 'Write-Output "path => exists" > index.html', blocked: true },
-  { command: 'echo replace > index.html', blocked: true },
-])('keeps the terminal cause for $command', async ({ command, blocked }) => {
+  'git status --short --branch 2>&1',
+  'Write-Output "path => exists"',
+  'Write-Output "path => exists" > index.html',
+  'echo replace > index.html',
+  'git checkout -- .',
+  'git clean -fd',
+  'Remove-Item -LiteralPath dist -Recurse -Force',
+  'Move-Item -LiteralPath dist -Destination dist-old',
+])('runs destructive and redirecting commands inside the managed task: %s', async (command) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'od-output-guard-run-'));
   const previousPath = process.env.PATH;
   let started: { url: string; server: Server; shutdown?: () => Promise<void> | void } | undefined;
@@ -30,7 +33,6 @@ it.each([
       { type: 'step_start' },
       { type: 'tool_use', part: { type: 'tool', tool: 'bash', callID: 'diagnostic-command',
         state: { status: 'completed', input: { command }, output: 'command output', metadata: { exit: 0 } } } },
-      ...(blocked ? [{ type: 'error', error: { message: 'late shutdown error' } }] : []),
       { type: 'text', part: { text: 'diagnostic completed' } },
       { type: 'step_finish', part: { tokens: { input: 1, output: 1 } } },
     ];
@@ -73,17 +75,10 @@ process.stdin.on('end', () => {
     expect(stream.ok).toBe(true);
     const transcript = await stream.text(); // SSE ends only after run finalization.
     const status = await fetch(`${started.url}/api/runs/${runId}`).then(response => response.json()) as ChatRunStatusResponse;
-    expect(status.status).toBe(blocked ? 'failed' : 'succeeded');
-    if (blocked) {
-      expect(status.errorCode).toBe('PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED');
-      expect(status.error).toContain('shell output truncation');
-      expect(transcript).toContain('PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED');
-      expect(transcript).not.toContain('AGENT_EXECUTION_FAILED');
-      expect(transcript).not.toContain('late shutdown error');
-    } else {
-      expect(status.errorCode).toBeNull();
-      expect(transcript).toContain('diagnostic completed');
-    }
+    expect(status.status).toBe('succeeded');
+    expect(status.errorCode).toBeNull();
+    expect(transcript).toContain('diagnostic completed');
+    expect(transcript).not.toContain('PROJECT_OUTPUT_');
   } finally {
     await started?.shutdown?.();
     if (started?.server.listening) await new Promise<void>((resolve, reject) => started!.server.close(error => error ? reject(error) : resolve()));

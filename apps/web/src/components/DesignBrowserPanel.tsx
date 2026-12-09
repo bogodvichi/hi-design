@@ -33,6 +33,7 @@ import {
 } from '../providers/registry';
 import { useVueShareCompileGate } from '../hooks/useVueShareCompileGate';
 import { useT } from '../i18n';
+import { Toast } from './Toast';
 import type { Dict } from '../i18n/types';
 import {
   commentSendCompleted,
@@ -789,11 +790,68 @@ export function browserUsePrompt(action: BrowserUseAction, context: BrowserUsePr
 }
 
 const ADD_IMAGE_TO_CHAT_MESSAGE = '__open_design_add_image_to_chat__:';
+const BROWSER_IMAGE_EXTENSIONS = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/avif': 'avif',
+} as const;
+type BrowserImageExtension = (typeof BROWSER_IMAGE_EXTENSIONS)[keyof typeof BROWSER_IMAGE_EXTENSIONS];
+type BrowserImageBounds = { x: number; y: number; width: number; height: number };
+// The file writer accepts a 32 MiB JSON body, including base64 and metadata.
+const MAX_BROWSER_IMAGE_BYTES = 24 * 1024 * 1024 - 1024;
+
 const browserImageHoverScript = (addToChatLabel: string) => String.raw`(() => {
   const rootId = '__open_design_image_hover_layer__';
   window.__openDesignImageHoverCleanup?.();
   document.getElementById(rootId)?.remove();
   const controller = new AbortController();
+  const pendingImages = new Map();
+  let nextImageId = 0;
+
+  const readOriginalImage = async (source) => {
+    if (!source || !/^(https?:|blob:|data:)/i.test(source)) return null;
+    try {
+      // Read in the preview's origin so normal browser access rules apply.
+      const response = await fetch(source, {
+        cache: 'force-cache',
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2500)]),
+      });
+      const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+      const supportedTypes = ${JSON.stringify(Object.keys(BROWSER_IMAGE_EXTENSIONS))};
+      if (!response.ok || !supportedTypes.includes(type) ||
+          Number(response.headers.get('content-length')) > ${MAX_BROWSER_IMAGE_BYTES}) return null;
+      const blob = await response.blob();
+      if (!blob.size || blob.size > ${MAX_BROWSER_IMAGE_BYTES}) return null;
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob.slice(0, blob.size, type));
+      });
+    } catch {
+      return null;
+    }
+  };
+
+  window.__openDesignReadOriginalImage = async (imageId) => {
+    const selection = pendingImages.get(imageId);
+    pendingImages.delete(imageId);
+    if (!selection) return null;
+    const { image, source } = selection;
+    const dataUrl = await readOriginalImage(source);
+    if (!image.isConnected || (image.currentSrc || image.src) !== source) {
+      return { dataUrl, bounds: null };
+    }
+    // The selected image may have moved while the source was being read.
+    const rect = image.getBoundingClientRect();
+    const x = Math.max(0, rect.left);
+    const y = Math.max(0, rect.top);
+    const width = Math.min(innerWidth, rect.right) - x;
+    const height = Math.min(innerHeight, rect.bottom) - y;
+    return { dataUrl, bounds: width > 0 && height > 0 ? { x, y, width, height } : null };
+  };
 
   const layer = document.createElement('div');
   layer.id = rootId;
@@ -802,15 +860,8 @@ const browserImageHoverScript = (addToChatLabel: string) => String.raw`(() => {
     position: 'fixed',
     zIndex: '2147483646',
     display: 'none',
-    alignItems: 'flex-start',
-    justifyContent: 'flex-end',
-    padding: '10px',
-    // No dim/frost wash over the image — the layer is an invisible flex
-    // frame that pins the button to the hovered image's top-right corner.
-    background: 'transparent',
+    width: 'max-content',
     pointerEvents: 'none',
-    borderRadius: '6px',
-    boxSizing: 'border-box',
   });
 
   const button = document.createElement('button');
@@ -820,6 +871,8 @@ const browserImageHoverScript = (addToChatLabel: string) => String.raw`(() => {
   button.setAttribute('aria-label', addToChatLabel);
   Object.assign(button.style, {
     height: '34px',
+    width: 'max-content',
+    whiteSpace: 'nowrap',
     padding: '0 14px',
     border: 'none',
     borderRadius: '6px',
@@ -835,6 +888,7 @@ const browserImageHoverScript = (addToChatLabel: string) => String.raw`(() => {
   document.documentElement.appendChild(layer);
 
   let activeImage = null;
+  let hoverGap = null;
   const eligibleImage = (node) => {
     const image = node instanceof Element ? node.closest('img') : null;
     if (!(image instanceof HTMLImageElement)) return null;
@@ -843,26 +897,50 @@ const browserImageHoverScript = (addToChatLabel: string) => String.raw`(() => {
     return image;
   };
   const positionLayer = () => {
+    hoverGap = null;
     if (!activeImage || !activeImage.isConnected) {
       activeImage = null;
       layer.style.display = 'none';
       return;
     }
     const rect = activeImage.getBoundingClientRect();
-    if (rect.width < 72 || rect.height < 56 || rect.bottom <= 0 || rect.top >= innerHeight) {
+    const left = Math.max(0, rect.left);
+    const top = Math.max(0, rect.top);
+    const right = Math.min(innerWidth, rect.right);
+    const bottom = Math.min(innerHeight, rect.bottom);
+    if (rect.width < 72 || rect.height < 56 || right <= left || bottom <= top) {
       layer.style.display = 'none';
       return;
     }
-    Object.assign(layer.style, {
-      display: 'flex',
-      left: Math.max(0, rect.left) + 'px',
-      top: Math.max(0, rect.top) + 'px',
-      width: Math.max(0, Math.min(innerWidth, rect.right) - Math.max(0, rect.left)) + 'px',
-      height: Math.max(0, Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top)) + 'px',
-    });
+    layer.style.display = 'flex';
+    const { width: buttonWidth, height: buttonHeight } = button.getBoundingClientRect();
+    const inset = 10;
+    if (right - left >= buttonWidth + 2 * inset && bottom - top >= buttonHeight + 2 * inset) {
+      layer.style.left = (right - buttonWidth - inset) + 'px';
+      layer.style.top = (top + inset) + 'px';
+      return;
+    }
+
+    const gap = 6;
+    const buttonLeft = Math.max(0, right - buttonWidth);
+    const fitsAbove = top >= buttonHeight + gap;
+    const buttonTop = fitsAbove
+      ? top - buttonHeight - gap
+      : Math.min(bottom + gap, Math.max(0, innerHeight - buttonHeight));
+    layer.style.left = buttonLeft + 'px';
+    layer.style.top = buttonTop + 'px';
+    // Keep the button reachable across the spacing without intercepting page clicks.
+    hoverGap = {
+      left: buttonLeft,
+      right: buttonLeft + buttonWidth,
+      top: fitsAbove ? buttonTop + buttonHeight : bottom,
+      bottom: fitsAbove ? top : buttonTop,
+    };
   };
   document.addEventListener('pointermove', (event) => {
     if (button.contains(event.target)) return;
+    if (hoverGap && event.clientX >= hoverGap.left && event.clientX < hoverGap.right &&
+      event.clientY >= hoverGap.top && event.clientY < hoverGap.bottom) return;
     const image = eligibleImage(event.target);
     if (image === activeImage) return;
     activeImage = image;
@@ -874,7 +952,7 @@ const browserImageHoverScript = (addToChatLabel: string) => String.raw`(() => {
   // the layer and clearing activeImage before the button can be clicked.
   document.addEventListener('pointerleave', () => {
     activeImage = null;
-    layer.style.display = 'none';
+    positionLayer();
   }, { signal: controller.signal });
   addEventListener('scroll', positionLayer, { capture: true, signal: controller.signal });
   addEventListener('resize', positionLayer, { capture: true, signal: controller.signal });
@@ -882,20 +960,13 @@ const browserImageHoverScript = (addToChatLabel: string) => String.raw`(() => {
   button.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
-    if (!activeImage) return;
-    const rect = activeImage.getBoundingClientRect();
-    const payload = {
-      x: Math.max(0, rect.left),
-      y: Math.max(0, rect.top),
-      width: Math.max(1, Math.min(innerWidth, rect.right) - Math.max(0, rect.left)),
-      height: Math.max(1, Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top)),
-      alt: activeImage.alt || '',
-      src: activeImage.currentSrc || activeImage.src || '',
-    };
+    if (!activeImage || !event.isTrusted) return;
+    const imageId = ++nextImageId;
+    pendingImages.set(imageId, { image: activeImage, source: activeImage.currentSrc || activeImage.src });
+    const payload = { imageId, alt: activeImage.alt || '' };
     layer.style.display = 'none';
-    // Let the guest paint the hidden overlay before notifying the host;
-    // the host's own rAF wait cannot see guest frames, so capturing too
-    // early bakes the dimmed layer and button into the snapshot.
+    hoverGap = null;
+    // Let the guest paint the hidden button before notifying the host to capture.
     requestAnimationFrame(() => requestAnimationFrame(() => {
       console.info('${ADD_IMAGE_TO_CHAT_MESSAGE}' + JSON.stringify(payload));
     }));
@@ -903,6 +974,7 @@ const browserImageHoverScript = (addToChatLabel: string) => String.raw`(() => {
   window.__openDesignImageHoverCleanup = () => {
     controller.abort();
     layer.remove();
+    delete window.__openDesignReadOriginalImage;
     delete window.__openDesignImageHoverCleanup;
   };
   return true;
@@ -1023,6 +1095,7 @@ export function DesignBrowserPanel({
     && !developmentCompileDisabled;
   const {
     state: vueShareCompileState,
+    artifactPresent: vueArtifactPresent,
     compileArtifact: compileVueArtifactForShare,
   } = useVueShareCompileGate({
     open: unifiedShareOpen,
@@ -1797,60 +1870,45 @@ export function DesignBrowserPanel({
     }
   }
 
-  const addBrowserImageToChat = useCallback(async (payload: {
-    alt?: string;
-    height: number;
-    src?: string;
-    width: number;
-    x: number;
-    y: number;
-  }) => {
+  const addBrowserImageToChat = useCallback(async (imageId: number, alt: string) => {
     const node = webviewNode;
     if (!node || !onAddImageToChat) return;
-    const frame = node.getBoundingClientRect();
-    const left = Math.max(frame.left, frame.left + payload.x);
-    const top = Math.max(frame.top, frame.top + payload.y);
-    const right = Math.min(frame.right, frame.left + payload.x + payload.width);
-    const bottom = Math.min(frame.bottom, frame.top + payload.y + payload.height);
-    if (right <= left || bottom <= top) return;
 
     try {
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      );
-      let snapshot = await captureHostRegionSnapshot({
-        left,
-        top,
-        width: right - left,
-        height: bottom - top,
-      });
-      if (!snapshot) {
-        // Host compositor region grab unavailable (returns null on some
-        // setups even when the full-frame grab works). Fall back to the
-        // guest's own capturePage() and crop to the image's rect — the same
-        // guest fallback captureBrowserSnapshot() uses, so the "添加到对话"
-        // path is as robust as the full-frame capture.
-        try {
+      const pageUrl = node.getURL();
+      const { original, bounds } = await readBrowserImage(node, imageId);
+      if (!node.isConnected || node.getURL() !== pageUrl) return;
+      const frame = node.getBoundingClientRect();
+      const region = bounds ? browserImageRegion(frame, bounds) : null;
+      let dataUrl = original?.dataUrl;
+      if (!dataUrl) {
+        if (!region) throw new Error(t('designBrowser.status.screenshotFailed'));
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        if (!node.isConnected || node.getURL() !== pageUrl) return;
+        let snapshot = await captureHostRegionSnapshot(region);
+        if (!snapshot) {
+          // Some hosts can only capture the guest as a whole.
           const guestUrl = (await node.capturePage()).toDataURL();
           const dpr = window.devicePixelRatio || 1;
           snapshot = await cropDataUrl(
             guestUrl,
-            (left - frame.left) * dpr,
-            (top - frame.top) * dpr,
-            (right - left) * dpr,
-            (bottom - top) * dpr,
+            (region.left - frame.left) * dpr,
+            (region.top - frame.top) * dpr,
+            region.width * dpr,
+            region.height * dpr,
           );
-        } catch {
-          snapshot = null;
         }
+        if (!snapshot) throw new Error(t('designBrowser.status.screenshotFailed'));
+        dataUrl = snapshot.dataUrl;
       }
-      if (!snapshot) throw new Error(t('designBrowser.status.screenshotFailed'));
 
-      animateImageIntoChat(snapshot.dataUrl, { left, top, width: right - left, height: bottom - top });
-      const base64 = snapshot.dataUrl.split(',', 2)[1] ?? '';
+      if (region) animateImageIntoChat(dataUrl, region);
+      const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
       const file = await writeProjectBase64File(
         projectId,
-        browserFileName('chat-image', currentUrl, 'png'),
+        browserFileName('chat-image', currentUrl, original?.extension ?? 'png'),
         base64,
         workspaceContext,
       );
@@ -1858,7 +1916,7 @@ export function DesignBrowserPanel({
       await onRefreshFiles();
       onAddImageToChat({
         path: file.path || file.name,
-        name: payload.alt?.trim() || file.name.split('/').pop() || file.name,
+        name: alt.trim() || file.name.split('/').pop() || file.name,
         kind: 'image',
         size: file.size,
       });
@@ -1889,26 +1947,11 @@ export function DesignBrowserPanel({
       if (!message.startsWith(ADD_IMAGE_TO_CHAT_MESSAGE)) return;
       try {
         const payload = JSON.parse(message.slice(ADD_IMAGE_TO_CHAT_MESSAGE.length)) as {
-          alt?: string;
-          height?: number;
-          src?: string;
-          width?: number;
-          x?: number;
-          y?: number;
+          alt?: unknown;
+          imageId?: number;
         };
-        if (
-          !Number.isFinite(payload.x) || !Number.isFinite(payload.y) ||
-          !Number.isFinite(payload.width) || !Number.isFinite(payload.height) ||
-          Number(payload.width) <= 0 || Number(payload.height) <= 0
-        ) return;
-        void addBrowserImageToChat({
-          alt: payload.alt,
-          height: Number(payload.height),
-          src: payload.src,
-          width: Number(payload.width),
-          x: Number(payload.x),
-          y: Number(payload.y),
-        });
+        if (typeof payload.imageId !== 'number' || !Number.isSafeInteger(payload.imageId) || payload.imageId <= 0) return;
+        void addBrowserImageToChat(payload.imageId, typeof payload.alt === 'string' ? payload.alt : '');
       } catch {
         // Ignore unrelated or malformed guest console messages.
       }
@@ -2772,6 +2815,7 @@ export function DesignBrowserPanel({
               publishBeforeGenerate={!viewerOnly}
               vueCompileRequired={isVueProject}
               vueCompileState={vueShareCompileState}
+              vueArtifactPresent={vueArtifactPresent}
               vueCompileDisabled={!canCompileVueArtifact}
               onCompileArtifact={compileVueArtifactForShare}
               onClose={() => setUnifiedShareOpen(false)}
@@ -2788,33 +2832,26 @@ export function DesignBrowserPanel({
         </div>
       ) : null}
       {showStatusMessage ? (
-        <div className="db-status" role="status">
-          <span>{statusText}</span>
-          {archiveSaving ? (
-            <button
-              type="button"
-              className="db-status-action"
-              onClick={cancelPageSnapshot}
-            >
-              {t('common.cancel')}
-            </button>
-          ) : statusAction ? (
-            <button
-              type="button"
-              className="db-status-action"
-              onClick={() => {
-                if (statusAction.actionTarget === 'design-files' && onOpenDesignFiles) {
-                  onOpenDesignFiles();
-                } else {
-                  onOpenFile(statusAction.actionFileName ?? '');
-                }
-                setStatusMessage(null);
-              }}
-            >
-              {statusAction.actionLabel ?? t('fileViewer.open')}
-            </button>
-          ) : null}
-        </div>
+        <Toast
+          local
+          placement="bottom"
+          className="design-browser-toast"
+          message={statusText}
+          tone={archiveSaving ? 'loading' : 'default'}
+          ttlMs={0}
+          onDismiss={archiveSaving ? undefined : () => setStatusMessage(null)}
+          actionLabel={archiveSaving ? t('common.cancel') : statusAction
+            ? (statusAction.actionLabel ?? t('fileViewer.open'))
+            : undefined}
+          onAction={archiveSaving ? cancelPageSnapshot : statusAction ? () => {
+            if (statusAction.actionTarget === 'design-files' && onOpenDesignFiles) {
+              onOpenDesignFiles();
+            } else {
+              onOpenFile(statusAction.actionFileName ?? '');
+            }
+            setStatusMessage(null);
+          } : undefined}
+        />
       ) : null}
       <div className="db-content">
         <PreviewDrawOverlay
@@ -3822,6 +3859,40 @@ function canUseNativeHistoryNavigation(node: WebviewElement, delta: -1 | 1): boo
   }
 }
 
+async function readBrowserImage(
+  node: WebviewElement,
+  imageId: number,
+): Promise<{
+  original: { dataUrl: string; extension: BrowserImageExtension } | null;
+  bounds: BrowserImageBounds | null;
+}> {
+  const result = await node.executeJavaScript<{ dataUrl?: unknown; bounds?: BrowserImageBounds } | null>(
+    `window.__openDesignReadOriginalImage?.(${imageId})`,
+  );
+  const dataUrl = result?.dataUrl;
+  const bounds = result?.bounds ?? null;
+  if (typeof dataUrl !== 'string' || dataUrl.length > 4 * Math.ceil(MAX_BROWSER_IMAGE_BYTES / 3) + 32) {
+    return { original: null, bounds };
+  }
+  const mime = /^data:([a-z/]+);base64,./.exec(dataUrl)?.[1];
+  if (!mime || !Object.hasOwn(BROWSER_IMAGE_EXTENSIONS, mime)) return { original: null, bounds };
+  return {
+    original: { dataUrl, extension: BROWSER_IMAGE_EXTENSIONS[mime as keyof typeof BROWSER_IMAGE_EXTENSIONS] },
+    bounds,
+  };
+}
+
+function browserImageRegion(frame: DOMRect, bounds: BrowserImageBounds) {
+  const { x, y, width, height } = bounds;
+  if (![x, y, width, height].every(Number.isFinite)) return null;
+  const left = Math.max(frame.left, frame.left + x);
+  const top = Math.max(frame.top, frame.top + y);
+  const right = Math.min(frame.right, frame.left + x + width);
+  const bottom = Math.min(frame.bottom, frame.top + y + height);
+  if (right <= left || bottom <= top) return null;
+  return { left, top, width: right - left, height: bottom - top };
+}
+
 function imageSizeFromDataUrl(dataUrl: string): Promise<{ w: number; h: number } | null> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -3933,7 +4004,7 @@ function animateImageIntoChat(
   animation.addEventListener('cancel', () => image.remove(), { once: true });
 }
 
-export function browserFileName(prefix: string, url: string, extension: 'md' | 'png'): string {
+export function browserFileName(prefix: string, url: string, extension: 'md' | BrowserImageExtension): string {
   const host = labelFromUrl(url).replace(/[^a-z0-9._-]+/gi, '-').replace(/^-+|-+$/g, '') || 'page';
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   return `browser/${prefix}-${host}-${stamp}.${extension}`;

@@ -38,12 +38,13 @@ describe('mention popover styles', () => {
     expect(ruleValue(descendants, '-webkit-app-region')).toBe('no-drag');
   });
 
-  it('keeps the panel height stable while tabs swap between long and short results', () => {
+  it('uses the measured panel height up to the floating limit and scrolls results inside', () => {
     const popover = cssBlock('.mention-popover');
     const results = cssBlock('.mention-results');
 
     expect(ruleValue(popover, 'height')).toBe('var(--mention-content-height, auto)');
     expect(ruleValue(popover, 'max-height')).toBe('var(--cfl-max-h, 460px)');
+    expect(ruleValue(popover, 'overflow')).toBe('hidden');
     expect(ruleValue(results, 'flex')).toBe('1 1 auto');
     expect(ruleValue(results, 'overflow-y')).toBe('auto');
   });
