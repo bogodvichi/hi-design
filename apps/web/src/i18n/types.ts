@@ -1971,6 +1971,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeHero.chip.webClonePromptSeed': string;
   'homeWorkingDir.trigger': string;
   'homeWorkingDir.triggerShort': string;
+  'homeWorkingDir.selectProject': string;
   'homeWorkingDir.pick': string;
   'homeWorkingDir.replace': string;
   'homeWorkingDir.recent': string;
@@ -1985,11 +1986,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.spacesLoading': string;
   'homeWorkingDir.spacesEmpty': string;
   'homeWorkingDir.spacesError': string;
-  'homeWorkingDir.expandFolders': string;
-  'homeWorkingDir.collapseFolders': string;
-  'homeWorkingDir.foldersLoading': string;
-  'homeWorkingDir.foldersEmpty': string;
-  'homeWorkingDir.foldersError': string;
   'homeWorkingDir.hint': string;
   'homeWorkingDir.missing': string;
   'homeWorkingDir.applyFailed': string;
@@ -4454,6 +4450,15 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.documentMeta': string;
   'fileViewer.presentationMeta': string;
   'fileViewer.spreadsheetMeta': string;
+  'fileViewer.spreadsheetSheets': string;
+  'fileViewer.spreadsheetOpenLocal': string;
+  'fileViewer.spreadsheetOpenLocalFailed': string;
+  'fileViewer.spreadsheetRowRange': string;
+  'fileViewer.spreadsheetColumnRange': string;
+  'fileViewer.spreadsheetPreviousRows': string;
+  'fileViewer.spreadsheetNextRows': string;
+  'fileViewer.spreadsheetPreviousColumns': string;
+  'fileViewer.spreadsheetNextColumns': string;
   'fileViewer.previewUnavailable': string;
   'fileViewer.download': string;
   'fileViewer.open': string;
@@ -5132,6 +5137,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'assistant.producedFiles': string;
   'assistant.openFile': string;
   'assistant.downloadFile': string;
+  'assistant.openingSaveDialog': string;
+  'assistant.startingDownload': string;
   'nextStep.title': string;
   'nextStep.more': string;
 

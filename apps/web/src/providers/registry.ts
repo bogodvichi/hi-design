@@ -22,6 +22,7 @@ import type {
   ImportLocalDesignSystemRequest,
   ImportLocalDesignSystemResponse,
   ReplaceProjectWorkingDirResponse,
+  ProjectFilePreview,
   ProjectFileTextPreviewResponse,
   ProjectFileTextPatch,
   ProjectFileResponse,
@@ -2463,17 +2464,6 @@ export async function renewProjectPreviewBaseScope(
   }
 }
 
-export interface ProjectFilePreviewSection {
-  title: string;
-  lines: string[];
-}
-
-export interface ProjectFilePreview {
-  kind: 'pdf' | 'document' | 'presentation' | 'spreadsheet';
-  title: string;
-  sections: ProjectFilePreviewSection[];
-}
-
 export async function fetchProjectFilePreview(
   projectId: string,
   name: string,
@@ -2482,9 +2472,7 @@ export async function fetchProjectFilePreview(
   try {
     const resp = await fetch(
       `/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(name)}/preview`,
-      workspaceContext
-        ? { headers: workspaceProjectHeaders(workspaceContext) }
-        : undefined,
+      { cache: 'no-store', ...(workspaceContext ? { headers: workspaceProjectHeaders(workspaceContext) } : {}) },
     );
     if (!resp.ok) return null;
     return (await resp.json()) as ProjectFilePreview;
@@ -3345,6 +3333,21 @@ export async function openProjectInEditor(
     throw new Error(body.message);
   }
   return (await resp.json()) as import('@open-design/contracts').OpenProjectInEditorResponse;
+}
+
+export async function openLocalSpreadsheet(
+  projectId: string,
+  file: string,
+  workspaceContext?: WorkspaceCollabContext | null,
+): Promise<import('@open-design/contracts').OpenLocalSpreadsheetResponse> {
+  const body: import('@open-design/contracts').OpenLocalSpreadsheetRequest = { file };
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/open-local-spreadsheet`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(workspaceContext ? workspaceProjectHeaders(workspaceContext) : {}) },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error((await readApiErrorBody(response)).message);
+  return await response.json() as import('@open-design/contracts').OpenLocalSpreadsheetResponse;
 }
 
 export async function fetchDesignSystemPreview(

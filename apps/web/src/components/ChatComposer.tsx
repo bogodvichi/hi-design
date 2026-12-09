@@ -3266,7 +3266,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               className="home-hero__working-dir-picker"
               workingDir={workingDir}
               recentDirs={recentDirs}
-              emptyLabel={t('homeWorkingDir.triggerShort')}
               placement="up"
               invalid={workingDirMissing}
               onOpen={() => void checkWorkingDir()}

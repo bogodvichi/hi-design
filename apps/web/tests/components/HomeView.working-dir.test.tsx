@@ -89,7 +89,7 @@ describe('HomeView working-dir picker host fallback', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('working-dir-trigger').textContent).toContain('Target Team');
+      expect(screen.getByTestId('project-location-trigger')).toHaveTextContent('Target Team');
     });
     expect(JSON.parse(localStorage.getItem('od:home-folder-context') ?? 'null')).toEqual({
       workspaceId: 'target-team',
@@ -99,7 +99,7 @@ describe('HomeView working-dir picker host fallback', () => {
     });
   });
 
-  it('shows the old closable green tag for a personal folder draft', async () => {
+  it('shows a closable path tag for a personal folder draft', async () => {
     renderHomeWith({
       taskDraft: true,
       taskDraftFolder: { folderId: 'folder-1', folderPath: 'Design / Components' },
@@ -107,6 +107,9 @@ describe('HomeView working-dir picker host fallback', () => {
 
     const tag = await waitFor(() => document.querySelector('.home-hero__folder-tag'));
     expect(tag?.textContent).toContain('Design / Components');
+    const divider = tag?.previousElementSibling;
+    expect(divider).toHaveClass('home-hero__workdir-divider');
+    expect(divider?.previousElementSibling).toBe(screen.getByTestId('working-dir-picker'));
     expect(JSON.parse(localStorage.getItem('od:home-folder-context') ?? 'null')).toEqual({
       folderId: 'folder-1',
       folderPath: 'Design / Components',
@@ -115,6 +118,7 @@ describe('HomeView working-dir picker host fallback', () => {
     fireEvent.click(document.querySelector('.home-hero__folder-tag-close')!);
     expect(localStorage.getItem('od:home-folder-context')).toBeNull();
     expect(document.querySelector('.home-hero__folder-tag')).toBeNull();
+    expect(divider).not.toBeInTheDocument();
   });
 
   it('keeps a folder tag and selected team project for a team folder draft', async () => {
@@ -126,7 +130,7 @@ describe('HomeView working-dir picker host fallback', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('working-dir-trigger').textContent).toContain('Target Team');
+      expect(screen.getByTestId('project-location-trigger')).toHaveTextContent('Target Team');
     });
     expect(document.querySelector('.home-hero__folder-tag')?.textContent).toContain('Team Folder');
     expect(JSON.parse(localStorage.getItem('od:home-folder-context') ?? 'null')).toEqual({

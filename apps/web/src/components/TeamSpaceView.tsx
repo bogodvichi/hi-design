@@ -65,7 +65,7 @@ interface TabDef {
 const TABS: TabDef[] = [
   { id: 'projects', icon: 'quill-pen-ai', labelKey: 'teamSpace.tabTasks' },
   { id: 'library', icon: 'file', labelKey: 'teamSpace.tabLibrary' },
-  { id: 'deliverables', icon: 'layers-filled', labelKey: 'teamSpace.tabDeliverables' },
+  { id: 'deliverables', icon: 'archive-2', labelKey: 'teamSpace.tabDeliverables' },
   { id: 'members', icon: 'users', labelKey: 'teamSpace.tabMembers' },
 ];
 

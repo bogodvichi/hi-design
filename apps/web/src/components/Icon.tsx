@@ -4,6 +4,7 @@ import { REMIX_ICON_PATHS } from './remix-icon-paths';
 
 export type IconName =
   | 'alert-triangle'
+  | 'archive-2'
   | 'arrow-left'
   | 'arrow-up'
   | 'arrow-down-up'
@@ -136,6 +137,7 @@ interface Props extends Omit<SVGProps<SVGSVGElement>, 'name'> {
 // here fall back to the legacy hand-drawn stroke set below.
 const REMIX_ICON: Partial<Record<IconName, string>> = {
   'alert-triangle': 'error-warning-line',
+  'archive-2': 'archive-2-line',
   'arrow-left': 'arrow-left-line',
   'arrow-right': 'arrow-right-line',
   'arrow-up': 'arrow-up-line',

@@ -1606,17 +1606,17 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
     try {
       const raw = localStorage.getItem('od:home-folder-context');
       const context = raw
-        ? JSON.parse(raw) as { folderId?: string | null; workspaceId?: string }
+        ? JSON.parse(raw) as { folderId?: string | null; workspaceId?: string; outsideProject?: boolean }
         : null;
       const next: BlankTaskTarget = {};
       if (context?.workspaceId) {
-        // A user selection in WorkingDirPicker overrides the draft target.
+        // An explicit project selection overrides the draft target.
         next.targetWorkspaceId = context.workspaceId;
         next.targetFolderId = context.folderId ?? null;
       } else if (context?.folderId) {
         // Personal folder context: associate the new project with the folder.
         next.folderId = context.folderId;
-      } else if (target?.targetWorkspaceId) {
+      } else if (!context?.outsideProject && target?.targetWorkspaceId) {
         // Closing the folder tag keeps the workspace but drops the folder.
         next.targetWorkspaceId = target.targetWorkspaceId;
         next.targetFolderId = null;

@@ -17,6 +17,7 @@
   --bg-panel: #fafafa;
   --bg-subtle: #ededed;
   --bg-muted: #dbdbdb;
+  --folder-path-tag-bg: light-dark(#e3e2e2, var(--bg-subtle));
   --bg-fill-tertiary: rgba(0, 0, 0, 0.03);
   --bg-fill-secondary: rgba(0, 0, 0, 0.06);
   --bg-fill: rgba(0, 0, 0, 0.12);

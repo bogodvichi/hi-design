@@ -696,7 +696,7 @@ export function CreateGitRepositoryDialog({
         {activeScope === 'project' ? (
           <div className={styles.projectField} data-testid="git-repository-project-field">
             <span className={styles.projectFieldIcon} aria-hidden>
-              <Icon name="layers-filled" size={14} />
+              <Icon name="archive-2" size={14} />
             </span>
             <span className={styles.projectFieldLabel}>
               {t('homeGitBranch.projectOwner')}

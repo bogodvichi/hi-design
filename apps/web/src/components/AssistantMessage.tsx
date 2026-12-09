@@ -1,5 +1,6 @@
 import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@open-design/components";
+import { isOpenDesignHostAvailable } from "@open-design/host";
 import { TodoCard, ToolCard, TOOL_CATEGORY_ICON, summarizeToolActivity } from "./ToolCard";
 import { ChatDisclosure } from "./ChatDisclosure";
 import { useTaskActivityExpansion } from "./TaskActivityExpansion";
@@ -1975,7 +1976,14 @@ function ProducedFiles({
                 className="ghost-link"
                 href={projectFileUrl(projectId, f.name, workspaceContext)}
                 download={f.name}
-                onClick={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  notifyToast({
+                    key: "assistant-produced-file-download",
+                    message: t(isOpenDesignHostAvailable() ? "assistant.openingSaveDialog" : "assistant.startingDownload"),
+                    tone: "loading",
+                  });
+                }}
               >
                 {t("assistant.downloadFile")}
               </a>

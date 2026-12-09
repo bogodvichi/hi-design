@@ -1442,7 +1442,8 @@ test('[P2] zh-CN home smoke exposes the localized creation type, design system, 
   );
   await expect(page.getByTestId('home-hero-template-trigger')).toContainText('创作类型');
   await expect(page.getByTestId('home-hero-design-system-trigger')).toContainText('设计体系');
-  await expect(page.getByTestId('working-dir-picker')).toContainText('工作目录');
+  await expect(page.getByTestId('project-location-trigger')).toHaveAccessibleName('选择项目');
+  await expect(page.getByTestId('working-dir-trigger')).toHaveAccessibleName('关联文件夹');
   await expect(page.getByTestId('home-hero-submit')).toHaveAccessibleName('运行');
 });
 

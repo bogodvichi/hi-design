@@ -3,8 +3,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { ProjectFilePreview, ProjectFilePreviewSection } from '@open-design/contracts';
 import JSZip from 'jszip';
 import { kindFor } from './projects.js';
+import { previewSpreadsheet } from './artifacts/spreadsheet-preview.js';
 
 const execFileP = promisify(execFile);
 const MAX_COMPRESSED_PREVIEW_BYTES = 10 * 1024 * 1024;
@@ -13,11 +15,8 @@ const MAX_XML_ENTRY_BYTES = 5 * 1024 * 1024;
 const MAX_PDF_PREVIEW_CONCURRENCY = 2;
 const pdfPreviewQueue = createLimiter<PreviewSection[]>(MAX_PDF_PREVIEW_CONCURRENCY);
 
-type PreviewKind = 'pdf' | 'document' | 'presentation' | 'spreadsheet';
-type PreviewSection = { title: string; lines: string[] };
+type PreviewSection = ProjectFilePreviewSection;
 type PreviewFile = { name: string; buffer: Buffer };
-type XmlAttrs = Record<string, string>;
-type WorkbookSheet = { name: string; path: string };
 type ZipEntryWithSize = JSZip.JSZipObject & {
   _data?: { uncompressedSize?: number };
 };
@@ -29,12 +28,12 @@ class PreviewHttpError extends Error {
   }
 }
 
-export async function buildDocumentPreview(file: PreviewFile) {
+export async function buildDocumentPreview(file: PreviewFile): Promise<ProjectFilePreview> {
   const kind = kindFor(file.name);
   if (!['pdf', 'document', 'presentation', 'spreadsheet'].includes(kind)) {
     throw new PreviewHttpError('unsupported preview type', 415);
   }
-  const previewKind = kind as PreviewKind;
+  const previewKind = kind as ProjectFilePreview['kind'];
 
   if (previewKind === 'pdf') {
     return {
@@ -64,7 +63,7 @@ export async function buildDocumentPreview(file: PreviewFile) {
   return {
     kind: previewKind,
     title: path.basename(file.name),
-    sections: await previewXlsx(zip),
+    sections: await previewSpreadsheet(Object.keys(zip.files), entry => readZipText(zip, entry)),
   };
 }
 
@@ -129,80 +128,6 @@ async function previewPptx(zip: JSZip): Promise<PreviewSection[]> {
     : [{ title: 'Presentation', lines: ['No readable slides found.'] }];
 }
 
-async function previewXlsx(zip: JSZip): Promise<PreviewSection[]> {
-  const sharedStrings = await readSharedStrings(zip);
-  const workbook = await readWorkbook(zip);
-  const sections: PreviewSection[] = [];
-  for (const sheet of workbook) {
-    const xml = await readZipText(zip, sheet.path).catch(() => '');
-    const lines = extractWorksheetRows(xml, sharedStrings);
-    sections.push({
-      title: sheet.name,
-      lines: lines.length > 0 ? lines : ['No readable cell values found.'],
-    });
-  }
-  return sections.length > 0
-    ? sections
-    : [{ title: 'Spreadsheet', lines: ['No readable sheets found.'] }];
-}
-
-async function readSharedStrings(zip: JSZip): Promise<string[]> {
-  const xml = await readZipText(zip, 'xl/sharedStrings.xml').catch(() => '');
-  if (!xml) return [];
-  return Array.from(xml.matchAll(/<si\b[\s\S]*?<\/si>/g)).map((m) =>
-    extractTextRuns(m[0]).join(''),
-  );
-}
-
-async function readWorkbook(zip: JSZip): Promise<WorkbookSheet[]> {
-  const workbookXml = await readZipText(zip, 'xl/workbook.xml').catch(() => '');
-  const relsXml = await readZipText(zip, 'xl/_rels/workbook.xml.rels').catch(() => '');
-  const rels = new Map<string, string>();
-  for (const rel of relsXml.matchAll(/<Relationship\b([^>]*)\/?>/g)) {
-    const attrs = parseAttrs(rel[1] ?? '');
-    if (attrs.Id && attrs.Target) rels.set(attrs.Id, attrs.Target);
-  }
-  const sheets: WorkbookSheet[] = [];
-  for (const sheet of workbookXml.matchAll(/<sheet\b([^>]*)\/?>/g)) {
-    const attrs = parseAttrs(sheet[1] ?? '');
-    const relId = attrs['r:id'];
-    const target = relId ? rels.get(relId) : null;
-    if (!target) continue;
-    sheets.push({
-      name: attrs.name || `Sheet ${sheets.length + 1}`,
-      path: `xl/${target.replace(/^\/?xl\//, '')}`,
-    });
-  }
-  if (sheets.length > 0) return sheets;
-  return Object.keys(zip.files)
-    .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
-    .sort(numericPathSort)
-    .map((name, i) => ({ name: `Sheet ${i + 1}`, path: name }));
-}
-
-function extractWorksheetRows(xml: string, sharedStrings: string[]): string[] {
-  const rows: string[] = [];
-  for (const row of xml.matchAll(/<row\b[\s\S]*?<\/row>/g)) {
-    const values: string[] = [];
-    for (const cell of row[0].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g)) {
-      const attrs = parseAttrs(cell[1] ?? '');
-      const body = cell[2] ?? '';
-      let value = '';
-      if (attrs.t === 's') {
-        const idx = Number(extractFirst(body, /<v>([\s\S]*?)<\/v>/));
-        value = Number.isInteger(idx) ? sharedStrings[idx] ?? '' : '';
-      } else if (attrs.t === 'inlineStr') {
-        value = extractTextRuns(body).join('');
-      } else {
-        value = decodeXml(extractFirst(body, /<v>([\s\S]*?)<\/v>/));
-      }
-      if (value.trim()) values.push(value.trim());
-    }
-    if (values.length > 0) rows.push(values.join(' | '));
-  }
-  return rows;
-}
-
 function extractParagraphs(xml: string, paragraphPattern: RegExp): string[] {
   return Array.from(xml.matchAll(paragraphPattern))
     .map((m) => extractTextRuns(m[0]).join(' ').replace(/\s+/g, ' ').trim())
@@ -225,21 +150,6 @@ async function readZipText(zip: JSZip, name: string): Promise<string> {
   const xml = await entry.async('text');
   assertSafeXml(xml);
   return xml;
-}
-
-function parseAttrs(raw: string): XmlAttrs {
-  const attrs: XmlAttrs = {};
-  for (const m of raw.matchAll(/([\w:-]+)="([^"]*)"/g)) {
-    const name = m[1];
-    if (!name) throw new Error('XML attribute match invariant violated');
-    attrs[name] = decodeXml(m[2] ?? '');
-  }
-  return attrs;
-}
-
-function extractFirst(raw: string, pattern: RegExp): string {
-  const m = raw.match(pattern);
-  return m ? m[1] ?? '' : '';
 }
 
 function decodeXml(raw: unknown): string {

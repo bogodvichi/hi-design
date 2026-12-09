@@ -8,9 +8,12 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installMockOpenDesignHost } from '@open-design/host/testing';
 
 import { AssistantMessage } from '../../src/components/AssistantMessage';
+import { ToastProvider } from '../../src/components/ToastProvider';
 import { CollabProvider } from '../../src/collab/collab-context';
+import { I18nProvider } from '../../src/i18n';
 import * as registry from '../../src/providers/registry';
 import type { ChatMessage, ProjectFile } from '../../src/types';
 import { workspaceContextFixture } from '../helpers/workspace-context';
@@ -183,6 +186,40 @@ describe('AssistantMessage feedback gate', () => {
 
     fireEvent.click(screen.getByText('poster.png'));
     expect(onRequestOpenFile).toHaveBeenCalledWith('poster.png');
+  });
+
+  it.each([
+    { desktop: true, message: '正在打开保存窗口' },
+    { desktop: false, message: '正在开始下载' },
+  ])('immediately shows "$message" when a produced file is downloaded', ({ desktop, message }) => {
+    const restoreHost = desktop ? installMockOpenDesignHost() : undefined;
+    const onRequestOpenFile = vi.fn();
+    try {
+      render(
+        <I18nProvider initial="zh-CN">
+          <ToastProvider>
+            <AssistantMessage
+              message={baseMessage({ producedFiles: [producedFile('index.html')] })}
+              streaming={false}
+              projectId="proj-1"
+              onRequestOpenFile={onRequestOpenFile}
+            />
+          </ToastProvider>
+        </I18nProvider>,
+      );
+
+      const download = screen.getByRole('link', { name: '下载' });
+      expect(download.getAttribute('href')).toBe('/api/projects/proj-1/raw/index.html');
+      expect(download.getAttribute('download')).toBe('index.html');
+      expect(screen.queryByText(message)).toBeNull();
+
+      expect(fireEvent.click(download)).toBe(true);
+
+      expect(screen.getByRole('status').textContent).toContain(message);
+      expect(onRequestOpenFile).not.toHaveBeenCalled();
+    } finally {
+      restoreHost?.();
+    }
   });
 
   it.each(['Enter', ' '])(

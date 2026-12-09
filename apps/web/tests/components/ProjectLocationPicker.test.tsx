@@ -13,7 +13,7 @@ vi.mock('../../src/collab/useWorkspaceContext', async (importOriginal) => ({
   useSharedSpaceTeamId: vi.fn(() => null),
 }));
 
-import { WorkingDirPicker } from '../../src/components/WorkingDirPicker';
+import { ProjectLocationPicker } from '../../src/components/ProjectLocationPicker';
 import {
   activateDefaultWorkspace,
   readWorkspaceDirectoryForCurrentGeneration,
@@ -25,18 +25,10 @@ const mockedReadDirectory = vi.mocked(readWorkspaceDirectoryForCurrentGeneration
 const mockedSharedSpaceTeamId = vi.mocked(useSharedSpaceTeamId);
 
 function renderPicker() {
-  return render(
-    <WorkingDirPicker
-      workingDir={null}
-      recentDirs={[]}
-      enableProjectSelection
-      onPickDirectory={() => undefined}
-      onSelectRecent={() => undefined}
-    />,
-  );
+  return render(<ProjectLocationPicker />);
 }
 
-describe('WorkingDirPicker spaces', () => {
+describe('ProjectLocationPicker spaces', () => {
   beforeEach(() => {
     localStorage.clear();
     mockedActivateDefaultWorkspace.mockResolvedValue(undefined);
@@ -74,13 +66,22 @@ describe('WorkingDirPicker spaces', () => {
 
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
-    renderPicker();
-    const trigger = screen.getByTestId('working-dir-trigger');
+    const onOpenNewTeam = vi.fn();
+    render(<ProjectLocationPicker onOpenNewTeam={onOpenNewTeam} />);
+    const trigger = screen.getByTestId('project-location-trigger');
+    expect(trigger).toHaveTextContent('Choose project');
     fireEvent.click(trigger);
-    const spaceList = await screen.findByTestId('working-dir-space-list');
+    const panel = screen.getByTestId('project-location-panel');
+    const search = within(panel).getByRole('searchbox', { name: 'Search projects' });
+    expect(within(panel).getAllByRole('separator')).toHaveLength(2);
+    expect(within(panel).getByRole('menuitem', { name: 'New project' })).toBeEnabled();
+    expect(within(panel).queryByTestId('working-dir-pick')).toBeNull();
+    const spaceList = await screen.findByTestId('project-location-space-list');
+    fireEvent.change(search, { target: { value: 'Project B' } });
+    expect(within(spaceList).queryByText('Project A')).toBeNull();
     const selectedButton = within(spaceList)
       .getByText('Project B')
-      .closest('[data-testid="working-dir-space-item"]') as HTMLButtonElement;
+      .closest('[data-testid="project-location-space-item"]') as HTMLButtonElement;
     fireEvent.click(selectedButton);
 
     expect(JSON.parse(localStorage.getItem('od:home-folder-context') ?? 'null')).toMatchObject({
@@ -92,26 +93,32 @@ describe('WorkingDirPicker spaces', () => {
     });
     expect(fetchSpy).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(screen.queryByTestId('working-dir-panel')).toBeNull();
+      expect(screen.queryByTestId('project-location-panel')).toBeNull();
     });
     expect(trigger).toHaveTextContent('Project B');
 
     fireEvent.click(trigger);
-    const reopenedSpaceList = await screen.findByTestId('working-dir-space-list');
+    const reopenedSpaceList = await screen.findByTestId('project-location-space-list');
     const selectedButtonAfterReopen = within(reopenedSpaceList)
       .getByText('Project B')
-      .closest('[data-testid="working-dir-space-item"]') as HTMLButtonElement;
+      .closest('[data-testid="project-location-space-item"]') as HTMLButtonElement;
     expect(selectedButtonAfterReopen).toHaveAttribute('aria-current', 'true');
     expect(selectedButtonAfterReopen).toBeDisabled();
-    expect(selectedButtonAfterReopen.querySelectorAll('svg')).toHaveLength(2);
+    expect(selectedButtonAfterReopen.querySelectorAll('svg')).toHaveLength(1);
+    expect(selectedButtonAfterReopen.firstElementChild?.tagName).toBe('svg');
+    expect(selectedButtonAfterReopen.lastElementChild).toHaveTextContent('Project B');
+    expect(within(reopenedSpaceList).queryByRole('button')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('working-dir-stop-project'));
+    fireEvent.click(screen.getByTestId('project-location-stop-project'));
     await waitFor(() => {
-      expect(screen.queryByTestId('working-dir-panel')).toBeNull();
+      expect(screen.queryByTestId('project-location-panel')).toBeNull();
     });
     expect(mockedActivateDefaultWorkspace).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem('od:home-folder-context')).toBeNull();
     expect(screen.queryByText('Project B')).toBeNull();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New project' }));
+    expect(onOpenNewTeam).toHaveBeenCalledOnce();
   });
 
   it('reuses the cached project list while reopening updates in the background', async () => {
@@ -138,16 +145,16 @@ describe('WorkingDirPicker spaces', () => {
     } as never);
 
     renderPicker();
-    fireEvent.click(screen.getByTestId('working-dir-trigger'));
+    fireEvent.click(screen.getByTestId('project-location-trigger'));
     fireEvent.click(await screen.findByText('Project A'));
     await waitFor(() => {
-      expect(screen.queryByTestId('working-dir-panel')).toBeNull();
+      expect(screen.queryByTestId('project-location-panel')).toBeNull();
     });
 
     mockedReadDirectory.mockReturnValueOnce(new Promise(() => undefined));
-    fireEvent.click(screen.getByTestId('working-dir-trigger'));
+    fireEvent.click(screen.getByTestId('project-location-trigger'));
 
-    const spaceList = screen.getByTestId('working-dir-space-list');
+    const spaceList = screen.getByTestId('project-location-space-list');
     expect(within(spaceList).getByText('Project A')).toBeTruthy();
     expect(mockedReadDirectory).toHaveBeenNthCalledWith(1);
     expect(mockedReadDirectory).toHaveBeenNthCalledWith(2);
@@ -178,7 +185,7 @@ describe('WorkingDirPicker spaces', () => {
     } as never);
 
     renderPicker();
-    fireEvent.click(screen.getByTestId('working-dir-trigger'));
+    fireEvent.click(screen.getByTestId('project-location-trigger'));
     await waitFor(() => {
       expect(screen.getByText('Project A')).toBeTruthy();
     });
@@ -210,41 +217,36 @@ describe('WorkingDirPicker spaces', () => {
     } as never);
 
     render(
-      <WorkingDirPicker
-        workingDir={null}
-        recentDirs={[]}
-        enableProjectSelection
+      <ProjectLocationPicker
         defaultSelectedProject={{
           workspaceId: 'default-project',
           workspaceName: 'Default Team',
         }}
         onClearProjectSelection={onClearProjectSelection}
-        onPickDirectory={() => undefined}
-        onSelectRecent={() => undefined}
       />,
     );
 
-    expect(screen.getByTestId('working-dir-trigger')).toHaveTextContent('Default Team');
-    fireEvent.click(screen.getByTestId('working-dir-trigger'));
-    const spaceList = await screen.findByTestId('working-dir-space-list');
+    expect(screen.getByTestId('project-location-trigger')).toHaveTextContent('Default Team');
+    fireEvent.click(screen.getByTestId('project-location-trigger'));
+    const spaceList = await screen.findByTestId('project-location-space-list');
     const defaultButton = within(spaceList)
       .getByText('Default Team')
-      .closest('[data-testid="working-dir-space-item"]') as HTMLButtonElement;
+      .closest('[data-testid="project-location-space-item"]') as HTMLButtonElement;
     expect(defaultButton).toHaveAttribute('aria-current', 'true');
     expect(defaultButton).toBeDisabled();
 
     fireEvent.click(within(spaceList).getByText('Other Team'));
     await waitFor(() => {
-      expect(screen.queryByTestId('working-dir-panel')).toBeNull();
+      expect(screen.queryByTestId('project-location-panel')).toBeNull();
     });
     expect(JSON.parse(localStorage.getItem('od:home-folder-context') ?? 'null')).toMatchObject({
       workspaceId: 'other-project',
       workspaceName: 'Other Team',
     });
-    expect(screen.getByTestId('working-dir-trigger')).toHaveTextContent('Other Team');
+    expect(screen.getByTestId('project-location-trigger')).toHaveTextContent('Other Team');
 
-    fireEvent.click(screen.getByTestId('working-dir-trigger'));
-    fireEvent.click(await screen.findByTestId('working-dir-stop-project'));
+    fireEvent.click(screen.getByTestId('project-location-trigger'));
+    fireEvent.click(await screen.findByTestId('project-location-stop-project'));
     expect(onClearProjectSelection).toHaveBeenCalledTimes(1);
   });
 
@@ -255,75 +257,14 @@ describe('WorkingDirPicker spaces', () => {
     }));
 
     render(
-      <WorkingDirPicker
-        workingDir={null}
-        recentDirs={[]}
-        enableProjectSelection
+      <ProjectLocationPicker
         defaultSelectedProject={{
           workspaceId: 'default-project',
           workspaceName: 'Default Team',
         }}
-        onPickDirectory={() => undefined}
-        onSelectRecent={() => undefined}
       />,
     );
 
-    expect(screen.getByTestId('working-dir-trigger')).toHaveTextContent('Explicit Team');
-  });
-
-  it('clears a selected local directory when a project is selected', async () => {
-    mockedReadDirectory.mockResolvedValue({
-      activeWorkspaceId: null,
-      items: [
-        {
-          workspaceId: 'project-a',
-          workspaceName: 'Project A',
-          workspaceType: 'team',
-          workspaceMemberId: 'member-a',
-          memberStatus: 'active',
-          lifecycleState: 'active',
-        },
-      ],
-    } as never);
-    const onClear = vi.fn();
-    render(
-      <WorkingDirPicker
-        workingDir="C:/code/project"
-        recentDirs={[]}
-        enableProjectSelection
-        onPickDirectory={() => undefined}
-        onSelectRecent={() => undefined}
-        onClear={onClear}
-      />,
-    );
-
-    fireEvent.click(screen.getByTestId('working-dir-trigger'));
-    fireEvent.click(await screen.findByText('Project A'));
-
-    expect(onClear).toHaveBeenCalledTimes(1);
-  });
-
-  it('clears a selected project when a recent directory is selected', async () => {
-    localStorage.setItem('od:home-folder-context', JSON.stringify({
-      workspaceId: 'project-a',
-      workspaceName: 'Project A',
-    }));
-    mockedReadDirectory.mockResolvedValue({ activeWorkspaceId: null, items: [] } as never);
-    render(
-      <WorkingDirPicker
-        workingDir={null}
-        recentDirs={['C:/code/recent']}
-        enableProjectSelection
-        onPickDirectory={() => undefined}
-        onSelectRecent={() => undefined}
-      />,
-    );
-
-    fireEvent.click(screen.getByTestId('working-dir-trigger'));
-    fireEvent.click(screen.getByTestId('working-dir-recent'));
-    fireEvent.click(screen.getByText('C:/code/recent'));
-
-    expect(localStorage.getItem('od:home-folder-context')).toBeNull();
-    await waitFor(() => expect(mockedActivateDefaultWorkspace).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('project-location-trigger')).toHaveTextContent('Explicit Team');
   });
 });

@@ -32,7 +32,9 @@ import { useI18n, useT } from '../i18n';
 import type { Dict } from '../i18n/types';
 import { navigate } from '../router';
 import { getProject, remixHdwPlugin } from '../state/projects';
-import { uploadSkillToCloud, type ProjectFilePreview } from '../providers/registry';
+import type { ProjectFilePreview } from '@open-design/contracts';
+import { uploadSkillToCloud } from '../providers/registry';
+import { SpreadsheetPreview } from './SpreadsheetPreview';
 import {
   recordRecentlyOpenedProject,
   updateRecentlyOpenedProjectCover,
@@ -829,8 +831,10 @@ function CommunityDocumentPreview({
             key={`${section.title}-${index}`}
           >
             <h3>{section.title}</h3>
-            {section.lines.map((line, lineIndex) => (
-              <p key={`${lineIndex}-${line}`}>{line}</p>
+            {section.worksheet ? (
+              <SpreadsheetPreview title={section.title} worksheet={section.worksheet} />
+            ) : section.lines.map((line, lineIndex) => (
+              <p key={lineIndex}>{line}</p>
             ))}
           </section>
         ))}
