@@ -13335,13 +13335,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           })) return 'succeeded';
           const build = results.find((result) => result.kind === 'build');
           if (developmentAction === 'build' && build?.build.status === 'failed') reason = build.build.error ?? undefined;
-          if (developmentAction === 'build') {
-            // A build turn that ends without a verified artifact must not leave a
-            // pending build receipt behind; the menu would otherwise stay busy.
-            const abandoned = await developerTools.abandonBuild(run.conversationId, cwd,
-              chinese ? '编译因对话结束而停止' : 'Build stopped because the conversation ended');
-            if (abandoned.build?.status === 'failed') reason = abandoned.build.error ?? reason;
-          }
           if (developmentAction === 'preview' && initialPreviewGeneration !== undefined) {
             const { preview } = await developerTools.status(run.conversationId, cwd);
             if (preview.state === 'failed' && preview.generation > initialPreviewGeneration) reason = preview.error ?? undefined;
@@ -17918,18 +17911,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
 
   registerRunRoutes(app, {
     db,
-    onRunCancelled: (run) => {
-      if (!run.projectId || !run.conversationId) return;
-      const projectId = run.projectId, conversationId = run.conversationId;
-      void (async () => {
-        try {
-          const project = projectStoreDeps.getProject(db, projectId);
-          if (!project) return;
-          const root = projectFileDeps.resolveProjectDir(PROJECTS_DIR, project.id, project.metadata);
-          await developerTools.abandonBuild(conversationId, root, 'Build stopped because the conversation was stopped');
-        } catch { /* the task may already have been removed */ }
-      })();
-    },
     onConversationMessagesChanged: (projectId, conversationId) => {
       emitProjectEvent(projectId, { type: 'conversation-messages-changed', projectId, conversationId });
     },

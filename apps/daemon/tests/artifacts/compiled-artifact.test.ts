@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import { expect, it } from 'vitest';
 import {
-  abandonCompiledArtifact, beginCompiledArtifact, completeCompiledArtifact, failCompiledArtifact,
+  beginCompiledArtifact, completeCompiledArtifact, failCompiledArtifact,
   readCompiledArtifact, resolveCompiledArtifactStatus, resolveCompiledDelivery,
 } from '../../src/artifacts/compiled-artifact.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
@@ -143,18 +143,6 @@ it('derives compiled status from whitelisted output directories and source fresh
       .toMatchObject({ status: 'stale', outputFile: 'preview-dist/index.html' });
     await rm(path.join(root, 'preview-dist'), { recursive: true });
     expect(await resolveCompiledArtifactStatus(root, 'conversation')).toBeNull();
-  } finally { await rm(root, { recursive: true, force: true }); }
-});
-
-it('abandons an in-progress build when its conversation run stops', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'compiled-abandon-'));
-  try {
-    const build = await beginCompiledArtifact(root, 'conversation');
-    expect((await resolveCompiledArtifactStatus(root, 'conversation'))?.status).toBe('building');
-    const reason = 'Build stopped because the conversation was stopped';
-    expect(await abandonCompiledArtifact(root, 'conversation', reason))
-      .toMatchObject({ id: build.id, status: 'failed', error: reason });
-    expect((await resolveCompiledArtifactStatus(root, 'conversation'))?.status).toBe('failed');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

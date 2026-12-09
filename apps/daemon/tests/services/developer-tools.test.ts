@@ -274,18 +274,3 @@ it('checks the project registry with the selected pnpm executable before running
     await rm(root, { recursive: true, force: true });
   }
 });
-
-it('abandons an in-progress build when its conversation run stops', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'abandoned-build-'));
-  const service = createDeveloperToolsService();
-  try {
-    await service.beginBuild('c', root);
-    expect((await service.status('c', root)).build?.status).toBe('building');
-    const reason = 'Build stopped because the conversation was stopped';
-    expect((await service.abandonBuild('c', root, reason)).build).toMatchObject({ status: 'failed', error: reason });
-    expect((await service.status('c', root)).build?.status).toBe('failed');
-  } finally {
-    await service.shutdown();
-    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-  }
-});

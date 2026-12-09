@@ -9,7 +9,7 @@ import type { BuildRecipe, DevelopmentResult, DeveloperToolsStatus, PreviewLaunc
 import type { SqliteDb } from '../db.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
 import {
-  abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, readCompiledArtifactStatus,
+  beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, readCompiledArtifactStatus,
   failCompiledArtifact,
 } from '../artifacts/compiled-artifact.js';
 
@@ -354,12 +354,6 @@ export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: s
     async failBuild(key: string, root: string, buildId: string, error: string) {
       const entry = entryFor(key, root);
       entry.status.build = await failCompiledArtifact(root, key, buildId, error);
-      return snapshot(entry);
-    },
-    /** A stopped conversation run must not leave a build pending forever. */
-    async abandonBuild(key: string, root: string, reason: string) {
-      const entry = entryFor(key, root);
-      entry.status.build = await abandonCompiledArtifact(root, key, reason);
       return snapshot(entry);
     },
     async shutdown() {

@@ -226,18 +226,6 @@ export async function resolveCompiledArtifactStatus(root: string, conversationId
   return (await readCompiledArtifactStatus(root, conversationId)).build;
 }
 
-/** End an in-progress build because its conversation run stopped. */
-export async function abandonCompiledArtifact(root: string, conversationId: string, error: string): Promise<CompiledArtifactBuild | null> {
-  const build = (await records(root)).builds[conversationId];
-  if (!build || build.status !== 'building') return build ?? null;
-  return mutate(root, receipt => {
-    const current = receipt.builds[conversationId];
-    if (!current || current.status !== 'building') return current ?? build;
-    Object.assign(current, { status: 'failed', error: error.slice(0, 4096), completedAt: Date.now() });
-    return current;
-  });
-}
-
 export async function beginCompiledArtifact(root: string, conversationId: string, input?: { file: string; sourceFile: string; buildId?: string }) {
   if (input) {
     const source = await compiledArtifactPath(root, input.sourceFile);
