@@ -5309,6 +5309,7 @@ export async function startServer({
        resourceTeamId: share.homeWorkspaceId,
        viewerMemberId: recipientMemberId || '',
        ownerMemberId: share.ownerMemberId,
+       coverDigest: share.coverDigest ?? null,
      };
    } catch {
      return null;
