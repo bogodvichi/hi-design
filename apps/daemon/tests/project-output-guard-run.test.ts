@@ -18,6 +18,7 @@ import { startServer } from '../src/server.js';
 it.each([
   { command: 'git status --short --branch 2>&1', blocked: false },
   { command: 'Write-Output "path => exists"', blocked: false },
+  { command: `/bin/zsh -c "cat <<'END_OD_CHECK'\ncheck => passed\nEND_OD_CHECK"`, blocked: false },
   { command: 'Write-Output "path => exists" > index.html', blocked: true },
   { command: 'echo replace > index.html', blocked: true },
 ])('keeps the terminal cause for $command', async ({ command, blocked }) => {

@@ -214,7 +214,12 @@ function hasShellOperation(
     ? /^(?:\$null|nul|"nul")(?=$|[\s;&|()<>])/i
     : /^(?:\/dev\/null|"\/dev\/null"|'\/dev\/null')(?=$|[\s;&|()<>])/;
 
-  for (let i = 0; i < command.length; i += 1) {
+  // A leading cat with only a quoted here-document reads literal stdin.
+  // Resume scanning at its closing delimiter so later redirects still count.
+  const literalInput = operation === 'truncate' && platform !== 'win32'
+    ? command.match(/^[ \t]*(?:\/bin\/)?cat[ \t]+<<[ \t]*(["'])([a-zA-Z_][a-zA-Z0-9_]*)\1[ \t]*\n(?:[^\n]*\n)*?\2(?=\n|$)/)?.[0]
+    : undefined;
+  for (let i = literalInput?.length ?? 0; i < command.length; i += 1) {
     const context = contexts[contexts.length - 1]!;
     const char = command[i];
     if (context.kind === 'quote') {

@@ -273,6 +273,8 @@ describe('findProjectOutputDestructiveCommandViolation', () => {
     ['linux', 'printf "%s" "`printf \'inner > text\'` => result"'],
     ['linux', "echo bash -c 'path > exists'"],
     ['linux', "bash -c 'printf \"path > exists\"'"],
+    ['linux', `/bin/zsh -c "cat <<'END_OD_CHECK'\ncheck => passed\nEND_OD_CHECK"`],
+    ['linux', `cat <<"INPUT"\ncheck => passed\nINPUT`],
   ] as const)('allows literal greater-than text on %s: %s', (platform, command) => {
     expect(findProjectOutputDestructiveCommandViolation(toolUse('bash', { command }), platform)).toBeNull();
   });
@@ -290,6 +292,9 @@ describe('findProjectOutputDestructiveCommandViolation', () => {
     ['linux', "bash -c 'printf x > index.html'"],
     ['linux', '"bash" -c "printf x > index.html"'],
     ['linux', "env bash -lc 'printf x > index.html'"],
+    ['linux', `cat <<'INPUT' > index.html\ncheck => passed\nINPUT`],
+    ['linux', `cat <<'INPUT'\ncheck => passed\nINPUT\nprintf x > index.html`],
+    ['linux', `sh <<'INPUT'\nprintf x > index.html\nINPUT`],
     ['win32', '& "pwsh.exe" -NoProfile -Command "Write-Output x > index.html"'],
     ['linux', String.raw`echo "safe \"quote\"" >index.html`],
   ] as const)('still detects executable redirection on %s: %s', (platform, command) => {
