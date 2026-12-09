@@ -4298,6 +4298,8 @@ export const en: Dict = {
   'assistant.producedFiles': 'Files from this turn',
   'assistant.openFile': 'Open',
   'assistant.downloadFile': 'Download',
+  'assistant.openingSaveDialog': 'Opening the save dialog',
+  'assistant.startingDownload': 'Starting download',
   'nextStep.title': 'Next step',
   'nextStep.more': 'More',
 

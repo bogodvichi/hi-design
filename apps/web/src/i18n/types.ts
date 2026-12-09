@@ -5132,6 +5132,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'assistant.producedFiles': string;
   'assistant.openFile': string;
   'assistant.downloadFile': string;
+  'assistant.openingSaveDialog': string;
+  'assistant.startingDownload': string;
   'nextStep.title': string;
   'nextStep.more': string;
 

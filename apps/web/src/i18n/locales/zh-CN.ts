@@ -4414,6 +4414,8 @@ export const zhCN: Dict = {
   "assistant.producedFiles": "本轮产出的文件",
   "assistant.openFile": "打开",
   "assistant.downloadFile": "下载",
+  "assistant.openingSaveDialog": "正在打开保存窗口",
+  "assistant.startingDownload": "正在开始下载",
   "nextStep.title": "下一步",
   "nextStep.more": "更多",
   "assistant.thinking": "思考中",
