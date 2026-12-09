@@ -4,6 +4,26 @@ This is the root guide for agents. Read it first. Before editing under `apps/`, 
 
 Read [`DEVELOPMENT.md`](DEVELOPMENT.md) before product, API, schema, migration, or UI work; it is the terminology and concept clarification source.
 
+## Agent skills
+
+Select the installed `mattpocock-skills` workflow when the user's request matches one of these intents. Use the meaning of the request, including plain-language requests in Chinese, to select the skill automatically. Read the selected skill's instructions before starting and follow applicable repository rules. If the skill is unavailable, handle the request using this guide.
+
+| Request | Skill |
+| --- | --- |
+| Diagnose a bug, error, or performance regression | `mattpocock-skills:diagnosing-bugs` |
+| Develop a feature or fix test-first, or add integration tests | `mattpocock-skills:tdd` |
+| Review a diff, branch, or merge request | `mattpocock-skills:code-review` |
+| Draft a GitLab merge request description | `mattpocock-skills:pr` |
+| Design or improve a module interface, boundary, or testability | `mattpocock-skills:codebase-design` |
+| Clarify domain terminology or write an ADR | `mattpocock-skills:domain-modeling` |
+| Stress-test a plan through a focused interview | `mattpocock-skills:grilling` |
+| Build a throwaway prototype to answer a design question | `mattpocock-skills:prototype` |
+| Research a technical question and record the findings in the repository | `mattpocock-skills:research` |
+| Write or revise agent guidance such as `AGENTS.md` or a skill | `mattpocock-skills:writing-for-agents` |
+| Build an interactive wizard for setup steps a human must perform | `mattpocock-skills:wizard` |
+
+For tracker tasks, follow the [GitLab issue tracker guide](docs/agents/issue-tracker.md) and its [triage label mappings](docs/agents/triage-labels.md). For domain modeling, follow the [domain documentation guide](docs/agents/domain.md) for the existing `CONTEXT.md` glossary and `docs/adr/` layout.
+
 ## Core documentation
 
 - Product and onboarding: `README.md`, `QUICKSTART.md`.
@@ -85,7 +105,7 @@ Read [`DEVELOPMENT.md`](DEVELOPMENT.md) before product, API, schema, migration, 
 
 - `beta` and `stable` directly build macOS arm64/x64 and Windows x64 from the selected ref. `stable` publishes a GitHub latest release; `beta` publishes a prerelease.
 - `prerelease` remains the tools-release/R2 validation lane. Dedicated `preview` and `betas` entrypoints are retired.
-- Build success is not packaged-client acceptance. Public identity remains `Hi Design Team`; channel distinction lives in namespaces, appIds, registry keys, and updater feeds.
+- Build success is not packaged-client acceptance. Stable identity remains `Hi Design Team`; the co-installable beta channel is branded `Hi Design Team Beta` so both clients can run side by side with isolated install, data, shortcut, registry, and single-instance identities. Channel distinction lives in namespaces, appIds, registry keys, and updater feeds.
 - Windows beta updater validation must use `release-beta-win`. See `tools/pack/AGENTS.md` for acceptance.
 
 ## Web conventions

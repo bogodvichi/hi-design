@@ -8,7 +8,7 @@ import { installMockOpenDesignHost } from '@open-design/host/testing';
 import { requestDeveloperToolsMock } from '../helpers/developer-tools-mock';
 import { DesignBrowserPanel } from '../../src/components/DesignBrowserPanel';
 import { I18nProvider } from '../../src/i18n';
-import { writeProjectTextFile } from '../../src/providers/registry';
+import { writeProjectBase64File, writeProjectTextFile } from '../../src/providers/registry';
 
 // The panel imports these writers from the registry at module load; stub them so
 // rendering never reaches the network.
@@ -57,6 +57,7 @@ let restoreHost: (() => void) | null = null;
 
 beforeEach(() => {
   window.localStorage.clear();
+  vi.mocked(writeProjectBase64File).mockReset().mockResolvedValue(null);
   vi.mocked(writeProjectTextFile).mockResolvedValue(null);
   requestDeveloperToolsMock.mockReset();
   // Makes isOpenDesignHostAvailable() true so the panel renders the desktop
@@ -97,6 +98,55 @@ function getAddressDisplay(container: HTMLElement) {
 }
 
 describe('DesignBrowserPanel <webview> navigation', () => {
+  it.each([
+    { original: 'data:image/webp;base64,b3JpZ2luYWw=', extension: 'webp', contents: 'b3JpZ2luYWw=' },
+    { original: null, extension: 'png', contents: 'c2NyZWVuc2hvdA==' },
+    { original: 'data:image/svg+xml;base64,PHN2Zy8+', extension: 'png', contents: 'c2NyZWVuc2hvdA==' },
+  ])('adds a $extension image attachment from the preview', async ({ original, extension, contents }) => {
+    restoreHost?.();
+    const capture = vi.fn(async () => ({
+      ok: true as const, dataUrl: 'data:image/png;base64,c2NyZWVuc2hvdA==', w: 96, h: 64,
+    }));
+    restoreHost = installMockOpenDesignHost({ host: { capture: { page: capture } } });
+    const path = `browser/added.${extension}`;
+    vi.mocked(writeProjectBase64File).mockResolvedValue({
+      name: path, path, size: 8, mtime: 0, kind: 'image', mime: `image/${extension}`,
+    });
+    const onAddImageToChat = vi.fn();
+    const url = 'http://localhost:5173/';
+    const { container } = render(
+      <DesignBrowserPanel projectId="preview-image" initialUrl={url}
+        onAddImageToChat={onAddImageToChat} onOpenFile={() => {}} onRefreshFiles={() => {}} />,
+    );
+    const webview = container.querySelector('webview')!;
+    Object.assign(webview, {
+      getURL: () => url,
+      getBoundingClientRect: () => new DOMRect(50, 60, 400, 240),
+      executeJavaScript: vi.fn(async () => ({
+        dataUrl: original, bounds: { x: 20, y: 30, width: 96, height: 64 },
+      })),
+    });
+    act(() => {
+      webview.dispatchEvent(Object.assign(new Event('console-message'), {
+        message: '__open_design_add_image_to_chat__:' + JSON.stringify({
+          imageId: 1, alt: 'Preview image',
+        }),
+      }));
+    });
+
+    await waitFor(() => expect(onAddImageToChat).toHaveBeenCalledWith({
+      path, name: 'Preview image', kind: 'image', size: 8,
+    }));
+    expect(writeProjectBase64File).toHaveBeenCalledExactlyOnceWith(
+      'preview-image', expect.stringMatching(new RegExp(`\\.${extension}$`)), contents, null,
+    );
+    if (extension === 'png') {
+      expect(capture).toHaveBeenCalledExactlyOnceWith({ clip: { x: 70, y: 90, width: 96, height: 64 } });
+    } else {
+      expect(capture).not.toHaveBeenCalled();
+    }
+  });
+
   it('reports a refused dev-server connection while ignoring subframe failures and navigation aborts', () => {
     const { container } = render(
       <DesignBrowserPanel projectId="browser-load-failure" initialUrl="http://localhost:5173/"

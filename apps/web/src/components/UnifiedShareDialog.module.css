@@ -261,9 +261,9 @@
   gap: 8px 16px;
 }
 
-.recompileBtn {
-  height: 32px;
-  border-radius: var(--radius-md);
+.recompileHint {
+  margin: 8px 0 0;
+  color: var(--blue, #1a74ff);
 }
 
 .vueCompilePanel {

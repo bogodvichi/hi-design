@@ -1,3 +1,4 @@
+import { DeleteCommentButton } from './DeleteCommentButton';
 import { userFacingError } from '../utils/userFacingError';
 import { useAuth } from '../auth/LoginGate';
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
@@ -188,6 +189,7 @@ import { RemixIcon } from './RemixIcon';
 import { projectIsSharedWithWorkspace } from '../collab/project-shared-status';
 import { HandoffButton } from './HandoffButton';
 import { Toast } from './Toast';
+import { notifyToast } from './toast-context';
  import { ReviewAddModal } from './ReviewAddModal';
  import { UEDRO_HOME_URL } from './reviewMeta';
  import { resolveUedroLaunchUrl } from './uedroLaunch';
@@ -692,7 +694,6 @@ const MARKDOWN_CODE_BLOCK_ATTR = 'data-markdown-code-block';
 const MARKDOWN_CODE_LANGUAGE_ATTR = 'data-code-language';
 const MARKDOWN_COPY_BLOCK_ATTR = 'data-copy-code-block';
 const MARKDOWN_COPY_BUTTON_CLASS = 'markdown-code-copy';
-const MARKDOWN_COPY_TOAST_CLASS = 'markdown-code-toast';
 const ABSOLUTE_MARKDOWN_IMAGE_SOURCE_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 
 function mergeManualEditInspectorStyles(
@@ -966,23 +967,6 @@ function setMarkdownCodeBlockCopiedState(block: HTMLElement, copied: boolean, t:
   button.textContent = label;
   button.setAttribute('aria-label', label);
   button.title = t('fileViewer.copyTitle');
-
-  const existingToast = block.querySelector(`.${MARKDOWN_COPY_TOAST_CLASS}`);
-  if (copied) {
-    if (existingToast instanceof HTMLElement) {
-      existingToast.textContent = t('fileViewer.copied');
-      return;
-    }
-    const toast = document.createElement('span');
-    toast.className = MARKDOWN_COPY_TOAST_CLASS;
-    toast.setAttribute('role', 'status');
-    toast.setAttribute('aria-live', 'polite');
-    toast.textContent = t('fileViewer.copied');
-    button.insertAdjacentElement('afterend', toast);
-    return;
-  }
-
-  existingToast?.remove();
 }
 
 function PreviewViewportControls({
@@ -4947,18 +4931,13 @@ export function CommentSidePanel({
                     </label>
                   ) : <>
                     {deleteComment ? (
-                      <button
-                        type="button"
+                      <DeleteCommentButton
                         data-comment-action=""
-                        aria-label={t('chat.comments.deleteComment')}
-                        title={t('chat.comments.deleteComment')}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void deleteComment(comment.id);
-                        }}
-                      >
-                        <Icon name="trash" size={14} />
-                      </button>
+                        t={t}
+                        iconSize={14}
+                        isReply={Boolean(comment.parentId)}
+                        onDelete={() => deleteComment(comment.id)}
+                      />
                     ) : null}
                     {changeStatus || isResolved ? (
                       <button
@@ -8333,6 +8312,7 @@ function HtmlViewer({
   const isVueProject = projectFramework === 'vue';
   const {
     state: vueShareCompileState,
+    artifactPresent: vueArtifactPresent,
     compileArtifact: compileVueArtifactForShare,
   } = useVueShareCompileGate({
     open: unifiedShareOpen,
@@ -18106,6 +18086,7 @@ async function openReviewListModal() {
         publishBeforeGenerate={!viewerOnly}
         vueCompileRequired={isVueProject}
         vueCompileState={vueShareCompileState}
+        vueArtifactPresent={vueArtifactPresent}
         vueCompileDisabled={
           !isVueProject
           || !previewConversationId
@@ -19245,6 +19226,7 @@ function MarkdownViewer({
     }
     copiedMarkdownBlockRef.current = block;
     setMarkdownCodeBlockCopiedState(block, true, t);
+    notifyToast({ key: 'markdown-code-copy', message: t('fileViewer.copied'), tone: 'success' });
     if (copyBlockTimerRef.current) {
       window.clearTimeout(copyBlockTimerRef.current);
     }

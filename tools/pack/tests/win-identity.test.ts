@@ -38,12 +38,13 @@ describe("resolveWinInstallIdentity", () => {
 
   it("uses first-class beta display identity for beta release namespaces", () => {
     expect(resolveWinInstallIdentity({ namespace: "release-beta-win" })).toMatchObject({
-      appPathsKey: "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Hi Design Team.exe",
-      displayName: "Hi Design Team",
-      installDirName: "Hi Design Team-release-beta-win",
-      registryKey: "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Hi Design Team-release-beta-win",
-      shortcutName: "Hi Design Team.lnk",
-      uninstallerName: "Uninstall Hi Design Team.exe",
+      appPathsKey: "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Hi Design Team Beta.exe",
+      displayName: "Hi Design Team Beta",
+      exeName: "Hi Design Team Beta.exe",
+      installDirName: "Hi Design Team Beta-release-beta-win",
+      registryKey: "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Hi Design Team Beta-release-beta-win",
+      shortcutName: "Hi Design Team Beta.lnk",
+      uninstallerName: "Uninstall Hi Design Team Beta.exe",
     });
   });
 

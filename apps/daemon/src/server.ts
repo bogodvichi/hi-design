@@ -113,9 +113,9 @@ import {
 import { userFacingAgentLabel } from './user-facing-agent-label.js';
 import {
   activateProjectGitWorktreeSelection,
+  ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
-  projectGitRunnerPath,
 } from './git-workspace.js';
 import {
   buildBrowserUseRunState,
@@ -396,9 +396,7 @@ import {
 } from './runtimes/codex-app-server.js';
 import {
   PROJECT_OUTPUT_CONTAINMENT_VIOLATION,
-  PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
   findProjectOutputContainmentViolation,
-  findProjectOutputDestructiveCommandViolation,
   resolveProjectOutputContainmentRoot,
 } from './runtimes/project-output-containment.js';
 import {
@@ -658,6 +656,7 @@ import {
   getMessageTelemetryFinalizationState,
   getPreviewComment,
   getProjectCommentAnchorConversationId,
+  getProjectFolderId,
   getProjectPreviewComment,
   getProject,
   countWorkspaceProjectRefs,
@@ -793,6 +792,7 @@ import { registerStrategyRolloutRoutes } from './routes/strategy-rollout.js';
 import { registerTerminalRoutes } from './routes/terminal.js';
 import { registerDeveloperToolsRoutes } from './routes/developer-tools.js';
 import { createDeveloperToolsService } from './services/developer-tools.js';
+import { createGitRuntimeSync } from './git-runtime-sync.js';
 import { registerBrowserSessionRoutes } from './routes/browser-sessions.js';
 import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
@@ -5221,6 +5221,8 @@ export async function startServer({
     resolveSharedProjectOwnerForStatus,
     readFailedTeamProjectBinding: (projectId) =>
       getWorkspaceProjectByProjectId(db, projectId) ?? null,
+    readProjectFolderId: (projectId, workspaceId) =>
+      getProjectFolderId(db, workspaceId, projectId),
     isTeamProjectRevoked: (projectId) =>
       revokedTeamProjectMirrors.has(projectId),
     // Non-destructive revocation flag for a pulled team mirror: the pull gate
@@ -5308,6 +5310,7 @@ export async function startServer({
        resourceTeamId: share.homeWorkspaceId,
        viewerMemberId: recipientMemberId || '',
        ownerMemberId: share.ownerMemberId,
+       coverDigest: share.coverDigest ?? null,
      };
    } catch {
      return null;
@@ -9384,8 +9387,13 @@ const projectRouteResult = registerProjectRoutes(app, {
     // C-lane sync seam for D's project-visibility routes: a personal→team move
     // calls requestTeamShare on success to publish the project for the team.
     collabSync: {
-      requestTeamShare: async (projectId, ownerMemberId, coverDigest) => {
-        const result = await collab.requestTeamShare(projectId, ownerMemberId, coverDigest);
+      requestTeamShare: async (projectId, ownerMemberId, coverDigest, folderId) => {
+        const result = await collab.requestTeamShare(
+          projectId,
+          ownerMemberId,
+          coverDigest,
+          folderId,
+        );
         // The GET cache also contains the fallback "project is shared"
         // verdict when this Workspace has no authoritative presence stream.
         // A successful visibility mutation changes that verdict immediately.
@@ -9557,10 +9565,16 @@ const projectRouteResult = registerProjectRoutes(app, {
         }
       : {}),
   });
-  const developerTools = createDeveloperToolsService(db, url => observeRepresentativePage(browserSessionService, url));
+  const gitRuntimeSync = createGitRuntimeSync();
+  const developerTools = createDeveloperToolsService(
+    db,
+    url => observeRepresentativePage(browserSessionService, url),
+    runtimeRoot => gitRuntimeSync.release(runtimeRoot),
+  );
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
+    gitRuntimeSync,
     authorizeProjectToolRequest, auth: authDeps, isApiTokenAuthorization,
     findRunConversation: (runId) => {
       const run = design.runs.get(runId);
@@ -11232,6 +11246,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     getAgentDef,
     createAgentRuntimeToolPrompt,
     composeDaemonSystemPrompt,
+    releaseGitRuntimeRoot: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
+    syncGitRuntime: (taskRoot, runtimeRoot) => gitRuntimeSync.ensure(taskRoot, runtimeRoot),
   });
   // Plan §3.I1 / §3.D / spec §10.1: fire the pipeline schedule on a
   // run's SSE stream. Synchronous first emit (the first
@@ -11833,6 +11849,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? getProject(db, projectId)
         : null;
     let projectGitContextCheckoutPath: string | null = null;
+    let projectGitRuntimeRoot: string | null = null;
     if (
       projectRecord
       && projectGitWorkspaceIntent
@@ -11844,9 +11861,27 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         projectId: projectRecord.id,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
+        preserveExistingFiles: true,
       }));
       projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
       projectGitWorktreeInitializedForRun ||= preparedGitWorktree?.worktreeCreated === true;
+      if (projectGitContextCheckoutPath) {
+        try {
+          projectGitRuntimeRoot = await ensureProjectGitRuntimeCheckout({
+            metadata: projectRecord.metadata,
+            projectId: projectRecord.id,
+            projectsRoot: PROJECTS_DIR,
+            dataDir: RUNTIME_DATA_DIR,
+            onStale: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
+            onReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
+          });
+        } catch (error) {
+          console.warn(
+            '[project-git-worktree] runtime runner preparation failed:',
+            error instanceof Error ? error.message : error,
+          );
+        }
+      }
     }
     projectRecord = projectRecord
       ? getProject(db, projectRecord.id) ?? projectRecord
@@ -11929,9 +11964,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ? renderProjectGitWorktreeHint(
           projectRecord.metadata,
           projectRecord.id,
-          projectGitContextCheckoutPath,
-          projectGitRunnerPath(RUNTIME_DATA_DIR, projectRecord.id),
+          projectGitContextCheckoutPath ?? undefined,
           projectGitWorkspaceIntent,
+          projectGitRuntimeRoot ?? undefined,
         )
       : '';
     const effectiveRunSkillId = resolveSkillId(
@@ -12658,7 +12693,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         linkedDirs,
       }),
       ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
-      ...(projectGitContextCheckoutPath ? [projectGitContextCheckoutPath] : []),
+      ...(projectGitRuntimeRoot ? [projectGitRuntimeRoot] : []),
       ...(odNextTaskInputSnapshot
         ? [odNextTaskInputSnapshot.projectionAccessRoot]
         : []),
@@ -13318,6 +13353,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const validateDevelopmentCompletion = async (): Promise<'succeeded' | 'failed'> => {
       if (!developmentAction) return 'succeeded';
       let reason: string | undefined;
+      const chinese = typeof locale === 'string' && locale.startsWith('zh');
       try {
         if (cwd && run.conversationId) {
           const { results } = developmentResultMessage(db, run.conversationId, run.id);
@@ -13334,7 +13370,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       } catch {
         // The run cannot claim a result if its receipt or current state could not be verified.
       }
-      const chinese = typeof locale === 'string' && locale.startsWith('zh');
       if (previewStartBlocked && !reason) {
         send('error', createSseErrorPayload('DEVELOPER_TOOLS_FAILED', chinese
           ? 'Codex 执行策略拒绝了预览启动命令。请在开发工具中点击“启动预览服务”使用项目的标准 Vite 配置。'
@@ -14975,7 +15010,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ...(taskProcessEnabled && cwd ? {
           processScope: {
             projectId, conversationId: run.conversationId ?? conversationId, cwd, actorIdentity: toolActorIdentity,
-            protectedOutputs: Boolean(projectOutputContainmentRoot),
             isActive: processScopeIsActive,
             onApprovalWait: (expiresAt: number | null) => {
               if (!processScopeIsActive()) return;
@@ -15896,44 +15930,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       scheduleForcedChildShutdown();
     }
 
-    let destructiveProjectCommandAbortFired = false;
-    function abortForDestructiveProjectCommand(violation: {
-      requestedCommand: string;
-      matchedOperation: string;
-    }) {
-      if (destructiveProjectCommandAbortFired) return;
-      destructiveProjectCommandAbortFired = true;
-      projectOutputAbortErrorCode = PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED;
-      freezeProgressClock();
-      clearInactivityWatchdog();
-      clearFirstOutputWatchdog();
-      const recovery = violation.matchedOperation === 'shell output truncation inside the managed output directory'
-        ? 'Use the platform dev-tools run-logged command to save diagnostics, or keep them in the tool response with 2>&1.'
-        : violation.matchedOperation === 'shell deletion inside the managed output directory'
-          ? 'Use dev-tools scratch-release for a platform-allocated temporary directory, or dev-tools request-file-delete to ask permission to delete a task file.'
-          : 'Use git add, git commit, and git push only; do not clean, discard, or reset task output.';
-      send(
-        'error',
-        createSseErrorPayload(
-          PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
-          `Run terminated: ${violation.matchedOperation} can delete managed deliverables. ${recovery}`,
-          {
-            details: { command: violation.requestedCommand },
-            retryable: true,
-          },
-        ),
-      );
-      if (acpSession?.abort) {
-        try {
-          acpSession.abort();
-        } catch {
-          // ignore — best-effort
-        }
-      }
-      if (child && !child.killed) design.runs.signalChild(run, 'SIGTERM');
-      scheduleForcedChildShutdown();
-    }
-
     // Feed a normalized agent event into the loop guard and act on a verdict.
     // Safe to call for every event; non-tool events are ignored. Emit the
     // `tool_loop` warning to the UI/CLI, and on a halt verdict tear the run
@@ -15966,15 +15962,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // Copilot and ACP bypassed the guard by calling send('agent', …) directly.)
     function emitAgentEvent(ev: any) {
       if (projectOutputAbortErrorCode) return;
-      const destructiveCommandViolation = projectOutputContainmentRoot
-        ? findProjectOutputDestructiveCommandViolation(ev)
-        : null;
-      if (destructiveCommandViolation) {
-        abortForDestructiveProjectCommand(destructiveCommandViolation);
-        return;
-      }
       const containmentViolation = projectOutputContainmentRoot
-        ? findProjectOutputContainmentViolation(ev, projectOutputContainmentRoot, effectiveCwd)
+        ? findProjectOutputContainmentViolation(
+            ev,
+            projectOutputContainmentRoot,
+            effectiveCwd,
+            projectGitRuntimeRoot ? [projectGitRuntimeRoot] : [],
+          )
         : null;
       if (containmentViolation) {
         abortForProjectOutputContainment(containmentViolation);
@@ -18554,6 +18548,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       shutdownCodexAppServers();
       await terminalService.shutdownActive();
       await developerTools.shutdown();
+      await gitRuntimeSync.shutdown();
       await browserSessionService.shutdownActive();
       await design.analytics.shutdown();
     };

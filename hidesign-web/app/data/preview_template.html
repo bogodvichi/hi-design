@@ -456,6 +456,7 @@
     var LIVE_REVIEW = /*LIVE_REVIEW*/false;
     var DESKTOP_REVIEW_BRIDGE = /*DESKTOP_REVIEW_BRIDGE*/'';
     var OVERVIEW = /*OVERVIEW_DATA*/null;
+    var annotateCommentElements = /*SHARE_COMMENT_ANNOTATOR*/null;
     var SHARED_COMMENTS = /*SHARED_COMMENTS*/null;
     var createShareCommentPointer = /*SHARE_COMMENT_POINTER*/null;
     var PREVIEW_TITLE = /*PREVIEW_TITLE*/'';
@@ -972,6 +973,13 @@
                   : source.replace(/^(\s*<!doctype[^>]*>)?/i, function(start) { return start + base.outerHTML; });
               }
             }
+            // Match client-generated paths before the artifact scripts change the DOM.
+            if (annotateCommentElements) {
+              var parsedSource = new DOMParser().parseFromString(source, 'text/html');
+              annotateCommentElements(parsedSource);
+              var doctype = parsedSource.doctype ? new XMLSerializer().serializeToString(parsedSource.doctype) : '';
+              source = doctype + parsedSource.documentElement.outerHTML;
+            }
             taskDocument = source + SHARED_COMMENTS.selectionBridge;
           } catch (error) {
             // The URL preview can still render if its HTML could not be fetched.
@@ -1470,7 +1478,7 @@
               beginReview(body, name === 'edit' ? comment.note : '');
             } else if (!reviewActor) {
               beginReview(body);
-            } else if (name !== 'delete' || window.confirm('删除这条评论？')) {
+            } else if (name !== 'delete' || !isTopLevelComment(comment) || window.confirm('删除这条评论？')) {
               sendReview(body);
             }
           });

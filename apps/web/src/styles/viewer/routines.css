@@ -107,19 +107,6 @@
   bottom: auto;
   left: 50%;
   transform: translateX(-50%);
-  max-width: 480px;
-  /* Right padding must clear the absolutely-positioned .od-toast-close
-     footprint (right: 8px, width: 26px → 34px inset from the edge), plus a
-     breathing buffer equal to the toast's own left padding — the same ratio
-     the .od-toast-browser-snapshot variant below already uses (52px right
-     padding = 34px close-button footprint + 18px left padding). Without
-     this, the toast's shrink-to-fit width sizes to content + 14px padding
-     on every side, so the message text's right edge always lands inside the
-     close button's 8–34px inset range and gets visually covered by it,
-     regardless of message length (recvqaZAbIdfz1). */
-  padding: 10px 48px 10px 14px;
-  background: color-mix(in srgb, var(--text-strong, #1f2328) 78%, transparent);
-  color: var(--bg, white);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
   z-index: 1000;
   pointer-events: auto;
@@ -140,19 +127,11 @@
 .od-toast.od-toast-browser-snapshot {
   top: 64px;
   bottom: auto;
-  width: min(460px, calc(100vw - 48px));
-  max-width: calc(100vw - 48px);
-  padding: 14px 52px 14px 18px;
-  border-radius: 8px;
   font-size: 13px;
   line-height: 1.45;
   box-shadow:
     0 18px 52px rgba(15, 23, 42, 0.18),
     0 0 0 1px rgba(255, 255, 255, 0.58);
-}
-.workspace-toast-anchor .od-toast.od-toast-browser-snapshot {
-  width: min(460px, calc(100% - 48px));
-  max-width: calc(100% - 48px);
 }
 .od-toast.placement-top {
   top: 64px;
@@ -162,13 +141,6 @@
 .od-toast.placement-bottom {
   top: auto;
   bottom: 24px;
-}
-/* Toasts that stack extra blocks (details / code / browser snapshot) can't
-   wear the capsule radius — their tall rectangular content would clip. */
-.od-toast:has(.od-toast-details),
-.od-toast:has(.od-toast-code),
-.od-toast:has(.od-toast-browser-snapshot) {
-  border-radius: var(--radius, 12px);
 }
 .project-actions-toast-anchor {
   position: absolute;
@@ -215,8 +187,6 @@
   pointer-events: none;
 }
 .workspace-toast-anchor .od-toast {
-  /* Relative (not static) so the absolutely-positioned close/action controls
-     keep the toast itself as their containing block. */
   position: relative;
   inset: auto;
   transform: none;
@@ -229,17 +199,10 @@
 .workspace-toast-anchor:not(:has(.od-toast-browser-snapshot)) {
   inset: 24px 24px auto;
 }
-.workspace-toast-anchor:not(:has(.od-toast-browser-snapshot)) .od-toast {
-  border-radius: var(--radius-pill, 999px);
-}
 .workspace-toast-anchor:not(:has(.od-toast-browser-snapshot)) .od-toast.tone-success {
   border: 1px solid color-mix(in srgb, var(--success, #2da44e) 30%, transparent);
   background: color-mix(in srgb, var(--success, #2da44e) 15%, var(--bg, #fff));
   color: var(--success, #2da44e);
-}
-.workspace-toast-anchor .od-toast.od-toast-browser-snapshot {
-  width: min(460px, 100%);
-  max-width: 100%;
 }
 .workspace-toast-anchor .od-toast.leaving {
   animation: none;
@@ -268,17 +231,14 @@
   transform: none;
   animation: none;
   pointer-events: auto;
-  border-radius: var(--radius-pill, 999px);
   /* Light-green status pill with medium-green text (product ask): this
      page's share/sync feedback wears the success palette even while
-     loading, instead of the base .od-toast dark scrim + white text. */
+     loading. */
   border: 1px solid color-mix(in srgb, var(--success, #2da44e) 30%, transparent);
   background: color-mix(in srgb, var(--success, #2da44e) 15%, var(--bg, #fff));
   color: var(--success, #2da44e);
 }
-/* Keep every glyph on the green pill green: out-specify the dark-toast close
-   disc (.od-toast:not(...):not(...) .od-toast-close) and the tone-loading
-   muted spinner, both of which assume the base dark scrim. */
+/* Keep the loading and close glyphs aligned with the green status palette. */
 .design-systems-toast-anchor .od-toast.tone-loading .od-toast-icon {
   color: inherit;
 }
@@ -291,7 +251,7 @@
   animation: none;
 }
 .od-toast.tone-loading .od-toast-icon {
-  color: var(--text-muted, #6e7781);
+  color: inherit;
 }
 /* Entrance: gentle drop + fade (ease-out per the UI animation philosophy).
    Exit: the .leaving class plays a faster fade-out before onDismiss unmounts
@@ -332,20 +292,11 @@
   font-size: 13.5px;
   font-weight: 650;
 }
-.od-toast.od-toast-browser-snapshot.tone-success .od-toast-icon {
-  display: none;
-}
-.od-toast-details {
-  margin-top: 4px;
-  font-size: 12px;
-  opacity: 0.85;
-  font-weight: 500;
-}
 .od-toast-code {
   margin: 8px 0 0;
   padding: 8px 10px;
   border-radius: var(--radius-sm, 4px);
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, currentColor 8%, transparent);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
   line-height: 1.45;
@@ -356,18 +307,12 @@
   user-select: text;
 }
 .od-toast-close {
-  position: absolute;
-  top: 50%;
-  right: 8px;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
-  /* Reset the global `button { padding: 6px 12px }` primitive. With
-     box-sizing: border-box, that padding eats the entire 26px box (26 − 24
-     − 2px border = 0 content width), collapsing the inner SVG to zero width
-     so the glyph clips away and the disc reads as "no close icon". */
+  width: var(--toast-close-size);
+  height: var(--toast-close-size);
   padding: 0;
   /* Keep the full hit target while letting the glyph stay quiet on light
      success/error surfaces; dark default toasts add their own subtle disc. */
@@ -378,23 +323,10 @@
   cursor: pointer;
   opacity: 0.65;
   box-shadow: none;
-  transform: translateY(-50%);
   transition:
     background 140ms cubic-bezier(0.23, 1, 0.32, 1),
     border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
     opacity 140ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.od-toast:not(.tone-success):not(.tone-error) .od-toast-close {
-  border-color: rgba(255, 255, 255, 0.24);
-  background: rgba(255, 255, 255, 0.16);
-  color: var(--bg, #fff);
-}
-.od-toast-close:active:not(:disabled) {
-  transform: translateY(-50%);
-}
-.od-toast.od-toast-browser-snapshot .od-toast-close {
-  top: 8px;
-  transform: none;
 }
 .od-toast-close svg {
   /* flex-shrink:0 so the glyph can never be crushed to 0 width by the
@@ -419,24 +351,6 @@
   background: color-mix(in srgb, var(--danger, #cf222e) 14%, transparent);
   opacity: 1;
 }
-.od-toast:not(.tone-success):not(.tone-error) .od-toast-close:hover {
-  border-color: rgba(255, 255, 255, 0.34);
-  background: rgba(255, 255, 255, 0.24);
-}
-.od-toast-dismiss {
-  margin-top: 8px;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  color: var(--bg, white);
-  font-size: 12px;
-  padding: 4px 10px;
-  border-radius: var(--radius-sm, 4px);
-  cursor: pointer;
-}
-.od-toast-dismiss:hover {
-  background: rgba(255, 255, 255, 0.18);
-}
-
 /* ---------------- Routines (Settings → Automations) ---------------- */
 
 .routines-section .section-head { align-items: flex-start; }
@@ -1403,6 +1317,7 @@
 .chat-composer-slot {
   --project-composer-radius: 20px;
   --project-composer-inset: 8px;
+  --project-composer-shell-inset: var(--spacing-4);
   --project-chat-surface: var(--bg-panel);
 }
 .app {
@@ -2085,7 +2000,7 @@
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-shell,
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer.composer-readonly .composer-shell {
   /* The outer composer inset supplies the directory row's bottom spacing. */
-  padding: var(--spacing-4) var(--spacing-4) 0;
+  padding: var(--spacing-4) var(--project-composer-shell-inset) 0;
   gap: 8px;
   border: none;
   border-radius: var(--project-composer-radius);
@@ -2806,7 +2721,8 @@
 .app .df-file-row + .df-file-row .df-cell-menu {
   border-top: 1px solid var(--border-soft);
 }
-.app .df-file-row:hover {
+.app .df-file-row:hover,
+.app .df-dir-row:hover {
   background: color-mix(in srgb, var(--bg-subtle) 62%, transparent);
 }
 /* A selected row must keep its blue fill on hover — otherwise the generic

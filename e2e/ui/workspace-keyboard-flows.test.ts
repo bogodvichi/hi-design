@@ -67,6 +67,24 @@ test('[P1] keyboard chat panel resize persists after reload', async ({ page }) =
   await createProject(page, 'Chat panel resize persistence');
   await expectWorkspaceReady(page);
 
+  const conversationPath = new URL(page.url()).pathname.match(/\/projects\/[^/]+\/conversations\/[^/]+/)?.[0];
+  expect(conversationPath).toBeTruthy();
+  const todoSnapshot = await page.request.put(`/api${conversationPath}/messages/resize-todo-snapshot`, {
+    data: {
+      role: 'assistant',
+      content: 'I will check the workspace layout.',
+      runStatus: 'succeeded',
+      createdAt: Date.now(),
+      events: [{
+        kind: 'tool_use',
+        id: 'resize-todo',
+        name: 'TodoWrite',
+        input: { todos: [{ content: 'Check workspace layout', status: 'pending' }] },
+      }],
+    },
+  });
+  expect(todoSnapshot.ok(), await todoSnapshot.text()).toBeTruthy();
+
   await page.evaluate((key) => {
     window.localStorage.removeItem(key);
   }, CHAT_PANEL_WIDTH_STORAGE_KEY);
@@ -110,6 +128,18 @@ test('[P1] keyboard chat panel resize persists after reload', async ({ page }) =
   expect(await pane.evaluate(element => element.getBoundingClientRect().width)).toBeGreaterThan(contentWidth);
   await expect(page.locator('.chat-composer-fixed-layer')).toBeVisible();
   expect(await readVerticalBounds()).toEqual(verticalBounds);
+  const todoHeader = page.locator('.chat-pinned-todo .op-todo-head');
+  await expect(todoHeader).toBeVisible();
+  await expect.poll(() => todoHeader.evaluate((element) => {
+    const input = element.ownerDocument.querySelector('.chat-composer-fixed-layer .composer-input-wrap');
+    if (!input) return Number.POSITIVE_INFINITY;
+    const todoBounds = element.getBoundingClientRect();
+    const inputBounds = input.getBoundingClientRect();
+    return Math.max(
+      Math.abs(todoBounds.left - inputBounds.left),
+      Math.abs(todoBounds.right - inputBounds.right),
+    );
+  }), { message: 'pinned todo header should align with both composer edges' }).toBeLessThanOrEqual(1);
   await page.getByTestId('design-files-toggle').click();
   await expect(page.getByTestId('file-workspace')).toBeVisible();
   expect(await readChatPanelWidth(handle)).toBe(resizedWidth);

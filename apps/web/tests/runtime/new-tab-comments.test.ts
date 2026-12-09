@@ -44,6 +44,7 @@ const LABELS: NewTabCommentLabels = {
   markResolved: 'Resolve',
   reopen: 'Reopen',
   deleteComment: 'Delete',
+  deleteConfirmMessage: 'This comment will be permanently deleted.',
   deleteReply: 'Delete reply',
   reply: 'Reply',
   nReplies: '{n} replies',
@@ -605,6 +606,68 @@ describe('new-tab comment protocol', () => {
 });
 
 describe('new-tab comments wrapper', () => {
+  it('confirms main-comment deletion and deletes replies immediately', () => {
+    const token = 'delete-test';
+    const channelName = `${NEW_TAB_COMMENT_CHANNEL_PREFIX}${token}`;
+    const channel = new FakeBroadcastChannel(channelName);
+    const html = buildNewTabCommentsPreviewDocumentV2('<main>Artifact</main>', 'Review', {
+      token, channelName, filePath: FILE_PATH, labels: LABELS,
+    });
+    const { window } = new JSDOM(html, {
+      url: ORIGIN, runScripts: 'outside-only', pretendToBeVisual: true,
+    });
+    try {
+      Object.defineProperty(window, 'BroadcastChannel', { value: class {
+        constructor() { return channel; }
+      } });
+      window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+      window.HTMLDialogElement.prototype.close = function () {
+        this.open = false;
+        this.dispatchEvent(new window.Event('close'));
+      };
+      const { document } = window;
+      window.eval(document.querySelector('script[data-od-new-tab-comments]')!.textContent!);
+      channel.emit({
+        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
+        capabilities: { canDelete: true },
+        comments: [
+          { ...makeComment('thread'), canDelete: true },
+          { ...makeComment('reply', { parentId: 'thread' }), canDelete: true },
+        ],
+      });
+      const requests = () => channel.posted.filter((message) => message.type === 'remove-comment');
+      document.querySelector<HTMLButtonElement>('#comments-toggle')!.click();
+      const deleteThread = document.querySelector<HTMLButtonElement>(
+        '[data-comment-card][data-comment-id="thread"] button[aria-label="Delete"]',
+      )!;
+      deleteThread.click();
+      expect(requests()).toHaveLength(0);
+      const dialog = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+      expect(document.activeElement?.textContent).toBe(LABELS.cancel);
+      dialog.querySelector<HTMLButtonElement>('button[type="button"]')!.click();
+      expect(dialog.open).toBe(false);
+      expect(requests()).toHaveLength(0);
+
+      document.querySelector<HTMLButtonElement>('.comment-saved-pin')!.click();
+      document.querySelector<HTMLButtonElement>('#comment-popover button[aria-label="Delete reply"]')!.click();
+      expect(document.querySelector('dialog[open]')).toBeNull();
+      expect(requests()).toEqual([expect.objectContaining({ commentId: 'reply' })]);
+
+      document.querySelector<HTMLButtonElement>(
+        '[data-comment-card][data-comment-id="thread"] button[aria-label="Delete"]',
+      )!.click();
+      document.querySelector<HTMLFormElement>('dialog[open] form')!.dispatchEvent(
+        new window.Event('submit', { bubbles: true, cancelable: true }),
+      );
+      expect(requests()).toEqual([
+        expect.objectContaining({ commentId: 'reply' }),
+        expect.objectContaining({ commentId: 'thread' }),
+      ]);
+    } finally {
+      window.close();
+    }
+  });
+
   it('counts current-file threads and restores the draft after closing and reopening', () => {
     const token = 'toolbar-test';
     const channelName = `${NEW_TAB_COMMENT_CHANNEL_PREFIX}${token}`;

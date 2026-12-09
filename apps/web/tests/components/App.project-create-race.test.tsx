@@ -6,6 +6,7 @@ vi.mock('../../src/auth/LoginGate', async () => ({
 }));
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import {
   buildWorkspacePermissions,
   type ConversationExecutionSelection,
@@ -14,6 +15,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from '../../src/App';
+import type { EntryView } from '../../src/components/EntryView';
 import { useAuth } from '../../src/auth/LoginGate';
 import { notifyAmrLoginStatusChanged } from '../../src/components/amrLoginPolling';
 import type {
@@ -93,6 +95,7 @@ const workspaceTabsHarness = vi.hoisted(() => ({
 }));
 
 const captureHomeModelChange = vi.fn((_change?: (selection: ConversationExecutionSelection) => void) => null);
+const captureFolderCopy = vi.fn((_copy: ComponentProps<typeof EntryView>['onCopyProject']) => null);
 const captureProjectModelChange = vi.fn((_change?: (
   selection: ConversationExecutionSelection,
   saved: Promise<boolean>,
@@ -129,6 +132,7 @@ vi.mock('../../src/components/EntryView', () => ({
     onCreatePluginShareProject,
     onDeleteProject,
     onDuplicateProject,
+    onCopyProject,
     onOpenProject,
     onRenameProject,
     onOpenSettings,
@@ -173,6 +177,7 @@ vi.mock('../../src/components/EntryView', () => ({
     amrLoggedIn?: boolean | null;
     projects: Project[];
     projectsLoading?: boolean;
+    onCopyProject?: ComponentProps<typeof EntryView>['onCopyProject'];
     onDuplicateProject?: (
       sourceProjectId: string,
       input: {
@@ -185,6 +190,7 @@ vi.mock('../../src/components/EntryView', () => ({
   }) => (
     <main hidden={!active}>
       {captureHomeModelChange(onExecutionSelectionChange)}
+      {captureFolderCopy(onCopyProject)}
       <div data-testid="entry-home-surface" />
       <div data-testid="amr-login-status">{String(amrLoggedIn)}</div>
       <div data-testid="entry-projects-loading">{String(Boolean(projectsLoading))}</div>
@@ -499,7 +505,11 @@ vi.mock('../../src/components/ProjectView', () => ({
     onCreateProjectFromDesignSystem?: (designSystemId: string, title: string) => Promise<void> | void;
     onDuplicateProject?: (
       sourceProjectId: string,
-      input?: { name?: string },
+      input?: {
+        name?: string;
+        targetWorkspaceId?: string;
+        targetFolderId?: string | null;
+      },
     ) => Promise<void> | void;
     onProjectsRefresh: () => Promise<void>;
     onProjectChange: (project: Project) => void;
@@ -557,6 +567,8 @@ vi.mock('../../src/components/ProjectView', () => ({
         type="button"
         onClick={() => void onDuplicateProject?.(project.id, {
           name: 'Scoped duplicate',
+          targetWorkspaceId: project.workspaceId ?? 'ws-source',
+          targetFolderId: 'folder-1',
         })}
       >
         Duplicate project
@@ -1260,6 +1272,54 @@ describe('App project creation routing', () => {
     expect(window.sessionStorage.getItem(`od:auto-send-first:${createdId}`)).toBe('1');
     expect(window.sessionStorage.getItem(`od:auto-send-prompt:${createdId}`)).toBe('Build a team page');
   });
+
+  it.each(['team', 'personal'] as const)(
+    'only reports a completed team folder copy when the returned visibility is team (%s)',
+    async (visibility) => {
+      const source = workspaceContext('ws-source', 'wm-source');
+      const duplicate = {
+        ...freshProject,
+        id: 'project-duplicate',
+        name: 'Folder copy',
+        workspaceId: source.workspaceId,
+        workspaceVisibility: visibility,
+      };
+      mockedDuplicateProject.mockResolvedValueOnce({
+        project: duplicate,
+        conversationId: 'conv-duplicate',
+        copiedFiles: [],
+      });
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const pathname = new URL(String(input), 'http://d.local').pathname;
+        if (pathname.endsWith('/workspace/directory')) return Response.json(workspaceDirectoryFixture([source]));
+        if (pathname.endsWith('/workspace/context')) return Response.json({ context: source });
+        return Response.json({});
+      }));
+      render(<App />);
+      await screen.findByTestId('entry-home-surface');
+      const copy = captureFolderCopy.mock.lastCall![0]!;
+      const outcome = vi.fn();
+      await act(async () => {
+        await Promise.resolve(copy('source-project', {
+          sourceWorkspaceId: source.workspaceId,
+          targetWorkspaceId: source.workspaceId,
+          targetFolderId: 'team-folder',
+        })).then(() => outcome('success'), (error) => outcome(error));
+      });
+      expect(mockedDuplicateProject).toHaveBeenCalledWith(
+        'source-project',
+        { visibility: 'team', targetFolderId: 'team-folder' },
+        expect.objectContaining({ workspaceId: source.workspaceId }),
+      );
+      expect(outcome).toHaveBeenCalledWith(visibility === 'team'
+        ? 'success'
+        : expect.objectContaining({ code: 'UPSTREAM_UNAVAILABLE' }));
+      expect(mockedDeleteProject).not.toHaveBeenCalled();
+      expect(screen.getByTestId('entry-project-workspace-project-duplicate').textContent).toBe(
+        `${source.workspaceId}:${visibility}`,
+      );
+    },
+  );
 
   it('keeps a duplicate when its target-workspace move is retryable', async () => {
     const source = workspaceContext('ws-source', 'wm-source');
@@ -2098,10 +2158,12 @@ describe('App project creation routing', () => {
     const sourceProject = { ...existingProject, workspaceId: 'ws-source' };
     window.history.replaceState(null, '', `/projects/${sourceProject.id}`);
     mockedListProjects.mockResolvedValue([sourceProject]);
+    const requestPaths: string[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const pathname = new URL(String(input), 'http://d.local').pathname;
+        requestPaths.push(pathname);
         return {
           ok: true,
           json: async () =>
@@ -2124,13 +2186,18 @@ describe('App project creation routing', () => {
     await waitFor(() => {
       expect(mockedDuplicateProject).toHaveBeenCalledWith(
         sourceProject.id,
-        { name: 'Scoped duplicate' },
+        {
+          name: 'Scoped duplicate',
+          visibility: 'team',
+          targetFolderId: 'folder-1',
+        },
         expect.objectContaining({
           workspaceId: 'ws-source',
           workspaceMemberId: 'member-source',
         }),
       );
     });
+    expect(requestPaths.some((pathname) => pathname.endsWith('/move'))).toBe(false);
   });
 
   it('keeps a newly created project open when a post-create refresh resolves stale', async () => {

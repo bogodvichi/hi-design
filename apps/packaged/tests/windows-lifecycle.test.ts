@@ -10,17 +10,19 @@ describe("Windows packaged lifecycle", () => {
   it("builds the namespace-scoped uninstall DisplayVersion registry update", () => {
     expect(windowsUninstallRegistryQueryArgs({
       namespace: "release-beta-win",
+      productName: "Hi Design Team Beta",
     })).toEqual([
       "query",
-      "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Hi Design Team-release-beta-win",
+      "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Hi Design Team Beta-release-beta-win",
     ]);
 
     expect(windowsUninstallDisplayVersionRegistryArgs({
       namespace: "release-beta-win",
+      productName: "Hi Design Team Beta",
       version: "1.2.3-beta.4",
     })).toEqual([
       "add",
-      "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Hi Design Team-release-beta-win",
+      "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Hi Design Team Beta-release-beta-win",
       "/v",
       "DisplayVersion",
       "/t",
@@ -41,29 +43,34 @@ describe("Windows packaged lifecycle", () => {
       exec,
       namespace: "release-beta-win",
       platform: "linux",
+      productName: "Hi Design Team Beta",
       version: "1.2.3-beta.4",
     })).resolves.toBe(false);
     await expect(syncWindowsUninstallDisplayVersion({
       exec,
       namespace: "release-beta-win",
       platform: "win32",
+      productName: "Hi Design Team Beta",
       version: "",
     })).resolves.toBe(false);
     await expect(syncWindowsUninstallDisplayVersion({
       exec,
       namespace: "release-beta-win",
       platform: "win32",
+      productName: "Hi Design Team Beta",
       version: "1.2.3-beta.4",
     })).resolves.toBe(true);
 
     expect(calls).toEqual([{
       args: windowsUninstallRegistryQueryArgs({
         namespace: "release-beta-win",
+        productName: "Hi Design Team Beta",
       }),
       command: "reg.exe",
     }, {
       args: windowsUninstallDisplayVersionRegistryArgs({
         namespace: "release-beta-win",
+        productName: "Hi Design Team Beta",
         version: "1.2.3-beta.4",
       }),
       command: "reg.exe",
@@ -81,12 +88,14 @@ describe("Windows packaged lifecycle", () => {
       exec,
       namespace: "release-beta-win",
       platform: "win32",
+      productName: "Hi Design Team Beta",
       version: "1.2.3-beta.4",
     })).resolves.toBe(false);
 
     expect(calls).toEqual([{
       args: windowsUninstallRegistryQueryArgs({
         namespace: "release-beta-win",
+        productName: "Hi Design Team Beta",
       }),
       command: "reg.exe",
     }]);

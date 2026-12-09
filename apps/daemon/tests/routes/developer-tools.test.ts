@@ -52,10 +52,13 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
     expect(reused.status.build?.status).toBe('ready');
     expect((await fetch(url).then(read)).status.capabilities?.build).toBe(true);
     const prompt = await post({ action: 'prompt-build' }).then(read);
-    expect(prompt.status.build?.id).toBe(status.build!.id);
-    expect(prompt.prompt).toContain('use-build');
+    expect(prompt.status.build?.status).toBe('building');
+    expect(prompt.status.build?.id).not.toBe(status.build!.id);
+    expect(prompt.prompt).toContain('重新编译');
+    expect(prompt.prompt).toContain('review.html');
     expect(prompt.prompt).toContain(recipe.verifyCommand);
-    expect(prompt.prompt).not.toContain('稀疏 Git');
+    expect(prompt.prompt).toContain('稀疏 Git');
+    expect(prompt.prompt).not.toContain('use-build');
     expect((await post({ action: 'use-build', runId: 'foreign' })).status).toBe(400);
     await writeFile(path.join(root, 'source.html'), 'changed');
     expect((await fetch(`${url}?runId=run`).then(read)).status.build?.status).toBe('stale');

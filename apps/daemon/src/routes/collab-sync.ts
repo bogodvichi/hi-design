@@ -177,6 +177,11 @@ export interface RegisterCollabSyncRoutesDeps {
     syncState: string;
     createdByWorkspaceMemberId: string | null;
   } | null;
+  /** Preserve an existing folder assignment when retrying a failed Team publish. */
+  readProjectFolderId?: (
+    projectId: string,
+    workspaceId: string,
+  ) => string | null;
   resolveSharedProject?: (
     projectId: string,
     scope?: TeamMirrorPullScope | null,
@@ -1745,7 +1750,16 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       }
       let nextPublishedVersion: number | null;
       try {
-        ({ version: nextPublishedVersion } = await requestTeamShare(projectId, principal ?? sharerMemberId));
+        // Only forward a folder that is actually recorded. Passing null here
+        // would be serialized as an explicit clear on the team catalog and
+        // could wipe an existing folder assignment (or cover digest).
+        const folderId = deps.readProjectFolderId?.(projectId, context!.workspaceId) ?? undefined;
+        ({ version: nextPublishedVersion } = await requestTeamShare(
+          projectId,
+          principal ?? sharerMemberId,
+          undefined,
+          folderId,
+        ));
       } catch (error) {
         console.warn('[od] failed to publish team-shared project bytes:', error);
         if ((error as { code?: unknown } | null)?.code === VUE_BUILD_OUTPUT_MISSING) {

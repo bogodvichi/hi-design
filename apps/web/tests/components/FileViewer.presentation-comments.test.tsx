@@ -386,10 +386,20 @@ describe('FileViewer presentation comments', () => {
     fireEvent.click(sidebarResolve!);
     fireEvent.click(popoverResolve!);
     expect(changeStatus.mock.calls).toEqual([[comment.id, 'resolved'], [comment.id, 'resolved']]);
-
     if (!ownsComment) return;
+
     fireEvent.click(sidebarDelete!);
-    await waitFor(() => expect(removeComment).toHaveBeenCalledExactlyOnceWith(comment.id));
+    expect(removeComment).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(removeComment).not.toHaveBeenCalled();
+
+    fireEvent.click(popoverDelete!);
+    expect(removeComment).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(removeComment).toHaveBeenCalledExactlyOnceWith(comment.id);
+
   });
 
   it('only offers deletion on the viewer’s own reply inside the presentation overlay', async () => {

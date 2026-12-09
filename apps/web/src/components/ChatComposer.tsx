@@ -15,7 +15,6 @@ import {
   type RefObject,
   type ReactNode,
 } from "react";
-import { createPortal } from 'react-dom';
 import { FilterChip, FilterChipCount, Button } from '@open-design/components';
 import slashStyles from './SlashPopover.module.css';
 import controlsStyles from './ChatComposerControls.module.css';
@@ -46,6 +45,7 @@ import { fetchMcpServers } from "../state/mcp";
 import type { AppConfig, ChatAttachment, ChatCommentAttachment, Project, ProjectFile, ProjectMetadata, SkillSummary } from "../types";
 import { buildVisualAnnotationAttachment, commentTargetDisplayName } from '../comments';
 import { Icon } from "./Icon";
+import { AttachmentImagePreview } from './AttachmentImagePreview';
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND, type PlusMenuSubmenu } from './ComposerPlusMenu';
 import { WorkspaceLibraryAttachmentPicker } from './WorkspaceLibraryAttachmentPicker';
 import {
@@ -3605,14 +3605,6 @@ function StagedRunContexts({
   const previewUrl = preview && projectId
     ? projectRawUrl(projectId, preview.path, workspaceContext)
     : null;
-  useEffect(() => {
-    if (!preview) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setPreview(null);
-    }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [preview]);
   const attachmentItems = attachments.map((attachment) => {
     const canPreview = attachment.kind === 'image' && Boolean(projectId);
     const imageUrl = canPreview
@@ -3683,34 +3675,9 @@ function StagedRunContexts({
         workspaces={workspaceContextItems}
       />
     </div>
-    {preview && previewUrl ? createPortal(
-      <div data-dialog-backdrop=""
-        className="staged-preview-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={preview.name}
-      >
-        <div data-dialog-surface="workspace" className="staged-preview-card">
-          <div data-dialog-part="header" className="staged-preview-head">
-            <span data-dialog-part="title" title={preview.path}>
-              {preview.name}
-            </span>
-            <button
-              data-dialog-part="close"
-              type="button"
-              className="icon-only od-tooltip"
-              onClick={() => setPreview(null)}
-              aria-label={t('common.close')}
-              title={t('common.close')}
-              data-tooltip={t('common.close')}
-            >
-              <Icon name="close" size={14} />
-            </button>
-          </div>
-          <img src={previewUrl} alt={preview.name} />
-        </div>
-      </div>,
-      document.body
+    {preview && previewUrl ? (
+      <AttachmentImagePreview key={previewUrl} src={previewUrl} name={preview.name}
+        onClose={() => setPreview(null)} />
     ) : null}
     </>
   );

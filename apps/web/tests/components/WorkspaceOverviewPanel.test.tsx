@@ -948,16 +948,16 @@ describe('connected project overview', () => {
     await screen.findByRole('treeitem', { name: 'Renamed reference' });
   });
 
-  it('runs a published dist page when the local snapshot is unavailable', async () => {
+  it('runs a published script-based page when the local snapshot is unavailable', async () => {
     const context = workspaceContextFixture({ workspaceId: 'overview-live', workspaceMemberId: 'overview-member', role: 'member' });
     vi.mocked(fetch).mockImplementation(async input => {
       const request = String(input);
       if (request === url) return Response.json({
         items: [item], revision: 1, role: 'member', canEdit: false, folderSequence: 0,
-        sources: [{ ...source, path: 'dist/index.html', publishedVersion: 3 }],
+        sources: [{ ...source, path: 'custom-output/index.html', publishedVersion: 3 }],
       });
       if (request.startsWith('/api/projects/task/preview-url?')) return new Response(null, { status: 409 });
-      if (request === `${url}/references/ref/content/dist/index.html`) {
+      if (request === `${url}/references/ref/content/custom-output/index.html`) {
         return new Response('<main id="app"></main><script>document.querySelector("#app").textContent = "Built app";</script>');
       }
       throw new Error(request);

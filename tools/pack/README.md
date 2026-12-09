@@ -16,7 +16,8 @@ Local packaging control plane for Hi Design.
 - `tools-pack mac cleanup`
 
 Build artifacts are namespace-scoped under `.tmp/tools-pack/out/mac/namespaces/<namespace>/`.
-Public release bundles use the unified app identity `Hi Design Team.app` across all channels.
+Public release bundles use `Hi Design Team.app` on stable and the co-installable
+`Hi Design Team Beta.app` identity on the beta channel.
 Local `tools-pack install` adds the developer namespace so installs can coexist without affecting
 runtime data/log/cache paths.
 

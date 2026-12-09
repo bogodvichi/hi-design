@@ -22,6 +22,7 @@ export interface NewTabCommentLabels {
   markResolved: string;
   reopen: string;
   deleteComment: string;
+  deleteConfirmMessage: string;
   deleteReply: string;
   edit?: string;
   save?: string;
@@ -75,7 +76,7 @@ export const PREVIEW_COMMENT_ICONS = {
 };
 
 export const COMMENT_POPOVER_DISMISS_EXCLUSIONS =
-  '.comment-popover, .comment-saved-marker, [data-comment-card], button, a, input, textarea, select, label, [role="button"], [contenteditable="true"]';
+  'dialog[open], .comment-popover, .comment-saved-marker, [data-comment-card], button, a, input, textarea, select, label, [role="button"], [contenteditable="true"]';
 
 export const COMMENT_POPOVER_MAX_HEIGHT_RATIO = 0.5;
 
@@ -665,6 +666,26 @@ export function buildPreviewCommentDocument(
       box-shadow:var(--shadow-lg);
     }
     .comment-popover[hidden] { display:none; }
+    .comment-delete-dialog {
+      box-sizing:border-box; width:360px; max-width:calc(100% - 48px);
+      max-height:calc(100% - 48px); margin:auto; padding:24px;
+      border:0; border-radius:12px; background:var(--bg); color:var(--text);
+      box-shadow:var(--shadow-lg);
+    }
+    .comment-delete-dialog::backdrop { background:rgb(32 32 32 / 42%); }
+    .comment-delete-dialog h2 { margin:0 0 16px; font-size:16px; font-weight:600; }
+    .comment-delete-dialog p { margin:0 0 16px; font-size:13px; color:var(--text-muted); }
+    .comment-delete-actions {
+      display:grid; grid-auto-flow:column; grid-auto-columns:minmax(80px, 1fr);
+      width:fit-content; margin-left:auto; gap:8px;
+    }
+    .comment-delete-actions button {
+      height:36px; padding:0 12px; border:1px solid var(--border);
+      border-radius:999px; background:var(--bg); color:var(--text); cursor:pointer;
+    }
+    .comment-delete-actions button[type="submit"] {
+      border-color:var(--accent); background:var(--accent); color:var(--accent-contrast);
+    }
     .comment-popover-composer-wrap { display:flex; flex:1 1 auto; min-height:0; flex-direction:column; overflow-y:auto; }
     .comment-popover-body { flex:1 1 auto; min-height:0; overflow:auto; }
     .comment-popover-composer-wrap > .comment-popover-body { flex:0 0 auto; min-height:auto; overflow:visible; }
@@ -1249,7 +1270,7 @@ export function buildPreviewCommentDocument(
       }
       var id = requestId();
       busy[id] = true;
-      pending[id] = { type:type, onSuccess:onSuccess, onFailure:onFailure };
+      pending[id] = { type:type, commentId:payload && payload.commentId, onSuccess:onSuccess, onFailure:onFailure };
       setStatus(CONFIG.labels.sending, false);
       postHost(type, Object.assign({ requestId:id }, payload || {}));
       render();
@@ -1314,8 +1335,58 @@ export function buildPreviewCommentDocument(
         render();
       });
     }
+    function isRemovingComment(commentId) {
+      return Object.keys(pending).some(function(id) {
+        return pending[id].type === "remove-comment" && pending[id].commentId === commentId;
+      });
+    }
+    function confirmRemoveComment(comment) {
+      if (comment.parentId) {
+        removeComment(comment);
+        return;
+      }
+      if (isRemovingComment(comment.id) || document.querySelector(".comment-delete-dialog[open]")) return;
+
+      var dialog = el("dialog", "comment-delete-dialog");
+      dialog.setAttribute("role", "alertdialog");
+      dialog.setAttribute("aria-labelledby", "comment-delete-title");
+      dialog.setAttribute("aria-describedby", "comment-delete-message");
+      var form = el("form");
+      var title = el("h2");
+      title.id = "comment-delete-title";
+      title.textContent = CONFIG.labels.deleteComment;
+      var description = el("p");
+      description.id = "comment-delete-message";
+      description.textContent = CONFIG.labels.deleteConfirmMessage;
+      var actions = el("div", "comment-delete-actions");
+      var cancel = el("button");
+      cancel.type = "button";
+      cancel.textContent = CONFIG.labels.cancel;
+      var confirm = el("button");
+      confirm.type = "submit";
+      confirm.textContent = CONFIG.labels.deleteComment;
+      actions.append(cancel, confirm);
+      form.append(title, description, actions);
+      dialog.appendChild(form);
+      dialog.addEventListener("click", function(event) { event.stopPropagation(); });
+      dialog.addEventListener("keydown", function(event) {
+        if (event.key === "Escape") event.stopPropagation();
+      });
+      dialog.addEventListener("close", function() { dialog.remove(); });
+      cancel.addEventListener("click", function() { dialog.close(); });
+      form.addEventListener("submit", function(event) {
+        event.preventDefault();
+        if (!dialog.open) return;
+        dialog.close();
+        var latest = findComment(comment.id);
+        if (latest) removeComment(latest);
+      });
+      document.body.appendChild(dialog);
+      dialog.showModal();
+      cancel.focus();
+    }
     function removeComment(comment) {
-      if (!capabilities.canDelete || !comment.canDelete) return;
+      if (!capabilities.canDelete || !comment.canDelete || isRemovingComment(comment.id)) return;
       requestOperation("remove-comment", { commentId:comment.id }, function() {
         removeCommentLocally(comment.id);
         if (activeCommentId === comment.id) activeCommentId = null;
@@ -1440,7 +1511,7 @@ export function buildPreviewCommentDocument(
       if (!comment) return;
       if (capabilities.canDelete && comment.canDelete) {
         popoverActions.appendChild(createHeaderAction("trash", CONFIG.labels.deleteComment, function() {
-          removeComment(comment);
+          confirmRemoveComment(comment);
         }));
       }
       if (capabilities.canChangeStatus && comment.canChangeStatus) {
@@ -1751,7 +1822,7 @@ export function buildPreviewCommentDocument(
         actions.setAttribute("data-comment-hover-actions", "");
         if (capabilities.canDelete && comment.canDelete) {
           actions.appendChild(createHeaderAction("trash", CONFIG.labels.deleteComment,
-            function() { removeComment(comment); }));
+            function() { confirmRemoveComment(comment); }));
         }
         var resolved = comment.status === "resolved";
         var canChangeStatus = capabilities.canChangeStatus && comment.canChangeStatus;

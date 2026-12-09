@@ -12,11 +12,12 @@ import {
   fetchSelectedProjectGitBranch,
   getSharedProjectGitContextCheckout,
   prepareProjectGitWorktree,
-  projectGitRunnerPath,
   renderProjectGitWorktreeHint,
   settlePulledProjectGitWorktree,
 } from '../src/git-workspace.js';
 import { resolveProjectDir, usesProjectGitWorktree } from '../src/projects.js';
+
+let beforeGitCommand: ((args: readonly string[] | null | undefined) => Promise<void>) | undefined;
 
 vi.mock(import('node:child_process'), async (importOriginal) => {
   const original = await importOriginal();
@@ -26,6 +27,7 @@ vi.mock(import('node:child_process'), async (importOriginal) => {
   const refspec = `+refs/heads/${branch}:refs/heads/${branch}`;
   const execFile = Object.defineProperty(original.execFile.bind(null), promisify.custom, {
     value: async (...args: Parameters<typeof runGit>) => {
+      await beforeGitCommand?.(args[1]);
       try {
         return await runGit(...args);
       } catch (error) {
@@ -43,6 +45,7 @@ const execFileAsync = promisify(execFile);
 const temporaryRoots: string[] = [];
 
 afterEach(async () => {
+  beforeGitCommand = undefined;
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, {
     recursive: true,
     force: true,
@@ -216,7 +219,7 @@ describe('prepareProjectGitWorktree', () => {
       .toBe(await realpath(contextPath));
   });
 
-  it('creates a shared sparse worktree and full reference checkout', { timeout: 120_000 }, async () => {
+  it('creates a shared sparse worktree and full runtime checkout', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -366,6 +369,34 @@ describe('prepareProjectGitWorktree', () => {
 
     expect(nextCommit).not.toBe(previousCommit);
     expect(await git(['rev-parse', 'HEAD'], contextPath)).toBe(nextCommit);
+  });
+
+  it('keeps the shared context path short under a long data directory', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const targetLength = Math.max(root.length + 2, 78);
+    const dataDir = path.join(root, 'd'.repeat(targetLength - root.length - 1));
+    await mkdir(dataDir, { recursive: true });
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/long-path');
+    const worktreeAdds: string[][] = [];
+    beforeGitCommand = async (args) => {
+      if (args?.[0] === 'worktree' && args[1] === 'add') worktreeAdds.push([...args]);
+    };
+
+    const contextPath = await getSharedProjectGitContextCheckout({
+      repositoryUrl: remoteDir,
+      branch: 'feature/long-path',
+      dataDir,
+    });
+
+    expect(contextPath.length).toBeLessThan(220);
+    expect(path.basename(path.dirname(contextPath))).toMatch(/^[a-z2-7]{16}$/u);
+    expect(path.basename(contextPath)).toMatch(/^[a-z2-7]{16}$/u);
+    expect(worktreeAdds.some((args) => args.includes('--no-checkout')
+      && args.at(-2) === contextPath)).toBe(true);
+    expect(await currentBranch(contextPath)).toBe('HEAD');
+    expect((await readFile(path.join(contextPath, 'README.md'), 'utf8')).trim())
+      .toBe('feature/long-path');
   });
 
   it('serializes concurrent preparation for the same workspace', { timeout: 120_000 }, async () => {
@@ -545,6 +576,80 @@ describe('prepareProjectGitWorktree', () => {
     expect((await stat(path.join(processRoot, 'command.json'))).isFile()).toBe(true);
     expect(await git(['check-ignore', '.od-process/run-1/command.json'], worktreeRoot))
       .toBe('.od-process/run-1/command.json');
+  });
+
+  it('keeps pre-existing task output when the first pull attaches the worktree', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/prebuilt');
+    const projectId = 'git-workspace-prebuilt';
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    const metadata = pendingMetadata('feature/prebuilt', remoteDir);
+    await mkdir(path.join(worktreeRoot, 'dist'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'dist', 'index.html'), '<html></html>\n', 'utf8');
+    await writeFile(path.join(worktreeRoot, '.cover.png'), 'cover\n', 'utf8');
+
+    // The strict default still refuses to adopt a task root it does not know.
+    await expect(prepareProjectGitWorktree({
+      metadata, projectId, projectsRoot, dataDir,
+    })).rejects.toThrow('task directory already contains files outside Git metadata');
+
+    const result = await fetchSelectedProjectGitBranch({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+
+    expect(result.upstreamCommit)
+      .toBe(await git(['rev-parse', 'refs/heads/feature/prebuilt'], remoteDir));
+    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect(await readFile(path.join(worktreeRoot, 'dist', 'index.html'), 'utf8'))
+      .toBe('<html></html>\n');
+    expect(await readFile(path.join(worktreeRoot, '.cover.png'), 'utf8')).toBe('cover\n');
+    const status = await git(['status', '--porcelain'], worktreeRoot);
+    expect(status).toContain('?? dist/');
+    expect(status).toContain('?? .cover.png');
+  });
+
+  it('sweeps files written into the task root while the worktree is being attached', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir);
+    const projectId = 'git-workspace-late-writer';
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    await mkdir(path.join(worktreeRoot, 'dist'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'dist', 'index.html'), '<html></html>\n', 'utf8');
+    const lateCover = path.join(worktreeRoot, '.cover.png');
+    let worktreeAddAttempts = 0;
+    // Simulate a daemon writer that recreates a cover after the task root was
+    // emptied and right before `git worktree add` runs.
+    beforeGitCommand = async (args) => {
+      if (args?.[0] !== 'worktree' || args[1] !== 'add' || !args.includes(worktreeRoot)) return;
+      worktreeAddAttempts += 1;
+      if (worktreeAddAttempts === 1) await writeFile(lateCover, 'late cover\n', 'utf8');
+    };
+
+    const result = await prepareProjectGitWorktree({
+      metadata: branchMetadata('main', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+      preferLocalReference: true,
+      preserveExistingFiles: true,
+    });
+
+    expect(worktreeAddAttempts).toBe(2);
+    expect(result?.worktreeCreated).toBe(true);
+    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect(await readFile(path.join(worktreeRoot, 'dist', 'index.html'), 'utf8'))
+      .toBe('<html></html>\n');
+    expect(await readFile(lateCover, 'utf8')).toBe('late cover\n');
+    const status = await git(['status', '--porcelain'], worktreeRoot);
+    expect(status).toContain('?? dist/');
+    expect(status).toContain('?? .cover.png');
+    expect((await readdir(projectsRoot)).filter((name) => name.includes('.git-prepare-')))
+      .toEqual([]);
   });
 
   it('settles cloud-pulled content on the linked branch without a task branch', { timeout: 120_000 }, async () => {
@@ -887,7 +992,6 @@ describe('renderProjectGitWorktreeHint', () => {
       branchMetadata('feature/chat'),
       'git-workspace-chat',
       path.join('data-root', 'context'),
-      path.join('data-root', 'runners', 'git-workspace-chat'),
       false,
     );
 
@@ -906,37 +1010,48 @@ describe('renderProjectGitWorktreeHint', () => {
       branchMetadata('feature/chat-work'),
       'git-workspace-chat-work',
       path.join('data-root', 'context'),
-      path.join('data-root', 'runners', 'git-workspace-chat-work'),
       true,
     );
 
     expect(hint).toContain('Managed Git workspace rule');
     expect(hint).toContain('git push origin HEAD:refs/heads/feature/chat-work');
+    expect(hint).toContain('git-context-cache');
     expect(hint).toContain('read-only reference checkout');
-    expect(hint).toContain('runners/git-workspace-chat-work');
+    expect(hint).not.toContain('writable runtime runner');
+    expect(hint).toContain('Use git fetch rather than git pull');
     expect(hint).toContain('Judge the user\'s actual intent before repository work');
     expect(hint).toContain('An explicit Git operation');
   });
 
-  it('describes how to prepare the task service runner directory', () => {
-    const projectId = 'git-workspace-service';
-    const dataDir = path.join('data-root', 'data');
+  it('describes the read-only reference checkout, task runner, and task directory boundary', () => {
+    const projectId = 'git-workspace-runtime';
+    const contextCheckoutPath = path.join('data-root', 'git-context-cache', 'repo', 'branch');
+    const runtimeRoot = path.join('data-root', 'git-context-cache', 'repo', 'runners', 'branch', projectId);
     const hint = renderProjectGitWorktreeHint(
       branchMetadata('feature/service'),
       projectId,
-      'data-root/context',
-      projectGitRunnerPath(dataDir, projectId),
+      contextCheckoutPath,
+      true,
+      runtimeRoot,
     );
 
-    expect(projectGitRunnerPath(dataDir, projectId))
-      .toBe(path.join(dataDir, 'runners', projectId));
-    expect(hint).toContain(`runners/${projectId}`);
-    expect(hint).toContain('materialize the latest linked branch code');
-    expect(hint).toContain('copy this task worktree\'s deliverable outputs');
-    expect(hint).toContain('install them before starting the service');
-    expect(hint).toContain('Keep the service isolated from the product runtime');
-    expect(hint).toContain('OD_PORT or OD_WEB_PORT');
-    expect(hint).toContain('never restart, stop, or kill the daemon or web process');
-    expect(hint).toContain('Do not run services or install dependencies in the read-only reference checkout');
+    expect(hint).toContain('Task directory boundary (system rule)');
+    expect(hint).toContain('only repository files modified by this task, build outputs, and other artifacts produced by this task conversation');
+    expect(hint).toContain('Never fetch, clone, checkout, merge, or pull repository code into the task directory');
+    expect(hint).toContain('Never run dependency installation, compilation, build, preview, or development-server commands in the task directory');
+    expect(hint).toContain(JSON.stringify(contextCheckoutPath));
+    expect(hint).toContain('read-only reference checkout');
+    expect(hint).toContain('git-context-cache is only the cache directory');
+    expect(hint).toContain('writable runtime runner');
+    expect(hint).toContain(JSON.stringify(runtimeRoot));
+    expect(hint).toContain('runners/<branchHash>/<projectId>');
+    expect(hint).toContain('mirrors task-directory changes into the runner automatically');
+    expect(hint).toContain('tracked deletions are mirrored too');
+    expect(hint).not.toContain('first copy every modified and untracked task file');
+    expect(hint).toContain('copy the final build outputs back into the task directory');
+    expect(hint).toContain('never the delivery location');
+    expect(hint).toContain('Never write to another task\'s runner');
+    expect(hint).toContain('Pulling updates refreshes the shared read-only Git context');
+    expect(hint).toContain('Never create a service directory inside the task directory');
   });
 });

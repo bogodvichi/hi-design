@@ -23,6 +23,7 @@ const ORIGIN = 'https://overview-review.invalid';
 const MAX_BYTES = 500 * 1024 * 1024;
 const htmlFile = /\.html?$/i;
 const scriptFile = /\.[cm]?js$/i;
+const imageReference = /\.(?:svg|png|jpe?g|webp|gif|ico|avif|bmp)(?:[?#]|$)/i;
 interface DocumentBase { taskId: string; path: string; url: URL }
 function relativeUrl(from: string, target: string) {
   const relative = posix.relative(posix.dirname(from), target);
@@ -297,9 +298,12 @@ function parseFile<T>(path: string, parse: () => T): T {
 function rewriteScript(source: string, rewrite: (ref: string, fromDocument?: boolean, worker?: boolean, extension?: string) => string) {
   const ast = parse(source, { sourceType: 'unambiguous', plugins: ['jsx', 'importAttributes'] });
   const edits: Array<{ start: number; end: number; value: string }> = [];
-  function literal(node: any, module = false, fromDocument = false, worker = false) {
-    const value = node?.type === 'StringLiteral' ? node.value
+  function literalValue(node: any): string | undefined {
+    return node?.type === 'StringLiteral' ? node.value
       : node?.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : undefined;
+  }
+  function literal(node: any, module = false, fromDocument = false, worker = false) {
+    const value = literalValue(node);
     if (typeof value !== 'string' || (module && !/^(?:\.{1,2}\/|\/|[a-z]+:)/i.test(value))) return;
     const extension = (module || worker) && !/\.[a-z0-9]+(?:[?#]|$)/i.test(new URL(value, ORIGIN).pathname) ? '.js' : undefined;
     const result = rewrite(value, fromDocument, worker, extension);
@@ -310,6 +314,13 @@ function rewriteScript(source: string, rewrite: (ref: string, fromDocument?: boo
     if (Array.isArray(node)) { node.forEach(visit); return; }
     if (['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(node.type)) {
       literal(node.source, true);
+    }
+    if (node.type === 'ObjectProperty' && (node.key.value === 'src' || (!node.computed && node.key.name === 'src'))) {
+      const value = literalValue(node.value);
+      if (value && !/^(?:blob|data):/i.test(value) && imageReference.test(value)) {
+        // A runtime image src resolves against the HTML document, even in an imported module.
+        literal(node.value, false, true);
+      }
     }
     if (node.type === 'CallExpression') {
       if (node.callee.type === 'Import') literal(node.arguments[0], true);

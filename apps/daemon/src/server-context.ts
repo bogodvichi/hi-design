@@ -301,6 +301,7 @@ export interface ServerContext {
     resourceTeamId: string;
     viewerMemberId: string;
     ownerMemberId: string;
+    coverDigest?: string | null;
   } | null>;
   /**
    * Check whether a pull scope was authorized through a share record rather

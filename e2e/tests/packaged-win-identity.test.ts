@@ -45,7 +45,12 @@ describe("packaged windows smoke identity", () => {
     expect(resolvePackagedWinInstallIdentity({
       namespace: "release-beta-win",
       releaseVersion: undefined,
-    }).displayName).toBe("Hi Design Team");
+    })).toEqual({
+      displayName: "Hi Design Team Beta",
+      namespaceToken: "release-beta-win",
+      productName: "Hi Design Team Beta",
+      systemName: "Hi Design Team Beta",
+    });
   });
 
   it("[P2] keeps ad hoc namespaces isolated from release channel identities", () => {

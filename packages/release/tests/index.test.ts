@@ -54,6 +54,12 @@ describe("@open-design/release", () => {
       executableName: "Hi Design Team",
       productName: "Hi Design Team",
    });
+    expect(releaseInstallIdentity("beta")).toEqual({
+      appId: "io.hi-design-team.desktop.beta",
+      displayName: "Hi Design Team Beta",
+      executableName: "Hi Design Team Beta",
+      productName: "Hi Design Team Beta",
+    });
     expect(releaseNamespace("prerelease")).toBe("release-prerelease");
     expect(releaseNamespace("prerelease", "win")).toBe("release-prerelease-win");
     expect(releaseNamespace("prerelease", "macIntel")).toBe("release-prerelease-intel");

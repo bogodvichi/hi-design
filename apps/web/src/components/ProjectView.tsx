@@ -174,7 +174,7 @@ import {
   DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE,
   isDesignSystemWorkspacePrompt,
 } from '../design-system-auto-prompt';
-import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, moveWorkspaceProject, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
+import { createConversation, deleteConversation as deleteConversationApi, fetchAppliedPluginSnapshot, getProject, installGeneratedPluginFolder, listConversations, listMessages, loadTabs, patchConversation, patchProject, ProjectConversationsHttpError, ProjectMessageListError, requestTeamProjectSync, saveMessage, startGeneratedPluginShareTask, cacheTabsLocally, persistTabsToDaemonNow, type SaveMessageOptions, waitGeneratedPluginShareTask } from '../state/projects';
 import type { AppliedPluginSnapshot, BrandStatus, ChatAnalyticsEntryFrom, ChatSessionMode, DevelopmentAction, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type {
   AgentEvent,
@@ -2788,23 +2788,18 @@ export function ProjectView({
     scope?: 'chat-pane';
   } | null>(null);
   // A Team publish that failed was rolled back to personal with sync_failed.
-  // Keep the task in the Team space, retry it automatically once when its
-  // retry notice becomes available, and leave the button available after that.
+  // Never retry automatically: the user may be offline or the upstream may be
+  // unavailable, and repeated publishes can interrupt other daemon work.
   const [teamSyncRetryBusy, setTeamSyncRetryBusy] = useState(false);
   const teamSyncRetryInFlightRef = useRef(false);
-  const teamSyncAutoRetryAttemptedRef = useRef(false);
   const handleRetryTeamSync = async () => {
-    const targetWorkspaceId = project.workspaceId;
-    if (!targetWorkspaceId || teamSyncRetryInFlightRef.current) return;
+    if (!projectRunWorkspaceContext || teamSyncRetryInFlightRef.current) return;
     teamSyncRetryInFlightRef.current = true;
     setTeamSyncRetryBusy(true);
     try {
-      await moveWorkspaceProject({
+      await requestTeamProjectSync({
         projectId: project.id,
-        visibility: 'team',
         workspaceContext: projectRunWorkspaceContext,
-        targetWorkspaceId,
-        ...(projectDetail.folderId ? { targetFolderId: projectDetail.folderId } : {}),
       });
       notifyTeamProjectsChanged();
       projectCollab.checkStatusNow();
@@ -2822,11 +2817,6 @@ export function ProjectView({
     }
   };
   const showTeamSyncRetryNotice = projectCollab.syncState === 'sync_failed' && projectCollab.isOwner;
-  useEffect(() => {
-    if (!showTeamSyncRetryNotice || teamSyncAutoRetryAttemptedRef.current) return;
-    teamSyncAutoRetryAttemptedRef.current = true;
-    void handleRetryTeamSync();
-  }, [showTeamSyncRetryNotice, handleRetryTeamSync]);
   const {
     status: polledBrandExtractionStatus,
     ready: brandReady,

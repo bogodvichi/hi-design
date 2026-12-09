@@ -10,7 +10,10 @@ vi.mock('../../src/providers/developer-tools', () => ({
   requestDeveloperTools: requestDeveloperToolsMock,
 }));
 
-function developerToolsStatus(buildStatus: 'building' | 'ready' | null) {
+function developerToolsStatus(
+  buildStatus: 'building' | 'failed' | 'ready' | 'stale' | null,
+  artifactPresent?: boolean,
+) {
   return {
     preview: {
       state: 'stopped',
@@ -34,6 +37,7 @@ function developerToolsStatus(buildStatus: 'building' | 'ready' | null) {
           error: null,
         }
       : null,
+    artifactPresent,
   };
 }
 
@@ -43,6 +47,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
@@ -92,7 +97,6 @@ describe('useVueShareCompileGate', () => {
     await act(async () => {
       await result.current.compileArtifact();
     });
-
     await waitFor(() => expect(result.current.state).toBe('ready'));
     expect(requestDeveloperToolsMock).toHaveBeenCalledWith(
       'project-1',
@@ -116,5 +120,98 @@ describe('useVueShareCompileGate', () => {
 
     await waitFor(() => expect(result.current.state).toBe('uncompiled'));
     expect(requestDeveloperToolsMock).not.toHaveBeenCalled();
+  });
+
+  it('reports a stale artifact so sharing can ask for a recompilation', async () => {
+    requestDeveloperToolsMock.mockResolvedValue({ status: developerToolsStatus('stale', true) });
+    const { result } = renderHook(() => useVueShareCompileGate({
+      open: true,
+      enabled: true,
+      projectId: 'project-1',
+      conversationId: 'conversation-1',
+    }));
+
+    await waitFor(() => expect(result.current.state).toBe('stale'));
+    expect(result.current.artifactPresent).toBe(true);
+  });
+
+  it('reports a failed build so sharing cannot expose tabbed sharing', async () => {
+    requestDeveloperToolsMock.mockResolvedValue({ status: developerToolsStatus('failed', false) });
+    const { result } = renderHook(() => useVueShareCompileGate({
+      open: true,
+      enabled: true,
+      projectId: 'project-1',
+      conversationId: 'conversation-1',
+    }));
+
+    await waitFor(() => expect(result.current.state).toBe('failed'));
+    expect(result.current.artifactPresent).toBe(false);
+  });
+
+  it('reports an existing artifact while a rebuild is in progress', async () => {
+    requestDeveloperToolsMock.mockResolvedValue({ status: developerToolsStatus('building', true) });
+    const { result } = renderHook(() => useVueShareCompileGate({
+      open: true,
+      enabled: true,
+      projectId: 'project-1',
+      conversationId: 'conversation-1',
+    }));
+
+    await waitFor(() => expect(result.current.state).toBe('building'));
+    expect(result.current.artifactPresent).toBe(true);
+  });
+
+  it('treats ready and stale builds from an older daemon as present artifacts', async () => {
+    requestDeveloperToolsMock.mockResolvedValue({ status: developerToolsStatus('ready') });
+    const { result } = renderHook(() => useVueShareCompileGate({
+      open: true,
+      enabled: true,
+      projectId: 'project-1',
+      conversationId: 'conversation-1',
+    }));
+
+    await waitFor(() => expect(result.current.state).toBe('ready'));
+    expect(result.current.artifactPresent).toBe(true);
+  });
+
+  it('keeps sensing the artifact state while the share dialog stays open', async () => {
+    vi.useFakeTimers();
+    requestDeveloperToolsMock
+      .mockResolvedValueOnce({ status: developerToolsStatus('ready') })
+      .mockResolvedValueOnce({ status: developerToolsStatus('stale') });
+    const { result } = renderHook(() => useVueShareCompileGate({
+      open: true,
+      enabled: true,
+      projectId: 'project-1',
+      conversationId: 'conversation-1',
+    }));
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.state).toBe('ready');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(result.current.state).toBe('stale');
+  });
+
+  it('keeps the last known build state across a transient status fetch failure', async () => {
+    vi.useFakeTimers();
+    requestDeveloperToolsMock
+      .mockResolvedValueOnce({ status: developerToolsStatus('ready') })
+      .mockRejectedValueOnce(new Error('network unavailable'))
+      .mockResolvedValueOnce({ status: developerToolsStatus('stale') });
+    const { result } = renderHook(() => useVueShareCompileGate({
+      open: true,
+      enabled: true,
+      projectId: 'project-transient-failure',
+      conversationId: 'conversation-1',
+    }));
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.state).toBe('ready');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(result.current.state).toBe('ready');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(result.current.state).toBe('stale');
   });
 });

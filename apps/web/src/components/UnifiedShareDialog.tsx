@@ -26,7 +26,13 @@ import styles from './UnifiedShareDialog.module.css';
 
 type ShareTab = 'community' | 'file' | 'link';
 
-export type ShareVueCompileState = 'checking' | 'uncompiled' | 'building' | 'ready';
+export type ShareVueCompileState =
+  | 'checking'
+  | 'uncompiled'
+  | 'building'
+  | 'ready'
+  | 'stale'
+  | 'failed';
 
 interface CommunityPublishResult {
   pluginId: string;
@@ -52,6 +58,8 @@ interface UnifiedShareDialogProps {
   /** Vue tasks must have a verified compiled artifact before sharing. */
   vueCompileRequired?: boolean;
   vueCompileState?: ShareVueCompileState;
+  /** Whether a compiled output already exists, so an in-progress build does not block sharing. */
+  vueArtifactPresent?: boolean;
   vueCompileDisabled?: boolean;
   onCompileArtifact?: () => Promise<void> | void;
   onShared?: () => void;
@@ -96,6 +104,7 @@ export function UnifiedShareDialog({
   publishBeforeGenerate = true,
   vueCompileRequired = false,
   vueCompileState = 'ready',
+  vueArtifactPresent = false,
   vueCompileDisabled = false,
   onCompileArtifact,
   onShared,
@@ -129,9 +138,19 @@ export function UnifiedShareDialog({
   const [sharingToTeam, setSharingToTeam] = useState(false);
   const [sharePublicBase, setSharePublicBase] = useState('');
   const [runtimeConfigLoading, setRuntimeConfigLoading] = useState(false);
-  const vueCompileBlocked = vueCompileRequired && vueCompileState !== 'ready';
+  // An existing output stays shareable while it is current, being rebuilt, or
+  // no longer current. Only a missing output blocks sharing.
+  const vueCompileBlocked = vueCompileRequired && (vueCompileState === 'checking'
+    || vueCompileState === 'uncompiled'
+    || vueCompileState === 'failed'
+    || (vueCompileState === 'building' && !vueArtifactPresent));
+  const vueCompiling = vueCompileRequired && vueCompileState === 'building';
   const canCompileVue = !vueCompileDisabled
-    && vueCompileState === 'uncompiled'
+    && (vueCompileState === 'uncompiled' || vueCompileState === 'failed')
+    && Boolean(onCompileArtifact);
+  const vueRecompileAvailable = vueCompileRequired
+    && vueCompileState === 'stale'
+    && !vueCompileDisabled
     && Boolean(onCompileArtifact);
 
  // Share-to-person state (mirrors ShareToSharedSpaceDialog)
@@ -458,6 +477,11 @@ const footerActionDisabled =
      action={activeTab !== 'link' || canGenerateLink
        ? { label: footerActionLabel, disabled: footerActionDisabled, onClick: handleFooterAction }
        : undefined}
+     secondaryAction={activeTab === 'link' && vueRecompileAvailable
+       ? { label: t('share.vueRecompile'), onClick: () => void onCompileArtifact?.() }
+       : activeTab === 'link' && vueCompiling
+         ? { label: t('share.vueCompiling'), disabled: true, onClick: () => {} }
+         : undefined}
      toolbar={<DialogToolbar className={styles.tabs} role="tablist" aria-label={t('share.tabLabel')}>
        {tabs.map((tab) => (
          <button
@@ -541,13 +565,11 @@ const footerActionDisabled =
 
        {activeTab === 'link' && (
          <ShareLinkPanel url={shareLink} hint={t('share.linkHint')}
+           recompileHint={vueRecompileAvailable ? t('share.vueRecompileHint')
+             : vueCompiling ? t('share.vueCompiling') : undefined}
            emptyHint={canGenerateLink ? t('share.generateLinkHint') : '暂无分享链接，请联系项目成员生成'}
            status={linkLoading ? 'querying' : sharingToTeam ? 'sharingToTeam' : linkGenerating ? 'generating' : undefined}
-           onRevoke={canRevoke ? () => setConfirmRevoke(true) : undefined}
-           {...(vueCompileRequired && onCompileArtifact ? {
-             onRecompile: () => void onCompileArtifact(),
-             recompileDisabled: vueCompileDisabled,
-           } : {})} />
+           onRevoke={canRevoke ? () => setConfirmRevoke(true) : undefined} />
        )}
    </ShareDialogFrame>
   );

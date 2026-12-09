@@ -1,0 +1,112 @@
+.viewer {
+  --viewer-action-menu-z: 2;
+  --image-preview-control-height: 40px;
+  position: fixed;
+  inset: 0;
+  z-index: 1600;
+  display: flex;
+  flex-direction: column;
+  background: rgba(17, 24, 39, 0.75);
+  -webkit-backdrop-filter: var(--scrim-backdrop);
+  backdrop-filter: var(--scrim-backdrop);
+}
+
+.toolbar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--od-preview-overlay-gap, 8px);
+  z-index: 1;
+}
+
+.toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--image-preview-control-height);
+  height: var(--image-preview-control-height);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+}
+
+.toolbar .zoomTrigger {
+  width: auto;
+  min-width: var(--image-preview-control-height);
+  gap: 8px;
+  padding-inline: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.zoomMenu > :global([role='menu']) {
+  width: min(192px, calc(100vw - 16px));
+}
+
+.viewer .imageLabel {
+  position: absolute;
+  z-index: 1;
+  top: calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-top, 40px));
+  left: calc(env(safe-area-inset-left, 0px) + 30px);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--image-preview-control-height);
+  padding-inline: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-clear-dim);
+  color: white;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.toolbar button:disabled {
+  opacity: 0.5;
+  background: var(--glass-clear-dim);
+  color: white;
+}
+
+.toolbar button:focus-visible,
+.imageLabel:focus-visible {
+  outline: 1px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.viewport {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.image {
+  display: block;
+  flex: none;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.image[data-fit] {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.image:not([data-fit]) {
+  position: absolute;
+  margin: 0;
+}
+
+.image[data-pannable] {
+  cursor: grab;
+  touch-action: none;
+}
+
+.image[data-dragging] {
+  cursor: grabbing;
+}

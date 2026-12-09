@@ -11,6 +11,7 @@ import {
   writeVueRepositoryCache,
   type VueRepositoryCacheInput,
 } from './vue-repository-cache.js';
+import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
 
 export const VUE_ARTIFACT_SCAN_MAX_ENTRIES = 20_000;
 export const VUE_ARTIFACT_SCAN_TIMEOUT_MS = 1_500;
@@ -19,13 +20,7 @@ export const VUE_ARTIFACT_SCAN_TIMEOUT_MS = 1_500;
  * These names are the complete cloud-transfer whitelist. They may occur at
  * any depth under the task root and transfer with their task-relative paths.
  */
-export const VUE_ARTIFACT_DIRECTORY_NAMES = new Set([
-  '.output',
-  'build',
-  'dist',
-  'output',
-  'preview-dist',
-]);
+export const VUE_ARTIFACT_DIRECTORY_NAMES = ARTIFACT_OUTPUT_DIRECTORY_NAMES;
 
 const IGNORED_DIRECTORY_NAMES = new Set([
   ...VUE_ARTIFACT_DIRECTORY_NAMES,

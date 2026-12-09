@@ -9,11 +9,13 @@ import { appendWorkspaceLibraryRevision, generateWorkspaceLibraryRevision, libra
 import { queueLibraryAttachments } from './workspace-library-handoff';
 import { triggerDownload } from '../runtime/exports';
 import { buildSrcdoc } from '../runtime/srcdoc';
+import { fetchProjectCollabStatus } from '../collab/collab-client';
 import { notifyToast } from './toast-context';
 import { useI18n, useT } from '../i18n';
 import { randomUUID } from '../utils/uuid';
 import { Icon } from './Icon';
 import { PreviewModal } from './PreviewModal';
+import { usePublishedReadonlyPreview } from './published-readonly-preview';
 import { CustomSelect } from './CustomSelect';
 import {
   formatLibrarySize, importLibraryFiles, libraryDescendants, libraryFile, libraryNameIssue,
@@ -99,12 +101,30 @@ export async function downloadLibraryItem(item: WorkspaceLibraryItem, t: T): Pro
   }
 }
 
-function MaterialPreview({ item }: { item: WorkspaceLibraryItem }) {
+function hasTaskRelativeAssets(html: string): boolean {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  return Array.from(template.content.querySelectorAll(
+    'script[src], link[rel~="stylesheet"][href], link[rel~="modulepreload"][href], img[src], source[src]',
+  )).some(element => {
+    const value = (element.getAttribute('src') ?? element.getAttribute('href'))?.trim();
+    return Boolean(value && !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(value));
+  });
+}
+
+function MaterialPreview({ item, context }: { item: WorkspaceLibraryItem; context?: WorkspaceCollabContext | null }) {
   const t = useT();
-  const [preview, setPreview] = useState<{ url?: string; text?: string; error?: boolean }>({});
+  const [preview, setPreview] = useState<{ url?: string; text?: string; error?: boolean; needsTaskRuntime?: boolean; publishedVersion?: number }>({});
   const ext = item.name.split('.').pop()?.toLowerCase();
+  const html = ext === 'html' || ext === 'htm';
   const office = ['docx', 'pptx', 'xlsx'].includes(ext ?? '');
-  const textual = ['md', 'txt', 'csv', 'json', 'html', 'htm'].includes(ext ?? '') || item.text !== undefined;
+  const textual = html || ['md', 'txt', 'csv', 'json'].includes(ext ?? '') || item.text !== undefined;
+  const workspaceContext = context?.workspaceId === item.workspaceId && context?.workspaceType === 'team'
+    && context.memberStatus === 'active' && context.role !== 'guest' ? context : undefined;
+  const published = usePublishedReadonlyPreview({
+    taskId: item.taskFile?.taskId, file: item.taskFile?.path, version: preview.publishedVersion, context: workspaceContext,
+    enabled: Boolean(html && preview.needsTaskRuntime && !item.taskFile?.unavailable),
+  });
   useEffect(() => {
     let cancelled = false;
     if (item.url || item.taskFile?.unavailable) return;
@@ -117,8 +137,21 @@ function MaterialPreview({ item }: { item: WorkspaceLibraryItem }) {
         if (office) { const body = await response.json() as { text: string }; if (!controller.signal.aborted) setPreview({ text: body.text }); return; }
         const blob = await response.blob();
         if (controller.signal.aborted) return;
-        if (textual) setPreview({ text: await blob.text() });
-        else { objectUrl = URL.createObjectURL(blob); setPreview({ url: objectUrl }); }
+        if (textual) {
+          const text = await blob.text();
+          if (controller.signal.aborted) return;
+          const taskFile = html ? item.taskFile : undefined;
+          if (taskFile && hasTaskRelativeAssets(text)) {
+            const status = workspaceContext
+              ? await fetchProjectCollabStatus(taskFile.taskId, { workspaceContext }).catch(() => null)
+              : null;
+            const version = status?.publishedVersion ?? status?.materializedVersion;
+            const publishedVersion = typeof version === 'number' && Number.isSafeInteger(version) && version > 0 ? version : undefined;
+            if (!controller.signal.aborted) setPreview({ needsTaskRuntime: true, publishedVersion });
+          } else {
+            setPreview({ text });
+          }
+        } else { objectUrl = URL.createObjectURL(blob); setPreview({ url: objectUrl }); }
       }).catch(() => { if (!controller.signal.aborted) setPreview({ error: true }); });
       return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
     }
@@ -129,18 +162,25 @@ function MaterialPreview({ item }: { item: WorkspaceLibraryItem }) {
         .catch(() => { if (!cancelled) setPreview({ error: true }); });
     }
     return () => { cancelled = true; URL.revokeObjectURL(url); };
-  }, [item, textual, office]);
+  }, [item, textual, office, html, workspaceContext]);
   if (item.url) return <div className={styles.linkPreview}><Icon name="link" size={40} /><h3>{t('workspaceLibrary.linkPreview')}</h3><p>{item.url}</p><a href={item.url} target="_blank" rel="noopener noreferrer">{t('workspaceLibrary.openLink')} <Icon name="external-link" size={14} /></a></div>;
   if (item.taskFile?.unavailable) return <p role="alert">{t('workspaceOverview.sourceUnavailable')}</p>;
+  if (published.pending) return <p role="status">{t('common.loading')}</p>;
+  if (published.preview) {
+    const { document, url } = published.preview;
+    return <iframe className={styles.framePreview} title={item.name} sandbox="allow-scripts" referrerPolicy="no-referrer"
+      src={document ? undefined : url} srcDoc={document?.srcDoc} />;
+  }
+  if (preview.needsTaskRuntime) return <p role="alert">{t('workspaceOverview.runtimePreviewUnavailable')}</p>;
   if (preview.error) return <p role="alert">{t('workspaceLibrary.issue.read')}</p>;
   if (item.kind === 'image' && preview.url) return <img className={styles.imagePreview} src={preview.url} alt={item.name} />;
-  if (['html', 'htm'].includes(ext ?? '') && preview.text !== undefined) return <iframe className={styles.framePreview} title={item.name} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={buildSrcdoc(preview.text)} />;
+  if (html && preview.text !== undefined) return <iframe className={styles.framePreview} title={item.name} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={buildSrcdoc(preview.text)} />;
   if (textual || office) return <pre className={styles.textPreview}>{preview.text ?? '…'}</pre>;
   if (ext === 'pdf' && preview.url) return <iframe className={styles.framePreview} title={item.name} sandbox="" src={preview.url} />;
   return <div className={styles.linkPreview}><Icon name="file" size={40} /><p>{t('workspaceLibrary.previewUnsupported')}</p>{item.permissions?.download !== false && <Button onClick={() => void downloadLibraryItem(item, t)}><Icon name="download" size={16} />{t('workspaceLibrary.download')}</Button>}</div>;
 }
 
-function LibraryMaterialPreview({ item, onClose }: { item: WorkspaceLibraryItem; onClose: () => void }) {
+function LibraryMaterialPreview({ item, context, onClose }: { item: WorkspaceLibraryItem; context?: WorkspaceCollabContext | null; onClose: () => void }) {
   const { t, locale } = useI18n();
   const rootRef = useLibraryDialogFocus();
   const type = item.url ? t('workspaceLibrary.website') : item.name.split('.').pop()?.toUpperCase() ?? t(`workspaceLibrary.${item.kind}`);
@@ -153,7 +193,7 @@ function LibraryMaterialPreview({ item, onClose }: { item: WorkspaceLibraryItem;
   ];
   return createPortal(<div ref={rootRef}>
     <PreviewModal compact title={item.name} subtitle={`${type} · ${item.updatedBy}`} onClose={onClose}
-      views={[{ id: item.id, label: t('workspaceLibrary.preview'), custom: <div className={styles.previewStage}><MaterialPreview item={item} /></div> }]}
+      views={[{ id: item.id, label: t('workspaceLibrary.preview'), custom: <div className={styles.previewStage}><MaterialPreview item={item} context={context} /></div> }]}
       exportTitleFor={() => item.name}
       primaryAction={item.permissions?.download === false ? undefined : { label: t('workspaceLibrary.download'), onClick: () => void downloadLibraryItem(item, t) }}
       sidebar={{ label: t('workspaceLibrary.details'), contentKey: item.id, content: <dl className={styles.previewFacts}>{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> }}
@@ -388,7 +428,7 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
   }
 
   const saveDisabled = busy || generating || (action.kind === 'upload' && (creatingFolder || (!files.length && !url.trim() && !pendingFolders.length))) || (action.kind === 'capture' && (creatingFolder || !taskFiles.length)) || (action.kind === 'rename' && !name.trim()) || (action.kind === 'revision' && (!content.trim() || content.length > WORKSPACE_LIBRARY_REVISION_MAX_CHARS));
-  if (action.kind === 'preview') return <LibraryMaterialPreview item={action.item} onClose={onClose} />;
+  if (action.kind === 'preview') return <LibraryMaterialPreview item={action.item} context={workspaceContext} onClose={onClose} />;
   if (action.kind === 'rename' || action.kind === 'delete') {
     const deleting = action.kind === 'delete';
     return (

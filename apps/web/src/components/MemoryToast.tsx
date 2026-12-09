@@ -7,14 +7,12 @@
 // extracted entries. The component owns its own EventSource so it can
 // be dropped into App.tsx with no other plumbing.
 import { useEffect, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
 import type {
   MemoryChangeEvent,
   MemoryExtractionEvent,
 } from '@open-design/contracts';
 import { useT } from '../i18n';
-import { toastSlideDown } from '../motion';
+import { Toast } from './Toast';
 
 interface ActiveToast {
   key: number;
@@ -62,7 +60,6 @@ export function MemoryToast({
   const [subscribed, setSubscribed] = useState(subscriptionMode !== 'off');
   // We keep the dismiss timer in a ref so a second event mid-flight
   // resets the countdown instead of double-dismissing.
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const subscriptionModeRef = useRef(subscriptionMode);
   const subscriptionCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeExtractionIdsRef = useRef(new Set<string>());
@@ -165,98 +162,21 @@ export function MemoryToast({
     };
   }, [subscribed]);
 
-  useEffect(() => {
-    if (!toast) return;
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setToast(null), VISIBLE_MS);
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, [toast]);
-
-  const label = toast ? t('settings.memoryToastChanged') : '';
-  const detail = toast
-    ? toast.source === 'llm'
-      ? `(${toast.count} · LLM)`
-      : toast.source === 'annotation'
-        ? `(${toast.count} · annotations)`
-        : `(${toast.count})`
-    : '';
-  const clickHint = toast ? t('settings.memoryToastClickHint') : '';
-
-  const pillStyle: CSSProperties = {
-    position: 'fixed',
-    top: 64,
-    right: 20,
-    zIndex: 1000,
-    padding: '8px 14px',
-    borderRadius: 999,
-    background: 'rgba(20, 20, 20, 0.92)',
-    color: '#fff',
-    fontSize: 13,
-    boxShadow: '0 6px 24px rgba(0,0,0,0.18)',
-    display: 'flex',
-    alignItems: 'center',
-    gap: 8,
-    backdropFilter: 'blur(8px)',
-    border: 'none',
-    font: 'inherit',
-    cursor: onOpenMemory ? 'pointer' : 'default',
-    transition: 'transform 0.15s ease, box-shadow 0.15s ease',
-  };
+  if (!toast) return null;
+  const detail = toast.source === 'llm'
+    ? '(' + toast.count + ' · LLM)'
+    : toast.source === 'annotation'
+      ? '(' + toast.count + ' · annotations)'
+      : '(' + toast.count + ')';
 
   return (
-    <AnimatePresence>
-      {toast ? (
-        !onOpenMemory ? (
-          <motion.div
-            key={toast.key}
-            role="status"
-            aria-live="polite"
-            style={pillStyle}
-            variants={toastSlideDown}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-          >
-            <span aria-hidden style={{ fontSize: 14 }}>✦</span>
-            <span>{label}</span>
-            <span style={{ opacity: 0.65 }}>{detail}</span>
-          </motion.div>
-        ) : (
-          <motion.button
-            key={toast.key}
-            type="button"
-            aria-live="polite"
-            aria-label={`${label} ${detail} — ${clickHint}`}
-            title={clickHint}
-            onClick={onOpenMemory}
-            whileHover={{ y: -1, boxShadow: '0 10px 28px rgba(0,0,0,0.24)' }}
-            style={pillStyle}
-            variants={toastSlideDown}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-          >
-            <span aria-hidden style={{ fontSize: 14 }}>✦</span>
-            <span>{label}</span>
-            <span style={{ opacity: 0.65 }}>{detail}</span>
-            <span
-              aria-hidden
-              style={{
-                marginLeft: 4,
-                paddingLeft: 8,
-                borderLeft: '1px solid rgba(255,255,255,0.18)',
-                opacity: 0.85,
-                fontSize: 12,
-                fontWeight: 500,
-              }}
-            >
-              {clickHint} →
-            </span>
-          </motion.button>
-        )
-      ) : null}
-    </AnimatePresence>
+    <Toast
+      key={toast.key}
+      message={t('settings.memoryToastChanged') + ' ' + detail}
+      ttlMs={VISIBLE_MS}
+      actionLabel={onOpenMemory ? t('settings.memoryToastClickHint') : undefined}
+      onAction={onOpenMemory}
+      onDismiss={() => setToast(null)}
+    />
   );
 }

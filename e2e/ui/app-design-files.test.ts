@@ -660,6 +660,61 @@ async function runDesignFilesDeleteFlow(page: Page) {
     .toBe(true);
 }
 
+test('[P1] design files truncates page names, aligns actions and shares folder row hover', async ({ page }, testInfo) => {
+  const projectId = await createProjectViaApi(page, 'Design files layout');
+  const namePrefix = `runners/${'M'.repeat(23)}`;
+  const longName = `${namePrefix}-extended-page-title.html`;
+  await seedProjectFile(page, projectId, 'index.html', '<!doctype html><h1>Index</h1>');
+  await seedProjectFile(page, projectId, longName, '<!doctype html><h1>Long name</h1>');
+  await seedProjectFile(page, projectId, 'runners/styles.css', 'body { margin: 0; }');
+  await seedProjectFile(page, projectId, 'runners/assets/notes.txt', 'Nested folder');
+  await page.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
+  await expectWorkspaceReady(page);
+  await openAllProjectFiles(page);
+
+  const card = designFileRow(page, longName);
+  const name = card.locator('.df-card-name');
+  const menu = page.getByTestId(`design-file-menu-${longName}`);
+  const taskActions = page.getByRole('button', { name: 'Task actions' });
+  await expect(name).toHaveText(`${namePrefix}…`);
+  await expect(name).toHaveAttribute('title', longName);
+  await expect(name).toHaveCSS('text-overflow', 'ellipsis');
+  await card.hover();
+  await expect(menu).toHaveCSS('opacity', '1');
+  await expect(menu.locator('svg')).toHaveAttribute('width', '16');
+  expect(await menu.locator('svg').innerHTML()).toBe(await taskActions.locator('svg').innerHTML());
+  await expect(menu).toHaveCSS('width', '32px');
+  await expect(menu).toHaveCSS('height', '32px');
+  await expect(menu).toHaveCSS('border-radius', '8px');
+  const nameBox = (await name.boundingBox())!;
+  const menuBox = (await menu.boundingBox())!;
+  expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(menuBox.x);
+  expect(nameBox.y + nameBox.height / 2).toBeCloseTo(menuBox.y + menuBox.height / 2);
+  await page.screenshot({ path: testInfo.outputPath('design-files-page-cards.png') });
+
+  await menu.press('Enter');
+  await expect(menu).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByTestId('design-file-menu-popover')).toBeVisible();
+  await menu.press('Escape');
+  await expect(menu).toHaveAttribute('aria-expanded', 'false');
+
+  await page.addStyleTag({ content: '.df-row { transition: none !important; }' });
+  const foldersTab = page.getByTestId('design-files-tab-folders');
+  await foldersTab.click();
+  await page.getByRole('button', { name: /^runners\b/ }).click();
+  await page.getByTestId('design-files-tab-cat:stylesheet').click();
+  const stylesheet = designFileRow(page, 'runners/styles.css');
+  await stylesheet.hover();
+  const stylesheetHover = await stylesheet.evaluate((row) => getComputedStyle(row).backgroundColor);
+  expect(stylesheetHover).not.toBe('rgba(0, 0, 0, 0)');
+
+  await foldersTab.click();
+  const folder = page.locator('.df-dir-row').filter({ hasText: 'assets' });
+  await folder.hover();
+  await expect(folder).toHaveCSS('background-color', stylesheetHover);
+  await page.screenshot({ path: testInfo.outputPath('design-files-folder-hover.png') });
+});
+
 test('[P1] design files page keeps its menu actions and preserves file format on rename', async ({ page }, testInfo) => {
   await routeMockAgents(page);
 

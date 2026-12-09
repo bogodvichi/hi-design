@@ -193,7 +193,7 @@ function artifactPreviewFrame(page: Page) {
   return page.frameLocator(ACTIVE_ARTIFACT_PREVIEW_SELECTOR);
 }
 
-test('[P0] projects empty state create action opens the new project flow', async ({ page }) => {
+test('[P0] projects empty state opens a draft with a stable welcome area', async ({ page }) => {
   await page.route('**/api/skills', async (route) => {
     await route.fulfill({ json: { skills: TAB_SKILLS } });
   });
@@ -215,7 +215,45 @@ test('[P0] projects empty state create action opens the new project flow', async
   await openNewProjectFromEmptyProjects(page);
 
   await expect(page).toHaveURL(/\/new-task\//);
-  await expect(page.getByTestId('home-hero-input')).toBeVisible();
+  const input = page.getByTestId('home-hero-input');
+  const welcome = page.getByTestId('task-draft-welcome');
+  const composer = page.getByTestId('task-draft-view').locator('.home-hero__composer-card');
+  await expect(welcome).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+
+  const initialComposerHeight = await composer.evaluate(element => element.getBoundingClientRect().height);
+  const initialWelcome = await welcome.boundingBox();
+  const restingLayout = await welcome.evaluate(element => {
+    const draft = element.closest('[data-testid="task-draft-view"]')!;
+    const pane = draft.getBoundingClientRect();
+    const header = draft.querySelector('[data-testid="blank-task-header"]')!.getBoundingClientRect();
+    const card = draft.querySelector('.home-hero__composer-card')!.getBoundingClientRect();
+    const welcome = element.getBoundingClientRect();
+    return {
+      paneCenter: pane.x + pane.width / 2,
+      cardCenter: card.x + card.width / 2,
+      welcomeCenter: welcome.x + welcome.width / 2,
+      welcomeMiddle: welcome.y + welcome.height / 2,
+      emptySpaceMiddle: (header.bottom + card.top) / 2,
+    };
+  });
+  expect(restingLayout.welcomeCenter).toBeCloseTo(restingLayout.paneCenter, 1);
+  expect(restingLayout.cardCenter).toBeCloseTo(restingLayout.paneCenter, 1);
+  expect(restingLayout.welcomeMiddle).toBeCloseTo(restingLayout.emptySpaceMiddle, 1);
+
+  await input.fill('Draft instructions for the task. '.repeat(60));
+  await expect.poll(() => composer.evaluate(element => element.getBoundingClientRect().height))
+    .toBeGreaterThan(initialComposerHeight);
+  expect(await welcome.boundingBox()).toEqual(initialWelcome);
+  await expect.poll(() => composer.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    return rect.x + rect.width / 2;
+  })).toBeCloseTo(restingLayout.paneCenter, 1);
+
+  await input.fill('');
+  await expect.poll(() => composer.evaluate(element => element.getBoundingClientRect().height))
+    .toBe(initialComposerHeight);
+  expect(await welcome.boundingBox()).toEqual(initialWelcome);
 });
 
 test('[P0] UI-created Personal project recovers preview and write authority after reload', async ({ page }) => {

@@ -1,10 +1,13 @@
-import { mkdtemp, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import { expect, it } from 'vitest';
-import { beginCompiledArtifact, completeCompiledArtifact, failCompiledArtifact, readCompiledArtifact, resolveCompiledDelivery } from '../../src/artifacts/compiled-artifact.js';
+import {
+  beginCompiledArtifact, completeCompiledArtifact, failCompiledArtifact,
+  readCompiledArtifact, resolveCompiledArtifactStatus, resolveCompiledDelivery,
+} from '../../src/artifacts/compiled-artifact.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
 import { createProjectArchiveStream } from '../../src/projects.js';
 
@@ -43,6 +46,7 @@ it('persists build status/path/version across daemon restarts and makes HTML rev
     expect(ready.status).toBe('ready');
     expect(ready.sourceDigest).toMatch(/^[a-f0-9]{64}$/);
     expect((await createDeveloperToolsService().status('conversation', root)).build?.outputFile).toBe('preview-dist/index.html');
+    expect((await createDeveloperToolsService().status('conversation', root)).build?.status).toBe('ready');
     expect((await resolveCompiledDelivery(root, 'index.html'))?.buffer.toString()).toBe(html);
     expect((await resolveCompiledDelivery(root))?.file).toBe('preview-dist/index.html');
     const { stream } = await createProjectArchiveStream(parent, 'task', '', undefined, { format: 'html-review', entryFile: 'index.html' });
@@ -52,8 +56,13 @@ it('persists build status/path/version across daemon restarts and makes HTML rev
     expect(await archive.file('index.html')!.async('string')).toBe(html);
     await writeFile(path.join(root, 'main.ts'), 'export const sourceVersion = 2');
     expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('stale');
-    await expect(resolveCompiledDelivery(root, 'index.html')).rejects.toThrow('stale');
-    await expect(createProjectArchiveStream(parent, 'task', '', undefined, { format: 'html-review', entryFile: 'index.html' })).rejects.toThrow('stale');
+    expect((await createDeveloperToolsService().status('conversation', root)).build?.status).toBe('stale');
+    // The previous output stays shareable; staleness only offers a recompilation.
+    expect((await resolveCompiledDelivery(root, 'index.html'))?.buffer.toString()).toBe(html);
+    const { stream: staleStream } = await createProjectArchiveStream(parent, 'task', '', undefined, { format: 'html-review', entryFile: 'index.html' });
+    const staleChunks: Buffer[] = []; for await (const chunk of new Readable().wrap(staleStream)) staleChunks.push(Buffer.from(chunk));
+    const staleArchive = await JSZip.loadAsync(Buffer.concat(staleChunks));
+    expect(await staleArchive.file('index.html')!.async('string')).toBe(html);
     const retry = await beginCompiledArtifact(root, 'conversation');
     await expect(completeCompiledArtifact(root, 'conversation', build.id, 'preview-dist/index.html')).rejects.toThrow('no longer current');
     await failCompiledArtifact(root, 'conversation', retry.id, 'Compiler reported an error');
@@ -111,5 +120,51 @@ it('invalidates delivery when an explicitly recorded hidden export config change
     expect((await readCompiledArtifact(root, 'c'))?.status).toBe('ready');
     await writeFile(path.join(root, '.export-config'), 'two');
     await expect(resolveCompiledDelivery(root, 'export.html')).rejects.toThrow('stale');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('derives compiled status from whitelisted output directories and source freshness', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-inventory-'));
+  const past = 1_700_000_000_000, built = 1_700_000_100_000, edited = 1_700_000_200_000;
+  try {
+    expect(await resolveCompiledArtifactStatus(root, 'conversation')).toBeNull();
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(root, 'main.ts'), 'export const version = 1');
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    const output = path.join(root, 'preview-dist/index.html');
+    await writeFile(output, '<!doctype html><title>Compiled</title>');
+    await utimes(path.join(root, 'index.html'), new Date(past), new Date(past));
+    await utimes(path.join(root, 'main.ts'), new Date(past), new Date(past));
+    await utimes(output, new Date(built), new Date(built));
+    expect(await resolveCompiledArtifactStatus(root, 'conversation'))
+      .toMatchObject({ status: 'ready', outputFile: 'preview-dist/index.html', completedAt: built });
+    await utimes(path.join(root, 'main.ts'), new Date(edited), new Date(edited));
+    expect(await resolveCompiledArtifactStatus(root, 'conversation'))
+      .toMatchObject({ status: 'stale', outputFile: 'preview-dist/index.html' });
+    await rm(path.join(root, 'preview-dist'), { recursive: true });
+    expect(await resolveCompiledArtifactStatus(root, 'conversation')).toBeNull();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('delivers a whitelisted output without a receipt and keeps it shareable once sources change', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-dynamic-delivery-'));
+  const past = 1_700_000_000_000, built = 1_700_000_100_000, edited = 1_700_000_200_000;
+  try {
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({ dependencies: { vue: '3.5.0' } }));
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(root, 'main.ts'), 'export const version = 1');
+    await mkdir(path.join(root, 'dist'), { recursive: true });
+    const html = '<!doctype html><title>Compiled elsewhere</title>';
+    await writeFile(path.join(root, 'dist/index.html'), html);
+    for (const file of ['package.json', 'index.html', 'main.ts']) await utimes(path.join(root, file), new Date(past), new Date(past));
+    await utimes(path.join(root, 'dist/index.html'), new Date(built), new Date(built));
+    const delivery = await resolveCompiledDelivery(root, 'index.html');
+    expect(delivery?.file).toBe('dist/index.html');
+    expect(delivery?.buffer.toString()).toBe(html);
+    expect(delivery?.build.status).toBe('ready');
+    await utimes(path.join(root, 'main.ts'), new Date(edited), new Date(edited));
+    const stale = await resolveCompiledDelivery(root, 'index.html');
+    expect(stale?.file).toBe('dist/index.html');
+    expect(stale?.buffer.toString()).toBe(html);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

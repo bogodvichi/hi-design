@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -43,6 +43,114 @@ it('starts the first preview from the task Vite recipe and reuses a concurrent l
   } finally {
     await service.shutdown();
     await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('runs a Git-backed preview from the repository runtime checkout without populating the task directory', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'git-runtime-preview-task-'));
+  const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-runtime-preview-checkout-'));
+  const service = createDeveloperToolsService();
+  const config = { command: 'node', cwd: 'app', args: ['node_modules/vite/bin/vite.js',
+    '--host', '127.0.0.1', '--port', '{port}', '--strictPort'], path: '/' };
+  try {
+    await writeFile(path.join(root, 'preview.config.json'), JSON.stringify(config));
+    await mkdir(path.join(runtimeRoot, 'app'));
+    const missing = await service.preparePreview('c', root, runtimeRoot);
+    expect(missing.status.preview.error).toMatch(/Vite.*not installed/i);
+    const bin = path.join(runtimeRoot, 'app', 'node_modules', 'vite', 'bin');
+    await mkdir(bin, { recursive: true });
+    await writeFile(path.join(bin, 'vite.js'), `require('node:http').createServer((_req, res) => {
+      res.setHeader('Content-Type', 'text/html');
+      res.end('<html><body>runtime checkout preview</body></html>');
+    }).listen(Number(process.argv[process.argv.indexOf('--port') + 1]), '127.0.0.1');`);
+    const started = await service.preparePreview('c', root, runtimeRoot);
+    expect(started.status.preview.state).toBe('running');
+    expect(await fetch(started.status.preview.url!).then(response => response.text()))
+      .toContain('runtime checkout preview');
+    expect(await readdir(root)).toEqual(['preview.config.json']);
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    await rm(runtimeRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('registers a build whose source entry exists only in the repository runtime checkout', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'git-runtime-build-task-'));
+  const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-runtime-build-checkout-'));
+  const service = createDeveloperToolsService();
+  const recipe = { cwd: '.', buildCommand: 'node build.mjs', verifyCommand: 'node verify.mjs' };
+  try {
+    await mkdir(path.join(root, 'preview-dist'));
+    await writeFile(path.join(root, 'preview-dist', 'task-only.txt'), 'keep');
+    await mkdir(path.join(runtimeRoot, 'preview-dist', 'assets'), { recursive: true });
+    await mkdir(path.join(runtimeRoot, 'dist'), { recursive: true });
+    await mkdir(path.join(runtimeRoot, 'output'));
+    await mkdir(path.join(runtimeRoot, 'src'));
+    await writeFile(path.join(runtimeRoot, 'preview-dist', 'index.html'),
+      '<html><style>body{color:black}</style><button onclick="this.textContent=1">0</button></html>');
+    await writeFile(path.join(runtimeRoot, 'preview-dist', 'assets', 'app.js'), 'console.log("app")');
+    await writeFile(path.join(runtimeRoot, 'dist', 'report.json'), '{"ok":true}');
+    await writeFile(path.join(runtimeRoot, 'output', 'summary.txt'), 'build finished');
+    await writeFile(path.join(runtimeRoot, 'src', 'main.js'), 'console.log("source")');
+    await writeFile(path.join(runtimeRoot, 'index.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'index.html',
+    }, runtimeRoot)).build!.id;
+    const build = (await service.completeBuild(
+      'build', root, 'preview-dist/index.html', buildId, 'index.html', recipe, runtimeRoot,
+    )).build!;
+    expect(build.status).toBe('ready');
+    expect(build.sourceFile).toBe('index.html');
+    expect(await readFile(path.join(root, 'preview-dist', 'index.html'), 'utf8')).toContain('button');
+    expect(await readFile(path.join(root, 'preview-dist', 'assets', 'app.js'), 'utf8')).toContain('app');
+    expect(await readFile(path.join(root, 'dist', 'report.json'), 'utf8')).toBe('{"ok":true}');
+    expect(await readFile(path.join(root, 'output', 'summary.txt'), 'utf8')).toBe('build finished');
+    expect(await readFile(path.join(root, 'preview-dist', 'task-only.txt'), 'utf8')).toBe('keep');
+    expect(await readdir(root)).not.toContain('src');
+    expect(await service.status('build', root, runtimeRoot)).toMatchObject({
+      build: { status: 'ready', sourceFile: 'index.html' },
+    });
+    await expect(service.completeBuild(
+      'build', root, path.join(runtimeRoot, 'index.html'), buildId, 'index.html', recipe, runtimeRoot,
+    )).rejects.toThrow('task-relative');
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+    await rm(runtimeRoot, { recursive: true, force: true });
+  }
+});
+
+it('releases a runtime runner only after its managed preview stops and its build finishes', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'git-runtime-release-task-'));
+  const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-runtime-release-runner-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(runtimeRoot, 'server.cjs'), `
+      require('node:http').createServer((_req, res) => res.end('ok'))
+        .listen(Number(process.argv[2]), '127.0.0.1');
+    `);
+    const started = await service.start('preview', root, {
+      command: 'node', args: ['server.cjs', '{port}'],
+    }, runtimeRoot);
+    expect(started.preview.state).toBe('running');
+
+    await service.releaseRuntimeRoot(runtimeRoot);
+    expect((await service.status('preview', root, runtimeRoot)).preview.state).toBe('stopped');
+
+    await writeFile(path.join(runtimeRoot, 'index.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'index.html',
+    }, runtimeRoot)).build!.id;
+    expect((await service.status('build', root, runtimeRoot)).build?.status).toBe('building');
+    await expect(service.releaseRuntimeRoot(runtimeRoot)).rejects.toThrow('build is running');
+
+    await service.failBuild('build', root, buildId, 'stopped for test');
+    await expect(service.releaseRuntimeRoot(runtimeRoot)).resolves.toBeUndefined();
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    await rm(runtimeRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 
@@ -175,7 +283,8 @@ describe('managed development tools', () => {
       await expect(developmentRunIsReady(completion)).resolves.toBe(true);
       await writeFile(path.join(root, 'index.html'), '<script type="module" src="/src/changed.ts"></script>');
       await expect(developmentRunIsReady(completion)).resolves.toBe(false);
-      expect((await service.status('other', root)).build).toBeNull();
+      expect((await service.status('other', root)).build)
+        .toMatchObject({ status: 'stale', outputFile: file });
     } finally { await service.shutdown(); await rm(root, { recursive: true, force: true }); }
   });
 });
@@ -200,6 +309,11 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   ]) {
     expect(instructions).toContain('sandbox="allow-scripts allow-downloads"');
   }
+  const recompile = developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' });
+  expect(recompile).toContain('重新编译');
+  expect(recompile).toContain('覆盖');
+  expect(recompile).toContain('编译所需文件由守护进程自动同步到任务专属运行目录');
+  expect(recompile).not.toContain('use-build');
   expect(build).toContain('页面已初始化');
   expect(build).toContain('run-logged --json --');
   expect(build).toContain('2>&1');
@@ -229,9 +343,37 @@ it.each(['win32', 'linux'] as const)('uses injected CLI paths on %s for preview 
     expect(prompt).toContain(`${prefix} --task "task" --conversation "conversation"`);
     expect(prompt).toContain('--workspace-type "team"');
     expect(prompt).not.toContain('od dev-tools');
-    expect(prompt).toContain('稀疏');
+    expect(prompt).not.toContain('稀疏 Git 工作树');
+    expect(prompt).not.toContain('只读参考检出');
     expect(prompt).toContain(`${prefix} install-pnpm`);
   }
+});
+
+it('routes Git-backed development commands through the task runtime runner', () => {
+  const input = { taskId: 'task', conversationId: 'conversation', cwd: 'task-root',
+    runtimeRoot: 'cache/git-context-cache/repo/branch', daemonUrl: 'http://127.0.0.1:1234' };
+  for (const action of ['prompt-preview', 'prompt-build'] as const) {
+    const prompt = developerToolsPrompt({ ...input, action });
+    expect(prompt).toContain('任务专属运行目录');
+    expect(prompt).toContain('git-context-cache 中对应仓库分支的 runners/<branchHash>/<projectId>');
+    expect(prompt).toContain(JSON.stringify(input.runtimeRoot));
+    expect(prompt).toContain('严禁在任务目录运行依赖安装、编译、构建、预览或开发服务器命令');
+    expect(prompt).toContain('严禁在任务目录中 fetch、clone、checkout、merge 或 pull 仓库代码');
+    expect(prompt).toContain('编译产出物白名单目录（.output、build、dist、output、preview-dist）');
+    expect(prompt).toContain('按原相对路径同步到任务目录');
+    expect(prompt).toContain('不得把编译结果只留在运行目录');
+    expect(prompt).toContain('同一仓库分支需要多个服务时');
+    expect(prompt).toContain('自动同步到');
+    expect(prompt).toContain('包括未提交改动');
+    expect(prompt).toContain('已跟踪文件的删除也会同步');
+    expect(prompt).toContain('不要手动复制任务文件到运行目录');
+    expect(prompt).toContain('只读参考检出仅用于查看仓库结构');
+  }
+  const preview = developerToolsPrompt({ ...input, action: 'prompt-preview' });
+  expect(preview).toContain('相对于运行目录');
+  const build = developerToolsPrompt({ ...input, action: 'prompt-build' });
+  expect(build).toContain('任务目录只接收编译产出物');
+  expect(build).toContain('--source-file 是任务专属运行目录内的源码入口相对路径');
 });
 
 it('preserves the dependency download failure without echoing registry credentials', () => {

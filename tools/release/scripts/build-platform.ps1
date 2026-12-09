@@ -45,6 +45,9 @@ $ProductName = [string]$env:OD_PRODUCT_NAME
 if ([string]::IsNullOrWhiteSpace($ProductName)) {
   $ProductName = "Hi Design Team"
 }
+if ($ReleaseChannel -eq "beta") {
+  $ProductName = "$ProductName Beta"
+}
 $PayloadExecutablePath = "payload/$ProductName.exe"
 
 function Format-Duration([int64]$Milliseconds) {

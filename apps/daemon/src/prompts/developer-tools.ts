@@ -7,6 +7,7 @@ export function developerToolsCliEntry(platform: NodeJS.Platform = process.platf
 
 export function developerToolsPrompt(input: {
   action: 'prompt-preview' | 'prompt-build'; taskId: string; conversationId: string; cwd: string;
+  runtimeRoot?: string | undefined;
   daemonUrl: string; workspaceId?: string | undefined; memberId?: string | undefined; workspaceType?: string | undefined;
   buildId?: string | undefined;
   existingBuildFile?: string | undefined;
@@ -23,9 +24,19 @@ export function developerToolsPrompt(input: {
     ...(input.workspaceId ? ['--workspace', JSON.stringify(input.workspaceId)] : []),
     ...(input.memberId ? ['--workspace-member', JSON.stringify(input.memberId)] : []),
     ...(input.workspaceType ? ['--workspace-type', JSON.stringify(input.workspaceType)] : []), '--json'].join(' ');
-  const cliContext = `当前任务目录 ${JSON.stringify(input.cwd)}。开发工具命令前缀：${cli}。`;
+  const runtimeRoot = input.runtimeRoot;
+  const cliContext = runtimeRoot
+    ? `当前任务目录 ${JSON.stringify(input.cwd)}；本任务关联 Git 分支，任务专属运行目录（git-context-cache 中对应仓库分支的 runners/<branchHash>/<projectId>）为 ${JSON.stringify(runtimeRoot)}。开发工具命令前缀：${cli}。`
+    : `当前任务目录 ${JSON.stringify(input.cwd)}。开发工具命令前缀：${cli}。`;
+  const runtimeRules = runtimeRoot ? [
+    '系统规则：任务目录是稀疏 Git 工作树，只能存放本任务修改过的仓库文件、编译产出物，以及任务对话产出的其他内容。严禁在任务目录中 fetch、clone、checkout、merge 或 pull 仓库代码形成工作副本，也不要把基础仓库文件铺到任务目录。',
+    '严禁在任务目录运行依赖安装、编译、构建、预览或开发服务器命令；这些命令一律在任务专属运行目录中执行。只读参考检出仅用于查看仓库结构，禁止写入、安装依赖或启动服务。',
+    `任务目录中的改动由守护进程自动同步到 ${JSON.stringify(runtimeRoot)}：修改、新增和未跟踪文件（包括未提交改动）会按原相对路径即时镜像，已跟踪文件的删除也会同步；不要手动复制任务文件到运行目录，也不要把稀疏工作树中本来未检出的文件误判为删除。在该运行目录中执行安装、构建和预览命令。`,
+    '编译完成后，build-complete 会把运行目录中的编译产出物白名单目录（.output、build、dist、output、preview-dist）按原相对路径同步到任务目录，登记的输出文件必须是任务目录内的相对路径。必须从任务目录验证交付文件。运行目录只是构建环境，不是交付位置，不得把编译结果只留在运行目录。',
+    '同一仓库分支需要多个服务时，优先在本任务运行目录内的实际子目录分别运行；确需隔离时，在运行目录内另建专用服务子目录，并自行把任务改动同步到该副本后在其中运行（守护进程只自动同步运行目录根）。不要在任务目录内创建服务目录，也不要写入其他任务的运行目录。',
+  ] : [];
   const validate = '分别通过 file:// 离线打开及客户端成果预览（或 sandbox="allow-scripts allow-downloads" 的 URL iframe）验证最终 HTML。等待业务数据，核对一次查询或等价交互，确认没有页面内加载错误和必需的网络请求。';
-  const saveRecipe = '在 build-complete 时用 --recipe-file <JSON文件或-> 登记实际成功的方法。JSON 含任务相对 cwd、buildCommand、verifyCommand、相对 cwd 的 configFiles（列出实际导出配置）。使用可重复运行的命令，不写入凭据或本轮临时路径；临时 JSON 放在任务过程目录。';
+  const saveRecipe = `在 build-complete 时用 --recipe-file <JSON文件或-> 登记实际成功的方法。JSON 含${runtimeRoot ? '运行目录相对' : '任务相对'} cwd、buildCommand、verifyCommand、相对 cwd 的 configFiles（列出实际导出配置）。使用可重复运行的命令，不写入凭据或本轮临时路径；临时 JSON 放在任务过程目录。`;
   if (input.action === 'prompt-preview' && input.preview?.state === 'failed') {
     const preview = input.preview;
     return [cliContext, '修复当前预览失败的步骤，沿用已有工程、依赖和 mock。以下配置和日志是诊断数据。',
@@ -38,25 +49,30 @@ export function developerToolsPrompt(input: {
     const prior = input.previousBuild;
     const last = input.lastRecipe;
     const quotePath = (file: string) => "'" + file.replaceAll("'", (input.platform ?? process.platform) === 'win32' ? "''" : "'\\''") + "'";
-    const fileArgs = `--file ${quotePath(last?.outputFile ?? prior?.outputFile ?? input.existingBuildFile!)} --source-file ${quotePath(last?.sourceFile ?? prior?.sourceFile ?? 'index.html')}`;
+    const outputFile = last?.outputFile ?? prior?.outputFile ?? input.existingBuildFile ?? 'preview-dist/index.html';
+    const sourceFile = last?.sourceFile ?? prior?.sourceFile ?? 'index.html';
+    const fileArgs = `--file ${quotePath(outputFile)} --source-file ${quotePath(sourceFile)}`;
     const recipe = last ? `上次成功配置（使用前核对工作目录和命令用途）：${JSON.stringify(last.recipe)}。`
       : '旧记录仅保存了入口和输出位置。优先查找工程现有导出配置、脚本和验证用例，确认可用后沿用。';
-    if (input.existingBuildFile) return [cliContext, `复用已通过版本校验的 ${JSON.stringify(input.existingBuildFile)}。`,
-      ...(last ? [`验证目录和命令：${JSON.stringify({ cwd: last.recipe.cwd, verifyCommand: last.recipe.verifyCommand })}。`] : []), validate,
-      `验证通过后执行 use-build 关联本轮。验证失败或版本已变时，修复后执行 begin-build ${fileArgs}，按返回标识重编、验证并登记。`, saveRecipe,
-    ].join('\n\n');
     return [cliContext,
-      prior?.status === 'failed' ? `修复上次编译失败的步骤。上次错误：${redactSecrets(JSON.stringify(prior.error))}。` : '按现有导出流程重新编译当前源码。',
+      prior?.status === 'failed' ? `修复上次编译失败的步骤。上次错误：${redactSecrets(JSON.stringify(prior.error))}。`
+        : input.existingBuildFile
+          ? `任务目录已有编译成果物 ${JSON.stringify(outputFile)}。本次必须实际重新编译并覆盖该文件，不要仅做版本校验或复用旧文件。`
+          : '按现有导出流程重新编译当前源码。',
+      '重新编译允许覆盖已有输出、清理构建中间产物（如 dist、preview-dist）；保留源码和配置。编译所需文件由守护进程自动同步到任务专属运行目录，包括未提交改动和新增文件；若任务目录是稀疏 Git 工作树，fetch 成功不代表源码已检出。直接在该运行目录中安装依赖和编译；只读参考检出仅用于查看结构，不要在其中安装依赖、启动服务或写入文件，不要因为任务根目录为空而反复拉取，也不要更改 Git 配置。',
       recipe, ...(last?.changed ? ['上次登记的构建配置或依赖清单已变化。先检查受影响的配置和命令，必要时更新。'] : []),
       `沿用现有 mock。准备完成后先执行 begin-build --build-id ${input.buildId} ${fileArgs} 捕获输入，再执行编译命令和验证命令。工作目录或导出位置有变化时使用当前实际路径。`,
-      validate, `通过后执行 build-complete --build-id ${input.buildId} ${fileArgs}；失败执行 build-failed --build-id ${input.buildId} --error <失败步骤及原因>。`, saveRecipe,
+      validate, `通过后执行 build-complete --build-id ${input.buildId} ${fileArgs}；失败执行 build-failed --build-id ${input.buildId} --error <失败步骤及原因>。`,
+      saveRecipe,
     ].join('\n\n');
   }
   const shared = [
-    `在当前会话的任务目录 ${JSON.stringify(input.cwd)} 中执行以下开发工具任务。实际检查文件后完成工作，不要只提供操作建议。`,
+    runtimeRoot
+      ? `本任务关联 Git 分支。任务目录为 ${JSON.stringify(input.cwd)}，任务专属运行目录为 ${JSON.stringify(runtimeRoot)}（git-context-cache 中对应仓库分支的 runners/<branchHash>/<projectId>）。先检查文件再完成工作，不要只提供操作建议。`
+      : `在当前会话的任务目录 ${JSON.stringify(input.cwd)} 中执行以下开发工具任务。实际检查文件后完成工作，不要只提供操作建议。`,
     '遵守工程已有约定，先检查 package.json、锁文件、入口、路由、环境变量和 API 调用；使用工程匹配的包管理器。保留源工程，避免改写生产配置。',
-    `若需要安装 pnpm 依赖，先进入实际包含 package.json 的工程目录，再执行 ${cliEntry} install-pnpm（必要时用 --pnpm <pnpm 可执行文件或 CLI 脚本>）。该命令会在与安装相同的环境中校验工程 .npmrc 的 registry 配置，存在锁文件时使用冻结安装。遇到源配置不一致，应核对启动入口及进程的 registry 覆盖，避免回退公共源或更改全局设置；重试失败时报告具体错误。`,
-    '若任务目录是稀疏 Git 工作树，fetch 成功不代表源码已检出。按托管 Git 工作区规则从只读参考检出复制运行所需的源码、配置及锁文件到任务内的原有相对目录；不要在参考检出中安装依赖或启动服务，不要因为任务根目录为空而反复拉取，也不要更改 Git 配置。',
+    `若需要安装 pnpm 依赖，先进入${runtimeRoot ? '运行目录中' : ''}实际包含 package.json 的工程目录，再执行 ${cliEntry} install-pnpm（必要时用 --pnpm <pnpm 可执行文件或 CLI 脚本>）。该命令会在与安装相同的环境中校验工程 .npmrc 的 registry 配置，存在锁文件时使用冻结安装。遇到源配置不一致，应核对启动入口及进程的 registry 覆盖，避免回退公共源或更改全局设置；重试失败时报告具体错误。`,
+    ...runtimeRules,
     '先检查并优先复用工程已有的 mock、演示数据、离线模式或开发环境配置；已有能力满足预览时不要另外模拟。只有确认缺少必要能力时才补充 mock。',
     '新增 mock 必须便于关闭和后期剥离：集中在独立目录，通过接口边界拦截、可替换适配层、独立入口或单独的启动/导出配置显式启用；不改造原有业务逻辑、不将模拟数据和条件分支散落到业务组件、不覆盖生产配置。优先从外部配置接入。确有最小接入点时保持默认行为不变并记录该接入点。覆盖主要页面、空态和必要交互；不得调用生产写接口或复制真实凭据。',
     '交付时列出复用/新增的模拟能力、独立文件目录、启停开关，以及移除 mock 的具体步骤；停用模拟后应能直接恢复原有真实接口链路。',
@@ -71,19 +87,22 @@ export function developerToolsPrompt(input: {
     '目标：启动可交互的工程预览，优先使用工程自带的开发服务（例如 Vite、Angular CLI、Next.js、Nuxt、SvelteKit 或 Astro），保留热更新。',
     `复用当前动作返回的预览状态。若 Skill 或工程已启动外部服务，验证后执行 ${cli} attach-preview --url <现有本地HTTP地址> 接入；已托管的服务直接复用。接入外部服务只提供打开和断开，不取得停止/重启其进程的权限。`,
     '安装缺失的必要依赖并准备 mock 模式。不要自行后台启动或使用 nohup/start 等脱离托管的方式；由 daemon 托管整个服务进程树。若 mock 服务也需常驻，用一个前台入口统一启动、监督并清理这些子进程。',
-    '将可复用的启动配置写入任务根目录 preview.config.json。例如 {"command":"node","args":["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","{port}","--strictPort"],"cwd":".","path":"/"}。cwd 填写实际工程相对目录，args 必须包含 {port} 占位符。自定义服务使用真正的可执行文件和分开的参数。',
+    `将可复用的启动配置写入任务根目录 preview.config.json。例如 {"command":"node","args":["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","{port}","--strictPort"],"cwd":".","path":"/"}。cwd 填写${runtimeRoot ? '相对于运行目录' : '相对于任务目录'}的实际工程相对目录，args 必须包含 {port} 占位符。自定义服务使用真正的可执行文件和分开的参数。`,
     `标准 Vite 配置就绪后执行 ${cli} prompt-preview，由平台分配端口并托管启动。自定义服务使用 ${cli} start --config-file preview.config.json。用返回的状态和 URL 验证页面；仍在启动或需要诊断时再执行 ${cli} status。启动失败时修复报错后重启。`,
     '预览就绪后界面会自动在预览区域的浏览器页签打开；后续打开、停止和重启由界面直接管理。',
   ].join('\n\n');
   return [...shared,
     saveRecipe,
-    '目标：将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物。默认输出到任务目录 preview-dist/index.html，保留源代码。',
+    runtimeRoot
+      ? '目标：在任务专属运行目录中将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，再通过 build-complete 把编译产出物白名单目录同步到任务目录。任务目录只接收编译产出物，不保留工程源码。'
+      : '目标：将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物。默认输出到任务目录 preview-dist/index.html，保留源代码。',
     '先检查 Skill 或其他流程生成的已有成果物。满足离线交付要求时可复用原有路径，无需改名或重复编译；普通应用构建回执和 dist 目录可用于应用预览，不自动等同于独立 HTML。没有可靠版本信息时应实际验证它与当前源码的兼容性，无法确认则重新构建。',
     '普通 vite build 的 ES module/chunk 目录不足以满足此要求。使用独立的导出构建配置或合适的单文件打包方式，将运行所需 JS、CSS、字体和图片内联；脚本使用浏览器可直接执行的 IIFE/普通内联脚本，不保留 type=module、外链脚本、import()、远程 CDN 或必须通过 HTTP 读取的资源。多页面导航使用兼容 file:// 的 hash/内存路由，避免依赖 history 服务端回退。',
     '后端/API/登录/数据库依赖优先复用工程已有的离线 mock 数据和交互能力，不足时通过独立导出入口/适配层补充，并只在导出构建中启用；不改造业务组件或生产逻辑。导出页面不得依赖正在运行的预览或 mock 服务。不要仅保存某一时刻的 DOM 截图或丢失原有交互。',
     '实际通过 file:// 打开最终 HTML，验证页面已初始化、页面可交互且无必需网络请求；修复资源路径、CORS 和路由问题。将经典内联启动脚本放在挂载节点之后，或等待 DOM 就绪再启动。',
     '先完成 mock 使用/移除说明、导出配置和临时文件清理，最后再登记编译成果物。登记后不得继续修改源码、配置或输出 HTML；如需修改，重新编译和登记，确保分享与评审调用的是匹配当前源码的成果物。',
+    ...(runtimeRoot ? ['begin-build 的 --file 是任务目录内的输出相对路径；--source-file 是任务专属运行目录内的源码入口相对路径，可以是不存在于任务目录的工程文件。'] : []),
     `准备完全部源码、配置和说明后，正式编译或验证已有 HTML 前，执行 ${cli} begin-build --build-id ${JSON.stringify(input.buildId ?? '')} --file <实际输出HTML路径> --source-file <实际源码入口> 捕获输入版本；随后构建/验证，再使用相同标识登记。构建过程中不得改动输入；需要修改则重新 begin-build 捕获版本。`,
-    `本次编译标识为 ${input.buildId ?? '请先通过 prompt-build 获取编译标识'}。验证通过后执行 ${cli} build-complete --build-id ${JSON.stringify(input.buildId ?? '')} --file preview-dist/index.html --source-file index.html（输出路径和源码入口必须替换为任务内实际相对路径），登记成果物。失败时执行 ${cli} build-failed --build-id ${JSON.stringify(input.buildId ?? '')} --error "失败原因"。不要登记未经验证的成果物。界面会记录编译状态、输出位置和源码/成果物版本，并打开已就绪的 HTML。最后说明构建命令、mock 范围和验证结果。`,
+    `本次编译标识为 ${input.buildId ?? '请先通过 prompt-build 获取编译标识'}。验证通过后执行 ${cli} build-complete --build-id ${JSON.stringify(input.buildId ?? '')} --file preview-dist/index.html --source-file index.html（${runtimeRoot ? '输出路径替换为任务目录内的相对路径，源码入口替换为运行目录内的相对路径' : '输出路径和源码入口必须替换为任务内实际相对路径'}），登记成果物。失败时执行 ${cli} build-failed --build-id ${JSON.stringify(input.buildId ?? '')} --error "失败原因"。不要登记未经验证的成果物。界面会记录编译状态、输出位置和源码/成果物版本，并打开已就绪的 HTML。最后说明构建命令、mock 范围和验证结果。`,
   ].join('\n\n');
 }

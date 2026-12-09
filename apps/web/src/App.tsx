@@ -211,6 +211,7 @@ import {
   patchProject,
   resolvedWorkspaceContextForWrite,
   moveWorkspaceProject,
+  WorkspaceProjectMoveError,
   workspaceProjectMoveErrorCode,
 } from './state/projects';
 import { useModalWindowDragGuard } from './hooks/useModalWindowDragGuard';
@@ -3558,9 +3559,21 @@ function AppInner() {
       ) {
         throw new Error('Workspace context is required to copy a project into its current folder');
       }
+      const sameWorkspaceTeamCopy = targetWorkspaceId !== undefined
+        && sourceWorkspaceContext?.workspaceId === targetWorkspaceId;
+      const sameWorkspacePersonalCopy = targetWorkspaceId === undefined
+        && targetFolderId !== undefined
+        && sourceWorkspaceContext !== null;
       const result = await duplicateProject(
         sourceProjectId,
-        name ? { name } : {},
+        {
+          ...(name ? { name } : {}),
+          ...(sameWorkspaceTeamCopy
+            ? { visibility: 'team' as const, targetFolderId }
+            : sameWorkspacePersonalCopy
+              ? { visibility: 'personal' as const, targetFolderId }
+              : {}),
+        },
         sourceWorkspaceContext,
       );
       const retainedProject = targetWorkspaceId && sourceWorkspaceContext
@@ -3571,7 +3584,11 @@ function AppInner() {
           workspaceVisibility: 'personal' as const,
         }
         : result.project;
-      if (targetWorkspaceId !== undefined && sourceWorkspaceContext) {
+      if (
+        targetWorkspaceId !== undefined
+        && sourceWorkspaceContext
+        && targetWorkspaceId !== sourceWorkspaceContext.workspaceId
+      ) {
         try {
           await moveWorkspaceProject({
             projectId: result.project.id,
@@ -3586,28 +3603,6 @@ function AppInner() {
             setProjects((curr) => [
               retainedProject,
               ...curr.filter((p) => p.id !== retainedProject.id),
-            ]);
-            window.dispatchEvent(new CustomEvent('personal:folders-updated'));
-          } else {
-            await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
-          }
-          throw error;
-        }
-      } else if (targetFolderId !== undefined && sourceWorkspaceContext) {
-        try {
-          await moveWorkspaceProject({
-            projectId: result.project.id,
-            visibility: 'personal',
-            workspaceContext: sourceWorkspaceContext,
-            targetWorkspaceId: sourceWorkspaceContext.workspaceId,
-            targetFolderId,
-          });
-        } catch (error) {
-          if (workspaceProjectMoveErrorCode(error) === 'UPSTREAM_UNAVAILABLE') {
-            rememberLocalProject(result.project.id);
-            setProjects((curr) => [
-              result.project,
-              ...curr.filter((p) => p.id !== result.project.id),
             ]);
             window.dispatchEvent(new CustomEvent('personal:folders-updated'));
           } else {
@@ -3667,9 +3662,21 @@ function AppInner() {
       ) {
         throw new Error('Workspace context is required to copy a project into a folder');
       }
+      const sameWorkspaceTeamCopy = targetWorkspaceId !== undefined
+        && sourceWorkspaceContext?.workspaceId === targetWorkspaceId;
+      const sameWorkspacePersonalCopy = targetWorkspaceId === undefined
+        && targetFolderId !== undefined
+        && sourceWorkspaceContext !== null;
       const result = await duplicateProject(
         sourceProjectId,
-        name ? { name } : {},
+        {
+          ...(name ? { name } : {}),
+          ...(sameWorkspaceTeamCopy
+            ? { visibility: 'team' as const, targetFolderId }
+            : sameWorkspacePersonalCopy
+              ? { visibility: 'personal' as const, targetFolderId }
+              : {}),
+        },
         sourceWorkspaceContext,
       );
       const retainedProject = targetWorkspaceId && sourceWorkspaceContext
@@ -3680,7 +3687,11 @@ function AppInner() {
           workspaceVisibility: 'personal' as const,
         }
         : result.project;
-      if (targetWorkspaceId !== undefined && sourceWorkspaceContext) {
+      if (
+        targetWorkspaceId !== undefined
+        && sourceWorkspaceContext
+        && targetWorkspaceId !== sourceWorkspaceContext.workspaceId
+      ) {
         try {
           await moveWorkspaceProject({
             projectId: result.project.id,
@@ -3702,34 +3713,16 @@ function AppInner() {
           }
           throw error;
         }
-      } else if (targetFolderId !== undefined && sourceWorkspaceContext) {
-        try {
-          await moveWorkspaceProject({
-            projectId: result.project.id,
-            visibility: 'personal',
-            workspaceContext: sourceWorkspaceContext,
-            targetWorkspaceId: sourceWorkspaceContext.workspaceId,
-            targetFolderId,
-          });
-        } catch (error) {
-          if (workspaceProjectMoveErrorCode(error) === 'UPSTREAM_UNAVAILABLE') {
-            rememberLocalProject(result.project.id);
-            setProjects((curr) => [
-              result.project,
-              ...curr.filter((p) => p.id !== result.project.id),
-            ]);
-            window.dispatchEvent(new CustomEvent('personal:folders-updated'));
-          } else {
-            await deleteProjectApi(result.project.id, sourceWorkspaceContext).catch(() => {});
-          }
-          throw error;
-        }
       }
       rememberLocalProject(result.project.id);
       setProjects((curr) => [
         retainedProject,
         ...curr.filter((p) => p.id !== retainedProject.id),
       ]);
+      if (sameWorkspaceTeamCopy && result.project.workspaceVisibility !== 'team') {
+        window.dispatchEvent(new CustomEvent('personal:folders-updated'));
+        throw new WorkspaceProjectMoveError('Team synchronization is temporarily unavailable', 'UPSTREAM_UNAVAILABLE');
+      }
       if (targetWorkspaceId !== undefined) {
         notifyTeamProjectsChanged({ kind: 'catalog', projectId: result.project.id });
         window.dispatchEvent(
