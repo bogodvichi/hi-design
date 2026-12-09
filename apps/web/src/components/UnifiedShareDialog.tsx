@@ -26,7 +26,13 @@ import styles from './UnifiedShareDialog.module.css';
 
 type ShareTab = 'community' | 'file' | 'link';
 
-export type ShareVueCompileState = 'checking' | 'uncompiled' | 'building' | 'ready' | 'stale';
+export type ShareVueCompileState =
+  | 'checking'
+  | 'uncompiled'
+  | 'building'
+  | 'ready'
+  | 'stale'
+  | 'failed';
 
 interface CommunityPublishResult {
   pluginId: string;
@@ -136,10 +142,11 @@ export function UnifiedShareDialog({
   // no longer current. Only a missing output blocks sharing.
   const vueCompileBlocked = vueCompileRequired && (vueCompileState === 'checking'
     || vueCompileState === 'uncompiled'
+    || vueCompileState === 'failed'
     || (vueCompileState === 'building' && !vueArtifactPresent));
   const vueCompiling = vueCompileRequired && vueCompileState === 'building';
   const canCompileVue = !vueCompileDisabled
-    && vueCompileState === 'uncompiled'
+    && (vueCompileState === 'uncompiled' || vueCompileState === 'failed')
     && Boolean(onCompileArtifact);
   const vueRecompileAvailable = vueCompileRequired
     && vueCompileState === 'stale'

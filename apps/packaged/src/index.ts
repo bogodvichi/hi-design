@@ -350,6 +350,7 @@ async function main(): Promise<void> {
       });
       void syncWindowsUninstallDisplayVersion({
         namespace,
+        productName: activeConfig.productName,
         version: launcherRuntime.config.appVersion,
       }).catch((error: unknown) => {
         packagedLogger?.warn("failed to sync Windows uninstall registry version", { error });

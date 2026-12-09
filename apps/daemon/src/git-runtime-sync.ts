@@ -1,0 +1,287 @@
+import { execFile } from 'node:child_process';
+import type { Stats } from 'node:fs';
+import { copyFile, lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import chokidar, { type FSWatcher } from 'chokidar';
+
+import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from './artifact-output-dirs.js';
+import { isIgnoredProjectDirName } from './project-ignored-dirs.js';
+
+const execFileAsync = promisify(execFile);
+const SYNC_DEBOUNCE_MS = 60;
+const SYNC_READY_TIMEOUT_MS = 5_000;
+const SYNC_IGNORED_DIRECTORY_NAMES = new Set([
+  '.git',
+  '.file-versions',
+  '.od-process',
+  '.od',
+  '.live-artifacts',
+  '.od-preview',
+  '.od-skills',
+  '.od-resources',
+  '.open-design',
+  'node_modules',
+  ...ARTIFACT_OUTPUT_DIRECTORY_NAMES,
+]);
+
+type PendingKind = 'file' | 'directory';
+
+type SyncEntry = {
+  taskRoot: string;
+  runtimeRoot: string;
+  watcher: FSWatcher | null;
+  copied: Set<string>;
+  pending: Map<string, PendingKind>;
+  timer: NodeJS.Timeout | null;
+  queue: Promise<unknown>;
+};
+
+export interface GitRuntimeSync {
+  /** Start mirroring a task directory into an existing runtime runner. */
+  ensure(taskRoot: string, runtimeRoot: string): Promise<void>;
+  /** Stop mirroring before a runner is removed or rebuilt. */
+  release(runtimeRoot: string): Promise<void>;
+  shutdown(): Promise<void>;
+}
+
+function pathKey(value: string): string {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isIgnoredSegment(segment: string): boolean {
+  const normalized = segment.toLowerCase();
+  return SYNC_IGNORED_DIRECTORY_NAMES.has(normalized) || isIgnoredProjectDirName(normalized);
+}
+
+function relativePath(root: string, target: string): string | null {
+  const relative = path.relative(root, target);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+  return relative.split(path.sep).join('/');
+}
+
+function isIgnoredRelativePath(relative: string): boolean {
+  return relative.split('/').some(isIgnoredSegment);
+}
+
+function containsPath(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+async function copySyncFile(entry: SyncEntry, relative: string): Promise<void> {
+  const source = path.resolve(entry.taskRoot, ...relative.split('/'));
+  const target = path.resolve(entry.runtimeRoot, ...relative.split('/'));
+  if (!containsPath(entry.taskRoot, source) || !containsPath(entry.runtimeRoot, target)) return;
+  const info = await lstat(source).catch(() => null);
+  if (!info?.isFile() || info.isSymbolicLink()) return;
+  await mkdir(path.dirname(target), { recursive: true });
+  await copyFile(source, target);
+  entry.copied.add(relative);
+}
+
+async function removeSyncFile(entry: SyncEntry, relative: string): Promise<void> {
+  const target = path.resolve(entry.runtimeRoot, ...relative.split('/'));
+  if (!containsPath(entry.runtimeRoot, target)) return;
+  await rm(target, { force: true });
+  entry.copied.delete(relative);
+}
+
+async function copyTaskTree(entry: SyncEntry, directory: string, prefix: string): Promise<void> {
+  const items = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  for (const item of items) {
+    if (item.isSymbolicLink() || isIgnoredSegment(item.name)) continue;
+    const relative = prefix ? `${prefix}/${item.name}` : item.name;
+    if (item.isDirectory()) await copyTaskTree(entry, path.join(directory, item.name), relative);
+    else if (item.isFile()) await copySyncFile(entry, relative);
+  }
+}
+
+async function gitOutput(args: readonly string[], cwd: string): Promise<string> {
+  const { stdout } = await execFileAsync('git', ['--literal-pathspecs', ...args], {
+    cwd,
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return stdout;
+}
+
+function outputPaths(output: string): string[] {
+  return output.split('\0').filter(Boolean).map(value => value.split(path.sep).join('/'));
+}
+
+async function trackedFilesUnder(taskRoot: string, relative: string): Promise<string[]> {
+  try {
+    return outputPaths(await gitOutput(['ls-files', '-z', '--', relative], taskRoot));
+  } catch {
+    return [];
+  }
+}
+
+async function isTrackedFile(taskRoot: string, relative: string): Promise<boolean> {
+  try {
+    await gitOutput(['ls-files', '--error-unmatch', '--', relative], taskRoot);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function deletedTrackedFiles(taskRoot: string): Promise<string[]> {
+  try {
+    return outputPaths(await gitOutput(
+      ['diff', '--name-only', '-z', '--diff-filter=D', 'HEAD', '--'],
+      taskRoot,
+    ));
+  } catch {
+    return [];
+  }
+}
+
+async function mirrorMissing(entry: SyncEntry, relative: string, kind: PendingKind): Promise<void> {
+  if (kind === 'directory') {
+    const prefix = `${relative}/`;
+    for (const copied of [...entry.copied]) {
+      if (copied.startsWith(prefix)) await removeSyncFile(entry, copied);
+    }
+    for (const tracked of await trackedFilesUnder(entry.taskRoot, relative)) {
+      await removeSyncFile(entry, tracked);
+    }
+    return;
+  }
+  if (entry.copied.has(relative)) {
+    await removeSyncFile(entry, relative);
+    return;
+  }
+  if (await isTrackedFile(entry.taskRoot, relative)) await removeSyncFile(entry, relative);
+}
+
+/**
+ * Mirrors the sparse task worktree into a task-private runtime runner. The
+ * daemon owns this direction so agents never copy files by hand; build outputs
+ * flow the opposite way through the compiled-artifact whitelist.
+ */
+export function createGitRuntimeSync(): GitRuntimeSync {
+  const entries = new Map<string, SyncEntry>();
+  const ensuring = new Map<string, Promise<void>>();
+
+  const flush = (entry: SyncEntry): void => {
+    entry.timer = null;
+    const paths = [...entry.pending.entries()].sort(([left], [right]) => left.localeCompare(right));
+    entry.pending.clear();
+    entry.queue = entry.queue.then(async () => {
+      for (const [relative, kind] of paths) {
+        if (isIgnoredRelativePath(relative)) continue;
+        const source = path.resolve(entry.taskRoot, ...relative.split('/'));
+        const info = await lstat(source).catch(() => null);
+        if (info?.isDirectory()) await copyTaskTree(entry, source, relative);
+        else if (info?.isFile()) await copySyncFile(entry, relative);
+        else await mirrorMissing(entry, relative, kind);
+      }
+    }).catch(error => {
+      console.warn('[git-runtime-sync] task sync failed:', error instanceof Error ? error.message : error);
+    });
+  };
+
+  const schedule = (entry: SyncEntry, absolute: string, kind: PendingKind): void => {
+    const relative = relativePath(entry.taskRoot, absolute);
+    if (!relative || isIgnoredRelativePath(relative)) return;
+    entry.pending.set(relative, kind);
+    if (entry.timer) return;
+    entry.timer = setTimeout(() => flush(entry), SYNC_DEBOUNCE_MS);
+    entry.timer.unref?.();
+  };
+
+  const attach = (entry: SyncEntry): FSWatcher => {
+    const watcher = chokidar.watch(entry.taskRoot, {
+      ignoreInitial: true,
+      followSymlinks: false,
+      awaitWriteFinish: { stabilityThreshold: 100, pollInterval: 50 },
+      persistent: true,
+      ignored: (absolute: string, stats?: Stats) => {
+        const relative = relativePath(entry.taskRoot, absolute);
+        if (relative === null) return false;
+        if (isIgnoredRelativePath(relative)) return true;
+        return stats?.isSymbolicLink() === true;
+      },
+    });
+    watcher.on('add', absolute => schedule(entry, absolute, 'file'));
+    watcher.on('change', absolute => schedule(entry, absolute, 'file'));
+    watcher.on('unlink', absolute => schedule(entry, absolute, 'file'));
+    watcher.on('addDir', absolute => schedule(entry, absolute, 'directory'));
+    watcher.on('unlinkDir', absolute => schedule(entry, absolute, 'directory'));
+    watcher.on('error', error => {
+      console.warn('[git-runtime-sync] watcher error:', error instanceof Error ? error.message : error);
+    });
+    return watcher;
+  };
+
+  const release = async (runtimeRoot: string): Promise<void> => {
+    const target = pathKey(runtimeRoot);
+    const matching = [...entries.entries()]
+      .filter(([, entry]) => pathKey(entry.runtimeRoot) === target);
+    for (const [key, entry] of matching) {
+      entries.delete(key);
+      if (entry.timer) clearTimeout(entry.timer);
+      await entry.queue.catch(() => undefined);
+      await entry.watcher?.close().catch(() => undefined);
+    }
+  };
+
+  const ensure = async (taskRootInput: string, runtimeRootInput: string): Promise<void> => {
+    const taskRoot = await realpath(taskRootInput).catch(() => null);
+    const runtimeRoot = await realpath(runtimeRootInput).catch(() => null);
+    if (!taskRoot || !runtimeRoot) return;
+    const key = `${pathKey(taskRoot)}\0${pathKey(runtimeRoot)}`;
+    const existing = entries.get(key);
+    if (existing) {
+      if (await lstat(runtimeRoot).catch(() => null)) return;
+      await release(runtimeRoot);
+    }
+    const pending = ensuring.get(key);
+    if (pending) return pending;
+    const operation = (async () => {
+      const entry: SyncEntry = {
+        taskRoot,
+        runtimeRoot,
+        watcher: null,
+        copied: new Set<string>(),
+        pending: new Map<string, PendingKind>(),
+        timer: null,
+        queue: Promise.resolve(),
+      };
+      await copyTaskTree(entry, taskRoot, '');
+      for (const relative of await deletedTrackedFiles(taskRoot)) {
+        if (!isIgnoredRelativePath(relative)) await removeSyncFile(entry, relative);
+      }
+      entry.watcher = attach(entry);
+      entries.set(key, entry);
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, SYNC_READY_TIMEOUT_MS);
+        entry.watcher?.once('ready', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    })();
+    ensuring.set(key, operation);
+    try {
+      await operation;
+    } finally {
+      ensuring.delete(key);
+    }
+  };
+
+  const shutdown = async (): Promise<void> => {
+    const all = [...entries.values()];
+    entries.clear();
+    for (const entry of all) {
+      if (entry.timer) clearTimeout(entry.timer);
+      await entry.queue.catch(() => undefined);
+      await entry.watcher?.close().catch(() => undefined);
+    }
+  };
+
+  return { ensure, release, shutdown };
+}

@@ -100,16 +100,21 @@ export function releaseChannelDescriptor(channel: string): ReleaseChannelDescrip
   }
   if (channel === "stable" || channel === "prerelease") return descriptors[channel];
   const displayLabel = channel[0]!.toUpperCase() + channel.slice(1);
+  // Beta is a user-facing co-installable channel: it ships side by side with
+  // stable, so its product identity carries a visible "Beta" suffix. Other
+  // counted channels stay on the shared Hi Design Team identity.
+  const channelProductName = channel === RELEASE_CHANNELS.BETA ? `${PRODUCT_NAME} Beta` : PRODUCT_NAME;
+  const channelDisplayName = channel === RELEASE_CHANNELS.BETA ? `${DISPLAY_NAME} Beta` : DISPLAY_NAME;
   return {
     appId: `io.hi-design-team.desktop.${channel}`,
     baseVersionField: "baseVersion",
     channel,
     counterField: "releaseNumber",
     displayLabel,
-    displayName: DISPLAY_NAME,
+    displayName: channelDisplayName,
     githubReleaseEnabled: false,
     internal: true,
-    productName: PRODUCT_NAME,
+    productName: channelProductName,
     releaseVersionField: "releaseVersion",
     storagePrefix: channel,
   };

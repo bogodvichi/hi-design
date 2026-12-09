@@ -6,7 +6,12 @@ import type { ToolPackConfig } from "../config/index.js";
 import {
   PACKAGED_RESOURCE_DIR_NAME,
 } from "../config/index.js";
-import { copyBundledResourceTrees, packBundledDshRuntime, winResources } from "../resources/index.js";
+import {
+  copyBundledResourceTrees,
+  packBundledDshRuntime,
+  winIconResource,
+  winResources,
+} from "../resources/index.js";
 import {
   copyOptionalVelaCliBinary,
   resolveOptionalVelaCliBinary,
@@ -99,7 +104,10 @@ export async function prepareResourceTree(
   };
 }
 
-export async function copyWinIcon(paths: WinPaths): Promise<void> {
+export async function copyWinIcon(
+  paths: WinPaths,
+  config: Pick<ToolPackConfig, "releaseChannel">,
+): Promise<void> {
   await mkdir(dirname(paths.winIconPath), { recursive: true });
-  await cp(winResources.icon, paths.winIconPath);
+  await cp(winIconResource(config), paths.winIconPath);
 }

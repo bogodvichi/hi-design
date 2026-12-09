@@ -119,4 +119,21 @@ describe('findProjectOutputContainmentViolation', () => {
       outputRoot,
     )).toBeNull();
   });
+
+  it('allows writes in an extra writable root but still protects its Git metadata', () => {
+    const outputRoot = path.resolve('/projects/task');
+    const runtimeRoot = path.resolve('/data/git-context-cache/repo/branch');
+    expect(findProjectOutputContainmentViolation(
+      toolUse('Write', { file_path: path.join(runtimeRoot, 'src', 'main.ts') }),
+      outputRoot,
+      outputRoot,
+      [runtimeRoot],
+    )).toBeNull();
+    expect(findProjectOutputContainmentViolation(
+      toolUse('Edit', { file_path: path.join(runtimeRoot, '.git', 'HEAD') }),
+      outputRoot,
+      outputRoot,
+      [runtimeRoot],
+    )).not.toBeNull();
+  });
 });

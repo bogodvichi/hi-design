@@ -18,7 +18,7 @@ import {
   assertNodePtyRuntime,
   validateNodePtyRuntime,
 } from "../node-pty-runtime.js";
-import { winResources } from "../resources/index.js";
+import { winIconResource, winResources } from "../resources/index.js";
 import { electronBuilderVersionForAppVersion, versionCoreForAppVersion } from "../versioning/index.js";
 import {
   WIN_PREBUNDLED_DAEMON_CLI_RELATIVE_PATH,
@@ -41,7 +41,6 @@ import {
   ELECTRON_BUILDER_NPM_REBUILD,
   NSIS_INSTALLER_LANGUAGE_BY_WEB_LOCALE,
   WIN_ELECTRON_LANGUAGES,
-  DISPLAY_NAME,
   PRODUCT_NAME,
   WEB_STANDALONE_HOOK_CONFIG_ENV,
   WEB_STANDALONE_RESOURCE_NAME,
@@ -80,8 +79,8 @@ import type {
 
 const execFileAsync = promisify(execFile);
 const WIN_ARCHIVE_CACHE_VERSION = 3;
-const WIN_ELECTRON_BUILDER_DIR_CACHE_VERSION = 8;
-const WIN_NSIS_BASE_PAYLOAD_INPUT_HASH_CACHE_VERSION = 2;
+const WIN_ELECTRON_BUILDER_DIR_CACHE_VERSION = 9;
+const WIN_NSIS_BASE_PAYLOAD_INPUT_HASH_CACHE_VERSION = 3;
 
 async function hashWinNsisInstallerImplementation(config: ToolPackConfig): Promise<string> {
   const sourceModulePath = join(config.workspaceRoot, "tools", "pack", "src", "win", "custom-installer.ts");
@@ -180,13 +179,14 @@ async function runElectronBuilderRaw(
     readPackagedVersion(config)
   );
   const packageVersion = electronBuilderVersionForAppVersion(packagedVersion);
+  const identity = resolveWinInstallIdentity(config);
   const webStandaloneHookConfigPath = config.webOutputMode === "standalone"
     ? await runSegment("electron-builder-raw:write-web-standalone-hook-config", async () =>
       writeWebStandaloneHookConfig(config, paths, projectDir)
     )
     : null;
   const builderConfig = {
-    appId: resolveWinInstallIdentity(config).appId,
+    appId: identity.appId,
     afterPack: webStandaloneHookConfigPath == null ? undefined : winResources.webStandaloneAfterPackHook,
     asar: ELECTRON_BUILDER_ASAR,
     buildDependenciesFromSource: ELECTRON_BUILDER_BUILD_DEPENDENCIES_FROM_SOURCE,
@@ -199,11 +199,11 @@ async function runElectronBuilderRaw(
     // already relies on electron-builder's own download and is the only
     // platform that stayed green through this regression.
     electronVersion: config.electronVersion,
-    executableName: PRODUCT_NAME,
+    executableName: config.productName,
     extraMetadata: {
       main: "./main.cjs",
       name: resolvePackagedAppName(config),
-      productName: DISPLAY_NAME,
+      productName: config.displayName,
       version: packageVersion,
     },
     extraResources: [
@@ -236,10 +236,10 @@ async function runElectronBuilderRaw(
       multiLanguageInstaller: true,
       oneClick: false,
       perMachine: false,
-      shortcutName: DISPLAY_NAME,
+      shortcutName: config.displayName,
       warningsAsErrors: false,
     },
-    productName: DISPLAY_NAME,
+    productName: config.displayName,
     publish: [{ provider: "generic", url: "https://updates.invalid/open-design" }],
     win: {
       artifactName: `${PRODUCT_NAME}-${namespaceToken}.\${ext}`,
@@ -330,15 +330,16 @@ async function readCachedNsisBasePayloadInputHash(entryPath: string): Promise<st
 async function resolveCachedNsisBasePayloadInputHash(
   entryPath: string,
   builtApp: WinBuiltAppManifest,
+  config: Pick<ToolPackConfig, "productName">,
 ): Promise<string> {
   const cached = await readCachedNsisBasePayloadInputHash(entryPath);
   if (cached != null) return cached;
 
   const hash = builtApp.cacheEntryPath == null
-    ? await hashWinNsisBasePayloadInputs(builtApp)
+    ? await hashWinNsisBasePayloadInputs(builtApp, config)
     : hashJson({
       cacheEntryPath: builtApp.cacheEntryPath,
-      excludedOverlayPaths: resolveWinNsisOverlayRequiredPaths(),
+      excludedOverlayPaths: resolveWinNsisOverlayRequiredPaths(config),
       version: WIN_NSIS_BASE_PAYLOAD_INPUT_HASH_CACHE_VERSION,
     });
   await writeFile(
@@ -385,9 +386,10 @@ async function rewriteUnpackedAppPackageVersion(unpackedRoot: string, packagedVe
 }
 
 async function assertMaterializedUnpackedVersionConsistency(
-  unpackedRoot: string,
+  paths: Pick<WinPaths, "unpackedExePath" | "unpackedRoot">,
   packagedVersion: string,
 ): Promise<void> {
+  const unpackedRoot = paths.unpackedRoot;
   const packageJsonPath = join(unpackedRoot, "resources", "app", "package.json");
   const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8")) as { version?: unknown };
   const expectedPackageVersion = electronBuilderVersionForAppVersion(packagedVersion);
@@ -405,7 +407,7 @@ async function assertMaterializedUnpackedVersionConsistency(
     );
   }
 
-  const executablePath = join(unpackedRoot, `${PRODUCT_NAME}.exe`);
+  const executablePath = paths.unpackedExePath;
   const executableVersionTargets = resolveWinExecutableVersionTargets(packagedVersion);
   const executableVersion = await readWinExecutableVersionSnapshot(executablePath);
   if (executableVersion.fixedFileVersion !== executableVersionTargets.numericVersion) {
@@ -488,7 +490,7 @@ await writeFile(
   if (packagedVersion != null) {
     await rewriteUnpackedAppPackageVersion(paths.unpackedRoot, packagedVersion);
     await rewriteWinExecutableVersion(paths.unpackedExePath, packagedVersion);
-    await assertMaterializedUnpackedVersionConsistency(paths.unpackedRoot, packagedVersion);
+    await assertMaterializedUnpackedVersionConsistency(paths, packagedVersion);
   }
   await assertWinUnpackedNodePtyRuntime(paths.unpackedRoot);
   return {
@@ -546,9 +548,11 @@ export async function runElectronBuilder(
     : {};
   const afterPackHook = config.webOutputMode === "standalone" ? await hashPath(winResources.webStandaloneAfterPackHook) : null;
   const domToPptxBundle = await hashPath(domToPptxBundleResource(config).from);
-  const winIcon = await hashPath(winResources.icon);
+  const winIcon = await hashPath(winIconResource(config));
+  const identity = resolveWinInstallIdentity(config);
   const electronBuilderKeyInput = {
     afterPackHook,
+    appId: identity.appId,
     cacheVersion: WIN_ELECTRON_BUILDER_DIR_CACHE_VERSION,
     domToPptxBundle,
     asar: ELECTRON_BUILDER_ASAR,
@@ -562,6 +566,8 @@ export async function runElectronBuilder(
     portable: config.portable,
     platform: "win32",
     packagedVersionScope: versionCore,
+    displayName: config.displayName,
+    productName: config.productName,
     resourceTreeKey: resourceTree.key,
     target: "dir",
     webOutputMode: config.webOutputMode,
@@ -631,7 +637,7 @@ export async function runElectronBuilder(
 
   const cachedBuilderRoot = join(manifest.entryPath, "builder");
   const cachedUnpackedRoot = join(cachedBuilderRoot, "win-unpacked");
-  const cachedExecutablePath = join(cachedUnpackedRoot, `${PRODUCT_NAME}.exe`);
+  const cachedExecutablePath = join(cachedUnpackedRoot, `${config.productName}.exe`);
   await runSegment("electron-builder-dir:validate-node-pty-runtime", async () => {
     await assertWinUnpackedNodePtyRuntime(cachedUnpackedRoot);
   });
@@ -678,7 +684,7 @@ export async function runElectronBuilder(
     ): CacheNode<{ createdAt: string; payloadPath: string; versionCore: string }> => ({
       build: async ({ entryRoot }) => {
         if (materialized == null) throw new Error("cannot build NSIS base payload without materialized unpacked app");
-        archiveSegments.push(...await buildWinNsisBasePayload(paths, materialized));
+        archiveSegments.push(...await buildWinNsisBasePayload(paths, materialized, config));
         await cp(paths.installerBasePayloadPath, join(entryRoot, "payload-base.7z"));
         return {
           createdAt: new Date().toISOString(),
@@ -706,7 +712,7 @@ export async function runElectronBuilder(
       build: async ({ entryRoot }) => {
         if (materialized == null) throw new Error("cannot build NSIS overlay payload without materialized unpacked app");
         await ensureSignedUnpacked();
-        archiveSegments.push(...await buildWinNsisOverlayPayload(paths, materialized));
+        archiveSegments.push(...await buildWinNsisOverlayPayload(paths, materialized, config));
         await cp(paths.installerOverlayPayloadPath, join(entryRoot, "payload-overlay.7z"));
         return {
           createdAt: new Date().toISOString(),
@@ -770,6 +776,7 @@ export async function runElectronBuilder(
             version: 1,
             webStandaloneHookAuditPath: null,
           },
+          config,
         )
       )
       : null;
@@ -838,7 +845,7 @@ export async function runElectronBuilder(
           from: "builder/win-unpacked",
           reuse: true,
           reuseRequiredPaths: [
-            ...resolveWinNsisOverlayRequiredPaths(),
+            ...resolveWinNsisOverlayRequiredPaths(config),
             [
               `resources/${WEB_STANDALONE_RESOURCE_DIR_NAME}/apps/web/server.js`,
               `resources/${WEB_STANDALONE_RESOURCE_DIR_NAME}/server.js`,

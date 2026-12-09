@@ -1,7 +1,7 @@
 import express from 'express';
 import type http from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -3131,6 +3131,7 @@ describe('workspace project move authority boundaries', () => {
   function authorityDeps(input: {
     createdBy: string;
     visibility?: 'personal' | 'team';
+    syncState?: string;
     collabSync: Record<string, unknown>;
   }) {
     const deps = workspaceProjectRouteDeps({
@@ -3144,6 +3145,10 @@ describe('workspace project move authority boundaries', () => {
         visibility: input.visibility ?? 'personal',
         createdByWorkspaceMemberId: input.createdBy,
         updatedByWorkspaceMemberId: input.createdBy,
+        // A team-visible binding normally reaches the route only after its
+        // hub row exists. Model that instead of the never-uploaded default,
+        // which is reserved for the explicit pending-upload cases.
+        syncState: input.syncState ?? (input.visibility === 'team' ? 'synced' : 'local_only'),
       },
     }) as any;
     deps.fetchWorkspaceDirectory = async () => ({ ok: true, items: [{
@@ -3350,6 +3355,12 @@ describe('workspace project move authority boundaries', () => {
           body: JSON.stringify({ visibility: 'team', targetWorkspaceId }),
         });
         expect(response.status).toBe(code === 'forbidden' ? 403 : 503);
+        if (code !== 'forbidden') {
+          const body = await response.json() as { error?: { details?: { upstream?: unknown } } };
+          expect(body.error?.details).toEqual({
+            upstream: { status: code === 'source_not_published' ? 404 : 503, code },
+          });
+        }
         expect(requestTeamTransfer).toHaveBeenCalledTimes(1);
         expect(requestTeamShare).not.toHaveBeenCalled();
         expect(rebind.mock.calls.some(([, , patch]) =>
@@ -3358,6 +3369,37 @@ describe('workspace project move authority boundaries', () => {
       } finally { await close(routeServer.server); }
     },
   );
+
+  it('publishes a personal duplicate inside a team workspace before the cross-team transfer', async () => {
+    const requestTeamShare = vi.fn(async () => ({ version: 1 }));
+    const requestTeamTransfer = vi.fn()
+      .mockRejectedValueOnce(new HdwCloudError(404, 'source_not_published'))
+      .mockResolvedValueOnce({ targetOwnerMemberId: 'target-member' });
+    const deps = authorityDeps({
+      createdBy: 'project-creator',
+      visibility: 'personal',
+      collabSync: { requestTeamShare, requestTeamTransfer, invalidateTeamProjectCatalog: vi.fn() },
+    });
+    const persistRebind = deps.projectStore.rebindWorkspaceProject;
+    const rebind = vi.fn((...args: unknown[]) => persistRebind(...(args as [unknown, string, Record<string, unknown>])));
+    deps.projectStore.rebindWorkspaceProject = rebind;
+    const app = express(); app.use(express.json()); registerProjectRoutes(app, deps);
+    const routeServer = await listen(app);
+    try {
+      const response = await fetch(`${routeServer.url}/api/workspaces/${workspaceId}/projects/${projectId}/move`, {
+        method: 'POST', headers: moveHeaders('project-creator', 'member'),
+        body: JSON.stringify({ visibility: 'team', targetWorkspaceId }),
+      });
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(requestTeamTransfer).toHaveBeenCalledTimes(2);
+      expect(requestTeamShare).toHaveBeenCalledTimes(1);
+      expect(requestTeamShare).toHaveBeenCalledWith(projectId,
+        expect.objectContaining({ teamId: workspaceId, memberId: 'project-creator' }), null);
+      expect(rebind).toHaveBeenCalledWith(deps.db, projectId, expect.objectContaining({
+        workspaceId: targetWorkspaceId, visibility: 'team',
+      }));
+    } finally { await close(routeServer.server); }
+  });
 
   it.each([
     ['owner', 200, 1],
@@ -3863,7 +3905,7 @@ describe('duplicate into a workspace folder without a follow-up move', () => {
       workspaceId: duplicateWorkspaceId,
       projectId: sourceProjectId,
       dbDeleteProject: vi.fn(),
-      removeProjectDir: vi.fn(),
+      removeProjectDir: vi.fn(async () => {}),
       collabSync: { requestTeamShare: input.requestTeamShare },
       workspaceRowOverrides: {
         workspaceVisibility: input.sourceVisibility ?? 'personal',
@@ -3874,6 +3916,7 @@ describe('duplicate into a workspace folder without a follow-up move', () => {
     }) as any;
     const insertProject = vi.fn((_db: unknown, row: Record<string, unknown>) => row);
     deps.projectStore.insertProject = insertProject;
+    deps.projectFiles.ensureProject = async () => '';
     deps.projectFiles.listFiles = () => [{ name: 'index.html' }];
     deps.projectFiles.readProjectFile = async () => ({
       name: 'index.html',
@@ -4017,6 +4060,55 @@ describe('duplicate into a workspace folder without a follow-up move', () => {
       });
     } finally {
       await close(routeServer.server);
+    }
+  });
+
+  it.each(['team', 'personal'] as const)('reuses the source %s card cover', async (visibility) => {
+    const requestTeamShare = vi.fn(async () => ({ version: 3 }));
+    const fixture = duplicateFixture({ memberId: 'member-cover-copy', sourceVisibility: visibility, requestTeamShare });
+    const cover = Buffer.from('the source card cover');
+    const coverDigest = createHash('sha256').update(cover).digest('hex');
+    const root = await mkdtemp(path.join(tmpdir(), 'od-duplicate-cover-'));
+    const sourceDir = path.join(root, sourceProjectId);
+    await mkdir(sourceDir);
+    await writeFile(path.join(sourceDir, '.cover.png'), visibility === 'team' ? 'stale local cover' : cover);
+    fixture.deps.paths.PROJECTS_DIR = root;
+    fixture.deps.projectFiles.resolveProjectDir = (_root: string, id: string) => path.join(root, id);
+    fixture.deps.projectFiles.ensureProject = async (_root: string, id: string) => {
+      const dir = path.join(root, id);
+      await mkdir(dir, { recursive: true });
+      return dir;
+    };
+    fixture.deps.hdwCloudClient = { getTeamProject: vi.fn(async () => ({ coverDigest })) };
+    fixture.deps.daemonUrlRef = { current: '' };
+    fixture.deps.desktopArtifactExporter = vi.fn(async () => ({ ok: false }));
+    const app = express();
+    app.use(express.json());
+    app.get(`/api/hdw/api/community/cover/${coverDigest}`, (_req, res) => res.type('png').send(cover));
+    registerProjectRoutes(app, fixture.deps);
+    const routeServer = await listen(app);
+    fixture.deps.daemonUrlRef.current = routeServer.url;
+    try {
+      const response = await fetch(`${routeServer.url}/api/projects/${sourceProjectId}/duplicate`, {
+        method: 'POST',
+        headers: fixture.requestHeaders,
+        body: JSON.stringify({ visibility, targetFolderId: 'cover-folder' }),
+      });
+      const body = await response.json() as { project: { id: string; coverDigest: string | null } };
+      expect(response.status, JSON.stringify(body)).toBe(200);
+      expect(body.project.coverDigest).toBe(coverDigest);
+      expect(await readFile(path.join(root, body.project.id, '.cover.png'))).toEqual(cover);
+      if (visibility === 'team') {
+        expect(requestTeamShare).toHaveBeenCalledWith(
+          body.project.id, expect.any(Object), coverDigest, 'cover-folder',
+        );
+      } else {
+        expect(requestTeamShare).not.toHaveBeenCalled();
+      }
+      expect(fixture.deps.desktopArtifactExporter).not.toHaveBeenCalled();
+    } finally {
+      await close(routeServer.server);
+      await rm(root, { recursive: true, force: true });
     }
   });
 

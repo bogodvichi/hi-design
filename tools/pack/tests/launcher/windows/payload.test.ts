@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { LAUNCHER_SCHEMA_VERSION } from "@open-design/launcher-proto";
+import { releaseChannelFromVersion, releaseInstallIdentity } from "@open-design/release";
 import { describe, expect, it } from "vitest";
 
 import type { ToolPackConfig } from "@/config/index.js";
@@ -20,6 +21,8 @@ import type { WinBuiltAppManifest, WinPaths } from "@/win/types.js";
 const execFileAsync = promisify(execFile);
 
 function makeWinConfig(root: string, namespace: string, appVersion: string): ToolPackConfig {
+  const channel = releaseChannelFromVersion(appVersion);
+  const releaseIdentity = channel == null ? null : releaseInstallIdentity(channel);
   return {
     appVersion,
     containerized: false,
@@ -51,8 +54,8 @@ function makeWinConfig(root: string, namespace: string, appVersion: string): Too
       toolPackRoot: join(root, ".tmp", "tools-pack"),
     },
     signed: false,
-    productName: "Hi Design Team",
-    displayName: "Hi Design Team",
+    productName: releaseIdentity?.productName ?? "Hi Design Team",
+    displayName: releaseIdentity?.displayName ?? "Hi Design Team",
     silent: true,
     to: "nsis",
     webOutputMode: "standalone",
@@ -64,7 +67,7 @@ async function expectPathExists(path: string): Promise<void> {
   await expect(access(path)).resolves.toBeUndefined();
 }
 
-function createWinPaths(root: string, namespace: string): WinPaths {
+function createWinPaths(root: string, namespace: string, productName: string): WinPaths {
   const namespaceRoot = join(root, ".tmp", "tools-pack", "out", "win", "namespaces", namespace);
   return {
     appBuilderConfigPath: join(namespaceRoot, "builder-config.json"),
@@ -82,8 +85,8 @@ function createWinPaths(root: string, namespace: string): WinPaths {
     daemonSidecarPrebundleEntrypointPath: join(namespaceRoot, "prebundle-entrypoints", "daemon-sidecar.js"),
     daemonSidecarPrebundlePath: join(namespaceRoot, "assembled", "app", "prebundled", "daemon", "daemon-sidecar.mjs"),
     exePath: join(namespaceRoot, "builder", "Hi Design Team-release-beta-win.exe"),
-    installDir: join(namespaceRoot, "runtime", "install", "Hi Design Team"),
-    installedExePath: join(namespaceRoot, "runtime", "install", "Hi Design Team", "Hi Design Team.exe"),
+    installDir: join(namespaceRoot, "runtime", "install", productName),
+    installedExePath: join(namespaceRoot, "runtime", "install", productName, `${productName}.exe`),
     installerBasePayloadPath: join(namespaceRoot, "installer", "payload-base.7z"),
     installerOverlayPayloadPath: join(namespaceRoot, "installer", "payload-overlay.7z"),
     installerScriptPath: join(namespaceRoot, "installer", "installer.nsi"),
@@ -105,24 +108,25 @@ function createWinPaths(root: string, namespace: string): WinPaths {
     userDesktopShortcutPath: join(namespaceRoot, "desktop", "user.lnk"),
     uninstallMarkerPath: join(namespaceRoot, "logs", "uninstall.marker.json"),
     uninstallTimingPath: join(namespaceRoot, "logs", "uninstall.timing.json"),
-    uninstallerPath: join(namespaceRoot, "runtime", "install", "Hi Design Team", "Uninstall.exe"),
+    uninstallerPath: join(namespaceRoot, "runtime", "install", productName, "Uninstall.exe"),
     webStandaloneHookAuditPath: join(namespaceRoot, "web-standalone-after-pack-audit.json"),
     webStandaloneHookConfigPath: join(namespaceRoot, "web-standalone-after-pack-config.json"),
     webSidecarPrebundleMetaPath: join(namespaceRoot, "prebundle-meta", "web-sidecar.meta.json"),
     webSidecarPrebundlePath: join(namespaceRoot, "assembled", "app", "prebundled", "web-sidecar.mjs"),
     winIconPath: join(namespaceRoot, "resources", "win", "icon.ico"),
-    unpackedExePath: join(namespaceRoot, "builder", "win-unpacked", "Hi Design Team.exe"),
+    unpackedExePath: join(namespaceRoot, "builder", "win-unpacked", `${productName}.exe`),
     unpackedRoot: join(namespaceRoot, "builder", "win-unpacked"),
   };
 }
 
-async function writeFakeWinUnpackedApp(root: string, namespace: string, version: string): Promise<{
+async function writeFakeWinUnpackedApp(root: string, config: ToolPackConfig): Promise<{
   builtApp: WinBuiltAppManifest;
   paths: WinPaths;
 }> {
-  const paths = createWinPaths(root, namespace);
+  const { appVersion: version, namespace, productName } = config;
+  const paths = createWinPaths(root, namespace, productName);
   await mkdir(join(paths.unpackedRoot, "resources"), { recursive: true });
-  await writeFile(join(paths.unpackedRoot, "Hi Design Team.exe"), "fake executable\n", "utf8");
+  await writeFile(join(paths.unpackedRoot, `${productName}.exe`), "fake executable\n", "utf8");
   await writeFile(
     join(paths.unpackedRoot, "resources", "hi-design-team-config.json"),
     `${JSON.stringify({
@@ -159,7 +163,7 @@ async function writeFakeWinUnpackedApp(root: string, namespace: string, version:
       appBuilderOutputRoot: paths.appBuilderOutputRoot,
       cacheEntryPath: null,
       configPath: paths.packagedConfigPath,
-      executablePath: join(paths.unpackedRoot, "Hi Design Team.exe"),
+      executablePath: join(paths.unpackedRoot, `${productName}.exe`),
       source: "namespace",
       unpackedRoot: paths.unpackedRoot,
       version: 1,
@@ -174,12 +178,13 @@ describe("tools-pack Windows launcher payload archives", () => {
     expect(buildWinLauncherPayloadManifest({
       channel: "beta",
       namespace: "release-beta-win",
+      productName: "Hi Design Team Beta",
       version: "0.9.0-beta.2",
     })).toEqual({
       channel: "beta",
       entry: {
         cwd: "payload",
-        executable: "payload/Hi Design Team.exe",
+        executable: "payload/Hi Design Team Beta.exe",
       },
       namespace: "release-beta-win",
       payloadRoot: "payload",
@@ -195,7 +200,7 @@ describe("tools-pack Windows launcher payload archives", () => {
       const namespace = "release-beta-win";
       const version = "0.9.0-beta.2";
       const config = makeWinConfig(root, namespace, version);
-      const { builtApp, paths } = await writeFakeWinUnpackedApp(root, namespace, version);
+      const { builtApp, paths } = await writeFakeWinUnpackedApp(root, config);
       await buildWinLauncherPayloadArchive(config, paths, builtApp);
 
       const extractRoot = join(root, "extracted");
@@ -210,9 +215,9 @@ describe("tools-pack Windows launcher payload archives", () => {
       };
       expect(manifest.namespace).toBe(namespace);
       expect(manifest.platform).toBe("win32");
-      expect(manifest.entry.executable).toBe("payload/Hi Design Team.exe");
+      expect(manifest.entry.executable).toBe("payload/Hi Design Team Beta.exe");
       expect(manifest.version).toBe(version);
-      await expectPathExists(join(extractRoot, "payload", "Hi Design Team.exe"));
+      await expectPathExists(join(extractRoot, "payload", "Hi Design Team Beta.exe"));
       await expectPathExists(join(extractRoot, "payload", "resources", "hi-design-team-config.json"));
     } finally {
       await rm(root, { force: true, recursive: true });
@@ -225,7 +230,7 @@ describe("tools-pack Windows launcher payload archives", () => {
       const namespace = "release-beta-win";
       const version = "0.9.0-beta.2";
       const config = makeWinConfig(root, namespace, version);
-      const { builtApp, paths } = await writeFakeWinUnpackedApp(root, namespace, version);
+      const { builtApp, paths } = await writeFakeWinUnpackedApp(root, config);
       await buildWinLauncherPayloadArchive(config, paths, builtApp);
 
       await expect(validateWinLauncherPayloadArchive({
@@ -256,7 +261,8 @@ describe("tools-pack Windows launcher payload archives", () => {
     try {
       const namespace = "release-beta-win";
       const initialVersion = "0.9.0-beta.0";
-      const { builtApp, paths } = await writeFakeWinUnpackedApp(root, namespace, initialVersion);
+      const initialConfig = makeWinConfig(root, namespace, initialVersion);
+      const { builtApp, paths } = await writeFakeWinUnpackedApp(root, initialConfig);
       const cache = new ToolPackCache(join(root, "cache"));
 
       for (const version of ["0.9.0-beta.1", "0.9.0-beta.2", "0.9.0-beta.2"]) {
@@ -309,7 +315,7 @@ describe("tools-pack Windows launcher payload archives", () => {
       const namespace = "release-beta-win";
       const version = "0.9.0-beta.3";
       const config = makeWinConfig(root, namespace, version);
-      const { builtApp, paths } = await writeFakeWinUnpackedApp(root, namespace, version);
+      const { builtApp, paths } = await writeFakeWinUnpackedApp(root, config);
       const cache = new ToolPackCache(join(root, "cache"));
 
       await mkdir(join(paths.installerBasePayloadPath, ".."), { recursive: true });
@@ -335,7 +341,7 @@ describe("tools-pack Windows launcher payload archives", () => {
       ) as { appVersion: string };
       expect(manifest.version).toBe(version);
       expect(configJson.appVersion).toBe(version);
-      await expectPathExists(join(extractRoot, "payload", "Hi Design Team.exe"));
+      await expectPathExists(join(extractRoot, "payload", "Hi Design Team Beta.exe"));
       await expectPathExists(join(extractRoot, "payload", "resources"));
     } finally {
       await rm(root, { force: true, recursive: true });

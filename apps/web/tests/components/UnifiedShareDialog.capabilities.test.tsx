@@ -361,6 +361,25 @@ describe('UnifiedShareDialog capabilities', () => {
     expect(onCompileArtifact).toHaveBeenCalledTimes(1);
   });
 
+  it('blocks tabbed sharing while the previous Vue build failed', () => {
+    const onCompileArtifact = vi.fn();
+    renderDialog({
+      vueCompileRequired: true,
+      vueCompileState: 'failed',
+      onCompileArtifact,
+    });
+
+    expect(screen.queryByRole('tab', { name: '社区' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '分享文件' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '分享链接' })).toBeNull();
+    expect(screen.getByText('先编译当前任务关联 Vue 工程，点击右下角的“编译成果物”以创建分享链接。')).toBeTruthy();
+
+    const compileButton = screen.getByRole('button', { name: '编译成果物' });
+    expect(compileButton).not.toBeDisabled();
+    fireEvent.click(compileButton);
+    expect(onCompileArtifact).toHaveBeenCalledTimes(1);
+  });
+
   it('shows a compiling state for Vue artifacts', () => {
     const onCompileArtifact = vi.fn();
     renderDialog({

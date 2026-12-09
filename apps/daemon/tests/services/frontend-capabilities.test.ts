@@ -40,7 +40,19 @@ it('detects explicit static export and a changed framework configuration without
   await file('source/next.config.mjs', 'export default { output: "export" }');
   expect((await frontendCapabilities(root, null)).build).toBe(true);
   await file('source/next.config.mjs', 'throw new Error("must never execute")');
-  expect(await frontendCapabilities(root, null)).toMatchObject({ preview: true, build: false });
+  expect(await frontendCapabilities(root, null)).toMatchObject({ preview: true, build: true });
+});
+
+it('keeps confirmed frontend capabilities across later checks', async () => {
+  await file('source/apps/client/package.json', JSON.stringify({
+    dependencies: { vue: '*', vite: '*' },
+    scripts: { dev: 'custom dev', build: 'custom build' },
+  }));
+  await file('source/apps/client/index.html');
+  expect(await frontendCapabilities(root, null)).toEqual({ preview: true, build: true, checkoutPending: false });
+
+  await rm(path.join(root, 'source'), { recursive: true });
+  expect(await frontendCapabilities(root, null)).toEqual({ preview: true, build: true, checkoutPending: false });
 });
 
 it.each([
@@ -88,5 +100,5 @@ it('ignores standalone HTML, dependencies and generated output, and checks an ex
   expect(await frontendCapabilities(task, { directory: path.join(root, 'reference'), preparing: true }))
     .toEqual({ preview: false, build: true, checkoutPending: true });
   await file('task/preview.config.json', '{}');
-  expect(await frontendCapabilities(task, null)).toMatchObject({ preview: true, build: false });
+  expect(await frontendCapabilities(task, null)).toMatchObject({ preview: true, build: true });
 });

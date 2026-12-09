@@ -62,14 +62,14 @@ describe("resolveMacInstallIdentity", () => {
 
     expect(resolveMacInstallIdentity(config)).toEqual({
       appId: "io.hi-design-team.desktop.beta",
-      displayName: "Hi Design Team",
-      executableName: "Hi Design Team",
-      installerTitle: "Hi Design Team",
-      productName: "Hi Design Team",
-      publicAppBundleName: "Hi Design Team.app",
-      systemAppBundleName: "Hi Design Team.release-beta.app",
+      displayName: "Hi Design Team Beta",
+      executableName: "Hi Design Team Beta",
+      installerTitle: "Hi Design Team Beta",
+      productName: "Hi Design Team Beta",
+      publicAppBundleName: "Hi Design Team Beta.app",
+      systemAppBundleName: "Hi Design Team Beta.release-beta.app",
     });
-    expect(resolveMacPaths(config).appPath).toMatch(/Hi Design Team\.app$/);
+    expect(resolveMacPaths(config).appPath).toMatch(/Hi Design Team Beta\.app$/);
   });
 
   it("uses first-class preview app identity for preview release namespaces", () => {

@@ -71,10 +71,10 @@ export const SIDECAR_DEFAULTS = Object.freeze({
  windowsPipePrefix: "hi-design-team",
 } as const);
 
-// Public packaged app identity for the Hi Design Team product line. Both the
-// internal product name and the visible display name are "Hi Design Team";
-// channel distinction lives in appIds, registry keys, namespaces, and updater
-// feeds, not in the display name.
+// Public packaged app identity for the Hi Design Team product line. Channel
+// distinction lives in appIds, registry keys, namespaces, and updater feeds;
+// the co-installable beta channel additionally carries a visible "Beta"
+// suffix in its product identity.
 export const OPEN_DESIGN_PRODUCT_NAME = "Hi Design Team";
 
 export const OPEN_DESIGN_DISPLAY_NAME = "Hi Design Team";
@@ -83,9 +83,11 @@ export function resolveWindowsReleaseNamespaceToken(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]+/g, "-");
 }
 
-export function resolveWindowsUninstallRegistryKey(namespace: string): string {
+export function resolveWindowsUninstallRegistryKey(
+  namespace: string,
+  productName = process.env.OD_PRODUCT_NAME ?? OPEN_DESIGN_PRODUCT_NAME,
+): string {
   const namespaceToken = resolveWindowsReleaseNamespaceToken(namespace);
-  const productName = process.env.OD_PRODUCT_NAME ?? OPEN_DESIGN_PRODUCT_NAME;
   return `Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${productName}-${namespaceToken}`;
 }
 

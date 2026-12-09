@@ -4,6 +4,12 @@ import { createPortal } from 'react-dom';
 import type { DevelopmentAction, DeveloperToolsAction, DeveloperToolsStatus, WorkspaceCollabContext } from '@open-design/contracts';
 import { useT } from '../i18n';
 import { requestDeveloperTools } from '../providers/developer-tools';
+import {
+  adoptDeveloperToolsStatus,
+  markDeveloperToolsStatusUnavailable,
+  refreshDeveloperToolsStatus,
+  useDeveloperToolsStatus,
+} from '../providers/developer-tools-status';
 import { Icon } from './Icon';
 import styles from './DeveloperToolsMenu.module.css';
 
@@ -27,10 +33,20 @@ export interface DeveloperToolsMenuProps {
 export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const [status, setStatus] = useState<DeveloperToolsStatus | null>(null);
-  const [capabilities, setCapabilities] = useState<DeveloperToolsStatus['capabilities']>();
+  const statusInput = {
+    projectId: props.taskId,
+    conversationId: props.conversationId,
+    workspaceContext: props.workspaceContext,
+  };
+  const snapshot = useDeveloperToolsStatus({
+    ...statusInput,
+    active: true,
+    interval: () => pending.current.size > 0 ? 2500 : 10_000,
+  });
+  const status = snapshot.status;
+  const capabilities = status?.capabilities;
   const [busy, setBusy] = useState<{ preview: boolean; build: boolean }>({ preview: false, build: false });
-  const [unavailable, setUnavailable] = useState(false);
+  const unavailable = snapshot.unavailable;
   const anchor = useRef<HTMLButtonElement>(null);
   const callbacks = useRef(props); callbacks.current = props;
   type Pending = { since: number; generation: number; buildId?: string };
@@ -38,8 +54,6 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const lifecycle = useRef<AbortController | null>(null);
   const acceptStatus = useRef<(next: DeveloperToolsStatus) => void>(() => {});
   acceptStatus.current = next => {
-    setStatus(next); setUnavailable(false);
-    if (next.capabilities) setCapabilities(next.capabilities);
     const previewRequest = pending.current.get('preview');
     if (previewRequest) {
       if (next.preview.generation > previewRequest.generation && next.preview.state === 'running' && next.preview.url) {
@@ -70,21 +84,11 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     return () => { controller.abort(); pending.current.clear(); };
   }, [props.taskId, props.conversationId, props.workspaceContext]);
   useEffect(() => {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, undefined, controller.signal);
-        if (!controller.signal.aborted) acceptStatus.current(result.status);
-      } catch {
-        if (!controller.signal.aborted) setUnavailable(true);
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => void poll(), pending.current.size > 0 ? 2500 : 10_000);
-      }
-    };
-    void poll();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [props.taskId, props.conversationId, props.workspaceContext, props.refreshKey]);
+    if (status) acceptStatus.current(status);
+  }, [status]);
+  useEffect(() => {
+    if (props.refreshKey) refreshDeveloperToolsStatus(statusInput);
+  }, [props.refreshKey]);
 
   async function run(action: DeveloperToolsAction) {
     const controller = lifecycle.current;
@@ -97,6 +101,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     try {
       const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, action, controller.signal);
       if (controller.signal.aborted) return;
+      adoptDeveloperToolsStatus(statusInput, result.status);
       acceptStatus.current(result.status);
       if (result.prompt) {
         if (props.aiDisabled && action.action === 'prompt-preview') {
@@ -113,6 +118,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     } catch (error) {
       if (!controller.signal.aborted) {
         pending.current.delete(kind);
+        markDeveloperToolsStatusUnavailable(statusInput);
         props.onError(error instanceof Error ? error.message : String(error));
       }
     } finally { if (!controller.signal.aborted) setBusy(value => ({ ...value, [kind]: false })); }

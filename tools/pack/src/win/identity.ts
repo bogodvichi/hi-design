@@ -31,6 +31,7 @@ export function resolveWinInstallIdentity(config: Pick<ToolPackConfig, "namespac
   const channelIdentity = channel == null
     ? { appId: "io.hi-design-team.desktop", displayName: DISPLAY_NAME, productName: PRODUCT_NAME }
     : releaseInstallIdentity(channel);
+  const productName = channelIdentity.productName;
   const displayName = channel == null ? `${DISPLAY_NAME} ${namespaceToken}` : channelIdentity.displayName;
   // The system identity (install dir, shortcut, app-paths key, uninstaller)
   // carries the namespace so different namespaces can coexist on the same
@@ -51,9 +52,9 @@ export function resolveWinInstallIdentity(config: Pick<ToolPackConfig, "namespac
     appId: channelIdentity.appId,
     appPathsKey: `Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${systemName}.exe`,
     displayName,
-    exeName: `${PRODUCT_NAME}.exe`,
-    installDirName: isDefaultNamespace ? PRODUCT_NAME : `${PRODUCT_NAME}-${namespaceToken}`,
-    registryKey: resolveWindowsUninstallRegistryKey(config.namespace),
+    exeName: `${productName}.exe`,
+    installDirName: isDefaultNamespace ? productName : `${productName}-${namespaceToken}`,
+    registryKey: resolveWindowsUninstallRegistryKey(config.namespace, productName),
     shortcutName: `${systemName}.lnk`,
     uninstallerName: `Uninstall ${systemName}.exe`,
   };

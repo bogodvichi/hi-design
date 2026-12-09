@@ -160,7 +160,7 @@ describe("Windows pack artifact boundaries", () => {
   it("uses the electron-builder cache identity instead of hashing the unpacked tree when possible", () => {
     const source = winBuilderSource;
     expect(source).toContain("builtApp.cacheEntryPath == null");
-    expect(source).toContain("hashWinNsisBasePayloadInputs(builtApp)");
+    expect(source).toContain("hashWinNsisBasePayloadInputs(builtApp, config)");
     expect(source).toContain("cacheEntryPath: builtApp.cacheEntryPath");
     expect(source.indexOf("builtApp.cacheEntryPath == null")).toBeLessThan(
       source.indexOf("cacheEntryPath: builtApp.cacheEntryPath"),
@@ -176,7 +176,8 @@ describe("Windows pack artifact boundaries", () => {
   });
 
   it("invalidates Windows payload caches when the archive method changes", () => {
-    expect(winBuilderSource).toContain("const WIN_NSIS_BASE_PAYLOAD_INPUT_HASH_CACHE_VERSION = 2");
+    expect(winBuilderSource).toContain("const WIN_NSIS_BASE_PAYLOAD_INPUT_HASH_CACHE_VERSION = 3");
+    expect(winBuilderSource).toContain("const WIN_ELECTRON_BUILDER_DIR_CACHE_VERSION = 9");
     expect(winPayloadSource).toContain("const WIN_LAUNCHER_PAYLOAD_BASE_CACHE_VERSION = 2");
     expect(winPayloadSource).toContain("const WIN_LAUNCHER_PAYLOAD_ARCHIVE_CACHE_VERSION = 2");
   });

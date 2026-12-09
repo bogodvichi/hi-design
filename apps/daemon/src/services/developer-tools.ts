@@ -10,11 +10,11 @@ import type { SqliteDb } from '../db.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
 import {
   abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, readCompiledArtifactStatus,
-  failCompiledArtifact,
+  failCompiledArtifact, syncCompiledArtifactOutputs
 } from '../artifacts/compiled-artifact.js';
 
 type Entry = {
-  key: string; root: string; config?: PreviewLaunchConfig; lastLaunch?: PreviewLaunchConfig;
+  key: string; root: string; runtimeRoot?: string; config?: PreviewLaunchConfig; lastLaunch?: PreviewLaunchConfig;
   child?: ChildProcess; controller?: AbortController;
   childClosed?: Promise<void>;
   representativeRun?: string;
@@ -29,7 +29,7 @@ const emptyStatus = (): DeveloperToolsStatus => ({
 export const developerToolsFile = compiledArtifactPath;
 
 /** Discover only the documented local Vite recipe. Custom commands stay on the explicit start path. */
-async function projectVitePreview(root: string): Promise<PreviewLaunchConfig | undefined> {
+async function projectVitePreview(root: string, runtimeRoot?: string): Promise<PreviewLaunchConfig | undefined> {
   let file: string;
   try { file = await developerToolsFile(root, 'preview.config.json'); }
   catch (error) {
@@ -53,9 +53,10 @@ async function projectVitePreview(root: string): Promise<PreviewLaunchConfig | u
   if (expected.size) return undefined;
   const config = launchConfig({ ...raw, command: 'node',
     args: [viteEntry, '--host', '127.0.0.1', '--port', '{port}', '--strictPort'] });
-  await developerToolsFile(root, config.cwd!);
+  const executionRoot = runtimeRoot ?? root;
+  await developerToolsFile(executionRoot, config.cwd!);
   try {
-    const entry = await developerToolsFile(root, path.join(config.cwd!, viteEntry));
+    const entry = await developerToolsFile(executionRoot, path.join(config.cwd!, viteEntry));
     if (!(await stat(entry)).isFile()) throw new Error('Vite entry is not a file');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('Vite is not installed in the preview project. Install its dependencies and retry.');
@@ -85,13 +86,17 @@ async function allocatePort(): Promise<number> {
   return address.port;
 }
 
-export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: string) => Promise<RepresentativePageObservation>) {
+export function createDeveloperToolsService(
+  db?: SqliteDb,
+  observePage?: (url: string) => Promise<RepresentativePageObservation>,
+  releaseRuntimeSync?: (runtimeRoot: string) => Promise<void>,
+) {
   const entries = new Map<string, Entry>();
   let closed = false;
-  const entryFor = (key: string, root: string) => {
+  const entryFor = (key: string, root: string, runtimeRoot?: string) => {
     let entry = entries.get(key);
     if (!entry) {
-      entry = { key, root, status: emptyStatus(), queue: Promise.resolve() };
+      entry = { key, root, ...(runtimeRoot ? { runtimeRoot } : {}), status: emptyStatus(), queue: Promise.resolve() };
       const row = db?.prepare('SELECT config_json FROM managed_preview_launches WHERE conversation_id = ? AND task_root = ?')
         .get(key, root) as { config_json: string } | undefined;
       if (row) {
@@ -101,6 +106,10 @@ export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: s
       entries.set(key, entry);
     }
     if (entry.root !== root) throw new Error('Task directory changed; stop its previous preview before starting another');
+    if (runtimeRoot && entry.runtimeRoot !== runtimeRoot) {
+      if (entry.child) throw new Error('Runtime directory changed; stop its previous preview before starting another');
+      entry.runtimeRoot = runtimeRoot;
+    }
     return entry;
   };
   const snapshot = (entry?: Entry): DeveloperToolsStatus => {
@@ -135,7 +144,7 @@ export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: s
   }
   async function startOwned(entry: Entry, raw: PreviewLaunchConfig) {
     if (closed) throw new Error('Daemon is shutting down');
-    const config = launchConfig(raw), cwd = await developerToolsFile(entry.root, config.cwd!);
+    const config = launchConfig(raw), cwd = await developerToolsFile(entry.runtimeRoot ?? entry.root, config.cwd!);
     if (!(await stat(cwd)).isDirectory()) throw new Error('Preview cwd must be a directory');
     if (entry.child) await stopOwned(entry);
     delete entry.status.preview.representativePage;
@@ -241,15 +250,15 @@ export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: s
         return status;
       });
     },
-    preparePreview(key: string, root: string) {
-      const entry = entryFor(key, root);
+    preparePreview(key: string, root: string, runtimeRoot?: string) {
+      const entry = entryFor(key, root, runtimeRoot);
       return serial(entry, async () => {
         let attemptedProjectConfig = false;
         const state = entry.status.preview.state;
         if (state === 'stopped' || (state === 'failed' && !entry.lastLaunch && entry.status.preview.ownership !== 'external')) {
           try {
             attemptedProjectConfig = !entry.lastLaunch;
-            const config = entry.lastLaunch ?? await projectVitePreview(root);
+            const config = entry.lastLaunch ?? await projectVitePreview(root, runtimeRoot);
             if (config) await startOwned(entry, config);
             else attemptedProjectConfig = false;
           }
@@ -280,8 +289,8 @@ export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: s
       const entry = entryFor(key, root);
       return { preview: { ...entry.status.preview }, cwd: entry.config?.cwd };
     },
-    async status(key: string, root: string) {
-      const entry = entryFor(key, root);
+    async status(key: string, root: string, runtimeRoot?: string) {
+      const entry = entryFor(key, root, runtimeRoot);
       const artifact = await readCompiledArtifactStatus(root, key);
       entry.status.build = artifact.build;
       entry.status.artifactPresent = artifact.artifactPresent;
@@ -295,9 +304,14 @@ export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: s
       }
       return snapshot(entry);
     },
-    async beginBuild(key: string, root: string, input?: { file: string; sourceFile: string; buildId?: string }) {
-      const entry = entryFor(key, root);
-      entry.status.build = await beginCompiledArtifact(root, key, input);
+    async beginBuild(
+      key: string,
+      root: string,
+      input?: { file: string; sourceFile: string; buildId?: string },
+      sourceRoot?: string,
+    ) {
+      const entry = entryFor(key, root, sourceRoot);
+      entry.status.build = await beginCompiledArtifact(root, key, input, sourceRoot);
       return snapshot(entry);
     },
     attach(key: string, root: string, rawUrl: string) {
@@ -323,8 +337,8 @@ export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: s
         return snapshot(entry);
       });
     },
-    start(key: string, root: string, config: PreviewLaunchConfig) {
-      const entry = entryFor(key, root);
+    start(key: string, root: string, config: PreviewLaunchConfig, runtimeRoot?: string) {
+      const entry = entryFor(key, root, runtimeRoot);
       return serial(entry, () => entry.status.preview.state === 'running' ? Promise.resolve(snapshot(entry)) : startOwned(entry, config));
     },
     stop(key: string, root: string, instanceId?: string) {
@@ -346,15 +360,45 @@ export function createDeveloperToolsService(db?: SqliteDb, observePage?: (url: s
         await stopOwned(entry); return startOwned(entry, entry.config);
       });
     },
-    async completeBuild(key: string, root: string, file: string, buildId: string, sourceFile?: string, recipe?: BuildRecipe) {
-      const entry = entryFor(key, root);
-      entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile, recipe);
+    async completeBuild(
+      key: string,
+      root: string,
+      file: string,
+      buildId: string,
+      sourceFile?: string,
+      recipe?: BuildRecipe,
+      sourceRoot?: string,
+    ) {
+      const entry = entryFor(key, root, sourceRoot);
+      if (sourceRoot) await syncCompiledArtifactOutputs(sourceRoot, root);
+      entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile, recipe, sourceRoot);
       return snapshot(entry);
     },
     async failBuild(key: string, root: string, buildId: string, error: string) {
       const entry = entryFor(key, root);
       entry.status.build = await failCompiledArtifact(root, key, buildId, error);
       return snapshot(entry);
+    },
+    /**
+      * Release a Git runtime runner before the daemon recreates it. Managed
+      * previews are stopped; an agent-owned build cannot be stopped, so a
+      * running build blocks recreation until its result is reported.
+      */
+    async releaseRuntimeRoot(runtimeRoot: string) {
+      const matches = [...entries.values()].filter(entry => entry.runtimeRoot
+        && (process.platform === 'win32'
+          ? path.resolve(entry.runtimeRoot).toLowerCase() === path.resolve(runtimeRoot).toLowerCase()
+          : path.resolve(entry.runtimeRoot) === path.resolve(runtimeRoot)));
+      if (matches.some(entry => entry.status.build?.status === 'building')) {
+        throw new Error('Cannot rebuild the Git runtime runner while a build is running; report the build result first');
+      }
+      await releaseRuntimeSync?.(runtimeRoot);
+      for (const entry of matches) {
+        if (entry.status.preview.ownership === 'external') continue;
+        await serial(entry, async () => {
+          if (entry.child) await stopOwned(entry);
+        });
+      }
     },
     /** A stopped conversation run must not leave a build pending forever. */
     async abandonBuild(key: string, root: string, reason: string) {

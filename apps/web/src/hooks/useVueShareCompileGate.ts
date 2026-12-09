@@ -1,13 +1,25 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 
 import type {
   DevelopmentAction,
   WorkspaceCollabContext,
 } from '@open-design/contracts';
 
+import {
+  adoptDeveloperToolsStatus,
+  markDeveloperToolsStatusUnavailable,
+  refreshDeveloperToolsStatus,
+  useDeveloperToolsStatus,
+} from '../providers/developer-tools-status';
 import { requestDeveloperTools } from '../providers/developer-tools';
 
-export type VueShareCompileState = 'checking' | 'uncompiled' | 'building' | 'ready' | 'stale';
+export type VueShareCompileState =
+  | 'checking'
+  | 'uncompiled'
+  | 'building'
+  | 'ready'
+  | 'stale'
+  | 'failed';
 
 export function vueShareCompileStateFromBuild(
   status: { build: { status: string } | null },
@@ -15,6 +27,7 @@ export function vueShareCompileStateFromBuild(
   if (status.build?.status === 'ready') return 'ready';
   if (status.build?.status === 'building') return 'building';
   if (status.build?.status === 'stale') return 'stale';
+  if (status.build?.status === 'failed') return 'failed';
   return 'uncompiled';
 }
 
@@ -50,66 +63,23 @@ export function useVueShareCompileGate({
   onDevelopmentPrompt,
   onDevelopmentError,
 }: UseVueShareCompileGateOptions) {
-  const [state, setState] = useState<VueShareCompileState>('checking');
-  const [artifactPresent, setArtifactPresent] = useState(false);
-  const [pollKey, setPollKey] = useState(0);
-
-  useEffect(() => {
-    if (!open || !enabled) return;
-    setState('checking');
-    setArtifactPresent(false);
-  }, [conversationId, enabled, open, projectId]);
-
-  useEffect(() => {
-    if (!open || !enabled) return;
-    if (!conversationId) {
-      setState('uncompiled');
-      setArtifactPresent(false);
-      return;
-    }
-
-    let cancelled = false;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = async () => {
-      try {
-        const result = await requestDeveloperTools(
-          projectId,
-          conversationId,
-          workspaceContext,
-          undefined,
-          controller.signal,
-        );
-        if (cancelled) return;
-        const next = vueShareCompileStateFromBuild(result.status);
-        setState(next);
-        setArtifactPresent(vueArtifactPresentFromBuild(result.status));
-        // The share dialog must keep reflecting the live artifact state: a
-        // finished build or a source edit changes what sharing is allowed to do.
-        if (!cancelled) timer = setTimeout(() => void poll(), next === 'building' ? 2500 : 5000);
-        return;
-      } catch {
-        if (cancelled) return;
-        setState('uncompiled');
-        setArtifactPresent(false);
-        return;
-      }
-    };
-
-    void poll();
-    return () => {
-      cancelled = true;
-      controller.abort();
-      if (timer !== undefined) clearTimeout(timer);
-    };
-  }, [
-    conversationId,
-    enabled,
-    open,
-    pollKey,
+  const snapshot = useDeveloperToolsStatus({
     projectId,
+    conversationId: conversationId ?? '',
     workspaceContext,
-  ]);
+    active: open && enabled && Boolean(conversationId),
+    interval: () => snapshot.status?.build?.status === 'building' ? 2500 : 5000,
+  });
+
+  const state = useMemo(() => {
+    if (!conversationId) return 'uncompiled' as const;
+    if (!snapshot.status) return 'checking' as const;
+    return vueShareCompileStateFromBuild(snapshot.status);
+  }, [conversationId, snapshot.status]);
+  const artifactPresent = useMemo(
+    () => Boolean(conversationId && snapshot.status && vueArtifactPresentFromBuild(snapshot.status)),
+    [conversationId, snapshot.status],
+  );
 
   const compileArtifact = useCallback(async () => {
     if (
@@ -121,8 +91,6 @@ export function useVueShareCompileGate({
       return;
     }
 
-    setState('building');
-    setPollKey(value => value + 1);
     try {
       const result = await requestDeveloperTools(
         projectId,
@@ -133,18 +101,16 @@ export function useVueShareCompileGate({
       const outcome = result.prompt
         ? await onDevelopmentPrompt(result.prompt, 'build')
         : undefined;
+      const statusInput = { projectId, conversationId, workspaceContext };
+      adoptDeveloperToolsStatus(statusInput, result.status);
       if (outcome === 'restore-draft') {
-        setState('uncompiled');
-        setArtifactPresent(false);
+        refreshDeveloperToolsStatus(statusInput);
         return;
       }
-      const next = vueShareCompileStateFromBuild(result.status);
-      setState(next === 'uncompiled' && result.prompt ? 'building' : next);
-      setArtifactPresent(vueArtifactPresentFromBuild(result.status));
-      setPollKey(value => value + 1);
+      refreshDeveloperToolsStatus(statusInput);
     } catch (error) {
-      setState('uncompiled');
-      setArtifactPresent(false);
+      markDeveloperToolsStatusUnavailable({ projectId, conversationId, workspaceContext });
+      refreshDeveloperToolsStatus({ projectId, conversationId, workspaceContext });
       onDevelopmentError?.(error instanceof Error ? error.message : String(error));
     }
   }, [

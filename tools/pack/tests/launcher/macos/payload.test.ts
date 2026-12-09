@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { LAUNCHER_SCHEMA_VERSION } from "@open-design/launcher-proto";
+import { releaseChannelFromVersion, releaseInstallIdentity } from "@open-design/release";
 import { describe, expect, it } from "vitest";
 
 import type { ToolPackConfig } from "@/config/index.js";
@@ -18,6 +19,8 @@ import { resolveMacPaths } from "@/mac/paths.js";
 const execFileAsync = promisify(execFile);
 
 function makeMacConfig(root: string, namespace: string, appVersion: string): ToolPackConfig {
+  const channel = releaseChannelFromVersion(appVersion);
+  const releaseIdentity = channel == null ? null : releaseInstallIdentity(channel);
   return {
     appVersion,
     containerized: false,
@@ -49,8 +52,8 @@ function makeMacConfig(root: string, namespace: string, appVersion: string): Too
       toolPackRoot: join(root, ".tmp", "tools-pack"),
     },
     signed: false,
-    productName: "Hi Design Team",
-    displayName: "Hi Design Team",
+    productName: releaseIdentity?.productName ?? "Hi Design Team",
+    displayName: releaseIdentity?.displayName ?? "Hi Design Team",
     silent: true,
     to: "app",
     webOutputMode: "standalone",
@@ -103,11 +106,11 @@ describe("tools-pack mac launcher payload archives", () => {
       publicAppBundleName: identity.publicAppBundleName,
       version: "0.9.0-beta.2",
     })).toEqual({
-      appBundleName: "Hi Design Team.app",
+      appBundleName: "Hi Design Team Beta.app",
       channel: "beta",
       entry: {
-        cwd: "payload/Hi Design Team.app",
-        executable: "payload/Hi Design Team.app/Contents/MacOS/Hi Design Team",
+        cwd: "payload/Hi Design Team Beta.app",
+        executable: "payload/Hi Design Team Beta.app/Contents/MacOS/Hi Design Team Beta",
       },
       namespace: "release-beta",
       payloadRoot: "payload",
@@ -132,14 +135,14 @@ describe("tools-pack mac launcher payload archives", () => {
         entry: { executable: string };
         version: string;
       };
-      expect(manifest.appBundleName).toBe("Hi Design Team.app");
-      expect(manifest.entry.executable).toBe("payload/Hi Design Team.app/Contents/MacOS/Hi Design Team");
+      expect(manifest.appBundleName).toBe("Hi Design Team Beta.app");
+      expect(manifest.entry.executable).toBe("payload/Hi Design Team Beta.app/Contents/MacOS/Hi Design Team Beta");
       expect(manifest.version).toBe("0.9.0-beta.2");
       await expectPathExists(join(extractRoot, manifest.entry.executable));
       await expectPathExists(join(
         extractRoot,
         "payload",
-        "Hi Design Team.app",
+        "Hi Design Team Beta.app",
         "Contents",
         "Resources",
         "hi-design-team-config.json",
