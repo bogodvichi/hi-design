@@ -113,9 +113,9 @@ import {
 import { userFacingAgentLabel } from './user-facing-agent-label.js';
 import {
   activateProjectGitWorktreeSelection,
+  ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
-  projectGitRunnerPath,
 } from './git-workspace.js';
 import {
   buildBrowserUseRunState,
@@ -792,6 +792,7 @@ import { registerStrategyRolloutRoutes } from './routes/strategy-rollout.js';
 import { registerTerminalRoutes } from './routes/terminal.js';
 import { registerDeveloperToolsRoutes } from './routes/developer-tools.js';
 import { createDeveloperToolsService } from './services/developer-tools.js';
+import { createGitRuntimeSync } from './git-runtime-sync.js';
 import { registerBrowserSessionRoutes } from './routes/browser-sessions.js';
 import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
@@ -9564,10 +9565,16 @@ const projectRouteResult = registerProjectRoutes(app, {
         }
       : {}),
   });
-  const developerTools = createDeveloperToolsService(db, url => observeRepresentativePage(browserSessionService, url));
+  const gitRuntimeSync = createGitRuntimeSync();
+  const developerTools = createDeveloperToolsService(
+    db,
+    url => observeRepresentativePage(browserSessionService, url),
+    runtimeRoot => gitRuntimeSync.release(runtimeRoot),
+  );
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
+    gitRuntimeSync,
     authorizeProjectToolRequest, auth: authDeps, isApiTokenAuthorization,
     findRunConversation: (runId) => {
       const run = design.runs.get(runId);
@@ -11239,6 +11246,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     getAgentDef,
     createAgentRuntimeToolPrompt,
     composeDaemonSystemPrompt,
+    releaseGitRuntimeRoot: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
+    syncGitRuntime: (taskRoot, runtimeRoot) => gitRuntimeSync.ensure(taskRoot, runtimeRoot),
   });
   // Plan §3.I1 / §3.D / spec §10.1: fire the pipeline schedule on a
   // run's SSE stream. Synchronous first emit (the first
@@ -11840,6 +11849,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? getProject(db, projectId)
         : null;
     let projectGitContextCheckoutPath: string | null = null;
+    let projectGitRuntimeRoot: string | null = null;
     if (
       projectRecord
       && projectGitWorkspaceIntent
@@ -11855,6 +11865,23 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }));
       projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
       projectGitWorktreeInitializedForRun ||= preparedGitWorktree?.worktreeCreated === true;
+      if (projectGitContextCheckoutPath) {
+        try {
+          projectGitRuntimeRoot = await ensureProjectGitRuntimeCheckout({
+            metadata: projectRecord.metadata,
+            projectId: projectRecord.id,
+            projectsRoot: PROJECTS_DIR,
+            dataDir: RUNTIME_DATA_DIR,
+            onStale: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
+            onReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
+          });
+        } catch (error) {
+          console.warn(
+            '[project-git-worktree] runtime runner preparation failed:',
+            error instanceof Error ? error.message : error,
+          );
+        }
+      }
     }
     projectRecord = projectRecord
       ? getProject(db, projectRecord.id) ?? projectRecord
@@ -11937,9 +11964,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ? renderProjectGitWorktreeHint(
           projectRecord.metadata,
           projectRecord.id,
-          projectGitContextCheckoutPath,
-          projectGitRunnerPath(RUNTIME_DATA_DIR, projectRecord.id),
+          projectGitContextCheckoutPath ?? undefined,
           projectGitWorkspaceIntent,
+          projectGitRuntimeRoot ?? undefined,
         )
       : '';
     const effectiveRunSkillId = resolveSkillId(
@@ -12666,7 +12693,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         linkedDirs,
       }),
       ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
-      ...(projectGitContextCheckoutPath ? [projectGitContextCheckoutPath] : []),
+      ...(projectGitRuntimeRoot ? [projectGitRuntimeRoot] : []),
       ...(odNextTaskInputSnapshot
         ? [odNextTaskInputSnapshot.projectionAccessRoot]
         : []),
@@ -15943,7 +15970,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     function emitAgentEvent(ev: any) {
       if (projectOutputAbortErrorCode) return;
       const containmentViolation = projectOutputContainmentRoot
-        ? findProjectOutputContainmentViolation(ev, projectOutputContainmentRoot, effectiveCwd)
+        ? findProjectOutputContainmentViolation(
+            ev,
+            projectOutputContainmentRoot,
+            effectiveCwd,
+            projectGitRuntimeRoot ? [projectGitRuntimeRoot] : [],
+          )
         : null;
       if (containmentViolation) {
         abortForProjectOutputContainment(containmentViolation);
@@ -18535,6 +18567,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       shutdownCodexAppServers();
       await terminalService.shutdownActive();
       await developerTools.shutdown();
+      await gitRuntimeSync.shutdown();
       await browserSessionService.shutdownActive();
       await design.analytics.shutdown();
     };

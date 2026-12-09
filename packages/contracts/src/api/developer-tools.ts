@@ -3,14 +3,14 @@ export interface PreviewLaunchConfig {
   /** Executable and argv, never a shell command line. Use {port} for the allocated port. */
   command: string;
   args: string[];
-  /** Directory relative to the task directory. */
+  /** Directory relative to the task directory, or to the task-private Git runtime runner for Git-backed tasks. */
   cwd?: string;
   /** Initial route within the local development server. */
   path?: string;
 }
 
 export interface BuildRecipe {
-  /** Task-relative working directory for both previously verified commands. */
+  /** Working directory relative to the task directory, or to the task-private Git runtime runner for Git-backed tasks. */
   cwd: string;
   buildCommand: string;
   verifyCommand: string;
