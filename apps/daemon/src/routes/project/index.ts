@@ -1,7 +1,7 @@
 import { validOverviewPath, type GetUedroReviewResponse, type ProjectPreviewUrlResponse, type SetUedroReviewResponse, type WorkspaceOverviewFileMove } from '@open-design/contracts';
 import { HdwCloudError } from '../../integrations/hdw-cloud.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { load } from 'cheerio';
 import { buildNativeScrollbarsScript } from '@open-design/components/overlay-scrollbars-runtime';
@@ -386,6 +386,7 @@ export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | '
      displayName?: string;
      ownerDisplayName?: string | null;
      ownerMemberId?: string;
+     coverDigest?: string | null;
      syncState?: string;
      lastSyncedVersionId?: string;
      uedroReviewId?: string | null;
@@ -2200,6 +2201,42 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
      ? { notifyTeamProjectCoverChanged: ctx.notifyTeamProjectCoverChanged }
      : {}),
  });
+
+  async function copySourceCover(
+    source: NonNullable<ReturnType<typeof getProject>>,
+    targetDir: string,
+    sharedCoverDigest?: string | null,
+  ): Promise<{ digest: string | null; availableOnHdw: boolean }> {
+    const binding = getWorkspaceProjectByProjectId(db, source.id);
+    const catalogDigest = sharedCoverDigest !== undefined
+      ? sharedCoverDigest
+      : binding?.visibility === 'team'
+        ? (await hdwCloudClient?.getTeamProject?.(binding.workspaceId, source.id))?.coverDigest
+        : null;
+    const sourceDir = resolveProjectDir(PROJECTS_DIR, source.id, source.metadata);
+    let cover = await readFile(path.join(sourceDir, '.cover.png')).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    let digest = cover ? createHash('sha256').update(cover).digest('hex') : null;
+
+    // A team card can display a different cover than this device's local PNG.
+    if (catalogDigest && catalogDigest !== digest) {
+      if (!daemonUrlRef) throw new Error('Source task cover is temporarily unavailable');
+      const response = await fetch(
+        new URL(`/api/hdw/api/community/cover/${encodeURIComponent(catalogDigest)}`, daemonUrlRef.current),
+        { signal: AbortSignal.timeout(10_000) },
+      );
+      if (!response.ok) throw new Error('Source task cover is temporarily unavailable');
+      cover = Buffer.from(await response.arrayBuffer());
+      digest = createHash('sha256').update(cover).digest('hex');
+      if (digest !== catalogDigest) throw new Error('Source task cover digest does not match');
+    }
+
+    if (cover) await writeFile(path.join(targetDir, '.cover.png'), cover);
+    return { digest, availableOnHdw: Boolean(catalogDigest) };
+  }
+
  const learnAssertedWorkspaceType = (context: WorkspaceResourceContext | null) => {
     if (!context?.workspaceTypeAsserted) return;
     workspaceTypes?.learn({
@@ -2369,12 +2406,18 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
       }
       return sendApiError(res, 403, 'WORKSPACE_ACCESS_DENIED', 'project transfer was denied by the cloud service');
     }
+    // Keep the stable client-facing code, but attach the upstream
+    // classification so a 503 can be diagnosed from the response alone
+    // instead of the generic "temporarily unavailable" message.
+    const upstream = cause instanceof HdwCloudError
+      ? { status: cause.status, code: cause.code }
+      : undefined;
     return sendApiError(
       res,
       503,
       'UPSTREAM_UNAVAILABLE',
       'team project synchronization is temporarily unavailable; retry the operation',
-      { retryable: true },
+      { retryable: true, ...(upstream ? { details: { upstream } } : {}) },
     );
   }
   function normalizeWorkspaceProjectRow(row: any, ctx: WorkspaceProjectContext) {
@@ -4035,11 +4078,17 @@ async function requestTeamVisibility(projectIds: string[], ctx: WorkspaceProject
          try {
            result = await collabSync.requestTeamTransfer(projectId, ctx.workspaceId, targetWorkspaceId, principal, effectiveCoverDigest, ...folderArgs);
          } catch (error) {
-           if (visibility !== 'team' || !isPersonalProjectWorkspace(ctx)
+           if (visibility !== 'team'
              || !(error instanceof HdwCloudError) || error.code !== 'source_not_published') throw error;
-           // A local personal project may never have been uploaded. Publish
-           // under the verified source identity, then use the atomic transfer.
+           // A freshly duplicated project is bound as a personal project even
+           // inside a team workspace, so it has no hub resource yet. Publish
+           // it under the verified source identity, then retry the atomic
+           // transfer. An already team-visible source must not be republished:
+           // that could create a mirror owned by the operator instead of the
+           // original author, so only a personal/unbound source qualifies.
            // Timeouts/permission failures must never enter this branch.
+           const sourceVisibility = getWorkspaceProject(db, ctx.workspaceId, projectId)?.visibility;
+           if (sourceVisibility === 'team' && !isPersonalProjectWorkspace(ctx)) throw error;
            await collabSync.requestTeamShare(projectId, workspaceProjectPrincipal(ctx), effectiveCoverDigest);
            result = await collabSync.requestTeamTransfer(projectId, ctx.workspaceId, targetWorkspaceId, principal, effectiveCoverDigest, ...folderArgs);
          }
@@ -4432,6 +4481,11 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       !isFailedTeamPublishRetry
       && hasExplicitTargetFolder
       && (!resolvedTargetWorkspaceId || resolvedTargetWorkspaceId === ctx.workspaceId)
+      // A team project that was never uploaded has no HDW team_projects row,
+      // so a folder-only write would fail remotely. Fall through to the full
+      // publish path, which creates the row before the folder is assigned.
+      && (summary.visibility !== 'team'
+        || (summary.syncState !== 'local_only' && summary.syncState !== 'pending_upload'))
        && (summary.visibility === visibility || (visibility === 'personal' && isPersonalProjectWorkspace(ctx)));
      let transferMeta: WorkspaceProjectTransferMeta | undefined;
      if (resolvedTargetWorkspaceId && resolvedTargetWorkspaceId !== ctx.workspaceId) {
@@ -5889,8 +5943,8 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       const metadata = cloneProjectMetadataForDuplicate(sourceProject);
       let insertedProject = false;
       try {
-        await ensureProject(PROJECTS_DIR, targetProjectId, metadata);
-        await (ctx.projectFiles.copyTaskDependencies ?? copyTaskDependencies)(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata), resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceProject.metadata?.runtimeDependencies);
+        const targetDir = await ensureProject(PROJECTS_DIR, targetProjectId, metadata);
+        await (ctx.projectFiles.copyTaskDependencies ?? copyTaskDependencies)(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata), targetDir, sourceProject.metadata?.runtimeDependencies);
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
@@ -5928,6 +5982,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
               getWorkspaceProject, getWorkspaceProjectByProjectId }));
         }
 
+        const { digest: coverDigest, availableOnHdw } = await copySourceCover(sourceProject, targetDir);
         const now = Date.now();
         const project = insertProject(db, {
           id: targetProjectId,
@@ -5937,6 +5992,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           pendingPrompt: null,
           metadata,
           customInstructions: sourceProject.customInstructions ?? null,
+          coverDigest,
           createdAt: now,
           updatedAt: now,
         });
@@ -5964,10 +6020,15 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         }
         if (requestedVisibility === 'team' && teamPublishContext) {
           try {
+            if (coverDigest && !availableOnHdw && hdwCloudClient) {
+              const { uploadHdwCommunityBlob } = await import('../../http/hdw.js');
+              const uploaded = await uploadHdwCommunityBlob(path.join(targetDir, '.cover.png'), RUNTIME_DATA_DIR);
+              if (!uploaded) throw new Error('Copied task cover could not be published');
+            }
             const published = await collabSync.requestTeamShare(
               targetProjectId,
               workspaceProjectPrincipal(teamPublishContext),
-              sourceProject.coverDigest ?? null,
+              coverDigest,
               targetFolderId ?? null,
             );
             if (published.version == null) {
@@ -5990,10 +6051,6 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         if (targetFolderId !== undefined && createHome) {
           setProjectFolder(db, createHome.workspaceId, targetProjectId, targetFolderId);
         }
-       // After duplicating, generate a cover screenshot from the entry HTML
-       // so the new project's list card shows a preview image immediately.
-      coverHelpers.triggerCoverForProjectEntry(targetProjectId, { name: targetName, metadata });
-
         const finalBinding = createHome
           ? getWorkspaceProject(db, createHome.workspaceId, targetProjectId)
           : null;
@@ -6047,6 +6104,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         resourceTeamId: string;
         viewerMemberId: string;
         ownerMemberId: string;
+        coverDigest?: string | null;
       } | null = null;
       try {
         sharedRecipientAccess =
@@ -6163,8 +6221,8 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       const metadata = cloneProjectMetadataForDuplicate(sourceProject);
       let insertedProject = false;
       try {
-        await ensureProject(PROJECTS_DIR, targetProjectId, metadata);
-        await (ctx.projectFiles.copyTaskDependencies ?? copyTaskDependencies)(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata), resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceProject.metadata?.runtimeDependencies);
+        const targetDir = await ensureProject(PROJECTS_DIR, targetProjectId, metadata);
+        await (ctx.projectFiles.copyTaskDependencies ?? copyTaskDependencies)(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata), targetDir, sourceProject.metadata?.runtimeDependencies);
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
@@ -6202,6 +6260,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
               getWorkspaceProject, getWorkspaceProjectByProjectId }));
         }
 
+        const { digest: coverDigest } = await copySourceCover(sourceProject, targetDir, sharedRecipientAccess?.coverDigest);
         const now = Date.now();
         const project = insertProject(db, {
           id: targetProjectId,
@@ -6211,6 +6270,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           pendingPrompt: null,
           metadata,
           customInstructions: sourceProject.customInstructions ?? null,
+          coverDigest,
           createdAt: now,
           updatedAt: now,
         });
@@ -6248,9 +6308,6 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           // Open-tabs state is convenience metadata; file duplication succeeds
           // without it.
         }
-       // After copying to personal, generate a cover screenshot from the
-       // entry HTML so the new project's list card shows a preview image.
-       coverHelpers.triggerCoverForProjectEntry(targetProjectId, { name: targetName, metadata });
        // Auto-share project to folder recipients when the target folder (or
       // ancestor) is shared. Best-effort: sharing failures must never
       // block the copy-to-personal operation.

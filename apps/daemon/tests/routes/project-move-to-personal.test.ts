@@ -1059,6 +1059,7 @@ describe('project move to personal on an unbound (never-locally-shared) project'
         readProjectFile,
         resolveProjectDir: () => projectDir,
         resolveProjectFilePath: vi.fn(async () => ({
+          name: 'index.html',
           filePath: entryFilePath,
           mime: 'text/html',
           size: Buffer.byteLength('<main>round trip</main>'),
