@@ -8703,6 +8703,10 @@ async function runFiles(args) {
   od files unbind-dependency <taskId> <id>     Release a binding; keep its staged bytes.
   od files read   <projectId> <relpath>        Stream file bytes to stdout.
   od files preview <taskId> <relpath>          Resolve an authorized preview URL and application transport.
+  od files preview <taskId> <relpath.xlsx> --worksheet-grid [--json]
+                                               Read worksheet dimensions and positioned cells as JSON.
+  od files open-local <taskId> <relpath.xlsx> [--json]
+                                               Open the workbook in the local default spreadsheet app.
   od files preview-vue <projectId> <entry.html> [--build]
                                                Compile a Vue preview. Use --json to include source mappings.
   od files prepare-page <taskId> --prompt-file <path|-> [--json]
@@ -8739,7 +8743,7 @@ Common options:
   const rest = args.slice(1);
   const flags = parseFlags(rest, {
     string: PROJECT_RESOURCE_STRING_FLAGS,
-    boolean: PROJECT_BOOLEAN_FLAGS,
+    boolean: new Set([...PROJECT_BOOLEAN_FLAGS, 'worksheet-grid']),
   });
   const base = (await projectDaemonUrl(flags)).replace(/\/$/, '');
   const workspaceHeaders =
@@ -8766,11 +8770,38 @@ Common options:
       await new Promise<void>((resolve, reject) => process.stdout.write(output, error => error ? reject(error) : resolve()));
       return;
     }
+    case 'open-local': {
+      const [taskId, file] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || !file) {
+        console.error('Usage: od files open-local <taskId> <relpath.xlsx> [--json]');
+        process.exit(2);
+      }
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/open-local-spreadsheet`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...workspaceHeaders },
+        body: JSON.stringify({ file }),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'open-local-failed');
+      if (flags.json) return process.stdout.write(JSON.stringify(await response.json()) + '\n');
+      console.log(`Opened ${file} locally.`);
+      return;
+    }
     case 'preview': {
       const [taskId, file] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
       if (!taskId || !file) {
-        console.error('Usage: od files preview <taskId> <relpath> [--json]');
+        console.error('Usage: od files preview <taskId> <relpath> [--worksheet-grid] [--json]');
         process.exit(2);
+      }
+      if (flags['worksheet-grid']) {
+        if (!/\.xlsx$/i.test(file)) {
+          console.error('--worksheet-grid requires an .xlsx file.');
+          process.exit(2);
+        }
+        const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/files/${encodeURIComponent(file)}/preview`, { headers: workspaceHeaders });
+        if (!response.ok) return structuredHttpFailure(response, 'preview-unavailable');
+        const output = JSON.stringify(await response.json(), null, 2) + '\n';
+        await new Promise<void>((resolve, reject) => process.stdout.write(output, error => error ? reject(error) : resolve()));
+        return;
       }
       const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/preview-url?${new URLSearchParams({ file, runtime: 'application' })}`, { headers: workspaceHeaders });
       if (!response.ok) return structuredHttpFailure(response, 'preview-unavailable');

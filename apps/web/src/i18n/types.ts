@@ -4454,6 +4454,15 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.documentMeta': string;
   'fileViewer.presentationMeta': string;
   'fileViewer.spreadsheetMeta': string;
+  'fileViewer.spreadsheetSheets': string;
+  'fileViewer.spreadsheetOpenLocal': string;
+  'fileViewer.spreadsheetOpenLocalFailed': string;
+  'fileViewer.spreadsheetRowRange': string;
+  'fileViewer.spreadsheetColumnRange': string;
+  'fileViewer.spreadsheetPreviousRows': string;
+  'fileViewer.spreadsheetNextRows': string;
+  'fileViewer.spreadsheetPreviousColumns': string;
+  'fileViewer.spreadsheetNextColumns': string;
   'fileViewer.previewUnavailable': string;
   'fileViewer.download': string;
   'fileViewer.open': string;

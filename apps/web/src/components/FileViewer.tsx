@@ -21,6 +21,7 @@ import { PreviewPageSidebar } from './PreviewPageSidebar';
 import { FileViewerZoomControls } from './FileViewerZoomControls';
 import type { ActionMenuEntry } from '@open-design/components';
 import {
+  getOpenDesignHost,
   getLatestHostPreviewNavigationFailure,
   subscribeHostPreviewNavigationFailure,
   type OpenDesignHostPreviewNavigationFailure,
@@ -90,7 +91,9 @@ import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDi
 import type { Dict, Locale } from '../i18n/types';
 import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchPagePilotPreparation, fetchProjectFileTextPreview, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
 import { pagePilotMarkup, readPagePilotStylesheets, resolvePagePilotSource, type PreparedPagePilotSource } from './development-page-source';
-import type { ProjectFilePreview } from '../providers/registry';
+import type { ProjectFilePreview } from '@open-design/contracts';
+import { SpreadsheetWorkbookPreview } from './SpreadsheetPreview';
+import { openLocalSpreadsheet } from '../providers/registry';
 import {
   downloadImageDataUrl,
   exportAsHtml,
@@ -1905,7 +1908,7 @@ function FileViewerContent({
     file.kind === 'presentation' ||
     file.kind === 'spreadsheet'
   ) {
-    return <DocumentPreviewViewer projectId={projectId} file={file} />;
+    return <DocumentPreviewViewer projectId={projectId} file={file} viewerOnly={viewerOnly} />;
   }
   return <BinaryViewer projectId={projectId} file={file} />;
 }
@@ -3111,32 +3114,43 @@ function LiveArtifactRefreshFact({
 function FileActions({
   projectId,
   file,
+  openLocal,
 }: {
   projectId: string;
   file: ProjectFile;
+  openLocal?: { disabled: boolean; onSelect: () => void };
 }) {
   const t = useT();
   const { workspaceContext } = useProjectCollabContext();
+  const fileUrl = projectFileUrl(projectId, file.name, workspaceContext);
+  const openActions: ActionMenuEntry[] = [
+    {
+      id: 'new-tab',
+      label: t('fileViewer.openInNewTab'),
+      icon: <RemixIcon name="external-link-line" size={16} />,
+      onSelect: () => window.open(fileUrl, '_blank', 'noopener,noreferrer'),
+    },
+  ];
+  if (openLocal) {
+    openActions.push({
+      id: 'open-local',
+      label: t('fileViewer.spreadsheetOpenLocal'),
+      icon: <RemixIcon name="computer-line" size={16} />,
+      ...openLocal,
+    });
+  }
   return (
-    <FileViewerActionBar groups={[[
-      { id: 'download', label: t('fileViewer.download'), content:       <a
-        className="share-menu-item" role="menuitem"
-        href={projectFileUrl(projectId, file.name, workspaceContext)}
-        download={file.name}
-      >
-        {t('fileViewer.download')}
-      </a> },
-      { id: 'open', label: t('fileViewer.openInNewTab'), content:
-      <a
-        className="share-menu-item" role="menuitem"
-        href={projectFileUrl(projectId, file.name, workspaceContext)}
-        target="_blank"
-        rel="noreferrer noopener"
-      >
-        {t('fileViewer.openInNewTab')}
-      </a>
- },
-    ]]} />
+    <FileViewerActionBar groups={[[{
+      id: 'download',
+      label: t('fileViewer.download'),
+      icon: <RemixIcon name="download-line" size={16} />,
+      onSelect: () => {
+        const link = document.createElement('a');
+        link.href = fileUrl;
+        link.download = file.name;
+        link.click();
+      },
+    }], openActions]} />
   );
 }
 
@@ -7643,16 +7657,36 @@ function BinaryViewer({
 function DocumentPreviewViewer({
   projectId,
   file,
+  viewerOnly,
 }: {
   projectId: string;
   file: ProjectFile;
+  viewerOnly?: boolean;
 }) {
   const t = useT();
   const { workspaceContext } = useProjectCollabContext();
+  const workspaceActive = useContext(FileViewerActionsActiveContext);
+  const shouldLoad = file.kind !== 'spreadsheet' || workspaceActive;
   const [preview, setPreview] = useState<ProjectFilePreview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [openingLocally, setOpeningLocally] = useState(false);
+  const localBrowser = typeof window !== 'undefined' && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+  const canOpenLocally = file.kind === 'spreadsheet' && !viewerOnly && workspaceContext?.role !== 'guest'
+    && (Boolean(getOpenDesignHost()) || localBrowser);
+
+  async function openLocally() {
+    setOpeningLocally(true);
+    try {
+      await openLocalSpreadsheet(projectId, file.name, workspaceContext);
+    } catch {
+      notifyToast({ key: 'spreadsheet-open-local', message: t('fileViewer.spreadsheetOpenLocalFailed'), tone: 'error' });
+    } finally {
+      setOpeningLocally(false);
+    }
+  }
 
   useEffect(() => {
+    if (!shouldLoad) return;
     let cancelled = false;
     setLoading(true);
     setPreview(null);
@@ -7665,7 +7699,7 @@ function DocumentPreviewViewer({
     return () => {
       cancelled = true;
     };
-  }, [projectId, file.name, file.mtime, workspaceContext]);
+  }, [projectId, file.name, file.mtime, workspaceContext, shouldLoad]);
 
   return (
     <div className="viewer document-viewer">
@@ -7675,21 +7709,27 @@ function DocumentPreviewViewer({
             {documentMetaLabel(file, t)} · {humanSize(file.size)}
           </span>
         </div>
-        <FileActions projectId={projectId} file={file} />
+        <FileActions
+          projectId={projectId}
+          file={file}
+          openLocal={canOpenLocally ? { disabled: openingLocally, onSelect: () => void openLocally() } : undefined}
+        />
       </div>
       <div className="viewer-body">
         {loading ? (
           <div className="viewer-empty">
             <CenteredLoader label={t('fileViewer.loading')} />
           </div>
+        ) : preview?.kind === 'spreadsheet' ? (
+          <SpreadsheetWorkbookPreview key={file.name} title={preview.title} sheets={preview.sections} />
         ) : preview ? (
           <div className="document-preview">
             <h2>{preview.title}</h2>
             {preview.sections.map((section, idx) => (
-              <section key={`${section.title}-${idx}`}>
+              <section key={`${file.name}-${section.title}-${idx}`}>
                 <h3>{section.title}</h3>
                 {section.lines.map((line, lineIdx) => (
-                  <p key={`${lineIdx}-${line}`}>{line}</p>
+                  <p key={lineIdx}>{line}</p>
                 ))}
               </section>
             ))}

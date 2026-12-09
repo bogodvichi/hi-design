@@ -1374,6 +1374,39 @@ describe('FileViewer JSON artifacts', () => {
 });
 
 describe('FileViewer toolbar layout', () => {
+  it('opens a spreadsheet locally from More and disables the action until the request completes', async () => {
+    const restoreHost = installMockOpenDesignHost();
+    const pending = deferredResponse();
+    const openPath = '/api/projects/project-1/open-local-spreadsheet';
+    const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) =>
+      input === openPath ? pending.promise : Promise.resolve(new Response(null, { status: 404 })),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const file = baseFile({ name: 'workbook.xlsx', path: 'workbook.xlsx', kind: 'spreadsheet' });
+    try {
+      render(<I18nProvider initial="en"><FileViewer projectId="project-1" projectKind="prototype" file={file} /></I18nProvider>);
+      await screen.findByText(/^Preview unavailable\./);
+      expect(screen.queryByRole('button', { name: 'Open locally' })).not.toBeInTheDocument();
+
+      const more = screen.getByRole('button', { name: 'More' });
+      fireEvent.click(more);
+      fireEvent.click(within(screen.getByRole('menu', { name: 'More' })).getByRole('menuitem', { name: 'Open locally' }));
+      expect(fetchMock).toHaveBeenCalledWith(openPath, expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ file: file.name }),
+      }));
+      expect(more).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(more);
+      const openLocally = screen.getByRole('menuitem', { name: 'Open locally' });
+      expect(openLocally).toBeDisabled();
+      await act(async () => pending.resolve(Response.json({ ok: true })));
+      expect(openLocally).toBeEnabled();
+    } finally {
+      restoreHost();
+    }
+  });
+
   it.each([false, true])('keeps view selection first and edit/comments/more together (viewerOnly=%s)', (viewerOnly) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 404 })));
     const file = baseFile({ name: 'index.html', path: 'index.html', kind: 'html', mime: 'text/html' });

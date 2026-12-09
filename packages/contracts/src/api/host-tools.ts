@@ -57,3 +57,11 @@ export interface OpenProjectInEditorResponse {
   editorId: HostEditorId;
   path: string;
 }
+
+export interface OpenLocalSpreadsheetRequest {
+  file: string;
+}
+
+export interface OpenLocalSpreadsheetResponse {
+  ok: true;
+}

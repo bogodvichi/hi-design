@@ -1,0 +1,175 @@
+.workbook {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--text);
+}
+
+.sheetPanel:not([hidden]) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.sheetBar {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding: 5px 10px;
+  overflow-x: auto;
+  border-top: 1px solid var(--content-divider);
+  background: var(--bg-panel);
+}
+
+.sheetBar > button {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheetText {
+  padding: 20px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.scroller {
+  width: fit-content;
+  max-width: 100%;
+  max-height: min(58vh, 520px);
+  overflow: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+
+.workbook .scroller {
+  flex: 1;
+  width: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.workbook .grid :is(td, th) {
+  height: 25px;
+  padding: 3px 8px;
+}
+
+.workbook .paging {
+  flex: none;
+  margin: 0;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--content-divider);
+}
+
+.grid {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.grid :is(td, th) {
+  height: 29px;
+  padding: 5px 10px;
+  border-right: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border-soft);
+  box-sizing: border-box;
+}
+
+.grid tbody td {
+  min-width: 92px;
+  max-width: 30ch;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.grid :is(th, .corner) {
+  position: sticky;
+  background: linear-gradient(var(--bg-fill-tertiary), var(--bg-fill-tertiary)), var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.grid thead :is(th, .corner) {
+  top: 0;
+  z-index: 2;
+}
+
+.grid tbody th,
+.grid .corner {
+  left: 0;
+  min-width: 42px;
+}
+
+.grid tbody th {
+  z-index: 1;
+}
+
+.grid .corner {
+  z-index: 3;
+}
+
+.grid[data-formatted] {
+  color-scheme: light;
+  table-layout: fixed;
+  background: Canvas;
+  color: CanvasText;
+}
+
+.grid[data-formatted] tbody :is(td, th) {
+  height: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 0;
+  overflow: visible;
+}
+
+.grid[data-hide-grid] tbody td {
+  border-color: transparent;
+}
+
+.formattedValue,
+.formattedRowLabel {
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: pre;
+}
+
+.formattedValue {
+  padding-inline: 4px;
+  line-height: 1.2;
+}
+
+.formattedValue[data-wrap] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.formattedValue[data-spill] {
+  position: relative;
+}
+
+.paging,
+.pageControl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.paging {
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
