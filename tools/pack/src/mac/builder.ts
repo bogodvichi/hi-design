@@ -13,7 +13,7 @@ import {
   assertNodePtyRuntime,
   resolveNodePtyRuntimeArch,
 } from "../node-pty-runtime.js";
-import { macResources } from "../resources/index.js";
+import { macIconResource, macResources } from "../resources/index.js";
 import { electronBuilderVersionForAppVersion } from "../versioning/index.js";
 import { execFileAsync } from "./commands.js";
 import {
@@ -113,7 +113,7 @@ export async function runElectronBuilder(
       output: paths.appBuilderOutputRoot,
     },
     dmg: {
-      icon: macResources.icon,
+      icon: macIconResource(config),
       iconSize: 96,
       title: identity.installerTitle,
     },
@@ -143,7 +143,7 @@ export async function runElectronBuilder(
       entitlementsInherit: config.signed ? macResources.entitlementsInherit : undefined,
       gatekeeperAssess: false,
       hardenedRuntime: config.signed,
-      icon: macResources.icon,
+      icon: macIconResource(config),
       identity: config.signed ? undefined : null,
       notarize: config.macNotarize ? undefined : false,
       target: targets,
@@ -163,7 +163,7 @@ export async function runElectronBuilder(
    nodeGypRebuild: false,
    npmRebuild: false,
    productName: identity.displayName,
-   icon: macResources.icon,
+    icon: macIconResource(config),
     publish: [
       {
         provider: "generic",

@@ -17,3 +17,13 @@ the ICO file path to Electron so Windows can select its native size.
 Review small frames at native size against light and dark backgrounds.
 Enlarged nearest-neighbor previews reveal coverage pixels; they are not
 representative of the native-size appearance.
+
+## Beta channel icon
+
+`icon-beta.ico` (with `icon-beta.png` as its 1024px master) is the beta-channel
+variant: the same black tile and mark, with a green border around the tile edge.
+It is selected by `winIconResource` when `releaseChannel === "beta"`; stable and
+other channels keep `icon.ico`. The 16px and 20px frames are redrawn from the
+small-frame masters with a green tile and a slightly inset black tile, not scaled
+down from the large master. When regenerating, keep the mark at its original
+size and only grow the green border outward from the tile edge.

@@ -77,6 +77,13 @@ Channel identity must be stable across install, update install, shortcuts, regis
 - Preview Windows: `Hi Design Team`, namespace `release-preview-win`, uninstall key `Hi Design Team-release-preview-win`.
 - Beta-like ad hoc namespaces such as `beta-local-flow` are test namespaces, not the beta channel. They must not be used for user-flow beta validation because they create a different registry key while sharing a confusing display name/path.
 
+Beta desktop icons carry a green border (`tools/pack/resources/*/icon-beta.*`) so a
+co-installed beta app is distinguishable from stable on the desktop, taskbar, and
+installer. Stable keeps the original artwork. Channel icon selection belongs to
+the `winIconResource` / `macIconResource` / `linuxIconResource` helpers in
+`tools/pack/src/resources/index.ts`; do not branch on `productName` or namespace
+strings for icon choice.
+
 If a local release-channel package is meant to be updated by a real feed, build it with the matching release namespace and an older matching `--app-version` such as `--namespace release-beta-win --app-version 0.10.0-beta.1` or `--namespace release-prerelease-win --app-version 0.10.0-prerelease.1`. Otherwise the installed package and the downloaded package can appear as separate registry entries even though they target the same display name.
 
 ### Deterministic fixture harness

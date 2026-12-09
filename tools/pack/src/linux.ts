@@ -34,7 +34,12 @@ import {
 } from "./config/index.js";
 import { domToPptxBundleResource } from "./dom-to-pptx-resource.js";
 import { desktopIconResource } from "./dom-to-pptx-resource.js";
-import { copyBundledResourceTrees, linuxResources, packBundledDshRuntime } from "./resources/index.js";
+import {
+  copyBundledResourceTrees,
+  linuxIconResource,
+  linuxResources,
+  packBundledDshRuntime,
+} from "./resources/index.js";
 import { copyOptionalVelaCliBinary } from "./vela-cli.js";
 import { electronBuilderVersionForAppVersion, readRuntimeAppVersion } from "./versioning/index.js";
 import { processWebSourcemaps } from "./web-sourcemaps.js";
@@ -642,7 +647,7 @@ async function writeLinuxBuilderConfig(config: ToolPackConfig, paths: LinuxPaths
     directories: {
       app: paths.assembledAppRoot,
       output: paths.appBuilderOutputRoot,
-      buildResources: dirname(linuxResources.icon),
+      buildResources: dirname(linuxIconResource(config)),
     },
     electronVersion: config.electronVersion.replace(/^[^\d]*/, ""),
     // See tools/pack/src/win/builder.ts: rely on electron-builder's own
@@ -677,10 +682,10 @@ async function writeLinuxBuilderConfig(config: ToolPackConfig, paths: LinuxPaths
         }),
     files: ["**/*", "!**/node_modules/.bin", "!**/node_modules/electron{,/**/*}"],
     electronLanguages: ["en-US", "zh-CN"],
-    icon: linuxResources.icon,
+    icon: linuxIconResource(config),
     linux: {
       target,
-      icon: linuxResources.icon,
+      icon: linuxIconResource(config),
       category: "Development",
     synopsis: "Hi Design",
     maintainer: "Hi Design Contributors",
@@ -855,7 +860,7 @@ export async function installPackedLinuxApp(config: ToolPackConfig): Promise<Lin
   await chmod(paths.installAppImagePath, 0o755);
 
   // Copy icon.
-  await cp(linuxResources.icon, paths.installIconPath);
+  await cp(linuxIconResource(config), paths.installIconPath);
 
   // Render and atomic-write the .desktop file.
   const template = await readFile(linuxResources.desktopTemplate, "utf8");
