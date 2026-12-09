@@ -1971,6 +1971,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeHero.chip.webClonePromptSeed': string;
   'homeWorkingDir.trigger': string;
   'homeWorkingDir.triggerShort': string;
+  'homeWorkingDir.selectProject': string;
   'homeWorkingDir.pick': string;
   'homeWorkingDir.replace': string;
   'homeWorkingDir.recent': string;
@@ -1985,11 +1986,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.spacesLoading': string;
   'homeWorkingDir.spacesEmpty': string;
   'homeWorkingDir.spacesError': string;
-  'homeWorkingDir.expandFolders': string;
-  'homeWorkingDir.collapseFolders': string;
-  'homeWorkingDir.foldersLoading': string;
-  'homeWorkingDir.foldersEmpty': string;
-  'homeWorkingDir.foldersError': string;
   'homeWorkingDir.hint': string;
   'homeWorkingDir.missing': string;
   'homeWorkingDir.applyFailed': string;

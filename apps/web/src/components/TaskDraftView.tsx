@@ -21,8 +21,10 @@ export function TaskDraftView({ workspaceName, onBack, children }: Props) {
     function syncDestinationName() {
       try {
         const raw = localStorage.getItem('od:home-folder-context');
-        const destination = raw ? JSON.parse(raw) as { workspaceName?: string } : null;
-        setDestinationName(destination?.workspaceName?.trim() || null);
+        const destination = raw ? JSON.parse(raw) as { workspaceName?: string; outsideProject?: boolean } : null;
+        setDestinationName(destination?.outsideProject
+          ? t('entry.navDrafts')
+          : destination?.workspaceName?.trim() || null);
       } catch {
         setDestinationName(null);
       }
@@ -34,7 +36,7 @@ export function TaskDraftView({ workspaceName, onBack, children }: Props) {
       window.removeEventListener('od:folder-context-changed', syncDestinationName);
       window.removeEventListener('storage', syncDestinationName);
     };
-  }, []);
+  }, [t]);
   const [beforeName, afterName] = t('chat.workspaceWelcome').split('{name}');
   return (
     <div className="app" data-testid="task-draft-view">

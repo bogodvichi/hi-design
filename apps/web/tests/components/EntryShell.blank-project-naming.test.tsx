@@ -933,7 +933,7 @@ describe('EntryShell defers blank-task creation until the first message', () => 
       return baseFetch(input, init);
     });
     const props = renderAt('/new-task/' + encodeURIComponent('/team/ws-1'));
-    const trigger = await screen.findByTestId('working-dir-trigger');
+    const trigger = await screen.findByTestId('project-location-trigger');
     const draft = within(screen.getByTestId('task-draft-view'));
     const welcome = draft.getByText('Let’s make something together in');
     expect(welcome).toHaveTextContent('Let’s make something together in Original project');
@@ -998,12 +998,15 @@ describe('EntryShell defers blank-task creation until the first message', () => 
 
   it('attaches materials from the selected project when sending from Home', async () => {
     const baseFetch = globalThis.fetch;
-    const destination = teamContext({ workspaceId: 'ws-2', workspaceMemberId: 'wm-2', workspaceName: 'Design project' });
+    const destinationName = 'Design project';
+    const destination = teamContext({ workspaceId: 'ws-2', workspaceMemberId: 'wm-2', workspaceName: destinationName });
     const material = { id: 'brief', name: 'Brief.md', kind: 'document', parentId: null, permissions: { reference: true } };
+    const linkedDir = '/tmp/local-reference';
     globalThis.fetch = vi.fn(async (input, init) => {
       if (String(input).endsWith('/workspace/directory')) {
         return jsonResponse(workspaceDirectoryFixture([teamContext(), destination]));
       }
+      if (String(input).endsWith('/api/dialog/open-folder')) return jsonResponse({ path: linkedDir });
       if (String(input) === '/api/hdw/api/workspaces/ws-2/library?q=') return jsonResponse({ items: [material] });
       return baseFetch(input, init);
     });
@@ -1012,8 +1015,21 @@ describe('EntryShell defers blank-task creation until the first message', () => 
     fireEvent.click(plus);
     expect(screen.queryByTestId('composer-plus-library')).toBeNull();
     fireEvent.click(plus);
-    fireEvent.click(screen.getByTestId('working-dir-trigger'));
+    fireEvent.click(screen.getByTestId('project-location-trigger'));
     fireEvent.click(await screen.findByRole('menuitem', { name: destination.workspaceName }));
+
+    const branchTrigger = screen.getByTestId('git-branch-trigger');
+    const folderTrigger = screen.getByRole('button', { name: 'Link folder' });
+    expect(folderTrigger).toHaveAttribute('data-icon-only');
+    expect(branchTrigger.closest('[data-testid="git-branch-picker"]')?.nextElementSibling)
+      .toBe(folderTrigger.closest('[data-testid="working-dir-picker"]'));
+    fireEvent.click(folderTrigger);
+    expect(screen.queryByTestId('project-location-space-list')).toBeNull();
+    fireEvent.click(screen.getByTestId('working-dir-pick'));
+    expect(await screen.findByText('local-reference')).toBeVisible();
+    expect(folderTrigger).toHaveTextContent('local-reference');
+    expect(folderTrigger).toHaveAccessibleDescription('local-reference');
+    expect(screen.getByTestId('project-location-trigger')).toHaveTextContent(destinationName);
 
     fireEvent.click(plus);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Attach project materials' }));
@@ -1025,6 +1041,7 @@ describe('EntryShell defers blank-task creation until the first message', () => 
     fireEvent.click(screen.getByTestId('home-hero-submit'));
     await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       targetWorkspaceId: destination.workspaceId,
+      metadata: expect.objectContaining({ linkedDirs: [linkedDir] }),
       pendingLibraryFiles: { workspaceId: destination.workspaceId, items: [material] },
     })));
   });
@@ -1032,11 +1049,13 @@ describe('EntryShell defers blank-task creation until the first message', () => 
   it('removes the project materials entry and staged materials when the draft project is cleared', async () => {
     const baseFetch = globalThis.fetch;
     const material = { id: 'brief', name: 'Brief.md', kind: 'document', parentId: null, permissions: { reference: true } };
+    const linkedDir = '/tmp/draft-reference';
     globalThis.fetch = vi.fn(async (input, init) => {
       if (String(input) === '/api/hdw/api/workspaces/ws-1/library?q=') return jsonResponse({ items: [material] });
+      if (String(input).endsWith('/api/recent-dirs')) return jsonResponse({ dirs: [linkedDir] });
       return baseFetch(input, init);
     });
-    renderAt('/new-task/' + encodeURIComponent('/team/ws-1'));
+    const props = renderAt('/new-task/' + encodeURIComponent('/team/ws-1'));
     const plus = await screen.findByTestId('home-hero-plus-trigger');
     fireEvent.click(plus);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Attach project materials' }));
@@ -1044,13 +1063,27 @@ describe('EntryShell defers blank-task creation until the first message', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     expect(screen.getByTestId('home-hero-outside-contexts')).toHaveTextContent(material.name);
 
-    fireEvent.click(screen.getByTestId('working-dir-trigger'));
-    fireEvent.click(screen.getByTestId('working-dir-stop-project'));
+    const folderTrigger = screen.getByRole('button', { name: 'Link folder' });
+    fireEvent.click(folderTrigger);
+    fireEvent.click(screen.getByTestId('working-dir-recent'));
+    fireEvent.click(await screen.findByText(linkedDir));
+    fireEvent.click(screen.getByTestId('project-location-trigger'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Work outside a project' }));
+    expect(screen.getByTestId('project-location-trigger')).toHaveTextContent('Choose project');
+    expect(folderTrigger).toHaveTextContent('draft-reference');
+    expect(folderTrigger).toHaveAccessibleDescription('draft-reference');
 
     fireEvent.click(plus);
     expect(screen.getByRole('menuitem', { name: 'Attach local files' })).toBeInTheDocument();
     expect(screen.queryByTestId('composer-plus-library')).toBeNull();
     expect(screen.queryByText(material.name)).toBeNull();
+    fireEvent.click(plus);
+    setHomeHeroPrompt('Create a personal task');
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledTimes(1));
+    const [createInput] = vi.mocked(props.onCreateProject).mock.calls[0]!;
+    expect(createInput.targetWorkspaceId).toBeUndefined();
+    expect(createInput.metadata?.linkedDirs).toEqual([linkedDir]);
   });
 
   it('stages attachments without creating a task until a message is sent', async () => {

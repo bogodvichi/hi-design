@@ -1078,7 +1078,7 @@ describe('ChatComposer context pickers', () => {
     await waitFor(() => {
       expect(projectPatchBodies()).toHaveLength(1);
       expect(projectPatchBodies()[0]?.metadata?.linkedDirs).toEqual([]);
-      expect(screen.getByTestId('working-dir-trigger').textContent).not.toContain('work-dir');
+      expect(screen.getByTestId('working-dir-trigger')).toHaveTextContent('Link folder');
     });
   });
 

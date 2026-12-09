@@ -1298,7 +1298,7 @@ test('[P0] @critical home working directory creates the project with linked dirs
 
   await page.getByTestId('working-dir-trigger').click();
   await page.getByTestId('working-dir-pick').click();
-  await expect(page.getByTestId('working-dir-trigger')).toContainText('Dashboard-UI-Liquid-Glass');
+  await expect(page.getByTestId('working-dir-trigger')).toHaveAccessibleDescription('Dashboard-UI-Liquid-Glass');
 
   const input = page.getByTestId('home-hero-input');
   await input.fill('Create a premium dashboard for operations review.');
@@ -1345,11 +1345,11 @@ test('[P0] @critical clearing the home working directory removes linked dirs fro
 
   await page.getByTestId('working-dir-trigger').click();
   await page.getByTestId('working-dir-pick').click();
-  await expect(page.getByTestId('working-dir-trigger')).toContainText('Dashboard-UI-Liquid-Glass');
+  await expect(page.getByTestId('working-dir-trigger')).toHaveAccessibleDescription('Dashboard-UI-Liquid-Glass');
 
   await page.getByTestId('working-dir-trigger').click();
   await page.getByTestId('working-dir-clear').click();
-  await expect(page.getByTestId('working-dir-trigger')).toContainText('Local read folder');
+  await expect(page.getByTestId('working-dir-trigger')).not.toHaveAttribute('data-folder-linked');
 
   await page.getByTestId('home-hero-input').fill('Create a premium dashboard without local folder context.');
 
