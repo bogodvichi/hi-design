@@ -211,6 +211,7 @@ import {
   patchProject,
   resolvedWorkspaceContextForWrite,
   moveWorkspaceProject,
+  WorkspaceProjectMoveError,
   workspaceProjectMoveErrorCode,
 } from './state/projects';
 import { useModalWindowDragGuard } from './hooks/useModalWindowDragGuard';
@@ -3718,6 +3719,10 @@ function AppInner() {
         retainedProject,
         ...curr.filter((p) => p.id !== retainedProject.id),
       ]);
+      if (sameWorkspaceTeamCopy && result.project.workspaceVisibility !== 'team') {
+        window.dispatchEvent(new CustomEvent('personal:folders-updated'));
+        throw new WorkspaceProjectMoveError('Team synchronization is temporarily unavailable', 'UPSTREAM_UNAVAILABLE');
+      }
       if (targetWorkspaceId !== undefined) {
         notifyTeamProjectsChanged({ kind: 'catalog', projectId: result.project.id });
         window.dispatchEvent(
