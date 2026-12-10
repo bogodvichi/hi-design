@@ -707,7 +707,7 @@ function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKi
   const rootId = `${id}-root`;
   const { sources, sourceNodes } = session;
   const first = sources.find(source => source.id === sourceIds[0]);
-  const initialTaskId = first?.conversationId ?? sourceNodes.find(node => node.kind === 'conversation')?.id ?? null;
+  const initialTaskId = first?.conversationId ?? null;
   const [query, setQuery] = useState('');
   const [locationId, setLocationId] = useState<string | null>(initialTaskId);
   const [category, setCategory] = useState<OverviewFileKind | 'all'>(first?.fileKind ?? 'all');

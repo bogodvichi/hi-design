@@ -58,6 +58,9 @@ function chooseSourceLocation(name: string) {
   const tree = within(within(screen.getByRole('dialog')).getByRole('tree', { name: 'Project folders and tasks' }));
   fireEvent.click(within(tree.getByRole('treeitem', { name })).getByText(name));
 }
+function chooseDesktopTask() {
+  fireEvent.click(within(screen.getByRole('list', { name: 'Choose a task' })).getByRole('button', { name: /Redesign workspace home and project list/ }));
+}
 
 
 beforeEach(() => {
@@ -230,6 +233,7 @@ describe('project overview frontend', () => {
     expect((submit as HTMLButtonElement).disabled).toBe(true);
     fireEvent.submit(dialog);
     expect(screen.getByText('4 deliverable references')).toBeTruthy();
+    chooseDesktopTask();
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /index.html/ }));
     save();
     expect(container.querySelector('iframe')?.getAttribute('title')).toBe('index.html');
@@ -274,6 +278,7 @@ describe('project overview frontend', () => {
     expect(tree.queryByRole('treeitem', { name: 'Module 2 · Design delivery' })).toBeNull();
     expect(tree.queryByRole('treeitem', { name: 'Project workspace' })).toBeNull();
     expect(tree.queryByRole('treeitem', { name: 'Outside task' })).toBeNull();
+    chooseDesktopTask();
     expect(tree.getByRole('treeitem', { name: 'Redesign workspace home and project list' }).getAttribute('aria-selected')).toBe('true');
     expect(tree.getByRole('treeitem', { name: 'Redesign workspace home and project list' }).querySelector('img')?.getAttribute('src')).toBe('/community-templates/dashboard.webp');
     expect(fileChoices().getAllByRole('checkbox')).toHaveLength(10);
@@ -320,6 +325,7 @@ describe('project overview frontend', () => {
     expect(dialog.queryByRole('checkbox', { name: 'Select current list' })).toBeNull();
     expect(dialog.queryByText(/^Product workspace \/ /)).toBeNull();
     expect((dialog.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
+    chooseDesktopTask();
     fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'src/styles/' } });
     expect(fileChoices().getAllByRole('checkbox')).toHaveLength(2);
     fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'README' } });
@@ -375,6 +381,7 @@ describe('project overview frontend', () => {
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByText('(Selected: 0)')).toBeTruthy();
     expect(dialog.getByRole('group', { name: 'Select deliverable (Selected: 0)' })).toBeTruthy();
+    chooseDesktopTask();
     fireEvent.click(dialog.getByRole('button', { name: 'Stylesheets 2' }));
     fireEvent.click(dialog.getByRole('checkbox', { name: /styles.css Stylesheets/ }));
     fireEvent.click(dialog.getByRole('checkbox', { name: /tokens.css Stylesheets/ }));
@@ -407,6 +414,7 @@ describe('project overview frontend', () => {
     render(view());
     select('Module 2 · Design delivery');
     fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
+    chooseDesktopTask();
     fireEvent.click(screen.getByRole('checkbox', { name: /index.html Pages/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /project-list.html Pages/ }));
     save();
@@ -420,6 +428,7 @@ describe('project overview frontend', () => {
     render(view());
     fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
     const dialog = within(screen.getByRole('dialog'));
+    chooseDesktopTask();
     fireEvent.click(dialog.getByRole('checkbox', { name: /index.html Pages/ }));
     fireEvent.click(dialog.getByRole('checkbox', { name: /project-list.html Pages/ }));
     expect(fileChoices().getAllByRole('checkbox').filter(input => (input as HTMLInputElement).checked)).toHaveLength(2);
@@ -491,6 +500,7 @@ describe('project overview frontend', () => {
     expect(screen.queryByRole('treeitem', { name: 'Module 1 · Product design' })).toBeNull();
     expect(screen.getByText('2 deliverable references')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
+    chooseDesktopTask();
     expect(fileChoices().getAllByRole('checkbox')).toHaveLength(10);
   });
 
@@ -701,6 +711,7 @@ describe('project overview frontend', () => {
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
     expect(screen.queryByRole('treeitem', { name: 'Project workspace' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
+    chooseDesktopTask();
     expect(fileChoices().getAllByRole('checkbox')).toHaveLength(10);
     expect(screen.getByRole('checkbox', { name: /index.html/ })).toBeTruthy();
     expect(fetch).not.toHaveBeenCalled();
@@ -1099,6 +1110,7 @@ describe('connected project overview', () => {
 
     render(connected());
     fireEvent.click(await screen.findByRole('button', { name: 'New reference' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Homepage task/ }));
     fireEvent.click(await screen.findByRole('checkbox', { name: /index.html/ }));
     await act(async () => { save(); });
     expect(within(screen.getByRole('region', { name: 'Deliverable preview' })).getByRole('status', { name: 'Loading…' })).toBeTruthy();
@@ -1190,7 +1202,7 @@ describe('connected project overview', () => {
   });
 });
 
-it('loads files per selected task and saves references from two tasks together', async () => {
+it('opens on the project, keeps its task order, and saves references from two tasks together', async () => {
   const url = '/api/hdw/api/workspaces/multi-task/overview';
   const state = { items: [], sources: [], role: 'admin', canEdit: true, folderSequence: 0, revision: 0 };
   const saves: unknown[] = [];
@@ -1211,8 +1223,13 @@ it('loads files per selected task and saves references from two tasks together',
     }
     throw new Error(String(input));
   });
-  render(<I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId="multi-task" /></I18nProvider>);
+  render(<I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId="multi-task" workspaceName="Product workspace" /></I18nProvider>);
   fireEvent.click(await screen.findByRole('button', { name: 'New reference' }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(await dialog.findByRole('treeitem', { name: 'Product workspace', selected: true })).toBeTruthy();
+  const tasks = within(dialog.getByRole('list', { name: 'Choose a task' }));
+  expect(tasks.getAllByRole('listitem').map(item => item.querySelector('strong')?.textContent)).toEqual(['Desktop', 'Mobile']);
+  fireEvent.click(tasks.getByRole('button', { name: /Desktop/ }));
   const desktop = await screen.findByRole('checkbox', { name: /desktop.css/ });
   fireEvent.click(desktop);
   chooseSourceLocation('Mobile');

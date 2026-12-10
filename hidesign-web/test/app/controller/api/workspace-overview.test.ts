@@ -98,20 +98,26 @@ test('overview and its public link resolve the latest directory and references, 
       workspaces: [{ workspace_id: 'workspace', workspace_name: '<Workspace>' }],
       'team_projects as t': [
         { 't.workspace_id': 'workspace', 'r.kind': 'project', 'r.deleted_at': null,
-          't.resource_id': 'resource', 't.project_id': 'task', resource_id: 'resource', project_id: 'task', display_name: 'Task', owner_member_id: 'admin', cover_digest: coverDigest },
+          't.resource_id': 'notes', 't.project_id': 'notes-task', 't.updated_at': new Date(1000),
+          resource_id: 'notes', project_id: 'notes-task', folder_id: 'older' },
         { 't.workspace_id': 'workspace', 'r.kind': 'project', 'r.deleted_at': null,
-          't.resource_id': 'notes', 't.project_id': 'notes-task', resource_id: 'notes', project_id: 'notes-task' },
+          't.resource_id': 'resource', 't.project_id': 'task', 't.updated_at': new Date(2000),
+          resource_id: 'resource', project_id: 'task', display_name: 'Task', folder_id: 'newer', owner_member_id: 'admin', cover_digest: coverDigest },
       ],
       'resource_refs as ref': [
         { 'ref.resource_id': 'resource', 'ref.ref': 'published', version: 1, manifest_digest: v1, created_at: new Date(1000) },
         { 'ref.resource_id': 'notes', 'ref.ref': 'published', version: 1, manifest_digest: notesManifest, created_at: new Date(1000) },
       ],
       resource_versions: [{ resource_id: 'resource', version: 1, manifest_digest: v1, created_at: new Date(1000) }],
-      folders: [],
+      folders: [
+        { workspace_id: 'workspace', folder_id: 'newer', folder_name: 'Newer folder', created_at: new Date(2000) },
+        { workspace_id: 'workspace', folder_id: 'older', folder_name: 'Older folder', created_at: new Date(1000) },
+      ],
     };
     function query(table: string) {
       const criteria: Array<(row: any) => boolean> = [];
       const match = (row: any) => criteria.every(filter => filter(row));
+      let order: { key: string; direction: 'asc' | 'desc' } | undefined;
       const q = {
         where(key: string | Record<string, unknown>, value?: unknown) {
           const pairs = Object.entries(typeof key === 'string' ? { [key]: value } : key);
@@ -119,7 +125,8 @@ test('overview and its public link resolve the latest directory and references, 
         },
         whereNull(key: string) { criteria.push(row => row[key] == null); return q; },
         whereBetween(key: string, [min, max]: [number, number]) { criteria.push(row => row[key] >= min && row[key] <= max); return q; },
-        join() { return q; }, select() { return q; }, orderBy() { return q; },
+        join() { return q; }, select() { return q; },
+        orderBy(key: string, direction: 'asc' | 'desc' = 'asc') { order = { key, direction }; return q; },
         async first() { return rows[table].find(match); },
         async insert(value: object) { rows[table].push(value); },
         async update(value: object) { rows[table].filter(match).forEach(row => Object.assign(row, value)); },
@@ -128,7 +135,14 @@ test('overview and its public link resolve the latest directory and references, 
           rows[table] = rows[table].filter(row => !match(row));
           return removed;
         },
-        then(resolve: (value: any[]) => void) { return Promise.resolve(rows[table].filter(match)).then(resolve); },
+        then(resolve: (value: any[]) => void) {
+          const result = rows[table].filter(match);
+          if (order) {
+            const { key, direction } = order;
+            result.sort((a, b) => (Number(a[key]) - Number(b[key])) * (direction === 'asc' ? 1 : -1));
+          }
+          return Promise.resolve(result).then(resolve);
+        },
       };
       return q;
     }
@@ -166,12 +180,13 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal((await call('PUT', '/review-binding', {}, firstBinding)).status, 204);
     assert.equal((await call('GET')).body.revision, 0);
     const catalog = await call('GET', '/sources');
-    assert.deepEqual(catalog.body.nodes.map(({ id, coverDigest }: { id: string; coverDigest: string | null }) => [id, coverDigest]), [
-      ['task', coverDigest], ['notes-task', null],
+    assert.deepEqual(catalog.body.nodes.map(({ id, parentId, coverDigest }: { id: string; parentId: string | null; coverDigest?: string | null }) => [id, parentId, coverDigest]), [
+      ['folder:older', null, undefined], ['folder:newer', null, undefined],
+      ['task', 'folder:newer', coverDigest], ['notes-task', 'folder:older', null],
     ]);
     const download = Object.create(CommunityController.prototype);
     const coverHeaders = new Map<string, string>();
-    download.ctx = { params: { digest: catalog.body.nodes[0].coverDigest }, query: { variant: 'thumbnail' },
+    download.ctx = { params: { digest: catalog.body.nodes.find((node: { id: string }) => node.id === 'task').coverDigest }, query: { variant: 'thumbnail' },
       set(key: string, value: string) { coverHeaders.set(key, value); },
       logger: { error(_message: string, error: unknown) { throw error; } } };
     await download.downloadCover();
@@ -340,7 +355,7 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal((await call('GET', '/review-archive', {}, undefined, { reviewType: '4' })).status, 422);
     assert.equal((await call('GET', '/review-archive', {}, undefined, { reviewType: '1', referenceId: 'ref' })).status, 400);
 
-    rows['team_projects as t'][0]['t.workspace_id'] = 'different-workspace';
+    rows['team_projects as t'].find(row => row.project_id === 'task')!['t.workspace_id'] = 'different-workspace';
     const unavailable = await call('GET');
     assert.equal(unavailable.body.items[1].name, 'Release');
     assert.deepEqual(unavailable.body.sources.map((source: any) => source.path), ['notes.txt']);

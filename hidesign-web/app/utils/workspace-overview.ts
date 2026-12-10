@@ -399,9 +399,10 @@ export function registerWorkspaceOverviewRoutes(
     ctx.body = await responseFor(db, workspaceId, actor, saved);
   }));
   app.router.get(`${prefix}/sources`, access('workspaceOverview', 'manage'), handle(async (ctx, db, workspaceId) => {
-    const folders = await db('folders').where({ workspace_id: workspaceId }).select('folder_id', 'folder_pid', 'folder_name');
+    const folders = await db('folders').where({ workspace_id: workspaceId }).select('folder_id', 'folder_pid', 'folder_name')
+      .orderBy('created_at', 'asc');
     const folderIds = new Set(folders.map(folder => folder.folder_id));
-    const tasks = await workspaceTaskFileCatalog(db, workspaceId, blobs.readBlob).tasks;
+    const tasks = await workspaceTaskFileCatalog(db, workspaceId, blobs.readBlob).tasks.orderBy('t.updated_at', 'desc');
     const nodes: WorkspaceOverviewSourceNode[] = [
       ...folders.map(folder => ({ id: `folder:${folder.folder_id}`, name: folder.folder_name,
         parentId: folderIds.has(folder.folder_pid) ? `folder:${folder.folder_pid}` : null, kind: 'folder' as const })),
