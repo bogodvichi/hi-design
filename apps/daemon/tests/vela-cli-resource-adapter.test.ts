@@ -26,10 +26,13 @@ const EXPECTED_PUSH_EXCLUDED_ENTRIES = [
   // Secret-bearing entries that must never reach a member mirror.
   '.file-versions',
   '.live-artifacts',
-  '.od-skills',
-  '.od-resources',
-  '.od-process',
+  '.od',
   '.od-frames',
+  '.od-preview',
+  '.od-process',
+  '.od-resources',
+  '.od-skills',
+  '.open-design',
   '.git',
   'node_modules',
   '.npmrc',
@@ -48,17 +51,15 @@ const EXPECTED_PUSH_EXCLUDED_ENTRIES = [
   '.pypirc',
   'terraform.tfstate',
   'terraform.tfstate.backup',
-  // Exact hidden/generated/cache trees (IGNORED_PROJECT_DIR_NAMES, minus the
-  // duplicates above). Trailing slash = directory-only: the owner hides these
-  // as directories, so a bare name would also swallow a regular file of the
-  // same name.
-  '.od/',
+  // Exact generated/cache trees the owner hides, minus the private entries
+  // above and minus artifact output directories such as `.output`, which stay
+  // transferable. Trailing slash = directory-only: a bare name would also
+  // swallow a regular file of the same name.
   '.build/',
   '.next/',
   '.nuxt/',
   '.turbo/',
   '.cache/',
-  '.output/',
   '.gradle/',
   '.swiftpm/',
   '.tmp/',
@@ -138,6 +139,10 @@ describe('createVelaCliResourceAdapter', () => {
     // must not fan out to member mirrors either.
     for (const name of ['.next/', '.venv/', '.tmp/', 'node_modules']) {
       expect(excluded).toContain(name);
+    }
+    // Artifact output directories stay transferable.
+    for (const name of ['.output', '.output/', 'dist/', 'build/', 'preview-dist/']) {
+      expect(excluded).not.toContain(name);
     }
     // The pre-existing secret exclusions must survive the merge untouched.
     for (const name of ['.git', '.ssh', '.aws', '.netrc', '.git-credentials', 'terraform.tfstate']) {

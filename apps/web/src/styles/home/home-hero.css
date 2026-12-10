@@ -1103,12 +1103,13 @@
   justify-content: flex-start;
   gap: 4px;
 }
-/* Thin separator between the persistent design-system picker and the
-   working-directory picker when both share the row. */
+/* Separates the linked-folder picker from the project folder path tag. */
 .home-hero__workdir-divider {
   flex: 0 0 auto;
   width: 1px;
   height: 16px;
+  /* Add 4px to the row gap on each side. */
+  margin-inline: var(--spacing-4);
   background: var(--border);
   opacity: 0.7;
 }
@@ -1162,6 +1163,23 @@
   box-shadow: none;
   transform: none;
 }
+.home-hero__workdir-row button[data-composer-directory-trigger][data-icon-only] {
+  justify-content: center;
+  width: var(--home-hero__folder-chip-height);
+  padding: 0;
+}
+.home-hero__folder-tag {
+  background: var(--folder-path-tag-bg);
+  color: var(--text-strong);
+}
+.home-hero__workdir-row button[data-icon-only] > svg:only-child {
+  opacity: 0.85;
+}
+.home-hero__workdir-row .project-location-picker-label,
+.home-hero__workdir-row .home-hero__git-branch-picker .git-branch-picker-label,
+.home-hero__workdir-row [data-folder-linked] .working-dir-picker-label {
+  max-width: min(160px, 26vw);
+}
 /* The working-directory dropdown must float below its trigger and never
    participate in the row's flow. If it were laid out in-flow, opening it would
    grow the picker's box and — because this row is center-aligned — lift the
@@ -1186,6 +1204,26 @@
    margin, which shoved 最近项目 down and back up (a jitter) on open/close. */
 .home-hero__composer-card:has(.home-hero__working-dir-picker [data-testid='working-dir-panel']) {
   z-index: 40;
+}
+.home-hero__composer-card:has(.project-location-picker [data-testid='project-location-panel']) {
+  z-index: 40;
+}
+@media (max-width: 760px) {
+  .home-hero__workdir-row:has(.home-hero__working-dir-picker[data-compact]) {
+    position: relative;
+  }
+  .home-hero__working-dir-picker[data-compact] {
+    position: static;
+  }
+  .home-hero__workdir-row:has([data-folder-linked], .home-hero__folder-tag) > :is(
+    .project-location-picker, .home-hero__git-branch-picker, .home-hero__working-dir-picker
+  ) {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .home-hero__workdir-row:has([data-folder-linked], .home-hero__folder-tag) button[data-composer-directory-trigger] {
+    max-width: 100%;
+  }
 }
 /* Git-branch picker — borderless chip trigger matching the working-directory
    picker beside it. Same overlay behavior: float the panel instead of
@@ -3080,16 +3118,19 @@ button.home-hero__submit {
   display: inline-flex;
   align-items: center;
   gap: var(--home-hero__folder-chip-gap);
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   height: var(--home-hero__folder-chip-height);
+  min-width: 0;
   max-width: 360px;
   padding: 0 var(--home-hero__folder-chip-padding-inline-end) 0
     var(--home-hero__folder-chip-padding-inline-start);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--green) 15%, transparent);
-  color: var(--text-muted);
   font-size: var(--home-hero__folder-chip-font-size);
   line-height: 1;
+}
+
+.home-hero__folder-tag > svg {
+  flex: 0 0 auto;
 }
 
 .home-hero__folder-tag-path {
@@ -3100,6 +3141,7 @@ button.home-hero__submit {
 
 .home-hero__folder-tag-close {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   width: 16px;
@@ -3107,30 +3149,12 @@ button.home-hero__submit {
   border: none;
   border-radius: 50%;
   background: transparent;
-  color: color-mix(in srgb, #4f6940 80%, var(--text-soft));
+  color: var(--text-muted);
   cursor: pointer;
   padding: 0;
 }
 
 .home-hero__folder-tag-close:hover {
-  background: color-mix(in srgb, #4f6940 20%, transparent);
-  color: #4f6940;
-}
-
-[data-theme="dark"] .home-hero__folder-tag,
-html:not([data-theme="light"]) .home-hero__folder-tag {
-  background: color-mix(in srgb, #4f6940 22%, transparent);
-  color: color-mix(in srgb, #4f6940 55%, white 45%);
-  border-color: color-mix(in srgb, #4f6940 35%, transparent);
-}
-
-[data-theme="dark"] .home-hero__folder-tag-close,
-html:not([data-theme="light"]) .home-hero__folder-tag-close {
-  color: color-mix(in srgb, #4f6940 50%, white 50%);
-}
-
-[data-theme="dark"] .home-hero__folder-tag-close:hover,
-html:not([data-theme="light"]) .home-hero__folder-tag-close:hover {
-  background: color-mix(in srgb, #4f6940 30%, transparent);
-  color: color-mix(in srgb, #4f6940 70%, white 30%);
+  background: var(--bg-muted);
+  color: var(--text-strong);
 }

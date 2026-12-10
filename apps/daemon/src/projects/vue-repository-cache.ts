@@ -1,11 +1,17 @@
-import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { VueArtifactDetection } from './vue-artifact.js';
+import {
+  GIT_CONTEXT_CACHE_DIR_NAME,
+  branchCacheKey,
+  gitContextRepositoryDir,
+  legacyBranchCacheKey,
+  legacyRepositoryCacheKey,
+  normalizedRepositoryUrlForCache,
+} from '../git-cache-paths.js';
 
 const CACHE_VERSION = 1;
-const GIT_CONTEXT_CACHE_DIR_NAME = 'git-context-cache';
 
 export interface VueRepositoryCacheInput {
   dataDir: string;
@@ -13,24 +19,21 @@ export interface VueRepositoryCacheInput {
   branch: string;
 }
 
-function normalizedRepositoryUrl(repositoryUrl: string): string {
-  return repositoryUrl.trim().replace(/\/+$/u, '').replace(/\.git$/iu, '');
-}
-
 export function vueRepositoryCachePath(
   input: VueRepositoryCacheInput,
 ): string {
-  const repositoryKey = createHash('sha256')
-    .update(normalizedRepositoryUrl(input.repositoryUrl))
-    .digest('hex');
-  const branchKey = createHash('sha256')
-    .update(input.branch.trim())
-    .digest('hex');
+  return path.join(
+    gitContextRepositoryDir(input.dataDir, input.repositoryUrl),
+    `${branchCacheKey(input.branch)}.vue-classification.json`,
+  );
+}
+
+function legacyVueRepositoryCachePath(input: VueRepositoryCacheInput): string {
   return path.join(
     input.dataDir,
     GIT_CONTEXT_CACHE_DIR_NAME,
-    repositoryKey,
-    `${branchKey}.vue-classification.json`,
+    legacyRepositoryCacheKey(input.repositoryUrl),
+    `${legacyBranchCacheKey(input.branch)}.vue-classification.json`,
   );
 }
 
@@ -40,7 +43,7 @@ function cacheRecordFromDetection(
 ): Record<string, unknown> {
   return {
     version: CACHE_VERSION,
-    repositoryUrl: normalizedRepositoryUrl(input.repositoryUrl),
+    repositoryUrl: normalizedRepositoryUrlForCache(input.repositoryUrl),
     branch: input.branch.trim(),
     framework: detection.framework,
     status: detection.status,
@@ -56,7 +59,7 @@ function detectionFromCacheRecord(
   const source = record as Record<string, unknown>;
   if (source.version !== CACHE_VERSION) return null;
   if (
-    source.repositoryUrl !== normalizedRepositoryUrl(input.repositoryUrl)
+    source.repositoryUrl !== normalizedRepositoryUrlForCache(input.repositoryUrl)
     || source.branch !== input.branch.trim()
   ) return null;
   if (
@@ -73,12 +76,16 @@ function detectionFromCacheRecord(
 export async function readVueRepositoryCache(
   input: VueRepositoryCacheInput,
 ): Promise<VueArtifactDetection | null> {
-  try {
-    const text = await readFile(vueRepositoryCachePath(input), 'utf8');
-    return detectionFromCacheRecord(input, JSON.parse(text));
-  } catch {
-    return null;
+  for (const cachePath of [vueRepositoryCachePath(input), legacyVueRepositoryCachePath(input)]) {
+    try {
+      const text = await readFile(cachePath, 'utf8');
+      const detection = detectionFromCacheRecord(input, JSON.parse(text));
+      if (detection) return detection;
+    } catch {
+      // Try the legacy layout before treating the classification as absent.
+    }
   }
+  return null;
 }
 
 export async function writeVueRepositoryCache(

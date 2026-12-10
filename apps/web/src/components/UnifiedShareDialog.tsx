@@ -26,7 +26,13 @@ import styles from './UnifiedShareDialog.module.css';
 
 type ShareTab = 'community' | 'file' | 'link';
 
-export type ShareVueCompileState = 'checking' | 'uncompiled' | 'building' | 'ready' | 'stale';
+export type ShareVueCompileState =
+  | 'checking'
+  | 'uncompiled'
+  | 'building'
+  | 'ready'
+  | 'stale'
+  | 'failed';
 
 interface CommunityPublishResult {
   pluginId: string;
@@ -136,10 +142,11 @@ export function UnifiedShareDialog({
   // no longer current. Only a missing output blocks sharing.
   const vueCompileBlocked = vueCompileRequired && (vueCompileState === 'checking'
     || vueCompileState === 'uncompiled'
+    || vueCompileState === 'failed'
     || (vueCompileState === 'building' && !vueArtifactPresent));
   const vueCompiling = vueCompileRequired && vueCompileState === 'building';
   const canCompileVue = !vueCompileDisabled
-    && vueCompileState === 'uncompiled'
+    && (vueCompileState === 'uncompiled' || vueCompileState === 'failed')
     && Boolean(onCompileArtifact);
   const vueRecompileAvailable = vueCompileRequired
     && vueCompileState === 'stale'
@@ -443,19 +450,22 @@ const footerActionDisabled =
         }}
       >
         <div className={styles.vueCompilePanel}>
-          <div className={styles.vueCompileIcon} aria-hidden="true">
+          <div
+            className={`${styles.vueCompileIcon}${compiling ? ` ${styles.vueCompileIconLoading}` : ''}`}
+            aria-hidden="true"
+          >
             <RemixIcon name="hammer-line" size={24} />
           </div>
           <p className={styles.vueCompileTitle}>
             {compiling ? t('share.vueCompilingTitle') : t('share.vueCompileRequiredTitle')}
           </p>
-          <p className={styles.vueCompileHint}>
-            {vueCompileState === 'checking'
-              ? t('share.vueCompileChecking')
-              : compiling
-                ? t('share.vueCompiling')
+          {!compiling && (
+            <p className={styles.vueCompileHint}>
+              {vueCompileState === 'checking'
+                ? t('share.vueCompileChecking')
                 : t('share.vueCompileRequired')}
-          </p>
+            </p>
+          )}
         </div>
       </ShareDialogFrame>
     );

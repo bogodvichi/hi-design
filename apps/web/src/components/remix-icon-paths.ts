@@ -6,6 +6,8 @@
 // dependency entirely. All glyphs share the 24x24 viewBox and render with
 // fill: currentColor.
 export const REMIX_ICON_PATHS: Record<string, string> = {
+  'archive-2-line':
+    'M22 20V7L20 3H4L2 7.00353V20C2 20.5523 2.44772 21 3 21H21C21.5523 21 22 20.5523 22 20ZM4 9H20V19H4V9ZM5.236 5H18.764L19.764 7H4.237L5.236 5ZM15 11H9V13H15V11Z',
   // Social-share glyphs are referenced through SocialShareGrid's PLATFORM_ICON
   // map instead of direct RemixIcon name props, so keep the complete set here.
   'twitter-x-line':

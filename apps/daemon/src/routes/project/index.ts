@@ -95,6 +95,7 @@ import {
 } from '../../db.js';
 import {
   BUILT_IN_PROJECT_LOCATION_ID,
+  ProjectLocationUnavailableError,
   allProjectLocations,
   createLocationProjectDir,
   ensureProjectLocation,
@@ -5197,7 +5198,18 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         if (getProject(db, id)) {
           return sendApiError(res, 400, 'BAD_REQUEST', 'project id already exists');
         }
-        externalProjectDir = await createLocationProjectDir(location, id);
+        try {
+          externalProjectDir = await createLocationProjectDir(location, id);
+        } catch (err) {
+          // A missing/unwritable task location is recoverable input, not a
+          // daemon fault: return a stable code so the Web can keep the
+          // composer draft and offer another location instead of a raw
+          // filesystem error.
+          if (err instanceof ProjectLocationUnavailableError) {
+            return sendApiError(res, 400, err.code, err.message);
+          }
+          throw err;
+        }
       }
       // Website Clone projects that already carry the target URL explicitly
       // skip the project-opening discovery brief: the URL *is* the brief —
@@ -5569,41 +5581,50 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
      // supply the folder id and project id. Best-effort: sharing failures
      // must never block project creation.
      if (folderId) {
-       try {
-         const dataDir = RUNTIME_DATA_DIR;
-         const { readSsoConfigFile } = await import('../../http/hik_logins/hicoo.js');
-         const session = readSsoConfigFile(dataDir);
-         const username = session?.username?.trim() ?? '';
-         if (username) {
-           const { uploadHdwCommunityBlob, shareProjectsIntoSharedFolder } = await import('../../http/hdw.js');
-           const coverDigests = [];
-           const proj = getProject(db, id);
-           const cd = proj?.coverDigest ?? null;
-           if (cd) {
-             try {
-              const coverDir = await ensureProject(PROJECTS_DIR, id, proj?.metadata);
-             const coverPath = path.join(coverDir, '.cover.png');
-             await uploadHdwCommunityBlob(coverPath, dataDir);
-             coverDigests.push({ project_id: id, cover_digest: cd });
-            } catch { /* best-effort cover upload */ }
-          }
-          const wsId = createWorkspace.context?.workspaceId ?? '';
-          if (wsId) {
-           const shareResult = await shareProjectsIntoSharedFolder(dataDir, {
-            workspaceId: wsId,
-            folderId,
-            projectIds: [id],
-            createdByUsername: username,
-            ...(session?.userInfo?.displayName ? { createdByDisplayname: session.userInfo.displayName } : {}),
-            ...(coverDigests.length > 0 ? { coverDigests } : {}),
-         });
-          if (shareResult && collabSync.requestTeamShare) {
-           const principal = createWorkspace.context ? workspaceProjectPrincipal(createWorkspace.context as any) : null;
-           try { await collabSync.requestTeamShare(id, principal ?? undefined, cd, folderId); } catch { /* best-effort */ }
-         }
-         }
+       // The project, its conversation and the workspace binding are already
+       // durable. Sharing talks to remote HDW services and can be slow or
+       // unavailable, so run it off the response path: creation returns as
+       // soon as the local record exists, and a share failure is logged
+       // instead of failing an already-successful create.
+       void (async () => {
+         try {
+           const dataDir = RUNTIME_DATA_DIR;
+           const { readSsoConfigFile } = await import('../../http/hik_logins/hicoo.js');
+           const session = readSsoConfigFile(dataDir);
+           const username = session?.username?.trim() ?? '';
+           if (username) {
+             const { uploadHdwCommunityBlob, shareProjectsIntoSharedFolder } = await import('../../http/hdw.js');
+             const coverDigests = [];
+             const proj = getProject(db, id);
+             const cd = proj?.coverDigest ?? null;
+             if (cd) {
+               try {
+                 const coverDir = await ensureProject(PROJECTS_DIR, id, proj?.metadata);
+                 const coverPath = path.join(coverDir, '.cover.png');
+                 await uploadHdwCommunityBlob(coverPath, dataDir);
+                 coverDigests.push({ project_id: id, cover_digest: cd });
+               } catch { /* best-effort cover upload */ }
+             }
+             const wsId = createWorkspace.context?.workspaceId ?? '';
+             if (wsId) {
+               const shareResult = await shareProjectsIntoSharedFolder(dataDir, {
+                 workspaceId: wsId,
+                 folderId,
+                 projectIds: [id],
+                 createdByUsername: username,
+                 ...(session?.userInfo?.displayName ? { createdByDisplayname: session.userInfo.displayName } : {}),
+                 ...(coverDigests.length > 0 ? { coverDigests } : {}),
+               });
+               if (shareResult && collabSync.requestTeamShare) {
+                 const principal = createWorkspace.context ? workspaceProjectPrincipal(createWorkspace.context as any) : null;
+                 try { await collabSync.requestTeamShare(id, principal ?? undefined, cd, folderId); } catch { /* best-effort */ }
+               }
+             }
+           }
+        } catch (err) {
+          console.warn(`[od] folder share after project create failed for ${id}:`, err);
         }
-      } catch { /* best-effort: sharing must not block creation */ }
+       })();
      }
      /** @type {import('@open-design/contracts').CreateProjectResponse} */
      const createdProject = pluginResolutionState.snapshot

@@ -441,6 +441,26 @@ describe('buildOpenCodeMcpConfigContent', () => {
     });
   });
 
+  it('emits separator-correct external_directory keys on the current platform', () => {
+    const projectDir = path.resolve(tmpdir(), 'od-project');
+    const raw = buildOpenCodeMcpConfigContent(
+      [],
+      {},
+      { allowedDirectories: [projectDir] },
+    );
+
+    expect(raw).not.toBeNull();
+    const parsed = JSON.parse(raw as string) as {
+      permission?: { external_directory?: Record<string, string> };
+    };
+
+    expect(parsed.permission?.external_directory).toMatchObject({
+      [projectDir]: 'allow',
+      [`${projectDir}${path.sep}*`]: 'allow',
+      [`${projectDir}${path.sep}**`]: 'allow',
+    });
+  });
+
   it('merges MCP servers and granted external_directory rules into one payload', () => {
     const raw = buildOpenCodeMcpConfigContent(
       [

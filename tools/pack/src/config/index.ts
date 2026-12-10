@@ -14,6 +14,7 @@ import { resolveNamespace } from "@open-design/sidecar";
 import {
   releaseChannelFromNamespace,
   releaseChannelFromVersion,
+  releaseInstallIdentity,
   releaseNamespace,
   type ReleaseChannel,
 } from "@open-design/release";
@@ -451,7 +452,9 @@ export function resolveToolPackConfig(
     env: process.env,
     namespace: options.namespace ?? defaultNamespaceForAppVersion(platform, appVersion),
   });
-  const releaseChannel = releaseChannelFromNamespace(namespace, SIDECAR_DEFAULTS.namespace);
+  const releaseChannel = releaseChannelFromVersion(appVersion)
+    ?? releaseChannelFromNamespace(namespace, SIDECAR_DEFAULTS.namespace);
+  const releaseIdentity = releaseChannel == null ? null : releaseInstallIdentity(releaseChannel);
   const defaultToolPackRoot = join(WORKSPACE_ROOT, ".tmp", "tools-pack");
   const toolPackRoot = resolve(options.dir ?? defaultToolPackRoot);
   const cacheRoot = resolve(options.cacheDir ?? join(defaultToolPackRoot, "cache"));
@@ -494,8 +497,8 @@ export function resolveToolPackConfig(
     requireVelaCli: options.requireVelaCli === true,
     silent: options.silent !== false,
     signed: options.signed === true,
-   productName: process.env.OD_PRODUCT_NAME ?? OPEN_DESIGN_PRODUCT_NAME,
-   displayName: OPEN_DESIGN_DISPLAY_NAME,
+    productName: releaseIdentity?.productName ?? process.env.OD_PRODUCT_NAME ?? OPEN_DESIGN_PRODUCT_NAME,
+    displayName: releaseIdentity?.displayName ?? OPEN_DESIGN_DISPLAY_NAME,
    amrProfile: resolveToolPackAmrProfile(process.env.OPEN_DESIGN_AMR_PROFILE),
     telemetryRelayUrl: resolveToolPackTelemetryRelayUrl(process.env.OPEN_DESIGN_TELEMETRY_RELAY_URL),
     updateMetadataUrl: resolveToolPackUpdateMetadataUrl(process.env.OD_UPDATE_METADATA_URL),

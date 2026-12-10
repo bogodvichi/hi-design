@@ -41,6 +41,21 @@ export function locationProjectDir(location: ProjectLocation, projectId: string)
   return path.join(location.path, projectId);
 }
 
+/**
+ * The configured task location cannot host a new task folder right now. The
+ * create route maps this to a stable error code so the Web can keep the
+ * composer state and invite the user to pick another location, instead of
+ * surfacing a raw ENOENT/EACCES string.
+ */
+export class ProjectLocationUnavailableError extends Error {
+  readonly code = 'PROJECT_LOCATION_UNAVAILABLE';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProjectLocationUnavailableError';
+  }
+}
+
 function assertInsideLocation(locationRoot: string, projectDir: string): void {
   const relative = path.relative(locationRoot, projectDir);
   if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
@@ -49,9 +64,36 @@ function assertInsideLocation(locationRoot: string, projectDir: string): void {
 }
 
 export async function createLocationProjectDir(location: ProjectLocation, projectId: string): Promise<string> {
-  const root = await realpath(location.path);
+  let root: string;
+  try {
+    root = await realpath(location.path);
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    throw new ProjectLocationUnavailableError(
+      code === 'ENOENT'
+        ? 'project location no longer exists; choose another task location'
+        : 'project location is not accessible; choose another task location',
+    );
+  }
   const target = locationProjectDir({ ...location, path: root }, projectId);
-  await mkdir(target, { recursive: false });
+  // Inspect a leftover entry before mkdir reports EEXIST: a link at the task
+  // path is a boundary violation, not a recoverable "already exists" case.
+  const existing = await lstat(target).catch(() => null);
+  if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) {
+    throw new Error('project directory must be a real directory');
+  }
+  try {
+    await mkdir(target, { recursive: false });
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    throw new ProjectLocationUnavailableError(
+      code === 'EEXIST'
+        ? 'a task folder with this id already exists in the selected task location'
+        : code === 'EACCES' || code === 'EPERM'
+          ? 'the selected task location is not writable; choose another task location'
+          : 'could not create a task folder in the selected task location; choose another task location',
+    );
+  }
   const info = await lstat(target);
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('project directory must be a real directory');
   const canonical = await realpath(target);

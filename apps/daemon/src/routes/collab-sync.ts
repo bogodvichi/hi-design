@@ -60,11 +60,9 @@ import {
 import { readVelaControlApiContext } from '../integrations/vela.js';
 import { readProjectManifest } from '../project-locations.js';
 import { hasGitWorktreeMetadata } from '../projects.js';
-import { VUE_BUILD_OUTPUT_MISSING } from '../collab/vue-project-transfer.js';
 import {
   copyVueArtifactMetadata,
   isVueArtifactCheckComplete,
-  isConfirmedVueProjectMetadata,
 } from '../projects/vue-artifact.js';
 import { validateTaskRuntimeArchiveDeclaration } from '../artifacts/task-dependency-archive.js';
 import { redactSecrets } from '../redact.js';
@@ -1762,9 +1760,6 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         ));
       } catch (error) {
         console.warn('[od] failed to publish team-shared project bytes:', error);
-        if ((error as { code?: unknown } | null)?.code === VUE_BUILD_OUTPUT_MISSING) {
-          return res.status(502).json({ error: VUE_BUILD_OUTPUT_MISSING });
-        }
         return res.status(502).json({ error: 'TEAM_PROJECT_PUBLISH_UNAVAILABLE' });
       }
       if (nextPublishedVersion == null) {
@@ -1931,11 +1926,9 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         return complete({ status: 'register_failed' });
       }
     }
-    // Authorized staging replaces the task root. That is safe only for a
-    // whole-project transfer; confirmed Vue resources transfer selected
-    // whitelist subtrees, so their ordinary pull/filter path must be used.
-    const useAuthorizedStage = hasAuthorizedStageBrand
-      && !isConfirmedVueProjectMetadata(authorizedPullMetadata);
+    // Authorized staging replaces the task root. Every project transfer is a
+    // whole-project transfer now, so staging is safe for all project types.
+    const useAuthorizedStage = hasAuthorizedStageBrand;
     if (
       useAuthorizedStage &&
       scope &&
@@ -2062,6 +2055,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
             reportAuthorizedPullTiming('authorized-scope-revalidated');
             reportAuthorizedPullTiming('promotion-started');
             promotionStarted = true;
+            const promotionProject = projectStore?.get?.(projectId);
             const result = await (
               authorizedPull.promote ?? promoteAuthorizedTeamProjectStage
             )({
@@ -2070,6 +2064,11 @@ const readManifest = deps.readManifest ?? readProjectManifest;
               stageDir: staged.stageDir,
               expectedStageIdentity: staged.identity,
               journalDir: authorizedPull.journalDir,
+              // A Git-backed task root is watched while it is live. Merging the
+              // staged tree keeps that directory (and its handles) in place.
+              promotionMode: hasGitWorktreeMetadata(promotionProject?.metadata)
+                ? 'overlay'
+                : 'replace',
               isScopeStillAuthorized:
                 authorizedStageInvocation.isStillExpected,
               isExpectedVersion:
@@ -2165,7 +2164,6 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     }
     const reuseInitialAuthorization = Boolean(
       scope &&
-      !isConfirmedVueProjectMetadata(authorizedPullMetadata) &&
       isFreshProactivePullAuthorizationWitness(authorizationWitness, {
         projectId,
         workspaceId: scope.workspaceId,
@@ -2241,7 +2239,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       authoritativeSharedProject?.metadata,
     );
     if (!pullTransferMetadata) {
-      console.warn('[od] team pull rejected: Vue artifact metadata unavailable:', {
+      console.warn('[od] team pull rejected: transfer metadata unavailable:', {
         projectId,
       });
       return complete({ status: 'register_failed' });
@@ -2347,7 +2345,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         !postTransportTransferMetadata
         || !samePullTransferMetadata(pullTransferMetadata, postTransportTransferMetadata)
       ) {
-        console.warn('[od] team pull rejected: Vue artifact metadata changed during transfer:', {
+        console.warn('[od] team pull rejected: transfer metadata changed during transfer:', {
           projectId,
         });
         return complete({ status: 'register_failed' });

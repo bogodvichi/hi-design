@@ -13,19 +13,24 @@
 // directly, which means the daemon (not the renderer) is the layer with
 // access to spawn + $PATH probing.
 
-import { spawn } from 'node:child_process';
-import { access, constants as fsConstants } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { access, constants as fsConstants, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { createCommandInvocation } from '@open-design/platform';
 import type { Express } from 'express';
 import type {
   HostEditor,
   HostEditorId,
   HostEditorsResponse,
+  OpenLocalSpreadsheetRequest,
+  OpenLocalSpreadsheetResponse,
   OpenProjectInEditorResponse,
 } from '@open-design/contracts';
 import type { RouteDeps } from '../server-context.js';
 import type { AuthorizeProjectRequest } from '../collab/project-request-authority.js';
+import { assertDependencyWritable, TaskDependencyError } from '../artifacts/task-dependencies.js';
+import { requireLocalDaemonRequest } from '../http/local-daemon-request.js';
 
 export interface RegisterHostToolsRoutesDeps
   extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles'> {
@@ -53,6 +58,24 @@ export interface CatalogueEntry {
 }
 
 const MAC_OPEN_COMMAND = '/usr/bin/open';
+const execFileAsync = promisify(execFile);
+
+async function openSpreadsheetWithDefaultApp(filePath: string): Promise<void> {
+  const options = { timeout: 10_000, windowsHide: true };
+  if (process.platform === 'win32') {
+    // Pass the path as data. PowerShell's script is constant even when the
+    // workbook name contains quotes, spaces, or command metacharacters.
+    const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    await execFileAsync(shell, ['-NoProfile', '-NonInteractive', '-Command',
+      '$ErrorActionPreference = "Stop"; Start-Process -FilePath $env:OD_LOCAL_SPREADSHEET_PATH'], {
+      ...options,
+      env: { ...process.env, OD_LOCAL_SPREADSHEET_PATH: filePath },
+    });
+    return;
+  }
+  const command = process.platform === 'darwin' ? MAC_OPEN_COMMAND : 'xdg-open';
+  await execFileAsync(command, [filePath], options);
+}
 
 // The catalogue covers the apps shown in the user's reference screenshot
 // (image 4): Qoder, Cursor, Zed, Windsurf, Antigravity, Finder, Terminal,
@@ -299,10 +322,10 @@ function projectHostOpenDir(
 
 export function registerHostToolsRoutes(app: Express, ctx: RegisterHostToolsRoutesDeps) {
   const { db } = ctx;
-  const { sendApiError } = ctx.http;
+  const { sendApiError, isLocalSameOrigin, resolvedPortRef } = ctx.http;
   const { PROJECTS_DIR } = ctx.paths;
   const { getProject } = ctx.projectStore;
-  const { resolveProjectDir } = ctx.projectFiles;
+  const { resolveProjectDir, resolveProjectFilePath } = ctx.projectFiles;
 
   app.get('/api/editors', async (_req, res) => {
     try {
@@ -379,6 +402,44 @@ export function registerHostToolsRoutes(app: Express, ctx: RegisterHostToolsRout
       res.json(body);
     } catch (err) {
       sendApiError(res, 500, 'INTERNAL_ERROR', String(err));
+    }
+  });
+
+  app.post('/api/projects/:id/open-local-spreadsheet', requireLocalDaemonRequest, async (req, res) => {
+    if (!isLocalSameOrigin(req, resolvedPortRef.current)) {
+      return sendApiError(res, 403, 'FORBIDDEN', 'This action is only available from the local HiDesign app');
+    }
+    const file = (req.body as Partial<OpenLocalSpreadsheetRequest> | undefined)?.file;
+    if (!req.is('application/json') || typeof file !== 'string' || !/\.xlsx$/i.test(file)) {
+      return sendApiError(res, 400, 'BAD_REQUEST', 'An .xlsx workbook is required');
+    }
+    const project = getProject(db, req.params.id);
+    if (!project || project.metadata?.teamMirrorRevokedAt) {
+      return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'Project not found');
+    }
+    // The system application can save back to the original workbook.
+    if (!await ctx.authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles' })) return;
+    let filePath: string;
+    try {
+      assertDependencyWritable(file, project.metadata?.runtimeDependencies);
+      const resolved = await resolveProjectFilePath(PROJECTS_DIR, project.id, file, project.metadata);
+      assertDependencyWritable(resolved.name, project.metadata?.runtimeDependencies);
+      filePath = resolved.filePath;
+      if (!/\.xlsx$/i.test(filePath) || !(await stat(filePath)).isFile()) {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'An .xlsx workbook is required');
+      }
+    } catch (error) {
+      if (error instanceof TaskDependencyError) {
+        return sendApiError(res, 403, 'FORBIDDEN', error.message);
+      }
+      return sendApiError(res, 404, 'FILE_NOT_FOUND', 'The workbook could not be resolved');
+    }
+    try {
+      await openSpreadsheetWithDefaultApp(filePath);
+      const body: OpenLocalSpreadsheetResponse = { ok: true };
+      res.json(body);
+    } catch {
+      return sendApiError(res, 409, 'SPREADSHEET_OPEN_FAILED', 'The system could not open the workbook in a local application');
     }
   });
 }

@@ -94,6 +94,65 @@ export interface ProjectFilesResponse {
   files: ProjectFile[];
 }
 
+export interface SpreadsheetPreviewBorder {
+  color: string;
+  width: number;
+  line: 'solid' | 'dashed' | 'dotted' | 'double';
+}
+
+export interface SpreadsheetPreviewCellStyle {
+  color?: string;
+  fill?: string;
+  fontFamily?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  horizontal?: 'left' | 'center' | 'right' | 'justify';
+  vertical?: 'top' | 'middle' | 'bottom';
+  wrap?: boolean;
+  borders?: Partial<Record<'top' | 'right' | 'bottom' | 'left', SpreadsheetPreviewBorder>>;
+}
+
+export interface SpreadsheetPreviewRange {
+  firstRow: number;
+  firstColumn: number;
+  lastRow: number;
+  lastColumn: number;
+}
+
+export interface SpreadsheetPreviewLayout {
+  defaultRowHeight: number;
+  defaultColumnWidth: number;
+  showGridLines: boolean;
+  rows: { row: number; height?: number; style?: number }[];
+  columns: { first: number; last: number; width?: number; style?: number }[];
+  merges: SpreadsheetPreviewRange[];
+  styles: Record<number, SpreadsheetPreviewCellStyle>;
+}
+
+export interface SpreadsheetPreviewGrid {
+  rowCount: number;
+  columnCount: number;
+  /** Populated or styled cells. Row and column numbers start at 1. */
+  cells: { row: number; column: number; value: string; displayValue?: string; style?: number; numeric?: boolean }[];
+  /** Dimensions are expressed in CSS pixels. */
+  layout?: SpreadsheetPreviewLayout;
+}
+
+export interface ProjectFilePreviewSection {
+  title: string;
+  lines: string[];
+  worksheet?: SpreadsheetPreviewGrid;
+}
+
+export interface ProjectFilePreview {
+  kind: Extract<ProjectFileKind, 'pdf' | 'document' | 'presentation' | 'spreadsheet'>;
+  title: string;
+  sections: ProjectFilePreviewSection[];
+}
+
 export type ProjectFileVersionSource = 'ai' | 'manual' | 'restore';
 export type ProjectFileVersionPromptSource = 'message' | 'project' | 'manual' | 'restore';
 

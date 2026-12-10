@@ -194,6 +194,64 @@ describe('authorized team mirror promotion', () => {
     expect((await readdir(fx.root)).some((name) => name.includes('.od-pull-recovery-'))).toBe(false);
   });
 
+  it('overlays a stage into an existing live Git task root without renaming it', async () => {
+    const fx = await fixture();
+    await writeFile(path.join(fx.liveDir, '.git'), 'gitdir: managed-worktree\n');
+    await writeFile(path.join(fx.liveDir, 'keep-me.txt'), 'keep');
+    await mkdir(path.join(fx.stageDir, '.git'));
+    await writeFile(path.join(fx.stageDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    const liveBefore = await lstat(fx.liveDir);
+
+    await expect(promoteAuthorizedTeamProjectStage({
+      receipt: receipt(),
+      liveDir: fx.liveDir,
+      stageDir: fx.stageDir,
+      expectedStageIdentity: fx.stageIdentity,
+      journalDir: fx.journalDir,
+      promotionMode: 'overlay',
+      activeWorkspaceGeneration: 4,
+      getActiveWorkspaceSnapshot: () => ({ workspaceId: 'workspace-1', generation: 4 }),
+      expectedWorkspaceId: 'workspace-1',
+      isExpectedVersion: () => true,
+      validateReceipt: () => undefined,
+      commit: () => ({ localRecordChanged: true }),
+    })).resolves.toEqual({ localRecordChanged: true });
+
+    expect(await readFile(path.join(fx.liveDir, 'index.html'), 'utf8')).toBe('new');
+    // Daemon-private live entries stay owned by the live task root.
+    expect(await readFile(path.join(fx.liveDir, '.git'), 'utf8')).toBe('gitdir: managed-worktree\n');
+    expect(await readFile(path.join(fx.liveDir, 'keep-me.txt'), 'utf8')).toBe('keep');
+    const liveAfter = await lstat(fx.liveDir);
+    expect(String(liveAfter.ino)).toBe(String(liveBefore.ino));
+    expect(String(liveAfter.dev)).toBe(String(liveBefore.dev));
+    await expect(lstat(fx.stageDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    // An overlay never moves the live directory, so it needs no recovery journal.
+    await expect(readdir(fx.journalDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('keeps the stage for retry when an overlay promotion is rejected', async () => {
+    const fx = await fixture();
+
+    await expect(promoteAuthorizedTeamProjectStage({
+      receipt: receipt(),
+      liveDir: fx.liveDir,
+      stageDir: fx.stageDir,
+      expectedStageIdentity: fx.stageIdentity,
+      journalDir: fx.journalDir,
+      promotionMode: 'overlay',
+      activeWorkspaceGeneration: 4,
+      getActiveWorkspaceSnapshot: () => ({ workspaceId: 'workspace-1', generation: 4 }),
+      expectedWorkspaceId: 'workspace-1',
+      isExpectedVersion: () => true,
+      validateReceipt: () => {
+        throw new Error('authorized pull receipt is stale');
+      },
+      commit: () => ({ localRecordChanged: true }),
+    })).rejects.toThrow('authorized pull receipt is stale');
+
+    expect((await lstat(fx.stageDir)).isDirectory()).toBe(true);
+  });
+
   it('keeps one complete live tree addressable at every async durability boundary', async () => {
     const fx = await fixture();
     await writeFile(path.join(fx.liveDir, 'old-only.txt'), 'old');

@@ -1,0 +1,123 @@
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { createGitRuntimeSync } from '../src/git-runtime-sync.js';
+
+const execFileAsync = promisify(execFile);
+const temporaryRoots: string[] = [];
+const syncs: ReturnType<typeof createGitRuntimeSync>[] = [];
+
+afterEach(async () => {
+  await Promise.all(syncs.splice(0).map(sync => sync.shutdown()));
+  await Promise.all(temporaryRoots.splice(0).map(root => rm(root, { recursive: true, force: true })));
+});
+
+async function tempRoot(prefix: string): Promise<string> {
+  const root = await mkdtemp(path.join(tmpdir(), prefix));
+  temporaryRoots.push(root);
+  return root;
+}
+
+async function git(args: readonly string[], cwd: string): Promise<string> {
+  const { stdout } = await execFileAsync('git', [...args], { cwd, windowsHide: true });
+  return stdout.trim();
+}
+
+async function exists(target: string): Promise<boolean> {
+  return Boolean(await stat(target).catch(() => null));
+}
+
+async function waitFor(check: () => Promise<boolean>, timeoutMs = 5_000): Promise<void> {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    if (await check()) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error('timed out waiting for runtime sync');
+}
+
+function makeSync(): ReturnType<typeof createGitRuntimeSync> {
+  const sync = createGitRuntimeSync();
+  syncs.push(sync);
+  return sync;
+}
+
+describe('git runtime sync', () => {
+  it('mirrors task files into the runner and keeps later changes in sync', { timeout: 30_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-runner-');
+    await mkdir(path.join(taskRoot, 'src'), { recursive: true });
+    await mkdir(path.join(taskRoot, '.github', 'workflows'), { recursive: true });
+    await mkdir(path.join(taskRoot, 'dist'), { recursive: true });
+    await mkdir(path.join(taskRoot, '.od-process'), { recursive: true });
+    await mkdir(path.join(taskRoot, 'node_modules', 'pkg'), { recursive: true });
+    await writeFile(path.join(taskRoot, 'src', 'a.txt'), 'a\n', 'utf8');
+    await writeFile(path.join(taskRoot, '.github', 'workflows', 'ci.yml'), 'ci\n', 'utf8');
+    await writeFile(path.join(taskRoot, 'dist', 'old.txt'), 'old\n', 'utf8');
+    await writeFile(path.join(taskRoot, '.od-process', 'state.json'), '{}\n', 'utf8');
+    await writeFile(path.join(taskRoot, 'node_modules', 'pkg', 'index.js'), 'module\n', 'utf8');
+
+    const sync = makeSync();
+    await sync.ensure(taskRoot, runtimeRoot);
+
+    expect(await readFile(path.join(runtimeRoot, 'src', 'a.txt'), 'utf8')).toBe('a\n');
+    expect(await readFile(path.join(runtimeRoot, '.github', 'workflows', 'ci.yml'), 'utf8')).toBe('ci\n');
+    expect(await exists(path.join(runtimeRoot, 'dist'))).toBe(false);
+    expect(await exists(path.join(runtimeRoot, '.od-process'))).toBe(false);
+    expect(await exists(path.join(runtimeRoot, 'node_modules'))).toBe(false);
+
+    await writeFile(path.join(taskRoot, 'src', 'b.txt'), 'b\n', 'utf8');
+    await writeFile(path.join(taskRoot, 'src', 'a.txt'), 'a2\n', 'utf8');
+    await waitFor(async () => await readFile(path.join(runtimeRoot, 'src', 'b.txt'), 'utf8').catch(() => '') === 'b\n'
+      && await readFile(path.join(runtimeRoot, 'src', 'a.txt'), 'utf8').catch(() => '') === 'a2\n');
+
+    await rm(path.join(taskRoot, 'src', 'a.txt'));
+    await waitFor(async () => !await exists(path.join(runtimeRoot, 'src', 'a.txt')));
+  });
+
+  it('mirrors tracked deletions but keeps sparse-checkout absences', { timeout: 30_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-sparse-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-sparse-runner-');
+    await git(['init', '-b', 'main'], taskRoot);
+    await git(['config', 'user.name', 'Test User'], taskRoot);
+    await git(['config', 'user.email', 'test@example.com'], taskRoot);
+    await writeFile(path.join(taskRoot, 'tracked.txt'), 'tracked\n', 'utf8');
+    await writeFile(path.join(taskRoot, 'sparse.txt'), 'sparse\n', 'utf8');
+    await git(['add', '.'], taskRoot);
+    await git(['commit', '-m', 'initial'], taskRoot);
+    await git(['sparse-checkout', 'init', '--no-cone'], taskRoot);
+    await git(['sparse-checkout', 'set', '/tracked.txt'], taskRoot);
+    expect(await exists(path.join(taskRoot, 'sparse.txt'))).toBe(false);
+
+    await rm(path.join(taskRoot, 'tracked.txt'));
+    await writeFile(path.join(runtimeRoot, 'tracked.txt'), 'tracked\n', 'utf8');
+    await writeFile(path.join(runtimeRoot, 'sparse.txt'), 'sparse\n', 'utf8');
+
+    const sync = makeSync();
+    await sync.ensure(taskRoot, runtimeRoot);
+
+    expect(await exists(path.join(runtimeRoot, 'tracked.txt'))).toBe(false);
+    expect(await readFile(path.join(runtimeRoot, 'sparse.txt'), 'utf8')).toBe('sparse\n');
+  });
+
+  it('stops mirroring after release and resyncs on the next ensure', { timeout: 30_000 }, async () => {
+    const taskRoot = await tempRoot('od-git-sync-release-task-');
+    const runtimeRoot = await tempRoot('od-git-sync-release-runner-');
+    await writeFile(path.join(taskRoot, 'first.txt'), 'first\n', 'utf8');
+    const sync = makeSync();
+    await sync.ensure(taskRoot, runtimeRoot);
+    expect(await readFile(path.join(runtimeRoot, 'first.txt'), 'utf8')).toBe('first\n');
+
+    await sync.release(runtimeRoot);
+    await writeFile(path.join(taskRoot, 'late.txt'), 'late\n', 'utf8');
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(await exists(path.join(runtimeRoot, 'late.txt'))).toBe(false);
+
+    await sync.ensure(taskRoot, runtimeRoot);
+    expect(await readFile(path.join(runtimeRoot, 'late.txt'), 'utf8')).toBe('late\n');
+  });
+});

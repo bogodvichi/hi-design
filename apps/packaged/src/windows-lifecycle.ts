@@ -15,25 +15,28 @@ export type SyncWindowsUninstallDisplayVersionInput = {
   exec?: WindowsRegistryExec;
   namespace: string;
   platform?: NodeJS.Platform;
+  productName?: string;
   version: string | null;
 };
 
 export function windowsUninstallRegistryQueryArgs(input: {
   namespace: string;
+  productName?: string;
 }): string[] {
   return [
     "query",
-    `HKCU\\${resolveWindowsUninstallRegistryKey(input.namespace)}`,
+    `HKCU\\${resolveWindowsUninstallRegistryKey(input.namespace, input.productName)}`,
   ];
 }
 
 export function windowsUninstallDisplayVersionRegistryArgs(input: {
   namespace: string;
+  productName?: string;
   version: string;
 }): string[] {
   return [
     "add",
-    `HKCU\\${resolveWindowsUninstallRegistryKey(input.namespace)}`,
+    `HKCU\\${resolveWindowsUninstallRegistryKey(input.namespace, input.productName)}`,
     "/v",
     "DisplayVersion",
     "/t",
@@ -54,12 +57,14 @@ export async function syncWindowsUninstallDisplayVersion(
   try {
     await run("reg.exe", windowsUninstallRegistryQueryArgs({
       namespace: input.namespace,
+      productName: input.productName,
     }), { windowsHide: true });
   } catch {
     return false;
   }
   await run("reg.exe", windowsUninstallDisplayVersionRegistryArgs({
     namespace: input.namespace,
+    productName: input.productName,
     version,
   }), { windowsHide: true });
   return true;

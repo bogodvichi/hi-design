@@ -1374,6 +1374,39 @@ describe('FileViewer JSON artifacts', () => {
 });
 
 describe('FileViewer toolbar layout', () => {
+  it('opens a spreadsheet locally from More and disables the action until the request completes', async () => {
+    const restoreHost = installMockOpenDesignHost();
+    const pending = deferredResponse();
+    const openPath = '/api/projects/project-1/open-local-spreadsheet';
+    const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) =>
+      input === openPath ? pending.promise : Promise.resolve(new Response(null, { status: 404 })),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const file = baseFile({ name: 'workbook.xlsx', path: 'workbook.xlsx', kind: 'spreadsheet' });
+    try {
+      render(<I18nProvider initial="en"><FileViewer projectId="project-1" projectKind="prototype" file={file} /></I18nProvider>);
+      await screen.findByText(/^Preview unavailable\./);
+      expect(screen.queryByRole('button', { name: 'Open locally' })).not.toBeInTheDocument();
+
+      const more = screen.getByRole('button', { name: 'More' });
+      fireEvent.click(more);
+      fireEvent.click(within(screen.getByRole('menu', { name: 'More' })).getByRole('menuitem', { name: 'Open locally' }));
+      expect(fetchMock).toHaveBeenCalledWith(openPath, expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ file: file.name }),
+      }));
+      expect(more).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(more);
+      const openLocally = screen.getByRole('menuitem', { name: 'Open locally' });
+      expect(openLocally).toBeDisabled();
+      await act(async () => pending.resolve(Response.json({ ok: true })));
+      expect(openLocally).toBeEnabled();
+    } finally {
+      restoreHost();
+    }
+  });
+
   it.each([false, true])('keeps view selection first and edit/comments/more together (viewerOnly=%s)', (viewerOnly) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 404 })));
     const file = baseFile({ name: 'index.html', path: 'index.html', kind: 'html', mime: 'text/html' });
@@ -11248,8 +11281,9 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = await screen.findByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    expect(frame).toHaveAttribute('data-od-render-mode', 'srcdoc');
 
     window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
@@ -11301,8 +11335,9 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = await screen.findByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    expect(frame).toHaveAttribute('data-od-render-mode', 'srcdoc');
 
     window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
@@ -11376,8 +11411,9 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = await screen.findByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    expect(frame).toHaveAttribute('data-od-render-mode', 'srcdoc');
 
     window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
@@ -11805,8 +11841,9 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = await screen.findByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    expect(frame).toHaveAttribute('data-od-render-mode', 'srcdoc');
     window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
       data: {
@@ -11852,8 +11889,9 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = await screen.findByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    expect(frame).toHaveAttribute('data-od-render-mode', 'srcdoc');
     window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
       data: {
@@ -11907,8 +11945,9 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = await screen.findByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    expect(frame).toHaveAttribute('data-od-render-mode', 'srcdoc');
 
     const target = {
       elementId: 'hero',
@@ -12060,8 +12099,9 @@ describe('FileViewer tweaks toolbar', () => {
         />,
       );
 
-      const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
       fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+      const frame = await screen.findByTestId<HTMLIFrameElement>('artifact-preview-frame');
+      expect(frame).toHaveAttribute('data-od-render-mode', 'srcdoc');
       const target = {
         elementId: 'hero',
         selector: '[data-od-id="hero"]',
@@ -12252,7 +12292,18 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByRole('button', {
       name: 'Open comment for pin-delete-rejected',
     }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    const popover = within(await screen.findByTestId('comment-popover'));
+    const deleteButton = popover.getByRole('button', { name: 'Delete comment' });
+    fireEvent.click(deleteButton);
+    const confirmation = await screen.findByRole('alertdialog', { name: 'Delete comment' });
+    expect(onRemovePreviewComment).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog', { name: 'Delete comment' })).toBeNull();
+    expect(onRemovePreviewComment).not.toHaveBeenCalled();
+    fireEvent.click(deleteButton);
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Delete comment' }))
+      .getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Delete comment' })).toBeNull());
 
     await waitFor(() => expect(onRemovePreviewComment).toHaveBeenCalledWith(comment.id));
     expect(screen.getByTestId('comment-popover-existing-note')).toBeTruthy();

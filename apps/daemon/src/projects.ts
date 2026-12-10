@@ -7,7 +7,7 @@
 // All paths flowing in from HTTP handlers are validated against the project
 // directory to prevent path traversal — see resolveSafe().
 
-import { constants as fsConstants, createReadStream } from 'node:fs';
+import { constants as fsConstants, createReadStream, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
@@ -52,6 +52,11 @@ import { isOrchestratorScratchWorkspace } from './workspace-contract.js';
 
 const FORBIDDEN_SEGMENT = /^$|^\.\.?$/;
 const RESERVED_PROJECT_FILE_SEGMENTS = new Set(['.file-versions', '.live-artifacts']);
+/**
+ * Git-backed task deliverables live in this nested directory so attaching a
+ * worktree never renames entries out of the watched task root.
+ */
+export const PROJECT_GIT_WORKTREE_DIR_NAME = '.worktree';
 const DESIGN_HANDOFF_FILENAME = 'DESIGN-HANDOFF.md';
 const DESIGN_MANIFEST_FILENAME = 'DESIGN-MANIFEST.json';
 export const RUN_ARTIFACT_RECONCILE_MTIME_GRACE_MS = 1000;
@@ -142,12 +147,16 @@ export function activatePendingProjectGitWorktree(metadata?) {
 }
 
 // A Git-backed task owns its repository and deliverables in the same directory.
+// Managed projects keep that directory at `<task root>/.worktree`; a task root
+// that already owns `.git` directly (created before the nested layout) keeps
+// resolving to itself.
 export function resolveProjectWorktreeRoot(projectsRoot, projectId, metadata?) {
   if (!isSafeId(projectId)) throw new Error('invalid project id');
-  if (hasExternalProjectRoot(metadata)) {
-    return path.normalize(metadata.baseDir);
-  }
-  return path.join(projectsRoot, projectId);
+  const outerRoot = hasExternalProjectRoot(metadata)
+    ? path.normalize(metadata.baseDir)
+    : projectDir(projectsRoot, projectId);
+  if (existsSync(path.join(outerRoot, '.git'))) return outerRoot;
+  return path.join(outerRoot, PROJECT_GIT_WORKTREE_DIR_NAME);
 }
 
 // For folder-imported projects (external baseDir) the file API resolves under

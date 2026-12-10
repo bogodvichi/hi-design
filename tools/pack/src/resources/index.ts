@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 
 import { createPackageManagerInvocation } from "@open-design/platform";
 
+import type { ToolPackConfig } from "../config/index.js";
+
 const execFileAsync = promisify(execFile);
 
 function resolveToolsPackRoot(startDir: string): string {
@@ -40,6 +42,8 @@ export const macResources = {
   entitlements: join(resourcesRoot, "mac", "entitlements.mac.plist"),
   entitlementsInherit: join(resourcesRoot, "mac", "entitlements.mac.inherit.plist"),
   icon: join(resourcesRoot, "mac", "icon.icns"),
+  iconBeta: join(resourcesRoot, "mac", "icon-beta.icns"),
+  iconBetaPng: join(resourcesRoot, "mac", "icon-beta.png"),
   iconPng: join(resourcesRoot, "mac", "icon.png"),
   notarizeHook: join(resourcesRoot, "mac", "notarize.cjs"),
   webStandaloneAfterPackHook: join(resourcesRoot, "web-standalone-after-pack.cjs"),
@@ -47,6 +51,7 @@ export const macResources = {
 
 export const winResources = {
   icon: join(resourcesRoot, "win", "icon.ico"),
+  iconBeta: join(resourcesRoot, "win", "icon-beta.ico"),
   sevenZipDll: join(resourcesRoot, "win", "7zip", "7z.dll"),
   sevenZipExe: join(resourcesRoot, "win", "7zip", "7z.exe"),
   webStandaloneAfterPackHook: join(resourcesRoot, "web-standalone-after-pack.cjs"),
@@ -54,8 +59,39 @@ export const winResources = {
 
 export const linuxResources = {
   icon: join(resourcesRoot, "linux", "icon.png"),
+  iconBeta: join(resourcesRoot, "linux", "icon-beta.png"),
   desktopTemplate: join(resourcesRoot, "linux", "open-design.desktop.template"),
 } as const;
+
+type IconChannelConfig = Pick<ToolPackConfig, "releaseChannel">;
+
+function isBetaIconChannel(config: IconChannelConfig): boolean {
+  return config.releaseChannel === "beta";
+}
+
+// Beta ships a green-bordered icon so the two co-installed channels stay
+// distinguishable on the desktop. Stable keeps the original artwork.
+export function winIconResource(config: IconChannelConfig): string {
+  return isBetaIconChannel(config) ? winResources.iconBeta : winResources.icon;
+}
+
+export function macIconResource(config: IconChannelConfig): string {
+  return isBetaIconChannel(config) ? macResources.iconBeta : macResources.icon;
+}
+
+export function linuxIconResource(config: IconChannelConfig): string {
+  return isBetaIconChannel(config) ? linuxResources.iconBeta : linuxResources.icon;
+}
+
+// Tray/window icon for the packaged desktop runtime (read from
+// process.resourcesPath at runtime; dev resolves from the source tree).
+export function runtimeIconResource(
+  config: Pick<ToolPackConfig, "workspaceRoot" | "releaseChannel">,
+): string {
+  return isBetaIconChannel(config)
+    ? macResources.iconBetaPng
+    : join(config.workspaceRoot, "apps", "web", "public", "app-icon.png");
+}
 
 const BUNDLED_RESOURCE_TREES = [
   { from: "skills", to: "skills" },

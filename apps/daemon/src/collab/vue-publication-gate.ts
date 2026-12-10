@@ -20,11 +20,11 @@ export interface VuePublicationClassification {
 }
 
 /**
- * Publication gate: a task directory may only be pushed to HDW after its Vue
- * classification is known. Confirmed projects skip the scan. Every other
- * project is re-inspected because an earlier `not-applicable` verdict can
- * predate a freshly generated Vue skeleton. An inconclusive scan blocks the
- * publication instead of falling back to the unfiltered task directory.
+ * Refresh a project's Vue classification after a build. Confirmed projects
+ * skip the scan. Every other project is re-inspected because an earlier
+ * `not-applicable` verdict can predate a freshly generated Vue skeleton. An
+ * inconclusive scan rejects so the caller can retry. Team sharing no longer
+ * gates on this result because it transfers the whole task directory.
  */
 export async function ensureProjectVueClassificationBeforePublication(
   input: VuePublicationClassificationInput,

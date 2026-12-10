@@ -20,17 +20,14 @@ import {
   resolveToolPackLauncherChannel,
   resolveToolPackLauncherRoot,
 } from "../launcher/layout.js";
-import { PRODUCT_NAME } from "./constants.js";
 import { readPackagedVersion } from "./manifest.js";
 import { WIN_PAYLOAD_SEVEN_Z_CREATE_ARGS, resolveWinNsisOverlayRequiredPaths } from "./custom-installer.js";
+import { resolveWinInstallIdentity } from "./identity.js";
 import type { WinBuiltAppManifest, WinPackTiming, WinPaths } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 const WIN_LAUNCHER_PAYLOAD_BASE_CACHE_VERSION = 2;
 const WIN_LAUNCHER_PAYLOAD_ARCHIVE_CACHE_VERSION = 2;
-
-const WIN_PAYLOAD_EXECUTABLE_NAME = `${PRODUCT_NAME}.exe`;
-const WIN_PAYLOAD_EXECUTABLE_ARCHIVE_PATH = `payload/${WIN_PAYLOAD_EXECUTABLE_NAME}`;
 
 export type WinLauncherPayloadManifest = {
   channel: string;
@@ -48,13 +45,14 @@ export type WinLauncherPayloadManifest = {
 export function buildWinLauncherPayloadManifest(input: {
   channel: string;
   namespace: string;
+  productName: string;
   version: string;
 }): WinLauncherPayloadManifest {
   return {
     channel: input.channel,
     entry: {
       cwd: "payload",
-      executable: WIN_PAYLOAD_EXECUTABLE_ARCHIVE_PATH,
+      executable: `payload/${input.productName}.exe`,
     },
     namespace: input.namespace,
     payloadRoot: "payload",
@@ -95,6 +93,7 @@ export async function buildWinLauncherPayloadArchive(
   const manifest = buildWinLauncherPayloadManifest({
     channel,
     namespace: config.namespace,
+    productName: config.productName,
     version: packagedVersion,
   });
 
@@ -132,8 +131,8 @@ export async function buildWinLauncherPayloadArchive(
     await writeFile(join(overlayRoot, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     if (input.includeExecutable) {
       await cp(
-        join(builtApp.unpackedRoot, WIN_PAYLOAD_EXECUTABLE_NAME),
-        join(overlayRoot, "payload", WIN_PAYLOAD_EXECUTABLE_NAME),
+        join(builtApp.unpackedRoot, `${config.productName}.exe`),
+        join(overlayRoot, "payload", `${config.productName}.exe`),
       );
     }
     await writeFile(
@@ -172,7 +171,9 @@ export async function buildWinLauncherPayloadArchive(
     await mkdir(dirname(outputPath), { recursive: true });
     await cp(paths.installerBasePayloadPath, outputPath);
 
-    const overlayTopLevel = new Set(resolveWinNsisOverlayRequiredPaths().map((entry) => entry[0]).filter((entry) => entry != null));
+    const overlayTopLevel = new Set(
+      resolveWinNsisOverlayRequiredPaths(config).map((entry) => entry[0]).filter((entry) => entry != null),
+    );
     const entries = await readdir(builtApp.unpackedRoot, { withFileTypes: true });
     const renameArgs = entries
       .map((entry) => entry.name)
@@ -323,6 +324,9 @@ export async function validateWinLauncherPayloadArchive(input: {
 
   const extractRoot = await mkdtemp(join(tmpdir(), "od-win-payload-"));
   try {
+    const expectedExecutableArchivePath = `payload/${
+      resolveWinInstallIdentity({ namespace: input.namespace, appVersion: input.expectedVersion }).exeName
+    }`;
     await execFileAsync(winResources.sevenZipExe, ["x", payloadPath, `-o${extractRoot}`, "-y"], {
       windowsHide: true,
     });
@@ -338,9 +342,9 @@ export async function validateWinLauncherPayloadArchive(input: {
     requirePayloadManifestValue(manifest.platform, "platform", "win32");
     requirePayloadManifestValue(manifest.payloadRoot, "payloadRoot", "payload");
     requirePayloadManifestValue(manifest.entry?.cwd, "entry.cwd", "payload");
-    requirePayloadManifestValue(manifest.entry?.executable, "entry.executable", WIN_PAYLOAD_EXECUTABLE_ARCHIVE_PATH);
+    requirePayloadManifestValue(manifest.entry?.executable, "entry.executable", expectedExecutableArchivePath);
 
-    await stat(join(extractRoot, archiveRelativePath(WIN_PAYLOAD_EXECUTABLE_ARCHIVE_PATH)));
+    await stat(join(extractRoot, archiveRelativePath(expectedExecutableArchivePath)));
     await stat(join(extractRoot, archiveRelativePath(`payload/resources/${PACKAGED_CONFIG_FILE_NAME}`)));
     return { manifest, payloadPath, valid: true };
   } finally {

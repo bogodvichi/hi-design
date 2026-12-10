@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathContains } from '@open-design/platform';
 import type { BuildRecipe, CompiledArtifactBuild } from '@open-design/contracts';
@@ -10,7 +10,15 @@ import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
 // Project-owned build receipt, alongside generated artifact metadata. Hidden from design-file lists.
 const RECEIPT = '.od-compiled-artifacts.json';
 const INVENTORY_MAX_ENTRIES = 20_000;
-type SavedRecipe = { buildId: string; recipe: BuildRecipe; sourceFile: string; outputFile: string; configDigest: string };
+type SavedRecipe = {
+  buildId: string;
+  recipe: BuildRecipe;
+  sourceFile: string;
+  outputFile: string;
+  configDigest: string;
+  /** Runtime checkout that owns the recipe's cwd and config files, when it differs from the task root. */
+  sourceRoot?: string;
+};
 type Receipt = { version: 1; builds: Record<string, CompiledArtifactBuild>; recipes?: Record<string, SavedRecipe> };
 export class CompiledArtifactUnavailableError extends Error {
   readonly code = 'COMPILED_ARTIFACT_REQUIRED';
@@ -48,6 +56,56 @@ export async function compiledArtifactPath(root: string, relative: string) {
   return full;
 }
 
+async function copyOutputTree(source: string, destination: string) {
+  await mkdir(destination, { recursive: true });
+  for (const entry of await readdir(source, { withFileTypes: true })) {
+    // Symlinks may point outside the task directory and would break delivery
+    // containment, so output trees only mirror real files and directories.
+    if (entry.isSymbolicLink()) continue;
+    const from = path.join(source, entry.name), to = path.join(destination, entry.name);
+    if (entry.isDirectory()) await copyOutputTree(from, to);
+    else if (entry.isFile()) await copyFile(from, to);
+  }
+}
+
+/**
+ * Mirror every whitelisted build output directory from the task-private
+ * runtime runner into the task directory at the same relative path. The runner is
+ * a rebuildable build environment, so its outputs must land in the task
+ * directory before they can be registered or delivered. Existing task files
+ * are merged and overwritten per file; unrelated task files are kept.
+ */
+export async function syncCompiledArtifactOutputs(sourceRoot: string, root: string): Promise<string[]> {
+  let canonicalSource: string, canonicalRoot: string;
+  try {
+    [canonicalSource, canonicalRoot] = [await realpath(sourceRoot), await realpath(root)];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  if (canonicalSource === canonicalRoot) return [];
+  const copied: string[] = [];
+  async function walk(dir: string, prefix: string) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      // Whitelisted output directories are copied whole; do not descend to
+      // avoid duplicating a nested whitelisted directory.
+      if (ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(entry.name)) {
+        const destination = path.resolve(canonicalRoot, ...relative.split('/'));
+        if (!pathContains(canonicalRoot, destination)) continue;
+        await copyOutputTree(path.join(dir, entry.name), destination);
+        copied.push(relative);
+        continue;
+      }
+      if (entry.name === 'node_modules' || entry.name === '.git' || isIgnoredProjectDirName(entry.name)) continue;
+      await walk(path.join(dir, entry.name), relative);
+    }
+  }
+  await walk(canonicalSource, '');
+  return copied;
+}
+
 function validRecipe(recipe: BuildRecipe) {
   const text = (value: unknown): value is string =>
     typeof value === 'string' && value.trim().length > 0 && value.length <= 4096 && !value.includes('\0');
@@ -55,8 +113,8 @@ function validRecipe(recipe: BuildRecipe) {
     && (recipe.configFiles === undefined || Array.isArray(recipe.configFiles) && recipe.configFiles.length <= 32 && recipe.configFiles.every(text));
 }
 
-async function recipeConfigDigest(root: string, recipe: BuildRecipe) {
-  const canonicalRoot = await realpath(root);
+async function recipeConfigDigest(root: string, recipe: BuildRecipe, sourceRoot = root) {
+  const canonicalRoot = await realpath(sourceRoot);
   const cwd = await compiledArtifactPath(canonicalRoot, recipe.cwd);
   if (!(await lstat(cwd)).isDirectory()) throw new Error('Build recipe cwd must be a directory');
   const hash = createHash('sha256');
@@ -76,11 +134,11 @@ async function recipeConfigDigest(root: string, recipe: BuildRecipe) {
   return hash.digest('hex');
 }
 
-export async function previousBuildRecipe(root: string, conversationId: string) {
+export async function previousBuildRecipe(root: string, conversationId: string, sourceRoot?: string) {
   const saved = (await records(root)).recipes?.[conversationId];
   if (!saved || !validRecipe(saved.recipe)) return undefined;
   let changed = true;
-  try { changed = saved.configDigest !== await recipeConfigDigest(root, saved.recipe); }
+  try { changed = saved.configDigest !== await recipeConfigDigest(root, saved.recipe, saved.sourceRoot ?? sourceRoot); }
   catch { /* The working directory or a recorded config may have moved. */ }
   return { recipe: saved.recipe, sourceFile: saved.sourceFile, outputFile: saved.outputFile, changed };
 }
@@ -92,7 +150,8 @@ async function sourceDigest(root: string, outputFile: string): Promise<string> {
       const name = prefix ? `${prefix}/${item.name}` : item.name;
       if (item.name.startsWith('.') && !item.name.startsWith('.env') || item.name.endsWith('.artifact.json')
         || name === outputFile || item.isSymbolicLink()
-        || item.isDirectory() && (isIgnoredProjectDirName(item.name) || ['dist', 'preview-dist', 'build', 'coverage'].includes(item.name))) continue;
+        || item.isDirectory() && (isIgnoredProjectDirName(item.name) || ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name)
+          || item.name === 'coverage')) continue;
       const full = path.join(dir, item.name);
       if (item.isDirectory()) await walk(full, name);
       else if (item.isFile()) {
@@ -238,15 +297,23 @@ export async function abandonCompiledArtifact(root: string, conversationId: stri
   });
 }
 
-export async function beginCompiledArtifact(root: string, conversationId: string, input?: { file: string; sourceFile: string; buildId?: string }) {
+export async function beginCompiledArtifact(
+  root: string,
+  conversationId: string,
+  input?: { file: string; sourceFile: string; buildId?: string },
+  sourceRoot?: string,
+) {
   if (input) {
-    const source = await compiledArtifactPath(root, input.sourceFile);
+    const source = await compiledArtifactPath(sourceRoot ?? root, input.sourceFile);
     if (!(await lstat(source)).isFile()) throw new Error('Source entry must be a regular file');
     if (!/\.html?$/i.test(input.file)) throw new Error('Compiled output must be HTML');
     if (!input.file || path.isAbsolute(input.file) || !pathContains(path.resolve(root), path.resolve(root, input.file))) {
       throw new Error('Output must be a task-relative path');
     }
-    input = { ...input, sourceFile: path.relative(await realpath(root), source).split(path.sep).join('/'),
+    if (sourceRoot && pathContains(path.resolve(sourceRoot), path.resolve(root, input.file))) {
+      throw new Error('Compiled output must be copied into the task directory');
+    }
+    input = { ...input, sourceFile: path.relative(await realpath(sourceRoot ?? root), source).split(path.sep).join('/'),
       file: path.relative(path.resolve(root), path.resolve(root, input.file)).split(path.sep).join('/') };
   }
   const captured = input ? await sourceDigest(root, input.file.replaceAll('\\', '/')) : null;
@@ -260,21 +327,34 @@ export async function beginCompiledArtifact(root: string, conversationId: string
     receipt.builds[conversationId] = build; return build;
   });
 }
-export async function completeCompiledArtifact(root: string, conversationId: string, buildId: string, file: string, sourceFile = 'index.html', recipe?: BuildRecipe) {
+export async function completeCompiledArtifact(
+  root: string,
+  conversationId: string,
+  buildId: string,
+  file: string,
+  sourceFile = 'index.html',
+  recipe?: BuildRecipe,
+  sourceRoot?: string,
+) {
   const target = await compiledArtifactPath(root, file), info = await lstat(target);
-  const sourceTarget = await compiledArtifactPath(root, sourceFile);
+  const sourceTarget = await compiledArtifactPath(sourceRoot ?? root, sourceFile);
   if (target === sourceTarget) throw new Error('Compiled output must not overwrite the source entry');
+  if (sourceRoot && pathContains(await realpath(sourceRoot), target)) {
+    throw new Error('Compiled output must be copied into the task directory');
+  }
   if (!/\.html?$/i.test(file) || !info.isFile() || info.size > 64 * 1024 * 1024) throw new Error('Expected an HTML file of at most 64 MiB');
   const buffer = await readFile(target);
   assertStandaloneHtml(buffer);
   const relative = path.relative(await realpath(root), target).split(path.sep).join('/');
-  const sourceRelative = path.relative(await realpath(root), sourceTarget).split(path.sep).join('/');
+  const sourceRelative = path.relative(await realpath(sourceRoot ?? root), sourceTarget).split(path.sep).join('/');
   let saved: SavedRecipe | undefined;
   if (recipe !== undefined) {
     if (!validRecipe(recipe)) throw new Error('Expected build recipe {cwd,buildCommand,verifyCommand,configFiles?}');
     const { cwd, buildCommand, verifyCommand, configFiles } = recipe;
     saved = { buildId, recipe: { cwd, buildCommand, verifyCommand, ...(configFiles ? { configFiles } : {}) },
-      sourceFile: sourceRelative, outputFile: relative, configDigest: await recipeConfigDigest(root, recipe) };
+      sourceFile: sourceRelative, outputFile: relative,
+      ...(sourceRoot ? { sourceRoot } : {}),
+      configDigest: await recipeConfigDigest(root, recipe, sourceRoot) };
   }
   const input = await sourceDigest(root, relative);
   return mutate(root, receipt => {
@@ -298,7 +378,12 @@ export async function failCompiledArtifact(root: string, conversationId: string,
     Object.assign(build, { status: 'failed', error: error.slice(0, 4096), completedAt: Date.now() }); return build;
   });
 }
-export async function verifyCompiledArtifact(root: string, build: CompiledArtifactBuild, saved?: SavedRecipe | null): Promise<CompiledArtifactBuild> {
+export async function verifyCompiledArtifact(
+  root: string,
+  build: CompiledArtifactBuild,
+  saved?: SavedRecipe | null,
+  sourceRoot?: string,
+): Promise<CompiledArtifactBuild> {
   if (build.status === 'building' && Date.now() - build.startedAt > 15 * 60_000) {
     return { ...build, status: 'failed', error: 'Build completion was not registered within 15 minutes' };
   }
@@ -311,7 +396,8 @@ export async function verifyCompiledArtifact(root: string, build: CompiledArtifa
       const config = saved === undefined
         ? Object.values((await records(root)).recipes ?? {}).find(record => record.buildId === build.id)
         : saved;
-      if (!config || config.buildId !== build.id || await recipeConfigDigest(root, config.recipe) === config.configDigest) return build;
+      if (!config || config.buildId !== build.id
+        || await recipeConfigDigest(root, config.recipe, config.sourceRoot ?? sourceRoot) === config.configDigest) return build;
     }
   } catch { /* Missing/changed files invalidate the registered version. */ }
   return { ...build, status: 'stale', error: 'Source or compiled HTML changed; compile the artifact again' };

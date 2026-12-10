@@ -10,17 +10,18 @@ import {
   velaWorkspaceCommandOptions,
 } from '../integrations/vela-command.js';
 import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
-import { IGNORED_PROJECT_DIR_NAMES } from '../project-ignored-dirs.js';
-import {
-  isConfirmedVueProjectMetadata,
-} from '../projects/vue-artifact.js';
 import type { PrepareProjectPublicationFiles, ResourcePublishAdapter } from './publish-scheduler.js';
 import {
   emitVelaResourcePullProfile,
   sharedProjectPullProfileEnabled,
 } from './pull-profile.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
-import { materializeFilteredProjectPull } from './vue-project-transfer.js';
+import {
+  PROJECT_TRANSFER_EXCLUDED_ENTRIES,
+  PROJECT_TRANSFER_EXCLUDED_PREFIXES,
+  PROJECT_TRANSFER_IGNORED_DIR_NAMES,
+} from './project-transfer-exclusions.js';
+import { materializeFilteredProjectPull } from './project-transfer.js';
 
 // The `vela resource` transport for the publish/pull machinery (T7c). Instead of
 // the daemon holding an internal token and driving the hub over HTTP itself, it
@@ -61,32 +62,6 @@ const RESOURCE_COMMAND_TIMEOUTS_MS: Readonly<Record<string, number>> = {
   shared: RESOURCE_METADATA_TIMEOUT_MS,
   remove: RESOURCE_METADATA_TIMEOUT_MS,
 };
-const MEMBER_MIRROR_EXCLUDED_ENTRIES = [
-  '.file-versions',
-  '.live-artifacts',
-  '.od-skills',
-  '.od-resources',
-  '.od-process',
-  '.od-frames',
-  '.git',
-  'node_modules',
-  '.npmrc',
-  '.yarnrc',
-  '.yarnrc.yml',
-  '.aws',
-  '.ssh',
-  '.azure',
-  '.docker',
-  '.gnupg',
-  '.kube',
-  '.pulumi',
-  '.terraform',
-  '.git-credentials',
-  '.netrc',
-  '.pypirc',
-  'terraform.tfstate',
-  'terraform.tfstate.backup',
-] as const;
 /**
  * Name prefixes a snapshot skips.
  *
@@ -94,11 +69,10 @@ const MEMBER_MIRROR_EXCLUDED_ENTRIES = [
  * `.env.local` file and a stray `.envrc` directory are equally unwelcome in a
  * member mirror.
  *
- * See
- * {@link MEMBER_MIRROR_PUSH_EXCLUDED_ENTRIES} for the trailing-slash contract
- * and why it degrades safely on a Vela that predates it.
+ * See {@link MEMBER_MIRROR_PUSH_EXCLUDED_ENTRIES} for the trailing-slash
+ * contract and why it degrades safely on a Vela that predates it.
  */
-const MEMBER_MIRROR_EXCLUDED_PREFIXES = ['.env'] as const;
+const MEMBER_MIRROR_EXCLUDED_PREFIXES = PROJECT_TRANSFER_EXCLUDED_PREFIXES;
 
 /**
  * Every entry name a `vela resource push` snapshot skips.
@@ -106,15 +80,17 @@ const MEMBER_MIRROR_EXCLUDED_PREFIXES = ['.env'] as const;
  * Two families with DIFFERENT matching semantics, which is why they are not
  * one flat list:
  *
- * - {@link MEMBER_MIRROR_EXCLUDED_ENTRIES} — secret-bearing entries
+ * - {@link PROJECT_TRANSFER_EXCLUDED_ENTRIES} — secret-bearing entries
  *   (credentials, tool state, HiDesign private bookkeeping). These must
  *   never leave the author's machine whether they are a file, a directory, or
  *   a symlink, so they are sent bare and match any entry of that name.
- * - {@link IGNORED_PROJECT_DIR_NAMES} — exact hidden/generated/cache trees
- *   the owner's own file list already hides. The owner hides these as
- *   DIRECTORIES only (`collectFiles` consults `shouldSkipDir` inside its
- *   `isDirectory()` branch), so a bare non-secret name would over-match. These
- *   are therefore sent with a trailing slash, the directory-only form.
+ * - {@link PROJECT_TRANSFER_IGNORED_DIR_NAMES} — exact generated/cache trees
+ *   the owner's own file list already hides, minus artifact output directories
+ *   such as `dist`, `build`, and `.output`, which stay transferable. The owner
+ *   hides these as DIRECTORIES only (`collectFiles` consults `shouldSkipDir`
+ *   inside its `isDirectory()` branch), so a bare non-secret name would
+ *   over-match. These are therefore sent with a trailing slash, the
+ *   directory-only form.
  *
  * The trailing slash is also the compatibility seam. A Vela build that does
  * not yet understand it compares `".cache/"` against entry names that never
@@ -125,14 +101,10 @@ const MEMBER_MIRROR_EXCLUDED_PREFIXES = ['.env'] as const;
  * this way: older CLIs reject unknown flags, which would fail every publish.
  */
 export const MEMBER_MIRROR_PUSH_EXCLUDED_ENTRIES: readonly string[] = (() => {
-  const secretBearing = new Set<string>(MEMBER_MIRROR_EXCLUDED_ENTRIES);
-  // `.git` and `node_modules` appear in both families. The bare rule already
-  // covers them for every entry type, so adding the directory-only form would
-  // be dead weight on the command line.
-  const directoryOnly = [...IGNORED_PROJECT_DIR_NAMES]
-    .filter((name) => !secretBearing.has(name))
-    .map((name) => `${name}/`);
-  return [...secretBearing, ...directoryOnly];
+  return [
+    ...PROJECT_TRANSFER_EXCLUDED_ENTRIES,
+    ...[...PROJECT_TRANSFER_IGNORED_DIR_NAMES].map((name) => `${name}/`),
+  ];
 })();
 
 /** Run `vela resource <args>` and resolve its stdout. */
@@ -218,20 +190,11 @@ export function createVelaCliResourceAdapter(
     publish({ projectId, principal }) {
       return gated(principal, async () => {
         const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
-        // Describing after preparation keeps the published metadata aligned
-        // with the classification that gated this publication.
         const metadata = await options.describeProject?.(projectId);
-        if (
-          kind === PROJECT_KIND
-          && !prepared
-          && isConfirmedVueProjectMetadata(metadata?.metadata)
-        ) {
-          throw new Error('Vue artifact publication staging is unavailable');
-        }
         try {
         const dir = prepared?.dir ?? await options.resolveProjectDir(projectId);
         const args = ['push', kind, resourceIdFor(projectId, principal), dir, '--ref', PUBLISHED_REF, '--json'];
-        for (const name of prepared ? MEMBER_MIRROR_EXCLUDED_ENTRIES : MEMBER_MIRROR_PUSH_EXCLUDED_ENTRIES) {
+        for (const name of prepared ? PROJECT_TRANSFER_EXCLUDED_ENTRIES : MEMBER_MIRROR_PUSH_EXCLUDED_ENTRIES) {
           args.push('--exclude', name);
         }
         for (const prefix of MEMBER_MIRROR_EXCLUDED_PREFIXES) {
@@ -297,7 +260,6 @@ export function createVelaCliResourceAdapter(
               await materializeFilteredProjectPull({
                 projectRoot: dir,
                 materializedRoot: materializedDir,
-                metadata,
               });
             }
             return materialized;

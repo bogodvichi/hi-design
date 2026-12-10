@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { createHdwHttpResourceAdapter } from '../../src/collab/hdw-http-resource-adapter.js';
 import { createHdwCloudClient, type HdwCloudClient, type HdwManifest } from '../../src/integrations/hdw-cloud.js';
 import { createCollabRuntime } from '../../src/collab/runtime.js';
-import { prepareVueProjectPublicationFiles } from '../../src/collab/vue-project-transfer.js';
 
 const incompleteNonGitMetadata = {
   vueArtifactCheck: {
@@ -160,17 +159,22 @@ describe('HDW resource blob uploads', () => {
     await expect(readFile(join(dir, 'app.js'), 'utf8')).resolves.toBe('task output');
   });
 
-  it('publishes prepared application builds and releases the prepared snapshot', async () => {
+  it('publishes a confirmed Vue task directory with the whole task tree', async () => {
     const source = await mkdtemp(join(tmpdir(), 'hdw-vue-source-'));
-    let disposeCalled = false;
     let manifest: HdwManifest | undefined;
     try {
       await mkdir(join(source, 'apps/web/dist/assets'), { recursive: true });
       await mkdir(join(source, 'packages/ui/.output'), { recursive: true });
       await mkdir(join(source, 'preview-dist'), { recursive: true });
       await mkdir(join(source, 'src'), { recursive: true });
+      await mkdir(join(source, 'node_modules/left-pad'), { recursive: true });
+      await mkdir(join(source, '.od-process/run-1'), { recursive: true });
       await writeFile(join(source, 'index.html'), '<script type="module" src="/src/main.js"></script>');
       await writeFile(join(source, 'src/main.js'), 'console.log("source")');
+      await writeFile(join(source, '.gitignore'), 'node_modules\n');
+      await writeFile(join(source, '.env.local'), 'SECRET=1');
+      await writeFile(join(source, 'node_modules/left-pad/index.js'), 'module.exports = 1');
+      await writeFile(join(source, '.od-process/run-1/state.json'), '{}');
       await writeFile(join(source, 'apps/web/dist/index.html'), '<script type="module" src="./assets/main.js"></script>');
       await writeFile(join(source, 'apps/web/dist/assets/main.js'), 'console.log("prepared")');
       await writeFile(join(source, 'packages/ui/.output/index.html'), '<html></html>');
@@ -185,27 +189,11 @@ describe('HDW resource blob uploads', () => {
       };
       const adapter = createHdwHttpResourceAdapter({
         describeProject: () => ({
-          name: 'Prepared Vue App',
+          name: 'Vue App',
           metadata,
         }),
-        resolveProjectDir: () => { throw new Error('Prepared publication must use its own snapshot'); },
-        resourceIdFor: () => 'prepared',
-        prepareProjectFiles: async () => {
-          const prepared = await prepareVueProjectPublicationFiles({
-            projectRoot: source,
-            metadata,
-            getMetadata: () => metadata,
-          });
-          if (!prepared) throw new Error('Vue publication staging is unavailable');
-          const dispose = prepared.dispose;
-          return {
-            ...prepared,
-            dispose: async () => {
-              await dispose();
-              disposeCalled = true;
-            },
-          };
-        },
+        resolveProjectDir: () => source,
+        resourceIdFor: () => 'vue',
         hasTeamIdentity: () => true,
         client: { publishResource: vi.fn(async (_workspace: string, _resource: string, input: { manifest: HdwManifest }) => {
           manifest = input.manifest;
@@ -216,12 +204,14 @@ describe('HDW resource blob uploads', () => {
         teamId: 'team', memberId: 'member', role: 'owner', lifecycleState: 'active',
       } });
       expect(manifest?.entries.map(entry => entry.path).sort()).toEqual([
+        '.gitignore',
         'apps/web/dist/assets/main.js',
         'apps/web/dist/index.html',
+        'index.html',
         'packages/ui/.output/index.html',
         'preview-dist/index.html',
+        'src/main.js',
       ]);
-      expect(disposeCalled).toBe(true);
     } finally { await rm(source, { recursive: true, force: true }); }
   });
   it('carries a transfer destination folder and original author through the runtime and HTTP adapter', async () => {

@@ -101,6 +101,7 @@ export function findProjectOutputContainmentViolation(
   event: unknown,
   outputRoot: string | null,
   effectiveCwd: string,
+  extraWritableRoots: readonly string[] = [],
 ): ProjectOutputContainmentViolation | null {
   if (!outputRoot) return null;
   const data = event as { type?: unknown; name?: unknown; input?: unknown } | null | undefined;
@@ -114,16 +115,15 @@ export function findProjectOutputContainmentViolation(
     ? path.resolve(requestedPath)
     : path.resolve(effectiveCwd, requestedPath);
   const resolvedPath = canonicalPathForWrite(requested);
-  const relativeOutputPath = path
-    .relative(canonicalDirPath(outputRoot), resolvedPath)
-    .replace(/\\/gu, '/');
-  if (
-    !isInsideDir(canonicalDirPath(outputRoot), resolvedPath)
-    || relativeOutputPath === '.git'
-    || relativeOutputPath.startsWith('.git/')
-    || relativeOutputPath === '.file-versions'
-    || relativeOutputPath.startsWith('.file-versions/')
-  ) {
+  const writableRoots = [outputRoot, ...extraWritableRoots].map(canonicalDirPath);
+  const reservedRelativePath = writableRoots.some((root) => {
+    const relative = path.relative(root, resolvedPath).replace(/\\/gu, '/');
+    return relative === '.git'
+      || relative.startsWith('.git/')
+      || relative === '.file-versions'
+      || relative.startsWith('.file-versions/');
+  });
+  if (reservedRelativePath || !writableRoots.some(root => isInsideDir(root, resolvedPath))) {
       return { requestedPath, resolvedPath };
   }
   return null;

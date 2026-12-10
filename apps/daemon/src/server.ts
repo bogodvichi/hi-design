@@ -112,10 +112,11 @@ import {
 } from './plugins/plugin-preview-bakes.js';
 import { userFacingAgentLabel } from './user-facing-agent-label.js';
 import {
+  developerToolsGitContext,
   activateProjectGitWorktreeSelection,
+  ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
-  projectGitRunnerPath,
 } from './git-workspace.js';
 import {
   buildBrowserUseRunState,
@@ -184,7 +185,7 @@ import {
   runRetryEventsForAnalytics,
   runSideEffectsForRun,
 } from './runtimes/run-lifecycle-analytics.js';
-import { createCommandInvocation } from '@open-design/platform';
+import { createCommandInvocation, pathContains } from '@open-design/platform';
 import {
   buildLiveArtifactsMcpServersForAgent,
   checkPromptArgvBudget,
@@ -792,6 +793,7 @@ import { registerStrategyRolloutRoutes } from './routes/strategy-rollout.js';
 import { registerTerminalRoutes } from './routes/terminal.js';
 import { registerDeveloperToolsRoutes } from './routes/developer-tools.js';
 import { createDeveloperToolsService } from './services/developer-tools.js';
+import { createGitRuntimeSync } from './git-runtime-sync.js';
 import { registerBrowserSessionRoutes } from './routes/browser-sessions.js';
 import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
@@ -930,8 +932,6 @@ import {
   resolveProjectPullTransferDir,
   resolveProjectShareDir,
 } from './collab/project-share-dir.js';
-import { prepareVueProjectPublicationFiles } from './collab/vue-project-transfer.js';
-import { isConfirmedVueProjectMetadata } from './projects/vue-artifact.js';
 import { ensureProjectVueClassificationBeforePublication } from './collab/vue-publication-gate.js';
 import { hasProjectContent } from './collab/project-content-probe.js';
 import { createTeamProjectsLister } from './collab/team-projects.js';
@@ -3944,7 +3944,10 @@ export async function startServer({
     },
     resolvePullDir: async (projectId, metadata) => {
       const project = getProject(db, projectId);
-      const transferMetadata = metadata ?? project?.metadata ?? null;
+      // The persisted project metadata is authoritative: it carries the Git
+      // selection, so an active worktree resolves to `.worktree` while a
+      // pending one keeps receiving the pull in the outer task root.
+      const transferMetadata = project?.metadata ?? metadata ?? null;
       if (!transferMetadata) throw new Error(`Project ${projectId} Vue inspection metadata is missing`);
       const projectRoot = await ensureProject(
         PROJECTS_DIR,
@@ -3954,33 +3957,8 @@ export async function startServer({
       return resolveProjectPullTransferDir(projectRoot, transferMetadata);
     },
     prepareProjectFiles: async projectId => {
-      // A task directory may only leave the daemon after its Vue classification
-      // is known, so a freshly generated Vue skeleton is staged from whitelist
-      // build output instead of being published as source.
-      await ensureProjectVueClassificationBeforePublication({
-        db,
-        projectId,
-        projectsRoot: PROJECTS_DIR,
-        dataDir: RUNTIME_DATA_DIR,
-      });
       const project = getProject(db, projectId);
       const metadata = project?.metadata;
-      if (isConfirmedVueProjectMetadata(metadata)) {
-        const projectRoot = await ensureProject(
-          PROJECTS_DIR,
-          projectId,
-          metadata,
-        );
-        const prepared = await prepareVueProjectPublicationFiles({
-          projectRoot,
-          metadata,
-          getMetadata: () => getProject(db, projectId)?.metadata,
-        });
-        if (!prepared) {
-          throw new Error('Vue artifact publication staging is unavailable');
-        }
-        return prepared;
-      }
       if (metadata?.baseDir || (metadata?.applicationPreviewVersion !== 1 && !metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime'))) return null;
       if (!prepareRuntimePublication) throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'Task publication preparation is not ready');
       try {
@@ -4736,7 +4714,6 @@ export async function startServer({
     return shouldUseHdwHttpResourceTransport() && Boolean(hdwCloudClient && project)
       && !projectIsUnmaterializedSharedPlaceholder(projectId)
       && !hasGitWorktreeMetadata(metadata)
-      && !isConfirmedVueProjectMetadata(metadata)
       && !metadata?.baseDir
       && metadata?.applicationPreviewVersion !== 1
       && !metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime');
@@ -5177,7 +5154,7 @@ export async function startServer({
     },
     resolvePullDir: async (projectId, metadata) => {
       const project = getProject(db, projectId);
-      const transferMetadata = metadata ?? project?.metadata ?? null;
+      const transferMetadata = project?.metadata ?? metadata ?? null;
       if (!transferMetadata) throw new Error(`Project ${projectId} Vue inspection metadata is missing`);
       const projectRoot = await ensureProject(
         PROJECTS_DIR,
@@ -8702,6 +8679,16 @@ registerFolderRoutes(app, {
     ? (workspaceId) => hdwTeamProjectCatalog.list(workspaceId, 'root')
     : undefined,
   verifyMember: async (req, workspaceId) => {
+    if (process.env.OD_WORKSPACE_CONTEXT_SOURCE?.trim() === 'local') {
+      // Local/dev has no signed membership directory. Match the authority
+      // mode every other Workspace mutation uses: the explicit request
+      // headers are the complete, static authority.
+      const claimed = workspaceResourceContextFromRequest(req);
+      if (claimed === null || claimed === 'missing') return null;
+      if (claimed.workspaceId !== workspaceId) return null;
+      if (!['GET', 'HEAD'].includes(req.method) && claimed.role === 'guest') return null;
+      return claimed.workspaceMemberId;
+    }
     const directory = await fetchFreshMutationWorkspaceDirectory();
     if (!directory.ok) return null;
     const entry = directory.items.find(item => item.workspaceId === workspaceId && item.memberStatus === 'active' && item.lifecycleState === 'active');
@@ -9564,10 +9551,16 @@ const projectRouteResult = registerProjectRoutes(app, {
         }
       : {}),
   });
-  const developerTools = createDeveloperToolsService(db, url => observeRepresentativePage(browserSessionService, url));
+  const gitRuntimeSync = createGitRuntimeSync();
+  const developerTools = createDeveloperToolsService(
+    db,
+    url => observeRepresentativePage(browserSessionService, url),
+    runtimeRoot => gitRuntimeSync.release(runtimeRoot),
+  );
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
+    gitRuntimeSync,
     authorizeProjectToolRequest, auth: authDeps, isApiTokenAuthorization,
     findRunConversation: (runId) => {
       const run = design.runs.get(runId);
@@ -9582,14 +9575,15 @@ const projectRouteResult = registerProjectRoutes(app, {
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
       })
-        .then((classification) => {
-          if (!classification.confirmed) return;
+        .catch((error) => {
+          console.warn(`[od] Vue classification after build failed (${projectId}):`, error);
+        })
+        .then(() => {
+          // Compiled outputs are part of the whole task tree, so any completed
+          // build may change what members should receive.
           collab.scheduler.notifyChanged(projectId, 'build');
           collab.scheduler.runBoundary(projectId);
         })
-        .catch((error) => {
-          console.warn(`[od] Vue classification after build failed (${projectId}):`, error);
-        });
     },
   });
   registerTerminalRoutes(app, {
@@ -11239,6 +11233,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     getAgentDef,
     createAgentRuntimeToolPrompt,
     composeDaemonSystemPrompt,
+    releaseGitRuntimeRoot: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
+    syncGitRuntime: (taskRoot, runtimeRoot) => gitRuntimeSync.ensure(taskRoot, runtimeRoot),
   });
   // Plan §3.I1 / §3.D / spec §10.1: fire the pipeline schedule on a
   // run's SSE stream. Synchronous first emit (the first
@@ -11730,7 +11726,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           process.platform === 'win32'
           && def.id === 'deepseek-harness'
           && !chatMeta?.baseDir
-          && cwd === path.join(PROJECTS_DIR, projectId)
+          && cwd === resolveProjectDir(PROJECTS_DIR, projectId, chatMeta)
         ) {
           // Harness owns the sandbox policy. This only prepares the daemon-owned
           // directory for its Windows workspace-write backend.
@@ -11840,6 +11836,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? getProject(db, projectId)
         : null;
     let projectGitContextCheckoutPath: string | null = null;
+    let projectGitRuntimeRoot: string | null = null;
     if (
       projectRecord
       && projectGitWorkspaceIntent
@@ -11855,10 +11852,45 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }));
       projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
       projectGitWorktreeInitializedForRun ||= preparedGitWorktree?.worktreeCreated === true;
+      if (projectGitContextCheckoutPath) {
+        try {
+          projectGitRuntimeRoot = await ensureProjectGitRuntimeCheckout({
+            metadata: projectRecord.metadata,
+            projectId: projectRecord.id,
+            projectsRoot: PROJECTS_DIR,
+            dataDir: RUNTIME_DATA_DIR,
+            onStale: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
+            onReady: (runnerRoot, taskRoot) => gitRuntimeSync.ensure(taskRoot, runnerRoot),
+          });
+        } catch (error) {
+          console.warn(
+            '[project-git-worktree] runtime runner preparation failed:',
+            error instanceof Error ? error.message : error,
+          );
+        }
+      }
     }
     projectRecord = projectRecord
       ? getProject(db, projectRecord.id) ?? projectRecord
       : null;
+    // A developer-tools prompt can advertise a runtime runner that was created
+    // while this task's Git worktree selection was still pending. Grant that
+    // runner for this run even though the normal worktree gate is inactive;
+    // otherwise headless OpenCode auto-rejects the platform's own runner path.
+    if (!projectGitRuntimeRoot && projectRecord && hasGitWorktreeMetadata(projectRecord.metadata)) {
+      const advertisedRuntimeRoot = developerToolsGitContext({
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+        projectId: projectRecord.id,
+        metadata: projectRecord.metadata,
+      })?.runtimeRoot;
+      if (advertisedRuntimeRoot && await fs.promises.stat(advertisedRuntimeRoot).then(
+        (entry) => entry.isDirectory(),
+        () => false,
+      )) {
+        projectGitRuntimeRoot = advertisedRuntimeRoot;
+      }
+    }
     const inspectProjectVue = async (force = false) => {
       if (!projectRecord) return;
       if (!force && completeVueArtifactDetectionFromMetadata(projectRecord.metadata)) return;
@@ -11937,9 +11969,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ? renderProjectGitWorktreeHint(
           projectRecord.metadata,
           projectRecord.id,
-          projectGitContextCheckoutPath,
-          projectGitRunnerPath(RUNTIME_DATA_DIR, projectRecord.id),
+          projectGitContextCheckoutPath ?? undefined,
           projectGitWorkspaceIntent,
+          projectGitRuntimeRoot ?? undefined,
         )
       : '';
     const effectiveRunSkillId = resolveSkillId(
@@ -12666,7 +12698,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         linkedDirs,
       }),
       ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
-      ...(projectGitContextCheckoutPath ? [projectGitContextCheckoutPath] : []),
+      ...(projectGitRuntimeRoot ? [projectGitRuntimeRoot] : []),
       ...(odNextTaskInputSnapshot
         ? [odNextTaskInputSnapshot.projectionAccessRoot]
         : []),
@@ -13335,13 +13367,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           })) return 'succeeded';
           const build = results.find((result) => result.kind === 'build');
           if (developmentAction === 'build' && build?.build.status === 'failed') reason = build.build.error ?? undefined;
-          if (developmentAction === 'build') {
-            // A build turn that ends without a verified artifact must not leave a
-            // pending build receipt behind; the menu would otherwise stay busy.
-            const abandoned = await developerTools.abandonBuild(run.conversationId, cwd,
-              chinese ? '编译因对话结束而停止' : 'Build stopped because the conversation ended');
-            if (abandoned.build?.status === 'failed') reason = abandoned.build.error ?? reason;
-          }
           if (developmentAction === 'preview' && initialPreviewGeneration !== undefined) {
             const { preview } = await developerTools.status(run.conversationId, cwd);
             if (preview.state === 'failed' && preview.generation > initialPreviewGeneration) reason = preview.error ?? undefined;
@@ -15943,7 +15968,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     function emitAgentEvent(ev: any) {
       if (projectOutputAbortErrorCode) return;
       const containmentViolation = projectOutputContainmentRoot
-        ? findProjectOutputContainmentViolation(ev, projectOutputContainmentRoot, effectiveCwd)
+        ? findProjectOutputContainmentViolation(
+            ev,
+            projectOutputContainmentRoot,
+            effectiveCwd,
+            projectGitRuntimeRoot ? [projectGitRuntimeRoot] : [],
+          )
         : null;
       if (containmentViolation) {
         abortForProjectOutputContainment(containmentViolation);
@@ -16894,8 +16924,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       if (code === 0 && !run.cancelRequested && managedOpenCode && run.latestToolPermissionDenied &&
         /permission requested:\s*external_directory\b[^\r\n]*auto-rejecting/i.test(agentStderrTail) &&
         !emittedRenderableQuestionForm(clarifyingQuestionText)) {
+        const deniedDirectory = /permission requested:\s*external_directory\s*\(([^)]+)\)/i
+          .exec(agentStderrTail)?.[1]
+          ?.replace(/[\\/]\*+$/u, '');
+        const platformManagedDenial = Boolean(
+          deniedDirectory && pathContains(RUNTIME_DATA_DIR, deniedDirectory),
+        );
         send('error', createSseErrorPayload('AGENT_EXECUTION_FAILED',
-          'OpenCode automatically declined an external directory request. For Skill knowledge, use the platform files context tool. For a local reference, link the intended directory to this task before retrying.',
+          platformManagedDenial
+            ? 'OpenCode automatically declined access to a platform-managed directory. Retry after the task Git worktree finishes activating, or re-run the preview or build prompt.'
+            : 'OpenCode automatically declined an external directory request. For Skill knowledge, use the platform files context tool. For a local reference, link the intended directory to this task before retrying.',
           { retryable: true }));
         return finishWithRetryDecision('failed', code, signal);
       }
@@ -17918,18 +17956,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
 
   registerRunRoutes(app, {
     db,
-    onRunCancelled: (run) => {
-      if (!run.projectId || !run.conversationId) return;
-      const projectId = run.projectId, conversationId = run.conversationId;
-      void (async () => {
-        try {
-          const project = projectStoreDeps.getProject(db, projectId);
-          if (!project) return;
-          const root = projectFileDeps.resolveProjectDir(PROJECTS_DIR, project.id, project.metadata);
-          await developerTools.abandonBuild(conversationId, root, 'Build stopped because the conversation was stopped');
-        } catch { /* the task may already have been removed */ }
-      })();
-    },
     onConversationMessagesChanged: (projectId, conversationId) => {
       emitProjectEvent(projectId, { type: 'conversation-messages-changed', projectId, conversationId });
     },
@@ -18535,6 +18561,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       shutdownCodexAppServers();
       await terminalService.shutdownActive();
       await developerTools.shutdown();
+      await gitRuntimeSync.shutdown();
       await browserSessionService.shutdownActive();
       await design.analytics.shutdown();
     };

@@ -1558,14 +1558,14 @@ function renderMetadataBlock(
   }
   if (metadata.framework === 'vue' && metadata.vueArtifactCheck?.status === 'confirmed') {
     lines.push(`- **framework**: vue`);
-    lines.push(
-      '- **Vue artifact boundary**: build outputs and cloud-syncable deliverables belong inside directories named `dist`, `build`, `output`, `.output`, or `preview-dist`, at any depth below the task directory. HDW/Vela transfer uses only those subtrees and preserves their task-relative paths; never place required deliverables outside them.',
-    );
   } else if (metadata.vueArtifactCheck?.status === 'not-applicable') {
     lines.push('- **framework**: not Vue');
   } else if (metadata.vueArtifactCheck?.status) {
     lines.push(`- **vueArtifactCheck**: ${metadata.vueArtifactCheck.status}`);
   }
+  lines.push(
+    '- **task-directory transfer boundary**: team sharing syncs the whole task directory and preserves task-relative paths; for Git-backed tasks the changed repository files keep their source repository paths. Only private and process entries are excluded (`.git`, `node_modules`, `.env*`, `.npmrc`, `.yarnrc*`, `.file-versions`, `.live-artifacts`, daemon-private `.od`/`.od-*` and `.open-design` entries, plus cache/intermediate directories such as `.build`, `.next`, `.nuxt`, `.cache`, `.turbo`, `.tmp`, `.venv`). Compiled deliverables may live in `dist`, `build`, `output`, `.output`, or `preview-dist` at any depth below the task directory and are synced like any other task file.',
+  );
   if (!factsOnly && (metadata.platformTargets?.length ?? 0) > 1) {
     lines.push(
       '- **cross-platform deliverable rule**: each selected target keeps the same product goal but MUST be delivered as its own product screen/file when more than one concrete target is selected. Use clear files such as `landing.html` (if enabled), `mobile-ios.html`, `mobile-android.html`, `tablet.html`, `desktop.html`, plus shared `css/` and `js/` when useful. `index.html` may be a launcher/overview that links to these files, but it must not be the only place where mobile/tablet/desktop designs live. Do not collapse cross-platform work into a single tabbed demo, selector UI, comparison board, platform map, or labelled documentation section inside one mock product page.',

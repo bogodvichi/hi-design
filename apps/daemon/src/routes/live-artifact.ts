@@ -249,6 +249,7 @@ export function registerLiveArtifactRoutes(app: Express, ctx: RegisterLiveArtifa
           projectsRoot: PROJECTS_DIR,
           projectId: toolGrant.projectId,
           artifactId,
+          metadata: getProject(db, toolGrant.projectId)?.metadata,
           onStarted: ({ refreshId }: any) => {
             emitLiveArtifactRefreshEvent(toolGrant, { phase: 'started', artifactId, refreshId });
           },
@@ -354,6 +355,7 @@ export function registerLiveArtifactRoutes(app: Express, ctx: RegisterLiveArtifa
           projectsRoot: PROJECTS_DIR,
           projectId,
           artifactId: req.params.artifactId,
+          metadata: getProject(db, projectId)?.metadata,
           onStarted: ({ refreshId }: any) => {
             emitLiveArtifactRefreshEvent({ projectId }, { phase: 'started', artifactId: req.params.artifactId, refreshId });
           },

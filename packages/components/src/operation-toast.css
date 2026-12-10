@@ -1,7 +1,13 @@
 .od-toast {
+  --toast-content-gap: 8px;
+  --toast-close-size: 20px;
   box-sizing: border-box;
   max-width: min(640px, calc(100vw - 32px));
-  border: 1px solid transparent;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  border-color: light-dark(#c9c9c9, var(--border));
+  background: light-dark(#f7f7f7, var(--bg-subtle));
+  color: var(--text);
   padding: 9px 12px;
   border-radius: 20px;
   -webkit-backdrop-filter: var(--glass-backdrop, blur(28px) saturate(1.8));
@@ -31,7 +37,7 @@
 .od-toast-body {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: var(--toast-content-gap);
 }
 
 .od-toast-actions {
@@ -40,6 +46,10 @@
   justify-content: flex-end;
   gap: 4px 12px;
   margin-top: 4px;
+}
+
+.od-toast:has(.od-toast-close) .od-toast-actions {
+  margin-inline-end: calc(var(--toast-close-size) + var(--toast-content-gap));
 }
 
 .od-toast-text-frame {

@@ -262,7 +262,7 @@ describe("buildDockerArgs", () => {
 
   it("container Node major stays in lockstep with root .node-version", () => {
     const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-    const expectedMajor = readFileSync(join(repoRoot, ".node-version"), "utf-8").trim();
+    const expectedMajor = readFileSync(join(repoRoot, ".node-version"), "utf-8").trim().match(/^(\d+)/)?.[1];
     const args = buildDockerArgs(makeConfig(), { uid: 1000, gid: 1000 });
     const last = args[args.length - 1];
     const match = last.match(/\/tmp\/pnpm env use --global (\d+)\.\d+\.\d+/);

@@ -1,4 +1,5 @@
 import type { Express } from 'express';
+import { stat } from 'node:fs/promises';
 import type { DeveloperToolsAction, DeveloperToolsStatus } from '@open-design/contracts';
 import type { RouteDeps } from '../server-context.js';
 import type {
@@ -11,20 +12,22 @@ import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
 import { compiledArtifactPath, previousBuildRecipe, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
-import { developerToolsGitContext } from '../git-workspace.js';
+import { developerToolsGitContext, ensureProjectGitRuntimeCheckout } from '../git-workspace.js';
+import type { GitRuntimeSync } from '../git-runtime-sync.js';
 import { frontendCapabilities } from '../services/frontend-capabilities.js';
 import { registerPagePilotPreparationRoute } from './project/page-pilot-prepare.js';
 
 export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'auth' | 'isApiTokenAuthorization'> {
   developerTools: DeveloperToolsService;
+  gitRuntimeSync?: GitRuntimeSync;
   authorizeProjectRequest: AuthorizeProjectRequest;
   authorizeProjectToolRequest: AuthorizeProjectToolRequest;
   /** Resolves the conversation a run belongs to, or null once the run is gone. */
   findRunConversation: (runId: string) => { projectId: string; conversationId: string } | null;
   /**
    * A verified build artifact just landed. An already team-shared project uses
-   * this to republish immediately: Vue whitelist outputs can sit in watcher-
-   * ignored directories, so file events alone are not a reliable trigger.
+   * this to republish immediately: compiled outputs can sit in watcher-ignored
+   * directories, so file events alone are not a reliable trigger.
    */
   onBuildCompleted?: (projectId: string) => void;
 }
@@ -70,13 +73,45 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     }
     const root = ctx.projectFiles.resolveProjectDir(ctx.paths.PROJECTS_DIR, project.id, project.metadata);
     const key = conversation.id;
+    const action = method === 'post' ? (req.body as DeveloperToolsAction | undefined)?.action : undefined;
+    const preparesRuntimeCheckout = action === 'prompt-preview' || action === 'prompt-build';
+    const reusesRuntimeCheckout = action === 'begin-build' || action === 'start';
+    const gitContext = developerToolsGitContext({
+      projectsRoot: ctx.paths.PROJECTS_DIR,
+      dataDir: ctx.paths.RUNTIME_DATA_DIR,
+      projectId: project.id,
+      metadata: project.metadata,
+    });
+    let runtimeRoot: string | null = null;
     try {
+      runtimeRoot = preparesRuntimeCheckout
+        ? await ensureProjectGitRuntimeCheckout({
+          metadata: project.metadata,
+          projectId: project.id,
+          projectsRoot: ctx.paths.PROJECTS_DIR,
+          dataDir: ctx.paths.RUNTIME_DATA_DIR,
+          onStale: staleRuntimeRoot => ctx.developerTools.releaseRuntimeRoot(staleRuntimeRoot),
+          onReady: (runnerRoot, taskRoot) => ctx.gitRuntimeSync?.ensure(taskRoot, runnerRoot) ?? Promise.resolve(),
+        })
+        : reusesRuntimeCheckout
+          ? await ensureProjectGitRuntimeCheckout({
+            metadata: project.metadata,
+            projectId: project.id,
+            projectsRoot: ctx.paths.PROJECTS_DIR,
+            dataDir: ctx.paths.RUNTIME_DATA_DIR,
+            allowRecreate: false,
+            onReady: (runnerRoot, taskRoot) => ctx.gitRuntimeSync?.ensure(taskRoot, runnerRoot) ?? Promise.resolve(),
+          })
+        : gitContext?.runtimeRoot ?? null;
+      runtimeRoot ??= gitContext?.runtimeRoot ?? null;
       if (method === 'get') {
-        const status = await ctx.developerTools.status(key, root);
+        const status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
         if (typeof req.query.runId === 'string') {
           const results = developmentResultMessage(ctx.db, key, req.query.runId).results;
           const build = results.find(item => item.kind === 'build');
-          status.build = build?.kind === 'build' ? await verifyCompiledArtifact(root, build.build) : null;
+          status.build = build?.kind === 'build'
+            ? await verifyCompiledArtifact(root, build.build, undefined, runtimeRoot ?? undefined)
+            : null;
           const preview = results.find(item => item.kind === 'preview');
           if (preview?.kind !== 'preview' || preview.generation !== status.preview.generation
             || preview.instanceId !== status.preview.instanceId
@@ -116,23 +151,26 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       };
       switch (body?.action) {
         case 'prompt-preview': case 'prompt-build': {
-          let status = await ctx.developerTools.status(key, root);
+          let status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
           const previousBuild = status.build;
           const artifactPresent = status.artifactPresent === true;
           let previewConfig;
           let lastRecipe;
           if (body.action === 'prompt-preview') {
-            const prepared = await ctx.developerTools.preparePreview(key, root);
+            const prepared = await ctx.developerTools.preparePreview(key, root, runtimeRoot ?? undefined);
             status = prepared.status;
             previewConfig = prepared.config;
             if (status.preview.state === 'running') return await finish(status, 'preview');
             if (prepared.attemptedProjectConfig && status.preview.state === 'failed') return await finish(status);
           } else {
-            lastRecipe = await previousBuildRecipe(root, key);
-            if (previousBuild?.status !== 'building') status = await ctx.developerTools.beginBuild(key, root);
+            lastRecipe = await previousBuildRecipe(root, key, runtimeRoot ?? undefined);
+            if (previousBuild?.status !== 'building') {
+              status = await ctx.developerTools.beginBuild(key, root, undefined, runtimeRoot ?? undefined);
+            }
           }
           return res.json({ status, prompt: developerToolsPrompt({
             action: body.action, taskId: project.id, conversationId: conversation.id, cwd: root,
+            runtimeRoot: runtimeRoot ?? undefined,
             daemonUrl: `http://127.0.0.1:${ctx.http.resolvedPortRef.current}`,
             workspaceId: toolGrant ? toolWorkspace?.workspace?.workspaceId : req.get('x-od-workspace-id'),
             memberId: toolGrant ? toolWorkspace?.workspace?.workspaceMemberId : req.get('x-od-workspace-member-id'),
@@ -145,7 +183,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         case 'begin-build':
           if (typeof body.file !== 'string' || typeof body.sourceFile !== 'string') throw new Error('file and sourceFile are required');
           return await finish(await ctx.developerTools.beginBuild(key, root, { file: body.file, sourceFile: body.sourceFile,
-            ...(typeof body.buildId === 'string' ? { buildId: body.buildId } : {}) }), 'build');
+            ...(typeof body.buildId === 'string' ? { buildId: body.buildId } : {}) }, runtimeRoot ?? undefined), 'build');
         case 'use-build': {
           const status = await ctx.developerTools.status(key, root);
           if (status.build?.status !== 'ready') throw new Error('No matching ready compiled artifact; verify or compile it first');
@@ -154,12 +192,18 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         case 'attach-preview':
           if (typeof body.url !== 'string') throw new Error('url is required');
           return await finish(await ctx.developerTools.attach(key, root, body.url), 'preview');
-        case 'start': return await finish(await ctx.developerTools.start(key, root, body.config), 'preview');
+        case 'start': return await finish(await ctx.developerTools.start(key, root, body.config, runtimeRoot ?? undefined), 'preview');
         case 'stop': return res.json({ status: await ctx.developerTools.stop(key, root, body.instanceId) });
         case 'restart': return await finish(await ctx.developerTools.restart(key, root, body.instanceId), 'preview');
         case 'build-complete': {
           if (typeof body.file !== 'string' || typeof body.buildId !== 'string') throw new Error('file and buildId are required');
-          const status = await ctx.developerTools.completeBuild(key, root, body.file, body.buildId, body.sourceFile, body.recipe);
+          if (runtimeRoot && !await stat(runtimeRoot).catch(() => null)) {
+            throw new Error('Git runtime runner is missing; run prompt-build again before completing this build');
+          }
+          if (runtimeRoot) await ctx.gitRuntimeSync?.ensure(root, runtimeRoot);
+          const status = await ctx.developerTools.completeBuild(
+            key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined,
+          );
           ctx.onBuildCompleted?.(project.id);
           return await finish(status, 'build');
         }
