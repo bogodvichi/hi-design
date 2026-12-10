@@ -93,3 +93,115 @@ button.revisionAction {
 :global(.app) .developmentMessage:global(.msg.user) {
   width: min(88%, 280px);
 }
+.conversationRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  height: 44px;
+  padding: 4px 8px 4px 12px;
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.conversationRow:hover {
+  background: color-mix(in srgb, var(--bg-subtle) 72%, transparent);
+}
+
+.conversationRow:global(.active) {
+  background: color-mix(in srgb, var(--accent-tint) 76%, transparent);
+  color: var(--text-strong);
+}
+
+.conversationRow .conversationName,
+.conversationNameInput {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.conversationRow .conversationName {
+  display: block;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.conversationRow .conversationName:hover,
+.conversationRow .conversationName:active {
+  background: transparent;
+  transform: none;
+}
+
+.conversationNameInput {
+  width: 100%;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+
+.conversationTime {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.conversationRow:is(:hover, :has(:focus-visible), .conversationEditing) .conversationTime {
+  display: none;
+}
+
+.conversationRunning {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--text-faint);
+}
+
+.conversationCompletionDot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+.conversationTriggerDot {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+}
+
+.conversationActions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  margin-inline-start: -8px;
+  inline-size: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.conversationRow:is(:hover, :has(:focus-visible), .conversationEditing) .conversationActions {
+  margin-inline-start: 0;
+  inline-size: auto;
+  opacity: 1;
+  overflow: visible;
+  pointer-events: auto;
+}
+
+.conversationActions button:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}

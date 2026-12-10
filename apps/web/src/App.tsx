@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
 import { useAuth } from './auth/LoginGate';
 import { createTaskActivityExpansion, TaskActivityExpansionContext } from './components/TaskActivityExpansion';
+import { createTaskReplyReminders, TaskReplyRemindersContext } from './components/TaskReplyReminders';
 import { amrProfileForConfig, configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
 import type { ModelCheckResult } from './state/model-connections';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
@@ -1035,10 +1036,13 @@ function AppInner() {
     taskTabLayouts.set(projectId, { workspaceId, layout });
   }, [taskTabLayouts]);
   const taskActivityExpansion = useMemo(createTaskActivityExpansion, [workspaceAccountGeneration]);
+  const taskReplyReminders = useMemo(createTaskReplyReminders, [workspaceAccountGeneration]);
+  useEffect(() => () => taskReplyReminders.clear(), [taskReplyReminders]);
   const clearTaskTabState = useCallback((projectId: string) => {
     taskTabLayouts.delete(projectId);
     taskActivityExpansion.clearTask(projectId);
-  }, [taskTabLayouts, taskActivityExpansion]);
+    taskReplyReminders.clearTask(projectId);
+  }, [taskTabLayouts, taskActivityExpansion, taskReplyReminders]);
   // Catalog display state is account-scoped in addition to Workspace-scoped.
   // During an unseeded identity transition the hook intentionally retains the
   // previous context while the replacement account is resolved; a pending
@@ -6056,7 +6060,9 @@ if (fetchedProject) {
         <div className="workspace-shell__body">
           {entrySurface}
           <TaskActivityExpansionContext.Provider value={taskActivityExpansion}>
-            {appMain}
+            <TaskReplyRemindersContext.Provider value={taskReplyReminders}>
+              {appMain}
+            </TaskReplyRemindersContext.Provider>
           </TaskActivityExpansionContext.Provider>
           <HiMindWorkspaceFrame
             key={workspaceTabsIdentityScopeKey ?? 'pending'}

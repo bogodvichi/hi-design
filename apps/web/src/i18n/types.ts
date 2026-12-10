@@ -3688,10 +3688,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.searchConversations': string;
   'chat.clearConversationSearch': string;
   'chat.noMatchingConversations': string;
-  'chat.conversationChatCountOne': string;
-  'chat.conversationChatCount': string;
+  'chat.conversationRunning': string;
+  'chat.conversationUnread': string;
   'chat.deleteConversation': string;
   'chat.renameConversationLabel': string;
+  'chat.renameConversationFailed': string;
   'chat.deleteConversationConfirm': string;
   'chat.untitledConversation': string;
   'chat.forkedConversationTitle': string;

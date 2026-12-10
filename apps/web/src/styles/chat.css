@@ -216,6 +216,7 @@
   padding-inline-start: 6px;
 }
 .chat-session-trigger {
+  position: relative;
   width: 28px;
   height: 28px;
   padding: 0;

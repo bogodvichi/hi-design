@@ -10,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   useLayoutEffect,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -19,6 +20,7 @@ import {
 import { AnimatePresence } from 'motion/react';
 import { DesignFilesToggle } from './DesignFilesToggle';
 import { TaskHeaderTitle } from './TaskHeaderTitle';
+import { createTaskReplyReminders, TaskReplyRemindersContext } from './TaskReplyReminders';
 import { WorkspaceFullViewToggle } from './WorkspaceFullViewToggle';
 import splitStyles from './ProjectView.module.css';
 import { Button } from '@open-design/components';
@@ -2394,6 +2396,20 @@ export function ProjectView({
   }, [analytics.track, project.id]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const conversationsRef = useRef<Conversation[]>([]);
+  const manuallyNamedConversationsRef = useRef(new Set<string>());
+  const conversationTitleWritesRef = useRef(new Map<string, Promise<Conversation | null>>());
+  const saveConversationTitle = useCallback((id: string, title: string) => {
+    const writes = conversationTitleWritesRef.current;
+    const previous = writes.get(id) ?? Promise.resolve();
+    const write = previous.then(() => patchConversation(
+      project.id, id, { title }, projectRunWorkspaceContext,
+    ));
+    writes.set(id, write);
+    void write.then(() => {
+      if (writes.get(id) === write) writes.delete(id);
+    });
+    return write;
+  }, [project.id, projectRunWorkspaceContext]);
   useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
@@ -2402,6 +2418,28 @@ export function ProjectView({
   );
   const conversationReadKey = JSON.stringify([project.id, projectRunAuthorityKey]);
   const conversationsLoadedKeyRef = useRef<string | null>(null);
+  const sharedTaskReplyReminders = useContext(TaskReplyRemindersContext);
+  const [localTaskReplyReminders] = useState(createTaskReplyReminders);
+  const taskReplyReminders = sharedTaskReplyReminders ?? localTaskReplyReminders;
+  const getReplyReminders = useCallback(
+    () => taskReplyReminders.snapshot(conversationReadKey),
+    [conversationReadKey, taskReplyReminders],
+  );
+  const { unread: unreadConversationIds, completed: completedReplies } = useSyncExternalStore(
+    taskReplyReminders.subscribe, getReplyReminders, getReplyReminders,
+  );
+  const displayedConversations = useMemo(() => conversations.map((conversation) => {
+    const completed = completedReplies.get(conversation.id);
+    if (!completed || !isActiveRunStatus(conversation.latestRun?.status)
+      || (conversation.latestRun?.startedAt ?? 0) > (completed.latestRun.endedAt ?? completed.updatedAt)) {
+      return conversation;
+    }
+    return {
+      ...conversation,
+      updatedAt: Math.max(conversation.updatedAt, completed.updatedAt),
+      latestRun: completed.latestRun,
+    };
+  }), [completedReplies, conversations]);
   // Restore the composer for the last verified conversation immediately; the
   // send gate stays closed until the conversation list and messages settle.
   const restoringConversation = Boolean(
@@ -3293,6 +3331,7 @@ export function ProjectView({
       if (projectRunAuthorityKeyRef.current !== recovery.authorityKey) return;
 
       conversationMaterializationRecoveryRef.current = null;
+      conversationsLoadedKeyRef.current = JSON.stringify([recovery.projectId, recovery.authorityKey]);
       setConversationLoadError(null);
       setError((current) => (
         current === recovery.errorMessage ? null : current
@@ -3764,6 +3803,60 @@ export function ProjectView({
 
     for (const message of completedMessages) notifyCompletedRun(message);
   }, [messages, notifyCompletedRun]);
+
+  // The current transcript can know about a run before the list does, or
+  // settle sooner when the user returns before the next list refresh.
+  const activeReply = useMemo(() => {
+    if (!activeConversationId || messagesConversationId !== activeConversationId) return undefined;
+    return [...messages].reverse().find(
+      (message) => message.role === 'assistant' && message.runStatus,
+    );
+  }, [activeConversationId, messages, messagesConversationId]);
+  useEffect(() => {
+    if (!activeConversationId || !activeReply?.runStatus) return;
+    const { runStatus, endedAt } = activeReply;
+    const messageStartedAt = activeReply.startedAt ?? activeReply.createdAt;
+    setConversations((current) => {
+      const conversation = current.find((item) => item.id === activeConversationId);
+      if (!conversation) return current;
+      const previous = conversation.latestRun;
+      const startedAt = messageStartedAt ?? previous?.startedAt ?? conversation.updatedAt;
+      if ((runStatus === previous?.status && startedAt <= (previous?.startedAt ?? startedAt))
+        || (endedAt ?? startedAt) < (previous?.startedAt ?? 0)
+        || (isActiveRunStatus(runStatus) && isTerminalRunStatus(previous?.status)
+          && startedAt <= (previous?.endedAt ?? previous?.startedAt ?? conversation.updatedAt))) {
+        return current;
+      }
+      return current.map((item) => item === conversation ? {
+        ...item,
+        updatedAt: Math.max(item.updatedAt, endedAt ?? startedAt),
+        latestRun: {
+          status: runStatus,
+          startedAt,
+          endedAt,
+          durationMs: endedAt !== undefined && messageStartedAt !== undefined
+            ? Math.max(0, endedAt - messageStartedAt)
+            : undefined,
+        },
+      } : item);
+    });
+  }, [activeConversationId, activeReply]);
+
+  const activeReplyRunId = isActiveRunStatus(activeReply?.runStatus) ? activeReply?.runId : undefined;
+  useEffect(() => {
+    if (!daemonLive || conversationsLoadedKeyRef.current !== conversationReadKey) return;
+    taskReplyReminders.observe(
+      conversationReadKey, project.id, projectRunWorkspaceContext,
+      activeConversationId, conversations, activeReplyRunId,
+    );
+  }, [
+    activeConversationId, activeReplyRunId, conversationReadKey, conversations,
+    daemonLive, project.id, projectRunWorkspaceContext, taskReplyReminders,
+  ]);
+  useEffect(() => () => {
+    if (sharedTaskReplyReminders) sharedTaskReplyReminders.leave(conversationReadKey);
+    else localTaskReplyReminders.clear();
+  }, [conversationReadKey, localTaskReplyReminders, sharedTaskReplyReminders]);
 
   // Hydrate the open-tabs state once per project. After this initial
   // load, every mutation flows through saveTabsState() which keeps DB +
@@ -7576,20 +7669,18 @@ const coalescedCoverRefresh = useCoalescedCallback(
       // If this is the first turn, derive a working title from the prompt
       // so the conversation is identifiable in the dropdown without a
       // round-trip through the agent.
+      const needsAutomaticConversationTitle = isFirstTurn
+        && !manuallyNamedConversationsRef.current.has(runConversationId)
+        && !conversationsRef.current.find((item) => item.id === runConversationId)?.title?.trim();
       if (isFirstTurn) {
         const title = fallbackFirstTurnTitle;
-        if (title) {
+        if (title && needsAutomaticConversationTitle) {
           setConversations((curr) =>
             curr.map((c) =>
               c.id === runConversationId ? { ...c, title } : c,
             ),
           );
-          void patchConversation(
-            project.id,
-            runConversationId,
-            { title },
-            projectRunWorkspaceContext,
-          );
+          void saveConversationTitle(runConversationId, title);
         }
         applyAutomaticProjectName(fallbackProjectName, 'prompt');
       }
@@ -7608,21 +7699,19 @@ const coalescedCoverRefresh = useCoalescedCallback(
         const currentConversationTitle = conversationsRef.current.find(
           (conversation) => conversation.id === runConversationId,
         )?.title;
-        const shouldPatchConversation = canReplaceConversationTitle(currentConversationTitle);
-        setConversations((curr) =>
-          curr.map((conversation) => {
-            if (conversation.id !== runConversationId) return conversation;
-            if (!canReplaceConversationTitle(conversation.title)) return conversation;
-            return { ...conversation, title: agentTitle };
-          }),
-        );
-        if (shouldPatchConversation) {
-          void patchConversation(
-            project.id,
-            runConversationId,
-            { title: agentTitle },
-            projectRunWorkspaceContext,
+        if (
+          needsAutomaticConversationTitle
+          && !manuallyNamedConversationsRef.current.has(runConversationId)
+          && canReplaceConversationTitle(currentConversationTitle)
+        ) {
+          setConversations((curr) =>
+            curr.map((conversation) => {
+              if (conversation.id !== runConversationId) return conversation;
+              if (!canReplaceConversationTitle(conversation.title)) return conversation;
+              return { ...conversation, title: agentTitle };
+            }),
           );
+          void saveConversationTitle(runConversationId, agentTitle);
         }
         applyAutomaticProjectName(agentTitle, 'agent');
       };
@@ -8936,6 +9025,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       projectRunHasBillableAmrPrincipal,
       projectMutationReadOnly,
       projectWorkspaceScopeState.scope,
+      saveConversationTitle,
     ],
   );
 
@@ -9986,19 +10076,27 @@ const coalescedCoverRefresh = useCoalescedCallback(
 
   const handleRenameConversation = useCallback(
     async (id: string, title: string) => {
-      if (projectMutationReadOnly) return;
-      const trimmed = title.trim() || null;
+      const trimmed = title.trim();
+      if (projectMutationReadOnly || !trimmed) return false;
+      manuallyNamedConversationsRef.current.add(id);
+      const saved = await saveConversationTitle(id, trimmed);
+      if (projectIdRef.current !== project.id || projectRunAuthorityKeyRef.current !== projectRunAuthorityKey) {
+        return false;
+      }
+      if (!saved) {
+        notifyToast({ message: t('chat.renameConversationFailed'), tone: 'error' });
+        return false;
+      }
       setConversations((curr) =>
-        curr.map((c) => (c.id === id ? { ...c, title: trimmed } : c)),
+        curr.map((c) => c.id === id ? {
+          ...c,
+          title: saved.title,
+          updatedAt: Math.max(c.updatedAt, saved.updatedAt),
+        } : c),
       );
-      await patchConversation(
-        project.id,
-        id,
-        { title: trimmed },
-        projectRunWorkspaceContext,
-      );
+      return true;
     },
-    [project.id, projectRunWorkspaceContext, projectMutationReadOnly],
+    [project.id, projectMutationReadOnly, projectRunAuthorityKey, saveConversationTitle, t],
   );
 
   const handleForkFromMessage = useCallback(
@@ -11390,11 +11488,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
               onNativeCommandComplete={handleNativeCommandComplete}
               onNewConversation={handleNewConversation}
               newConversationDisabled={newConversationDisabled}
-              conversations={conversations}
+              conversations={displayedConversations}
               activeConversationId={activeConversationId}
               messagesConversationId={messagesConversationId}
+              unreadConversationIds={unreadConversationIds}
               onSelectConversation={handleSelectConversation}
-              onDeleteConversation={handleDeleteConversation}
+              onRenameConversation={projectMutationReadOnly ? undefined : handleRenameConversation}
+              onDeleteConversation={projectMutationReadOnly ? undefined : handleDeleteConversation}
               config={config}
               onOpenSettings={onOpenSettings}
               showByokRecoveryAction={
@@ -11652,11 +11752,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
           metricsConsent={config.telemetry?.metrics === true}
           installationId={config.installationId}
           chatLocale={locale}
-          conversations={conversations}
+          conversations={displayedConversations}
           activeConversationId={activeConversationId}
+          unreadConversationIds={unreadConversationIds}
           onSelectConversation={handleSelectConversation}
-          onDeleteConversation={handleDeleteConversation}
-          onRenameConversation={handleRenameConversation}
+          onDeleteConversation={projectMutationReadOnly ? undefined : handleDeleteConversation}
+          onRenameConversation={projectMutationReadOnly ? undefined : handleRenameConversation}
           onNewConversation={handleNewConversation}
           activeConversationChat={activeConversationChatState}
           onActiveContextChange={handleActiveWorkspaceContextChange}

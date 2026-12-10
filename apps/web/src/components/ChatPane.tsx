@@ -647,11 +647,12 @@ interface Props {
   // leaving the pane.
   conversations: Conversation[];
   activeConversationId: string | null;
-  // The conversation whose history `messages` currently reflects. While a
-  // switch is loading or the caller omits this ID, use the persisted count.
+  // The conversation whose history `messages` currently reflects.
   messagesConversationId?: string | null;
+  unreadConversationIds?: ReadonlySet<string>;
   onSelectConversation: (id: string) => void;
-  onDeleteConversation: (id: string) => void;
+  onRenameConversation?: (id: string, title: string) => Promise<boolean>;
+  onDeleteConversation?: (id: string) => void;
   // Composer settings/CLI button forwards to here. The dialog lives in App
   // (it owns the AppConfig lifecycle) so we just pass the open trigger.
   onOpenSettings?: (section?: SettingsSection) => void;
@@ -977,7 +978,9 @@ export function ChatPane({
   conversations,
   activeConversationId,
   messagesConversationId = null,
+  unreadConversationIds,
   onSelectConversation,
+  onRenameConversation,
   onDeleteConversation,
   onOpenSettings,
   showByokRecoveryAction = false,
@@ -1206,6 +1209,7 @@ export function ChatPane({
   ]);
   const [tab, setTab] = useState<Tab>('chat');
   const [showConvList, setShowConvList] = useState(false);
+  const [conversationListTime, setConversationListTime] = useState(Date.now);
   const [conversationToDelete, setConversationToDelete] = useState<Conversation | null>(null);
   const [conversationSearch, setConversationSearch] = useState('');
   const deferredConversationSearch = useDeferredValue(conversationSearch);
@@ -2131,7 +2135,7 @@ export function ChatPane({
       setShowConvList(false);
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setShowConvList(false);
+      if (e.key === 'Escape' && !e.defaultPrevented) setShowConvList(false);
     }
     document.addEventListener('mousedown', onPointer);
     document.addEventListener('keydown', onKey);
@@ -2142,16 +2146,24 @@ export function ChatPane({
   }, [showConvList]);
 
   useEffect(() => {
-    if (showConvList) return;
-    setConversationSearch('');
+    if (!showConvList) {
+      setConversationSearch('');
+      return;
+    }
+    setConversationListTime(Date.now());
+    const timer = window.setInterval(() => setConversationListTime(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
   }, [showConvList]);
 
   const activeConversation =
     conversations.find((c) => c.id === activeConversationId) ?? null;
-  const filteredConversations = useMemo(
-    () => filterConversations(conversations, deferredConversationSearch, t),
-    [conversations, deferredConversationSearch, t],
+  const hasUnreadConversation = conversations.some(
+    (conversation) => unreadConversationIds?.has(conversation.id) && conversation.id !== activeConversationId,
   );
+  const filteredConversations = useMemo(() => {
+    const sorted = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt);
+    return filterConversations(sorted, deferredConversationSearch, conversationListTime, t);
+  }, [conversations, deferredConversationSearch, conversationListTime, t]);
 
   function resetTailSpacer() {
     const s = tailSpacerRef.current;
@@ -2468,7 +2480,9 @@ export function ChatPane({
             title={historyTooltip}
             data-tooltip={historyTooltip}
             data-tooltip-placement="bottom"
-            aria-label={t('chat.conversationsAria')}
+            aria-label={hasUnreadConversation
+              ? `${t('chat.conversationsAria')} · ${t('chat.conversationUnread')}`
+              : t('chat.conversationsAria')}
             aria-haspopup="menu"
             aria-expanded={showConvList}
             onClick={() => {
@@ -2486,6 +2500,13 @@ export function ChatPane({
             }}
           >
             <Icon name="comment" size={16} />
+            {hasUnreadConversation ? (
+              <span
+                className={`${styles.conversationCompletionDot} ${styles.conversationTriggerDot}`}
+                data-testid="conversation-history-unread"
+                aria-hidden="true"
+              />
+            ) : null}
           </Button>
           {showConvList ? (
             <div className="chat-history-menu" role="menu" data-testid="conversation-history-menu">
@@ -2568,16 +2589,20 @@ export function ChatPane({
                       key={c.id}
                       conversation={c}
                       active={c.id === activeConversationId}
-                      chatCount={conversationChatCount(c, activeConversationId, messagesConversationId, messages)}
+                      running={c.latestRun?.status === 'running' || c.latestRun?.status === 'queued'
+                        || (c.id === activeConversationId && streaming)}
+                      unread={c.id !== activeConversationId && (unreadConversationIds?.has(c.id) ?? false)}
+                      now={conversationListTime}
                       onSelect={() => {
                         onSelectConversation(c.id);
                         setShowConvList(false);
                       }}
-                      onDelete={() => {
+                      onRename={onRenameConversation}
+                      onDelete={onDeleteConversation ? () => {
                         historyTriggerRef.current?.focus();
                         setShowConvList(false);
                         setConversationToDelete(c);
-                      }}
+                      } : undefined}
                       t={t}
                     />
                   ))
@@ -2588,7 +2613,7 @@ export function ChatPane({
         </div>
         {designFilesControl}
       </div>
-      {conversationToDelete ? <Modal alert
+      {conversationToDelete && onDeleteConversation ? <Modal alert
         title={t('chat.deleteConversation')}
         description={t('chat.deleteConversationConfirm', {
           title: conversationToDelete.title || t('chat.untitledConversation'),
@@ -4485,30 +4510,24 @@ export function buildRunErrorDiagnosticText(input: RunErrorDiagnosticInput): str
 function filterConversations(
   conversations: Conversation[],
   query: string,
+  now: number,
   t: TranslateFn,
 ): Conversation[] {
   const normalized = query.trim().toLocaleLowerCase();
   if (!normalized) return conversations;
   return conversations.filter((conversation) => {
     const title = conversation.title || t('chat.untitledConversation');
-    const meta = conversationMetaLabel(conversation, t);
+    const meta = conversationActivityLabel(conversation.updatedAt, now, t);
     return `${title} ${conversation.id} ${meta}`.toLocaleLowerCase().includes(normalized);
   });
 }
 
-function conversationChatCount(
-  conversation: Conversation,
-  activeConversationId: string | null,
-  messagesConversationId: string | null,
-  messages: ChatMessage[],
-): number | null {
-  if (
-    conversation.id === activeConversationId &&
-    messagesConversationId === activeConversationId
-  ) {
-    return messages.filter((message) => message.role === 'user').length;
-  }
-  return conversation.userMessageCount ?? null;
+function conversationActivityLabel(updatedAt: number, now: number, t: TranslateFn): string {
+  const minutes = Math.floor((now - updatedAt) / 60_000);
+  if (minutes < 1) return t('common.now');
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1_440) return `${Math.floor(minutes / 60)}h`;
+  return `${Math.floor(minutes / 1_440)}d`;
 }
 
 function compactCount(value: number): string {
@@ -4520,59 +4539,178 @@ function compactCount(value: number): string {
 function ConversationRow({
   conversation,
   active,
-  chatCount,
+  running,
+  unread,
+  now,
   onSelect,
+  onRename,
   onDelete,
   t,
 }: {
   conversation: Conversation;
   active: boolean;
-  chatCount: number | null;
+  running: boolean;
+  unread: boolean;
+  now: number;
   onSelect: () => void;
-  onDelete: () => void;
+  onRename?: (id: string, title: string) => Promise<boolean>;
+  onDelete?: () => void;
   t: TranslateFn;
 }) {
-  const displayTitle =
-    conversation.title || t('chat.untitledConversation');
-  const chatCountLabel = chatCount === null ? null : t(
-    chatCount === 1 ? 'chat.conversationChatCountOne' : 'chat.conversationChatCount',
-    { count: chatCount },
-  );
+  const displayTitle = conversation.title || t('chat.untitledConversation');
+  const renameLabel = t('chat.renameConversationLabel', { title: displayTitle });
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const renameButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreRenameFocus = useRef(false);
+  const editing = draft !== null;
+
+  useLayoutEffect(() => {
+    if (!editing && restoreRenameFocus.current) {
+      restoreRenameFocus.current = false;
+      renameButtonRef.current?.focus();
+    }
+  }, [editing]);
+
+  function closeEditor() {
+    restoreRenameFocus.current = true;
+    setDraft(null);
+  }
 
   return (
-    <div
-      className={`chat-conv-item${active ? ' active' : ''}`}
+    <form
+      className={`chat-conv-item ${styles.conversationRow}${active ? ' active' : ''}${editing ? ` ${styles.conversationEditing}` : ''}`}
       data-testid={`conversation-item-${conversation.id}`}
+      onSubmit={async (event) => {
+        event.preventDefault();
+        const title = draft?.trim();
+        if (!onRename || !title || savingRef.current) return;
+        if (title === conversation.title) {
+          closeEditor();
+          return;
+        }
+        savingRef.current = true;
+        setSaving(true);
+        try {
+          if (await onRename(conversation.id, title)) closeEditor();
+        } finally {
+          savingRef.current = false;
+          setSaving(false);
+        }
+      }}
+      onKeyDown={(event) => {
+        if (!editing || event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!saving) closeEditor();
+      }}
     >
-      <button
-        type="button"
-        className="chat-conv-item-name"
-        data-testid={`conversation-select-${conversation.id}`}
-        style={{ background: 'transparent', border: 'none', padding: 0, textAlign: 'left' }}
-        onClick={onSelect}
-      >
-        {displayTitle}
-      </button>
-      <span
-        className="chat-conv-item-meta"
-        data-testid={`conversation-meta-${conversation.id}`}
-      >
-        {chatCountLabel ? `${chatCountLabel} · ` : ''}
-        {conversationMetaLabel(conversation, t)}
+      {editing ? (
+        <input
+          className={styles.conversationNameInput}
+          autoFocus
+          aria-label={renameLabel}
+          value={draft}
+          readOnly={saving}
+          onFocus={(event) => event.currentTarget.select()}
+          onChange={(event) => setDraft(event.currentTarget.value)}
+        />
+      ) : (
+        <button
+          type="button"
+          className={styles.conversationName}
+          data-testid={`conversation-select-${conversation.id}`}
+          aria-current={active || undefined}
+          title={displayTitle}
+          onClick={onSelect}
+        >
+          {displayTitle}
+        </button>
+      )}
+      <span className={styles.conversationTime} data-testid={`conversation-meta-${conversation.id}`}>
+        {conversationActivityLabel(conversation.updatedAt, now, t)}
       </span>
-      <button
-        type="button"
-        className="chat-conv-item-del"
-        data-testid={`conversation-delete-${conversation.id}`}
-        title={t('chat.deleteConversation')}
-        onClick={(e) => {
-          e.stopPropagation();
-          onDelete();
-        }}
-      >
-        <Icon name="close" size={12} />
-      </button>
-    </div>
+      {running ? (
+        <span
+          className={styles.conversationRunning}
+          role="img"
+          aria-label={t('chat.conversationRunning')}
+          title={t('chat.conversationRunning')}
+        >
+          <Icon name="spinner" size={12} />
+        </span>
+      ) : unread ? (
+        <span
+          className={styles.conversationCompletionDot}
+          role="img"
+          aria-label={t('chat.conversationUnread')}
+          title={t('chat.conversationUnread')}
+        />
+      ) : null}
+      {editing ? (
+        <div className={styles.conversationActions}>
+          <Button
+            type="submit"
+            variant="ghost"
+            size="icon"
+            className={panelControls.button}
+            title={t('common.save')}
+            aria-label={t('common.save')}
+            disabled={!draft.trim() || saving}
+          >
+            <Icon name={saving ? 'spinner' : 'check'} size={16} />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={panelControls.button}
+            title={t('common.cancel')}
+            aria-label={t('common.cancel')}
+            disabled={saving}
+            onClick={closeEditor}
+          >
+            <Icon name="close" size={16} />
+          </Button>
+        </div>
+      ) : onRename || onDelete ? (
+        <div className={styles.conversationActions}>
+          {onRename ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              ref={renameButtonRef}
+              className={panelControls.button}
+              title={renameLabel}
+              aria-label={renameLabel}
+              onClick={(event) => {
+                // The first action becomes the submit button when editing starts.
+                event.preventDefault();
+                setDraft(conversation.title ?? '');
+              }}
+            >
+              <Icon name="edit" size={16} />
+            </Button>
+          ) : null}
+          {onDelete ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className={panelControls.button}
+              data-testid={`conversation-delete-${conversation.id}`}
+              title={t('chat.deleteConversation')}
+              aria-label={t('chat.deleteConversation')}
+              onClick={onDelete}
+            >
+              <Icon name="trash" size={16} />
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </form>
   );
 }
 
