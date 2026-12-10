@@ -112,6 +112,7 @@ import {
 } from './plugins/plugin-preview-bakes.js';
 import { userFacingAgentLabel } from './user-facing-agent-label.js';
 import {
+  developerToolsGitContext,
   activateProjectGitWorktreeSelection,
   ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
@@ -184,7 +185,7 @@ import {
   runRetryEventsForAnalytics,
   runSideEffectsForRun,
 } from './runtimes/run-lifecycle-analytics.js';
-import { createCommandInvocation } from '@open-design/platform';
+import { createCommandInvocation, pathContains } from '@open-design/platform';
 import {
   buildLiveArtifactsMcpServersForAgent,
   checkPromptArgvBudget,
@@ -3943,7 +3944,10 @@ export async function startServer({
     },
     resolvePullDir: async (projectId, metadata) => {
       const project = getProject(db, projectId);
-      const transferMetadata = metadata ?? project?.metadata ?? null;
+      // The persisted project metadata is authoritative: it carries the Git
+      // selection, so an active worktree resolves to `.worktree` while a
+      // pending one keeps receiving the pull in the outer task root.
+      const transferMetadata = project?.metadata ?? metadata ?? null;
       if (!transferMetadata) throw new Error(`Project ${projectId} Vue inspection metadata is missing`);
       const projectRoot = await ensureProject(
         PROJECTS_DIR,
@@ -5150,7 +5154,7 @@ export async function startServer({
     },
     resolvePullDir: async (projectId, metadata) => {
       const project = getProject(db, projectId);
-      const transferMetadata = metadata ?? project?.metadata ?? null;
+      const transferMetadata = project?.metadata ?? metadata ?? null;
       if (!transferMetadata) throw new Error(`Project ${projectId} Vue inspection metadata is missing`);
       const projectRoot = await ensureProject(
         PROJECTS_DIR,
@@ -8675,6 +8679,16 @@ registerFolderRoutes(app, {
     ? (workspaceId) => hdwTeamProjectCatalog.list(workspaceId, 'root')
     : undefined,
   verifyMember: async (req, workspaceId) => {
+    if (process.env.OD_WORKSPACE_CONTEXT_SOURCE?.trim() === 'local') {
+      // Local/dev has no signed membership directory. Match the authority
+      // mode every other Workspace mutation uses: the explicit request
+      // headers are the complete, static authority.
+      const claimed = workspaceResourceContextFromRequest(req);
+      if (claimed === null || claimed === 'missing') return null;
+      if (claimed.workspaceId !== workspaceId) return null;
+      if (!['GET', 'HEAD'].includes(req.method) && claimed.role === 'guest') return null;
+      return claimed.workspaceMemberId;
+    }
     const directory = await fetchFreshMutationWorkspaceDirectory();
     if (!directory.ok) return null;
     const entry = directory.items.find(item => item.workspaceId === workspaceId && item.memberStatus === 'active' && item.lifecycleState === 'active');
@@ -11712,7 +11726,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           process.platform === 'win32'
           && def.id === 'deepseek-harness'
           && !chatMeta?.baseDir
-          && cwd === path.join(PROJECTS_DIR, projectId)
+          && cwd === resolveProjectDir(PROJECTS_DIR, projectId, chatMeta)
         ) {
           // Harness owns the sandbox policy. This only prepares the daemon-owned
           // directory for its Windows workspace-write backend.
@@ -11859,6 +11873,24 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     projectRecord = projectRecord
       ? getProject(db, projectRecord.id) ?? projectRecord
       : null;
+    // A developer-tools prompt can advertise a runtime runner that was created
+    // while this task's Git worktree selection was still pending. Grant that
+    // runner for this run even though the normal worktree gate is inactive;
+    // otherwise headless OpenCode auto-rejects the platform's own runner path.
+    if (!projectGitRuntimeRoot && projectRecord && hasGitWorktreeMetadata(projectRecord.metadata)) {
+      const advertisedRuntimeRoot = developerToolsGitContext({
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+        projectId: projectRecord.id,
+        metadata: projectRecord.metadata,
+      })?.runtimeRoot;
+      if (advertisedRuntimeRoot && await fs.promises.stat(advertisedRuntimeRoot).then(
+        (entry) => entry.isDirectory(),
+        () => false,
+      )) {
+        projectGitRuntimeRoot = advertisedRuntimeRoot;
+      }
+    }
     const inspectProjectVue = async (force = false) => {
       if (!projectRecord) return;
       if (!force && completeVueArtifactDetectionFromMetadata(projectRecord.metadata)) return;
@@ -16892,8 +16924,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       if (code === 0 && !run.cancelRequested && managedOpenCode && run.latestToolPermissionDenied &&
         /permission requested:\s*external_directory\b[^\r\n]*auto-rejecting/i.test(agentStderrTail) &&
         !emittedRenderableQuestionForm(clarifyingQuestionText)) {
+        const deniedDirectory = /permission requested:\s*external_directory\s*\(([^)]+)\)/i
+          .exec(agentStderrTail)?.[1]
+          ?.replace(/[\\/]\*+$/u, '');
+        const platformManagedDenial = Boolean(
+          deniedDirectory && pathContains(RUNTIME_DATA_DIR, deniedDirectory),
+        );
         send('error', createSseErrorPayload('AGENT_EXECUTION_FAILED',
-          'OpenCode automatically declined an external directory request. For Skill knowledge, use the platform files context tool. For a local reference, link the intended directory to this task before retrying.',
+          platformManagedDenial
+            ? 'OpenCode automatically declined access to a platform-managed directory. Retry after the task Git worktree finishes activating, or re-run the preview or build prompt.'
+            : 'OpenCode automatically declined an external directory request. For Skill knowledge, use the platform files context tool. For a local reference, link the intended directory to this task before retrying.',
           { retryable: true }));
         return finishWithRetryDecision('failed', code, signal);
       }

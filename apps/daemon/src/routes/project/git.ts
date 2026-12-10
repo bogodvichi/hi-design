@@ -14,7 +14,6 @@ import {
   createProjectGitCommit,
   fetchSelectedProjectGitBranch,
   getProjectGitCommitMessageContext,
-  removeProjectGitWorktree,
   ProjectGitOperationError,
   pushProjectGitBranch,
 } from '../../git-workspace.js';
@@ -159,27 +158,9 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
       res.setHeader('Cache-Control', 'no-store');
       return res.json(result);
     } catch (error) {
-      if (
-        task.metadata?.defaultGitBranch?.worktreeState === 'pending'
-        && !task.pendingPrompt
-      ) {
-        try {
-          ctx.projectStore.dbDeleteProject(ctx.db, taskId);
-          await removeProjectGitWorktree({
-            metadata: task.metadata,
-            projectId: taskId,
-            projectsRoot: ctx.paths.PROJECTS_DIR,
-            dataDir: ctx.paths.RUNTIME_DATA_DIR,
-          }).catch(() => {});
-          await ctx.projectStore.removeProjectDir(ctx.paths.PROJECTS_DIR, taskId)
-            .catch(() => {});
-        } catch (rollbackError) {
-          console.error(
-            `[project-git-worktree] rollback failed for ${taskId}`,
-            rollbackError,
-          );
-        }
-      }
+      // A failed first pull keeps the task. The project stays in `pending`
+      // so the user can retry the branch from project settings; deleting the
+      // task here also discarded the prompt that was typed alongside it.
       const routeFailure = gitRouteFailure(error);
       return fail(routeFailure.status, routeFailure.code);
     }

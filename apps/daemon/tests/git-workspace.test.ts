@@ -189,7 +189,7 @@ describe('prepareProjectGitWorktree', () => {
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/pending');
     const projectId = 'git-workspace-first-pull';
-    const worktreeRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
 
     const result = await fetchSelectedProjectGitBranch({
       metadata: pendingMetadata('feature/pending', remoteDir),
@@ -226,7 +226,7 @@ describe('prepareProjectGitWorktree', () => {
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/pending');
     const projectId = 'git-workspace-pending';
-    const worktreeRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
 
     const activeMetadata = await activateProjectGitWorktreeSelection({
       metadata: pendingMetadata('feature/pending', remoteDir),
@@ -260,14 +260,15 @@ describe('prepareProjectGitWorktree', () => {
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/pending');
     const projectId = 'git-workspace-pending-existing-files';
-    const worktreeRoot = path.join(projectsRoot, projectId);
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
     // A plain chat run creates the task root without Git intent, so the
     // agent may already have written deliverables before the first Git run.
-    await mkdir(path.join(worktreeRoot, 'nevms-preview', 'assets'), { recursive: true });
-    await writeFile(path.join(worktreeRoot, 'nevms-preview', 'index.html'), '<h1>preview</h1>\n', 'utf8');
-    await writeFile(path.join(worktreeRoot, 'nevms-preview', 'assets', 'app.css'), 'body{}\n', 'utf8');
-    await writeFile(path.join(worktreeRoot, 'preview-server.py'), 'print("preview")\n', 'utf8');
-    await writeFile(path.join(worktreeRoot, 'preview.config.json'), '{"port": 4173}\n', 'utf8');
+    await mkdir(path.join(outerRoot, 'nevms-preview', 'assets'), { recursive: true });
+    await writeFile(path.join(outerRoot, 'nevms-preview', 'index.html'), '<h1>preview</h1>\n', 'utf8');
+    await writeFile(path.join(outerRoot, 'nevms-preview', 'assets', 'app.css'), 'body{}\n', 'utf8');
+    await writeFile(path.join(outerRoot, 'preview-server.py'), 'print("preview")\n', 'utf8');
+    await writeFile(path.join(outerRoot, 'preview.config.json'), '{"port": 4173}\n', 'utf8');
 
     const activeMetadata = await activateProjectGitWorktreeSelection({
       metadata: pendingMetadata('feature/pending', remoteDir),
@@ -296,7 +297,7 @@ describe('prepareProjectGitWorktree', () => {
       '?? preview-server.py',
       '?? preview.config.json',
     ]);
-    expect((await readdir(path.dirname(worktreeRoot))).sort()).toEqual([projectId]);
+    expect((await readdir(outerRoot)).sort()).toEqual(['.worktree']);
   });
 
   it('refreshes the shared context checkout when pulling the selected branch', { timeout: 120_000 }, async () => {
@@ -305,7 +306,7 @@ describe('prepareProjectGitWorktree', () => {
     const remoteDir = path.join(dataDir, 'upstream');
     await makeRepository(remoteDir, 'feature/one');
     const projectId = 'git-workspace-pull-context';
-    const worktreeRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
 
     const workspace = await prepareProjectGitWorktree({
       metadata: branchMetadata('feature/one', remoteDir),
@@ -406,7 +407,7 @@ describe('prepareProjectGitWorktree', () => {
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/race');
     const projectId = 'git-workspace-race';
-    const worktreeRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
 
     const [first, second] = await Promise.all([
       prepareProjectGitWorktree({
@@ -455,7 +456,7 @@ describe('prepareProjectGitWorktree', () => {
       projectsRoot,
       dataDir,
     });
-    const worktreeRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
     const firstContextPath = await getSharedProjectGitContextCheckout({
       repositoryUrl: remoteDir,
       branch: 'feature/one',
@@ -559,10 +560,12 @@ describe('prepareProjectGitWorktree', () => {
     const projectsRoot = path.join(dataDir, 'projects');
     const { remoteDir } = await makeBareRemote(dataDir);
     const projectId = 'git-workspace-process-storage';
-    const worktreeRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
     const processRoot = path.join(worktreeRoot, '.od-process', 'run-1');
     await mkdir(processRoot, { recursive: true });
     await writeFile(path.join(processRoot, 'command.json'), '{}\n', 'utf8');
+    // Files stranded in a worktree that never received Git metadata are
+    // merged back instead of being deleted.
 
     const result = await prepareProjectGitWorktree({
       metadata: branchMetadata('main', remoteDir),
@@ -578,6 +581,33 @@ describe('prepareProjectGitWorktree', () => {
       .toBe('.od-process/run-1/command.json');
   });
 
+  it('rebuilds a partial nested worktree that has invalid Git metadata', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir);
+    const projectId = 'git-workspace-partial-nested';
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await mkdir(worktreeRoot, { recursive: true });
+    await writeFile(path.join(worktreeRoot, '.git'), 'not a gitdir pointer\n', 'utf8');
+    await mkdir(outerRoot, { recursive: true });
+    await writeFile(path.join(outerRoot, 'hdw-latest.md'), 'pulled\n', 'utf8');
+
+    const result = await prepareProjectGitWorktree({
+      metadata: branchMetadata('main', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+      preferLocalReference: true,
+    });
+
+    expect(result?.worktreeRoot).toBe(worktreeRoot);
+    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect(await readFile(path.join(worktreeRoot, 'hdw-latest.md'), 'utf8')).toBe('pulled\n');
+    expect(await currentBranch(worktreeRoot)).toBe('HEAD');
+  });
+
   it('keeps pre-existing task output when the first pull attaches the worktree', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
@@ -585,11 +615,12 @@ describe('prepareProjectGitWorktree', () => {
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/prebuilt');
     const projectId = 'git-workspace-prebuilt';
-    const worktreeRoot = path.join(projectsRoot, projectId);
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
     const metadata = pendingMetadata('feature/prebuilt', remoteDir);
-    await mkdir(path.join(worktreeRoot, 'dist'), { recursive: true });
-    await writeFile(path.join(worktreeRoot, 'dist', 'index.html'), '<html></html>\n', 'utf8');
-    await writeFile(path.join(worktreeRoot, '.cover.png'), 'cover\n', 'utf8');
+    await mkdir(path.join(outerRoot, 'dist'), { recursive: true });
+    await writeFile(path.join(outerRoot, 'dist', 'index.html'), '<html></html>\n', 'utf8');
+    await writeFile(path.join(outerRoot, '.cover.png'), 'cover\n', 'utf8');
 
     // The strict default still refuses to adopt a task root it does not know.
     await expect(prepareProjectGitWorktree({
@@ -609,6 +640,7 @@ describe('prepareProjectGitWorktree', () => {
     const status = await git(['status', '--porcelain'], worktreeRoot);
     expect(status).toContain('?? dist/');
     expect(status).toContain('?? .cover.png');
+    expect((await readdir(outerRoot)).sort()).toEqual(['.worktree']);
   });
 
   it('sweeps files written into the task root while the worktree is being attached', { timeout: 120_000 }, async () => {
@@ -617,13 +649,15 @@ describe('prepareProjectGitWorktree', () => {
     const projectsRoot = path.join(dataDir, 'projects');
     const { remoteDir } = await makeBareRemote(dataDir);
     const projectId = 'git-workspace-late-writer';
-    const worktreeRoot = path.join(projectsRoot, projectId);
-    await mkdir(path.join(worktreeRoot, 'dist'), { recursive: true });
-    await writeFile(path.join(worktreeRoot, 'dist', 'index.html'), '<html></html>\n', 'utf8');
-    const lateCover = path.join(worktreeRoot, '.cover.png');
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await mkdir(path.join(outerRoot, 'dist'), { recursive: true });
+    await writeFile(path.join(outerRoot, 'dist', 'index.html'), '<html></html>\n', 'utf8');
+    const lateCover = path.join(outerRoot, '.cover.png');
     let worktreeAddAttempts = 0;
-    // Simulate a daemon writer that recreates a cover after the task root was
-    // emptied and right before `git worktree add` runs.
+    // A daemon writer can create a cover in the pending task root right
+    // before `git worktree add` runs. The outer root is copied afterwards, so
+    // the late file must survive without a second attach attempt.
     beforeGitCommand = async (args) => {
       if (args?.[0] !== 'worktree' || args[1] !== 'add' || !args.includes(worktreeRoot)) return;
       worktreeAddAttempts += 1;
@@ -639,12 +673,13 @@ describe('prepareProjectGitWorktree', () => {
       preserveExistingFiles: true,
     });
 
-    expect(worktreeAddAttempts).toBe(2);
+    expect(worktreeAddAttempts).toBe(1);
     expect(result?.worktreeCreated).toBe(true);
     expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
     expect(await readFile(path.join(worktreeRoot, 'dist', 'index.html'), 'utf8'))
       .toBe('<html></html>\n');
-    expect(await readFile(lateCover, 'utf8')).toBe('late cover\n');
+    expect(await readFile(path.join(worktreeRoot, '.cover.png'), 'utf8')).toBe('late cover\n');
+    await expect(stat(lateCover)).rejects.toThrow();
     const status = await git(['status', '--porcelain'], worktreeRoot);
     expect(status).toContain('?? dist/');
     expect(status).toContain('?? .cover.png');
@@ -659,9 +694,10 @@ describe('prepareProjectGitWorktree', () => {
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/pulled');
     const projectId = 'git-workspace-pulled';
-    const worktreeRoot = path.join(projectsRoot, projectId);
-    await mkdir(worktreeRoot, { recursive: true });
-    await writeFile(path.join(worktreeRoot, 'pulled.md'), 'pulled\n', 'utf8');
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await mkdir(outerRoot, { recursive: true });
+    await writeFile(path.join(outerRoot, 'pulled.md'), 'pulled\n', 'utf8');
 
     const result = await settlePulledProjectGitWorktree({
       metadata: branchMetadata('feature/pulled', remoteDir),
@@ -700,9 +736,10 @@ describe('prepareProjectGitWorktree', () => {
     // A legacy task branch from another machine must not replace the linked branch.
     await pushBranch(seedDir, `feature/hd_${projectId}`);
 
-    const worktreeRoot = path.join(projectsRoot, projectId);
-    await mkdir(worktreeRoot, { recursive: true });
-    await writeFile(path.join(worktreeRoot, 'hdw-latest.md'), 'hdw\n', 'utf8');
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await mkdir(outerRoot, { recursive: true });
+    await writeFile(path.join(outerRoot, 'hdw-latest.md'), 'hdw\n', 'utf8');
 
     const result = await settlePulledProjectGitWorktree({
       metadata: branchMetadata('feature/base', remoteDir),
@@ -740,7 +777,7 @@ describe('prepareProjectGitWorktree', () => {
     });
     await git(['commit', '--allow-empty', '-m', 'advance the linked branch'], seedDir);
     await git(['push', 'origin', 'feature/base:refs/heads/feature/base'], seedDir);
-    const worktreeRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
     await rm(path.join(worktreeRoot, '.git'), { recursive: true, force: true });
     await writeFile(path.join(worktreeRoot, 'hdw-latest.md'), 'hdw\n', 'utf8');
 
@@ -779,7 +816,7 @@ describe('prepareProjectGitWorktree', () => {
       projectsRoot,
       dataDir,
     });
-    const worktreeRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
     const initialHead = await git(['rev-parse', 'HEAD'], worktreeRoot);
     await git(['commit', '--allow-empty', '-m', 'advance the linked branch'], seedDir);
     await git(['push', 'origin', 'feature/base:refs/heads/feature/base'], seedDir);
@@ -805,9 +842,10 @@ describe('prepareProjectGitWorktree', () => {
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/pending-pull');
     const projectId = 'git-workspace-pending-pull';
-    const worktreeRoot = path.join(projectsRoot, projectId);
-    await mkdir(worktreeRoot, { recursive: true });
-    await writeFile(path.join(worktreeRoot, 'pulled.md'), 'pulled\n', 'utf8');
+    const outerRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(outerRoot, '.worktree');
+    await mkdir(outerRoot, { recursive: true });
+    await writeFile(path.join(outerRoot, 'pulled.md'), 'pulled\n', 'utf8');
 
     await expect(settlePulledProjectGitWorktree({
       metadata: pendingMetadata('feature/pending-pull', remoteDir),
@@ -840,7 +878,7 @@ describe('prepareProjectGitWorktree', () => {
       projectsRoot,
       dataDir,
     });
-    const worktreeRoot = path.join(projectsRoot, projectId);
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
     const outputDir = worktreeRoot;
     await writeFile(path.join(outputDir, 'output.md'), 'output\n', 'utf8');
 
@@ -961,7 +999,18 @@ describe('prepareProjectGitWorktree', () => {
 
     expect(usesProjectGitWorktree(metadata)).toBe(true);
     expect(resolveProjectDir(projectsRoot, projectId, metadata))
-      .toBe(path.join(projectsRoot, projectId));
+      .toBe(path.join(projectsRoot, projectId, '.worktree'));
+  });
+
+  it('keeps resolving a legacy task root that owns .git directly', async () => {
+    const dataDir = await makeDataRoot();
+    const projectsRoot = path.join(dataDir, 'projects');
+    const projectId = 'git-workspace-legacy-layout';
+    const outerRoot = path.join(projectsRoot, projectId);
+    await mkdir(outerRoot, { recursive: true });
+    await writeFile(path.join(outerRoot, '.git'), 'gitdir: somewhere-else\n', 'utf8');
+
+    expect(resolveProjectDir(projectsRoot, projectId, branchMetadata('main'))).toBe(outerRoot);
   });
 });
 

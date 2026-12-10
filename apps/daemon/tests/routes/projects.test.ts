@@ -140,17 +140,28 @@ describe('GET /api/projects/:id resolvedDir', () => {
   it('returns the persisted business folder id for a workspace project', async () => {
     const workspaceId = `workspace-folder-${Date.now()}`;
     const memberId = `member-folder-${Date.now()}`;
-    const folderResp = await fetch(`${baseUrl}/api/folders`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-od-workspace-member-id': memberId,
-      },
-      body: JSON.stringify({
-        workspace_id: workspaceId,
-        folder_name: 'Business folder',
-      }),
-    });
+    // Local/dev has no signed membership directory: explicit request headers
+    // are the static authority for Workspace mutations.
+    const previousContextSource = process.env.OD_WORKSPACE_CONTEXT_SOURCE;
+    process.env.OD_WORKSPACE_CONTEXT_SOURCE = 'local';
+    let folderResp: Awaited<ReturnType<typeof fetch>>;
+    try {
+      folderResp = await fetch(`${baseUrl}/api/folders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-od-workspace-id': workspaceId,
+          'x-od-workspace-member-id': memberId,
+        },
+        body: JSON.stringify({
+          workspace_id: workspaceId,
+          folder_name: 'Business folder',
+        }),
+      });
+    } finally {
+      if (previousContextSource === undefined) delete process.env.OD_WORKSPACE_CONTEXT_SOURCE;
+      else process.env.OD_WORKSPACE_CONTEXT_SOURCE = previousContextSource;
+    }
     expect(folderResp.status).toBe(200);
     const folderBody = (await folderResp.json()) as {
       data: { folder_id: string };
@@ -1702,26 +1713,27 @@ describe('project locations routes', () => {
     expect(body.error?.message).toMatch(/project location/i);
   });
 
-  it('POST /api/projects with invalid designSystemId does not create external project directory', async () => {
+  it('POST /api/projects ignores a retired designSystemId and creates the external task folder', async () => {
     const extDir = makeTempDir();
-    await putProjectLocations([{ id: 'invalid-ds-ext', name: 'Invalid DS External', path: extDir }]);
+    await putProjectLocations([{ id: 'retired-ds-ext', name: 'Retired DS External', path: extDir }]);
 
-    const projectId = `invalid-ds-${Date.now()}`;
+    const projectId = `retired-ds-${Date.now()}`;
+    // Standalone design systems were retired: an older client may still send
+    // a stale id, but it must not be bound or block task creation.
     const resp = await fetch(`${baseUrl}/api/projects`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: projectId,
-        name: 'Invalid design system project',
+        name: 'Retired design system project',
         designSystemId: `missing-design-system-${Date.now()}`,
-        projectLocationId: 'invalid-ds-ext',
+        projectLocationId: 'retired-ds-ext',
       }),
     });
-
-    expect(resp.status).toBe(400);
-    const body = (await resp.json()) as { error?: { code?: string } };
-    expect(body.error?.code).toBe('DESIGN_SYSTEM_NOT_FOUND');
-    await expect(readdir(extDir)).resolves.toEqual([]);
+    expect(resp.status).toBe(200);
+    const body = (await resp.json()) as { project: { designSystemId: string | null } };
+    expect(body.project.designSystemId).toBeNull();
+    expect((await stat(path.join(extDir, projectId))).isDirectory()).toBe(true);
   });
 
   it('PUT /api/project-locations rejects non-array locations body', async () => {
@@ -1787,7 +1799,9 @@ describe('project locations routes', () => {
 
     // Pre-create a symlink at <extDir>/<projectId> pointing to another directory
     const symlinkPath = path.join(extDir, projectId);
-    await symlink(realTargetDir, symlinkPath);
+    // A directory symlink needs a Windows privilege; a junction is the
+    // equivalent reparse point and must be rejected the same way.
+    await symlink(realTargetDir, symlinkPath, process.platform === 'win32' ? 'junction' : 'dir');
 
     const resp = await fetch(`${baseUrl}/api/projects`, {
       method: 'POST',
@@ -1801,6 +1815,34 @@ describe('project locations routes', () => {
     expect(resp.status).toBe(400);
     const body = (await resp.json()) as { error?: { code?: string; message?: string } };
     expect(body.error?.code).toBe('BAD_REQUEST');
+  });
+
+  it('POST /api/projects reports PROJECT_LOCATION_UNAVAILABLE when the task folder already exists', async () => {
+    const extDir = makeTempDir();
+    await putProjectLocations([{ id: 'existing-ext', name: 'Existing External', path: extDir }]);
+
+    const projectId = `existing-location-${Date.now()}`;
+    // A leftover task folder with the same id must not surface as a raw
+    // filesystem error: the request fails with a stable, actionable code and
+    // leaves no project row behind.
+    await mkdir(path.join(extDir, projectId), { recursive: true });
+
+    const resp = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: projectId,
+        name: 'Existing Location Project',
+        projectLocationId: 'existing-ext',
+      }),
+    });
+    expect(resp.status).toBe(400);
+    const body = (await resp.json()) as { error?: { code?: string; message?: string } };
+    expect(body.error?.code).toBe('PROJECT_LOCATION_UNAVAILABLE');
+    expect(body.error?.message).toMatch(/already exists/i);
+
+    const detailResp = await fetch(`${baseUrl}/api/projects/${projectId}`);
+    expect(detailResp.status).toBe(404);
   });
 
   it('PUT /api/project-locations rejects a root overlapping the daemon projects dir', async () => {

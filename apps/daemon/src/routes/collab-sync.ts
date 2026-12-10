@@ -2055,6 +2055,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
             reportAuthorizedPullTiming('authorized-scope-revalidated');
             reportAuthorizedPullTiming('promotion-started');
             promotionStarted = true;
+            const promotionProject = projectStore?.get?.(projectId);
             const result = await (
               authorizedPull.promote ?? promoteAuthorizedTeamProjectStage
             )({
@@ -2063,6 +2064,11 @@ const readManifest = deps.readManifest ?? readProjectManifest;
               stageDir: staged.stageDir,
               expectedStageIdentity: staged.identity,
               journalDir: authorizedPull.journalDir,
+              // A Git-backed task root is watched while it is live. Merging the
+              // staged tree keeps that directory (and its handles) in place.
+              promotionMode: hasGitWorktreeMetadata(promotionProject?.metadata)
+                ? 'overlay'
+                : 'replace',
               isScopeStillAuthorized:
                 authorizedStageInvocation.isStillExpected,
               isExpectedVersion:

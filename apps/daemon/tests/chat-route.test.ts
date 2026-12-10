@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, join, resolve, sep } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { ProjectMetadata } from '@open-design/contracts';
 import {
@@ -27,6 +27,7 @@ import {
   startServer,
 } from '../src/server.js';
 import { skillCwdAliasSegment } from '../src/cwd-aliases.js';
+import { gitContextRunnerPath } from '../src/git-cache-paths.js';
 import { getAgentDef } from '../src/agents.js';
 import { readAppConfig, writeAppConfig } from '../src/app-config.js';
 import { readMemoryConfig, writeMemoryConfig } from '../src/memory.js';
@@ -479,6 +480,49 @@ process.stdin.on('end', () => {
     });
   });
 
+  it('explains automatic denials of platform-managed directories', async () => {
+    if (!process.env.OD_DATA_DIR) {
+      throw new Error('OD_DATA_DIR is required for platform-managed denial tests');
+    }
+
+    const projectId = `proj-${randomUUID()}`;
+    const project = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'Platform-managed denial fixture' }),
+    });
+    expect(project.ok).toBe(true);
+
+    const deniedDirectory = join(
+      process.env.OD_DATA_DIR,
+      'git-context-cache',
+      'repo',
+      'runners',
+      'branch',
+      `${projectId}*`,
+    );
+    const denialLine = `permission requested: external_directory (${deniedDirectory}); auto-rejecting`;
+
+    await withFakeAgent('opencode', `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'step_start', sessionID: 'root' }));
+  console.log(JSON.stringify({ type: 'text', part: { text: 'Reading the runtime runner.' } }));
+  console.error(${JSON.stringify(denialLine)});
+  console.log(JSON.stringify({ type: 'tool_use', sessionID: 'root', part: {
+    tool: 'bash', callID: 'read-runner', state: { status: 'error', input: {}, error: 'The user rejected permission to use this specific tool call.' }
+  }}));
+});`, async () => {
+      const response = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: 'opencode', projectId, message: 'Read the runner' }),
+      });
+      const events = await response.text();
+      expect(events).toContain('OpenCode automatically declined access to a platform-managed directory');
+      expect(events).not.toContain('For Skill knowledge');
+      expect(events).toContain('"status":"failed"');
+    });
+  });
+
   it('passes OPENCODE_CONFIG_CONTENT external_directory rules for the managed project cwd', async () => {
     if (!process.env.OD_DATA_DIR) {
       throw new Error('OD_DATA_DIR is required for OpenCode cwd permission tests');
@@ -546,6 +590,64 @@ process.stdin.on('end', () => {
             externalDirectory[`${cwd}/**`] === 'allow',
         );
         expect(allowedCwd).toBeTruthy();
+      },
+    );
+  });
+
+  it('grants the advertised git runtime runner while the task worktree is pending', async () => {
+    if (!process.env.OD_DATA_DIR) {
+      throw new Error('OD_DATA_DIR is required for pending worktree runner permission tests');
+    }
+
+    const repositoryUrl = makeLocalGitRemoteFixture();
+    const projectId = await createProjectWithGitWorktreeStateFixture(repositoryUrl, 'pending');
+    const runnerRoot = gitContextRunnerPath(
+      process.env.OD_DATA_DIR,
+      repositoryUrl,
+      'main',
+      projectId,
+    );
+    mkdirSync(runnerRoot, { recursive: true });
+
+    const markerDir = await fsp.mkdtemp(join(tmpdir(), 'od-opencode-pending-runner-'));
+    tempDirs.push(markerDir);
+    const envFile = join(markerDir, 'opencode-config-content.json');
+
+    await withFakeAgent(
+      'opencode',
+      `
+const fs = require('node:fs');
+process.stdin.resume();
+process.stdin.on('end', () => {
+  fs.writeFileSync(${JSON.stringify(envFile)}, process.env.OPENCODE_CONFIG_CONTENT || '');
+  console.log(JSON.stringify({ type: 'step_start' }));
+  console.log(JSON.stringify({ type: 'text', part: { text: 'pending-runner-ok' } }));
+  console.log(JSON.stringify({ type: 'step_finish', part: { tokens: { input: 1, output: 1 } } }));
+  process.exit(0);
+});
+`,
+      async () => {
+        const response = await fetch(`${baseUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            agentId: 'opencode',
+            projectId,
+            message: 'read the runtime runner',
+          }),
+        });
+        const body = await response.text();
+
+        expect(response.ok).toBe(true);
+        expect(body).toContain('pending-runner-ok');
+
+        const parsed = JSON.parse(await fsp.readFile(envFile, 'utf8')) as {
+          permission?: { external_directory?: Record<string, string> };
+        };
+        const externalDirectory = parsed.permission?.external_directory ?? {};
+        expect(externalDirectory[runnerRoot]).toBe('allow');
+        expect(externalDirectory[`${runnerRoot}${sep}*`]).toBe('allow');
+        expect(externalDirectory[`${runnerRoot}${sep}**`]).toBe('allow');
       },
     );
   });

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { renameSync } from 'node:fs';
 import {
+  cp,
   lstat,
   mkdir,
   open,
@@ -59,7 +60,32 @@ export interface PromoteAuthorizedTeamProjectStageInput<T> {
   validateReceipt: () => void;
   commit: () => T;
   onPostCommitCleanupError?: (error: unknown) => void;
+  /**
+   * `replace` (default) swaps the whole live directory aside, which renames a
+   * path watchers may hold open. `overlay` merges the staged tree into the
+   * existing live directory instead.
+   */
+  promotionMode?: 'replace' | 'overlay';
   durability?: PromotionDurability;
+}
+
+const OVERLAY_PRESERVED_LIVE_ENTRIES = new Set([
+  '.git',
+  '.file-versions',
+  '.od-process',
+  '.open-design',
+  '.live-artifacts',
+]);
+
+async function overlayDirectoryEntries(source: string, target: string): Promise<void> {
+  for (const entry of await readdir(source)) {
+    if (OVERLAY_PRESERVED_LIVE_ENTRIES.has(entry)) continue;
+    await cp(
+      path.join(source, entry),
+      path.join(target, entry),
+      { recursive: true, force: true },
+    );
+  }
 }
 
 export interface RecoverAuthorizedTeamProjectPromotionsInput {
@@ -361,6 +387,34 @@ export async function promoteAuthorizedTeamProjectStage<T>(
       throw new Error('live team mirror must be a real directory');
     }
     originalLiveIdentity = identityOf(live);
+  }
+  if (input.promotionMode === 'overlay' && liveExisted) {
+    // Merging keeps the live task root (and every watcher handle on it) in
+    // place. The staged tree stays owned by the caller until the commit, so a
+    // failed overlay can simply be retried.
+    await inspectOwnedDirectory(liveDir, originalLiveIdentity!, 'live team mirror');
+    await overlayDirectoryEntries(stageDir, liveDir);
+    await syncDirectory(path.dirname(liveDir));
+
+    // No await may be introduced between these final local guards and the
+    // synchronous SQLite transaction.
+    if (!scopeStillAuthorized() || !input.isExpectedVersion()) {
+      throw new Error('team mirror promotion became stale');
+    }
+    input.validateReceipt();
+    const result = input.commit();
+    try {
+      await removeOwnedDirectory(stageDir, input.expectedStageIdentity);
+      await syncDirectory(path.dirname(liveDir));
+    } catch (error) {
+      try {
+        input.onPostCommitCleanupError?.(error);
+      } catch {
+        // Observer failures cannot turn a committed materialization into a
+        // failed pull.
+      }
+    }
+    return result;
   }
   const record: TeamMirrorPromotionJournalRecord = {
     schemaVersion: 1,

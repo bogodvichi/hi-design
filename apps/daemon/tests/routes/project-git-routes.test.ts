@@ -87,10 +87,9 @@ describe('project git routes', () => {
     });
   });
 
-  it('rolls back a failed pending home pull', async () => {
+  it('keeps a failed pending home pull for retry', async () => {
     const dbDeleteProject = vi.fn();
     const removeProjectDir = vi.fn();
-    removeProjectGitWorktree.mockResolvedValue(true);
     getFetchSelected.mockRejectedValue(new Error('selected git branch does not exist: missing'));
 
     const app = express();
@@ -143,16 +142,11 @@ describe('project git routes', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: { code: 'GIT_BRANCH_NOT_FOUND' },
     });
-    expect(dbDeleteProject).toHaveBeenCalledWith({}, 'project-git');
-    expect(removeProjectGitWorktree).toHaveBeenCalledWith({
-      metadata: expect.objectContaining({
-        defaultGitBranch: expect.objectContaining({ worktreeState: 'pending' }),
-      }),
-      projectId: 'project-git',
-      projectsRoot: '/tmp/unused-projects',
-      dataDir: '/tmp/unused-data',
-    });
-    expect(removeProjectDir).toHaveBeenCalledWith('/tmp/unused-projects', 'project-git');
+    // A failed first pull keeps the task and its prompt so the user can pick
+    // another branch instead of losing the whole conversation.
+    expect(dbDeleteProject).not.toHaveBeenCalled();
+    expect(removeProjectDir).not.toHaveBeenCalled();
+    expect(removeProjectGitWorktree).not.toHaveBeenCalled();
   });
 
   it('publishes a newly activated git worktree and survives team-sync failure', async () => {

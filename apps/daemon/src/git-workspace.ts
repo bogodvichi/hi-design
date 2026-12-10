@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { isActiveProjectGitWorktreeState } from '@open-design/contracts';
 import type {
@@ -14,6 +14,8 @@ import {
   activatePendingProjectGitWorktree,
   hasGitWorktreeMetadata,
   isSafeId,
+  projectDir,
+  PROJECT_GIT_WORKTREE_DIR_NAME,
   resolveProjectDir,
   resolveProjectWorktreeRoot,
   usesProjectGitWorktree,
@@ -38,6 +40,16 @@ const RESERVED_TASK_ROOT_ENTRIES = new Set([
   '.git',
   '.file-versions',
   TASK_PROCESS_DIRECTORY,
+]);
+// Daemon-owned state that stays in the outer task root instead of being
+// copied into the Git worktree.
+const DAEMON_PRIVATE_OUTER_ENTRIES = new Set([
+  '.git',
+  PROJECT_GIT_WORKTREE_DIR_NAME,
+  '.open-design',
+  '.live-artifacts',
+  '.transcript.jsonl',
+  '.transcript.lock',
 ]);
 
 const execFileAsync = promisify(execFile);
@@ -399,6 +411,13 @@ async function ensureGitObjectCache(
     if (cacheStat) {
       if (!await isUsableObjectCache(cachePath, repositoryUrl)) {
         const configuredUrl = await configuredValue(cachePath, 'remote.origin.url');
+        if (cacheStat.isDirectory() && configuredUrl == null) {
+          // A directory without a readable origin may be a cache that another
+          // process is still building. Deleting it here can abort that build
+          // and every task sharing this repository, so fail and let the caller
+          // retry once the build settles.
+          throw new Error('git object cache is unavailable; retry the Git operation');
+        }
         if (configuredUrl && !sameRepositoryUrlForCache(configuredUrl, repositoryUrl)) {
           throw new Error('git object cache key collision; remove the conflicting cache directory');
         }
@@ -1138,6 +1157,7 @@ async function createSparseTaskWorktree(
     repositoryUrl,
     branch,
     input.dataDir,
+    input.preferLocalReference === true,
   );
 
   await runGit(['worktree', 'prune'], cachePath);
@@ -1208,6 +1228,65 @@ async function createSparseTaskWorktree(
 }
 
 /**
+ * Copy task-root entries into the Git worktree, then remove the outer
+ * copies. Copying never renames a directory a watcher may hold open, and a
+ * second pass picks up entries a daemon writer created during the first one.
+ * `overwriteExisting` is false when the worktree already owns deliverables:
+ * a leftover outer entry whose removal failed is older than the worktree copy
+ * and must not replace it.
+ */
+async function migrateOuterTaskEntries(
+  outerRoot: string,
+  worktreeRoot: string,
+  options: { overwriteExisting: boolean },
+): Promise<void> {
+  const copyStartedAtMs = Date.now();
+  const migrated = new Set<string>();
+  const copyEntry = async (entry: string): Promise<void> => {
+    const target = path.join(worktreeRoot, entry);
+    if (!options.overwriteExisting && await stat(target).catch(() => null)) {
+      migrated.add(entry);
+      return;
+    }
+    try {
+      await cp(
+        path.join(outerRoot, entry),
+        target,
+        { recursive: true, force: options.overwriteExisting },
+      );
+      migrated.add(entry);
+    } catch (error) {
+      // A concurrent writer removed the entry between readdir and copy.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  };
+  for (const entry of await readdir(outerRoot).catch(() => [] as string[])) {
+    if (DAEMON_PRIVATE_OUTER_ENTRIES.has(entry)) continue;
+    await copyEntry(entry);
+  }
+  for (const entry of await readdir(outerRoot).catch(() => [] as string[])) {
+    if (DAEMON_PRIVATE_OUTER_ENTRIES.has(entry)) continue;
+    if (!options.overwriteExisting) {
+      if (!migrated.has(entry)) await copyEntry(entry);
+      continue;
+    }
+    const sourceStat = await stat(path.join(outerRoot, entry)).catch(() => null);
+    if (migrated.has(entry) && sourceStat && sourceStat.mtimeMs < copyStartedAtMs) {
+      continue;
+    }
+    await copyEntry(entry);
+  }
+  for (const entry of migrated) {
+    await rm(path.join(outerRoot, entry), { recursive: true, force: true, maxRetries: 3 })
+      .catch(() => {
+        console.warn(
+          `[project-git-worktree] retained outer task entry after copy: ${entry}`,
+        );
+      });
+  }
+}
+
+/**
  * Ensure a selected branch is represented by a sparse task worktree plus a
  * shared writable runtime checkout. Home creation and the in-project
  * default-branch PATCH share this helper.
@@ -1238,12 +1317,35 @@ async function prepareProjectGitWorktreeUnlocked(
   if (!(await gitSucceeds(['check-ref-format', '--branch', branch], input.dataDir))) {
     throw new Error(`invalid git branch: ${branch}`);
   }
-  const targetDir = resolveProjectDir(input.projectsRoot, input.projectId, metadata);
+  const outerRoot = typeof metadata.baseDir === 'string' && path.isAbsolute(metadata.baseDir)
+    ? path.normalize(metadata.baseDir)
+    : projectDir(input.projectsRoot, input.projectId);
+  // Keeps the sandbox availability validation resolveProjectDir performs for
+  // imported task roots.
+  resolveProjectDir(input.projectsRoot, input.projectId, metadata);
   const worktreeRoot = resolveProjectWorktreeRoot(
     input.projectsRoot,
     input.projectId,
     metadata,
   );
+  const nestedLayout = !samePath(worktreeRoot, outerRoot);
+  const targetDir = worktreeRoot;
+
+  // A crashed preparation can leave a partial worktree whose `.git` never
+  // received the selection markers. It holds no deliverables, so rebuild it
+  // instead of rejecting the task as a foreign repository. The outer entries
+  // are then the only copy of the task output and must be migrated, not
+  // rejected by the strict content check.
+  let rebuildingPartialNestedWorktree = false;
+  if (
+    nestedLayout
+    && await hasOwnGitAdminPath(worktreeRoot)
+    && await isUnmanagedProjectGitAdminPath(worktreeRoot, repositoryUrl)
+  ) {
+    rebuildingPartialNestedWorktree = true;
+    await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 });
+  }
+
   await assertManagedWorkspaceSelectionLocked(
     worktreeRoot,
     repositoryUrl,
@@ -1251,8 +1353,6 @@ async function prepareProjectGitWorktreeUnlocked(
   );
 
   const rootStat = await stat(worktreeRoot).catch(() => null);
-  const hadGitAdminPath = rootStat?.isDirectory() === true
-    && await hasOwnGitAdminPath(worktreeRoot);
   if (rootStat?.isDirectory() && await hasOwnGitAdminPath(worktreeRoot)) {
     if (!await gitSucceeds(['rev-parse', '--git-dir'], worktreeRoot)) {
       throw new Error('task directory contains invalid git metadata');
@@ -1274,6 +1374,11 @@ async function prepareProjectGitWorktreeUnlocked(
       preferLocalReference: input.preferLocalReference === true,
     });
     await mkdir(targetDir, { recursive: true });
+    if (nestedLayout) {
+      await migrateOuterTaskEntries(outerRoot, worktreeRoot, {
+        overwriteExisting: false,
+      });
+    }
     return {
       gitDir: path.join(worktreeRoot, '.git'),
       worktreeRoot,
@@ -1285,89 +1390,46 @@ async function prepareProjectGitWorktreeUnlocked(
     };
   }
 
-  const entries = rootStat?.isDirectory() ? await readdir(worktreeRoot) : [];
-  const unmanaged = entries.filter((entry) => !RESERVED_TASK_ROOT_ENTRIES.has(entry));
-  const daemonReservedEntries = entries.filter(
-    (entry) => entry === '.file-versions' || entry === TASK_PROCESS_DIRECTORY,
+  // A leftover `.worktree` without Git metadata holds files an interrupted
+  // preparation stranded. Merge them back into the outer root so the strict
+  // content check below sees them and nothing is deleted.
+  if (rootStat?.isDirectory()) {
+    for (const entry of await readdir(worktreeRoot)) {
+      if (entry !== '.git') {
+        await cp(
+          path.join(worktreeRoot, entry),
+          path.join(outerRoot, entry),
+          { recursive: true, force: true },
+        );
+      }
+    }
+    await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 });
+  } else if (rootStat) {
+    await rm(worktreeRoot, { force: true });
+  }
+
+  const outerEntries = (await stat(outerRoot).catch(() => null))?.isDirectory()
+    ? await readdir(outerRoot)
+    : [];
+  const sourceEntries = outerEntries.filter(
+    (entry) => !DAEMON_PRIVATE_OUTER_ENTRIES.has(entry),
   );
-  if (unmanaged.length > 0 && !input.preserveExistingFiles) {
+  const unmanaged = sourceEntries.filter(
+    (entry) => !RESERVED_TASK_ROOT_ENTRIES.has(entry),
+  );
+  if (
+    unmanaged.length > 0
+    && !input.preserveExistingFiles
+    && !rebuildingPartialNestedWorktree
+  ) {
     throw new Error(
       `task directory already contains files outside Git metadata: ${
         unmanaged.slice(0, 5).join(', ')
       }`,
     );
   }
-  await mkdir(worktreeRoot, { recursive: true });
-  const stagedEntries = new Map<string, string>();
-  let stageRoot: string | null = null;
-  const stageEntry = async (entry: string): Promise<void> => {
-    stageRoot ??= path.join(
-      path.dirname(worktreeRoot),
-      `.${input.projectId}.git-prepare-${randomUUID()}`,
-    );
-    await mkdir(stageRoot, { recursive: true });
-    const stagedPath = path.join(stageRoot, entry);
-    if (stagedEntries.has(entry)) {
-      // A daemon writer recreated this entry after it was staged; the new
-      // copy is the more recent one and replaces the staged snapshot.
-      await rm(stagedPath, { recursive: true, force: true });
-    }
-    await mkdir(path.dirname(stagedPath), { recursive: true });
-    await rename(path.join(worktreeRoot, entry), stagedPath);
-    stagedEntries.set(entry, stagedPath);
-  };
-  // A daemon writer may recreate a path while the worktree is being
-  // attached. Its copy is newer, so directories merge and files keep the
-  // on-disk version instead of failing the whole preparation.
-  const restoreStagedEntry = async (stagedPath: string, restoredPath: string): Promise<void> => {
-    const stagedStat = await lstat(stagedPath);
-    const existing = await lstat(restoredPath).catch(() => null);
-    if (!existing) {
-      await mkdir(path.dirname(restoredPath), { recursive: true });
-      await rename(stagedPath, restoredPath);
-      return;
-    }
-    if (stagedStat.isDirectory() && existing.isDirectory()) {
-      for (const child of await readdir(stagedPath)) {
-        await restoreStagedEntry(path.join(stagedPath, child), path.join(restoredPath, child));
-      }
-      await rm(stagedPath, { recursive: true, force: true });
-      return;
-    }
-    await rm(stagedPath, { recursive: true, force: true });
-  };
-  const restoreStagedEntries = async (): Promise<void> => {
-    for (const [entry, stagedPath] of stagedEntries) {
-      await restoreStagedEntry(stagedPath, path.join(worktreeRoot, entry));
-      stagedEntries.delete(entry);
-    }
-  };
-  const entriesToStage = input.preserveExistingFiles
-    ? [...unmanaged, ...daemonReservedEntries]
-    : daemonReservedEntries;
-  // `git worktree add` cannot attach into a non-empty directory. Existing
-  // task-root files and daemon-owned storage move aside for creation only.
-  try {
-    for (const entry of entriesToStage) await stageEntry(entry);
-  } catch (error) {
-    try {
-      await restoreStagedEntries();
-      await rm(stageRoot!, { recursive: true, force: true });
-    } catch (restoreError) {
-      console.error(`Preserved partially staged files at ${stageRoot}`);
-      console.error('Failed to restore partially staged files after git setup:', restoreError);
-    }
-    throw error;
-  }
-  const stageLateEntries = async (): Promise<void> => {
-    // Never stage `.git`: a partially attached worktree must stay in place
-    // for the failure path to clean up.
-    for (const entry of await readdir(worktreeRoot).catch(() => [] as string[])) {
-      if (entry !== '.git') await stageEntry(entry);
-    }
-  };
 
-  let restored = false;
+  await mkdir(worktreeRoot, { recursive: true });
   try {
     const result = await createSparseTaskWorktree(
       input,
@@ -1376,44 +1438,28 @@ async function prepareProjectGitWorktreeUnlocked(
       repositoryUrl,
       branch,
       rootStat?.isDirectory() === true,
-      stageLateEntries,
+      async () => {
+        // `git worktree add` refuses a non-empty directory even with --force.
+        for (const entry of await readdir(worktreeRoot).catch(() => [] as string[])) {
+          if (entry !== '.git') {
+            await rm(path.join(worktreeRoot, entry), { recursive: true, force: true });
+          }
+        }
+      },
     );
-    try {
-      await restoreStagedEntries();
-      restored = true;
-      return result;
-    } finally {
-      if (!restored && stageRoot) {
-        // Keep unrecovered task files in the sibling stage instead of deleting
-        // it. A later manual recovery can complete the attachment.
-        console.error(`Preserved staged files at ${stageRoot}`);
-      }
+    // Copying keeps every watched outer entry in place while it is read; only
+    // after the worktree owns a full copy are the outer entries removed.
+    if (nestedLayout) {
+      await migrateOuterTaskEntries(outerRoot, worktreeRoot, {
+        overwriteExisting: true,
+      });
     }
+    return result;
   } catch (error) {
-    if (!hadGitAdminPath) {
-      await removeProjectGitAdminPath(worktreeRoot).catch(() => undefined);
-      const onlyWorktreeCreatedRoot = !rootStat?.isDirectory();
-      if (onlyWorktreeCreatedRoot
-        && (await readdir(worktreeRoot)).length === 0) {
-        await rm(worktreeRoot, { force: true }).catch(() => undefined);
-      }
-    }
-    if (stagedEntries.size > 0) {
-      try {
-        await restoreStagedEntries();
-        await rm(stageRoot!, { recursive: true, force: true });
-      } catch (restoreError) {
-        console.error(`Preserved staged files at ${stageRoot}`);
-        console.error('Failed to restore staged files after git setup:', restoreError);
-      }
-    }
+    await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 })
+      .catch(() => undefined);
     throw error;
-  } finally {
-    if (stageRoot && restored) {
-      await rm(stageRoot, { recursive: true, force: true });
-    }
   }
-
 }
 
 /**
