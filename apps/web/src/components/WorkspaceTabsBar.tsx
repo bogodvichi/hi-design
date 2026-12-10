@@ -1099,7 +1099,11 @@ export function WorkspaceTabsBar({
   const [projectCompletions, setProjectCompletions] = useState(
     () => new Map<string, WorkspaceProjectCompletionDetail['status']>(),
   );
-  const clearProjectCompletion = useCallback((projectId: string) => {
+  const projectCompletionReadTimesRef = useRef(new Map<string, number>());
+  const clearProjectCompletion = useCallback((projectId: string, readAt?: number) => {
+    const readTimes = projectCompletionReadTimesRef.current;
+    if (readAt === undefined) readTimes.delete(projectId);
+    else readTimes.set(projectId, readAt);
     setProjectCompletions((current) => {
       if (!current.has(projectId)) return current;
       const next = new Map(current);
@@ -1109,19 +1113,22 @@ export function WorkspaceTabsBar({
   }, []);
   useEffect(() => {
     function onProjectCompleted(event: Event) {
-      const { projectId, status } = (event as CustomEvent<WorkspaceProjectCompletionDetail>).detail;
+      const { projectId, status, completedAt } = (event as CustomEvent<WorkspaceProjectCompletionDetail>).detail;
       if (!stateRef.current.tabs.some((tab) => tab.kind === 'project' && tab.projectId === projectId)) return;
+      const readAt = projectCompletionReadTimesRef.current.get(projectId);
+      if (readAt !== undefined && completedAt !== undefined && completedAt <= readAt) return;
       setProjectCompletions((current) => new Map(current).set(projectId, status));
     }
     window.addEventListener(WORKSPACE_PROJECT_COMPLETED_EVENT, onProjectCompleted);
     return () => window.removeEventListener(WORKSPACE_PROJECT_COMPLETED_EVENT, onProjectCompleted);
   }, []);
   useEffect(() => {
+    projectCompletionReadTimesRef.current.clear();
     setProjectCompletions(new Map());
   }, [identityScopeKey]);
   const selectedProjectId = route.kind === 'project' ? route.projectId : null;
   useEffect(() => {
-    if (selectedProjectId) clearProjectCompletion(selectedProjectId);
+    if (selectedProjectId) clearProjectCompletion(selectedProjectId, Date.now());
   }, [clearProjectCompletion, selectedProjectId]);
 
   function completionDot(tab: WorkspaceChromeTab) {
@@ -1932,7 +1939,7 @@ export function WorkspaceTabsBar({
   }, [state, onActivateProjectTab, onCloseProjectTab]);
 
   function activateTab(tab: WorkspaceChromeTab) {
-    if (tab.kind === 'project') clearProjectCompletion(tab.projectId);
+    if (tab.kind === 'project') clearProjectCompletion(tab.projectId, Date.now());
     setState((current) => ({
       tabs: normalizeTabsState(current).tabs.map((item) =>
         item.id === tab.id ? { ...item, lastActiveAt: Date.now() } : item,

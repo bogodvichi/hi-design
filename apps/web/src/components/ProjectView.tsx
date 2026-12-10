@@ -3732,7 +3732,7 @@ export function ProjectView({
         : last.runStatus;
     if (status !== 'succeeded' && status !== 'failed') return;
 
-    dispatchWorkspaceProjectCompleted({ projectId: project.id, status });
+    dispatchWorkspaceProjectCompleted({ projectId: project.id, status, completedAt: last.endedAt });
 
     // A Git selection is activated during the run, but the project detail
     // snapshot was fetched before activation. Refresh it once the run settles

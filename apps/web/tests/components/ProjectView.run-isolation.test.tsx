@@ -13,6 +13,7 @@ import { ProjectConversationsHttpError } from '../../src/state/projects';
 import type { ProjectWorkspaceScopeState } from '../../src/collab/useProjectWorkspaceScope';
 import type { ConversationExecutionSelection, WorkspaceCollabContext } from '@open-design/contracts';
 import type { DaemonReattachOptions, DaemonStreamOptions } from '../../src/providers/daemon';
+import type { ProjectEvent } from '../../src/providers/project-events';
 import { createTaskReplyReminders, TaskReplyRemindersContext } from '../../src/components/TaskReplyReminders';
 import { WORKSPACE_PROJECT_COMPLETED_EVENT } from '../../src/components/workspaceTabEvents';
 import type {
@@ -1126,7 +1127,7 @@ describe('ProjectView conversation run isolation', () => {
     await waitFor(() => expect(playSound).toHaveBeenCalledWith('success-sound'));
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
       type: WORKSPACE_PROJECT_COMPLETED_EVENT,
-      detail: { projectId: project.id, status: 'succeeded' },
+      detail: { projectId: project.id, status: 'succeeded', completedAt: succeededAssistant.endedAt },
     }));
     if (focused) {
       expect(showCompletionNotification).not.toHaveBeenCalled();
@@ -1987,6 +1988,26 @@ describe('ProjectView conversation run isolation', () => {
     expect(showCompletionNotification).not.toHaveBeenCalled();
   });
 
+  it('marks the task without marking the conversation when its reply completes in view', async () => {
+    const dispatch = vi.spyOn(window, 'dispatchEvent');
+    renderProjectView();
+    await waitFor(() => expect(screen.getByTestId('streaming-state').textContent).toBe('streaming'));
+
+    conversationAMessages = [{ ...succeededAssistant, resultDeliveryState: 'delivered' }];
+    const receiveProjectEvent = useProjectFileEvents.mock.calls.at(-1)?.[2] as (event: ProjectEvent) => void;
+    await act(async () => receiveProjectEvent({
+      type: 'conversation-messages-changed',
+      projectId: project.id,
+      conversationId: 'conv-a',
+    }));
+
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: WORKSPACE_PROJECT_COMPLETED_EVENT,
+      detail: { projectId: project.id, status: 'succeeded', completedAt: succeededAssistant.endedAt },
+    })));
+    expect(screen.getByTestId('unread-conversations').textContent).toBe('');
+  });
+
   it.each(['succeeded', 'failed', 'canceled'] as const)(
     'tracks an offscreen %s reply and clears its reminder on selection',
     async (status) => {
@@ -2009,7 +2030,12 @@ describe('ProjectView conversation run isolation', () => {
     },
   );
 
-  it('shows both completion reminders when the detached run finishes before its conversation summary', async () => {
+  it.each([
+    { finalRunId: 'run-a', firstRunEndedAt: 3 },
+    { finalRunId: 'run-final', firstRunEndedAt: 2 },
+  ])('shows both completion reminders before the conversation summary with final run $finalRunId', async ({
+    finalRunId, firstRunEndedAt,
+  }) => {
     const dispatch = vi.spyOn(window, 'dispatchEvent');
     renderProjectView();
     await waitFor(() => expect(screen.getByTestId('conversation-latest-runs').textContent)
@@ -2017,20 +2043,24 @@ describe('ProjectView conversation run isolation', () => {
 
     const latestRun = { status: 'running' as const, startedAt: 1 };
     listConversations.mockResolvedValue([{ ...conversations[0]!, latestRun }, conversations[1]!]);
-    fetchChatRunStatus.mockResolvedValue({
-      id: 'run-a', projectId: project.id, conversationId: 'conv-a',
-      status: 'succeeded', createdAt: 1, updatedAt: 2, deliverableValid: true,
-    });
+    fetchChatRunStatus.mockImplementation(async (runId: string) => ({
+      id: runId, projectId: project.id, conversationId: 'conv-a', status: 'succeeded', createdAt: 1,
+      updatedAt: runId === 'run-a' ? firstRunEndedAt : 3, deliverableValid: true,
+      strategyTask: finalRunId === 'run-a' ? undefined : { outcome: 'completed', activeRunId: finalRunId },
+    }));
     fireEvent.click(screen.getByTestId('conversation-select-conv-b'));
 
     await waitFor(() => expect(screen.getByTestId('unread-conversations').textContent).toBe('conv-a'));
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
       type: WORKSPACE_PROJECT_COMPLETED_EVENT,
-      detail: { projectId: project.id, status: 'succeeded' },
+      detail: { projectId: project.id, status: 'succeeded', completedAt: 3 },
     }));
   });
 
-  it('keeps the completion reminder when switching tasks unmounts the running view', async () => {
+  it.each([
+    { description: 'on the completed conversation', otherConversation: false },
+    { description: 'on another conversation', otherConversation: true },
+  ])('handles completion reminders when returning to the task $description', async ({ otherConversation }) => {
     const dispatch = vi.spyOn(window, 'dispatchEvent');
     const reminders = createTaskReplyReminders();
     const taskView = (visible: boolean) => (
@@ -2042,25 +2072,29 @@ describe('ProjectView conversation run isolation', () => {
       const { rerender } = render(taskView(true));
       await waitFor(() => expect(screen.getByTestId('conversation-latest-runs').textContent)
         .toContain('conv-a:running'));
+      if (otherConversation) fireEvent.click(screen.getByTestId('conversation-select-conv-b'));
       rerender(taskView(false));
 
-      listConversations.mockResolvedValue([
-        conversations[1]!,
-        { ...conversations[0]!, latestRun: { status: 'running', startedAt: 1 } },
-      ]);
+      const running = { ...conversations[0]!, latestRun: { status: 'running', startedAt: 1 } };
+      listConversations.mockResolvedValue(otherConversation
+        ? [conversations[1]!, running]
+        : [running, conversations[1]!]);
       fetchChatRunStatus.mockResolvedValue({
         id: 'run-a', projectId: project.id, conversationId: 'conv-a',
         status: 'succeeded', createdAt: 1, updatedAt: 2, deliverableValid: true,
       });
       await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
         type: WORKSPACE_PROJECT_COMPLETED_EVENT,
-        detail: { projectId: project.id, status: 'succeeded' },
+        detail: { projectId: project.id, status: 'succeeded', completedAt: 2 },
       })));
 
       rerender(taskView(true));
-      await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-b'));
-      expect(screen.getByTestId('unread-conversations').textContent).toBe('conv-a');
-      fireEvent.click(screen.getByTestId('conversation-select-conv-a'));
+      await waitFor(() => expect(screen.getByTestId('active-conversation').textContent)
+        .toBe(otherConversation ? 'conv-b' : 'conv-a'));
+      if (otherConversation) {
+        expect(screen.getByTestId('unread-conversations').textContent).toBe('conv-a');
+        fireEvent.click(screen.getByTestId('conversation-select-conv-a'));
+      }
       await waitFor(() => expect(screen.getByTestId('unread-conversations').textContent).toBe(''));
     } finally {
       act(() => reminders.clear());

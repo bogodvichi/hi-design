@@ -313,6 +313,32 @@ describe('WorkspaceTabsBar navigation semantics', () => {
     dock.remove();
   });
 
+  it('does not restore a task dot for a completion reported after returning to that task', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100);
+    const projects = [project, projectBeta];
+    const otherRoute = { ...projectRoute, projectId: projectBeta.id };
+    try {
+      const { rerender } = render(<WorkspaceTabsBar route={projectRoute} projects={projects} />);
+      now.mockReturnValue(200);
+      act(() => openWorkspaceTab(otherRoute));
+      rerender(<WorkspaceTabsBar route={otherRoute} projects={projects} />);
+      now.mockReturnValue(400);
+      rerender(<WorkspaceTabsBar route={projectRoute} projects={projects} />);
+
+      function reportCompletion(completedAt: number) {
+        act(() => dispatchWorkspaceProjectCompleted({ projectId: project.id, status: 'succeeded', completedAt }));
+      }
+
+      now.mockReturnValue(600);
+      reportCompletion(300);
+      expect(screen.queryByTestId('workspace-project-completion')).toBeNull();
+      reportCompletion(500);
+      expect(screen.getByTestId('workspace-project-completion')).toBeTruthy();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('does not carry completion dots into another identity scope', () => {
     const { rerender } = render(
       <WorkspaceTabsBar route={projectRoute} projects={[project]} identityScopeKey="account-a:personal" />,

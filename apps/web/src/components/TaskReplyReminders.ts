@@ -50,7 +50,13 @@ export function createTaskReplyReminders() {
     task.snapshot = { completed, unread };
     notify();
     const status = reply.latestRun.status;
-    if (status !== 'canceled') dispatchWorkspaceProjectCompleted({ projectId: task.projectId, status });
+    if (status !== 'canceled') {
+      dispatchWorkspaceProjectCompleted({
+        projectId: task.projectId,
+        status,
+        completedAt: reply.latestRun.endedAt,
+      });
+    }
   }
 
   async function refreshTask(scope: string, task: TaskReplies) {
@@ -98,9 +104,14 @@ export function createTaskReplyReminders() {
         if (run && status && terminalStatus(status)
           && (!run.projectId || run.projectId === task.projectId)
           && (!run.conversationId || run.conversationId === id)) {
+          const finalRunId = run.strategyTask?.activeRunId;
+          const finalRun = finalRunId && finalRunId !== run.id
+            ? await fetchChatRunStatus(finalRunId, task.workspaceContext)
+            : run;
+          const endedAt = finalRun && terminalStatus(finalRun.status) ? finalRun.updatedAt : undefined;
           resolved = {
-            latestRun: { status, startedAt: reply.startedAt ?? run.createdAt, endedAt: run.updatedAt },
-            updatedAt: run.updatedAt,
+            latestRun: { status, startedAt: reply.startedAt ?? run.createdAt, endedAt },
+            updatedAt: endedAt ?? run.updatedAt,
             runId: reply.runId,
           };
         }

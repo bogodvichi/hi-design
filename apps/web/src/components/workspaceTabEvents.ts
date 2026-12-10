@@ -7,6 +7,8 @@ export const WORKSPACE_PROJECT_COMPLETED_EVENT = 'open-design:workspace-tabs:pro
 export interface WorkspaceProjectCompletionDetail {
   projectId: string;
   status: 'succeeded' | 'failed';
+  /** When the reply finished, which can precede its notification. */
+  completedAt?: number;
 }
 
 export function dispatchWorkspaceProjectCompleted(detail: WorkspaceProjectCompletionDetail): void {
