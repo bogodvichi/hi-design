@@ -4,6 +4,7 @@ import { SHARE_REVIEW_LOOPBACK, type ShareReviewDesktopRequest } from '@open-des
 const address = new URL(SHARE_REVIEW_LOOPBACK);
 const desktopRoute = '/api/auth/share-review/desktop';
 const ticketPattern = /^[\w-]{1,1024}\.[\w-]{43}$/;
+const listenRetryDelayMs = 1_000;
 
 interface ShareReviewBridgeOptions {
   resolveDaemonBaseUrl: () => Promise<string>;
@@ -84,7 +85,15 @@ export function startShareReviewBridge({ resolveDaemonBaseUrl, port = Number(add
   const server = createServer({ requestTimeout: 15000, headersTimeout: 3000 }, (request, response) => {
     void handle(request, response).catch(() => response.writeHead(503).end());
   });
-  server.on('error', onError ?? (() => {}));
+  let listenRetry: NodeJS.Timeout | undefined;
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    if (!listenRetry || error.code !== 'EADDRINUSE') onError?.(error);
+    if (error.code === 'EADDRINUSE') {
+      listenRetry = setTimeout(() => server.listen(port, address.hostname), listenRetryDelayMs).unref();
+    }
+  });
+  server.on('listening', () => { listenRetry = undefined; });
+  server.once('close', () => clearTimeout(listenRetry));
   server.listen(port, address.hostname);
   server.unref();
   return server;

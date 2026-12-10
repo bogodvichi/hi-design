@@ -53,3 +53,26 @@ it('returns a review ticket only to the configured share origin', async () => {
     daemon.close();
   }
 });
+
+it('recovers when the loopback port is released after desktop startup', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const occupant = createServer();
+  occupant.listen(0, '127.0.0.1');
+  await once(occupant, 'listening');
+  const { port } = occupant.address() as AddressInfo;
+  const desktop = startShareReviewBridge({ port, resolveDaemonBaseUrl: async () => 'http://127.0.0.1' });
+  try {
+    const [error] = await once(desktop, 'error');
+    expect(error.code).toBe('EADDRINUSE');
+    const released = once(occupant, 'close');
+    occupant.close();
+    await released;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(desktop.address()).toMatchObject({ address: '127.0.0.1', port });
+  } finally {
+    desktop.close();
+    occupant.close();
+    vi.useRealTimers();
+  }
+});
