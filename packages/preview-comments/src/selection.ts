@@ -1339,7 +1339,8 @@ function meaningfulDomFallbackTarget(el) {
         && (route.marker || (interactionRecorder.routeSurfaceReady(route) && (step.routePageKey || interactionRecorder.routePageConfirmed(route)))));
     }
     if (step.kind === 'view') return el && step.contentKey && commentViewKey(el) === step.contentKey
-      && (step.routeHash === undefined || currentLegacyRouteMatches(step.routeHash));
+      && (step.routeHash === undefined || currentLegacyRouteMatches(step.routeHash)
+        || (!validCommentRouteHash(step.routeHash) && step.trigger && step.triggerLabel && window.location.hash === step.routeHash));
     return el && commentStateKind(el) === step.kind && commentStateVisible(el, step.kind)
       && (step.kind !== 'dialog' || !dialogAwaitingContent(el))
       && (!step.contentKey || dialogContentKey(el) === step.contentKey);
@@ -2515,7 +2516,7 @@ function meaningfulDomFallbackTarget(el) {
           var legacyMain = !data.contentPoint && !collection && data.position && steps.length === 1
             && step.routeHash === undefined && step.triggerLabel && data.selector === step.selector
             && el?.matches('main, [role="main"]') && data.text;
-          if (!hasRecordedRoute && validCommentRouteHash(step.routeHash) && step.routeHash
+          if (!hasRecordedRoute && !step.triggerLabel && validCommentRouteHash(step.routeHash) && step.routeHash
             && !currentLegacyRouteMatches(step.routeHash)) {
             if (restoreCommentRoute(step.routeHash)) { retry(); return; }
             finish(null, false, true); return;
@@ -3367,7 +3368,10 @@ function meaningfulDomFallbackTarget(el) {
       && recorded.find(function(step){
         if (step.kind !== 'view' || !step.trigger || !step.triggerLabel || !step.contentKey) return false;
         var main = queryCommentElement(step.selector);
-        return saved ? step.contentKey === saved.contentKey && main === queryCommentElement(saved.selector)
+        return saved ? main?.contains(target) && main === queryCommentElement(saved.selector)
+          && step.contentKey === saved.contentKey && commentStateMatches(main, step)
+          && (step.routeHash === undefined || saved.routeHash === undefined || saved.routeHash === step.routeHash)
+          && recordedCommentControl(step)
           : step.triggerLabel.startsWith('ability:') && main?.contains(target)
             && interactionRecorder.abilityKey(main) === step.contentKey;
       });
@@ -3996,6 +4000,16 @@ function meaningfulDomFallbackTarget(el) {
       if (!inspectEnabled && !replayingCommentControl) interactionRecorder.observeDrag(ev);
     }, true);
   }
+  // A preview can switch views in its own document capture listener.
+  // Take the navigation baseline at window capture, before that listener runs.
+  function observeNavigationClick(ev){
+    if (inspectEnabled || replayingCommentControl || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey
+      || ev.button !== 0 || !ev.target?.closest?.('nav, [role="navigation"]')) return;
+    if (!commentPickerActive() || commentPointer.controlAt(ev.target) || interactionRecorder.specializedControl(ev.target)) {
+      interactionRecorder.observe(ev);
+    }
+  }
+  window.addEventListener('click', observeNavigationClick, true);
   document.addEventListener('click', function(ev){
     var commentPickerClick = commentPickerActive();
     if (!inspectEnabled && !commentPickerClick) {

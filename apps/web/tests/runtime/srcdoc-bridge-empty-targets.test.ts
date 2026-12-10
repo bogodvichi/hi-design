@@ -2,7 +2,10 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
-import { normalizePreviewCommentInteractionSteps, type PreviewCommentPosition } from '@open-design/contracts';
+import {
+  mergeObservedCommentRecovery, mergeSavedCommentRecovery, normalizePreviewCommentInteractionSteps,
+  type PreviewCommentPosition,
+} from '@open-design/contracts';
 import { annotatePreviewCommentElements, COMMENT_ELEMENT_ANNOTATOR, PREVIEW_COMMENT_RECORDER } from '@open-design/preview-comments/selection';
 import { buildSrcdoc } from '../../src/runtime/srcdoc';
 
@@ -129,8 +132,12 @@ function setupBridgeDom(
   });
   // JSDOM cannot produce trusted clicks. Expose the real capture handlers so
   // fixtures can send the trusted event shape before applying their DOM change.
-  const script = extractBridgeScript(srcdoc).replace('  var commentAltHint =', `  window.observeFixtureClick = function(target){
+  const script = extractBridgeScript(srcdoc).replace('  var commentAltHint =', `  window.observeFixtureClick = function(target, onDocumentCapture){
     var event = { type:'click', target:target, button:0, isTrusted:true };
+    if (onDocumentCapture) {
+      observeNavigationClick(event);
+      onDocumentCapture();
+    }
     commentCollections.observeClick(event);
     interactionRecorder?.observe(event);
   };
@@ -171,13 +178,81 @@ function setupBridgeDom(
   const evaluate = new win.Function(script);
   evaluate.call(win);
 
-  const observeClick = (win as unknown as { observeFixtureClick(target: Element): void }).observeFixtureClick;
+  const observeClick = (win as unknown as {
+    observeFixtureClick(target: Element, onDocumentCapture?: () => void): void;
+  }).observeFixtureClick;
   const observeFocus = (win as unknown as { observeFixtureFocus(target: Element): void }).observeFixtureFocus;
   const observeInput = (win as unknown as { observeFixtureInput(target: Element, input: object): void }).observeFixtureInput;
   return { dom, win, parentPostMessage, observeClick, observeFocus, observeInput };
 }
 
 describe('selection bridge — empty annotation surface (#890)', () => {
+  it.each(['#details', '#-details', ''])('recovers a table comment through an observed view switch (%s)', async hash => {
+    const { win, parentPostMessage, observeClick } = setupBridgeDom(
+      '<nav><a id="details" href="#details">Details</a><a id="jump" href="#section">Jump</a></nav>'
+      + '<main id="view"><h1>Overview</h1><table id="records"><tbody>'
+      + '<tr data-row-key="docs"><td data-od-id="target">Document center</td></tr></tbody></table></main>',
+      'comment', ['#details', '#jump', '#view', 'h1', '#records', 'tr', 'td'],
+    );
+    try {
+      const doc = win.document;
+      const details = doc.querySelector('#details')!;
+      const heading = doc.querySelector('h1')!;
+      const target = doc.querySelector('td')!;
+      for (const el of doc.querySelectorAll('nav a, main, h1, table, tr, td')) {
+        Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
+      }
+      const showDetails = () => { heading.textContent = 'Details'; win.location.hash = hash; };
+      const showOverview = () => { heading.textContent = 'Overview'; win.location.hash = ''; };
+      const replay = vi.fn((event: Event) => { event.preventDefault(); showDetails(); });
+      details.setAttribute('href', hash || '#details');
+      details.addEventListener('click', replay);
+      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      const findTarget = () => {
+        target.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 25 }));
+        return postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
+      };
+      observeClick(doc.querySelector('#jump')!);
+      win.location.hash = '#section';
+      const jump = findTarget().position as PreviewCommentPosition;
+      expect(jump.interactionSteps?.[0]?.trigger).toBeUndefined();
+      observeClick(doc.body);
+      showOverview();
+      showDetails();
+      const picked = findTarget();
+      const position = picked.position as PreviewCommentPosition;
+      expect(position.collectionAnchor).toBeDefined();
+      const savedView = position.interactionSteps![0]!;
+      expect(savedView.trigger).toBeUndefined();
+      const legacy = { ...picked, id: 'legacy-table', interactionSteps: position.interactionSteps };
+      showOverview();
+      fromHost({ type: 'od:comment-watch-anchors', comments: [legacy] });
+      fromHost({ ...legacy, type: 'od:comment-focus', requestId: 'before-observation' });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ anchorUnavailable: true });
+      expect(replay).not.toHaveBeenCalled();
+
+      observeClick(details, showDetails);
+      const entry = { ...savedView, trigger: '#details', triggerLabel: 'Details', ...(hash ? { routeHash: hash } : {}) };
+      const recovered = { ...position, interactionSteps: [entry] };
+      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-targets')
+        .flatMap(message => (message.observedRecoveries ?? []) as object[]))
+        .toContainEqual({ commentId: legacy.id, position: recovered }), { timeout: 500 });
+      const updated = mergeObservedCommentRecovery(position, recovered);
+      expect(updated.interactionSteps).toEqual([entry]);
+      expect(mergeSavedCommentRecovery(position, JSON.parse(JSON.stringify(updated))).interactionSteps).toEqual([entry]);
+      showOverview();
+      fromHost({ ...legacy, type: 'od:comment-focus', requestId: 'after-observation',
+        position: updated, interactionSteps: updated.interactionSteps });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2))[1])
+        .toMatchObject({ requestId: 'after-observation', text: 'Document center', anchorUnavailable: false });
+      expect(replay).toHaveBeenCalledTimes(1);
+    } finally {
+      await new Promise<void>(resolve => win.requestAnimationFrame(() => setImmediate(resolve)));
+      win.close();
+    }
+  });
+
   it('saves the default route after observing a button navigate back to it', async () => {
     const { win, parentPostMessage, observeClick } = setupBridgeDom(
       '<nav><button type="button" id="home">Home</button></nav>'

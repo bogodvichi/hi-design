@@ -5,6 +5,7 @@ export const PREVIEW_COMMENT_RECORDER = `function(selectorFor, prepareDialogClos
   var observedRoutes = new Map();
   var replayedRoute = null;
   var activeRouteHref = null;
+  var lastObservedClick = null;
   var initialRoute = null;
   var initialRouteObserver = null;
   var confirmedRoutePages = new Map();
@@ -107,6 +108,7 @@ export const PREVIEW_COMMENT_RECORDER = `function(selectorFor, prepareDialogClos
   }
   function viewState(){
     var main = document.querySelector(mainSelector);
+    if (main?.closest('[aria-busy="true"], [inert]')) return null;
     var heading = Array.from(main?.querySelectorAll('h1, [role="heading"][aria-level="1"]') || []).find(rendered);
     var viewKey = abilityKey(main) || (heading && key(normalize(heading.textContent)));
     return viewKey && { main:main, key:viewKey, route:window.location.hash };
@@ -213,7 +215,7 @@ export const PREVIEW_COMMENT_RECORDER = `function(selectorFor, prepareDialogClos
     initialRouteObserver = null;
   }
   function observeInitialRoute(witness){
-    if (!initialRouteObserver) return;
+    if (!initialRouteObserver || !window.document?.documentElement) return;
     var state = routeState();
     if (!state.link || !state.pageKey || (!routeSurfaceReady(state) && !state.main?.contains(witness))) return;
     initialRoute = makeRouteStep(state, uniqueSelector(state.link), label(state.link));
@@ -573,6 +575,10 @@ export const PREVIEW_COMMENT_RECORDER = `function(selectorFor, prepareDialogClos
   function observe(event){
     if (!event.isTrusted || !document.body) return;
     var action = event.type;
+    if (action === 'click') {
+      if (event === lastObservedClick) return;
+      lastObservedClick = event;
+    }
     var passive = passiveAction(action);
     if (!passive && action !== 'click' && action !== 'focus') return;
     if (action === 'keydown' && (event.repeat || event.isComposing)) return;
@@ -727,11 +733,14 @@ export const PREVIEW_COMMENT_RECORDER = `function(selectorFor, prepareDialogClos
         && viewChanged && beforeView && afterView && beforeView.key !== afterView.key) {
         var selector = uniqueSelector(afterView.main);
         var route = afterView.route;
-        var hasRoute = !ability && route.length <= 1024 && (route.startsWith('#/') || (!route && beforeView.route.startsWith('#/')));
+        // The click and the changed view establish navigation. A fragment, if
+        // changed, is additional evidence to verify after replaying the click.
+        var hasRoute = !ability && route !== beforeView.route && route.length <= 1024 && !/\\s/.test(route);
         var viewId = [activeRouteHref, afterView.key].join(' ');
         if (selector && (viewSteps.has(viewId) || viewSteps.size < 32)) {
           viewSteps.set(viewId, { kind:'view', selector:selector, trigger:trigger, triggerLabel:triggerLabel,
             contentKey:afterView.key, routeHash:hasRoute ? route : undefined });
+          publishObservedLayer?.();
         }
         layers.clear();
         stop();

@@ -268,7 +268,7 @@ describe('preview comment persistence', () => {
     if (!saved) throw new Error('comment upsert failed');
     const viewOnly = {
       ...position,
-      interactionSteps: [{ ...position.interactionSteps[0]!, trigger: '#stock', triggerLabel: 'Stock' }],
+      interactionSteps: [{ ...position.interactionSteps[0]!, trigger: '#stock', triggerLabel: 'Stock', routeHash: '#stock' }],
     };
     updatePreviewCommentAnchor(db, 'project-1', 'conversation-1', saved.id, {
       anchorState: 'anchored',
@@ -280,6 +280,7 @@ describe('preview comment persistence', () => {
       anchorState: 'anchored', lastGoodPosition: viewOnly,
     });
     expect(result?.position).toEqual(position);
+    expect(result?.lastGoodPosition?.interactionSteps).toEqual(viewOnly.interactionSteps);
     expect(result?.lastGoodPosition?.collectionAnchor?.pager).toEqual({ selector: '#pager', page: 2 });
   });
 

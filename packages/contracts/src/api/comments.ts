@@ -84,7 +84,8 @@ export function normalizePreviewCommentInteractionSteps(input: unknown): Preview
     if (nestedContentKey !== undefined && (kind !== 'popover' || !triggerAction || !contentKey
       || typeof nestedContentKey !== 'string' || !/^[0-9a-z]{1,7}$/.test(nestedContentKey))) return undefined;
     if (routeHash !== undefined && (kind !== 'view' || typeof routeHash !== 'string' || routeHash.length > 1024
-      || (routeHash !== '' && !routeHash.startsWith('#/')) || /\s/.test(routeHash))) return undefined;
+      || (routeHash !== '' && !routeHash.startsWith('#/')
+        && !(routeHash.startsWith('#') && contentKey && trigger && triggerLabel)) || /\s/.test(routeHash))) return undefined;
     if (routePageKey !== undefined && (kind !== 'view' || contentKey || !routeHash || Boolean(trigger) !== Boolean(triggerLabel)
       || typeof routePageKey !== 'string' || !/^[0-9a-z]{1,7}$/.test(routePageKey))) return undefined;
     if (dismiss !== undefined && (kind !== 'dialog' || !dismiss
@@ -557,11 +558,12 @@ function mergeCommentRecovery(
   if (observed?.kind !== 'view' || !observed.trigger || !observed.triggerLabel || !observed.contentKey
     || !previousSteps.every((step, index) => index === viewIndex || sameReplayStep(step, steps[index]))) return position;
   if (saved ? saved.kind !== 'view' || saved.trigger || observed.selector !== saved.selector
-    || observed.contentKey !== saved.contentKey || (observed.routeHash !== undefined && observed.routeHash !== saved.routeHash)
+    || observed.contentKey !== saved.contentKey || (saved.routeHash !== undefined && observed.routeHash !== saved.routeHash)
     : !observed.triggerLabel.startsWith('ability:')) return position;
 
   const updated = previousSteps.slice();
-  updated[viewIndex] = saved ? { ...saved, trigger: observed.trigger, triggerLabel: observed.triggerLabel } : observed;
+  updated[viewIndex] = saved ? { ...saved, trigger: observed.trigger, triggerLabel: observed.triggerLabel,
+    ...(observed.routeHash === undefined ? {} : { routeHash: observed.routeHash }) } : observed;
   return {
     ...position,
     interactionSteps: updated,
