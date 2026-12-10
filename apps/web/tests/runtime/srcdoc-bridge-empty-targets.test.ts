@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { describe, expect, it, vi } from 'vitest';
+import { assert, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
   mergeObservedCommentRecovery, mergeSavedCommentRecovery, normalizePreviewCommentInteractionSteps,
@@ -1424,7 +1424,10 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       expect(focused).toMatchObject(conflict
         ? { requestId: 'legacy-view-cold', hidden: true, anchorUnavailable: true }
         : { requestId: 'legacy-view-cold', text: 'Dashboard' });
-      if (!conflict) expect(doc.querySelector(focused.selector as string)).toBe(heading);
+      if (!conflict) {
+        assert(typeof focused?.selector === 'string', 'Expected the focus result to include a selector');
+        expect(doc.querySelector(focused.selector)).toBe(heading);
+      }
     } finally {
       await new Promise<void>((resolve) => win.requestAnimationFrame(() => setImmediate(resolve)));
       win.close();
