@@ -47,6 +47,23 @@ it('returns the structured browser failure and a nonzero exit code in JSON mode'
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('continues a client-started build by its ID', async () => {
+  const context = ['--task', 'task', '--conversation', 'conversation'];
+  const resolveBase = async () => 'http://127.0.0.1:1234';
+  const request = vi.fn(async () => new Response(JSON.stringify({ status: { preview: { state: 'stopped' } } })));
+  vi.stubGlobal('fetch', request);
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const begin = ['begin-build', '--file', 'review.html', '--source-file', 'index.html', ...context];
+  await expect(runDeveloperToolsCli(['prompt-build', ...context], resolveBase)).rejects.toThrow('Click "Compile artifact"');
+  await expect(runDeveloperToolsCli(begin, resolveBase)).rejects.toThrow('requires the --build-id');
+  expect(request).not.toHaveBeenCalled();
+  await runDeveloperToolsCli([...begin, '--build-id', 'build'], resolveBase);
+  expect(request).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+    body: JSON.stringify({ action: 'begin-build', file: 'review.html', sourceFile: 'index.html', buildId: 'build' }),
+  }));
+});
+
 it('associates Skill registrations with the current physical Run and exact runtime workspace', async () => {
   vi.stubEnv('OD_DEVTOOLS_CONTEXT', JSON.stringify({ task: 'task', conversation: 'conversation', runId: 'run', workspace: 'space', member: 'member', workspaceType: 'team' }));
   vi.stubEnv('OD_TOOL_TOKEN', 'odtt_test');

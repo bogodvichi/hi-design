@@ -17,7 +17,7 @@ import path from 'node:path';
 import { closeDatabase, insertProject, insertConversation, openDatabase, upsertMessage, listMessages } from '../../src/db.js';
 import type { DeveloperToolsResponse } from '@open-design/contracts';
 
-it('registers and reuses a Skill-produced HTML on the originating Run and invalidates changed files', async () => {
+it('registers a user-started build on the originating Run and invalidates changed files', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'development-route-'));
   const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
   insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
@@ -35,13 +35,28 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
   const server = createServer(app); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
   const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
-  const post = (body: unknown) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const origin = new URL(url).origin;
+  const post = (body: unknown, browserOrigin?: string) => fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(browserOrigin ? { Origin: browserOrigin } : {}) },
+    body: JSON.stringify(body),
+  });
   const read = (response: Response) => response.json() as Promise<DeveloperToolsResponse>;
+  const requestBuild = () => post({ action: 'prompt-build' }, origin).then(read);
   try {
     expect((await fetch(url).then(read)).status.capabilities).toEqual({ preview: false, build: false, checkoutPending: false });
     await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>');
     await writeFile(path.join(root, 'review.html'), '<button onclick="this.textContent=1">0</button>');
-    const begin = await post({ action: 'begin-build', file: 'review.html', sourceFile: 'source.html', runId: 'run' });
+    expect((await post({ action: 'prompt-build' })).status).toBe(403);
+    expect((await post({ action: 'prompt-build' }, 'null')).status).toBe(403);
+    expect((await post({ action: 'prompt-build', runId: 'run' }, origin)).status).toBe(403);
+    expect((await post({ action: 'begin-build', file: 'review.html', sourceFile: 'source.html', runId: 'run' })).status).toBe(403);
+    expect((await fetch(url).then(read)).status.build).toBeNull();
+    const pending = await requestBuild();
+    expect(pending.status.build?.status).toBe('building');
+    const buildInput = { action: 'begin-build', file: 'review.html', sourceFile: 'source.html', runId: 'run' };
+    expect((await post({ ...buildInput, buildId: 'different-build' })).status).toBe(400);
+    const begin = await post({ ...buildInput, buildId: pending.status.build!.id });
     expect(begin.ok).toBe(true);
     const { status } = await read(begin);
     const recipe = { cwd: '.', buildCommand: 'pnpm export:html', verifyCommand: 'pnpm test:offline', configFiles: [] };
@@ -52,7 +67,7 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
     const reused = await fetch(`${url}?runId=reuse`).then(read);
     expect(reused.status.build?.status).toBe('ready');
     expect((await fetch(url).then(read)).status.capabilities?.build).toBe(true);
-    const prompt = await post({ action: 'prompt-build' }).then(read);
+    const prompt = await requestBuild();
     expect(prompt.status.build?.status).toBe('building');
     expect(prompt.status.build?.id).not.toBe(status.build!.id);
     expect(prompt.prompt).toContain('重新编译');
@@ -64,13 +79,14 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
     await writeFile(path.join(root, 'source.html'), 'changed');
     expect((await fetch(`${url}?runId=run`).then(read)).status.build?.status).toBe('stale');
     expect((await post({ action: 'use-build', runId: 'reuse' })).status).toBe(400);
-    const rebuild = await post({ action: 'prompt-build' }).then(read);
+    const rebuild = await requestBuild();
+    expect(rebuild.status.build?.id).toBe(prompt.status.build?.id);
     expect(rebuild.prompt).toContain(recipe.buildCommand);
     expect(rebuild.prompt).toContain(`begin-build --build-id ${rebuild.status.build!.id} --file 'review.html' --source-file 'source.html'`);
     expect(rebuild.prompt).not.toContain('依赖清单已变化');
     await post({ action: 'build-failed', buildId: rebuild.status.build!.id, error: 'export script missing' });
     await writeFile(path.join(root, 'package.json'), '{}');
-    const repair = await post({ action: 'prompt-build' }).then(read);
+    const repair = await requestBuild();
     expect(repair.prompt).toContain('export script missing');
     expect(repair.prompt).toContain('依赖清单已变化');
     expect(repair.prompt).toContain(recipe.verifyCommand);
@@ -98,15 +114,23 @@ it('reports a completed build so an already shared project republishes its artif
   const server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
-  const post = (body: unknown) => fetch(
-    `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+  const origin = `http://127.0.0.1:${address.port}`;
+  const post = (body: unknown, browserOrigin?: string) => fetch(
+    `${origin}/api/projects/task/conversations/conversation/developer-tools`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(browserOrigin ? { Origin: browserOrigin } : {}) },
+      body: JSON.stringify(body),
+    },
   );
   const read = (response: Response) => response.json() as Promise<DeveloperToolsResponse>;
   try {
     await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>');
     await writeFile(path.join(root, 'review.html'), '<button onclick="this.textContent=1">0</button>');
-    const { status } = await read(await post({ action: 'begin-build', file: 'review.html', sourceFile: 'source.html' }));
+    const pending = await read(await post({ action: 'prompt-build' }, origin));
+    const { status } = await read(await post({
+      action: 'begin-build', buildId: pending.status.build!.id, file: 'review.html', sourceFile: 'source.html',
+    }));
     expect(onBuildCompleted).not.toHaveBeenCalled();
     const complete = await post({ action: 'build-complete', buildId: status.build!.id, file: 'review.html', sourceFile: 'source.html' });
     expect(complete.ok, await complete.text()).toBe(true);
@@ -207,13 +231,14 @@ it('authorizes a run-scoped tool token against the current workspace binding ins
   const server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test port');
-  const post = (token: string | null, body: unknown) => fetch(
+  const post = (token: string | null, body: unknown, origin?: string) => fetch(
     `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`,
     {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(origin ? { Origin: origin } : {}),
         'x-od-workspace-id': 'stale-space', 'x-od-workspace-member-id': 'stale-member', 'x-od-workspace-type': 'team',
       },
       body: JSON.stringify(body),
@@ -221,7 +246,7 @@ it('authorizes a run-scoped tool token against the current workspace binding ins
   );
   try {
     const grant = registry.mint({ runId: 'run', projectId: 'task' });
-    const response = await post(grant.token, { action: 'prompt-build', runId: 'run' });
+    const response = await post(grant.token, { action: 'prompt-preview', runId: 'run' });
     const text = await response.text();
     expect(response.status, text).toBe(200);
     const { prompt } = JSON.parse(text) as { prompt: string };
@@ -233,12 +258,17 @@ it('authorizes a run-scoped tool token against the current workspace binding ins
     expect(authorizeProjectRequest).not.toHaveBeenCalled();
 
     const foreignProject = registry.mint({ runId: 'foreign-run', projectId: 'other' });
-    expect((await post(foreignProject.token, { action: 'prompt-build', runId: 'foreign-run' })).status).toBe(403);
+    expect((await post(foreignProject.token, { action: 'prompt-preview', runId: 'foreign-run' })).status).toBe(403);
     const foreignConversation = registry.mint({ runId: 'other-conversation', projectId: 'task' });
-    expect((await post(foreignConversation.token, { action: 'prompt-build', runId: 'other-conversation' })).status).toBe(403);
+    expect((await post(foreignConversation.token, { action: 'prompt-preview', runId: 'other-conversation' })).status).toBe(403);
     expect(authorizeProjectToolRequest).toHaveBeenCalledOnce();
 
-    expect((await post(null, { action: 'prompt-build' })).status).toBe(403);
+    const denied = await post(grant.token, { action: 'prompt-build' }, `http://127.0.0.1:${address.port}`);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: { message: expect.stringContaining('Click "Compile artifact"') } });
+    expect((await service.status('conversation', root)).build).toBeNull();
+
+    expect((await post(null, { action: 'prompt-preview' })).status).toBe(403);
     expect(authorizeProjectRequest).toHaveBeenCalledOnce();
     expect(authorizeProjectRequest).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'task', { mode: 'write', capability: 'writeFiles' });
 

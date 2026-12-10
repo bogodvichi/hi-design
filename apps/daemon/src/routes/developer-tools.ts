@@ -19,6 +19,8 @@ import { registerPagePilotPreparationRoute } from './project/page-pilot-prepare.
 import { parseTaskBrowserCommand, type TaskBrowserService } from '../browser/task-browser.js';
 import { TaskBrowserError } from '../browser/task-browser-error.js';
 
+const manualBuildRequired = 'Click "Compile artifact" in the client to start a build.';
+
 export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'auth' | 'isApiTokenAuthorization'> {
   developerTools: DeveloperToolsService;
   gitRuntimeSync?: GitRuntimeSync;
@@ -39,6 +41,8 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
   registerPagePilotPreparationRoute(app, ctx);
   const route = '/api/projects/:id/conversations/:conversationId/developer-tools';
   for (const method of ['get', 'post'] as const) app[method](route, async (req, res) => {
+    const body = method === 'post' ? req.body as DeveloperToolsAction | undefined : undefined;
+    const action = body?.action;
     const project = ctx.projectStore.getProject(ctx.db, req.params.id);
     if (!project) return ctx.http.sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'Task not found');
     // A run-scoped tool token is authoritative over workspace headers, which are
@@ -61,7 +65,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       }
       const requestedRunId = method === 'get'
         ? (typeof req.query.runId === 'string' ? req.query.runId : undefined)
-        : (req.body as DeveloperToolsAction | undefined)?.runId;
+        : body?.runId;
       if (ctx.auth.requestRunOverride(requestedRunId, toolGrant.runId)) {
         return ctx.http.sendApiError(res, 403, 'FORBIDDEN', 'runId is derived from the tool token');
       }
@@ -74,9 +78,19 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     if (!conversation || conversation.projectId !== project.id) {
       return ctx.http.sendApiError(res, 404, 'CONVERSATION_NOT_FOUND', 'Conversation not found in this task');
     }
+    if (body?.action === 'prompt-build') {
+      // Browser origins are checked by the daemon's API middleware. Agent
+      // runs can continue a build via its ID, but cannot issue the UI action.
+      const origin = req.get('origin');
+      if (toolGrant || body.runId !== undefined || !origin || origin === 'null') {
+        return ctx.http.sendApiError(res, 403, 'FORBIDDEN', manualBuildRequired);
+      }
+    }
+    if (body?.action === 'begin-build' && (typeof body.buildId !== 'string' || !body.buildId.trim())) {
+      return ctx.http.sendApiError(res, 403, 'FORBIDDEN', manualBuildRequired);
+    }
     const root = ctx.projectFiles.resolveProjectDir(ctx.paths.PROJECTS_DIR, project.id, project.metadata);
     const key = conversation.id;
-    const action = method === 'post' ? (req.body as DeveloperToolsAction | undefined)?.action : undefined;
     const preparesRuntimeCheckout = action === 'prompt-preview' || action === 'prompt-build';
     const reusesRuntimeCheckout = action === 'begin-build' || action === 'start';
     const gitContext = developerToolsGitContext({
@@ -133,7 +147,6 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         }
         return res.json({ status });
       }
-      const body = req.body as DeveloperToolsAction | undefined;
       if (body?.action === 'browser') {
         if (!toolGrant) return ctx.http.sendApiError(res, 403, 'FORBIDDEN', 'Task browser access requires an active Run token');
         const command = parseTaskBrowserCommand(body.command);
@@ -195,8 +208,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         }
         case 'begin-build':
           if (typeof body.file !== 'string' || typeof body.sourceFile !== 'string') throw new Error('file and sourceFile are required');
-          return await finish(await ctx.developerTools.beginBuild(key, root, { file: body.file, sourceFile: body.sourceFile,
-            ...(typeof body.buildId === 'string' ? { buildId: body.buildId } : {}) }, runtimeRoot ?? undefined), 'build');
+          return await finish(await ctx.developerTools.beginBuild(key, root, {
+            file: body.file, sourceFile: body.sourceFile, buildId: body.buildId,
+          }, runtimeRoot ?? undefined), 'build');
         case 'use-build': {
           const status = await ctx.developerTools.status(key, root);
           if (status.build?.status !== 'ready') throw new Error('No matching ready compiled artifact; verify or compile it first');

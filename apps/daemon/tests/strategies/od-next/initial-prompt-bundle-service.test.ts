@@ -155,7 +155,8 @@ describe('OD Next initial prompt bundle service', () => {
 
     expect(prepared.text).not.toContain('Pinned Git workspace (hidden project rule):');
     expect(prepared.text).toContain('prompt-preview');
-    expect(prepared.text).toContain('prompt-build');
+    expect(prepared.text).toContain('only when the user clicks "Compile artifact" or "Recompile"');
+    expect(prepared.text).not.toContain('prompt-build');
     expect(prepared.text).not.toContain('begin-build');
     expect(prepared.text).toContain('Your current working directory is the task repository root for project "project-1".');
     expect(prepared.text).not.toContain(JSON.stringify(

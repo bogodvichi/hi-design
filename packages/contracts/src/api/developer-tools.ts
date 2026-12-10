@@ -107,7 +107,7 @@ export interface DeveloperToolsStatus {
 
 export type DeveloperToolsAction = (
   | { action: 'prompt-preview' | 'prompt-build' }
-  | { action: 'begin-build'; file: string; sourceFile: string; buildId?: string }
+  | { action: 'begin-build'; file: string; sourceFile: string; buildId: string }
   | { action: 'use-build' }
   | { action: 'attach-preview'; url: string }
   | { action: 'browser'; command: TaskBrowserCommand }

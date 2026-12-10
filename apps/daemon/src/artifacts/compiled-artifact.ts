@@ -221,6 +221,7 @@ export async function inspectCompiledArtifactInventory(root: string): Promise<Co
       const full = path.join(dir, item.name);
       if (item.isSymbolicLink()) continue;
       if (item.isDirectory()) {
+        if (item.name === '.file-versions') continue;
         if (ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name)) await collectOutput(full, name, depth + 1);
         else if (!isIgnoredProjectDirName(item.name)) await walk(full, name, depth + 1);
         continue;
@@ -319,6 +320,7 @@ export async function beginCompiledArtifact(
   const captured = input ? await sourceDigest(root, input.file.replaceAll('\\', '/')) : null;
   return mutate(root, receipt => {
     const prior = receipt.builds[conversationId];
+    if (!input && prior?.status === 'building') return prior;
     if (input?.buildId && (prior?.id !== input.buildId || prior.status !== 'building')) throw new Error('Build attempt is no longer current');
     const build: CompiledArtifactBuild = { id: input?.buildId ?? randomUUID(), status: 'building', sourceFile: input?.sourceFile ?? prior?.sourceFile ?? 'index.html',
       outputFile: input?.file ?? prior?.outputFile ?? 'preview-dist/index.html', sourceDigest: captured, outputDigest: null,

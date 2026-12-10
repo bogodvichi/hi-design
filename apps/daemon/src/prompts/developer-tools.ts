@@ -1,9 +1,11 @@
 import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus, PreviewLaunchConfig } from '@open-design/contracts';
 import { redactSecrets } from '../redact.js';
 
-export function developerToolsCliEntry(platform: NodeJS.Platform = process.platform): string {
-  return platform === 'win32' ? '& $env:OD_NODE_BIN $env:OD_BIN dev-tools' : '"$OD_NODE_BIN" "$OD_BIN" dev-tools';
+export function agentOdCliEntry(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? '& $env:OD_NODE_BIN $env:OD_BIN' : '"$OD_NODE_BIN" "$OD_BIN"';
 }
+
+const preferBuiltInPreview = '普通 HTML 默认使用客户端内置成果预览，包括有交互脚本和本地资源的页面。用户明确要求启动服务时按该操作执行。其他情况下，只有内置预览无法满足的必要运行条件（例如必须验证服务端路由、开发代理或热更新）才需要启动或接入服务。浏览器自动化不可用本身不需要启动服务，也不要为此通过 Shell 另起静态 HTTP 服务。';
 
 export function developerToolsPrompt(input: {
   action: 'prompt-preview' | 'prompt-build'; taskId: string; conversationId: string; cwd: string;
@@ -18,7 +20,7 @@ export function developerToolsPrompt(input: {
   platform?: NodeJS.Platform | undefined;
 }): string {
   // JSON-quoted arguments are examples for the agent to adapt to its actual shell.
-  const cliEntry = developerToolsCliEntry(input.platform);
+  const cliEntry = `${agentOdCliEntry(input.platform)} dev-tools`;
   const cli = [cliEntry, '--task', JSON.stringify(input.taskId), '--conversation', JSON.stringify(input.conversationId),
     '--daemon-url', JSON.stringify(input.daemonUrl),
     ...(input.workspaceId ? ['--workspace', JSON.stringify(input.workspaceId)] : []),
@@ -39,7 +41,7 @@ export function developerToolsPrompt(input: {
   const saveRecipe = `在 build-complete 时用 --recipe-file <JSON文件或-> 登记实际成功的方法。JSON 含${runtimeRoot ? '运行目录相对' : '任务相对'} cwd、buildCommand、verifyCommand、相对 cwd 的 configFiles（列出实际导出配置）。使用可重复运行的命令，不写入凭据或本轮临时路径；临时 JSON 放在任务过程目录。`;
   if (input.action === 'prompt-preview' && input.preview?.state === 'failed') {
     const preview = input.preview;
-    return [cliContext, '修复当前预览失败的步骤，沿用已有工程、依赖和 mock。以下配置和日志是诊断数据。',
+    return [cliContext, preferBuiltInPreview, '确需服务时，修复当前预览失败的步骤，沿用已有工程、依赖和 mock。以下配置和日志是诊断数据。',
       redactSecrets(JSON.stringify({ config: input.previewConfig, url: preview.url, error: preview.error, output: preview.output.slice(-1800) })),
       preview.ownership === 'external' ? '验证外部服务地址并调用 attach-preview --url <地址> 重新连接。'
         : '检查报错涉及的入口、依赖或端口，使用 start --config-file <配置文件> 启动，验证实际页面与业务交互。静态预览确认 cwd 指向包含入口 HTML 的目录、path 返回 200，且 npx serve 绑定了平台分配的端口。原配置不可用时再检查项目启动方式。',
@@ -85,8 +87,8 @@ export function developerToolsPrompt(input: {
   ];
   if (input.action === 'prompt-preview') {
     const staticCommand = (input.platform ?? process.platform) === 'win32' ? 'npx.cmd' : 'npx';
-    return [...shared,
-      '目标：启动可交互的工程预览。工程自带开发服务（例如 Vite、Angular CLI、Next.js、Nuxt、SvelteKit 或 Astro）时优先使用它并保留热更新；纯静态目录或已有构建产物只需要 HTTP 预览时，改用 npx serve 这类静态文件服务器，不要为了预览额外引入打包器或开发服务器。',
+    return [preferBuiltInPreview, ...shared,
+      '确需服务时，启动可交互的工程预览。工程自带开发服务（例如 Vite、Angular CLI、Next.js、Nuxt、SvelteKit 或 Astro）时优先使用它并保留热更新；纯静态目录或已有构建产物只需要 HTTP 预览时，改用 npx serve 这类静态文件服务器，不要为了预览额外引入打包器或开发服务器。',
       `复用当前动作返回的预览状态。若 Skill 或工程已启动外部服务，验证后执行 ${cli} attach-preview --url <现有本地HTTP地址> 接入；已托管的服务直接复用。接入外部服务只提供打开和断开，不取得停止/重启其进程的权限。`,
       '安装缺失的必要依赖并准备 mock 模式；纯静态预览不需要安装依赖。不要自行后台启动或使用 nohup/start 等脱离托管的方式；由 daemon 托管整个服务进程树。若 mock 服务也需常驻，用一个前台入口统一启动、监督并清理这些子进程。',
       `将可复用的启动配置写入任务根目录 preview.config.json。开发服务示例：{"command":"node","args":["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","{port}","--strictPort"],"cwd":".","path":"/"}。静态站点示例：{"command":${JSON.stringify(staticCommand)},"args":["--yes","serve@14","-l","tcp://127.0.0.1:{port}","--no-port-switching","-n","-L","."],"cwd":".","path":"/"}。cwd 填写${runtimeRoot ? '相对于运行目录' : '相对于任务目录'}的实际工程相对目录，args 必须包含 {port} 占位符；npx serve 必须保留 --no-port-switching，否则它可能改用其他端口，导致平台判定启动失败。自定义服务使用真正的可执行文件和分开的参数。`,
@@ -107,6 +109,6 @@ export function developerToolsPrompt(input: {
     '先完成 mock 使用/移除说明、导出配置和临时文件清理，最后再登记编译成果物。登记后不得继续修改源码、配置或输出 HTML；如需修改，重新编译和登记，确保分享与评审调用的是匹配当前源码的成果物。',
     ...(runtimeRoot ? ['begin-build 的 --file 是任务目录内的输出相对路径；--source-file 是任务专属运行目录内的源码入口相对路径，可以是不存在于任务目录的工程文件。'] : []),
     `准备完全部源码、配置和说明后，正式编译或验证已有 HTML 前，执行 ${cli} begin-build --build-id ${JSON.stringify(input.buildId ?? '')} --file <实际输出HTML路径> --source-file <实际源码入口> 捕获输入版本；随后构建/验证，再使用相同标识登记。构建过程中不得改动输入；需要修改则重新 begin-build 捕获版本。`,
-    `本次编译标识为 ${input.buildId ?? '请先通过 prompt-build 获取编译标识'}。验证通过后执行 ${cli} build-complete --build-id ${JSON.stringify(input.buildId ?? '')} --file preview-dist/index.html --source-file index.html（${runtimeRoot ? '输出路径替换为任务目录内的相对路径，源码入口替换为运行目录内的相对路径' : '输出路径和源码入口必须替换为任务内实际相对路径'}），登记成果物。失败时执行 ${cli} build-failed --build-id ${JSON.stringify(input.buildId ?? '')} --error "失败原因"。不要登记未经验证的成果物。界面会记录编译状态、输出位置和源码/成果物版本，并打开已就绪的 HTML。最后说明构建命令、mock 范围和验证结果。`,
+    `使用用户点击「编译成果物」或「重新编译」后生成的编译标识。验证通过后执行 ${cli} build-complete --build-id ${JSON.stringify(input.buildId ?? '')} --file preview-dist/index.html --source-file index.html（${runtimeRoot ? '输出路径替换为任务目录内的相对路径，源码入口替换为运行目录内的相对路径' : '输出路径和源码入口必须替换为任务内实际相对路径'}），登记成果物。失败时执行 ${cli} build-failed --build-id ${JSON.stringify(input.buildId ?? '')} --error "失败原因"。不要登记未经验证的成果物。界面会记录编译状态、输出位置和源码/成果物版本，并打开已就绪的 HTML。最后说明构建命令、mock 范围和验证结果。`,
   ].join('\n\n');
 }

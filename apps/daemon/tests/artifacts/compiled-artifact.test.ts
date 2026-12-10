@@ -136,6 +136,11 @@ it('derives compiled status from whitelisted output directories and source fresh
     await utimes(path.join(root, 'index.html'), new Date(past), new Date(past));
     await utimes(path.join(root, 'main.ts'), new Date(past), new Date(past));
     await utimes(output, new Date(built), new Date(built));
+    const versions = path.join(root, '.file-versions');
+    await mkdir(versions);
+    const snapshot = path.join(versions, 'manifest.json');
+    await writeFile(snapshot, '{}');
+    await utimes(snapshot, new Date(edited), new Date(edited));
     expect(await resolveCompiledArtifactStatus(root, 'conversation'))
       .toMatchObject({ status: 'ready', outputFile: 'preview-dist/index.html', completedAt: built });
     await utimes(path.join(root, 'main.ts'), new Date(edited), new Date(edited));

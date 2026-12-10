@@ -1105,7 +1105,7 @@ function printRootHelp() {
       Start the local daemon and open the web UI.
 
   od project-overview <list|sources|save|preview|review|review-update|share <create|get|revoke>> --workspace <id> [--json]
-  od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|attach-preview|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]
+  od dev-tools <status|prompt-preview|start|stop|restart|attach-preview|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]
   od dev-tools run-logged [--json] -- <executable> [args...]
   od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
       Manage project materials and copy references into an existing or new conversation.

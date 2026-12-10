@@ -300,6 +300,9 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
     expect(prompt).toContain('--conversation "conversation"');
     expect(prompt).toContain('--workspace "workspace"');
   }
+  expect(preview).toContain('普通 HTML 默认使用客户端内置成果预览');
+  expect(preview).toContain('只有内置预览无法满足的必要运行条件');
+  expect(preview).toContain('浏览器自动化不可用本身不需要启动服务');
   expect(preview).toContain('{port}');
   expect(preview).toContain('start --config-file');
   expect(preview).toContain('用返回的状态和 URL 验证页面');
@@ -324,10 +327,15 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(build).toContain('build-complete --build-id');
 });
 
-it('loads managed preview and build instructions only for the requested action', () => {
+it('prefers built-in HTML preview and reserves managed services for unmet runtime needs', () => {
   const hint = renderDevelopmentContract({ taskId: 'task', conversationId: 'conv', daemonUrl: 'http://127.0.0.1:1234' });
+  expect(hint).toContain("Use the client's built-in artifact preview by default for generated or edited HTML");
+  expect(hint).toContain('files preview "task" "<task-relative.html>" --daemon-url "http://127.0.0.1:1234" --json');
+  expect(hint).toContain('Browser automation being unavailable is not a reason to start a server');
+  expect(hint).toContain('only when the built-in preview cannot provide a required runtime capability');
   expect(hint).toContain('prompt-preview');
-  expect(hint).toContain('prompt-build');
+  expect(hint).toContain('only when the user clicks "Compile artifact" or "Recompile"');
+  expect(hint).not.toContain('prompt-build');
   expect(hint).toContain('--task "task" --conversation "conv"');
   expect(hint).toContain('use them directly');
   expect(hint).toContain('inspect that browser observation for rendering failures');
