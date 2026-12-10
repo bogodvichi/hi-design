@@ -1,9 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import {
   developerToolsApiPath, TASK_FILE_DELETE_REQUEST_API_PATH, TASK_SCRATCH_API_PATH, taskFileApprovalsApiPath,
   type AgentToolApiResponse, type DeveloperToolsAction, type DeveloperToolsResponse,
   type TaskFileDeleteApprovalsResponse, type TaskFileDeleteResult, type TaskScratchResponse,
+  type TaskBrowserErrorCode, type TaskBrowserResponse,
 } from '@open-design/contracts';
 import { installProjectPnpmDependencies } from './developer-pnpm.js';
 import { requestTaskCommandLogScope, runTaskCommandWithLogs } from './task-command-logs.js';
@@ -21,11 +22,12 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
     url: { type: 'string' }, 'run-id': { type: 'string' }, 'instance-id': { type: 'string' },
     pnpm: { type: 'string' }, 'check-only': { type: 'boolean' },
     'scratch-id': { type: 'string' }, 'approval-id': { type: 'string' }, decision: { type: 'string' },
+    'screenshot-file': { type: 'string' },
     json: { type: 'boolean' }, help: { type: 'boolean' },
   } });
   const [action = 'status'] = positionals;
   if (values.help) {
-    console.log('od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|attach-preview|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]\n'
+    console.log('od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|attach-preview|browser|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]\n'
       + 'install-pnpm [--pnpm <executable-or-script>] [--check-only] [--json]   Validate project npm registries and install from the current package directory\n'
       + 'run-logged [--json] -- <executable> [args...]   Run inside the current task and retain stdout/stderr in the active Run\n'
       + 'scratch-allocate [--json] | scratch-release --scratch-id <id> [--json]   Manage temporary files for the active Run\n'
@@ -35,6 +37,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
       + 'build-complete --build-id <id> --file <path> [--source-file <entry>] [--recipe-file <path|->]   Register verified HTML and reusable {cwd,buildCommand,verifyCommand,configFiles?}\n'
       + 'build-failed --build-id <id> --error <reason>   Record a failed compilation\n'
       + 'attach-preview --url <local-http-url>   Connect an existing service without taking process ownership\n'
+      + 'browser --config-file <path|-> [--screenshot-file <new-png-path>]   Send a JSON operation to the current Run\'s task browser\n'
       + 'begin-build --file <output.html> --source-file <entry>   Capture inputs before compiling/verifying\n'
       + 'use-build   Reuse the verified current build for this Run\n'
       + 'Optional: --workspace <id> --workspace-member <id> --workspace-type <personal|team> --daemon-url <url> --run-id <id> --instance-id <id>');
@@ -135,6 +138,9 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
   } else if (action === 'attach-preview') {
     if (!values.url) throw new Error('attach-preview requires --url');
     body = { action, url: values.url };
+  } else if (action === 'browser') {
+    if (!values['config-file'] || !process.env.OD_TOOL_TOKEN) throw new Error('Browser operations require --config-file and an active task Run');
+    body = { action, command: readJsonArgument(values['config-file']) };
   } else if (action === 'begin-build') {
     if (!values.file || !values['source-file']) throw new Error('begin-build requires --file and --source-file');
     body = { action, file: values.file, sourceFile: values['source-file'], ...(values['build-id'] ? { buildId: values['build-id'] } : {}) };
@@ -160,8 +166,25 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
   const response = await fetch(`${base}${developerToolsApiPath(values.task, values.conversation)}${query}`, {
     method: body ? 'POST' : 'GET', headers, ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  const result = await response.json() as DeveloperToolsResponse & { error?: string | { message?: string } };
-  if (!response.ok) throw new Error(typeof result.error === 'string' ? result.error : result.error?.message ?? `HTTP ${response.status}`);
+  if (action === 'browser' && response.ok) {
+    const { screenshot, ...result } = await response.json() as TaskBrowserResponse;
+    const screenshotFile = values['screenshot-file'];
+    if (screenshot && screenshotFile) writeFileSync(screenshotFile, Buffer.from(screenshot, 'base64'), { flag: 'wx' });
+    console.log(JSON.stringify({ ...result, ...(screenshot ? screenshotFile ? { screenshotFile } : { screenshot } : {}) }, null, 2));
+    if (result.state === 'unavailable') process.exitCode = 1;
+    return;
+  }
+  const result = await response.json() as DeveloperToolsResponse & { error?: string | { message?: string; details?: { browserCode?: TaskBrowserErrorCode } } };
+  if (!response.ok) {
+    const message = typeof result.error === 'string' ? result.error : result.error?.message ?? `HTTP ${response.status}`;
+    const code = typeof result.error === 'object' ? result.error?.details?.browserCode : undefined;
+    if (action === 'browser' && values.json && code) {
+      console.log(JSON.stringify({ code, message }));
+      process.exitCode = 1;
+      return;
+    }
+    throw new Error(message);
+  }
   console.log(values.json ? JSON.stringify(result, null, 2) : result.prompt ?? JSON.stringify(result.status, null, 2));
   if (result.status.preview.state === 'failed' &&
       (action === 'start' || action === 'restart' || (action === 'prompt-preview' && !result.prompt))) process.exitCode = 1;

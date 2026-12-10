@@ -75,6 +75,35 @@ describe('navigate / useRoute timing', () => {
     window.removeEventListener('popstate', onPop);
   });
 
+  it('does not leave Settings behind a task in app history', async () => {
+    render(<RouteLabel />);
+    navigate({ kind: 'home', view: 'projects' });
+    await flushMicrotasks();
+    navigate({ kind: 'home', view: 'settings' });
+    await flushMicrotasks();
+    navigate({ kind: 'project', projectId: 'abc', fileName: null });
+    await flushMicrotasks();
+
+    window.history.back();
+    await waitFor(() => expect(screen.getByTestId('route-label').textContent).toBe('projects'));
+  });
+
+  it('keeps Settings closed when navigating Forward after leaving it with Back', async () => {
+    render(<RouteLabel />);
+    navigate({ kind: 'home', view: 'projects' });
+    await flushMicrotasks();
+    navigate({ kind: 'home', view: 'settings' });
+    await flushMicrotasks();
+    window.history.back();
+    await waitFor(() => expect(screen.getByTestId('route-label').textContent).toBe('projects'));
+
+    window.history.forward();
+    await waitFor(() => expect(screen.getByTestId('route-label').textContent).toBe('home'));
+    navigate({ kind: 'home', view: 'settings' });
+    await flushMicrotasks();
+    expect(screen.getByTestId('route-label').textContent).toBe('settings');
+  });
+
   it('updates route subscribers after render-phase updater navigation without React warnings', async () => {
     render(<NavigateFromUpdater />);
 

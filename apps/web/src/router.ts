@@ -117,6 +117,10 @@ export function normalizeExternalToolUrl(value: string): string {
   return `https://${trimmed}`;
 }
 
+export function isSettingsRoute(route: Route): boolean {
+  return route.kind === 'home' && route.view === 'settings';
+}
+
 export function parseRoute(pathname: string): Route {
   const parts = pathname.replace(/\/+$/, '').split('/').filter(Boolean);
   if (parts[0] === 'new-task') {
@@ -486,6 +490,17 @@ function notifyRouteSubscribers(): void {
   for (const subscriber of [...routeSubscribers]) subscriber();
 }
 
+function acceptHistoryTraversal(target: AcceptedHistoryLocation): void {
+  // Native Back can leave a Settings entry ahead of the current location.
+  // Retire it on traversal so Forward (or Back through older history) cannot reopen it.
+  if (!isSameHistoryLocation(acceptedHistoryLocation, target) && isSettingsRoute(parseRoute(target.pathname))) {
+    window.history.replaceState(window.history.state, '', buildPath({ kind: 'home', view: 'home' }));
+    target = readHistoryLocation();
+  }
+  acceptedHistoryLocation = target;
+  notifyRouteSubscribers();
+}
+
 function ensurePopstateCoordinator(): void {
   if (popstateListenerInstalled) return;
   acceptedHistoryLocation = readHistoryLocation();
@@ -533,16 +548,14 @@ function handlePopstate(): void {
     && approvedTraversal.sequence === guardedNavigationSequence
     && approvedTraversal.expectedIndex === target.index
   ) {
-    acceptedHistoryLocation = target;
-    notifyRouteSubscribers();
+    acceptHistoryTraversal(target);
     return;
   }
 
   const previous = acceptedHistoryLocation ?? target;
   const sequence = ++guardedNavigationSequence;
   if (navigationGuards.size === 0) {
-    acceptedHistoryLocation = target;
-    notifyRouteSubscribers();
+    acceptHistoryTraversal(target);
     return;
   }
 
@@ -552,8 +565,7 @@ function handlePopstate(): void {
       return;
     }
     if (allowed) {
-      acceptedHistoryLocation = target;
-      notifyRouteSubscribers();
+      acceptHistoryTraversal(target);
       return;
     }
     repairHistoryTraversal(previous, target);
@@ -576,8 +588,9 @@ function commitNavigation(route: Route, opts: NavigationOptions = {}): void {
   const index = readHistoryIndex();
   // `replace` keeps the current depth (it swaps the entry in place); a push
   // adds one level so the entry we are leaving becomes the "previous layer".
-  const nextState: HistoryState = { odIndex: opts.replace ? index : index + 1 };
-  if (opts.replace) {
+  const replace = opts.replace || isSettingsRoute(current);
+  const nextState: HistoryState = { odIndex: replace ? index : index + 1 };
+  if (replace) {
     window.history.replaceState(nextState, '', target);
   } else {
     window.history.pushState(nextState, '', target);

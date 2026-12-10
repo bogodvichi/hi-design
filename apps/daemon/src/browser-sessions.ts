@@ -18,11 +18,7 @@ interface BrowserSession extends BrowserSessionView {
   closing: boolean;
 }
 
-function firstExisting(candidates: Array<string | undefined>): string | null {
-  return candidates.find((candidate): candidate is string => Boolean(candidate && fs.existsSync(candidate))) ?? null;
-}
-
-function executableFromPath(names: string[]): string | null {
+function* executablesFromPath(names: string[]): Iterable<string> {
   const pathValue = process.env.PATH || process.env.Path || '';
   const extensions = process.platform === 'win32'
     ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';')
@@ -31,24 +27,21 @@ function executableFromPath(names: string[]): string | null {
     for (const name of names) {
       for (const extension of extensions) {
         const candidate = path.join(directory, `${name}${extension}`);
-        if (fs.existsSync(candidate)) return candidate;
+        yield candidate;
       }
     }
   }
-  return null;
 }
 
-export function findBrowserExecutable(): string | null {
-  const configured = process.env.OD_BROWSER_EXECUTABLE_PATH;
-  if (configured) return fs.existsSync(configured) ? configured : null;
+function defaultBrowserPaths(): Iterable<string> {
   if (process.platform === 'darwin') {
-    return firstExisting([
+    return [
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
       '/Applications/Chromium.app/Contents/MacOS/Chromium',
       path.join(os.homedir(), 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
       path.join(os.homedir(), 'Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'),
-    ]);
+    ];
   }
   if (process.platform === 'win32') {
     const roots = [
@@ -56,13 +49,13 @@ export function findBrowserExecutable(): string | null {
       process.env['PROGRAMFILES(X86)'],
       process.env.LOCALAPPDATA,
     ].filter((value): value is string => Boolean(value));
-    return firstExisting(roots.flatMap((root) => [
+    return roots.flatMap((root) => [
       path.join(root, 'Google/Chrome/Application/chrome.exe'),
       path.join(root, 'Microsoft/Edge/Application/msedge.exe'),
       path.join(root, 'Chromium/Application/chrome.exe'),
-    ]));
+    ]);
   }
-  return executableFromPath([
+  return executablesFromPath([
     'google-chrome-stable',
     'google-chrome',
     'microsoft-edge-stable',
@@ -70,6 +63,34 @@ export function findBrowserExecutable(): string | null {
     'chromium',
     'chromium-browser',
   ]);
+}
+
+export function* findBrowserExecutables(): Generator<string> {
+  const configured = process.env.OD_BROWSER_EXECUTABLE_PATH;
+  const seen = new Set<string>();
+  for (const candidate of configured ? [configured] : defaultBrowserPaths()) {
+    const key = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+    if (seen.has(key) || !fs.existsSync(candidate)) continue;
+    seen.add(key);
+    yield candidate;
+  }
+}
+
+export function findBrowserExecutable(): string | null {
+  for (const executable of findBrowserExecutables()) return executable;
+  return null;
+}
+
+export function isolatedBrowserArguments(profileDir: string, proxyPort?: number): string[] {
+  return [
+    '--headless=new', `--user-data-dir=${profileDir}`, '--no-first-run', '--no-default-browser-check',
+    '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync',
+    '--metrics-recording-only',
+    ...(proxyPort === undefined ? [] : [
+      `--proxy-server=http://127.0.0.1:${proxyPort}`, '--proxy-bypass-list=<-loopback>', '--disable-quic',
+      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    ]),
+  ];
 }
 
 function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
@@ -111,17 +132,9 @@ export function createBrowserSessionService() {
     const id = randomUUID();
     const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'od-browser-session-'));
     const child = spawn(executablePath, [
-      '--headless=new',
       '--remote-debugging-port=0',
       '--remote-allow-origins=*',
-      `--user-data-dir=${profileDir}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-background-networking',
-      '--disable-component-update',
-      '--disable-default-apps',
-      '--disable-sync',
-      '--metrics-recording-only',
+      ...isolatedBrowserArguments(profileDir),
       'about:blank',
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
 

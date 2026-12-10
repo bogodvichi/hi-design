@@ -33,6 +33,36 @@ export interface CompiledArtifactBuild {
 }
 
 export type DevelopmentAction = 'preview' | 'build';
+export type TaskBrowserTarget = { kind: 'preview' } | { kind: 'file' | 'iframe'; file: string };
+export const TASK_BROWSER_KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'] as const;
+export type TaskBrowserKey = typeof TASK_BROWSER_KEYS[number];
+export type TaskBrowserRegion = { x: number; y: number; width: number; height: number };
+export type TaskBrowserErrorCode =
+  | 'PREVIEW_NOT_READY' | 'BROWSER_MISSING' | 'BROWSER_START_FAILED' | 'BROWSER_CLOSED' | 'BROWSER_BUSY' | 'BROWSER_NOT_OPEN'
+  | 'NAVIGATION_FAILED' | 'PAGE_TIMEOUT' | 'INTERACTION_FAILED' | 'EVALUATION_FAILED' | 'SCREENSHOT_FAILED' | 'BROWSER_OPERATION_FAILED';
+
+/** A browser for the active Run. The caller owns the order and meaning of its checks. */
+export type TaskBrowserCommand =
+  | { operation: 'open'; target: TaskBrowserTarget }
+  | { operation: 'navigate'; path: string }
+  | { operation: 'evaluate'; expression: string }
+  | { operation: 'click' | 'hover'; selector: string }
+  | { operation: 'fill'; selector: string; value: string }
+  | { operation: 'press'; key: TaskBrowserKey }
+  | { operation: 'waitFor'; selector: string; state?: 'attached' | 'visible' | 'enabled' | 'hidden'; timeoutMs?: number }
+  | { operation: 'viewport'; width: number; height: number }
+  | { operation: 'screenshot'; region?: TaskBrowserRegion }
+  | { operation: 'logs' | 'close' };
+
+export interface TaskBrowserResponse {
+  state: 'open' | 'closed' | 'unavailable';
+  url?: string;
+  value?: unknown;
+  logs?: Array<{ level: string; text: string }>;
+  screenshot?: string;
+  message?: string;
+  code?: TaskBrowserErrorCode;
+}
 export interface RepresentativePageObservation {
   state: 'observed' | 'empty' | 'render-error' | 'unverified';
   /** Time of this read-only first viewport sample, not an acceptance of later edits. */
@@ -80,6 +110,7 @@ export type DeveloperToolsAction = (
   | { action: 'begin-build'; file: string; sourceFile: string; buildId?: string }
   | { action: 'use-build' }
   | { action: 'attach-preview'; url: string }
+  | { action: 'browser'; command: TaskBrowserCommand }
   | { action: 'start'; config: PreviewLaunchConfig }
   | { action: 'stop' | 'restart'; instanceId?: string }
   | { action: 'build-complete'; file: string; buildId: string; sourceFile?: string; recipe?: BuildRecipe }
