@@ -50,7 +50,7 @@ import { moveWorkspaceProject } from '../state/projects';
 import { projectCardCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
 import type { DesignSystemSummary, Project } from '../types';
 import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
-import { projectCollectionTitleHint } from './project-collection-context';
+import { projectCollectionTitleHint, useProjectCollectionNames } from './project-collection-context';
 import previewHeaderStyles from './FileViewerPresentHeader.module.css';
 import styles from './TeamSpaceView.module.css';
 
@@ -1029,27 +1029,30 @@ function teamProjectToProject(tp: TeamProject, teamId: string): Project {
   };
 }
 
-/** The scoped catalog already refreshes on metadata events. Reuse its covers
- * without reloading folder membership or changing the folder's project order. */
-function useTeamCatalogCovers(projects: Project[], context: WorkspaceCollabContext | null) {
+/** Merge refreshed catalog fields into the rows already loaded for this folder. */
+function useTeamCollectionProjects(projects: Project[], context: WorkspaceCollabContext | null) {
   const catalog = useSyncExternalStore(
     subscribeTeamProjectCatalog,
     () => lastResolvedTeamProjects(context),
     () => null,
   );
-  const covers = useMemo(
+  const catalogById = useMemo(
     () => new Map(catalog?.map((project) => [project.projectId, project])),
     [catalog],
   );
-  const displayProjects = useMemo(() => projects.map((project) => {
-    const current = covers.get(project.id);
-    if (current?.coverDigest === undefined || (current.updatedAt ?? 0) < project.updatedAt) {
-      return project;
+  const catalogProjects = useMemo(() => projects.map((project) => {
+    const current = catalogById.get(project.id);
+    if (!current || (current.updatedAt ?? 0) < project.updatedAt) return project;
+
+    const coverDigest = current.coverDigest === undefined ? project.coverDigest : current.coverDigest;
+    const name = current.name?.trim();
+    if (name && current.updatedAt !== undefined && current.updatedAt > project.updatedAt) {
+      return { ...project, name, updatedAt: current.updatedAt, coverDigest };
     }
-    const coverDigest = current.coverDigest ?? null;
     return project.coverDigest === coverDigest ? project : { ...project, coverDigest };
-  }), [covers, projects]);
-  return { covers, displayProjects };
+  }), [catalogById, projects]);
+  const displayProjects = useProjectCollectionNames(catalogProjects, context);
+  return { catalogById, displayProjects };
 }
 
 function ProjectsPanel({
@@ -1094,7 +1097,7 @@ function ProjectsPanel({
   useProjectCoverRefresh();
   const [folders, setFolders] = useState<TeamFolderItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
-  const { covers: catalogCovers, displayProjects } = useTeamCatalogCovers(
+  const { catalogById: catalogCovers, displayProjects } = useTeamCollectionProjects(
     projects,
     workspaceContext?.workspaceId === teamId ? workspaceContext : null,
   );
@@ -1563,7 +1566,7 @@ function ProjectsPanel({
           homeWorkspaceId={teamId}
           workspaceContextOverride={workspaceContext}
           onOpen={(id) => {
-            const sourceProject = projects.find((project) => project.id === id);
+            const sourceProject = displayProjects.find((project) => project.id === id);
             onOpenProject?.(
               id,
               undefined,
@@ -1577,7 +1580,7 @@ function ProjectsPanel({
             return sourceProject ? onDeleteProject(id, { project: sourceProject, workspaceContext }) : false;
           } : undefined}
           onRename={async (id, name) => {
-            const sourceProject = projects.find((project) => project.id === id);
+            const sourceProject = displayProjects.find((project) => project.id === id);
             const persisted = await onRenameProject?.(
               id,
               name,
@@ -2292,7 +2295,7 @@ function FoldersPanel({
   useProjectCoverRefresh();
   const [folders, setFolders] = useState<TeamFolderItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
-  const { covers: catalogCovers, displayProjects } = useTeamCatalogCovers(
+  const { catalogById: catalogCovers, displayProjects } = useTeamCollectionProjects(
     projects,
     workspaceContext?.workspaceId === teamId ? workspaceContext : null,
   );
@@ -2768,7 +2771,7 @@ function FoldersPanel({
           homeWorkspaceId={teamId}
           workspaceContextOverride={workspaceContext}
           onOpen={(id) => {
-            const sourceProject = projects.find((project) => project.id === id);
+            const sourceProject = displayProjects.find((project) => project.id === id);
             onOpenProject?.(
               id,
               undefined,
@@ -2782,7 +2785,7 @@ function FoldersPanel({
             return sourceProject ? onDeleteProject(id, { project: sourceProject, workspaceContext }) : false;
           } : undefined}
           onRename={async (id, name) => {
-            const sourceProject = projects.find((project) => project.id === id);
+            const sourceProject = displayProjects.find((project) => project.id === id);
             const persisted = await onRenameProject?.(
               id,
               name,

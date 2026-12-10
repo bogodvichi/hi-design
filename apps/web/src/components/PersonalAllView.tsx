@@ -29,7 +29,7 @@ import {
 } from '../collab/useWorkspaceContext';
 import type { DesignSystemSummary, Project } from '../types';
 import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
-import { projectCollectionTitleHint } from './project-collection-context';
+import { projectCollectionTitleHint, useProjectCollectionNames } from './project-collection-context';
 import { useT } from '../i18n';
 import { projectCardCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
 import styles from './TeamSpaceView.module.css';
@@ -84,6 +84,7 @@ function PersonalProjectsPanel({
   useProjectCoverRefresh();
   const [folders, setFolders] = useState<PersonalFolderItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const displayProjects = useProjectCollectionNames(projects, workspaceContext);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
@@ -504,7 +505,7 @@ function handleFolderClick(folder: PersonalFolderItem) {
        <RecentProjectsStrip
           loading={projectsLoading}
           emptyContent={folders.length > 0 || loading ? null : undefined}
-         projects={projects}
+         projects={displayProjects}
          designSystems={designSystems}
          limit={1000}
          heading={t('entry.navDrafts')}
@@ -512,7 +513,7 @@ function handleFolderClick(folder: PersonalFolderItem) {
          homeWorkspaceId={workspaceId}
           workspaceContextOverride={workspaceContext}
         onOpen={(id) => {
-          const sourceProject = projects.find((project) => project.id === id);
+          const sourceProject = displayProjects.find((project) => project.id === id);
           onOpenProject(
             id,
             undefined,
@@ -529,7 +530,7 @@ function handleFolderClick(folder: PersonalFolderItem) {
             ? (id) => onCopyProject(id, { sourceWorkspaceId: workspaceId ?? undefined })
             : onDuplicateProject}
         onRename={async (id, name) => {
-          const sourceProject = projects.find((project) => project.id === id);
+          const sourceProject = displayProjects.find((project) => project.id === id);
           const persisted = await onRenameProject?.(
             id,
             name,

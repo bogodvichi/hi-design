@@ -1917,6 +1917,10 @@ function isConfirmedVueProject(project: Project): boolean {
     && project.metadata.vueArtifactCheck?.status === 'confirmed';
 }
 
+function projectRenameKey(project: Project, workspaceIdentity: string): string {
+  return JSON.stringify([project.id, project.workspaceId ?? null, workspaceIdentity]);
+}
+
 const recentTaskWorkspaces = new Map<string, {
   files: ProjectFile[];
   tabs: OpenTabsState;
@@ -3057,6 +3061,13 @@ export function ProjectView({
   useEffect(() => {
     projectRef.current = project;
   }, [project]);
+  const projectRenameStatesRef = useRef<Map<string, {
+    key: string;
+    generation: number;
+    confirmed: Project;
+    pending: number;
+    tail: Promise<void>;
+  }>>(new Map());
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
@@ -7553,6 +7564,24 @@ const coalescedCoverRefresh = useCoalescedCallback(
         ? DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE
         : summarizeProjectNameFromPrompt(prompt) || prompt.slice(0, 60).trim();
       const fallbackProjectName = summarizeProjectNameFromPrompt(prompt);
+      const renameKey = projectRenameKey(project, projectRunAuthorityKey);
+      const applyAutomaticProjectName = (name: string, nameSource: 'prompt' | 'agent') => {
+        const latestProject = projectRef.current;
+        // A manual save starts before its optimistic name reaches projectRef.
+        if (
+          !name || name === latestProject.name ||
+          projectRenameKey(latestProject, projectRunAuthorityKeyRef.current) !== renameKey ||
+          projectRenameStatesRef.current.has(renameKey) ||
+          (latestProject.name !== project.name && latestProject.name !== fallbackProjectName) ||
+          !canAutoRenameProjectFromPrompt(latestProject, prompt)
+        ) return;
+
+        const metadata = latestProject.metadata
+          ? { ...latestProject.metadata, nameSource }
+          : undefined;
+        onProjectChange({ ...latestProject, name, metadata, updatedAt: Date.now() });
+        void patchProject(latestProject.id, { name, metadata }, projectRunWorkspaceContext);
+      };
       // If this is the first turn, derive a working title from the prompt
       // so the conversation is identifiable in the dropdown without a
       // round-trip through the agent.
@@ -7571,27 +7600,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             projectRunWorkspaceContext,
           );
         }
-        const projectName = fallbackProjectName;
-        if (
-          projectName &&
-          projectName !== project.name &&
-          canAutoRenameProjectFromPrompt(project, prompt)
-        ) {
-          const metadata = project.metadata
-            ? { ...project.metadata, nameSource: 'prompt' as const }
-            : undefined;
-          const updated: Project = {
-            ...project,
-            name: projectName,
-            ...(metadata ? { metadata } : {}),
-            updatedAt: Date.now(),
-          };
-          onProjectChange(updated);
-          void patchProject(project.id, {
-            name: projectName,
-            ...(metadata ? { metadata } : {}),
-          }, projectRunWorkspaceContext);
-        }
+        applyAutomaticProjectName(fallbackProjectName, 'prompt');
       }
       const canReplaceConversationTitle = (title: string | null | undefined) => {
         const trimmed = (title ?? '').trim();
@@ -7624,25 +7633,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             projectRunWorkspaceContext,
           );
         }
-        if (
-          agentTitle !== project.name &&
-          canAutoRenameProjectFromPrompt(project, prompt)
-        ) {
-          const metadata = project.metadata
-            ? { ...project.metadata, nameSource: 'agent' as const }
-            : undefined;
-          const updated: Project = {
-            ...project,
-            name: agentTitle,
-            ...(metadata ? { metadata } : {}),
-            updatedAt: Date.now(),
-          };
-          onProjectChange(updated);
-          void patchProject(project.id, {
-            name: agentTitle,
-            ...(metadata ? { metadata } : {}),
-          }, projectRunWorkspaceContext);
-        }
+        applyAutomaticProjectName(agentTitle, 'agent');
       };
 
       // Snapshot the file list at turn-start so we can diff after the
@@ -8949,6 +8940,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       byokVideoModelOptionsPV,
       byokSpeechModelOptionsPV,
       projectRunPreflightContext,
+      projectRunAuthorityKey,
       projectRunWorkspaceContext,
       projectRunHasBillableAmrPrincipal,
       projectMutationReadOnly,
@@ -10139,13 +10131,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
     ],
   );
 
-  const projectRenameStatesRef = useRef<Map<string, {
-    key: string;
-    generation: number;
-    confirmed: Project;
-    pending: number;
-    tail: Promise<void>;
-  }>>(new Map());
   const handleProjectRename = useCallback(
     (newName: string) => {
       if (projectMutationReadOnly) return;
@@ -10154,11 +10139,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       const previousName = project.name;
       const renameContext = projectRunWorkspaceContextRef.current;
       const renameWorkspaceIdentity = workspaceIdentityCacheKey(renameContext);
-      const renameKey = JSON.stringify([
-        project.id,
-        project.workspaceId ?? null,
-        renameWorkspaceIdentity,
-      ]);
+      const renameKey = projectRenameKey(project, renameWorkspaceIdentity);
       let renameState = projectRenameStatesRef.current.get(renameKey);
       if (!renameState || renameState.pending === 0) {
         renameState = {

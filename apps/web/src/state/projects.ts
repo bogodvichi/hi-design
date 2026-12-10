@@ -41,7 +41,7 @@ import type {
 } from '@open-design/contracts';
 import { randomUUID } from '../utils/uuid';
 import { responseError } from '../utils/userFacingError';
-import { markProjectDisplaySnapshotsDirty } from './project-display-cache';
+import { markProjectDisplaySnapshotsDirty, publishSavedProjectName } from './project-display-cache';
 import {
   workspaceIdentityCacheKey,
   workspaceProjectHeaders,
@@ -1284,6 +1284,7 @@ export async function patchProject(
   workspaceContext?: WorkspaceCollabContext | null,
   options?: { throwOnError?: boolean },
 ): Promise<Project | null> {
+  const accountGeneration = currentWorkspaceAccountGeneration();
   try {
     const resp = await fetch(`/api/projects/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -1304,6 +1305,10 @@ export async function patchProject(
         workspaceContext,
         currentWorkspaceAccountGeneration(),
       );
+      if (typeof patch.name === 'string' && json.project?.id === id
+        && accountGeneration === currentWorkspaceAccountGeneration()) {
+        publishSavedProjectName({ context: workspaceContext, accountGeneration }, json.project);
+      }
     } else {
       evictCoalescedGet('local-projects');
     }

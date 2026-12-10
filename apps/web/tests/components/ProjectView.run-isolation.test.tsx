@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ComponentProps, ReactNode } from 'react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -403,6 +403,7 @@ vi.mock('../../src/components/ChatPane', () => ({
   ChatPane: ({
     composerVisible,
     composerFooterAccessory,
+    projectHeader,
     activeConversationId,
     conversations,
     streaming,
@@ -421,6 +422,7 @@ vi.mock('../../src/components/ChatPane', () => ({
   }: {
     composerVisible?: boolean;
     composerFooterAccessory?: ReactNode;
+    projectHeader?: ReactNode;
     activeConversationId: string | null;
     conversations: Conversation[];
     streaming: boolean;
@@ -461,6 +463,7 @@ vi.mock('../../src/components/ChatPane', () => ({
       );
     return (
       <section data-composer-visible={composerVisible !== false}>
+        {projectHeader}
         {composerFooterAccessory}
         <output data-testid="active-conversation">{activeConversationId}</output>
         <output data-testid="streaming-state">{streaming ? 'streaming' : 'idle'}</output>
@@ -3100,6 +3103,68 @@ describe('ProjectView conversation run isolation', () => {
     );
   });
 
+  it.each(['while saving', 'after saving'])(
+    'keeps a manual task rename when the first-turn agent title arrives %s',
+    async (timing) => {
+      const promptNamedProject: Project = {
+        ...project,
+        name: 'Hello From B',
+        metadata: { kind: 'prototype', nameSource: 'prompt' },
+      };
+      const renamedProject: Project = {
+        ...promptNamedProject,
+        name: 'My task name',
+        metadata: { kind: 'prototype', nameSource: 'user' },
+        updatedAt: Date.now(),
+      };
+      listConversations.mockResolvedValue([createdConversation]);
+      listMessages.mockResolvedValue([]);
+      fetchChatRunStatus.mockResolvedValue(null);
+      let finishRename!: (persisted: Project) => void;
+      patchProject.mockReturnValueOnce(new Promise<Project>((resolve) => {
+        finishRename = resolve;
+      }));
+      const onProjectsRefresh = vi.fn();
+
+      function RenamableProjectView() {
+        const [currentProject, setCurrentProject] = useState(promptNamedProject);
+        return projectViewElement(config, currentProject, undefined, {
+          onProjectChange: setCurrentProject,
+          onProjectsRefresh,
+        });
+      }
+
+      render(<RenamableProjectView />);
+      await waitFor(() => expect(screen.getByTestId('send-message')).toBeEnabled());
+      fireEvent.click(screen.getByTestId('send-message'));
+      await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
+      const { handlers } = streamViaDaemon.mock.calls[0]![0] as DaemonStreamOptions;
+
+      const title = screen.getByTestId('project-title');
+      act(() => {
+        title.textContent = renamedProject.name;
+        fireEvent.blur(title);
+        if (timing === 'while saving') {
+          handlers.onAgentEvent({ kind: 'conversation_title', title: 'Agent Title' });
+        }
+      });
+      await waitFor(() => expect(patchProject).toHaveBeenCalledWith(
+        project.id,
+        expect.objectContaining({ name: renamedProject.name }),
+        expect.anything(),
+      ));
+      expect(patchProject).toHaveBeenCalledTimes(1);
+
+      await act(async () => finishRename(renamedProject));
+      expect(onProjectsRefresh).toHaveBeenCalledTimes(1);
+      if (timing === 'after saving') {
+        act(() => handlers.onAgentEvent({ kind: 'conversation_title', title: 'Agent Title' }));
+      }
+      expect(patchProject).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('project-title')).toHaveTextContent(renamedProject.name);
+    },
+  );
+
   it('forwards staged skill and external context selections into the next daemon run payload', async () => {
     renderProjectView();
 
@@ -3863,6 +3928,8 @@ type ProjectViewTestHandlers = Partial<Pick<ComponentProps<typeof ProjectView>,
   | 'onOpenAmrSettings'
   | 'onArmAmrAuthRetryContinuation'
   | 'onNewConversationExecutionSelectionChange'
+  | 'onProjectChange'
+  | 'onProjectsRefresh'
 >>;
 
 function renderProjectView(
@@ -3907,8 +3974,8 @@ function projectViewElement(
       onBack={() => {}}
       onClearPendingPrompt={() => {}}
       onTouchProject={() => {}}
-      onProjectChange={() => {}}
-      onProjectsRefresh={() => {}}
+      onProjectChange={handlers.onProjectChange ?? (() => {})}
+      onProjectsRefresh={handlers.onProjectsRefresh ?? (() => {})}
     />
   );
 }
