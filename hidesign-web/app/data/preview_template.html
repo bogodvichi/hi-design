@@ -162,14 +162,6 @@
     .main-content { flex: 1; display: flex; flex-direction: column; position: relative; overflow: hidden; background: #fff; }
     .iframe-container { width: 100%; height: 100%; position: relative; }
     .iframe-container iframe { width: 100%; height: 100%; border: none; }
-    .overview-comment-layer { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
-    .overview-comment-layer.picking { cursor: crosshair; pointer-events: auto; }
-    .overview-comment-layer button {
-      position: absolute; transform: translate(-50%, -50%); border-radius: 50%;
-      width: 32px; height: 32px; background: #2563eb; color: white; font-weight: 600;
-      border: 2px solid white; pointer-events: auto; cursor: pointer;
-    }
-    .overview-comment-layer.picking button { pointer-events: none; }
     .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: #555; }
     .empty-state svg { width: 64px; height: 64px; margin-bottom: 16px; opacity: 0.3; }
     .empty-state p { font-size: 14px; }
@@ -364,7 +356,6 @@
   <!-- PREVIEW_NAV_SIDEBAR -->
   <div class="main-content" id="mainContent">
     <div class="iframe-container" id="iframeContainer">
-      <div class="overview-comment-layer" id="overviewCommentLayer" hidden></div>
       <div class="loading-overlay" id="loadingOverlay"><div class="loading-spinner"></div><p>加载中…</p></div>
       <div class="empty-state" id="emptyState">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
@@ -528,7 +519,6 @@
       var automaticReviewEndpoint = null;
       var reviewRequest = 0;
       var currentOverviewFile = null;
-      var overviewScroll = null;
       var sharedFrame = null;
       var sharedPreview = null;
       var sharedFocus = null;
@@ -536,12 +526,12 @@
       var fallbackCommentPointer = null;
       var previewLoadId = 0;
       var sharedPickReady = false;
+      var sharedPreviewLoaded = false;
       var sharedRevision = '';
       var openSharedOnReady = false;
       var sharedReviewSettings = null;
       var sharedReviewOperation = null;
       var sharedReady = false;
-      var overviewCommentLayer = document.getElementById('overviewCommentLayer');
 
      // Keep this display-name algorithm identical to
      // apps/web/src/utils/avatarColor.ts.
@@ -917,15 +907,12 @@
         if (OVERVIEW) {
           currentOverviewFile = file;
           currentFilePath = file.filePath;
-          overviewScroll = null;
           reviewRequest += 1;
           reviewRevision = '';
           reviewActor = null;
           sharedReviewSettings = null;
           updatePreviewAccount();
           allComments = [];
-          overviewCommentLayer.hidden = true;
-          overviewCommentLayer.replaceChildren();
           reviewControls.hidden = !file.interactive;
           reviewAnchor.hidden = true;
           renderCommentList([]);
@@ -947,6 +934,7 @@
         currentIframe = iframe;
         currentFilePath = file.filePath || '';
         sharedPickReady = false;
+        sharedPreviewLoaded = false;
         sharedAnchorBridge = false;
         if (activeItem) { activeItem.classList.remove('active'); }
         if (item) { item.classList.add('active'); activeItem = item; }
@@ -955,46 +943,75 @@
           postSharedCommentState(true);
           postSharedPositions();
         }
-        var taskDocument = null;
-        if (sharedPreview && !OVERVIEW && SHARED_COMMENTS.selectionBridge) {
+        var observedDocument = null;
+        if (sharedPreview && (!OVERVIEW || file.interactive) && SHARED_COMMENTS.selectionBridge) {
           try {
             var source = file.content || file.path || '';
+            var documentUrl = null;
+            var assetPolicy = '';
             if (file.url) {
               var assetUrl = new URL(file.url, document.baseURI);
               if (assetUrl.origin !== location.origin) throw new Error('Cross-origin preview');
               var response = await fetch(assetUrl, { mode: 'same-origin' });
               if (!response.ok) throw new Error('Preview load failed');
               source = await response.text();
-              if (!/<base\b/i.test(source)) {
-                var base = document.createElement('base');
-                base.href = response.url;
-                source = /<head(?:\s[^>]*)?>/i.test(source)
-                  ? source.replace(/<head(?:\s[^>]*)?>/i, function(head) { return head + base.outerHTML; })
-                  : source.replace(/^(\s*<!doctype[^>]*>)?/i, function(start) { return start + base.outerHTML; });
+              documentUrl = new URL(response.url);
+              assetPolicy = OVERVIEW ? response.headers.get('Content-Security-Policy') : '';
+              if (OVERVIEW && !assetPolicy) throw new Error('Missing artifact policy');
+            }
+            var parsed = new DOMParser().parseFromString(source, 'text/html');
+            if (assetPolicy) parsed.querySelectorAll('base').forEach(function(node) { node.remove(); });
+            if (documentUrl) {
+              var base = parsed.querySelector('base[href]');
+              if (!base) {
+                base = parsed.createElement('base');
+                base.href = documentUrl.href;
+                parsed.head.prepend(base);
               }
+              var depth = Math.max(0, file.filePath.split('/').length - 1);
+              var scope = new URL('../'.repeat(depth) || './', documentUrl);
+              parsed.querySelectorAll('link[rel~="stylesheet" i][href]:not([crossorigin])').forEach(function(link) {
+                try {
+                  var sheet = new URL(link.getAttribute('href'), new URL(base.getAttribute('href'), documentUrl));
+                  if (sheet.origin === scope.origin && sheet.pathname.startsWith(scope.pathname)) {
+                    link.crossOrigin = 'anonymous';
+                  }
+                } catch (_) {}
+              });
             }
             // Match client-generated paths before the artifact scripts change the DOM.
-            if (annotateCommentElements) {
-              var parsedSource = new DOMParser().parseFromString(source, 'text/html');
-              annotateCommentElements(parsedSource);
-              var doctype = parsedSource.doctype ? new XMLSerializer().serializeToString(parsedSource.doctype) : '';
-              source = doctype + parsedSource.documentElement.outerHTML;
+            if (annotateCommentElements) annotateCommentElements(parsed);
+            var sandboxShim = SHARED_COMMENTS.sandboxShim || '';
+            if (sandboxShim && !parsed.querySelector('script[data-od-sandbox-shim]')) {
+              parsed.head.insertAdjacentHTML('afterbegin', sandboxShim);
             }
-            taskDocument = source + SHARED_COMMENTS.selectionBridge;
+            if (assetPolicy) {
+              // The URL response restricts the artifact. Carry that policy into its srcDoc.
+              var policy = parsed.createElement('meta');
+              policy.httpEquiv = 'Content-Security-Policy';
+              policy.content = assetPolicy.split(';').map(function(value) { return value.trim(); })
+                .filter(function(value) { return value && !/^(sandbox|base-uri)\b/.test(value); })
+                .join('; ').replaceAll("'self'", documentUrl.origin)
+                + '; base-uri ' + documentUrl.origin + documentUrl.pathname;
+              parsed.head.prepend(policy);
+            }
+            var doctype = parsed.doctype ? new XMLSerializer().serializeToString(parsed.doctype) : '';
+            observedDocument = doctype + parsed.documentElement.outerHTML + SHARED_COMMENTS.selectionBridge;
           } catch (error) {
             // The URL preview can still render if its HTML could not be fetched.
           }
           if (loadId !== previewLoadId) return;
         }
-        if (taskDocument === null && LIVE_REVIEW && !OVERVIEW) {
+        if (observedDocument === null && LIVE_REVIEW && !OVERVIEW) {
           // URL fallback uses DOM access for comments and keeps scripts disabled.
           iframe.setAttribute('sandbox', 'allow-same-origin');
         }
         iframe.addEventListener('load', function() {
           if (iframe !== currentIframe || loadId !== previewLoadId) return;
+          sharedPreviewLoaded = true;
           if (commentStateObserver) commentStateObserver.disconnect();
           hideLoading();
-          if (taskDocument !== null) {
+          if (observedDocument !== null) {
             sharedAnchorBridge = true;
             sharedPickReady = true;
             postSharedCommentState();
@@ -1002,15 +1019,9 @@
             return;
           }
           if (OVERVIEW) {
-            overviewScroll = null;
-            overviewCommentLayer.hidden = true;
             reviewAnchor.hidden = true;
-            if (file.interactive) {
-              var command = { type: 'overview-review-measure' };
-              if (sharedPreview) postShared('share-overview-command', { command: command });
-              else iframe.contentWindow.postMessage(command, '*');
-            }
             renderPageComments(iframe);
+            continueSharedFocus();
             return;
           }
           try {
@@ -1076,12 +1087,12 @@
           scheduleCommentPinSync();
           continueSharedFocus();
         }, { once: true });
-        if (taskDocument !== null) {
+        if (observedDocument !== null) {
           // Artifact scripts need to run for prototype navigation. Keep the
           // document opaque to the share shell and its review session.
           iframe.setAttribute('sandbox', 'allow-scripts');
           iframe.referrerPolicy = 'no-referrer';
-          iframe.srcdoc = taskDocument;
+          iframe.srcdoc = observedDocument;
         } else if (OVERVIEW || file.url) {
           iframe.removeAttribute('srcdoc');
           iframe.src = file.url;
@@ -1196,7 +1207,7 @@
         updatePreviewAccount();
         updateReviewGuestOption();
         if (data.autoDesktopLoginAvailable) void useCurrentDesktopAccount(endpoint);
-        reviewAnchor.hidden = Boolean(data.reviewReadOnly || (OVERVIEW && !overviewScroll));
+        reviewAnchor.hidden = Boolean(data.reviewReadOnly || OVERVIEW);
         if (!reviewPending && reviewIdentity.open && reviewGuestStep.hidden
           && reviewActor && (!reviewUpgrading || !reviewActor.isGuest)) {
           resumeReview();
@@ -1279,7 +1290,6 @@
       function setReviewDraft(draft, note) {
         reviewPicking = false;
         reviewIntent = null;
-        overviewCommentLayer.classList.remove('picking');
         reviewDraft = draft;
         reviewNote.hidden = reviewSave.hidden = reviewCancel.hidden = !draft;
         reviewNote.value = note || '';
@@ -1391,7 +1401,6 @@
         if (body.action === 'create') {
           setReviewDraft(null);
           reviewPicking = true;
-          if (OVERVIEW) overviewCommentLayer.classList.add('picking');
           reviewCancel.hidden = false;
           reviewStatus.textContent = '点击预览中的位置添加批注';
           return;
@@ -1540,7 +1549,7 @@
           memberId: reviewActor?.id, author: {
             authorDisplayName: reviewActor?.displayName, authorAvatarUrl: reviewActor?.avatarUrl
           },
-          overlayPicking: Boolean(OVERVIEW && !sharedAnchorBridge), anchorBridge: sharedAnchorBridge
+          anchorBridge: sharedAnchorBridge
         });
         openSharedOnReady = false;
         var snapshot = {
@@ -1562,9 +1571,13 @@
       }
 
       function sharedScroll() {
-        if (OVERVIEW) return overviewScroll;
         var view = currentIframe?.contentDocument?.defaultView;
         return view ? { x: view.scrollX, y: view.scrollY } : null;
+      }
+
+      function commentRequiresObserver(comment) {
+        var position = comment.position;
+        return position?.interactionSteps?.length || position?.collectionAnchor || position?.noticePresentation || position?.pageId;
       }
 
       function postSharedPositions() {
@@ -1574,7 +1587,7 @@
         var positions = [];
         if (scroll && sharedPickReady) {
           getCommentsForPage(currentFilePath).filter(isTopLevelComment).forEach(function(comment) {
-            if (doc && !commentAnchorIsVisible(comment, doc)) return;
+            if (commentRequiresObserver(comment) || (doc && !commentAnchorIsVisible(comment, doc))) return;
             var point = commentPinPoint(comment, doc);
             if (point) positions.push([comment.id, { x: point.x - scroll.x, y: point.y - scroll.y }]);
           });
@@ -1587,40 +1600,19 @@
         var focus = sharedFocus;
         var comment = focus.comment;
         var doc = OVERVIEW ? null : currentIframe?.contentDocument;
-        if (!sharedPickReady) return;
+        if (!sharedPreviewLoaded) return;
         if (sharedAnchorBridge) {
           postShared('share-anchor-focus', { payload: focus.payload });
           sharedFocus = null;
           return;
         }
-        if (doc && !focus.revealed) {
-          var hidden = commentStateSteps(comment, doc).find(function(step) { return !stateIsVisible(step); });
-          if (hidden) {
-            if (hidden.node && !focus.attempted.has(hidden.node)) {
-              focus.attempted.add(hidden.node);
-              openCommentState(hidden, doc);
-            }
-            if (Date.now() < focus.deadline) {
-              setTimeout(function() { if (sharedFocus === focus) continueSharedFocus(); }, 50);
-              return;
-            }
-          }
-          focus.revealed = commentAnchorIsVisible(comment, doc);
-          if (focus.revealed) {
-            var point = commentPinPoint(comment, doc);
-            if (point) doc.defaultView.scrollTo({
-              left: point.x - doc.defaultView.innerWidth / 2,
-              top: point.y - doc.defaultView.innerHeight / 2
-            });
-          }
-        } else if (OVERVIEW && overviewScroll && !focus.revealed) {
-          focus.revealed = true;
-          postShared('share-overview-command', { command: {
-            type: 'overview-review-goto', x: comment.position.x, y: comment.position.y
-          } });
-        } else if (OVERVIEW && !overviewScroll) return;
+        var point = doc && !commentRequiresObserver(comment) && commentAnchorIsVisible(comment, doc) && commentPinPoint(comment, doc);
+        if (point) doc.defaultView.scrollTo({
+          left: point.x - doc.defaultView.innerWidth / 2,
+          top: point.y - doc.defaultView.innerHeight / 2
+        });
         postSharedPositions();
-        postShared('share-focus', { requestId: focus.requestId, ok: Boolean(focus.revealed) });
+        postShared('share-focus', { requestId: focus.requestId, ok: Boolean(point) });
         sharedFocus = null;
       }
 
@@ -1743,16 +1735,6 @@
             updateCommentToggle(message.open === true);
             updateCommentFabBadge(message.count);
           }
-          if (message.type === 'share-pick' && OVERVIEW) pickSharedComment(message.x, message.y);
-          if (message.type === 'share-overview-scroll' && OVERVIEW) updateOverviewScroll(message);
-          if (message.type === 'share-overview-wheel' && OVERVIEW && overviewScroll
-            && Number.isFinite(message.x) && Number.isFinite(message.y)) {
-            postShared('share-overview-command', { command: {
-              type: 'overview-review-goto',
-              x: Math.max(0, overviewScroll.x + currentIframe.clientWidth / 2 + message.x),
-              y: Math.max(0, overviewScroll.y + currentIframe.clientHeight / 2 + message.y)
-            } });
-          }
           if (message.type === 'share-frame' && message.command === 'od:comment-focus-cancel') {
             sharedFocus = null;
             if (sharedAnchorBridge) postShared('share-anchor-focus-cancel', { requestId: message.payload.requestId });
@@ -1767,8 +1749,7 @@
             var payload = message.payload;
             var target = allComments.find(function(comment) { return comment.id === payload.commentId; });
             if (!target) return postShared('share-focus', { requestId: payload.requestId, ok: false });
-            sharedFocus = { comment: target, requestId: payload.requestId, payload: payload,
-              attempted: new Set(), deadline: Date.now() + 1600 };
+            sharedFocus = { comment: target, requestId: payload.requestId, payload: payload };
             if (normalizePath(target.filePath) !== normalizePath(currentFilePath)) {
               var destination = !OVERVIEW && navigation.pages.find(function(page) {
                 return normalizePath(page.file.filePath) === normalizePath(target.filePath);
@@ -1814,29 +1795,9 @@
           postSharedPositions();
           return;
         }
-        if (OVERVIEW) renderOverviewPins(comments);
-        else renderCommentPins(iframe, comments);
+        if (!OVERVIEW) renderCommentPins(iframe, comments);
         renderCommentList(comments);
         updateCommentFabBadge(countTopLevelComments(comments));
-      }
-
-      function renderOverviewPins(comments) {
-        overviewCommentLayer.replaceChildren();
-        if (!overviewScroll) return;
-        comments.filter(function(comment) { return comment._hasPin; }).forEach(function(comment) {
-          var pin = document.createElement('button');
-          pin.type = 'button';
-          pin.textContent = String(taskPinNumbers.get(comment.id) || '');
-          pin.setAttribute('aria-label', '查看 ' + commentDisplayName(comment) + ' 的评论');
-          pin.style.left = (comment.position.x - overviewScroll.x) + 'px';
-          pin.style.top = (comment.position.y - overviewScroll.y) + 'px';
-          pin.addEventListener('click', function(event) {
-            event.stopPropagation();
-            setCommentPanelOpen(true);
-            setSelectedComment(comment.id);
-          });
-          overviewCommentLayer.appendChild(pin);
-        });
       }
 
       function renderCommentPins(iframe, comments) {
@@ -2056,14 +2017,6 @@
 
       function openCommentFromCard(comment) {
         var iframe = currentIframe;
-        if (OVERVIEW) {
-          if (overviewScroll && iframe && comment.position) {
-            iframe.contentWindow.postMessage({
-              type: 'overview-review-goto', x: comment.position.x, y: comment.position.y,
-            }, '*');
-          }
-          return;
-        }
         var doc = iframe && iframe.contentDocument;
         if (!doc) return;
         var request = ++focusRequest;
@@ -2232,24 +2185,6 @@
         });
       }
 
-      function updateOverviewScroll(data) {
-        if (![data.x, data.y].every(function(value) {
-          return Number.isFinite(value) && value >= 0 && value <= 10000000;
-        })) return;
-        overviewScroll = { x: data.x, y: data.y };
-        if (sharedPreview) {
-          sharedAnchorBridge = data.anchorBridge === true;
-          sharedPickReady = true;
-          postSharedCommentState();
-          postSharedPositions();
-          continueSharedFocus();
-        } else {
-          overviewCommentLayer.hidden = false;
-          reviewAnchor.hidden = false;
-          renderOverviewPins(getCommentsForPage(currentFilePath));
-        }
-      }
-
       window.addEventListener('resize', scheduleCommentPinSync);
       commentFab.addEventListener('click', function() {
         setCommentPanelOpen(commentFab.getAttribute('aria-expanded') !== 'true');
@@ -2362,24 +2297,6 @@
       if (SHARED_COMMENTS && navigation?.initial) mountSharedComments();
       else if (navigation && navigation.initial) loadPage(navigation.initial.file, navigation.initial.item);
       loadComments();
-      if (OVERVIEW) {
-        window.addEventListener('message', function(event) {
-          if (!currentIframe || event.source !== currentIframe.contentWindow || event.origin !== 'null'
-            || event.data?.type !== 'overview-review-scroll') return;
-          updateOverviewScroll(event.data);
-        });
-        overviewCommentLayer.addEventListener('click', function(event) {
-          if (!reviewPicking || !overviewScroll || !currentOverviewFile) return;
-          event.stopPropagation();
-          var bounds = overviewCommentLayer.getBoundingClientRect();
-          setReviewDraft({ action: 'create', filePath: currentFilePath, position: {
-            x: event.clientX - bounds.left + overviewScroll.x,
-            y: event.clientY - bounds.top + overviewScroll.y,
-          } });
-          setCommentPanelOpen(true);
-          reviewNote.focus();
-        });
-      }
       async function syncReview() {
         if (reviewPending || !reviewEndpoint(true)) return;
         if (desktopTicket) {

@@ -4895,13 +4895,14 @@ if (fetchedProject) {
   // context has resolved. Derive the exact caller from the persisted project
   // binding + signed-in account directory instead; this is independent of
   // whichever Workspace another tab or the navigation rail currently selects.
+  const projectWorkspaceSnapshot = routeProjectSnapshotRef.current?.project.id === loadedActiveProject?.id
+    ? routeProjectSnapshotRef.current
+    : null;
   const projectRouteWorkspaceContext = useProjectRouteWorkspaceContext(
     loadedActiveProject?.workspaceId,
     workspaceContextState,
-    routeProjectSnapshotRef.current?.project.id === loadedActiveProject?.id
-      ? routeProjectSnapshotRef.current?.workspaceContext
-        ?? routeProjectSnapshotRef.current?.workspaceScope?.context
-      : null,
+    projectWorkspaceSnapshot?.workspaceContext ?? projectWorkspaceSnapshot?.workspaceScope?.context,
+    { bootstrapFromLocalScope: !projectWorkspaceSnapshot?.workspaceContext },
   );
   // Never mount ProjectView around the synthetic "Untitled" placeholder. Its
   // effects immediately fan out project-owned reads, but before the project

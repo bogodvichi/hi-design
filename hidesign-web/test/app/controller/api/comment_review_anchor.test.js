@@ -34,6 +34,11 @@ describe('share review comment anchors', () => {
         { kind: 'view', selector: '#library', contentKey: 'abc', routeHash: '#/library' },
         { kind: 'tab', selector: '#details', trigger: '#details-tab' },
       ],
+      collectionAnchor: {
+        selector: '#items', scopeKey: '0123456789abcdef', itemKey: '0123456789fedcba',
+        itemPath: ' > td:nth-of-type(2)', pager: { selector: '#pager', page: 2 },
+      },
+      noticePresentation: { markup: '<div class="message">Saved</div>', top: 30 },
     };
     const controller = createReview({
       selector: '#content', elementId: 'share-00000000-0000-4000-8000-000000000001',

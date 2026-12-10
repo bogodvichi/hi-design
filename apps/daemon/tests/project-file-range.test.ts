@@ -400,6 +400,17 @@ describe('GET /api/projects/:id/raw/* range request route', () => {
     expect(html).not.toContain('data-od-preview-observability');
   });
 
+  it('serves the original large HTML without injecting the srcDoc comment recorder', async () => {
+    const name = 'large-comment-preview.html';
+    const original = '<!doctype html><html><head><meta charset="utf-8"></head><body>'
+      + '<main>Large comment preview</main><!--' + 'x'.repeat(2 * 1024 * 1024) + '--></body></html>';
+    await writeFile(path.join(projectsRoot, projectId, name), original);
+
+    const response = await fetch(`${rawUrl(name)}?odPreviewBridge=selection`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(original);
+  });
+
   it('installs preview scrollbars only in requested HTML responses, preserving raw file bytes', async () => {
     const plain = await fetch(rawUrl('body.html'));
     const original = await plain.text();

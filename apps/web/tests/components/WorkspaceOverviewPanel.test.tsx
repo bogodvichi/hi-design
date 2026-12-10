@@ -762,7 +762,10 @@ describe('connected project overview', () => {
   it('uses the task comment panel and shares the referenced file comments in both directions', async () => {
     const context = workspaceContextFixture({ workspaceId: 'overview-live', workspaceMemberId: 'overview-member' });
     const commentsUrl = '/api/projects/task/conversations/local-conversation/comments';
-    const html = '<html><body><h1 data-od-id="hero">Home</h1></body></html>';
+    const html = '<html><head><link rel="stylesheet" href="../styles.css">'
+      + '<link rel="stylesheet" href="https://example.test/external.css">'
+      + '<link rel="stylesheet" href="./authored.css" crossorigin="use-credentials"></head>'
+      + '<body><h1 data-od-id="hero">Home</h1></body></html>';
     const comments: PreviewComment[] = [];
     const target = {
       filePath: source.path, elementId: 'hero', selector: 'h1', label: 'Home', text: 'Home', htmlHint: '<h1>',
@@ -825,11 +828,18 @@ describe('connected project overview', () => {
     const open = await toolbar.findByRole('button', { name: 'Open comments (1)' });
     expect(open.textContent).toBe('1');
     expect(screen.queryByTestId('comment-side-panel')).toBeNull();
-    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input) === '/api/projects/task/files')).toBe(false);
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input) === '/api/projects/task/files')).toBe(true);
     await act(async () => {
       await upsertPreviewComment('task', 'local-conversation', { target, note: 'Comment before opening' }, context);
     });
     await toolbar.findByRole('button', { name: 'Open comments (2)' });
+    const initialFrame = await waitFor(() => {
+      const frame = container.querySelector('iframe');
+      expect(frame?.getAttribute('srcdoc')).toContain('data-od-id="hero"');
+      return frame!;
+    });
+    const { src, srcdoc } = initialFrame;
+    fireEvent.load(initialFrame);
     fireEvent.click(open);
     const panel = within(await screen.findByTestId('comment-side-panel'));
     expect(await panel.findByText('Existing task comment')).toBeTruthy();
@@ -845,6 +855,13 @@ describe('connected project overview', () => {
       expect(preview?.getAttribute('srcdoc')).toContain('data-od-id="hero"');
       return preview!;
     });
+    expect(frame).toBe(initialFrame);
+    expect(frame.src).toBe(src);
+    expect(frame.srcdoc).toBe(srcdoc);
+    const previewDocument = new DOMParser().parseFromString(frame.srcdoc, 'text/html');
+    expect(previewDocument.querySelector('link[href="../styles.css"]')?.getAttribute('crossorigin')).toBe('anonymous');
+    expect(previewDocument.querySelector('link[href="https://example.test/external.css"]')?.hasAttribute('crossorigin')).toBe(false);
+    expect(previewDocument.querySelector('link[href="./authored.css"]')?.getAttribute('crossorigin')).toBe('use-credentials');
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
         source: frame.contentWindow,
@@ -861,6 +878,20 @@ describe('connected project overview', () => {
     fireEvent.click(toolbar.getByRole('button', { name: 'Close comments (4)' }));
     expect(screen.queryByTestId('comment-side-panel')).toBeNull();
     expect(toolbar.getByRole('button', { name: 'Open comments (4)' }).textContent).toBe('4');
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(initialFrame);
+    expect(frame.src).toBe(src);
+    expect(frame.srcdoc).toBe(srcdoc);
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od:preview-open-file', fileName: 'pages/details.html', search: '?view=1', hash: '#details' },
+      }));
+    });
+    const linkedFrame = screen.getByTestId('artifact-preview-frame');
+    expect(linkedFrame).toHaveAttribute('src', `${window.location.origin}/api/projects/task/preview/comment-scope/pages/details.html?view=1#details`);
+    fireEvent.click(toolbar.getByRole('button', { name: 'Open comments (4)' }));
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(linkedFrame);
   });
 
   it('keeps comments closed when returning to a retained fullscreen preview', async () => {
@@ -882,6 +913,7 @@ describe('connected project overview', () => {
       if (pathname === '/api/projects/task/preview-url') return Response.json({
         url: '/api/projects/task/preview/fullscreen-comment-scope/pages/index.html', file: source.path,
         iframeSandbox: 'allow-scripts', expiresAt: Date.now() + 60_000,
+        csp: "script-src 'self' 'unsafe-inline'; sandbox allow-scripts",
         publishedEntryRevision: { mtime: source.updatedAt, size: html.length }, publishedSource: html,
       });
       if (pathname.endsWith('/comments')) return Response.json({ comments: [] });
@@ -895,7 +927,12 @@ describe('connected project overview', () => {
     render(<I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId={context.workspaceId} workspaceContext={context}
       fullscreen commentActionsTarget={actions} /></I18nProvider>);
     const toolbar = within(actions);
-    fireEvent.load(await screen.findByTitle('index.html'));
+    const frame = await waitFor(() => {
+      const frame = screen.getByTestId('artifact-preview-frame');
+      expect(frame.getAttribute('srcdoc')).toContain('>Home</h1>');
+      return frame;
+    });
+    fireEvent.load(frame);
     const initialToggle = toolbar.getByRole('button', { name: 'Open comments' });
     const initialClassName = initialToggle.className;
     fireEvent.click(initialToggle);

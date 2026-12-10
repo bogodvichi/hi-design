@@ -30,6 +30,7 @@ For tracker tasks, follow the [GitLab issue tracker guide](docs/agents/issue-tra
 - Contribution and environment: `CONTRIBUTING.md`, including the Chinese variants under `docs/i18n/`.
 - Product UI conventions: `standards/README.md`.
 - Before adding or changing category filters, content-type switches, or navigation Tabs, read `standards/tabs.md` for scenario selection and follow its linked component recipes.
+- Preview comment positioning, interaction capture, replay, and legacy recovery must follow the observer workflow in [Preview comment positioning](docs/preview-comment-positioning.md).
 - Before changing chat composer panel styles, read `standards/composer-panels.md`; equivalent panels in home chat and task chat must be updated together.
 - Architecture and protocols: `docs/architecture.md`, `docs/skills-protocol.md`, `docs/agent-adapters.md`, `docs/modes.md`.
 - Current plans and review rules: `docs/code-review-guidelines.md`, `docs/references.md`, `specs/current/maintainability-roadmap.md`.

@@ -45,6 +45,7 @@ export function useProjectRouteWorkspaceContext(
   persistedWorkspaceId: string | null | undefined,
   ambientState: WorkspaceContextState,
   bootstrapWorkspaceContext?: WorkspaceCollabContext | null,
+  options: { bootstrapFromLocalScope?: boolean } = {},
 ): ProjectRouteWorkspaceContextState {
   const workspaceId = persistedWorkspaceId?.trim() ?? '';
   const [identityRefreshPending, setIdentityRefreshPending] = useState(false);
@@ -55,8 +56,15 @@ export function useProjectRouteWorkspaceContext(
       ? ambientState.context
       : null;
   const exactAmbientIdentity = workspaceIdentityCacheKey(exactAmbientContext);
+  // The local project scope uses a generic Team member role. Resolve that
+  // membership before mounting project resources so a focus refresh cannot
+  // replace the provisional role and restart the open workspace.
+  const provisionalTeamScope = options.bootstrapFromLocalScope
+    && bootstrapWorkspaceContext?.workspaceType === 'team'
+    && bootstrapWorkspaceContext.role === 'member';
   const exactBootstrapContext =
-    bootstrapWorkspaceContext?.workspaceId === workspaceId
+    !provisionalTeamScope
+    && bootstrapWorkspaceContext?.workspaceId === workspaceId
     && bootstrapWorkspaceContext.workspaceMemberId.trim().length > 0
     && bootstrapWorkspaceContext.memberStatus === 'active'
     && bootstrapWorkspaceContext.lifecycleState !== 'deleted'

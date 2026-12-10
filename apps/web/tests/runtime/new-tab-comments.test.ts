@@ -240,12 +240,12 @@ describe('new-tab comment protocol', () => {
       });
       channel.emit(channelMessage(session, 'ready'));
       expect(channel.posted.at(-1)?.comments).toEqual([
-        expect.objectContaining({ pinAvatarDataUrl: '' }),
-        expect.objectContaining({ pinAvatarDataUrl: '' }),
+        expect.objectContaining({ pinAvatarDataUrl: '', pinAvatarPending: true }),
+        expect.objectContaining({ pinAvatarDataUrl: '', pinAvatarPending: true }),
       ]);
       await vi.waitFor(() => expect(channel.posted.at(-1)?.comments).toEqual([
-        expect.objectContaining({ id: 'first', pinAvatarDataUrl: PIN_AVATAR }),
-        expect.objectContaining({ id: 'second', pinAvatarDataUrl: PIN_AVATAR }),
+        expect.objectContaining({ id: 'first', pinAvatarDataUrl: PIN_AVATAR, pinAvatarPending: false }),
+        expect.objectContaining({ id: 'second', pinAvatarDataUrl: PIN_AVATAR, pinAvatarPending: false }),
       ]));
       channel.emit(channelMessage(session, 'change-comment-status', {
         requestId: 'resolve-with-avatar', commentId: 'first', status: 'resolved',

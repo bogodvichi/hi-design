@@ -38,12 +38,8 @@ describe('shouldUrlLoadHtmlPreview', () => {
     expect(shouldUrlLoadHtmlPreview({ ...base, commentMode: true })).toBe(false);
   });
 
-  it('keeps URL-load when comment mode is active and the artifact owns the bridge', () => {
-    expect(shouldUrlLoadHtmlPreview({ ...base, commentMode: true, urlModeBridge: true })).toBe(true);
-  });
-
-  it('keeps URL-load when comment mode is active and the raw route injects the comment bridge', () => {
-    expect(shouldUrlLoadHtmlPreview({ ...base, commentMode: true, urlCommentBridge: true })).toBe(true);
+  it('uses srcDoc comments even if the artifact owns a URL mode bridge', () => {
+    expect(shouldUrlLoadHtmlPreview({ ...base, commentMode: true, urlModeBridge: true })).toBe(false);
   });
 
   it('falls back to srcDoc when direct edit mode is active without an artifact-owned bridge', () => {

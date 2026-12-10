@@ -224,7 +224,7 @@ test('overview and its public link resolve the latest directory and references, 
     assert.equal(sharedNotes.body, 'Notes from another task');
     const preview = await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/index.html' });
     assert.match(preview.body, /Release page/);
-    assert.match(preview.body, /overview-review-measure/);
+    assert.doesNotMatch(preview.body, /overview-review-measure|__odScheduleCommentTargets/);
     assert.match(preview.body, /https:\/\/runtime\.example\.test\/home\.js/);
     assert.match(preview.headers.get('Content-Security-Policy'), /^sandbox allow-scripts;.*script-src [^;]*https:/);
     const staticPreview = await shareRequest('overviewFile', { itemId: 'static-ref', asset: 'pages/static.html' });
@@ -235,7 +235,7 @@ test('overview and its public link resolve the latest directory and references, 
       const itemId = htmlReferences[index]!.id;
       const builtPreview = await shareRequest('overviewFile', { itemId, asset: `${dir}/index.html` });
       assert.match(builtPreview.headers.get('Content-Security-Policy'), /^sandbox allow-scripts;.*script-src [^;]*'unsafe-eval'/, dir);
-      assert.match(builtPreview.body, /data-od-sandbox-shim/);
+      assert.doesNotMatch(builtPreview.body, /data-od-sandbox-shim|__odScheduleCommentTargets/);
       for (const [filename, tag, expected] of [
         ['main.js', 'src', builtJsSource], ['main.css', 'href', '#app { color: rgb(12, 34, 56); }'],
       ] as const) {

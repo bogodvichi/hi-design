@@ -1,14 +1,32 @@
+import { PREVIEW_COMMENT_COLLECTION } from './collection-anchor.ts';
+import { PREVIEW_COMMENT_RECORDER } from './recorder.ts';
+export { PREVIEW_COMMENT_RECORDER } from './recorder.ts';
+
+// Collection capture excludes targets in popups. A popup can still be the
+// opener for a later dialog containing the collection.
+export function trimUnrelatedCollectionPopovers<Step extends { kind: string; selector: string }>(
+  steps: Step[] | undefined,
+  collectionSelector: string | undefined,
+): Step[] | undefined {
+  if (!steps?.length || !collectionSelector) return steps;
+  let end = steps.length;
+  while (steps[end - 1]?.kind === 'popover') end--;
+  return end === steps.length ? steps : end ? steps.slice(0, end) : undefined;
+}
+
 const COMMENT_PIN_LAYER_CSS = `
 .marker { position:absolute; width:1px; height:1px; pointer-events:none; }
 .marker[hidden], img[hidden] { display:none; }
 .pin {
   appearance:none; position:absolute; left:0; top:0; display:grid; place-items:center;
   box-sizing:border-box; width:36px; height:36px; margin:0; padding:0; overflow:hidden;
-  border:3px solid #fff; border-radius:50%; background:#8a65d1; color:#fff;
+  border:3px solid #fff; border-radius:50%; background:transparent; color:#fff;
   font:650 13px/1 system-ui,sans-serif; cursor:pointer; pointer-events:auto;
   box-shadow:0 10px 22px rgba(33,24,18,.22);
   transform:translate(-50%,-50%) scale(var(--inverse-scale,1));
 }
+button.pin:has(> span:not([hidden])) { background:var(--pin-color,#8a65d1); }
+.pin > span[hidden] { display:none; }
 button.pin[aria-expanded="true"] { outline:2px solid #363636; }
 button.pin:is(:hover, [data-comment-hovered]):not([aria-expanded="true"]) { width:44px; height:44px; }
 button.pin[data-status="resolved"] { filter:saturate(.45); opacity:.78; }
@@ -69,10 +87,10 @@ const COMMENT_PIN_LAYER_FACTORY = `function(readPoint, emit){
     image.referrerPolicy = 'no-referrer';
     image.hidden = true;
     image.onload = function(){ image.hidden = false; };
-    image.onerror = function(){ image.hidden = true; };
+    image.onerror = function(){ image.hidden = true; text.hidden = false; };
     pin.append(text, image);
     node.appendChild(pin);
-    return { marker:marker, node:node, pin:pin, text:text, image:image, avatar:'' };
+    return { marker:marker, node:node, pin:pin, text:text, image:image, avatar:'', avatarPending:false };
   }
   function updatePositions(scrollTarget){
     var documentLayer = layers.get(document.documentElement);
@@ -146,13 +164,18 @@ const COMMENT_PIN_LAYER_FACTORY = `function(readPoint, emit){
       entry.pin.toggleAttribute('data-status', Boolean(marker.status));
       if (marker.status) entry.pin.dataset.status = marker.status;
       entry.pin.title = marker.title;
-      entry.pin.style.backgroundColor = marker.color;
+      entry.pin.style.setProperty('--pin-color', marker.color || '#8a65d1');
       entry.text.textContent = marker.initial;
-      if (entry.avatar !== marker.avatar) {
+      var avatarPending = marker.avatarPending === true;
+      if (entry.avatar !== marker.avatar || entry.avatarPending !== avatarPending) {
         entry.avatar = marker.avatar;
+        entry.avatarPending = avatarPending;
+        entry.text.hidden = Boolean(marker.avatar || avatarPending);
         entry.image.hidden = true;
-        if (marker.avatar) entry.image.src = marker.avatar;
-        else entry.image.removeAttribute('src');
+        if (marker.avatar) {
+          entry.image.src = marker.avatar;
+          if (entry.image.complete && entry.image.naturalWidth > 0) entry.image.hidden = false;
+        } else entry.image.removeAttribute('src');
       }
     });
     nodes.forEach(function(entry, id){
@@ -199,7 +222,7 @@ html[data-od-comment-picker] body { cursor: crosshair; }
 `;
 
 // The selection bridge and same-origin share fallback use the same pointer rules.
-export const COMMENT_POINTER_FACTORY = `function(doc, onHover){
+export const COMMENT_POINTER_FACTORY = `function(doc, onHover, pickControls){
   var view = doc.defaultView;
   var platform = view.navigator.userAgentData?.platform || view.navigator.platform;
   var modifierKey = /^mac/i.test(platform) ? '⌥ Option' : 'Alt';
@@ -277,7 +300,7 @@ export const COMMENT_POINTER_FACTORY = `function(doc, onHover){
     point = event;
     if (hit !== node) {
       hit?.removeAttribute(cursorAttr);
-      action = controlAt(node);
+      action = pickControls ? null : controlAt(node);
       hit = node?.setAttribute ? node : null;
     }
     alt = event.altKey;
@@ -343,14 +366,32 @@ export const COMMENT_POINTER_FACTORY = `function(doc, onHover){
 // damage. Any parent able to postMessage here can already mount the iframe.
 export function buildPreviewSelectionBridge(
   pageIdPattern: RegExp,
-  options: { initialCommentMode?: boolean; initialInspectMode?: boolean; shareReview?: boolean } = {},
+  options: {
+    initialCommentMode?: boolean;
+    initialInspectMode?: boolean;
+    shareReview?: boolean;
+  } = {},
 ): { script: string; style: string } {
   const initialComment = options.initialCommentMode ? 'true' : 'false';
   const initialInspect = options.initialInspectMode ? 'true' : 'false';
   const script = `<script data-od-selection-bridge>(function(){
+  var trimCollectionSteps = (${trimUnrelatedCollectionPopovers.toString()});
   var commentEnabled = ${initialComment};
   var inspectEnabled = ${initialInspect};
   var shareReview = ${Boolean(options.shareReview)};
+  var interactionRecorder = (${PREVIEW_COMMENT_RECORDER})(function(el){
+    return annotatedSelectorFor(el) || (el.id && !/^h-id-\\d+-\\d+$/.test(el.id) && '#' + esc(el.id)) || domSelectorFor(el);
+  }, prepareObservedDialogClose, function(table){ return commentCollections.recordedPager(table); },
+  function(table, pager){ return commentCollections.pagerItem(table, pager)?.active; },
+  function(){ schedulePostTargets(true); });
+  var commentCollections = (${PREVIEW_COMMENT_COLLECTION})(commentStatePath, domSelectorFor, queryCommentElement,
+    visibleTarget, function(el){
+      for (var node = el; node && node !== document.body; node = node.parentElement) {
+        if (node.matches('[popover], [role="menu"], [role="listbox"], [role="tooltip"]')
+          || interactionRecorder?.matchesLayer(node, { kind:'popover' })) return true;
+      }
+      return false;
+    }, replayCommentAction, interactionRecorder);
   var commentAltHint = ${JSON.stringify(DEFAULT_COMMENT_ALT_HINT)};
   // Comment mode has two sub-tools (kept on the host side as boardTool):
   //   'picker' — click-to-select an element for annotation.
@@ -669,7 +710,7 @@ function meaningfulDomFallbackTarget(el) {
   function generatedRootAnnotation(el, id){
     return id === 'path-0' && el && el.parentElement === document.body && el.id === 'root';
   }
-  var commentStateSelector = '[role="tabpanel"], dialog, [role="dialog"], [aria-modal="true"], details, [popover], .tab-pane, .modal';
+  var commentStateSelector = '[role="tabpanel"], dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], details, [popover], .tab-pane, .modal, .el-message-box__wrapper';
   var commentControlSelector = '[role="tab"], [aria-controls], [popovertarget], [data-target], [data-bs-target], [data-tab], [data-dialog], [data-dismiss], [data-bs-dismiss], [commandfor], details > summary';
   function queryCommentElement(selector){
     if (typeof selector !== 'string' || !selector || selector.length > 1024) return null;
@@ -677,7 +718,7 @@ function meaningfulDomFallbackTarget(el) {
   }
   function commentStateKind(el){
     if (el.matches('[role="tabpanel"], .tab-pane')) return 'tab';
-    if (el.matches('dialog, [role="dialog"], [aria-modal="true"], .modal')) return 'dialog';
+    if (el.matches('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .modal, .el-message-box__wrapper')) return 'dialog';
     if (el.matches('details')) return 'details';
     if (el.matches('[popover]')) return 'popover';
     return null;
@@ -704,6 +745,178 @@ function meaningfulDomFallbackTarget(el) {
     if (control.matches('a')) return (control.getAttribute('href') || '').startsWith('#');
     return control.matches('[role="tab"], [role="button"], summary');
   }
+  function recordedCommentControl(step){
+    var control = queryCommentElement(step.trigger);
+    if (!control || control.form || control.closest('[inert], [aria-disabled="true"], :disabled')
+      || !visibleTarget(control) || document.querySelectorAll(step.trigger).length !== 1) return null;
+    var nav = control.closest('nav, [role="navigation"]');
+    if (step.kind === 'view' && interactionRecorder?.isAbilityControl(control)) {
+      return interactionRecorder.matchesLabel(control, step.triggerLabel) ? control : null;
+    }
+    var supported = nav && control.matches('li, [role="menuitem"]:not(a):not(button)')
+      || safeCommentControl(control) && (nav || control.closest('main, [role="main"]')
+        && control.matches('button[type="button"], [role="button"]'));
+    var label = (control.getAttribute('aria-label') || control.title || control.textContent || '').replace(/\\s+/g, ' ').trim();
+    return supported && label === step.triggerLabel ? control : null;
+  }
+  function recordedCommentTargetMatches(target, comment){
+    if (!comment.text || commentTargetText(target) === comment.text) return true;
+    // A form's text can include the transient contents of its controls.
+    // Require the exact form anchor inside the restored layer in that case.
+    if (!target.matches('form') || queryCommentElement(comment.selector) !== target
+      || document.querySelectorAll(comment.selector).length !== 1 || positionalAnchorMismatch(comment, target)) return false;
+    var savedClasses = /\\sclass="([^"]+)"/.exec(comment.htmlHint || '')?.[1];
+    return !savedClasses || savedClasses.trim().split(/\\s+/).every(function(name){ return target.classList.contains(name); });
+  }
+  function recordedCommentDialogMatches(dialog, target, comment){
+    if (!dialog || !target || !dialog.contains(target) || !commentStateVisible(dialog, 'dialog')) return false;
+    if (!recordedCommentTargetMatches(target, comment)) return false;
+    return commentStateKind(dialog) === 'dialog'
+      || dialog.parentElement === document.body && dialog.querySelector('form')
+        && getComputedStyle(dialog).position === 'fixed';
+  }
+  function isRecordedCommentLayer(step){
+    return (step?.kind === 'popover' && step.contentKey && !step.trigger)
+      || (step?.triggerLabel && (step.triggerAction === 'click' || step.triggerAction === 'focus' || step.triggerAction === 'drop'
+          || interactionRecorder.passiveAction(step.triggerAction))
+        && (step.kind === 'dialog' || step.kind === 'popover'));
+  }
+  function recordedCommentLayerMatches(step){
+    var el = queryCommentElement(step.selector);
+    if (step.observedSurface && queryCommentElement(step.trigger)?.getAttribute('aria-expanded') !== 'true') return false;
+    return el && document.querySelectorAll(step.selector).length === 1 && interactionRecorder?.matchesLayer(el, step);
+  }
+  function isReplayLayer(step){
+    return isRecordedCommentLayer(step) || step?.kind === 'dialog' && Boolean(step.triggerLabel);
+  }
+  function popupLabelMatches(layer, step, comment, selector, allowFocusedOpener){
+    if (!interactionRecorder.matchesLayer(layer, { kind:'popover' })) return false;
+    var opener = queryCommentElement(step.trigger);
+    if (!opener || document.querySelectorAll(step.trigger).length !== 1
+      || !interactionRecorder.allows(opener, step.triggerAction) || !interactionRecorder.matchesLabel(opener, step.triggerLabel)) return false;
+    if (replayedCommentLayers.get(layer)?.trigger !== step.trigger && !linkedCommentControl(opener, layer)
+      && !(allowFocusedOpener && step.triggerAction === 'focus' && document.activeElement === opener)) return false;
+    var target = queryCommentElement(selector);
+    if (!target || !layer.contains(target) || target.childElementCount || positionalAnchorMismatch(comment, target)
+      || target.closest('td, [role="gridcell"], [role="option"], [role="menuitem"], button, a[href], [role="button"], [contenteditable="true"]')) return false;
+
+    // A text label in an unchanged group can still name the same anchor when
+    // other contents change. A cell's value alone cannot prove its identity.
+    var classes = /\\sclass="([^"]+)"/.exec(comment.htmlHint || '')?.[1]?.trim().split(/\\s+/);
+    if (!classes?.length || !classes.every(function(name){ return target.classList.contains(name); })) return false;
+    var labels = Array.from(target.parentElement.children).filter(function(el){
+      return el.localName === target.localName && classes.every(function(name){ return el.classList.contains(name); });
+    });
+    return labels.length > 1 && labels.every(function(el){ return !el.childElementCount; })
+      && recordedCommentTargetMatches(target, comment)
+      && labels.filter(function(el){ return recordedCommentTargetMatches(el, comment); }).length === 1;
+  }
+  function recordedCommentReplay(comment, steps){
+    var relevantSteps = trimCollectionSteps(steps, comment.position?.collectionAnchor?.selector);
+    if (relevantSteps !== steps) {
+      steps = relevantSteps || [];
+      comment = Object.assign({}, comment, { interactionSteps:relevantSteps });
+    }
+    if (!interactionRecorder || !steps?.some(isReplayLayer)) return { comment:comment, steps:steps };
+    // Portalled layers can be reinserted at a different body index. Rebase
+    // only when the rendered layer still proves the saved target or opener.
+    var moved = new Map();
+    var layers;
+    var matchedPopupLabel = false;
+    function rebase(selector){
+      var prefix = '';
+      for (var saved of moved.keys()) {
+        if (saved.length > prefix.length && (selector === saved || selector?.startsWith(saved + ' > '))) prefix = saved;
+      }
+      return prefix ? moved.get(prefix) + selector.slice(prefix.length) : selector;
+    }
+    var resolved = steps.map(function(step, index){
+      if (!step) return step;
+      var path = step.selector;
+      var trigger = rebase(step.trigger);
+      var candidateStep = trigger === step.trigger ? step : Object.assign({}, step, { trigger:trigger });
+      var canMatchPopupLabel = index === steps.length - 1 && step.kind === 'popover' && step.contentKey
+        && step.triggerLabel && step.triggerAction && comment.selector?.startsWith(path + ' > ')
+        && /\\p{L}/u.test(comment.text || '') && !/\\p{N}/u.test(comment.text)
+        && !steps.slice(0, index).some(function(previous){ return previous?.selector === path; });
+      if (isReplayLayer(step) && path?.startsWith('body > ') && !moved.has(path)) {
+        function matches(layer, scoped){
+          if (!interactionRecorder.matchesLayer(layer, { kind:step.kind })) return false;
+          var live = domSelectorFor(layer);
+          function within(selector){
+            if (selector === path || selector?.startsWith(path + ' > ')) return live + selector.slice(path.length);
+          }
+          if (step.kind === 'popover' && step.contentKey) {
+            for (var i = index; i < steps.length && steps[i]?.selector === path; i++) {
+              if (interactionRecorder.matchesLayer(layer, steps[i])) return true;
+            }
+            return canMatchPopupLabel && popupLabelMatches(layer, candidateStep, comment,
+              within(comment.selector), live === path);
+          }
+          var selector = within(comment.selector);
+          var target = queryCommentElement(selector);
+          if (target && !positionalAnchorMismatch(comment, target)
+            && recordedCommentTargetMatches(target, Object.assign({}, comment, { selector:selector }))) return true;
+          var next = steps[index + 1];
+          var opener = queryCommentElement(within(next?.trigger));
+          if (!isRecordedCommentLayer(next) || !next.trigger?.startsWith(path + ' > ')) return false;
+          return (opener && interactionRecorder.allows(opener, next.triggerAction, layer)
+            && interactionRecorder.matchesLabel(opener, next.triggerLabel))
+            || (scoped && interactionRecorder.scopedTrigger(next, layer));
+        }
+        var original = queryCommentElement(rebase(path));
+        if (!matches(original)) {
+          layers = layers || interactionRecorder.visibleLayers();
+          var candidates = Array.from(layers.keys()).filter(function(layer){ return matches(layer, false); });
+          if (!candidates.length) {
+            candidates = Array.from(layers.keys()).filter(function(layer){ return matches(layer, true); });
+          }
+          if (candidates.length === 1) moved.set(path, domSelectorFor(candidates[0]));
+        }
+      }
+      var selector = rebase(path);
+      if (canMatchPopupLabel) {
+        var popup = queryCommentElement(selector);
+        matchedPopupLabel = !interactionRecorder.matchesLayer(popup, step)
+          && popupLabelMatches(popup, candidateStep, comment, rebase(comment.selector), selector === path);
+      }
+      var dismiss = step.dismiss && Object.assign({}, step.dismiss, { selector:rebase(step.dismiss.selector) });
+      return Object.assign({}, step, { selector:selector, trigger:trigger, dismiss:dismiss,
+        contentKey:matchedPopupLabel ? undefined : step.contentKey });
+    });
+    if (!moved.size && !matchedPopupLabel) return { comment:comment, steps:steps };
+    var selector = rebase(comment.selector);
+    var point = comment.contentPoint;
+    var collection = comment.position?.collectionAnchor;
+    var appliedFilters = collection?.appliedFilters;
+    var position = collection ? Object.assign({}, comment.position, {
+      collectionAnchor:Object.assign({}, collection, {
+        selector:rebase(collection.selector),
+        pager:collection.pager && Object.assign({}, collection.pager, { selector:rebase(collection.pager.selector) }),
+        appliedFilters:appliedFilters && {
+          action:Object.assign({}, appliedFilters.action, { selector:rebase(appliedFilters.action.selector) }),
+          choices:appliedFilters.choices.map(function(choice){ return Object.assign({}, choice, { selector:rebase(choice.selector) }); })
+        },
+        scroll:collection.scroll && Object.assign({}, collection.scroll, { selector:rebase(collection.scroll.selector) })
+      })
+    }) : comment.position;
+    return { steps:resolved, comment:Object.assign({}, comment, {
+      selector:selector,
+      position:position,
+      interactionSteps:resolved,
+      contentPoint:point && Object.assign({}, point, { containerSelector:rebase(point.containerSelector) })
+    }) };
+  }
+  function recordedCommentLayersMatch(steps, target, comment){
+    var layers = new Map(steps.filter(isRecordedCommentLayer).map(function(step){ return [step.selector, step]; }));
+    if (!layers.size) return true;
+    var last = steps.findLast(isRecordedCommentLayer);
+    var finalLayer = queryCommentElement(last.selector);
+    var passiveOpener = interactionRecorder.passiveAction(last.triggerAction) && queryCommentElement(last.trigger);
+    return (finalLayer?.contains(target) || passiveOpener?.contains?.(target))
+      && recordedCommentTargetMatches(target, comment)
+      && Array.from(layers.values()).every(recordedCommentLayerMatches);
+  }
   function findCommentControl(container){
     var controls = document.querySelectorAll(commentControlSelector);
     for (var i = 0; i < controls.length; i++) {
@@ -721,12 +934,48 @@ function meaningfulDomFallbackTarget(el) {
     var controls = Array.from(document.querySelectorAll('button[data-action="nav-open"]')).filter(visibleControl);
     return controls.length === 1 ? controls[0] : null;
   }
-  function unmountedCommentTabControl(step, page){
-    // A mounted tab can still identify its panel while the framework has unmounted it.
-    var control = queryCommentElement(step.trigger);
-    var panelId = control?.getAttribute('aria-controls')?.trim();
-    if (!panelId || step.selector !== '#' + esc(panelId) || !control.matches('[role="tab"]')) return null;
-    return (!page || page.contains(control)) && safeCommentControl(control) ? control : null;
+  function commentTabControl(step, panel, page){
+    function safeTab(control){
+      return safeCommentControl(control) && control.matches('[role="tab"]')
+        && (!page || page.contains(control)) && visibleTarget(control)
+        && !control.closest('[inert], [aria-disabled="true"], :disabled');
+    }
+    var saved = queryCommentElement(step.trigger);
+    if (step.triggerAction === 'click' && interactionRecorder) {
+      return safeTab(saved) && document.querySelectorAll(step.trigger).length === 1
+        && interactionRecorder.allows(saved, 'click') && interactionRecorder.matchesLabel(saved, step.triggerLabel)
+        && (!panel || interactionRecorder.ownsTabPanel(saved, panel)) ? saved : null;
+    }
+    if (!panel) {
+      var panelId = saved?.getAttribute('aria-controls')?.trim();
+      return panelId && step.selector === '#' + esc(panelId) && safeTab(saved)
+        && document.querySelectorAll(step.trigger).length === 1 ? saved : null;
+    }
+    var linked = Array.from(document.querySelectorAll('[role="tab"]')).filter(function(control){
+      return safeTab(control) && linkedCommentControl(control, panel);
+    });
+    if (linked.length) return linked.length === 1 ? linked[0] : null;
+
+    // Older HUI artifacts expose only a scoped tab-*/pane-* id pair.
+    var group = panel.closest('.h-tabs');
+    if (!group || !panel.matches('.h-tab-pane[id^="pane-"]')
+      || document.querySelectorAll(step.selector).length !== 1) return null;
+    var tabs = Array.from(group.querySelectorAll('[role="tab"][id^="tab-"]')).filter(function(control){
+      return control.closest('.h-tabs') === group && control.closest('[role="tablist"]')
+        && control.id === 'tab-' + panel.id.slice(5);
+    });
+    return tabs.length === 1 && safeTab(tabs[0]) ? tabs[0] : null;
+  }
+  function scopedTabPanel(tab, savedPanel, scope){
+    if (!tab) return null;
+    var panels = Array.from(scope.querySelectorAll('[role="tabpanel"], .tab-pane'));
+    var id = tab.getAttribute('aria-controls');
+    if (id) {
+      panels = panels.filter(function(panel){ return panel.id === id; });
+    } else {
+      panels = panels.filter(function(panel){ return panel === savedPanel || linkedCommentControl(tab, panel); });
+    }
+    return panels.length === 1 && interactionRecorder.ownsTabPanel(tab, panels[0]) ? panels[0] : null;
   }
   var initialDialogContent = new WeakMap();
   var changingDialogs = new WeakSet();
@@ -811,12 +1060,75 @@ function meaningfulDomFallbackTarget(el) {
   function unidentifiedDialogAnchor(comment, target){
     if (comment.pageId || !target) return false;
     var dialog = target.closest('dialog, [role="dialog"], [aria-modal="true"]');
+    if (dialog?.matches(huiCommentDialog) && huiCommentTarget(target) && recordedCommentTargetMatches(target, comment)) {
+      var recorded = comment.interactionSteps?.find(function(step){
+        return step.kind === 'dialog' && step.triggerAction === 'click' && step.triggerLabel
+          && queryCommentElement(step.selector) === dialog;
+      });
+      var opener = recorded && queryCommentElement(recorded.trigger);
+      if (opener && document.querySelectorAll(recorded.trigger).length === 1
+        && interactionRecorder?.allows(opener, 'click') && interactionRecorder.matchesLabel(opener, recorded.triggerLabel)) return false;
+    }
     return dialog && (changingDialogs.has(dialog)
       || (dialog.hasAttribute('aria-labelledby') && initialDialogContent.get(dialog) === ''))
       && !comment.interactionSteps?.some(function(step){ return step.kind === 'dialog' && step.contentKey; })
       && !findDialogImageCard(target, savedDialogImageHint(comment, target));
   }
-  var replayingDialogButton = null;
+  var replayingCommentControl = null;
+  var replayedPress = null;
+  var commentFocusGesture = null;
+  function releaseReplayedPress(){
+    var press = replayedPress;
+    if (!press) return;
+    replayedPress = null;
+    if (window.PointerEvent) press.control.dispatchEvent(new PointerEvent('pointercancel', {
+      bubbles:true, pointerId:1, pointerType:press.pointer, isPrimary:true
+    }));
+  }
+  function replayCommentAction(control, action, verifiedFocus, step){
+    commentFocusGesture = null;
+    interactionRecorder.beginReplay(control);
+    replayingCommentControl = control;
+    try {
+      if (action === 'focus') {
+        var fired = false;
+        function hearFocus(){ fired = true; }
+        control.addEventListener('focus', hearFocus, true);
+        try { control.focus({ preventScroll:true }); }
+        finally { control.removeEventListener('focus', hearFocus, true); }
+        // An inactive iframe may suppress native focus. Deliver the saved
+        // event after the replay has verified the opener.
+        if (!fired && (document.activeElement === control || verifiedFocus)) {
+          control.dispatchEvent(new FocusEvent('focus'));
+          control.dispatchEvent(new FocusEvent('focusin', { bubbles:true }));
+        }
+      }
+      else if (interactionRecorder.passiveAction(action)) {
+        if (action === 'keydown') {
+          var keys = step.triggerKey.split('+');
+          var key = keys.at(-1);
+          var modifiers = new Set(keys.slice(0, -1));
+          var shift = modifiers.has('Shift');
+          control.dispatchEvent(new KeyboardEvent('keydown', { key:key.length === 1 && !shift ? key.toLowerCase() : key,
+            bubbles:true, cancelable:true, composed:true, ctrlKey:modifiers.has('Control'), altKey:modifiers.has('Alt'),
+            shiftKey:shift, metaKey:modifiers.has('Meta') }));
+        } else {
+          var box = control.getBoundingClientRect();
+          var point = step.triggerPoint || { x:0.5, y:0.5 };
+          var EventType = !action.startsWith('mouse') && window.PointerEvent || MouseEvent;
+          if (action === 'pointerdown') {
+            releaseReplayedPress();
+            replayedPress = { control:control, pointer:step.triggerPointer || 'mouse' };
+          }
+          control.dispatchEvent(new EventType(action, { bubbles:!action.endsWith('enter'), cancelable:!action.endsWith('enter'), composed:true,
+            button:action === 'contextmenu' ? 2 : action.startsWith('pointer') && action !== 'pointerdown' ? -1 : 0,
+            buttons:action === 'pointerdown' ? 1 : 0, pointerId:1, pointerType:step.triggerPointer || 'mouse', isPrimary:true,
+            clientX:box.x + point.x * box.width, clientY:box.y + point.y * box.height }));
+        }
+      }
+      else control.click();
+    } finally { replayingCommentControl = null; }
+  }
   function restoreDialogImage(dialog, target, hint, step){
     var card = findDialogImageCard(target, hint);
     if (!card) return false;
@@ -832,8 +1144,7 @@ function meaningfulDomFallbackTarget(el) {
     });
     if (buttons.length !== 1) return false;
     if (dialog.open) dialog.close();
-    replayingDialogButton = buttons[0];
-    try { replayingDialogButton.click(); } finally { replayingDialogButton = null; }
+    replayCommentAction(buttons[0]);
     return matches();
   }
   function commentHasNavigation(){
@@ -851,27 +1162,32 @@ function meaningfulDomFallbackTarget(el) {
     return (hash >>> 0).toString(36);
   }
   function commentViewKey(main){
-    return commentViewTitleKey(commentViewHeading(main));
+    return interactionRecorder?.abilityKey(main) || commentViewTitleKey(commentViewHeading(main));
   }
   var commentViewControls = 'button[data-action="section"][data-section], button[data-action="category"][data-category]';
   var knownCommentViewTriggers = new Map();
-  var knownCommentViewHashes = new Map();
+  var knownCommentViews = new Map();
   function validCommentRouteHash(hash){
     return typeof hash === 'string' && hash.length <= 1024 && (hash === '' || hash.startsWith('#/')) && !/\\s/.test(hash);
   }
   function currentCommentViewHash(){
     var hash = window.location.hash;
     if (hash && validCommentRouteHash(hash)) return hash;
-    if (knownCommentViewHashes.size || document.querySelector('a[href^="#/"]')) return '';
+    if (document.querySelector('a[href^="#/"]')) return '';
+  }
+  function hasRoutedCommentNavigation(){
+    return Boolean(document.querySelector('nav a[href^="#/"], [role="navigation"] a[href^="#/"]'));
   }
   function rememberCommentView(){
-    var key = commentViewKey(document.querySelector('main, [role="main"]'));
+    var main = document.querySelector('main, [role="main"]');
+    var title = commentViewHeading(main);
+    var key = commentViewTitleKey(title);
     if (!key) return;
-    // Legacy anchors have a view key but no route. Keep its first observed hash
-    // so an asynchronous render cannot associate the old view with the new hash.
-    if (!knownCommentViewHashes.has(key)) {
-      var hash = currentCommentViewHash();
-      if (hash !== undefined) knownCommentViewHashes.set(key, hash);
+    var observed = interactionRecorder.stepsFor(main).find(function(step){
+      return step.kind === 'view' && step.contentKey === key && step.trigger;
+    });
+    if (observed && recordedCommentControl(observed) && knownCommentViews.size < 32) {
+      knownCommentViews.set(key, { title:title, step:observed });
     }
     var controls = Array.from(document.querySelectorAll(commentViewControls)).filter(function(control){
       return control.getAttribute('aria-current') === 'page' && safeCommentControl(control);
@@ -883,14 +1199,36 @@ function meaningfulDomFallbackTarget(el) {
     knownCommentViewTriggers.set(key, 'button[data-action="' + action + '"][' + attribute + '="'
       + esc(control.getAttribute(attribute)) + '"]');
   }
+  function legacyCommentViewStep(comment){
+    var main = queryCommentElement(comment.selector);
+    if (!main?.matches('main, [role="main"]') || !comment.text) return null;
+    var views = Array.from(knownCommentViews.values()).filter(function(view){
+      return comment.text.includes(view.title) && queryCommentElement(view.step.selector) === main;
+    });
+    return views.length === 1 && views[0].step;
+  }
   function commentViewOpener(step){
     var control = queryCommentElement(step.trigger || knownCommentViewTriggers.get(step.contentKey));
     if (control?.matches(commentViewControls) && safeCommentControl(control)) return control;
-    var matches = Array.from(document.querySelectorAll(commentViewControls)).filter(function(button){
-      var name = (button.querySelector('span')?.textContent || button.textContent || '').trim();
-      return safeCommentControl(button) && commentViewTitleKey(name) === step.contentKey;
-    });
-    return matches.length === 1 ? matches[0] : null;
+    var knownView = knownCommentViews.get(step.contentKey);
+    if (knownView) {
+      var known = recordedCommentControl(knownView.step);
+      if (known) return known;
+    }
+    if (step.trigger || !step.contentKey || step.routeHash !== undefined || hasRoutedCommentNavigation()) return null;
+    // An old view anchor may identify the view but predate recording its opener.
+    // Reuse the recorded entry only when this file's saved observations agree.
+    var recorded;
+    for (var comment of watchedComments || []) {
+      var view = comment.interactionSteps?.[0];
+      if (view?.kind !== 'view' || view.selector !== step.selector || view.contentKey !== step.contentKey) continue;
+      if (view.routeHash !== undefined) return null;
+      if (!view.trigger || !view.triggerLabel) continue;
+      if (recorded && (recorded.trigger !== view.trigger || recorded.triggerLabel !== view.triggerLabel)) return null;
+      recorded = view;
+    }
+    var saved = recorded && recordedCommentControl(recorded);
+    return saved?.closest('nav, [role="navigation"]') ? saved : null;
   }
   function commentBackdropDialog(el){
     if (!el?.matches('div[data-action="drawer-close"], div[data-action="modal-close"]')) return null;
@@ -907,7 +1245,7 @@ function meaningfulDomFallbackTarget(el) {
     return Boolean(title && commentStateVisible(dialog, 'dialog') && comment.text?.includes(title)
       && (target.textContent || '').replace(/\\s+/g, ' ').trim().startsWith(comment.text.trim()));
   }
-  function commentInteractionSteps(el){
+  function commentInteractionSteps(el, forCapture){
     var steps = [];
     el = commentBackdropDialog(el) || el;
     for (var node = el; node && node !== document.body; node = node.parentElement) {
@@ -933,13 +1271,52 @@ function meaningfulDomFallbackTarget(el) {
       if (viewKey && viewSelector) {
         rememberCommentView();
         var viewTrigger = knownCommentViewTriggers.get(viewKey);
-        var routeHash = currentCommentViewHash();
+        var knownView = !forCapture && !viewTrigger && knownCommentViews.get(viewKey)?.step;
+        var routeHash = interactionRecorder?.abilityKey(main) ? undefined : currentCommentViewHash();
         if (!hasDialog || viewTrigger || routeHash !== undefined) {
-          steps.unshift({ kind:'view', selector:viewSelector, contentKey:viewKey, trigger:viewTrigger, routeHash:routeHash });
+          steps.unshift({ kind:'view', selector:viewSelector, contentKey:viewKey,
+            trigger:!forCapture ? viewTrigger || knownView?.trigger : undefined, triggerLabel:knownView?.triggerLabel, routeHash:routeHash });
         }
       }
     }
-    return steps.slice(0, 8);
+    return steps;
+  }
+  function captureCommentSteps(target){
+    var inferred = commentInteractionSteps(target, true);
+    var observed = interactionRecorder.stepsFor(target, true);
+    if (revealedHoverCommentId && !observed.some(function(step){ return step.hoverDisplay; })) {
+      var restored = Array.from(replayedCommentLayers).find(function(entry){
+        return entry[1].hoverDisplay && entry[0].contains(target) && recordedCommentLayerMatches(entry[1]);
+      });
+      if (restored) observed.push(restored[1]);
+    }
+    if (!observed?.length) return inferred;
+    var hasOuterRoute = observed.some(isOuterCommentRoute);
+    var steps = [];
+    for (var step of observed) {
+      if (isOuterCommentRoute(step)) {
+        steps.push(step);
+        continue;
+      }
+      var observedElement = queryCommentElement(step.selector);
+      var index = inferred.findIndex(function(candidate){
+        return candidate.kind === step.kind && (step.kind === 'view' || candidate.selector === step.selector
+          || (observedElement && queryCommentElement(candidate.selector) === observedElement));
+      });
+      if (index >= 0) {
+        steps.push(...inferred.splice(0, index));
+        var structural = inferred.shift();
+        if (step.kind === 'popover' && !step.trigger && structural.trigger) {
+          steps.push(structural);
+          continue;
+        }
+      }
+      steps.push(step);
+    }
+    return steps.concat(inferred).map(function(step){
+      return hasOuterRoute && step.kind === 'view' && step.contentKey && step.routeHash !== undefined
+        ? Object.assign({}, step, { routeHash:undefined }) : step;
+    });
   }
   function commentStateVisible(el, kind){
     if (kind === 'details') return el.open;
@@ -953,19 +1330,267 @@ function meaningfulDomFallbackTarget(el) {
       && el.getClientRects().length > 0;
   }
   function commentStateMatches(el, step){
-    if (step.kind === 'view') return el && step.contentKey && commentViewKey(el) === step.contentKey;
+    if (isCommentRowExpansion(step)) return Boolean(interactionRecorder.expansionState(step, el)?.panel);
+    if (isObservedHashView(step)) return interactionRecorder.hashViewMatches(step);
+    if (isRecordedCommentRoute(step)) {
+      var route = interactionRecorder.routeState();
+      var control = recordedCommentRouteControl(step, route);
+      return interactionRecorder.activeRouteMatches(step, control, route) || (interactionRecorder.routeMatches(step, control, route)
+        && (route.marker || (interactionRecorder.routeSurfaceReady(route) && (step.routePageKey || interactionRecorder.routePageConfirmed(route)))));
+    }
+    if (step.kind === 'view') return el && step.contentKey && commentViewKey(el) === step.contentKey
+      && (!step.routeHash || currentLegacyRouteMatches(step.routeHash));
     return el && commentStateKind(el) === step.kind && commentStateVisible(el, step.kind)
       && (step.kind !== 'dialog' || !dialogAwaitingContent(el))
       && (!step.contentKey || dialogContentKey(el) === step.contentKey);
   }
+  function isCommentRowExpansion(step){ return step?.kind === 'details' && step.triggerLabel?.startsWith('hui-row-expand'); }
+  function savedExpansionContext(steps){
+    var expansion = steps[0];
+    if (!isCommentRowExpansion(expansion) || expansion.pager || !isRecordedCommentLayer(steps[1])) return null;
+    // A legacy dialog can already name the exact expansion but omit its route and page.
+    // Only reuse a matching saved expansion when the comment set agrees on its context.
+    var context = null;
+    var routeSignature = null;
+    var pageSignature = null;
+    for (var comment of watchedComments || []) {
+      var route = comment.interactionSteps?.[0];
+      var row = comment.interactionSteps?.[1];
+      if (!isRecordedCommentRoute(route) || !isCommentRowExpansion(row)
+        || expansion.selector !== row.selector || expansion.trigger !== row.trigger
+        || expansion.contentKey !== row.contentKey || expansion.triggerLabel !== row.triggerLabel) continue;
+      var currentRoute = JSON.stringify([route.routeHash, route.selector, route.trigger]);
+      if (routeSignature && routeSignature !== currentRoute) return null;
+      routeSignature = currentRoute;
+      if (!row.pager) continue;
+      var currentPage = JSON.stringify([row.pager.selector, row.pager.page]);
+      if (pageSignature && pageSignature !== currentPage) return null;
+      pageSignature = currentPage;
+      if (route.routePageKey) {
+        if (context && context.route.routePageKey !== route.routePageKey) return null;
+        context = { route:route, row:row };
+      }
+    }
+    return context;
+  }
+  function isRecordedCommentRoute(step){
+    return step?.kind === 'view' && !step.contentKey && step.trigger && step.triggerLabel
+      && typeof step.routeHash === 'string' && step.routeHash.startsWith('#/');
+  }
+  function isObservedHashView(step){
+    return step?.kind === 'view' && step.routePageKey && !step.contentKey && !step.trigger
+      && validCommentRouteHash(step.routeHash) && step.routeHash.startsWith('#/');
+  }
+  function isOuterCommentRoute(step){ return isRecordedCommentRoute(step) || isObservedHashView(step); }
+  function recordedCommentRouteControl(step, route){
+    var control = queryCommentElement(step.trigger);
+    if (control && interactionRecorder.routeHref(control) === step.routeHash
+      && document.querySelectorAll(step.trigger).length === 1 && interactionRecorder.allows(control, 'click')
+      && interactionRecorder.matchesLabel(control, step.triggerLabel)) return control;
+    // A remounted link may acquire a different selector. It can confirm the
+    // same route once active, without supplying a new control to click.
+    return route?.href === step.routeHash && interactionRecorder.matchesLabel(route.link, step.triggerLabel) ? route.link : null;
+  }
+  function currentLegacyRouteMatches(hash){
+    var route = interactionRecorder.routeState();
+    return route.href ? route.href === hash && (route.marker === hash || interactionRecorder.routePageConfirmed(route))
+      : window.location.hash === hash;
+  }
+  function routeHasTarget(route, target, comment){
+    return Boolean(target && route.main?.contains(target) && !commentElementHidden(target)
+      && recordedCommentTargetMatches(target, comment));
+  }
+  var transientNotice = '.h-message, .el-message, [data-toast][role="alert"], [data-toast][role="status"]';
+  var historyNoticeSelector = '[data-od-comment-history]';
+  var historicalCommentNotice = null;
+  function copyNoticeNode(node, size){
+    if (--size.remaining < 0) return null;
+    if (node.nodeType === 3) return document.createTextNode(node.textContent);
+    var tag = node.localName;
+    if (!tag) return null;
+    var svg = node.namespaceURI === 'http://www.w3.org/2000/svg';
+    var tags = svg ? 'svg g path circle ellipse line polyline polygon rect title' : 'div section aside p span i em strong b small br';
+    if (!tags.split(' ').includes(tag)) return null;
+    var copy = svg ? document.createElementNS(node.namespaceURI, tag) : document.createElement(tag);
+    var attrs = svg ? 'class viewBox width height d fill fill-rule stroke stroke-width stroke-linecap stroke-linejoin cx cy r rx ry x y x1 x2 y1 y2 points transform'
+      : 'class role data-toast';
+    for (var name of attrs.split(' ')) {
+      var value = node.getAttribute(name);
+      if (value === null || value.length > 4096 || (svg && /[()]/.test(value) && name !== 'transform')) continue;
+      if (name === 'class') value = value.split(/\\s+/).filter(function(token){
+        return !/-(?:enter|leave)(?:-(?:active|from|to))?$/.test(token);
+      }).join(' ');
+      if (name === 'transform' && !/^[a-z0-9.,()\\s+-]+$/i.test(value)) continue;
+      copy.setAttribute(name, value);
+    }
+    for (var child of node.childNodes) {
+      var item = copyNoticeNode(child, size);
+      if (item) copy.appendChild(item);
+    }
+    return copy;
+  }
+  function captureNoticePresentation(notice){
+    if (notice.matches(historyNoticeSelector)) return null;
+    var size = { remaining:96 };
+    var copy = copyNoticeNode(notice, size);
+    if (!copy || size.remaining < 0 || copy.outerHTML.length > 12000) return null;
+    var top = getComputedStyle(notice).top;
+    return Object.assign({ markup:copy.outerHTML }, /^-?\\d+(?:\\.\\d+)?px$/.test(top) && Math.abs(parseFloat(top)) <= 10000
+      ? { top:parseFloat(top) } : {});
+  }
+  function renderNoticePresentation(presentation){
+    if (typeof presentation?.markup !== 'string' || presentation.markup.length > 12000) return null;
+    var template = document.createElement('template');
+    template.innerHTML = presentation.markup;
+    var source = template.content.firstElementChild;
+    if (!source?.matches(transientNotice)) return null;
+    var size = { remaining:96 };
+    var copy = copyNoticeNode(source, size);
+    if (!copy || size.remaining < 0 || !copy.textContent.trim()) return null;
+    if (Number.isFinite(presentation.top) && Math.abs(presentation.top) <= 10000) copy.style.top = presentation.top + 'px';
+    return copy;
+  }
+  function commentTargetText(target){
+    var message = target.matches(transientNotice)
+      && target.querySelector('.el-message__group, .el-message__content, .h-message__content');
+    return (message?.textContent || target.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 160);
+  }
+  function savedTransientNotice(comment){
+    var classes = /\\sclass="([^"]*)"/.exec(comment.htmlHint || '')?.[1];
+    return Boolean(comment.position?.noticePresentation || classes?.split(/\\s+/).some(function(name){
+      return /^(?:h|el)-message(?:__content)?$/.test(name);
+    }) || /\\sdata-toast(?:=|\\s|>)/.test(comment.htmlHint || ''));
+  }
+  function liveTransientNotice(comment, target){
+    var notice = target?.closest(transientNotice);
+    return notice && !notice.matches(historyNoticeSelector) && !commentElementHidden(target) && recordedCommentTargetMatches(target, comment);
+  }
+  function historicalNoticeTarget(comment, page){
+    var id = comment?.id || comment?.commentId;
+    if (!id || historicalCommentNotice?.id !== id || !historicalCommentNotice.notice.isConnected
+      || historicalCommentNotice.pageId !== commentPageId(page)) return null;
+    return historicalNoticePayload(historicalCommentNotice.notice, comment, page);
+  }
+  function historicalNoticePayload(notice, comment, page){
+    var rect = notice.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    var selector = notice.matches(historyNoticeSelector) ? historyNoticeSelector : notice.localName;
+    var position = comment.position;
+    var anchorRect = rect;
+    var path = position?.noticePresentation?.anchorPath;
+    if (notice.matches(historyNoticeSelector) && typeof path === 'string' && path.startsWith(':scope > ') && path.length <= 1024) {
+      try {
+        var anchors = notice.querySelectorAll(path);
+        if (anchors.length === 1 && commentTargetText(anchors[0]).trim() === comment.text?.trim()) {
+          var measured = anchors[0].getBoundingClientRect();
+          if (measured.width && measured.height) anchorRect = measured;
+        }
+      } catch (_) {}
+    }
+    var point = projectCommentElementPoint(anchorRect, { x:position?.mx / position?.width, y:position?.my / position?.height })
+      || { x:rect.x + rect.width / 2, y:rect.y + rect.height / 2 };
+    return {
+      elementId:comment.elementId, selector:selector, label:comment.label, text:comment.text, htmlHint:comment.htmlHint,
+      position:{ x:rect.x, y:rect.y, width:rect.width, height:rect.height, pageId:commentPageId(page) || undefined,
+        contentPoint:{ containerSelector:selector, x:point.x - rect.x, y:point.y - rect.y } },
+      hoverPoint:point
+    };
+  }
+  function showHistoricalNotice(comment, page){
+    var message = typeof comment.text === 'string' && comment.text.trim().slice(0, 160);
+    if (!message) return null;
+    var label = document.createElement('strong');
+    label.textContent = typeof comment.historicalNoticeLabel === 'string' && comment.historicalNoticeLabel.trim().slice(0, 80)
+      || (/^zh/i.test(document.documentElement.lang) ? '评论时的提示' : 'Historical notification');
+    var observed = renderNoticePresentation(comment.position?.noticePresentation);
+    if (observed && commentTargetText(observed).trim() === message) {
+      observed.setAttribute('data-od-comment-history', '');
+      observed.setAttribute('aria-label', label.textContent + ' · ' + message);
+      document.body.appendChild(observed);
+      return registerHistoricalNotice(observed, comment, page);
+    }
+    var notice = document.createElement('od-comment-history-notice');
+    notice.setAttribute('role', 'note');
+    notice.setAttribute('aria-live', 'polite');
+    var classes = /\\sclass="([^"]*)"/.exec(comment.htmlHint || '')?.[1]?.split(/\\s+/) || [];
+    if (classes.includes('h-message') && classes.includes('h-message--success')) {
+      notice.className = 'h-message h-message--success';
+      notice.style.top = '16px';
+    }
+    document.documentElement.appendChild(notice);
+    if (notice.classList.contains('h-message') && getComputedStyle(notice).getPropertyValue('--h-message-icon-size').trim()) {
+      var typography = getComputedStyle(document.body);
+      notice.style.fontFamily = typography.fontFamily;
+      notice.style.color = typography.color;
+      notice.setAttribute('aria-label', label.textContent + ' · ' + message);
+      var icon = document.createElement('i');
+      icon.className = 'h-icon h-message__icon h-message-icon--success';
+      icon.setAttribute('aria-hidden', 'true');
+      var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      var mark = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      mark.setAttribute('d', 'M7.5 1C11.6418 1 15 4.35815 15 8.5C15 12.6418 11.6418 16 7.5 16C3.35815 16 0 12.6418 0 8.5C0 4.35815 3.35815 1 7.5 1ZM7.5 1.9375C3.87566 1.9375 0.9375 4.87566 0.9375 8.5C0.9375 12.1243 3.87566 15.0625 7.5 15.0625C11.1243 15.0625 14.0625 12.1243 14.0625 8.5C14.0625 4.87566 11.1243 1.9375 7.5 1.9375ZM11.4578 6.45769C11.2814 6.2684 10.9847 6.25799 10.7954 6.43457L6.33865 10.5905L4.10088 8.19078C3.92441 8.00138 3.62778 7.99108 3.43826 8.16755C3.24898 8.34413 3.23868 8.64076 3.41515 8.83016L5.65315 11.2299C6.00609 11.6086 6.59935 11.6293 6.97815 11.2761L11.4347 7.12019C11.624 6.9436 11.6345 6.64709 11.4578 6.45769Z');
+      mark.setAttribute('fill', 'currentColor');
+      mark.setAttribute('fill-rule', 'evenodd');
+      svg.appendChild(mark);
+      icon.appendChild(svg);
+      var content = document.createElement('p');
+      content.className = 'h-message__content';
+      content.textContent = message;
+      notice.append(icon, content);
+    } else {
+      notice.className = '';
+      notice.append(label, document.createTextNode(message));
+    }
+    return registerHistoricalNotice(notice, comment, page);
+  }
+  function registerHistoricalNotice(notice, comment, page){
+    historicalCommentNotice = { id:comment.commentId, notice:notice, pageId:commentPageId(page) };
+    undoCommentReveal.push(function(){ notice.remove(); historicalCommentNotice = null; });
+    return historicalNoticePayload(notice, comment, page);
+  }
+  var huiCommentDialog = '.h-overlay-dialog[role="dialog"]';
+  var elementMessageBox = '.el-message-box__wrapper, [role="alertdialog"]';
   function activeCommentModal(){
-    return Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]')).filter(function(dialog){
-      return (dialog.getAttribute('aria-modal') === 'true' || dialog.matches(':modal'))
+    return Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"], ' + huiCommentDialog + ', ' + elementMessageBox)).filter(function(dialog){
+      return (dialog.getAttribute('aria-modal') === 'true' || dialog.matches(':modal') || dialog.matches(huiCommentDialog + ', ' + elementMessageBox))
         && commentStateVisible(dialog, 'dialog');
     }).at(-1);
   }
   function commentIdentityAttributes(hint){
     return Array.from(hint.matchAll(/\\s(id|aria-label|data-id|data-category|data-section|data-key)="([^"&]+)"/g));
+  }
+  function generatedHuiId(attribute, hint){
+    return attribute?.[1] === 'id' && /^h-id-\\d+-\\d+$/.test(attribute[2])
+      && /\\b(?:h-dialog__body|h-select-dropdown__item)\\b/.test(hint);
+  }
+  function huiCommentTarget(target){
+    return target.matches('.h-dialog__body') && target.closest(huiCommentDialog)
+      || target.matches('.h-select-dropdown__item[role="option"]') && target.closest('.h-select__popper');
+  }
+  function matchesHuiCommentTarget(target, comment){
+    var layer = huiCommentTarget(target);
+    if (!layer || !comment.text) return false;
+    var matches = Array.from(layer.querySelectorAll('.h-dialog__body, .h-select-dropdown__item[role="option"]'))
+      .filter(function(candidate){
+        return huiCommentTarget(candidate) === layer && recordedCommentTargetMatches(candidate, comment);
+      });
+    return matches.length === 1 && matches[0] === target;
+  }
+  function huiCommentTargetMoving(target){
+    var layer = target && huiCommentTarget(target);
+    if (!layer) return false;
+    for (var el = target; el; el = el.parentElement) {
+      var moving = (el.getAnimations?.() || []).some(function(animation){
+        var effect = animation.effect;
+        return (animation.pending || animation.playState === 'running') && effect?.target === el
+          && !effect.pseudoElement && Number.isFinite(effect.getComputedTiming().endTime)
+          && effect.getKeyframes().some(function(frame){ return frame.transform || frame.scale || frame.translate; });
+      });
+      if (moving) return true;
+      if (el === layer) break;
+    }
+    return false;
   }
   function positionalAnchorMismatch(comment, target){
     if (!comment.htmlHint) return false;
@@ -973,7 +1598,8 @@ function meaningfulDomFallbackTarget(el) {
     var savedTag = /^<([a-z][a-z0-9-]*)/i.exec(comment.htmlHint)?.[1];
     if (savedTag && savedTag.toLowerCase() !== target.localName) return true;
     for (var attribute of commentIdentityAttributes(comment.htmlHint)) {
-      if (target.getAttribute(attribute[1]) !== attribute[2]) return true;
+      if (target.getAttribute(attribute[1]) !== attribute[2]
+        && !(generatedHuiId(attribute, comment.htmlHint) && matchesHuiCommentTarget(target, comment))) return true;
     }
     if (!comment.interactionSteps?.length && comment.text && target.matches('main, [role="main"]') && commentHasNavigation()) {
       var heading = commentViewHeading(target);
@@ -981,17 +1607,25 @@ function meaningfulDomFallbackTarget(el) {
     }
     return false;
   }
+  function needsLiveCommentTarget(comment){
+    // A concrete DOM target must be found again before its coordinates are used.
+    return savedTransientNotice(comment) || Boolean(comment.position?.collectionAnchor)
+      || (comment.elementId?.startsWith('dom:') && Boolean(comment.htmlHint)
+        && (Boolean(comment.text?.trim()) || /^<(table|thead|tbody|tfoot|tr|td|th)\\b/i.test(comment.htmlHint)));
+  }
   function findMovedCommentTarget(comment, page){
     var hint = typeof comment.htmlHint === 'string' ? comment.htmlHint : '';
     var tag = /^<([a-z][a-z0-9-]*)/i.exec(hint)?.[1];
     if (!tag) return null;
-    var attribute = commentIdentityAttributes(hint)[0];
+    var attribute = commentIdentityAttributes(hint).find(function(identity){ return !generatedHuiId(identity, hint); });
     var text = typeof comment.text === 'string' ? comment.text.trim() : '';
     if (!attribute && !text) return null;
     var selector = tag + (attribute ? '[' + attribute[1] + '="' + esc(attribute[2]) + '"]' : '');
     var steps = Array.isArray(comment.interactionSteps) ? comment.interactionSteps : [];
     var layers = steps.filter(function(step){ return step && step.kind !== 'view'; })
       .map(function(step){ return queryCommentElement(step.selector); });
+    var lastRecordedLayer = steps.findLast(isRecordedCommentLayer);
+    if (lastRecordedLayer) layers = [queryCommentElement(lastRecordedLayer.selector)];
     var match = null;
     for (var candidate of document.querySelectorAll(selector)) {
       if (candidate.closest(commentPageSelector) !== (page || null)
@@ -999,7 +1633,7 @@ function meaningfulDomFallbackTarget(el) {
         || layers.some(function(layer){ return !layer?.contains(candidate); })) continue;
       var dialog = candidate.closest('dialog, [role="dialog"], [aria-modal="true"], [popover]');
       if (dialog && !layers.includes(dialog)) continue;
-      if (!attribute && (candidate.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 160) !== text) continue;
+      if (!attribute && commentTargetText(candidate) !== text) continue;
       // A matching identity must be unique within the saved page and interaction.
       if (match) return null;
       match = candidate;
@@ -1222,11 +1856,15 @@ function meaningfulDomFallbackTarget(el) {
   }
   function responsiveCommentPoint(comment, target, point){
     var saved = comment?.position;
-    if (!point || !target || !saved || comment.elementId.startsWith('pin-')
+    if (!target || !saved || comment.elementId.startsWith('pin-')
       || ![saved.mx, saved.my, saved.width, saved.height].every(Number.isFinite)
       || saved.width <= 0 || saved.height <= 0) return point;
     var rect = target.getBoundingClientRect();
     if (!rect.width || !rect.height) return point;
+    if (saved.collectionAnchor || comment.interactionSteps?.some(isRecordedCommentLayer)) {
+      return commentContentPointFromClick(target, attachedCommentViewportPoint(rect, saved));
+    }
+    if (!point) return point;
     if (!point.containerSelector) {
       var layer = fixedCommentLayer(target);
       if (layer?.element.matches(commentNavigationPanel)
@@ -1273,6 +1911,7 @@ function meaningfulDomFallbackTarget(el) {
     });
   }
   function applySavedCommentGeometry(payload, comment, target){
+    if (payload && comment?.position?.collectionAnchor) payload.position.collectionAnchor = comment.position.collectionAnchor;
     if (payload && comment?.contentPoint) {
       var offset = { x:comment.position?.mx, y:comment.position?.my };
       var stored = restoreCommentContentPoint(target, originalCommentPoint(comment), offset, comment.pagePoint, comment.documentPoint);
@@ -1357,25 +1996,137 @@ function meaningfulDomFallbackTarget(el) {
   var commentFocusRequest = 0;
   var latestCommentFocusId = '';
   var completedCommentFocusId = '';
+  var commentVisibilityRetry = null;
   var revealedCommentElementId = null;
+  var revealedHoverCommentId = null;
   var undoCommentReveal = [];
+  var replayedCommentLayers = new Map();
+  var replayLayerDismissals = new WeakMap();
+  function commentFocusLayerIsMoving(control, layer){
+    for (var el = control; el; el = el.parentElement) {
+      if ((el.getAnimations?.() || []).some(function(animation){
+        var effect = animation.effect;
+        return (animation.pending || animation.playState === 'running') && effect?.target === el && !effect.pseudoElement
+          && Number.isFinite(effect.getComputedTiming().endTime)
+          && effect.getKeyframes().some(function(frame){ return frame.opacity !== undefined || frame.transform || frame.translate || frame.scale; });
+      })) return true;
+      if (el === layer) break;
+    }
+    return false;
+  }
+  function commentLayerIsLeaving(layer){
+    return (layer.getAnimations?.() || []).some(function(animation){
+      var effect = animation.effect;
+      if ((!animation.pending && animation.playState !== 'running') || effect?.target !== layer
+        || effect.pseudoElement || !Number.isFinite(effect.getComputedTiming().endTime)) return false;
+      var end = effect.getKeyframes().at(-1);
+      if (!end) return false;
+      if (end.opacity === '0' || end.visibility === 'hidden' || end.visibility === 'collapse' || end.display === 'none') return true;
+      if (!end.transform || end.transform === 'none') return false;
+      try {
+        var matrix = new DOMMatrixReadOnly(end.transform);
+        // A singular 2D transform collapses the layer, for example scaleY(0).
+        return matrix.is2D && matrix.a * matrix.d === matrix.b * matrix.c;
+      } catch (_) { return false; }
+    });
+  }
+  function hidePinsDuringReplayDismissal(layer, deadline){
+    replayLayerDismissals.set(layer, deadline);
+    scheduleCommentVisibility();
+    // If the artifact vetoes the close, restore its pins when replay times out.
+    window.setTimeout(function(){
+      if (replayLayerDismissals.get(layer) !== deadline) return;
+      replayLayerDismissals.delete(layer);
+      scheduleCommentVisibility();
+    }, Math.max(0, deadline - Date.now()));
+  }
+  function dismissReplayedCommentLayer(layer, step){
+    if (step.kind === 'popover') {
+      if (layer.matches('[popover]')) { layer.hidePopover(); return true; }
+      var opener = queryCommentElement(step.trigger);
+      if (opener && interactionRecorder.passiveAction(step.triggerAction) && interactionRecorder.matchesLabel(opener, step.triggerLabel)) {
+        if (['pointerover', 'pointerenter', 'mouseover', 'mouseenter'].includes(step.triggerAction)) {
+          var pointer = step.triggerAction.startsWith('pointer');
+          var LeaveEvent = pointer && window.PointerEvent || MouseEvent;
+          opener.dispatchEvent(new LeaveEvent(pointer ? 'pointerout' : 'mouseout', { bubbles:true }));
+          opener.dispatchEvent(new LeaveEvent(pointer ? 'pointerleave' : 'mouseleave'));
+          opener.parentElement?.dispatchEvent(new LeaveEvent(pointer ? 'pointerleave' : 'mouseleave'));
+        } else if (step.triggerAction === 'pointerdown') {
+          if (replayedPress?.control === opener) releaseReplayedPress();
+        } else {
+          opener.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', code:'Escape', keyCode:27, bubbles:true }));
+        }
+        return true;
+      }
+      if (layer.matches('.h-select__popper') && opener && step.triggerAction === 'click'
+        && step.triggerLabel === '每页条数' && recordedCommentLayerMatches(step)
+        && interactionRecorder?.allows(opener, 'click') && interactionRecorder.matchesLabel(opener, step.triggerLabel)
+        && document.querySelectorAll(step.trigger).length === 1) {
+        replayCommentAction(opener, 'click');
+        return true;
+      }
+      var action = opener && (step.observedSurface || interactionRecorder.disclosurePanel(opener) === layer) && recordedCommentLayerMatches(step)
+        ? 'click' : step.triggerAction === 'focus' ? 'focus' : null;
+      if (opener && action && interactionRecorder?.allows(opener, action)
+        && interactionRecorder.matchesLabel(opener, step.triggerLabel)) {
+        opener.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', code:'Escape', keyCode:27, bubbles:true }));
+        opener.blur();
+        return true;
+      }
+      return false;
+    }
+    layer = interactionRecorder.dialogSurface(layer);
+    if (!layer) return false;
+    var observed = interactionRecorder?.observedDialogClose(layer);
+    if (safeCommentControl(observed)) { replayCommentAction(observed); return true; }
+    var saved = interactionRecorder?.resolveDialogClose(layer, step.dismiss);
+    if (safeCommentControl(saved)) { replayCommentAction(saved); return true; }
+    if (layer.matches('dialog[open]')) { layer.close(); return true; }
+    if (layer.matches(huiCommentDialog)) {
+      var headers = layer.querySelectorAll('.h-dialog__headerbtn');
+      if (headers.length === 1 && safeCommentControl(headers[0]) && visibleTarget(headers[0])) {
+        replayCommentAction(headers[0]);
+        return true;
+      }
+      return false;
+    }
+    if (layer.matches(elementMessageBox)) {
+      var cancel = Array.from(layer.querySelectorAll('button[type="button"]')).filter(function(control){
+        return safeCommentControl(control) && visibleTarget(control) && /^(?:取消|cancel)$/i.test(control.textContent.trim());
+      });
+      if (cancel.length !== 1) return false;
+      replayCommentAction(cancel[0]);
+      return true;
+    }
+    var controls = Array.from(layer.querySelectorAll('button[aria-label], button[data-action], button[data-dismiss], button[data-bs-dismiss]'))
+      .filter(function(control){
+        return safeCommentControl(control) && visibleTarget(control)
+          && (/^(?:close|关闭)$/i.test(control.getAttribute('aria-label')?.trim() || '')
+            || control.matches('[data-action="drawer-close"], [data-action="modal-close"], [data-dismiss="modal"], [data-bs-dismiss="modal"]'));
+      });
+    if (controls.length !== 1) return false;
+    replayCommentAction(controls[0]);
+    return true;
+  }
   function clearCommentReveal(){
+    releaseReplayedPress();
     revealedCommentElementId = null;
+    revealedHoverCommentId = null;
     undoCommentReveal.splice(0).reverse().forEach(function(restore){ restore(); });
+  }
+  function setCommentRevealStyle(el, property, value){
+    var previous = el.style.getPropertyValue(property);
+    var priority = el.style.getPropertyPriority(property);
+    el.style.setProperty(property, value, 'important');
+    undoCommentReveal.push(function(){
+      if (el.style.getPropertyValue(property) === value && el.style.getPropertyPriority(property) === 'important') {
+        el.style.setProperty(property, previous, priority);
+      }
+    });
   }
   function revealHiddenCommentElement(target, elementId){
     var ancestors = [];
     for (var el = target; el; el = el.parentElement) ancestors.unshift(el);
-    function override(el, property, value){
-      var previous = el.style.getPropertyValue(property);
-      var priority = el.style.getPropertyPriority(property);
-      el.style.setProperty(property, value, 'important');
-      undoCommentReveal.push(function(){
-        if (el.style.getPropertyValue(property) === value && el.style.getPropertyPriority(property) === 'important') {
-          el.style.setProperty(property, previous, priority);
-        }
-      });
-    }
     for (var el of ancestors) {
       if (!el.style) continue;
       if (el.hasAttribute('hidden') && !commentStateKind(el)) {
@@ -1387,10 +2138,10 @@ function meaningfulDomFallbackTarget(el) {
         });
       }
       var style = window.getComputedStyle(el);
-      if (style.display === 'none') override(el, 'display', 'revert');
-      if (style.visibility === 'hidden' || style.visibility === 'collapse') override(el, 'visibility', 'visible');
-      if (Number(style.opacity) === 0) override(el, 'opacity', '1');
-      if (style.contentVisibility === 'hidden') override(el, 'content-visibility', 'visible');
+      if (style.display === 'none') setCommentRevealStyle(el, 'display', 'revert');
+      if (style.visibility === 'hidden' || style.visibility === 'collapse') setCommentRevealStyle(el, 'visibility', 'visible');
+      if (Number(style.opacity) === 0) setCommentRevealStyle(el, 'opacity', '1');
+      if (style.contentVisibility === 'hidden') setCommentRevealStyle(el, 'content-visibility', 'visible');
     }
     if (undoCommentReveal.length) revealedCommentElementId = elementId;
   }
@@ -1506,36 +2257,47 @@ function meaningfulDomFallbackTarget(el) {
   async function focusSavedComment(data){
     if (typeof data.requestId !== 'string' || data.requestId === latestCommentFocusId) return;
     latestCommentFocusId = data.requestId;
+    commentVisibilityRetry = null;
     var request = ++commentFocusRequest;
     clearCommentReveal();
-    var steps = Array.isArray(data.interactionSteps) ? data.interactionSteps.slice(0, 8) : [];
+    var steps = trimCollectionSteps(Array.isArray(data.interactionSteps) ? data.interactionSteps : undefined,
+      data.position?.collectionAnchor?.selector) || [];
+    var expansionContext = savedExpansionContext(steps);
+    if (expansionContext) steps = [expansionContext.route, expansionContext.row, ...steps.slice(1)];
     var pageId = typeof data.pageId === 'string' && commentPageIdPattern.test(data.pageId)
       ? data.pageId : legacyCommentPageId(data);
     var page = activeCommentPage();
     var target = null;
+    var outer = steps[0];
+    if (steps.slice(1).some(function(step){
+      return isOuterCommentRoute(step) || (isOuterCommentRoute(outer) && step?.routeHash && step.routeHash !== outer.routeHash);
+    })) { finish(null, false, true); return; }
     if (pageId && (commentPageId(page) !== pageId || pendingCommentPageNavigation)) {
       page = await navigateToCommentPage(pageId, request);
       if (request !== commentFocusRequest) return;
       if (!page) { finish(null); return; }
     }
     target = commentFocusTarget(data, page);
-    if (legacyCommentBackdrop(data) && !legacyCommentBackdropMatches(data, target)) {
+    var restoreHistoricalNotice = savedTransientNotice(data) && !liveTransientNotice(data, target);
+    if (restoreHistoricalNotice) {
+      steps = [];
+      target = null;
+    } else if (legacyCommentBackdrop(data) && !legacyCommentBackdropMatches(data, target)) {
       finish(null, false, true);
       return;
     }
     rememberDialogContent();
     var savedDialogStep = steps.find(function(step){ return step?.kind === 'dialog' && step.contentKey; });
     var hasSavedView = steps.some(function(step){ return step?.kind === 'view'; });
-    var legacyDialogOnHashRoute = savedDialogStep && !hasSavedView && currentCommentViewHash()?.startsWith('#/');
     var imageHint = target && savedDialogImageHint(data, target);
     var dialog = imageHint && target.closest('dialog');
     if (dialog && !pageId && (!dialog.open || !matchesDialogImageHint(target, imageHint))
-      && !(savedDialogStep && (hasSavedView || legacyDialogOnHashRoute || commentDialogOpener(savedDialogStep, page, null)))) {
+      && !(savedDialogStep && (hasSavedView || commentDialogOpener(savedDialogStep, page, null)))) {
       if (!restoreDialogImage(dialog, target, imageHint, savedDialogStep)) { finish(null, false, true); return; }
     }
     if (unidentifiedDialogAnchor(data, target)) { finish(null, false, true); return; }
     var freePin = typeof data.elementId === 'string' && data.elementId.indexOf('pin-') === 0;
-    if (shareReview && !data.contentPoint && !pageId && !page && (!target || freePin || String(data.elementId || '').startsWith('file-comment-'))
+    if (!restoreHistoricalNotice && shareReview && !data.contentPoint && !pageId && !page && (!target || freePin || String(data.elementId || '').startsWith('file-comment-'))
       && !steps.length && Number.isFinite(data.documentPoint?.x)
       && Number.isFinite(data.documentPoint?.y)) {
       window.scrollTo({ left:data.documentPoint.x - window.innerWidth / 2, top:data.documentPoint.y - window.innerHeight / 2 });
@@ -1545,22 +2307,41 @@ function meaningfulDomFallbackTarget(el) {
     }
     // Older comments can still replay states when their target exists in the DOM.
     if (!steps.length && target) steps = commentInteractionSteps(target);
-    var wantedDialogs = new Set(steps.filter(function(step){
-      return step?.kind === 'dialog';
-    }).map(function(step){ return queryCommentElement(step.selector); }));
-    document.querySelectorAll('dialog[open]').forEach(function(dialog){
-      if (!wantedDialogs.has(dialog) && !dialog.contains(target)) dialog.close();
-    });
-    var modal = activeCommentModal();
-    if (modal && modal.tagName !== 'DIALOG' && !wantedDialogs.has(modal)
-      && !modal.contains(target) && modal !== commentBackdropDialog(target)) {
-      var dismiss = modal.querySelector('button[data-action="drawer-close"], button[data-action="modal-close"], button[data-dismiss="modal"], button[data-bs-dismiss="modal"]');
-      if (safeCommentControl(dismiss)) dismiss.click();
+    // Older menu comments may only have a view and an exact option anchor.
+    // Use the declared control relationship when it identifies one safe opener.
+    var disclosure = !restoreHistoricalNotice && interactionRecorder.disclosureLayer(target);
+    if (disclosure && !steps.some(function(step){ return step.kind === 'popover' && queryCommentElement(step.selector) === disclosure; })) {
+      var disclosureStep = interactionRecorder.disclosureStep(disclosure);
+      if (!disclosureStep || !data.text || !recordedCommentTargetMatches(target, data)) { finish(null, false, true); return; }
+      steps = steps.concat(disclosureStep);
+      data = Object.assign({}, data, { interactionSteps:steps });
     }
+    var previousMain = !restoreHistoricalNotice && !steps.length && !target ? queryCommentElement(data.selector) : null;
+    if (previousMain?.matches('main, [role="main"]') && positionalAnchorMismatch(data, previousMain)) {
+      var previousView = !hasRoutedCommentNavigation() && legacyCommentViewStep(data);
+      if (!previousView) { finish(null, false, true); return; }
+      steps = [previousView];
+    }
+    var savedData = data;
+    var savedSteps = steps;
+    var collection = data.position?.collectionAnchor;
+    var collectionReplay = collection && {};
+    var hasRecordedRoute = steps.some(isOuterCommentRoute);
+    var recordedDialog = steps.some(function(step){ return step?.kind === 'dialog' && step.triggerLabel && !step.triggerAction; });
+    var recordedLayer = steps.some(isRecordedCommentLayer);
+    var dismissed = new Set();
     var attempted = new Set();
+    var attemptedExpanders = new Set();
+    var attemptedExpansionPages = new Set();
     var attemptedRouteHashes = new Set();
+    var recordedRouteBefore = null;
+    var recordedRouteAttempted = false;
+    var recordedRouteConfirmed = false;
+    var outgoingHadRouteTarget = false;
+    var confirmedLayerIndex = -1;
+    var activatedLayerIndex = -1;
     var requestedPanelOpen = false;
-    var deadline = Date.now() + 1600;
+    var deadline = Date.now() + (collection ? 3400 : 1600);
     function finish(payload, stateOpened, unidentified){
       if (request !== commentFocusRequest) return;
       completedCommentFocusId = data.requestId;
@@ -1571,17 +2352,25 @@ function meaningfulDomFallbackTarget(el) {
         anchorUnavailable:Boolean(!stateOpened && !payload
           && (unidentified || pageId || page || steps.some(function(step){ return step?.contentKey; })))
       }), '*');
-      schedulePostTargets();
+      schedulePostTargets(Boolean(payload));
     }
     function retry(){
       if (request !== commentFocusRequest) return;
       if (Date.now() >= deadline) {
-        finish(null, false, data.elementId?.startsWith('dom:') && Boolean(data.htmlHint));
+        finish(null, false, hasRecordedRoute || Boolean(collection) || recordedLayer || (data.elementId?.startsWith('dom:') && Boolean(data.htmlHint)));
         return;
       }
-      window.setTimeout(apply, 50);
+      function run(){
+        if (timer === null) return;
+        window.clearTimeout(timer);
+        timer = null;
+        if (commentVisibilityRetry?.run === run) commentVisibilityRetry = null;
+        apply();
+      }
+      var timer = window.setTimeout(run, 50);
+      if (typeof data.commentId === 'string') commentVisibilityRetry = { id:data.commentId, run:run };
     }
-    function restoreCommentRoute(routeHash){
+    function restoreCommentRoute(routeHash, notifyHistory){
       if (attemptedRouteHashes.has(routeHash)) return true;
       if (!validCommentRouteHash(routeHash) || window.location.hash === routeHash) return false;
       try {
@@ -1591,6 +2380,7 @@ function meaningfulDomFallbackTarget(el) {
           var oldURL = window.location.href;
           window.history.replaceState(window.history.state, '', oldURL.split('#')[0] + routeHash);
           if (window.location.hash !== routeHash) return false;
+          if (notifyHistory) window.dispatchEvent(new PopStateEvent('popstate', { state:window.history.state }));
           window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL:oldURL, newURL:window.location.href }));
         } else {
           window.location.hash = routeHash;
@@ -1604,33 +2394,271 @@ function meaningfulDomFallbackTarget(el) {
     async function apply(){
       if (request !== commentFocusRequest) return;
       if (pageId && commentPageId(activeCommentPage()) !== pageId) { finish(null); return; }
+      var replay = restoreHistoricalNotice ? { comment:savedData, steps:[] } : recordedCommentReplay(savedData, savedSteps);
+      data = replay.comment;
+      steps = replay.steps;
+      target = restoreHistoricalNotice ? null : commentFocusTarget(data, page);
+      if (!restoreHistoricalNotice && !hasRecordedRoute && Array.isArray(savedData.interactionSteps)
+        && hasRoutedCommentNavigation()
+        && savedData.interactionSteps.some(function(step){
+          return step?.kind === 'view' && step.contentKey && !step.routeHash && !step.triggerLabel;
+        })) { finish(null, false, true); return; }
+      var wanted = new Set(steps.filter(function(step){ return step?.kind === 'dialog' || step?.kind === 'popover'; })
+        .map(function(step){ return queryCommentElement(step.selector); }));
+      var closingDialog = false;
+      var closingPopovers = [];
+      for (var [layer, oldStep] of Array.from(replayedCommentLayers).reverse()) {
+        var visibleStep = { kind:oldStep.kind, triggerAction:oldStep.triggerAction, observedSurface:oldStep.observedSurface };
+        if (!interactionRecorder?.matchesLayer(layer, visibleStep)) {
+          replayedCommentLayers.delete(layer);
+          replayLayerDismissals.delete(layer);
+          continue;
+        }
+        var needsLayer = wanted.has(layer) || layer.contains(target);
+        var dismissalPending = replayLayerDismissals.get(layer) > Date.now() || commentLayerIsLeaving(layer);
+        if (!dismissalPending) {
+          if (needsLayer) continue;
+          if (!dismissReplayedCommentLayer(layer, oldStep)) {
+            if (oldStep.kind === 'dialog') { finish(null, false, true); return; }
+            continue;
+          }
+          hidePinsDuringReplayDismissal(layer, deadline);
+        }
+        if (interactionRecorder.matchesLayer(layer, visibleStep)) {
+          if (oldStep.kind === 'dialog') closingDialog = true;
+          else closingPopovers.push(layer);
+        }
+      }
+      // CSS hover restoration changes only the verified tooltip's display.
+      // Check its actual hit target below even if an unrelated picker is still open.
+      if (closingDialog || (closingPopovers.length && steps.some(function(step){ return step?.kind === 'popover' && !step.hoverDisplay; }))) {
+        retry();
+        return;
+      }
+      if (restoreHistoricalNotice) {
+        var historical = showHistoricalNotice(data, page);
+        finish(historical, false, !historical);
+        return;
+      }
+      document.querySelectorAll('dialog[open]').forEach(function(dialog){
+        if (!wanted.has(dialog) && !dialog.contains(target)) dialog.close();
+      });
+      var modal = activeCommentModal();
+      if (modal?.matches(huiCommentDialog + ', ' + elementMessageBox) && !wanted.has(modal) && !modal.contains(target)) {
+        if (!dismissed.has(modal) && !commentLayerIsLeaving(modal)) {
+          if (!dismissReplayedCommentLayer(modal, savedDialogDismissal(modal, page))) { finish(null, false, true); return; }
+          dismissed.add(modal);
+        }
+        retry();
+        return;
+      }
+      if (modal && modal.tagName !== 'DIALOG' && !wanted.has(modal)
+        && !modal.contains(target) && modal !== commentBackdropDialog(target) && !dismissed.has(modal)) {
+        var dismiss = modal.querySelector('button[data-action="drawer-close"], button[data-action="modal-close"], button[data-dismiss="modal"], button[data-bs-dismiss="modal"]');
+        if (safeCommentControl(dismiss)) { dismiss.click(); dismissed.add(modal); }
+      }
+      var replayScope = null;
       for (var i = 0; i < steps.length; i++) {
         var step = steps[i];
         if (!step || typeof step !== 'object') continue;
         var el = queryCommentElement(step.selector);
-        if (step.kind === 'view') {
-          if (commentStateMatches(el, step)) continue;
-          var routeHash = validCommentRouteHash(step.routeHash)
-            ? step.routeHash : knownCommentViewHashes.get(step.contentKey);
-          if (restoreCommentRoute(routeHash)) { retry(); return; }
-          var viewControl = commentViewOpener(step);
-          if (!viewControl) { finish(null, false, true); return; }
-          if (!attempted.has(viewControl)) {
-            attempted.add(viewControl);
-            viewControl.click();
+        if (isObservedHashView(step)) {
+          // A control opened from this view may itself switch routes.
+          if (recordedRouteConfirmed) continue;
+          if (interactionRecorder.hashViewMatches(step)) {
+            recordedRouteConfirmed = true;
+            continue;
           }
-          if (!commentStateMatches(queryCommentElement(step.selector), step)) { retry(); return; }
+          if (window.location.hash !== step.routeHash && !restoreCommentRoute(step.routeHash, true)) {
+            finish(null, false, true); return;
+          }
+          retry();
+          return;
+        }
+        if (isRecordedCommentRoute(step)) {
+          var route = interactionRecorder.routeState();
+          var link = recordedCommentRouteControl(step, route);
+          if (!link) {
+            if (recordedRouteAttempted || recordedRouteConfirmed) { retry(); return; }
+            finish(null, false, true); return;
+          }
+          if (interactionRecorder.activeRouteMatches(step, link, route)) {
+            interactionRecorder.confirmRoutePage(route, step);
+            recordedRouteConfirmed = true;
+            continue;
+          }
+          var contentChanged = recordedRouteBefore && interactionRecorder.routeContentChanged(recordedRouteBefore, route);
+          if (interactionRecorder.routeMatches(step, link, route) && (!recordedRouteBefore || contentChanged)) {
+            var confirmed = route.marker || (interactionRecorder.routeSurfaceReady(route)
+              && (step.routePageKey || interactionRecorder.routePageConfirmed(route)))
+              || (!steps[i + 1] && contentChanged && !outgoingHadRouteTarget && routeHasTarget(route, target, data));
+            if (confirmed) {
+              interactionRecorder.confirmRoutePage(route, step);
+              recordedRouteConfirmed = true;
+              continue;
+            }
+          }
+          if (!recordedRouteAttempted && !recordedRouteConfirmed && link.getAttribute('aria-current') !== 'page') {
+            recordedRouteAttempted = true;
+            recordedRouteBefore = route;
+            outgoingHadRouteTarget = routeHasTarget(route, target, data);
+            replayCommentAction(link);
+          }
+          retry();
+          return;
+        }
+        if (step.kind === 'view') {
+          var legacyMain = !data.contentPoint && !collection && data.position && steps.length === 1
+            && step.routeHash === undefined && step.triggerLabel && data.selector === step.selector
+            && el?.matches('main, [role="main"]') && data.text;
+          if (!hasRecordedRoute && validCommentRouteHash(step.routeHash) && step.routeHash
+            && !currentLegacyRouteMatches(step.routeHash)) {
+            if (restoreCommentRoute(step.routeHash)) { retry(); return; }
+            finish(null, false, true); return;
+          }
+          if (hasRecordedRoute ? el && step.contentKey && commentViewKey(el) === step.contentKey
+            : commentStateMatches(el, step) && (!legacyMain || recordedCommentTargetMatches(el, data))) continue;
+          var viewControl = step.triggerLabel ? recordedCommentControl(step) : null;
+          if (!viewControl) {
+            if (!hasRecordedRoute) {
+              if (restoreCommentRoute(step.routeHash)) { retry(); return; }
+            }
+            if (!step.triggerLabel) viewControl = commentViewOpener(step);
+          }
+          if (!viewControl) {
+            if (!el) retry();
+            else finish(null, false, true);
+            return;
+          }
+          if (!attempted.has(step)) {
+            attempted.add(step);
+            replayCommentAction(viewControl);
+          }
+          var restoredView = queryCommentElement(step.selector);
+          if (!commentStateMatches(restoredView, step) || (legacyMain && !recordedCommentTargetMatches(restoredView, data))) { retry(); return; }
           continue;
+        }
+        if (step.kind === 'tab') {
+          var tab;
+          if (replayScope && step.triggerLabel && step.triggerAction === 'click') {
+            tab = interactionRecorder.scopedTrigger(step, replayScope);
+            if (!tab) { finish(null, false, true); return; }
+            el = scopedTabPanel(tab, el, replayScope);
+          } else {
+            if (replayScope && (!el || !replayScope.contains(el))) { finish(null, false, true); return; }
+            tab = commentTabControl(step, el, page);
+            if (replayScope && tab && !replayScope.contains(tab)) { finish(null, false, true); return; }
+          }
+          if (commentStateMatches(el, step)) {
+            if (replayScope || step.triggerAction === 'click') replayScope = el;
+            continue;
+          }
+          if (!tab && el) { finish(null, false, true); return; }
+          if (tab && !attempted.has(tab)) {
+            attempted.add(tab);
+            replayCommentAction(tab);
+          }
+          retry();
+          return;
+        }
+        if (isCommentRowExpansion(step)) {
+          if (step.pager) {
+            var pageItem = commentCollections.pagerItem(el, step.pager);
+            if (!pageItem) { retry(); return; }
+            if (!pageItem.active) {
+              if (!attemptedExpansionPages.has(i) && !pageItem.disabled && visibleTarget(pageItem.control)) {
+                attemptedExpansionPages.add(i);
+                replayCommentAction(pageItem.control);
+              }
+              retry(); return;
+            }
+          }
+          var expansion = interactionRecorder.expansionState(step, el);
+          if (expansion?.panel) {
+            interactionRecorder.confirmReplayedExpansion(step);
+            replayScope = expansion.panel;
+            continue;
+          }
+          if (expansion?.opener && !expansion.expanded && !attemptedExpanders.has(i) && interactionRecorder.allows(expansion.opener, 'click')) {
+            attemptedExpanders.add(i);
+            replayCommentAction(expansion.opener);
+          }
+          retry(); return;
+        }
+        if (isRecordedCommentLayer(step)) {
+          if (i <= confirmedLayerIndex) {
+            replayScope = el || replayScope;
+            continue;
+          }
+          if (interactionRecorder?.matchesLayer(el, { kind:step.kind }) && commentLayerIsLeaving(el)) { retry(); return; }
+          // A panel can already be in a later recorded state, such as the
+          // final month of a calendar. Never rewind it just to confirm it.
+          for (var j = i; j < steps.length && isRecordedCommentLayer(steps[j]) && steps[j].selector === step.selector; j++) {
+            if (recordedCommentLayerMatches(steps[j])) confirmedLayerIndex = j;
+          }
+          if (i <= confirmedLayerIndex) {
+            replayScope = el || replayScope;
+            continue;
+          }
+          if (activatedLayerIndex !== i) {
+            var parentLayer = steps.slice(0, i).findLast(isRecordedCommentLayer);
+            var owner = parentLayer && queryCommentElement(parentLayer.selector);
+            var scope = replayScope || owner;
+            if (step.dropTarget || step.hoverDisplay) {
+              if (parentLayer && !recordedCommentLayerMatches(parentLayer)) { finish(null, false, true); return; }
+              activatedLayerIndex = i;
+              if (step.dropTarget) {
+                commentFocusGesture = null;
+                if (!interactionRecorder.replayDrop(step, scope)) { finish(null, false, true); return; }
+              } else {
+                var hoverControl = queryCommentElement(step.trigger);
+                if (!el || !hoverControl || el.hidden || getComputedStyle(el).display !== 'none'
+                  || document.querySelectorAll(step.selector).length !== 1 || document.querySelectorAll(step.trigger).length !== 1
+                  || (scope && !scope.contains(hoverControl))
+                  || !interactionRecorder.ownsTooltip(hoverControl, el) || !interactionRecorder.matchesLabel(hoverControl, step.triggerLabel)
+                  || !interactionRecorder.allows(hoverControl, 'pointerover', owner)
+                  || !['block', 'inline', 'inline-block', 'flex', 'inline-flex', 'grid', 'inline-grid', 'table'].includes(step.hoverDisplay)) {
+                  finish(null, false, true); return;
+                }
+                setCommentRevealStyle(el, 'display', step.hoverDisplay);
+                revealedCommentElementId = data.elementId;
+                revealedHoverCommentId = data.commentId;
+              }
+              retry(); return;
+            }
+            var focusScope = step.triggerAction === 'focus'
+              && (scope || (recordedRouteConfirmed && queryCommentElement(steps[0].selector)));
+            var opener = scope ? interactionRecorder.scopedTrigger(step, scope) : queryCommentElement(step.trigger);
+            if ((parentLayer && !recordedCommentLayerMatches(parentLayer)) || !opener
+              || (!scope && document.querySelectorAll(step.trigger).length !== 1)
+              || (focusScope && !focusScope.contains(opener))
+              || !interactionRecorder?.allows(opener, step.triggerAction, owner)
+              || (step.observedSurface && opener.getAttribute('aria-expanded') !== 'false')
+              || (step.triggerAction === 'keydown' && !interactionRecorder.allowsPassiveKey(opener, step.triggerKey))
+              || !interactionRecorder.matchesLabel(opener, step.triggerLabel)
+              || !interactionRecorder.matchesDisclosureOpener(step, opener, el)) {
+              finish(null, false, true); return;
+            }
+            if (focusScope && commentFocusLayerIsMoving(opener, focusScope)) { retry(); return; }
+            activatedLayerIndex = i;
+            replayCommentAction(opener, step.triggerAction, true, step);
+          }
+          retry();
+          return;
+        }
+        if (step.kind === 'dialog' && step.triggerLabel && !step.triggerAction) {
+          if (recordedCommentDialogMatches(el, commentFocusTarget(data, page), data)) continue;
+          var recordedOpener = recordedCommentControl(step);
+          if (!recordedOpener) { finish(null, false, true); return; }
+          if (!attempted.has(recordedOpener)) {
+            attempted.add(recordedOpener);
+            replayCommentAction(recordedOpener);
+          }
+          retry();
+          return;
         }
         if (step.kind === 'dialog' && !commentStateMatches(el, step)) {
           var opener = commentDialogOpener(step, page, el && !step.contentKey ? el : null);
-          // A legacy dialog anchor may only be reachable from the unfiltered view.
-          // Still require its saved content key before resolving the target.
-          if (!opener && step === savedDialogStep && legacyDialogOnHashRoute && restoreCommentRoute('')) {
-            if (el?.matches('dialog[open]')) el.close();
-            retry();
-            return;
-          }
           if (opener) {
             if (step.contentKey && el?.matches('dialog[open]') && dialogContentKey(el) !== step.contentKey) {
               el.close();
@@ -1643,14 +2671,6 @@ function meaningfulDomFallbackTarget(el) {
             }
             el = queryCommentElement(step.selector);
             if (!commentStateMatches(el, step)) { retry(); return; }
-          }
-        }
-        if (!el && step.kind === 'tab') {
-          var tab = unmountedCommentTabControl(step, page);
-          if (tab && !attempted.has(tab)) {
-            attempted.add(tab);
-            tab.click();
-            el = queryCommentElement(step.selector);
           }
         }
         if (!el || commentStateKind(el) !== step.kind) { retry(); return; }
@@ -1701,6 +2721,27 @@ function meaningfulDomFallbackTarget(el) {
         return;
       }
       target = commentFocusTarget(data, page);
+      var collectionVisible = collection && Boolean(target && !commentElementHidden(target));
+      var restoringFilters = collection?.appliedFilters
+        && (!collectionReplay.appliedFilters?.done || collectionReplay.appliedFilters.waiting);
+      if (collection && (!collectionVisible || restoringFilters)) {
+        if (commentCollections.recover(data.position.collectionAnchor, page, collectionReplay, collectionVisible)) finish(null, false, true);
+        else retry();
+        return;
+      }
+      if (recordedLayer && (!recordedCommentLayersMatch(steps, target, data) || huiCommentTargetMoving(target))) {
+        retry();
+        return;
+      }
+      for (var step of steps.filter(isReplayLayer)) {
+        var layer = queryCommentElement(step.selector);
+        var visibleLayer = step.hoverDisplay ? recordedCommentLayerMatches(step)
+          : interactionRecorder?.matchesLayer(layer, { kind:step.kind, triggerAction:step.triggerAction, observedSurface:step.observedSurface });
+        if (visibleLayer && !replayedCommentLayers.has(layer)) {
+          replayedCommentLayers.set(layer, step);
+        }
+      }
+      if (needsLiveCommentTarget(data) && (!target || commentElementHidden(target))) { retry(); return; }
       var offscreenPanel = offscreenCommentPanel(target, data.position);
       if (offscreenPanel) {
         if (!requestedPanelOpen) {
@@ -1712,12 +2753,18 @@ function meaningfulDomFallbackTarget(el) {
         retry();
         return;
       }
-      if (target && commentElementHidden(target)) revealHiddenCommentElement(target, data.elementId);
+      if (target && commentElementHidden(target)) {
+        if (interactionRecorder.disclosureLayer(target)) { finish(null, false, true); return; }
+        revealHiddenCommentElement(target, data.elementId);
+      }
       var payload = target && targetFrom(target, true, null, null, true, page);
-      var contentPoint = movedLegacyCommentPoint(data, target)
+      var contentPoint = recordedLayer || collection ? responsiveCommentPoint(data, target)
+        : movedLegacyCommentPoint(data, target)
         || restoreCommentContentPoint(target, data.contentPoint && originalCommentPoint(data),
           data.anchorOffset, null, data.documentPoint);
       if (!payload) {
+        if (recordedLayer || needsLiveCommentTarget(data)) { retry(); return; }
+        if (recordedDialog) { finish(null, false, true); return; }
         var originalPoint = originalCommentPoint(data);
         if (!savedCoordinatePayload(data, originalPoint, page)) { retry(); return; }
         await revealCommentAnchor(document.documentElement, null, request, null, originalPoint);
@@ -1726,27 +2773,50 @@ function meaningfulDomFallbackTarget(el) {
       }
       await revealCommentAnchor(target, data.anchorOffset, request, null,
         responsiveCommentPoint(data, target, contentPoint), data.elementPoint);
+      if (collection && commentFocusTarget(data, page) !== target) { retry(); return; }
       var focused = activeCommentPage() === page && target.isConnected
+        && (!recordedLayer || recordedCommentLayersMatch(steps, target, data))
         ? targetFrom(target, true, null, null, true, page) : null;
+      if (focused && collection) focused.position.collectionAnchor = collection;
       if (focused && contentPoint) {
         var focusedPoint = responsiveCommentPoint(data, target, contentPoint);
         focused.position.contentPoint = focusedPoint;
         focused.hoverPoint = projectCommentContentPoint(focusedPoint);
       }
-      if (focused && usesShareAnchorIdentity(data)) focused.elementId = data.elementId || focused.elementId;
+      if (focused && closingPopovers.length) {
+        var rect = target.getBoundingClientRect();
+        var point = focused.hoverPoint || projectCommentElementPoint(rect, data.elementPoint) || {
+          x:rect.left + (Number.isFinite(data.anchorOffset?.x) ? data.anchorOffset.x : 0),
+          y:rect.top + (Number.isFinite(data.anchorOffset?.y) ? data.anchorOffset.y : 0)
+        };
+        var hit = document.elementFromPoint?.(point.x, point.y);
+        if (hit && closingPopovers.some(function(layer){ return layer.contains(hit); })) { retry(); return; }
+      }
+      if (focused && (collection || usesShareAnchorIdentity(data))) focused.elementId = data.elementId || focused.elementId;
       if (focused && revealedCommentElementId) revealedCommentElementId = focused.elementId;
-      finish(focused || (activeCommentPage() === page && savedCoordinatePayload(data, contentPoint, page)));
+      if (focused && request === commentFocusRequest) {
+        for (var step of steps) {
+          if (isCommentRowExpansion(step) && step.pager) {
+            commentCollections.confirmReplayedPager(queryCommentElement(step.selector), step.pager);
+          }
+        }
+        if (collection?.pager) commentCollections.confirmReplayedPager(queryCommentElement(collection.selector), collection.pager);
+      }
+      if (recordedDialog || recordedLayer || needsLiveCommentTarget(data)) finish(focused, false, !focused);
+      else finish(focused || (activeCommentPage() === page && savedCoordinatePayload(data, contentPoint, page)));
     }
     apply();
   }
   function targetFrom(el, allowDomFallback, clickedEl, clickPoint, includeInteraction, page){
+    var notice = clickPoint && commentEnabled && !inspectEnabled && el.closest(transientNotice);
+    if (notice) el = notice;
     if (page === undefined) page = activeCommentPage();
     var owningPage = el.closest(commentPageSelector);
     if (owningPage && owningPage !== page) return null;
     var id = el.getAttribute('data-od-id') || el.getAttribute('data-screen-label');
     if (allowDomFallback && id && generatedRootAnnotation(el, id)) return null;
     var selector = annotatedSelectorFor(el);
-    if (!id && allowDomFallback && meaningfulDomFallbackTarget(el)) {
+    if (!id && allowDomFallback && (notice || meaningfulDomFallbackTarget(el))) {
       selector = domSelectorFor(el);
       if (selector) id = 'dom:' + selector;
     }
@@ -1759,8 +2829,12 @@ function meaningfulDomFallbackTarget(el) {
     var position = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
     if (!elementVisibleForComment(el, position)) return null;
     if (page) position.pageId = commentPageId(page);
+    if (notice) {
+      var presentation = captureNoticePresentation(notice);
+      if (presentation) position.noticePresentation = presentation;
+    }
     if (includeInteraction || clickPoint) {
-      var interactionSteps = commentInteractionSteps(el);
+      var interactionSteps = clickPoint ? captureCommentSteps(el) : commentInteractionSteps(el, true);
       if (interactionSteps.length) position.interactionSteps = interactionSteps;
     }
     var payload = {
@@ -1768,7 +2842,7 @@ function meaningfulDomFallbackTarget(el) {
       elementId: id,
       selector: selector,
       label: tag + cls,
-      text: (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 160),
+      text: commentTargetText(el),
       position: position,
       htmlHint: html.slice(0, 180),
       style: styleSnapshot(el)
@@ -1776,6 +2850,11 @@ function meaningfulDomFallbackTarget(el) {
     var slideIndex = deckSlideIndexForPayload();
     if (typeof slideIndex === 'number') payload.slideIndex = slideIndex;
     if (clickPoint) {
+      var collection = commentEnabled && !inspectEnabled && commentCollections.capture(el);
+      if (collection) {
+        position.collectionAnchor = collection;
+        position.interactionSteps = trimCollectionSteps(position.interactionSteps, collection.selector);
+      }
       payload.hoverPoint = { x: Math.round(clickPoint.x), y: Math.round(clickPoint.y) };
       var point = commentContentPointFromClick(clickedEl || el, clickPoint);
       var scope = queryCommentElement(point.containerSelector);
@@ -1912,16 +2991,38 @@ function meaningfulDomFallbackTarget(el) {
   }
   function commentFocusTarget(comment, page){
     if (page && !comment.pageId && legacyCommentPageId(comment) !== commentPageId(page)) return null;
+    var steps = comment.interactionSteps || [];
+    var route = isObservedHashView(steps[0]) && !steps.some(isReplayLayer) && steps[0];
+    var routeScope = route && interactionRecorder.hashViewMatches(route) && queryCommentElement(route.selector);
+    if (route && !routeScope) return null;
+    if (comment.position?.collectionAnchor) {
+      var expansion = steps.findLast(isCommentRowExpansion);
+      var panel = expansion && interactionRecorder.expansionState(expansion, queryCommentElement(expansion.selector))?.panel;
+      if (expansion && !panel) return null;
+      var rowTarget = commentCollections.target(comment.position.collectionAnchor, page, comment.htmlHint, comment.text, panel);
+      return !routeScope || routeScope.contains(rowTarget) ? rowTarget : null;
+    }
     var target = findCommentTargetByIdentity(comment.elementId, comment.selector, page, !comment.pageId);
-    if ((!comment.elementId?.startsWith('dom:') && !/^share-[0-9a-f-]{36}$/.test(comment.elementId))
-      || (target && !positionalAnchorMismatch(comment, target))) return target;
-    return findMovedCommentTarget(comment, page);
+    if (comment.elementId?.startsWith('dom:') || /^share-[0-9a-f-]{36}$/.test(comment.elementId)) {
+      // A legacy path can point into the same app shell on a different route.
+      // Without recorded ownership, it needs independent target evidence.
+      if (!steps.length && target && interactionRecorder.hashViewStep(target)
+        && !recordedCommentTargetMatches(target, comment)) target = null;
+      if (!target || positionalAnchorMismatch(comment, target)) target = findMovedCommentTarget(comment, page);
+    }
+    return !routeScope || routeScope.contains(target) ? target : null;
   }
   var activeSavedCommentId = null;
   function postActiveCommentTarget(){
     if (!active() || !activeCommentElementId) return;
     var saved = watchedCommentsById.get(activeSavedCommentId);
+    if (saved) saved = recordedCommentReplay(saved, saved.interactionSteps).comment;
     var page = activeCommentPage();
+    var historical = historicalNoticeTarget(saved, page);
+    if (historical) {
+      window.parent.postMessage(Object.assign(historical, { type:'od:comment-active-target-update' }), '*');
+      return;
+    }
     var el = saved ? commentFocusTarget(saved, page)
       : findCommentTargetByIdentity(activeCommentElementId, activeCommentSelector, page);
     if (!el) return;
@@ -1948,15 +3049,24 @@ function meaningfulDomFallbackTarget(el) {
   var pinSession = String(Date.now()) + ':' + Math.random();
   function commentPinTarget(marker, page){
     var saved = watchedCommentsById.get(marker.id);
+    if (saved) saved = recordedCommentReplay(saved, saved.interactionSteps).comment;
     return commentFocusTarget(saved || marker, page);
   }
   function commentPinLayout(marker, page){
-    if (hiddenPinIds.has(marker.id)) return null;
     if (marker.pageId && marker.pageId !== commentPageId(page)) return null;
+    var historical = historicalNoticeTarget(watchedCommentsById.get(marker.id), page);
+    if (historical) return historical.hoverPoint;
+    if (hiddenPinIds.has(marker.id)) return null;
     if (marker.point) {
       var comment = watchedCommentsById.get(marker.id);
-      var point = availableCommentContentPoint(responsiveCommentPoint(comment,
-        comment?.position ? commentFocusTarget(comment, page) : null, marker.point));
+      var liveComment = comment && recordedCommentReplay(comment, comment.interactionSteps).comment;
+      var target = liveComment?.position ? commentFocusTarget(liveComment, page) : null;
+      if (liveComment?.position?.collectionAnchor && !target) return null;
+      var markerPoint = marker.point;
+      if (liveComment !== comment && markerPoint.containerSelector === comment.contentPoint?.containerSelector) {
+        markerPoint = Object.assign({}, markerPoint, { containerSelector:liveComment.contentPoint?.containerSelector });
+      }
+      var point = availableCommentContentPoint(responsiveCommentPoint(comment, target, markerPoint));
       if (point.containerSelector && !queryCommentElement(point.containerSelector) && Number.isFinite(marker.x) && Number.isFinite(marker.y)) {
         point = { x:marker.x, y:marker.y };
       }
@@ -1990,8 +3100,15 @@ function meaningfulDomFallbackTarget(el) {
     var page = activeCommentPage();
     var points = [];
     for (var comment of watchedComments) {
+      var historical = historicalNoticeTarget(comment, page);
+      if (historical) {
+        points.push([comment.id, historical.hoverPoint]);
+        continue;
+      }
       if (!comment.contentPoint || hiddenPinIds.has(comment.id)) continue;
+      comment = recordedCommentReplay(comment, comment.interactionSteps).comment;
       var target = commentFocusTarget(comment, page);
+      if (savedTransientNotice(comment) && !liveTransientNotice(comment, target)) continue;
       var offset = { x:comment.position?.mx, y:comment.position?.my };
       var point = restoreCommentContentPoint(target, originalCommentPoint(comment), offset, comment.pagePoint, comment.documentPoint);
       if (!point) continue;
@@ -2013,6 +3130,10 @@ function meaningfulDomFallbackTarget(el) {
     if (!commentEnabled) return;
     postShareCommentPoints();
     var selectors = new Set(['']);
+    if (historicalCommentNotice?.notice.isConnected) {
+      var notice = historicalCommentNotice.notice;
+      selectors.add(notice.matches(historyNoticeSelector) ? historyNoticeSelector : notice.localName);
+    }
     if (bodyScrollsIndependently()) selectors.add('body');
     pinContentContainers.forEach(function(selector){ selectors.add(selector); });
     for (var comment of watchedComments || []) {
@@ -2036,7 +3157,8 @@ function meaningfulDomFallbackTarget(el) {
     commentMotionFrame = null;
     if (!commentEnabled) return;
     if (Array.from(commentAnimations).some(function(animation){
-      return fixedCommentLayer(animation.effect?.target);
+      var layer = animation.effect?.target;
+      return fixedCommentLayer(layer) || interactionRecorder?.matchesLayer(layer, { kind:'popover' });
     })) syncCommentVisibility();
     pinLayer.position();
     postCommentContentOrigins();
@@ -2052,7 +3174,11 @@ function meaningfulDomFallbackTarget(el) {
     if (!animations?.length) return;
     var page = activeCommentPage();
     var anchors = [activeCommentSelector, draftContentContainer].concat(Array.from(pinContentContainers)).map(queryCommentElement);
+    var movingPopup = animations.some(function(animation){
+      return interactionRecorder?.matchesLayer(animation.effect?.target, { kind:'popover' });
+    });
     for (var comment of watchedComments || []) {
+      if (movingPopup) comment = recordedCommentReplay(comment, comment.interactionSteps).comment;
       anchors.push(queryCommentElement(comment.contentPoint?.containerSelector), commentFocusTarget(comment, page));
     }
     animations.forEach(function(animation){
@@ -2066,15 +3192,24 @@ function meaningfulDomFallbackTarget(el) {
   }
   function hiddenCommentAnchors(page, pageMode){
     var modal = activeCommentModal();
+    var now = Date.now();
+    var closingLayers = Array.from(replayedCommentLayers.keys()).filter(function(layer){
+      return replayLayerDismissals.get(layer) > now || commentLayerIsLeaving(layer);
+    });
     return (watchedComments || []).filter(function(comment){
       if (comment.elementId.startsWith('file-comment-')) return false;
       if (comment.pageId && comment.pageId !== commentPageId(page)) return true;
       if (pageMode && !page) return true;
+      if (historicalNoticeTarget(comment, page)) return false;
       if (page && comment.pageId && Array.isArray(comment.members)) return !pagePodPayload(comment, page);
       if (page && comment.elementId.startsWith('pin-') && !pagePinPayload(comment, page)) return true;
+      var replay = recordedCommentReplay(comment, Array.isArray(comment.interactionSteps) ? comment.interactionSteps : []);
+      comment = replay.comment;
       var target = commentFocusTarget(comment, page);
+      if (savedTransientNotice(comment) && !liveTransientNotice(comment, target)) return true;
+      if (!target && needsLiveCommentTarget(comment)) return true;
       if (legacyCommentBackdrop(comment) && !legacyCommentBackdropMatches(comment, target)) return true;
-      var steps = Array.isArray(comment.interactionSteps) ? comment.interactionSteps.slice(0, 8) : [];
+      var steps = replay.steps;
       if (!target && positionalAnchorMismatch(comment, target) && !steps.length && comment.text) {
         // Older main-area pins used the heading to tell reused views apart.
         var previous = queryCommentElement(comment.selector);
@@ -2089,15 +3224,27 @@ function meaningfulDomFallbackTarget(el) {
       if (!target && !comment.elementId.startsWith('pin-')
         && ((page && !comment.pageId) || !originalCommentPoint(comment))) return true;
       var container = queryCommentElement(comment.contentPoint?.containerSelector);
+      if (closingLayers.some(function(layer){
+        return layer.contains(target) || layer.contains(container) || steps.some(function(step){
+          return (step?.kind === 'dialog' || step?.kind === 'popover') && layer.contains(queryCommentElement(step.selector));
+        });
+      })) return true;
       if (container && !elementVisibleForComment(container, container.getBoundingClientRect())) return true;
       if (target && (commentElementHidden(target) || offscreenCommentPanel(target, comment.position)
         || (!originalCommentPoint(comment) && !elementVisibleForComment(target, target.getBoundingClientRect())))) return true;
+      if (!recordedCommentLayersMatch(steps, target, comment)) return true;
+      var openedLayer = steps.some(isRecordedCommentLayer);
       return steps.some(function(step){
-        return !step || !commentStateMatches(queryCommentElement(step.selector), step);
+        if (!step) return true;
+        if (isRecordedCommentLayer(step) || (openedLayer && isObservedHashView(step))) return false;
+        var el = queryCommentElement(step.selector);
+        return step.kind === 'dialog' && step.triggerLabel
+          ? !recordedCommentDialogMatches(el, target, comment)
+          : !commentStateMatches(el, step);
       });
     }).map(function(comment){ return comment.id; });
   }
-  function syncCommentVisibility(){
+  function syncCommentVisibility(publishingTargets){
     if (!commentEnabled || !watchedComments) return;
     var page = activeCommentPage();
     var pageId = commentPageId(page);
@@ -2105,11 +3252,17 @@ function meaningfulDomFallbackTarget(el) {
     var visibility = JSON.stringify([pageId, hidden]);
     if (visibility !== lastCommentVisibility) {
       lastCommentVisibility = visibility;
-      hiddenPinIds = new Set(hidden);
+      var nextHidden = new Set(hidden);
+      var revealed = watchedComments.some(function(comment){ return hiddenPinIds.has(comment.id) && !nextHidden.has(comment.id); });
+      var focusRetry = commentVisibilityRetry;
+      if (focusRetry && hiddenPinIds.has(focusRetry.id) && !nextHidden.has(focusRetry.id)) {
+        window.queueMicrotask(focusRetry.run);
+      }
+      hiddenPinIds = nextHidden;
       pinLayer.position();
       window.parent.postMessage({ type:'od:comment-visibility', pageId:pageId, hiddenCommentIds:hidden }, '*');
       postShareCommentPoints();
-      schedulePostTargets();
+      if (!publishingTargets) schedulePostTargets(revealed);
     }
     return hidden;
   }
@@ -2122,6 +3275,152 @@ function meaningfulDomFallbackTarget(el) {
       if (window.document?.documentElement) syncCommentVisibility();
     });
   }
+  function observedLegacyRecovery(comment, target){
+    var position = comment.position;
+    var collection = position?.collectionAnchor;
+    var steps = comment.interactionSteps || [];
+    if (!position || !target) return null;
+    var recorded = interactionRecorder.stepsFor(target);
+    var route = interactionRecorder.routeState();
+    var savedSteps = position.interactionSteps || [];
+    var savedRoute = steps.find(isRecordedCommentRoute);
+    var savedHashes = new Set(savedSteps.map(function(step){ return step.routeHash; })
+      .filter(function(hash){ return typeof hash === 'string' && hash.startsWith('#/'); }));
+    // The same row or popup can be rendered by two routes. Only the
+    // comment's own route evidence can establish which one it belongs to.
+    if (route.href && (savedHashes.size !== 1 || !savedHashes.has(route.href))) return null;
+    if (!savedSteps.length && !collection && !comment.contentPoint && !hasRoutedCommentNavigation()
+      && target.matches('main, [role="main"]') && comment.text && queryCommentElement(comment.selector) === target
+      && document.querySelectorAll(comment.selector).length === 1 && !positionalAnchorMismatch(comment, target)
+      && recordedCommentTargetMatches(target, comment)) {
+      var view = recorded.find(function(step){
+        return step.kind === 'view' && step.selector === comment.selector && step.routeHash === undefined
+          && commentStateMatches(target, step) && recordedCommentControl(step)?.closest('nav, [role="navigation"]');
+      });
+      if (view) return { commentId:comment.id, position:Object.assign({}, position, { interactionSteps:[view] }) };
+    }
+    var observedLayer = recorded.at(-1);
+    if (!collection && (observedLayer?.hoverDisplay || observedLayer?.dropTarget)
+      && (!hasRoutedCommentNavigation() || savedHashes.size === 1)
+      && comment.text && queryCommentElement(comment.selector) === target && document.querySelectorAll(comment.selector).length === 1
+      && !positionalAnchorMismatch(comment, target) && recordedCommentTargetMatches(target, comment)
+      && queryCommentElement(observedLayer.selector)?.contains(target) && recordedCommentLayerMatches(observedLayer)) {
+      var savedIndex = steps.findIndex(function(step){ return step.selector === observedLayer.selector; });
+      var savedHover = savedSteps[savedIndex];
+      if (savedIndex < 0 || (savedHover?.hoverDisplay && savedHover.trigger === savedHover.selector
+        && observedLayer.trigger !== observedLayer.selector && observedLayer.hoverDisplay === savedHover.hoverDisplay
+        && observedLayer.contentKey === savedHover.contentKey)) {
+        var layerSteps = savedSteps.slice();
+        if (savedIndex < 0) layerSteps.push(observedLayer);
+        else layerSteps[savedIndex] = Object.assign({}, savedHover, { trigger:observedLayer.trigger, triggerLabel:observedLayer.triggerLabel });
+        return { commentId:comment.id, position:Object.assign({}, position, { interactionSteps:layerSteps }) };
+      }
+    }
+    var layerStep = !collection && steps.find(isRecordedCommentLayer);
+    var verifiedLayer = layerStep && recordedCommentLayersMatch(steps, target, comment);
+    var observedRoute = (collection || verifiedLayer) && savedHashes.size === 1 && route.href
+      && (recorded.find(isRecordedCommentRoute)
+        || (verifiedLayer && queryCommentElement(layerStep.trigger)
+          && interactionRecorder.stepsFor(queryCommentElement(layerStep.trigger)).find(isRecordedCommentRoute)));
+    var updated = savedSteps.slice();
+    var savedExpansion = savedSteps.findIndex(isCommentRowExpansion);
+    var expansion = collection && savedRoute && recorded.findLast(isCommentRowExpansion);
+    var newExpansion = expansion && savedExpansion < 0;
+    var upgradeExpansion = expansion && savedExpansion >= 0 && savedSteps[savedExpansion].triggerLabel === 'hui-row-expand';
+    var knownExpansion = savedSteps[savedExpansion];
+    var completeExpansionPager = expansion?.pager && knownExpansion && !knownExpansion.pager
+      && expansion.selector === knownExpansion.selector && expansion.contentKey === knownExpansion.contentKey
+      && expansion.triggerLabel === knownExpansion.triggerLabel;
+    var addRoute = observedRoute && !savedRoute;
+    var refreshRoute = observedRoute && savedRoute && !savedRoute.routePageKey
+      && observedRoute.routeHash === savedRoute.routeHash && observedRoute.selector === savedRoute.selector
+      && observedRoute.trigger === savedRoute.trigger && observedRoute.triggerLabel === savedRoute.triggerLabel;
+    if (refreshRoute) updated[0] = Object.assign({}, updated[0], { routePageKey:observedRoute.routePageKey });
+    function recovery(anchor){
+      return { commentId:comment.id, position:Object.assign({}, position, {
+        interactionSteps:addRoute ? [observedRoute].concat(updated) : updated.length ? updated : position.interactionSteps,
+        collectionAnchor:anchor
+      }) };
+    }
+    if (!collection) {
+      var index = steps.findIndex(function(step){ return step.kind === 'popover' && step.contentKey && !step.trigger; });
+      if (index < 0 || !savedSteps[index]) return addRoute || refreshRoute ? recovery() : null;
+      var layer = queryCommentElement(steps[index].selector);
+      var opener = recorded.find(function(step){
+        return step.kind === 'popover' && step.trigger && step.triggerLabel === '每页条数'
+          && step.contentKey === steps[index].contentKey && queryCommentElement(step.selector) === layer;
+      });
+      if (!opener || !layer?.contains(target)) return addRoute || refreshRoute ? recovery() : null;
+      updated[index] = Object.assign({}, opener, { selector:updated[index].selector });
+      return recovery();
+    }
+    var innerStart = savedRoute ? 1 : 0;
+    var innerIndex = savedSteps.findIndex(function(step, index){
+      return index >= innerStart && step.kind === 'view' && step.contentKey && !step.trigger;
+    });
+    var saved = savedSteps[innerIndex];
+    var observed = (saved || savedSteps.length === innerStart)
+      && recorded.find(function(step){
+        if (step.kind !== 'view' || !step.trigger || !step.triggerLabel || !step.contentKey) return false;
+        var main = queryCommentElement(step.selector);
+        return saved ? step.contentKey === saved.contentKey && main === queryCommentElement(saved.selector)
+          : step.triggerLabel.startsWith('ability:') && main?.contains(target)
+            && interactionRecorder.abilityKey(main) === step.contentKey;
+      });
+    if (observed) updated[saved ? innerIndex : innerStart] = Object.assign({}, observed, {
+      selector:saved?.selector || observed.selector, routeHash:saved?.routeHash ?? observed.routeHash
+    });
+    var pager = !collection.pager && commentCollections.capture(target)?.pager;
+    if (newExpansion) updated.push(expansion);
+    if (upgradeExpansion) updated[savedExpansion] = expansion;
+    if (completeExpansionPager) updated[savedExpansion] = Object.assign({}, knownExpansion, { pager:expansion.pager });
+    return observed || pager || addRoute || refreshRoute || newExpansion || upgradeExpansion || completeExpansionPager
+      ? recovery(pager ? Object.assign({}, collection, { pager:pager }) : collection) : null;
+  }
+  var observedDialogRecoveries = new Map();
+  function savedDialogDismissal(layer, page){
+    var result = { kind:'dialog' };
+    for (var comment of watchedComments || []) {
+      var live = recordedCommentReplay(comment, comment.interactionSteps).comment;
+      var step = live.interactionSteps?.find(function(step){
+        return step?.kind === 'dialog' && step.dismiss && interactionRecorder.dialogSurface(queryCommentElement(step.selector)) === layer;
+      });
+      if (!step || !interactionRecorder.resolveDialogClose(layer, step.dismiss)
+        || !layer.contains(commentFocusTarget(live, page))) continue;
+      if (result.dismiss && result.dismiss.selector !== step.dismiss.selector) return { kind:'dialog' };
+      result = step;
+    }
+    return result;
+  }
+  function prepareObservedDialogClose(layer, dismiss){
+    if (shareReview || !watchedComments?.length) return;
+    var page = activeCommentPage();
+    var recoveries = [];
+    for (var comment of watchedComments) {
+      var steps = comment.position?.interactionSteps;
+      if (!steps?.length) continue;
+      var live = recordedCommentReplay(comment, steps).comment;
+      var index = live.interactionSteps?.findIndex(function(step){
+        return step?.kind === 'dialog' && isRecordedCommentLayer(step) && !step.dismiss
+          && interactionRecorder.dialogSurface(queryCommentElement(step.selector)) === layer
+          && (!step.contentKey || step.contentKey === dismiss.contentKey);
+      });
+      if (index == null || index < 0) continue;
+      var target = commentFocusTarget(live, page);
+      if (!target || !recordedCommentLayersMatch(live.interactionSteps, target, live)) continue;
+      var livePath = live.interactionSteps[index].selector;
+      var originalPath = steps[index].selector;
+      var savedDismiss = dismiss.selector.startsWith(livePath + ' > ')
+        ? Object.assign({}, dismiss, { selector:originalPath + dismiss.selector.slice(livePath.length) }) : dismiss;
+      var updated = steps.slice();
+      updated[index] = Object.assign({}, updated[index], { dismiss:savedDismiss });
+      recoveries.push({ commentId:comment.id, position:Object.assign({}, comment.position, { interactionSteps:updated }) });
+    }
+    return function(){
+      recoveries.forEach(function(item){ observedDialogRecoveries.set(item.commentId, item); });
+      schedulePostTargets(true);
+    };
+  }
   function postTargets(){
     if (!active()) return;
     if (commentEnabled) pinLayer.position();
@@ -2129,15 +3428,24 @@ function meaningfulDomFallbackTarget(el) {
     rememberDialogContent();
     rememberCommentView();
     var page = activeCommentPage();
-    var hidden = syncCommentVisibility();
+    var hidden = syncCommentVisibility(true);
     var targets = shareReview ? [] : allTargets(page);
+    var observedRecoveries = Array.from(observedDialogRecoveries.values());
+    observedDialogRecoveries.clear();
     if (hidden) {
       var hiddenIds = new Set(hidden);
       watchedComments.forEach(function(comment){
         var shareAnchor = usesShareAnchorIdentity(comment);
         var positional = comment.elementId.startsWith('dom:');
         if (hiddenIds.has(comment.id)) return;
-        if (!shareAnchor && !positional && !comment.contentPoint && (!page || !comment.pageId)) {
+        var historical = historicalNoticeTarget(comment, page);
+        if (historical) {
+          targets.push(Object.assign(historical, { commentId:comment.id }));
+          return;
+        }
+        comment = recordedCommentReplay(comment, comment.interactionSteps).comment;
+        var collection = comment.position?.collectionAnchor;
+        if (!collection && !shareAnchor && !positional && !comment.contentPoint && (!page || !comment.pageId)) {
           if (comment.selector && !comment.contentPoint && !Array.isArray(comment.members)
             && !commentFocusTarget(comment, page)) {
             var fallback = savedCoordinatePayload(comment, originalCommentPoint(comment), page);
@@ -2147,35 +3455,40 @@ function meaningfulDomFallbackTarget(el) {
         }
         var payload = comment.elementId.startsWith('pin-') ? pagePinPayload(comment, page)
           : Array.isArray(comment.members) ? pagePodPayload(comment, page) : null;
-        if ((shareAnchor || positional || (comment.contentPoint && !comment.elementId.startsWith('pin-'))) && !payload) {
+        if ((collection || shareAnchor || positional || (comment.contentPoint && !comment.elementId.startsWith('pin-'))) && !payload) {
           var target = commentFocusTarget(comment, page);
+          var recovery = !shareReview && observedLegacyRecovery(comment, target);
+          if (recovery) observedRecoveries.push(recovery);
           payload = target && targetFrom(target, true, null, null, false, page);
           payload = applySavedCommentGeometry(payload, comment, target);
-          var movedPoint = movedLegacyCommentPoint(comment, target);
+          var movedPoint = !collection && movedLegacyCommentPoint(comment, target);
           if (payload && movedPoint) payload.position.contentPoint = movedPoint;
-          if (!payload) payload = savedCoordinatePayload(comment, originalCommentPoint(comment), page);
-          if (payload && shareAnchor) payload.elementId = comment.elementId;
-          if (payload && (positional || comment.contentPoint)) payload.commentId = comment.id;
+          if (!payload && !collection) payload = savedCoordinatePayload(comment, originalCommentPoint(comment), page);
+          if (payload && (shareAnchor || collection)) payload.elementId = comment.elementId;
+          if (payload && (collection || positional || comment.contentPoint)) payload.commentId = comment.id;
         }
         if (payload) targets.push(payload);
       });
     }
     window.parent.postMessage({
       type:'od:comment-targets', targets:targets, pageId:commentPageId(page),
-      hiddenCommentIds:hidden
+      hiddenCommentIds:hidden, observedRecoveries:observedRecoveries.length ? observedRecoveries : undefined
     }, '*');
   }
-  function schedulePostTargets(){
-    if (!active() || postTargetsPending) return;
+  function schedulePostTargets(onNextFrame){
+    var urgent = onNextFrame === true;
+    if (!active() || (postTargetsPending && (!urgent || postTargetsTimer === null))) return;
     postTargetsPending = true;
-    if (postTargetsTimer) window.clearTimeout(postTargetsTimer);
-    postTargetsTimer = window.setTimeout(function(){
+    if (postTargetsTimer !== null) window.clearTimeout(postTargetsTimer);
+    function queueFrame(){
+      postTargetsTimer = null;
       window.requestAnimationFrame(function(){
         postTargetsPending = false;
-        postTargetsTimer = null;
         postTargets();
       });
-    }, 120);
+    }
+    if (urgent) queueFrame();
+    else postTargetsTimer = window.setTimeout(queueFrame, 120);
   }
   function relativePoint(ev){
     return { x: Math.round(ev.clientX), y: Math.round(ev.clientY) };
@@ -2525,7 +3838,9 @@ function meaningfulDomFallbackTarget(el) {
       return;
     }
     if (data.type === 'od:comment-active-target') {
-      if (revealedCommentElementId && data.elementId !== revealedCommentElementId) clearCommentReveal();
+      if (revealedHoverCommentId
+        ? data.commentId !== revealedHoverCommentId
+        : revealedCommentElementId && data.elementId !== revealedCommentElementId) clearCommentReveal();
       activeCommentElementId = data.elementId ? String(data.elementId) : null;
       activeCommentSelector = data.selector ? String(data.selector) : null;
       activeSavedCommentId = typeof data.commentId === 'string' ? data.commentId : null;
@@ -2633,14 +3948,70 @@ function meaningfulDomFallbackTarget(el) {
   }
   document.addEventListener('pointerdown', preventCommentControlAction, true);
   document.addEventListener('pointerup', preventCommentControlAction, true);
+  function markCommentFocusGesture(ev){
+    if (!ev.isTrusted || (ev.type === 'keydown' && ev.key !== 'Tab')) return;
+    var gesture = ev.type === 'keydown' ? document : ev.target;
+    commentFocusGesture = gesture;
+    window.setTimeout(function(){ if (commentFocusGesture === gesture) commentFocusGesture = null; }, 0);
+  }
+  document.addEventListener('pointerdown', markCommentFocusGesture, true);
+  document.addEventListener('keydown', markCommentFocusGesture, true);
+  document.addEventListener('focus', function(ev){
+    var gesture = commentFocusGesture;
+    if (!gesture || inspectEnabled || replayingCommentControl) return;
+    var hit = gesture === document || ev.target === gesture || ev.target?.contains(gesture)
+      || gesture.closest?.('label')?.control === ev.target;
+    if (hit) {
+      commentFocusGesture = null;
+      interactionRecorder.observe(ev);
+    }
+  }, true);
+  var observedPress = null;
+  for (var eventName of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'contextmenu', 'keydown', 'pointerdown']) {
+    document.addEventListener(eventName, function(ev){
+      if (inspectEnabled || replayingCommentControl || !ev.isTrusted
+        || (ev.altKey && ev.type !== 'keydown') || ev.target?.closest?.('[data-od-comment-pin-layer], .od-scrollbar-layer')) return;
+      if (ev.type === 'pointerdown' && ev.button === 0) {
+        observedPress = { id:ev.pointerId, x:ev.clientX, y:ev.clientY };
+      }
+      interactionRecorder.observe(ev);
+    }, true);
+  }
+  function finishObservedPress(ev){
+    if (!ev.isTrusted || !observedPress || ev.pointerId !== observedPress.id) return;
+    var moved = ev.type === 'pointermove';
+    if (moved && Math.hypot(ev.clientX - observedPress.x, ev.clientY - observedPress.y) <= 7) return;
+    observedPress = null;
+    interactionRecorder.endPress(moved || ev.type === 'pointercancel');
+  }
+  for (var eventName of ['pointermove', 'pointerup', 'pointercancel']) {
+    document.addEventListener(eventName, finishObservedPress, true);
+  }
+  for (var eventName of ['dragstart', 'drop', 'dragend']) {
+    document.addEventListener(eventName, function(ev){
+      if (!inspectEnabled && !replayingCommentControl) interactionRecorder.observeDrag(ev);
+    }, true);
+  }
   document.addEventListener('click', function(ev){
     var commentPickerClick = commentPickerActive();
-    if (!inspectEnabled && !commentPickerClick) return;
+    if (!inspectEnabled && !commentPickerClick) {
+      if (!commentEnabled) {
+        commentCollections.observeClick(ev);
+        interactionRecorder?.observe(ev);
+      }
+      return;
+    }
     if (ev.target?.closest?.('[data-od-comment-pin-layer]')) return;
-    if (replayingDialogButton?.contains(ev.target)) return;
+    if (replayingCommentControl?.contains(ev.target)) return;
     if (ev.target && ev.target.closest && ev.target.closest('.od-scrollbar-layer')) return;
     var control = commentPickerClick && commentPointer.controlAt(ev.target);
-    if (commentPickerClick && !ev.altKey && (control || ev.shiftKey)) return;
+    var observedControl = commentPickerClick && (interactionRecorder?.specializedControl(ev.target)
+      || ev.target?.closest?.('.h-pager > li.number'));
+    if (commentPickerClick && !ev.altKey && (control || observedControl || ev.shiftKey)) {
+      commentCollections.observeClick(ev);
+      interactionRecorder?.observe(ev);
+      return;
+    }
     if (commentPickerClick) commentFocusRequest += 1;
     var page = activeCommentPage();
     var result = control ? { target:control, clicked:ev.target } : closestTarget(ev);
@@ -2694,7 +4065,7 @@ function meaningfulDomFallbackTarget(el) {
       pinPayload.position.pageId = commentPageId(page);
       pinPayload.position.pagePoint = pagePoint;
     }
-    var pinSteps = ev.target && ev.target.nodeType === 1 ? commentInteractionSteps(ev.target) : [];
+    var pinSteps = ev.target && ev.target.nodeType === 1 ? captureCommentSteps(ev.target) : [];
     if (pinSteps.length) pinPayload.position.interactionSteps = pinSteps;
     pinPayload.position.contentPoint = commentContentPointFromClick(ev.target, pinPayload.hoverPoint);
     pinPayload.elementId = pinId;
@@ -2851,6 +4222,16 @@ html[data-od-comment-mode][data-od-comment-mode-kind="pod"] body * { cursor: cel
    hit target resolves to an annotated ancestor (card, shell) in this document. */
 html[data-od-comment-mode] body iframe,
 html[data-od-inspect-mode] body iframe { pointer-events: none !important; }
+od-comment-history-notice { z-index: 2147483643; pointer-events: none; }
+[data-od-comment-history] { z-index: 2147483643 !important; pointer-events: none !important; }
+od-comment-history-notice:not(.h-message) {
+  position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+  display: block; box-sizing: border-box; width: max-content; max-width: min(360px, calc(100vw - 32px));
+  padding: 10px 14px; border: 1px solid GrayText; border-radius: 8px;
+  color: CanvasText; background: Canvas; font: 400 13px/1.45 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+od-comment-history-notice > strong { display: block; margin: 0 0 2px; font: 600 11px/1.4 system-ui, sans-serif; }
 </style>`;
   return { script, style };
 }

@@ -1496,12 +1496,20 @@
   place-items: center;
   border-radius: 50%;
   overflow: hidden;
+  background: transparent;
   color: #fff;
   font-size: 13px;
   font-weight: 650;
   line-height: 1;
 }
+.comment-saved-pin-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
 button.comment-saved-pin:hover:not(:disabled) {
+  background: transparent;
   border-color: #fff;
 }
 .comment-active-pin {

@@ -977,6 +977,115 @@ function sameOrchestratorWorkspace(a: unknown, b: unknown): boolean {
   return JSON.stringify(parsedA.value) === JSON.stringify(parsedB.value);
 }
 
+const URL_PREVIEW_RUNTIME_CAPTURE_SOURCE = `
+  // The host switches a plain URL preview to a bridge-enabled srcDoc when
+  // Manual Edit opens. Capture only mutable UI state so the second document
+  // can show the same app page without copying or evaluating artifact code.
+  function runtimeStateAttributeAllowed(name){
+    return name === 'class' ||
+      name === 'style' ||
+      name === 'hidden' ||
+      name === 'open' ||
+      name.indexOf('aria-') === 0 ||
+      (name.indexOf('data-') === 0 && name.indexOf('data-od-') !== 0);
+  }
+  function runtimeStateAttributes(el){
+    var attrs = Object.create(null);
+    if (!el || !el.attributes) return attrs;
+    for (var i = 0; i < el.attributes.length; i++) {
+      var attr = el.attributes[i];
+      if (!attr || !runtimeStateAttributeAllowed(attr.name)) continue;
+      attrs[attr.name] = String(attr.value || '');
+    }
+    return attrs;
+  }
+  function runtimeStatePath(el){
+    var path = [];
+    var node = el;
+    while (node && node !== document.body) {
+      var parent = node.parentElement;
+      if (!parent) return null;
+      var index = Array.prototype.indexOf.call(parent.children, node);
+      if (index < 0) return null;
+      path.unshift(index);
+      node = parent;
+    }
+    return node === document.body ? path : null;
+  }
+  function captureRuntimeState(){
+    var entries = [];
+    var roots = [];
+    var rootHtmlLength = 0;
+    var runtimeRoots = document.body
+      ? document.body.querySelectorAll('#app, #root, [data-reactroot]')
+      : [];
+    for (var rootIndex = 0; rootIndex < runtimeRoots.length && roots.length < 64; rootIndex++) {
+      var root = runtimeRoots[rootIndex];
+      var rootTag = String(root.tagName || '').toLowerCase();
+      var rootPath = runtimeStatePath(root);
+      if (!rootPath) continue;
+      var rootHtml = String(root.innerHTML || '');
+      if (rootHtmlLength + rootHtml.length > 2097152) break;
+      var rootEntry = {
+        path: rootPath,
+        tag: rootTag,
+        html: rootHtml
+      };
+      if (root.id) rootEntry.id = String(root.id);
+      var rootOdId = root.getAttribute && root.getAttribute('data-od-id');
+      if (rootOdId) rootEntry.odId = String(rootOdId);
+      roots.push(rootEntry);
+      rootHtmlLength += rootHtml.length;
+    }
+    var nodes = document.body ? document.body.querySelectorAll('*') : [];
+    var count = Math.min(nodes.length, 3500);
+    for (var i = 0; i < count; i++) {
+      var el = nodes[i];
+      var path = runtimeStatePath(el);
+      if (!path) continue;
+      var entry = {
+        path: path,
+        tag: String(el.tagName || '').toLowerCase(),
+        attrs: runtimeStateAttributes(el)
+      };
+      if (el.id) entry.id = String(el.id);
+      var odId = el.getAttribute && el.getAttribute('data-od-id');
+      if (odId) entry.odId = String(odId);
+      var tag = entry.tag;
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+        entry.value = String(el.value == null ? '' : el.value);
+      }
+      if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) {
+        entry.checked = !!el.checked;
+      }
+      if (tag === 'select') entry.selectedIndex = Number(el.selectedIndex);
+      if (el.scrollLeft) entry.scrollLeft = Number(el.scrollLeft);
+      if (el.scrollTop) entry.scrollTop = Number(el.scrollTop);
+      entries.push(entry);
+    }
+    return {
+      version: 1,
+      hash: String(window.location.hash || ''),
+      roots: roots,
+      htmlAttrs: runtimeStateAttributes(document.documentElement),
+      bodyAttrs: runtimeStateAttributes(document.body),
+      entries: entries
+    };
+  }
+  window.addEventListener('message', function(ev){
+    var data = ev && ev.data;
+    if (ev.source !== window.parent || !data?.type) return;
+    if (data.type === 'od:preview-runtime-state-capture' && data.id) {
+      window.parent.postMessage({
+        type: 'od:preview-runtime-state-captured',
+        id: String(data.id),
+        state: captureRuntimeState()
+      }, '*');
+      return;
+    }
+  });
+`;
+
 const URL_PREVIEW_SELECTION_BRIDGE = `<script data-od-url-selection-bridge>
 (function(){
   if (window.__odUrlSelectionBridge) return;
@@ -992,6 +1101,7 @@ const URL_PREVIEW_SELECTION_BRIDGE = `<script data-od-url-selection-bridge>
   var activeCommentElementId = null;
   var activeCommentSelector = null;
   var activeTargetPending = false;
+  ${URL_PREVIEW_RUNTIME_CAPTURE_SOURCE}
   function postReady(){
     window.parent.postMessage({ type: 'od:url-selection-bridge-ready', href: window.location.href }, '*');
   }
@@ -1116,7 +1226,9 @@ const URL_PREVIEW_SELECTION_BRIDGE = `<script data-od-url-selection-bridge>
       htmlHint: html.slice(0, 180),
       style: styleSnapshot(el)
     };
-    if (clickPoint) payload.hoverPoint = { x: Math.round(clickPoint.x), y: Math.round(clickPoint.y) };
+    if (clickPoint) {
+      payload.hoverPoint = { x: Math.round(clickPoint.x), y: Math.round(clickPoint.y) };
+    }
     if (clickedEl && clickedEl !== el) {
       var clickedTag = clickedEl.tagName ? clickedEl.tagName.toLowerCase() : 'element';
       var clickedCls = typeof clickedEl.className === 'string' && clickedEl.className.trim() ? '.' + clickedEl.className.trim().split(/\\s+/).slice(0, 2).join('.') : '';
@@ -1243,113 +1355,11 @@ const URL_PREVIEW_SELECTION_BRIDGE = `<script data-od-url-selection-bridge>
       postStroke('od:pod-stroke');
     });
   }
-  // The host switches a plain URL preview to a bridge-enabled srcDoc when
-  // Manual Edit opens. Capture only mutable UI state so the second document
-  // can show the same app page without copying or evaluating artifact code.
-  function runtimeStateAttributeAllowed(name){
-    return name === 'class' ||
-      name === 'style' ||
-      name === 'hidden' ||
-      name === 'open' ||
-      name.indexOf('aria-') === 0 ||
-      (name.indexOf('data-') === 0 && name.indexOf('data-od-') !== 0);
-  }
-  function runtimeStateAttributes(el){
-    var attrs = Object.create(null);
-    if (!el || !el.attributes) return attrs;
-    for (var i = 0; i < el.attributes.length; i++) {
-      var attr = el.attributes[i];
-      if (!attr || !runtimeStateAttributeAllowed(attr.name)) continue;
-      attrs[attr.name] = String(attr.value || '');
-    }
-    return attrs;
-  }
-  function runtimeStatePath(el){
-    var path = [];
-    var node = el;
-    while (node && node !== document.body) {
-      var parent = node.parentElement;
-      if (!parent) return null;
-      var index = Array.prototype.indexOf.call(parent.children, node);
-      if (index < 0) return null;
-      path.unshift(index);
-      node = parent;
-    }
-    return node === document.body ? path : null;
-  }
-  function captureRuntimeState(){
-    var entries = [];
-    var roots = [];
-    var rootHtmlLength = 0;
-    var runtimeRoots = document.body
-      ? document.body.querySelectorAll('#app, #root, [data-reactroot]')
-      : [];
-    for (var rootIndex = 0; rootIndex < runtimeRoots.length && roots.length < 64; rootIndex++) {
-      var root = runtimeRoots[rootIndex];
-      var rootTag = String(root.tagName || '').toLowerCase();
-      var rootPath = runtimeStatePath(root);
-      if (!rootPath) continue;
-      var rootHtml = String(root.innerHTML || '');
-      if (rootHtmlLength + rootHtml.length > 2097152) break;
-      var rootEntry = {
-        path: rootPath,
-        tag: rootTag,
-        html: rootHtml
-      };
-      if (root.id) rootEntry.id = String(root.id);
-      var rootOdId = root.getAttribute && root.getAttribute('data-od-id');
-      if (rootOdId) rootEntry.odId = String(rootOdId);
-      roots.push(rootEntry);
-      rootHtmlLength += rootHtml.length;
-    }
-    var nodes = document.body ? document.body.querySelectorAll('*') : [];
-    var count = Math.min(nodes.length, 3500);
-    for (var i = 0; i < count; i++) {
-      var el = nodes[i];
-      var path = runtimeStatePath(el);
-      if (!path) continue;
-      var entry = {
-        path: path,
-        tag: String(el.tagName || '').toLowerCase(),
-        attrs: runtimeStateAttributes(el)
-      };
-      if (el.id) entry.id = String(el.id);
-      var odId = el.getAttribute && el.getAttribute('data-od-id');
-      if (odId) entry.odId = String(odId);
-      var tag = entry.tag;
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-        entry.value = String(el.value == null ? '' : el.value);
-      }
-      if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) {
-        entry.checked = !!el.checked;
-      }
-      if (tag === 'select') entry.selectedIndex = Number(el.selectedIndex);
-      if (el.scrollLeft) entry.scrollLeft = Number(el.scrollLeft);
-      if (el.scrollTop) entry.scrollTop = Number(el.scrollTop);
-      entries.push(entry);
-    }
-    return {
-      version: 1,
-      hash: String(window.location.hash || ''),
-      roots: roots,
-      htmlAttrs: runtimeStateAttributes(document.documentElement),
-      bodyAttrs: runtimeStateAttributes(document.body),
-      entries: entries
-    };
-  }
   window.addEventListener('message', function(ev){
     var data = ev && ev.data;
     if (!data || !data.type) return;
     if (data.type === 'od:url-selection-bridge-probe') {
       postReady();
-      return;
-    }
-    if (data.type === 'od:preview-runtime-state-capture' && data.id) {
-      window.parent.postMessage({
-        type: 'od:preview-runtime-state-captured',
-        id: String(data.id),
-        state: captureRuntimeState()
-      }, '*');
       return;
     }
     if (data.type === 'od:comment-mode') {
@@ -8186,8 +8196,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
 
     if (shouldStreamBody) {
-      res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', meta.mime);
+      res.setHeader('Accept-Ranges', 'bytes');
 
       if (meta.size === 0) {
         res.setHeader('Content-Length', '0');

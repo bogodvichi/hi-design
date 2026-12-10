@@ -5,7 +5,6 @@ import { createRequire } from 'node:module';
 import { posix } from 'node:path';
 import type { Application, Context } from 'egg';
 import type { Knex } from 'knex';
-import { SHARE_REVIEW_LOOPBACK } from '../../../packages/contracts/src/api/auth.ts';
 import {
   isWorkspaceOverviewReviewType,
   overviewReviewMatchesFile,
@@ -22,7 +21,7 @@ import {
 import { validWorkspaceLibraryName, workspaceLibraryNameKey } from '../../../packages/contracts/src/api/workspace-library.ts';
 import type { LibraryActor } from './workspace-library.ts';
 import { WorkspaceTaskFileUnavailableError, workspaceTaskFileCatalog, type Entry, type TaskRow, type WorkspaceTaskFileBinding as Binding } from './workspace-task-files.ts';
-import { injectOverviewReviewBridge, overviewAssetKey, overviewPreviewData, overviewShareHasExecutableScripts, rewriteOverviewShareAssets, validOverviewAssetKey } from './workspace-overview-share.ts';
+import { OVERVIEW_SHARE_PAGE_CSP, overviewAssetKey, overviewPreviewData, overviewShareArtifactPolicy, overviewShareHasExecutableScripts, rewriteOverviewShareAssets, validOverviewAssetKey } from './workspace-overview-share.ts';
 import { ReviewArchiveError, type ReviewArchiveReference } from './workspace-overview-review-archive.ts';
 import { buildOverviewReviewManuscript } from './workspace-overview-review-manuscript.ts';
 
@@ -201,16 +200,13 @@ async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, k
     const allowRuntime = rewritable === 'html' && (Boolean(preparedHtml) || overviewShareHasExecutableScripts(source));
     if (rewritable === 'html') {
       // Executable previews may compile templates or embed modules in the opaque sandbox.
-      const embeddedRuntime = allowRuntime ? " data: blob: 'unsafe-eval'" : '';
-      ctx.set('Content-Security-Policy',
-        `sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline' https:${embeddedRuntime}; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' https: data:; frame-src 'self'; base-uri 'none'; form-action 'none'`);
+      ctx.set('Content-Security-Policy', overviewShareArtifactPolicy(allowRuntime));
     }
     if (primary && rewritable === 'html' && !preparedHtml && source.includes('.od-resources/')) {
       ctx.body = '<!doctype html><meta charset="utf-8"><p>此成果物的运行依赖尚未随预览发布，请联系会话创建者重新同步。</p>';
       return;
     }
-    const content = preparedHtml ? source : rewriteOverviewShareAssets(source, file.path, rewritable, files, keyFor, documentPath);
-    ctx.body = primary && rewritable === 'html' ? injectOverviewReviewBridge(content, allowRuntime) : content;
+    ctx.body = preparedHtml ? source : rewriteOverviewShareAssets(source, file.path, rewritable, files, keyFor, documentPath);
     return;
   }
   // The authenticated shell reads HTML as source and mounts it in an opaque iframe.
@@ -255,7 +251,7 @@ export function viewWorkspaceOverviewShare(ctx: Context, db: Knex, link: Overvie
     const { items } = await overviewStore(db, link.workspace_id).load();
     const sources = await sourcesFor(db, link.workspace_id, items);
     const base = ctx.path.endsWith('/') ? './' : `./${encodeURIComponent(link.token)}/`;
-    ctx.set('Content-Security-Policy', `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self' ${SHARE_REVIEW_LOOPBACK}; base-uri 'none'; form-action 'none'`);
+    ctx.set('Content-Security-Policy', OVERVIEW_SHARE_PAGE_CSP);
     ctx.set('X-Content-Type-Options', 'nosniff');
     ctx.type = 'text/html';
     ctx.body = await render(overviewPreviewData(name, base, items, sources));

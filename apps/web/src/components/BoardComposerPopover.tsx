@@ -631,6 +631,8 @@ export function BoardComposerPopover({
     // teardown + re-observe + synchronous getBoundingClientRect on every keystroke.
   }, [commenting]);
   const measuredPopover = popoverSizeForPositioning(commenting, popoverSize, bounds?.height);
+  const maxWidth = bounds?.width ? Math.max(1, bounds.width - POPOVER_PAD * 2) : undefined;
+  if (maxWidth !== undefined) measuredPopover.width = Math.min(measuredPopover.width, maxWidth);
   const autoStyle = docked
     ? undefined
     : popoverAnchorStyle(target, scale, measuredPopover, bounds, offset);
@@ -780,7 +782,11 @@ export function BoardComposerPopover({
       role="dialog"
       aria-modal="false"
       aria-label="Annotation"
-      style={popoverStyle}
+      style={docked ? undefined : {
+        ...popoverStyle,
+        maxWidth,
+        maxHeight: bounds?.height ? bounds.height * COMMENT_POPOVER_MAX_HEIGHT_RATIO : undefined,
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.preventDefault();

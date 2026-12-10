@@ -33,10 +33,8 @@ export interface UrlLoadDecision {
   taskToolbarBridges?: boolean;
   /** Treat as a slide deck — needs the deck postMessage bridge. */
   isDeck: boolean;
-  /** Comment mode is active. Needs either srcDoc injection or a URL-load bridge. */
+  /** Comment mode uses the srcDoc selection and observation bridge. */
   commentMode: boolean;
-  /** Saved anchors need the srcDoc bridge to reveal their target and report when scrolling finishes. */
-  commentAnchorFocus?: boolean;
   /** Explicit HTML prototype page navigation needs the srcDoc comment bridge. */
   commentPages?: boolean;
   /** Modal comment state uses the same srcDoc bridge throughout the preview. */
@@ -47,8 +45,6 @@ export interface UrlLoadDecision {
   editMode?: boolean;
   /** The artifact has its own script that listens for edit postMessages while URL-loaded. */
   urlModeBridge?: boolean;
-  /** The URL-loaded artifact response includes the comment/selection bridge. */
-  urlCommentBridge?: boolean;
   /** The URL-loaded artifact response includes the screenshot snapshot bridge. */
   urlSnapshotBridge?: boolean;
   /** Tweaks palette popover open or palette committed — needs the palette bridge. */
@@ -117,7 +113,7 @@ export function shouldUrlLoadHtmlPreview(d: UrlLoadDecision): boolean {
   if (d.mode !== 'preview') return false;
   if (d.applicationRuntime || d.taskToolbarBridges) return false;
   if (d.isDeck || d.commentPages || d.commentDialogs) return false;
-  if (d.commentMode && (d.commentAnchorFocus || !(d.urlCommentBridge || d.urlModeBridge))) return false;
+  if (d.commentMode) return false;
   // Inspect needs the selection bridge injected via buildSrcdoc; a raw
   // URL-loaded iframe has no listener to apply per-element overrides.
   if (d.inspectMode) return false;

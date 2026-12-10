@@ -12,11 +12,9 @@ export interface PersistCommentAnchorArgs {
 }
 
 /**
- * Persist a single comment anchor transition through the daemon anchor route
- * . Only the durable `lost` capture flows here (see
- * {@link planLostAnchorWriteBacks}); the server COALESCEs lastGoodPosition so a
- * repeated write is a no-op. Rejections are the caller's to swallow — a failed
- * durability write must never break rendering.
+ * Save the locally derived anchor through the daemon. This covers a lost
+ * pin's ghost position and recovery learned from an observed interaction.
+ * A failed durability write must never break rendering.
  */
 export async function persistCommentAnchor(args: PersistCommentAnchorArgs): Promise<void> {
   const fetchImpl = args.fetch ?? globalThis.fetch.bind(globalThis);

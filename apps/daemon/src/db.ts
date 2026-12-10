@@ -16,7 +16,8 @@ import type {
   PreviewCommentPosition,
   SharedGitRepositoryOption,
 } from '@open-design/contracts';
-import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, normalizePreviewCommentContentPoint, parseFormAnswers } from '@open-design/contracts';
+import { eventsEndedWithUnfinishedWork, mergeObservedCommentRecovery, mergeSavedCommentRecovery, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentPageAnchor, normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, parseFormAnswers } from '@open-design/contracts';
+import { trimUnrelatedCollectionPopovers } from '@open-design/preview-comments/selection';
 import { migrateCollabSyncSnapshots } from './collab/sync-snapshot-store.js';
 import { migrateCommentRelayOutbox } from './collab/comment-relay-outbox.js';
 import { migratePublicFilePublications } from './collab/public-file-publication-store.js';
@@ -4326,7 +4327,7 @@ export function upsertPreviewComment(
   const label = cleanRequiredString(target.label, 'label');
   const text = typeof target.text === 'string' ? compactWhitespace(target.text).slice(0, 160) : '';
   const htmlHint = typeof target.htmlHint === 'string' ? compactWhitespace(target.htmlHint).slice(0, 180) : '';
-  const { pageId, pagePoint, contentPoint, ...position } = normalizePosition(target.position);
+  const { pageId, pagePoint, contentPoint, collectionAnchor, ...position } = normalizePosition(target.position);
   const selectionKind = target.selectionKind === 'pod' ? 'pod' : 'element';
   const podMembers = selectionKind === 'pod' ? normalizePodMembers(target.podMembers) : [];
   const style = normalizeAnnotationStyle(target.style);
@@ -4372,7 +4373,7 @@ export function upsertPreviewComment(
   const existing = requestedId
     ? db
         .prepare(
-          `SELECT id, created_at AS createdAt, attachments_json AS attachmentsJson, position_json AS positionJson,
+          `SELECT id, selector, text, created_at AS createdAt, attachments_json AS attachmentsJson, position_json AS positionJson,
                   parent_id AS parentId, root_comment_id AS rootCommentId
              FROM preview_comments
             WHERE id = ? AND project_id = ? AND conversation_id = ?`,
@@ -4403,9 +4404,18 @@ export function upsertPreviewComment(
   }
   const id = existing?.id ?? requestedId ?? randomCommentId();
   const existingPosition = parseJsonOrUndef(existing?.positionJson) as PreviewCommentPosition | undefined;
+  if (existing?.selector === selector && existing.text === text) {
+    const steps = normalizePreviewCommentInteractionSteps(existingPosition?.interactionSteps);
+    const notice = normalizePreviewCommentNoticePresentation(existingPosition?.noticePresentation);
+    if (steps) position.interactionSteps ??= steps;
+    if (notice) position.noticePresentation ??= notice;
+  }
   const savedContentPoint = existing
     ? normalizePreviewCommentContentPoint(existingPosition?.contentPoint)
     : contentPoint;
+  const savedCollectionAnchor = existing
+    ? normalizePreviewCommentCollectionAnchor(existingPosition?.collectionAnchor)
+    : collectionAnchor;
   const createdAt = existing?.createdAt ?? now;
   const existingAttachments = normalizePreviewCommentAttachments(parseJsonOrUndef(existing?.attachmentsJson));
   const attachments = attachmentsProvided ? incomingAttachments : existingAttachments;
@@ -4484,13 +4494,14 @@ export function upsertPreviewComment(
     selector,
     label,
     text,
-    JSON.stringify({
+    JSON.stringify(withRelevantCommentInteractions({
       ...position,
       ...(existing
         ? normalizePreviewCommentPageAnchor(existingPosition)
         : normalizePreviewCommentPageAnchor({ pageId, pagePoint })),
       ...(savedContentPoint ? { contentPoint: savedContentPoint } : {}),
-    }),
+      ...(savedCollectionAnchor ? { collectionAnchor: savedCollectionAnchor } : {}),
+    })),
     htmlHint,
     selectionKind,
     selectionKind === 'pod' ? memberCount : null,
@@ -4592,7 +4603,18 @@ export function updatePreviewCommentAnchor(
   input: DbRow,
 ) {
   const anchorState = typeof input?.anchorState === 'string' ? input.anchorState : null;
-  const lastGoodPosition = input?.lastGoodPosition ? normalizePosition(input.lastGoodPosition) : null;
+  let lastGoodPosition = input?.lastGoodPosition ? normalizePosition(input.lastGoodPosition) : null;
+  if (lastGoodPosition) {
+    const existing = getPreviewComment(db, projectId, conversationId, id);
+    if (existing) {
+      const known = mergeSavedCommentRecovery(existing.position, existing.lastGoodPosition);
+      const recovered = mergeObservedCommentRecovery(known, lastGoodPosition);
+      if (recovered.interactionSteps) lastGoodPosition.interactionSteps = recovered.interactionSteps;
+      else delete lastGoodPosition.interactionSteps;
+      if (recovered.collectionAnchor) lastGoodPosition.collectionAnchor = recovered.collectionAnchor;
+      if (recovered.noticePresentation) lastGoodPosition.noticePresentation = recovered.noticePresentation;
+    }
+  }
   const anchoredVersion = Number.isFinite(input?.anchoredVersion)
     ? Math.max(0, Math.round(input.anchoredVersion))
     : null;
@@ -4936,6 +4958,7 @@ export function mergeSyncedPreviewComment(
     ? comment.avatarUrl.trim()
     : null;
   const updatedAt = Number.isFinite(comment.updatedAt) ? (comment.updatedAt as number) : now;
+  const positionJson = JSON.stringify(withRelevantCommentInteractions(comment.position ?? { x: 0, y: 0, width: 0, height: 0 }));
   const existing = db
     .prepare(`SELECT updated_at AS updatedAt FROM preview_comments WHERE id = ? AND project_id = ?`)
     .get(comment.id, projectId) as DbRow | undefined;
@@ -4959,7 +4982,7 @@ export function mergeSyncedPreviewComment(
       comment.selector,
       comment.label,
       typeof comment.text === 'string' ? comment.text : '',
-      JSON.stringify(comment.position ?? { x: 0, y: 0, width: 0, height: 0 }),
+      positionJson,
       typeof comment.htmlHint === 'string' ? comment.htmlHint : '',
       selectionKind,
       memberCount,
@@ -5031,7 +5054,7 @@ export function mergeSyncedPreviewComment(
       comment.selector,
       comment.label,
       typeof comment.text === 'string' ? comment.text : '',
-      JSON.stringify(comment.position ?? { x: 0, y: 0, width: 0, height: 0 }),
+      positionJson,
       typeof comment.htmlHint === 'string' ? comment.htmlHint : '',
       selectionKind,
       memberCount,
@@ -5121,7 +5144,8 @@ function normalizePreviewComment(row: DbRow) {
     selector: row.selector,
     label: row.label,
     text: row.text,
-    position: parseJsonOrUndef(row.positionJson) ?? { x: 0, y: 0, width: 0, height: 0 },
+    position: withRelevantCommentInteractions((parseJsonOrUndef(row.positionJson) as PreviewCommentPosition | undefined)
+      ?? { x: 0, y: 0, width: 0, height: 0 }),
     htmlHint: row.htmlHint,
     style: normalizeAnnotationStyle(parseJsonOrUndef(row.styleJson)),
     selectionKind: row.selectionKind === 'pod' ? 'pod' : 'element',
@@ -5248,9 +5272,22 @@ function normalizePosition(input: unknown) {
   }
   const interactionSteps = normalizePreviewCommentInteractionSteps(value.interactionSteps);
   if (interactionSteps) position.interactionSteps = interactionSteps;
+  const collectionAnchor = normalizePreviewCommentCollectionAnchor(value.collectionAnchor);
+  if (collectionAnchor) position.collectionAnchor = collectionAnchor;
+  const noticePresentation = normalizePreviewCommentNoticePresentation(value.noticePresentation);
+  if (noticePresentation) position.noticePresentation = noticePresentation;
   const contentPoint = normalizePreviewCommentContentPoint(value.contentPoint);
   if (contentPoint) position.contentPoint = contentPoint;
-  return position;
+  return withRelevantCommentInteractions(position);
+}
+
+function withRelevantCommentInteractions(position: PreviewCommentPosition): PreviewCommentPosition {
+  const interactionSteps = trimUnrelatedCollectionPopovers(position.interactionSteps, position.collectionAnchor?.selector);
+  if (interactionSteps === position.interactionSteps) return position;
+  const updated = { ...position };
+  if (interactionSteps) updated.interactionSteps = interactionSteps;
+  else delete updated.interactionSteps;
+  return updated;
 }
 
 function finiteNumber(value: unknown): number {

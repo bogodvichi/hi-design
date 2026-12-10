@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ProjectPreviewUrlResponse, WorkspaceCollabContext } from '@open-design/contracts';
+import { validOverviewPath, type ProjectPreviewUrlResponse, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_URL_GUARD_MAX_HTML_BYTES } from '@open-design/contracts/runtime/preview-guards';
 import { getStoredUsername } from '../auth/auth';
 import { workspaceIdentityCacheKey, workspaceProjectHeaders } from '../collab/workspace-identity';
@@ -8,6 +8,15 @@ import { htmlNeedsPoweredPreview } from './file-viewer-render-mode';
 import { loadOverview } from './workspace-overview-api';
 
 export const PUBLISHED_READONLY_PREVIEW_KEY = ':published-readonly:';
+
+export function publishedPreviewLink(entry: string, fileName: unknown, search: unknown, hash: unknown) {
+  if (!validOverviewPath(fileName) || !/\.html?$/i.test(fileName)) return;
+  const scope = new URL(entry, window.location.origin).pathname.split('/').slice(0, 6).join('/');
+  const target = new URL(`${scope}/${fileName.split('/').map(encodeURIComponent).join('/')}`, window.location.origin);
+  if (typeof search === 'string') target.search = search;
+  if (typeof hash === 'string') target.hash = hash;
+  return target.href;
+}
 
 type EntryRevision = NonNullable<ProjectPreviewUrlResponse['publishedEntryRevision']>;
 interface PublishedDocument {
@@ -57,6 +66,18 @@ async function loadPublishedSrcDoc(preview: ProjectPreviewUrlResponse, epoch: st
     || /\bhistory\s*\.\s*(?:pushState|replaceState)\s*\(|\b(?:BrowserRouter|createBrowserRouter|createWebHistory)\b/.test(source)) return;
   const parsed = new DOMParser().parseFromString(source, 'text/html');
   parsed.querySelectorAll('base').forEach(node => node.remove());
+  const entryPath = preview.file.split('/').map(encodeURIComponent).join('/');
+  const scopePath = url.pathname.slice(0, -entryPath.length);
+  // The scoped asset route supports anonymous requests from an opaque srcDoc.
+  // Load its stylesheets with CORS so the hover observer can read their rules.
+  for (const link of parsed.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet" i][href]:not([crossorigin])')) {
+    try {
+      const stylesheet = new URL(link.getAttribute('href')!, url);
+      if (stylesheet.origin === url.origin && stylesheet.pathname.startsWith(scopePath)) link.crossOrigin = 'anonymous';
+    } catch {
+      // Leave malformed author URLs for the browser to handle.
+    }
+  }
   const policy = parsed.createElement('meta');
   policy.httpEquiv = 'Content-Security-Policy';
   // srcDoc uses the iframe's sandbox attribute and needs a scoped base URL to resolve assets.

@@ -2,8 +2,18 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { posix } from 'node:path';
 import { load } from 'cheerio';
 import type { WorkspaceOverviewItem, WorkspaceOverviewSource } from '../../../packages/contracts/src/api/workspace-overview.ts';
-import { buildPreviewSandboxShim, isPreviewExecutableScriptType } from '../../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
-import { buildShareCommentSelection } from './share-preview-comments.ts';
+import { SHARE_REVIEW_LOOPBACK } from '../../../packages/contracts/src/api/auth.ts';
+import { isPreviewExecutableScriptType } from '../../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
+
+// The opaque artifact srcDoc inherits this policy. Its scoped asset policy
+// further restricts each document, including network access and the base URL.
+export const OVERVIEW_SHARE_PAGE_CSP =
+  `default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https: data: blob:; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' https: data:; frame-src 'self'; connect-src 'self' ${SHARE_REVIEW_LOOPBACK}; base-uri 'self'; form-action 'none'`;
+
+export function overviewShareArtifactPolicy(allowRuntime: boolean): string {
+  const embeddedRuntime = allowRuntime ? " data: blob: 'unsafe-eval'" : '';
+  return `sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline' https:${embeddedRuntime}; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' https: data:; frame-src 'self'; base-uri 'none'; form-action 'none'`;
+}
 
 export const overviewSharePath = (path: string) => path.split('/').map(part =>
   encodeURIComponent(part).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16)}`)).join('/');
@@ -49,31 +59,6 @@ export function overviewShareHasExecutableScripts(html: string): boolean {
   const $ = load(html);
   $('template').remove();
   return $('script').toArray().some(script => isPreviewExecutableScriptType(script.attribs.type));
-}
-
-export function injectOverviewReviewBridge(html: string, allowRuntime: boolean) {
-  // Keep the executable artifact opaque to the share page. The bridge exchanges
-  // viewport coordinates only; comment text, session and mutations stay in the parent.
-  const script = `${allowRuntime ? buildPreviewSandboxShim() : ''}<script>(function(){
-    if (window.parent === window) return;
-    function reportScroll() {
-      window.parent.postMessage({type:'overview-review-scroll', x:window.scrollX, y:window.scrollY,
-        anchorBridge:typeof window.__odScheduleCommentTargets === 'function'}, location.origin);
-    }
-    window.addEventListener('scroll', reportScroll, {passive:true});
-    window.addEventListener('message', function(event) {
-      if (event.source !== window.parent || event.origin !== location.origin || !event.data) return;
-      if (event.data.type === 'overview-review-measure') reportScroll();
-      if (event.data.type === 'overview-review-goto' && Number.isFinite(event.data.x) && Number.isFinite(event.data.y)) {
-        window.scrollTo(Math.max(0,event.data.x - innerWidth / 2), Math.max(0,event.data.y - innerHeight / 2));
-        reportScroll();
-      }
-    });
-  })();</script>`;
-  html += buildShareCommentSelection();
-  const head = /<head(?:\s[^>]*)?>/i;
-  if (head.test(html)) return html.replace(head, match => match + script);
-  return html.replace(/^(\s*<!doctype[^>]*>)?/i, match => match + script);
 }
 
 export function overviewAssetKey(linkId: string, referenceId: string, sourceId: string, manifest: string, path: string) {

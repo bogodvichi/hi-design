@@ -104,6 +104,9 @@ importers:
       '@open-design/plugin-runtime':
         specifier: workspace:*
         version: link:../../packages/plugin-runtime
+      '@open-design/preview-comments':
+        specifier: workspace:*
+        version: link:../../packages/preview-comments
       '@open-design/registry-protocol':
         specifier: workspace:*
         version: link:../../packages/registry-protocol
