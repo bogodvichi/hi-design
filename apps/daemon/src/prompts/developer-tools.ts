@@ -79,7 +79,7 @@ export function developerToolsPrompt(input: {
     ...(input.action === 'prompt-build' ? [
       '登记或复用前，将最终 HTML 分别作为离线 file:// 页面和客户端成果预览打开。也可用本地文档 URL 加载到 sandbox="allow-scripts allow-downloads" 的 iframe 复现客户端权限。等待主要页面完成异步加载，核对示例数据和一次查询或等价交互的结果。业务页面可能捕获异常并显示加载失败，即使控制台没有报错。若沙箱限制了 Web Storage，通过独立导出入口在业务脚本前为受限存储提供当前文档内的替代实现，保留可用的原生存储和工程已有的数据。',
     ] : []),
-    `检查控制台和网络错误，验证主要页面及至少一个交互。需要保留编译、测试或无头浏览器日志时，从工程目录执行 ${cliEntry} run-logged --json -- <可执行文件> [参数...]。平台分别保存 stdout 和 stderr 并返回退出码、日志路径和末尾摘要，无需使用文件重定向。没有任务过程存储时使用 2>&1 将诊断留在工具输出。遇到问题应修复并重试；无法完成时明确报告原因。`,
+    `通过本轮提供的宿主浏览器检查控制台和网络错误，验证主要页面及至少一个业务交互。需保留编译或测试命令日志时，从工程目录执行 ${cliEntry} run-logged --json -- <可执行文件> [参数...]。平台分别保存 stdout 和 stderr 并返回退出码、日志路径和末尾摘要。没有任务过程存储时使用 2>&1 将命令诊断留在工具输出。遇到问题应修复并重试；无法完成时明确报告原因。`,
     `下面的 od CLI 与界面使用同一 daemon；保留 task、conversation 和 workspace 参数，按当前 shell 正确引用路径。命令前缀：${cli}`,
     '通过注入的 OD_NODE_BIN 与 OD_BIN 调用 CLI，避免 PATH 中同名命令和 PowerShell .ps1 执行策略问题。若使用 cmd.exe，将前缀转换为 "%OD_NODE_BIN%" "%OD_BIN%" dev-tools；Windows 包管理器使用明确的 .cmd 入口或 node + CLI 脚本。',
   ];

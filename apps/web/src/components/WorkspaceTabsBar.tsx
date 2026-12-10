@@ -19,6 +19,7 @@ import { useT } from '../i18n';
 import { COMMUNITY_UI_VISIBLE } from '../features/communityUi';
 import {
   buildPath,
+  isSettingsRoute,
   navigate,
   normalizeExternalToolUrl,
   type EntryHomeView,
@@ -358,14 +359,10 @@ function reviveEntryRoute(value: unknown, view: EntryHomeView): EntryRoute {
   };
 }
 
-function normalizedEntryView(view: EntryHomeView): EntryHomeView {
-  return COMMUNITY_UI_VISIBLE || view !== 'community' ? view : 'home';
-}
-
 function normalizedEntryRoute(route: EntryRoute): EntryRoute {
-  return COMMUNITY_UI_VISIBLE || route.view !== 'community'
-    ? route
-    : { kind: 'home', view: 'home' };
+  return isSettingsRoute(route) || (!COMMUNITY_UI_VISIBLE && route.view === 'community')
+    ? { kind: 'home', view: 'home' }
+    : route;
 }
 
 function createEntryTab(
@@ -373,12 +370,12 @@ function createEntryTab(
   timestamp = Date.now(),
   entryRoute: EntryRoute = { kind: 'home', view },
 ): WorkspaceChromeTab {
-  const visibleView = normalizedEntryView(view);
+  const destination = normalizedEntryRoute(entryRoute);
   return {
-    id: `entry:${visibleView}:${nowId()}`,
+    id: `entry:${destination.view}:${nowId()}`,
     kind: 'entry',
-    view: visibleView,
-    entryRoute: normalizedEntryRoute(entryRoute),
+    view: destination.view,
+    entryRoute: destination,
     createdAt: timestamp,
     lastActiveAt: timestamp,
   };
@@ -458,7 +455,8 @@ function reviveTab(value: unknown): WorkspaceChromeTab | null {
   const lastActiveAt = typeof record.lastActiveAt === 'number' ? record.lastActiveAt : createdAt;
   if (!id) return null;
   if (record.kind === 'entry') {
-    const view = record.view;
+    // Older snapshots could store Settings as the pinned entry's destination.
+    const view = record.view === 'settings' ? 'home' : record.view;
     if (isEntryHomeView(view)) {
       return {
         id,
@@ -899,6 +897,11 @@ function syncStateToRoute(state: WorkspaceTabsState, route: Route): WorkspaceTab
       ? current.tabs.filter((tab) => tab.id !== currentActive.id)
       : current.tabs;
     const existingEntryTab = remainingTabs.find((tab) => tab.kind === 'entry');
+    // Settings uses the pinned tab's chrome while open. Preserve the tab's
+    // last destination so closing a sibling tab cannot reopen Settings.
+    if (isSettingsRoute(route) && existingEntryTab) {
+      return { tabs: remainingTabs, activeTabId: existingEntryTab.id };
+    }
     if (existingEntryTab) {
       return normalizeTabsState({
         ...current,
@@ -1245,6 +1248,7 @@ export function WorkspaceTabsBar({
   // mid-rewrite by the post-completion effect. Gating in `createNewTab` blocks
   // both the "+" button and the Cmd/Ctrl+T shortcut from one place.
   const onboardingActive = route.kind === 'home' && route.view === 'onboarding';
+  const settingsActive = isSettingsRoute(route);
 
   // Mirror of EntryShell's entry nav-rail open state, only used to reflect it
   // on the pinned Home tab's sidebar toggle (aria-expanded). EntryShell owns
@@ -1982,7 +1986,7 @@ export function WorkspaceTabsBar({
     // other tool tab is in front, the same pinned tab acts like a browser tab:
     // restore the exact entry route it held before leaving (community, square
     // tool sub-tab, team folder, etc.) instead of overwriting it with Home.
-    if (tab.kind === 'entry' && tabIsAlreadyActive && tab.view !== 'home') {
+    if (tab.kind === 'entry' && tabIsAlreadyActive && (settingsActive || tab.view !== 'home')) {
       activateTab({
         ...tab,
         view: 'home',
@@ -2477,7 +2481,7 @@ export function WorkspaceTabsBar({
               onDragStart={(event) => handleTabDragStart(tab.id, event)}
               onDragEnd={handleTabDragEnd}
             >
-              {isPinned && active && tab.view === 'home' ? (
+              {isPinned && active && tab.view === 'home' && !settingsActive ? (
                 /* Home view: the pinned tab is the brand-logo button. The
                    COLLAPSE control moved into the rail (after its search box),
                    so the logo only re-opens a collapsed rail — with the rail

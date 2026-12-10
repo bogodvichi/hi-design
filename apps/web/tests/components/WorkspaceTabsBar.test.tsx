@@ -470,6 +470,38 @@ describe('WorkspaceTabsBar navigation semantics', () => {
     expect(navigate).toHaveBeenLastCalledWith(toolRoute);
   });
 
+  it('returns to the pinned entry when the last task tab is closed after leaving Settings', async () => {
+    const entryRoute: Route = { kind: 'home', view: 'square', tab: 'tool' };
+    const settingsRoute: Route = { kind: 'home', view: 'settings' };
+    const { rerender } = render(<WorkspaceTabsBar route={entryRoute} projects={[project]} />);
+    rerender(<WorkspaceTabsBar route={projectRoute} projects={[project]} />);
+    rerender(<WorkspaceTabsBar route={settingsRoute} projects={[project]} />);
+    expect(screen.getByTestId('workspace-home-nav')).toBeTruthy();
+
+    const task = screen.getByRole('tab', { name: /Project Alpha/ });
+    fireEvent.click(task.querySelector('button')!);
+    expect(navigate).toHaveBeenLastCalledWith(projectRoute);
+    rerender(<WorkspaceTabsBar route={projectRoute} projects={[project]} />);
+    fireEvent.click(task.querySelector('.workspace-tab__close')!);
+
+    expect(navigate).toHaveBeenLastCalledWith(entryRoute);
+    expect(storedEntryTabView()).toBe('square');
+  });
+
+  it('restores legacy Settings entries as Home', () => {
+    window.localStorage.setItem('open-design:workspace-tabs:v1', JSON.stringify({
+      activeTabId: 'project:alpha',
+      tabs: [
+        { id: 'entry:settings', kind: 'entry', view: 'settings', entryRoute: { kind: 'home', view: 'settings' } },
+        { id: 'project:alpha', kind: 'project', projectId: project.id },
+      ],
+    }));
+    render(<WorkspaceTabsBar route={projectRoute} projects={[project]} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /Project Alpha/ }).querySelector('.workspace-tab__close')!);
+    expect(navigate).toHaveBeenLastCalledWith(homeRoute);
+  });
+
   it('still treats the house glyph as Home when the entry tab is already active', async () => {
     const communityRoute: Route = { kind: 'home', view: 'community' };
     render(<WorkspaceTabsBar route={communityRoute} projects={[project]} />);
@@ -1738,7 +1770,8 @@ describe('WorkspaceTabsBar identity-scope tab reset', () => {
       />,
     );
     await waitFor(() => {
-      expect(storedEntryTabView()).toBe('settings');
+      expect(screen.getByTestId('workspace-home-nav')).toBeTruthy();
+      expect(storedEntryTabView()).toBe('home');
     });
 
     rerender(
@@ -1751,7 +1784,8 @@ describe('WorkspaceTabsBar identity-scope tab reset', () => {
     );
 
     await waitFor(() => {
-      expect(storedEntryTabView()).toBe('settings');
+      expect(screen.getByTestId('workspace-home-nav')).toBeTruthy();
+      expect(storedEntryTabView()).toBe('home');
     });
     expect(navigate).not.toHaveBeenCalledWith(homeRoute);
   });

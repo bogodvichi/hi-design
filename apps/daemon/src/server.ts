@@ -799,6 +799,7 @@ import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
 import { createBrowserSessionService } from './browser-sessions.js';
 import { observeRepresentativePage } from './browser/representative-page.js';
+import { createTaskBrowserService } from './browser/task-browser.js';
 import { registerSocialShareRoutes } from './routes/social-share.js';
 import { registerOpenDesignPublicMetadataRoutes } from './routes/open-design-public-metadata.js';
 import { registerWhatsNewRoutes } from './routes/whats-new.js';
@@ -8436,6 +8437,7 @@ const teamResourceListByKind = {
   // killed on daemon shutdown — see shutdownDaemonRuns below.
   const terminalService = createTerminalService();
   const browserSessionService = createBrowserSessionService();
+  const taskBrowser = createTaskBrowserService(path.join(RUNTIME_DATA_DIR, 'tmp'));
 
   // Tracks runs whose finalized assistant message has already been forwarded
   // so repeated message updates only enter the reporter once. Terminal
@@ -9559,7 +9561,7 @@ const projectRouteResult = registerProjectRoutes(app, {
   );
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
-    projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
+    projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, taskBrowser, authorizeProjectRequest,
     gitRuntimeSync,
     authorizeProjectToolRequest, auth: authDeps, isApiTokenAuthorization,
     findRunConversation: (runId) => {
@@ -12043,6 +12045,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       if (toolTokenRevoked || !toolTokenGrant) return;
       toolTokenRevoked = true;
       toolTokenRegistry.revokeToken(toolTokenGrant.token, reason);
+      void taskBrowser.closeRun(toolTokenGrant.runId).catch(() => {});
     };
     // The async startup phase below (compose prompt, prepare prompt file,
     // probe models, …) has many awaits and no blanket try/finally; an
@@ -18563,6 +18566,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       await developerTools.shutdown();
       await gitRuntimeSync.shutdown();
       await browserSessionService.shutdownActive();
+      await taskBrowser.shutdown();
       await design.analytics.shutdown();
     };
     let server;

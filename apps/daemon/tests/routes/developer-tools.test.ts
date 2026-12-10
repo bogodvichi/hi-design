@@ -2,6 +2,7 @@ import express from 'express';
 import { createServer } from 'node:http';
 import { expect, it, vi } from 'vitest';
 import { registerDeveloperToolsRoutes, type RegisterDeveloperToolsRoutesDeps } from '../../src/routes/developer-tools.js';
+import { TaskBrowserError } from '../../src/browser/task-browser-error.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
 import type {
   AuthorizedProjectToolRequest,
@@ -192,12 +193,13 @@ it('authorizes a run-scoped tool token against the current workspace binding ins
   }));
   const app = express(); app.use(express.json());
   const service = createDeveloperToolsService();
+  const executeBrowser = vi.fn(async () => ({ state: 'open', value: 'Observed by the Agent' }));
   registerDeveloperToolsRoutes(app, {
     db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
     conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
     projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
-    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
-    developerTools: service, authorizeProjectRequest, authorizeProjectToolRequest,
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string, init?: object) => res.status(code).json({ error: { code: kind, message, ...init } }) },
+    developerTools: service, taskBrowser: { execute: executeBrowser }, authorizeProjectRequest, authorizeProjectToolRequest,
     auth: createToolRequestAuth(registry), isApiTokenAuthorization: () => false,
     findRunConversation: (runId: string) => runId === 'run' ? { projectId: 'task', conversationId: 'conversation' }
       : runId === 'other-conversation' ? { projectId: 'task', conversationId: 'elsewhere' } : null,
@@ -239,6 +241,18 @@ it('authorizes a run-scoped tool token against the current workspace binding ins
     expect((await post(null, { action: 'prompt-build' })).status).toBe(403);
     expect(authorizeProjectRequest).toHaveBeenCalledOnce();
     expect(authorizeProjectRequest).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'task', { mode: 'write', capability: 'writeFiles' });
+
+    const command = { operation: 'evaluate', expression: 'document.title' };
+    expect((await post(foreignConversation.token, { action: 'browser', command })).status).toBe(403);
+    expect((await post(grant.token, { action: 'browser', runId: 'foreign', command })).status).toBe(403);
+    expect((await post(grant.token, { action: 'browser', command: { operation: 'navigate', path: 'https://outside.example' } })).status).toBe(400);
+    const browser = await post(grant.token, { action: 'browser', command });
+    expect(await browser.json()).toEqual({ state: 'open', value: 'Observed by the Agent' });
+    expect(executeBrowser).toHaveBeenCalledExactlyOnceWith('run', root, command, undefined);
+    executeBrowser.mockRejectedValueOnce(new TaskBrowserError('PAGE_TIMEOUT', 'Timed out waiting for enabled element'));
+    const wait = await post(grant.token, { action: 'browser', command: { operation: 'waitFor', selector: '#next' } });
+    expect(wait.status).toBe(400);
+    expect(await wait.json()).toEqual({ error: { code: 'DEVELOPER_TOOLS_FAILED', message: 'Timed out waiting for enabled element', details: { browserCode: 'PAGE_TIMEOUT' } } });
   } finally {
     registry.clear();
     await service.shutdown();

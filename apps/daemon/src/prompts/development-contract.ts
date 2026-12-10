@@ -1,4 +1,4 @@
-import { parseFormAnswers } from '@open-design/contracts';
+import { developerToolsApiPath, parseFormAnswers } from '@open-design/contracts';
 import { developerToolsCliEntry } from './developer-tools.js';
 
 // Limit automatic browser observation to explicit new multi-page preview requests.
@@ -20,7 +20,20 @@ export function shouldObserveFirstPreview(currentRequest: string, previousReques
 /** Discoverable on resumed turns and in frozen strategy prompts. Action prompts own preparation and acceptance. */
 export function renderDevelopmentContract(input: { taskId: string; conversationId: string; daemonUrl: string }): string {
   const cli = `${developerToolsCliEntry()} --task ${JSON.stringify(input.taskId)} --conversation ${JSON.stringify(input.conversationId)} --daemon-url ${JSON.stringify(input.daemonUrl)} --json`;
+  const browserApi = `${input.daemonUrl}${developerToolsApiPath(input.taskId, input.conversationId)}`;
   return `## Managed application preview and compiled HTML
 
-When the request or active Skill needs a running application preview or compiled HTML delivery, follow the platform action for that outcome. If this turn already supplies action instructions, use them directly and preserve any supplied build ID. Otherwise invoke \`${cli}\` with \`prompt-preview\` or \`prompt-build\` once, adapting quoting to your shell. Follow the returned instructions. If preview status includes representativePage, inspect that browser observation for rendering failures. Static HTML, decks and media use their usual delivery flow unless this capability is requested.`;
+When the request or active Skill needs a running application preview or compiled HTML delivery, follow the platform action for that outcome. If this turn already supplies action instructions, use them directly and preserve any supplied build ID. Otherwise invoke \`${cli}\` with \`prompt-preview\` or \`prompt-build\` once, adapting quoting to your shell. Follow the returned instructions. If preview status includes representativePage, inspect that browser observation for rendering failures. Static HTML, decks and media use their usual delivery flow unless this capability is requested.
+
+### Browser for this Run
+
+For browser work during generation, use the client-provided task browser. The daemon runs Chromium on the host and keeps the same tab between operations. Keep the Skill's assertions, interactions and evidence requirements. Do not launch Chrome, Edge or Playwright inside the tool shell when this browser is available.
+
+Send one JSON operation per call with \`${cli} browser --config-file <task-process-json-or-stdin>\`. Open with \`{"operation":"open","target":{"kind":"preview"}}\` for the managed preview, \`{"operation":"open","target":{"kind":"file","file":"index.html"}}\` for offline file://, or \`{"operation":"open","target":{"kind":"iframe","file":"index.html"}}\` for the sandboxed document. The iframe uses the client document sandbox flags and its own origin. Use the real task-relative output file for each check.
+
+Production scripts can POST \`{"action":"browser","command":<operation>}\` to \`${browserApi}\` with \`Content-Type: application/json\` and the Bearer token from \`OD_TOOL_TOKEN\`. Keep the token in the environment. This lets a single script run all of its checks without starting a separate browser or subprocess for each step.
+
+After \`navigate\` (\`path\` on the managed preview), wait for the UI state needed by the next action, for example \`{"operation":"waitFor","selector":"#search","state":"enabled","timeoutMs":5000}\`. Wait states are visible (default), attached, enabled, and hidden. Drive the tab with \`click\` or \`hover\` (\`selector\`), \`fill\` (\`selector\`, \`value\`, empty string clears), and \`press\` (\`key\` such as Enter, Tab, Escape, Space, or ArrowDown on the focused control). \`{"operation":"evaluate","expression":"document.body.innerText"}\` reads visible text in the active document or its sandboxed frame. Use \`viewport\` (\`width\`, \`height\`) and \`logs\` for responsive checks and diagnostics.
+
+Execute the complete workflow, including follow-up assertions and negative cases. Save evidence from \`{"operation":"screenshot"}\` with \`--screenshot-file <new PNG path under the task process directory>\`. For a viewport crop, supply \`region\` with \`x\`, \`y\`, \`width\`, and \`height\` in viewport CSS pixels. Open the next target to change modes. The daemon frees the tab at Run completion. Use the browser error code (HTTP error.details.browserCode, or code in unavailable results and CLI JSON) to distinguish preview, startup, navigation, timeout, and interaction failures from your own assertion results.`;
 }

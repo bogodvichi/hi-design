@@ -1,10 +1,52 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { runDeveloperToolsCli } from '../../src/services/developer-tools-cli.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+it('sends task browser operations with the Run token and writes screenshots to the requested output', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'task-browser-cli-'));
+  const input = path.join(root, 'browser.json'), file = path.join(root, 'screen.png');
+  vi.stubEnv('OD_DEVTOOLS_CONTEXT', JSON.stringify({ task: 'task', conversation: 'conversation', runId: 'run' }));
+  vi.stubEnv('OD_TOOL_TOKEN', 'odtt_test');
+  const png = 'iVBORw0KGgo=';
+  const request = vi.fn(async () => new Response(JSON.stringify({ state: 'open', screenshot: png })));
+  vi.stubGlobal('fetch', request);
+  const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    const command = { operation: 'screenshot' };
+    await writeFile(input, JSON.stringify(command));
+    await runDeveloperToolsCli(['browser', '--config-file', input, '--screenshot-file', file, '--json'], async () => 'http://127.0.0.1:1234');
+    expect(request).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:1234/api/projects/task/conversations/conversation/developer-tools', expect.objectContaining({
+      headers: expect.objectContaining({ authorization: 'Bearer odtt_test' }),
+      body: JSON.stringify({ action: 'browser', command, runId: 'run' }),
+    }));
+    expect(await readFile(file)).toEqual(Buffer.from(png, 'base64'));
+    expect(JSON.parse(output.mock.calls[0]![0])).toEqual({ state: 'open', screenshotFile: file });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('returns the structured browser failure and a nonzero exit code in JSON mode', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'task-browser-cli-'));
+  const file = path.join(root, 'wait.json');
+  const previousExitCode = process.exitCode;
+  vi.stubEnv('OD_DEVTOOLS_CONTEXT', JSON.stringify({ task: 'task', conversation: 'conversation' }));
+  vi.stubEnv('OD_TOOL_TOKEN', 'odtt_test');
+  const message = 'Timed out waiting for visible element';
+  vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: { message, details: { browserCode: 'PAGE_TIMEOUT' } } }), { status: 400 }));
+  const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    await writeFile(file, JSON.stringify({ operation: 'waitFor', selector: '#ready' }));
+    await runDeveloperToolsCli(['browser', '--config-file', file, '--json'], async () => 'http://127.0.0.1:1234');
+    expect(JSON.parse(output.mock.calls[0]![0])).toEqual({ code: 'PAGE_TIMEOUT', message });
+    expect(process.exitCode).toBe(1);
+  } finally {
+    process.exitCode = previousExitCode;
+    await rm(root, { recursive: true, force: true });
+  }
+});
 it('associates Skill registrations with the current physical Run and exact runtime workspace', async () => {
   vi.stubEnv('OD_DEVTOOLS_CONTEXT', JSON.stringify({ task: 'task', conversation: 'conversation', runId: 'run', workspace: 'space', member: 'member', workspaceType: 'team' }));
   vi.stubEnv('OD_TOOL_TOKEN', 'odtt_test');

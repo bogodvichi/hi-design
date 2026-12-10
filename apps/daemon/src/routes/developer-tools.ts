@@ -16,10 +16,13 @@ import { developerToolsGitContext, ensureProjectGitRuntimeCheckout } from '../gi
 import type { GitRuntimeSync } from '../git-runtime-sync.js';
 import { frontendCapabilities } from '../services/frontend-capabilities.js';
 import { registerPagePilotPreparationRoute } from './project/page-pilot-prepare.js';
+import { parseTaskBrowserCommand, type TaskBrowserService } from '../browser/task-browser.js';
+import { TaskBrowserError } from '../browser/task-browser-error.js';
 
 export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'auth' | 'isApiTokenAuthorization'> {
   developerTools: DeveloperToolsService;
   gitRuntimeSync?: GitRuntimeSync;
+  taskBrowser: TaskBrowserService;
   authorizeProjectRequest: AuthorizeProjectRequest;
   authorizeProjectToolRequest: AuthorizeProjectToolRequest;
   /** Resolves the conversation a run belongs to, or null once the run is gone. */
@@ -131,6 +134,16 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         return res.json({ status });
       }
       const body = req.body as DeveloperToolsAction | undefined;
+      if (body?.action === 'browser') {
+        if (!toolGrant) return ctx.http.sendApiError(res, 403, 'FORBIDDEN', 'Task browser access requires an active Run token');
+        const command = parseTaskBrowserCommand(body.command);
+        const { preview } = ctx.developerTools.pageEditingPreview(key, root);
+        const url = preview.state === 'running' && preview.ownership === 'managed' ? preview.url ?? undefined : undefined;
+        // Workspace authorization awaited I/O. Recheck the grant before creating a browser lease.
+        if (!ctx.auth.authorizeToolRequest(req, res, 'developer-tools:execute', { endpoint: DEVELOPER_TOOLS_TOOL_ENDPOINT })) return;
+        const browser = await ctx.taskBrowser.execute(toolGrant.runId, root, command, url);
+        return res.json(browser);
+      }
       if (body?.runId !== undefined) {
         if (typeof body.runId !== 'string' || !body.runId || body.runId.length > 128) throw new Error('Invalid runId');
         developmentResultMessage(ctx.db, key, body.runId);
@@ -213,6 +226,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         default: return ctx.http.sendApiError(res, 400, 'BAD_REQUEST', 'Unknown developer-tools action');
       }
     } catch (error) {
+      if (error instanceof TaskBrowserError) {
+        return ctx.http.sendApiError(res, 400, 'DEVELOPER_TOOLS_FAILED', error.message, { details: { browserCode: error.code } });
+      }
       return ctx.http.sendApiError(res, 400, 'DEVELOPER_TOOLS_FAILED', error instanceof Error ? error.message : String(error));
     }
   });
