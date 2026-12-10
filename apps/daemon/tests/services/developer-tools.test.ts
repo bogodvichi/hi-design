@@ -303,6 +303,10 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(preview).toContain('{port}');
   expect(preview).toContain('start --config-file');
   expect(preview).toContain('用返回的状态和 URL 验证页面');
+  expect(preview).toContain('npx serve');
+  expect(preview).toContain('--no-port-switching');
+  expect(preview).toContain('tcp://127.0.0.1:{port}');
+  expect(preview).toContain('预览就绪后界面会自动在预览区域的浏览器页签打开；后续打开、停止和重启由界面直接管理。');
   expect(build).toContain('file://');
   for (const instructions of [build,
     developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' }),
@@ -327,9 +331,26 @@ it('loads managed preview and build instructions only for the requested action',
   expect(hint).toContain('--task "task" --conversation "conv"');
   expect(hint).toContain('use them directly');
   expect(hint).toContain('inspect that browser observation for rendering failures');
+  expect(hint).toContain('npx serve');
+  expect(hint).toContain('without adding a bundler or dev server just to preview');
+  expect(hint).toContain('start, stop and restart all target that process');
   expect(hint).not.toContain('before building sibling pages');
   expect(hint).not.toContain('begin-build');
   expect(hint).not.toContain('sandbox="allow-scripts allow-downloads"');
+});
+
+it.each([
+  ['win32', 'npx.cmd'],
+  ['linux', 'npx'],
+] as const)('keeps static previews on a managed npx serve process on %s', (platform, command) => {
+  const prompt = developerToolsPrompt({ action: 'prompt-preview', platform, taskId: 'task', conversationId: 'conversation',
+    cwd: 'task-root', daemonUrl: 'http://127.0.0.1:1234' });
+  expect(prompt).toContain(`"command":"${command}"`);
+  expect(prompt).toContain('["--yes","serve@14","-l","tcp://127.0.0.1:{port}","--no-port-switching","-n","-L","."]');
+  expect(prompt).toContain('静态目录和其他自定义服务使用');
+  expect(prompt).toContain('启动、停止和重启都作用于该配置启动的进程，静态预览就是 npx serve 进程本身');
+  expect(prompt).toContain('不要把整个仓库根目录暴露出去');
+  expect(prompt).toContain('仅在确实需要 history 路由回退时加 "-s"');
 });
 
 it.each(['win32', 'linux'] as const)('uses injected CLI paths on %s for preview and build tasks', (platform) => {

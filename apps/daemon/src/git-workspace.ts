@@ -20,7 +20,10 @@ import {
   resolveProjectWorktreeRoot,
   usesProjectGitWorktree,
 } from './projects.js';
-import { projectGitOutputPathspec } from './project-ignored-dirs.js';
+import {
+  projectGitOutputPathspec,
+  projectGitStagePathspec,
+} from './project-ignored-dirs.js';
 import {
   GIT_OBJECT_CACHE_DIR_NAME,
   gitContextCheckoutPath,
@@ -1591,6 +1594,9 @@ export async function createProjectGitCommit(input: {
   const pathspec = projectGitOutputPathspec(
     input.all ? '' : workspace.relativeOutputDir,
   );
+  const stagePathspec = projectGitStagePathspec(
+    input.all ? '' : workspace.relativeOutputDir,
+  );
   const branch = input.metadata!.defaultGitBranch!.branch.trim();
   await assertLinkedProjectGitBranchIntegrated(
     workspace.worktreeRoot,
@@ -1598,7 +1604,7 @@ export async function createProjectGitCommit(input: {
     'commit',
   );
   await runGit(
-    ['add', '--sparse', '--all', '--', ...pathspec],
+    ['add', '--sparse', '--all', '--', ...stagePathspec],
     workspace.worktreeRoot,
   );
   const stagedNames = (await runGit(

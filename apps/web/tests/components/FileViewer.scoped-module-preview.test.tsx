@@ -33,6 +33,8 @@ const context: CollabContextValue = {
 const source = '<!doctype html><html><head><link rel="stylesheet" href="./app.css">'
   + '<script type="importmap">{"imports":{"hui":"./hui.js"}}</script></head>'
   + '<body><script type="module" src="./app.js"></script></body></html>';
+const viteSource = '<!doctype html><html><head><link rel="stylesheet" href="./app.css"></head>'
+  + '<body><script type="module" crossorigin src="./assets/index-7T2NDMzC.js"></script></body></html>';
 const file: ProjectFile = {
   name: 'index.html', path: 'index.html', type: 'file', mime: 'text/html', kind: 'html', mtime: 100, size: source.length,
 };
@@ -41,6 +43,40 @@ afterEach(() => {
   cleanup();
   __resetPreviewIsolationCache();
   vi.unstubAllGlobals();
+});
+
+it('uses a scoped module preview for a local Vite entry without an import map', async () => {
+  const projectId = 'vite-module-preview';
+  const prefix = `/api/projects/${projectId}`;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
+    if (url.pathname === '/api/preview/isolation') {
+      return Response.json({ supported: true, baseOrigin: 'http://127.0.0.1:17456' });
+    }
+    if (url.pathname === `${prefix}/preview-url`) {
+      const scope = `${prefix}/preview/module-scope`;
+      return Response.json({
+        url: `${scope}/index.html`, expiresAt: Date.now() + 60_000,
+        modulePreloadDependencies: [{ module: `${scope}/assets/index-7T2NDMzC.js`, imports: [`${scope}/assets/entry-child.js`] }],
+      });
+    }
+    if (url.pathname === `${prefix}/files`) return Response.json({ files: [file] });
+    if (url.pathname === `${prefix}/raw/index.html`) return new Response(viteSource);
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  render(
+    <CollabProvider value={context}>
+      <FileViewer projectId={projectId} projectKind="prototype" file={file} />
+    </CollabProvider>,
+  );
+
+  await waitFor(() => expect(screen.getByTestId('artifact-preview-frame').getAttribute('srcdoc'))
+    .toContain(`${prefix}/preview/module-scope/assets/index-7T2NDMzC.js`));
+  const srcDoc = screen.getByTestId('artifact-preview-frame').getAttribute('srcdoc') ?? '';
+  expect(srcDoc).toContain(`${prefix}/preview/module-scope/assets/entry-child.js`);
+  const calls = fetchMock.mock.calls.map(([input]) => String(input));
+  expect(calls.some(url => /\/raw\/assets\//.test(url))).toBe(false);
 });
 
 it.each([true, false])('uses scoped modules when available and otherwise falls back to inlining (scope=%s)', async scoped => {

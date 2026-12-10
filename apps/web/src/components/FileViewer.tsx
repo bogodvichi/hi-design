@@ -10400,19 +10400,30 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     () => source != null && htmlHasRelativeProjectAssetRefs(source, file.name, null),
     [source, file.name],
   );
-  // Browser-owned iframe subresource requests cannot attach Workspace headers,
-  // and URL resolution does not inherit the query string from the document's
-  // scoped raw URL. Hold the Team preview until every confirmed relative asset
-  // has been rewritten to its own scoped raw URL; otherwise the first srcDoc
-  // paint can leak an unscoped font/image request before the async rewrite
-  // finishes.
-  const scopedRelativeAssetRefs =
-    workspaceContext?.workspaceType === 'team' && relativeProjectAssetRefs;
   const needsPowered = useMemo(() => {
     if (serverPoweredPreviewRequired) return true;
     const s = routingHtmlSource;
     return s != null && htmlNeedsPoweredPreview(s);
   }, [routingHtmlSource, serverPoweredPreviewRequired]);
+  // A local ES module entry needs the daemon's scoped preview base: that route
+  // serves the module graph with JavaScript MIME types, while the raw route can
+  // answer a missing asset with the HTML fallback and break the graph.
+  const scopedModulePreview = useMemo(() => (
+    relativeProjectAssetRefs && !effectiveDeck && !forceInline && !needsPowered && liveHtml === undefined
+    && routingSourceIdentity === currentSourceIdentity && routingHtmlSource !== null && !htmlHasAuthoredBase(routingHtmlSource)
+    && deckVisualSource !== null && !htmlHasRootRelativeProjectAssetRefs(deckVisualSource, null)
+    && canUseScopedModulePreview(deckVisualSource)
+  ), [relativeProjectAssetRefs, effectiveDeck, forceInline, needsPowered, liveHtml,
+    routingSourceIdentity, currentSourceIdentity, routingHtmlSource, deckVisualSource]);
+  // Browser-owned iframe subresource requests cannot attach Workspace headers,
+  // and URL resolution does not inherit the query string from the document's
+  // scoped raw URL. Hold these previews until every confirmed relative asset
+  // has been rewritten to its own scoped raw URL; otherwise the first srcDoc
+  // paint can leak an unscoped font/image request before the async rewrite
+  // finishes.
+  const scopedRelativeAssetRefs = relativeProjectAssetRefs
+    && (workspaceContext?.workspaceType === 'team' || scopedModulePreview);
+  const wantsScopedPreviewBase = workspaceContext?.workspaceType === 'team' || scopedModulePreview;
   // The workspace registers the editor lifecycle. Start its ordinary HTML
   // preview with the dormant tool bridges so opening a panel keeps the live
   // document. Large HTML stays on the bounded passive-preview path.
@@ -10478,13 +10489,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const applicationPending = (applicationClassifying && applicationPreview === null)
     || (applicationCandidate && applicationResolution === null);
   const applicationFailed = applicationClassificationFailed || applicationResolution?.status === 'failed';
-  const scopedModuleCandidate = useMemo(() => (
-    scopedRelativeAssetRefs && !effectiveDeck && !forceInline && !needsPowered && liveHtml === undefined
-    && routingSourceIdentity === currentSourceIdentity && routingHtmlSource !== null && !htmlHasAuthoredBase(routingHtmlSource)
-    && deckVisualSource !== null && !htmlHasRootRelativeProjectAssetRefs(deckVisualSource, null)
-    && canUseScopedModulePreview(deckVisualSource)
-  ), [scopedRelativeAssetRefs, effectiveDeck, forceInline, needsPowered, liveHtml,
-    routingSourceIdentity, currentSourceIdentity, routingHtmlSource, deckVisualSource]);
+  const scopedModuleCandidate = scopedModulePreview;
   const usesScopedModuleAssets = scopedModuleCandidate && effectiveScopedSrcDocPreviewBase !== null;
   const waitsForScopedModuleBase = scopedModuleCandidate && scopedSrcDocPreviewBase?.identity !== srcDocPreviewBaseIdentity;
   const fallbackModuleScope = scopedModuleCandidate && applicationResolution?.status === 'unsupported'
@@ -10788,7 +10793,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   );
   useEffect(() => {
     if (
-      workspaceContext?.workspaceType !== 'team'
+      !wantsScopedPreviewBase
       ||
       useUrlLoadPreview
       || authoredSrcDocBase !== false
@@ -10827,9 +10832,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     projectId,
     projectResourceReadBlocked,
     srcDocPreviewBaseIdentity,
+    scopedRelativeAssetRefs,
+    wantsScopedPreviewBase,
     useUrlLoadPreview,
     workspaceActive,
-    workspaceContext,
   ]);
   const urlPreviewBaseIdentity = `url\0${srcDocPreviewBaseIdentity}`;
   const effectiveUrlLoadedPreviewBase =

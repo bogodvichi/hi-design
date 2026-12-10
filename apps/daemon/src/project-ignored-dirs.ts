@@ -49,3 +49,18 @@ export function projectGitOutputPathspec(relativeOutputDir: string): string[] {
     ':(top,exclude,glob)**/.od-process/**',
   ];
 }
+
+/**
+ * Positive-only pathspec for `git add`. Git fails an add whose pathspec mixes
+ * include and exclude magic as soon as the include side also matches an
+ * ignored path, even when every deliverable was staged. Local recovery data is
+ * already kept out of the index by `info/exclude`, so staging only needs the
+ * include side.
+ */
+export function projectGitStagePathspec(relativeOutputDir: string): string[] {
+  const normalizedOutputDir = String(relativeOutputDir ?? '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/\/+$/, '');
+  return [normalizedOutputDir ? `:(top,literal)${normalizedOutputDir}` : '.'];
+}

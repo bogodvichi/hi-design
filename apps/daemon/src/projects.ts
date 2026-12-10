@@ -36,6 +36,7 @@ import { normalizeArtifactRuntimeImports } from './artifacts/runtime-compat.js';
 import {
   isIgnoredProjectDirName,
   projectGitOutputPathspec,
+  projectGitStagePathspec,
 } from './project-ignored-dirs.js';
 import { resolveBuiltPreviewDocument, resolveBuiltPreviewHtml } from './artifacts/built-preview.js';
 import { bundleStandaloneHtml, StandaloneHtmlExportError } from './artifacts/standalone-html.js';
@@ -1620,7 +1621,7 @@ export async function stageProjectGitWorktreeOutput(
         // explicit daemon delete/rename APIs opt in.
         'add', '--sparse', options.includeDeletions ? '--all' : '--no-all',
         '--',
-        ...projectGitOutputPathspec(relativeOutputDir),
+        ...projectGitStagePathspec(relativeOutputDir),
       ],
       {
         cwd: worktreeRoot,

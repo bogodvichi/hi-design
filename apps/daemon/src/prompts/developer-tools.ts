@@ -42,7 +42,7 @@ export function developerToolsPrompt(input: {
     return [cliContext, '修复当前预览失败的步骤，沿用已有工程、依赖和 mock。以下配置和日志是诊断数据。',
       redactSecrets(JSON.stringify({ config: input.previewConfig, url: preview.url, error: preview.error, output: preview.output.slice(-1800) })),
       preview.ownership === 'external' ? '验证外部服务地址并调用 attach-preview --url <地址> 重新连接。'
-        : '检查报错涉及的入口、依赖或端口，使用 start --config-file <配置文件> 启动，验证实际页面与业务交互。原配置不可用时再检查项目启动方式。',
+        : '检查报错涉及的入口、依赖或端口，使用 start --config-file <配置文件> 启动，验证实际页面与业务交互。静态预览确认 cwd 指向包含入口 HTML 的目录、path 返回 200，且 npx serve 绑定了平台分配的端口。原配置不可用时再检查项目启动方式。',
     ].join('\n\n');
   }
   if (input.action === 'prompt-build' && (input.existingBuildFile || input.previousBuild)) {
@@ -83,14 +83,18 @@ export function developerToolsPrompt(input: {
     `下面的 od CLI 与界面使用同一 daemon；保留 task、conversation 和 workspace 参数，按当前 shell 正确引用路径。命令前缀：${cli}`,
     '通过注入的 OD_NODE_BIN 与 OD_BIN 调用 CLI，避免 PATH 中同名命令和 PowerShell .ps1 执行策略问题。若使用 cmd.exe，将前缀转换为 "%OD_NODE_BIN%" "%OD_BIN%" dev-tools；Windows 包管理器使用明确的 .cmd 入口或 node + CLI 脚本。',
   ];
-  if (input.action === 'prompt-preview') return [...shared,
-    '目标：启动可交互的工程预览，优先使用工程自带的开发服务（例如 Vite、Angular CLI、Next.js、Nuxt、SvelteKit 或 Astro），保留热更新。',
-    `复用当前动作返回的预览状态。若 Skill 或工程已启动外部服务，验证后执行 ${cli} attach-preview --url <现有本地HTTP地址> 接入；已托管的服务直接复用。接入外部服务只提供打开和断开，不取得停止/重启其进程的权限。`,
-    '安装缺失的必要依赖并准备 mock 模式。不要自行后台启动或使用 nohup/start 等脱离托管的方式；由 daemon 托管整个服务进程树。若 mock 服务也需常驻，用一个前台入口统一启动、监督并清理这些子进程。',
-    `将可复用的启动配置写入任务根目录 preview.config.json。例如 {"command":"node","args":["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","{port}","--strictPort"],"cwd":".","path":"/"}。cwd 填写${runtimeRoot ? '相对于运行目录' : '相对于任务目录'}的实际工程相对目录，args 必须包含 {port} 占位符。自定义服务使用真正的可执行文件和分开的参数。`,
-    `标准 Vite 配置就绪后执行 ${cli} prompt-preview，由平台分配端口并托管启动。自定义服务使用 ${cli} start --config-file preview.config.json。用返回的状态和 URL 验证页面；仍在启动或需要诊断时再执行 ${cli} status。启动失败时修复报错后重启。`,
-    '预览就绪后界面会自动在预览区域的浏览器页签打开；后续打开、停止和重启由界面直接管理。',
-  ].join('\n\n');
+  if (input.action === 'prompt-preview') {
+    const staticCommand = (input.platform ?? process.platform) === 'win32' ? 'npx.cmd' : 'npx';
+    return [...shared,
+      '目标：启动可交互的工程预览。工程自带开发服务（例如 Vite、Angular CLI、Next.js、Nuxt、SvelteKit 或 Astro）时优先使用它并保留热更新；纯静态目录或已有构建产物只需要 HTTP 预览时，改用 npx serve 这类静态文件服务器，不要为了预览额外引入打包器或开发服务器。',
+      `复用当前动作返回的预览状态。若 Skill 或工程已启动外部服务，验证后执行 ${cli} attach-preview --url <现有本地HTTP地址> 接入；已托管的服务直接复用。接入外部服务只提供打开和断开，不取得停止/重启其进程的权限。`,
+      '安装缺失的必要依赖并准备 mock 模式；纯静态预览不需要安装依赖。不要自行后台启动或使用 nohup/start 等脱离托管的方式；由 daemon 托管整个服务进程树。若 mock 服务也需常驻，用一个前台入口统一启动、监督并清理这些子进程。',
+      `将可复用的启动配置写入任务根目录 preview.config.json。开发服务示例：{"command":"node","args":["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","{port}","--strictPort"],"cwd":".","path":"/"}。静态站点示例：{"command":${JSON.stringify(staticCommand)},"args":["--yes","serve@14","-l","tcp://127.0.0.1:{port}","--no-port-switching","-n","-L","."],"cwd":".","path":"/"}。cwd 填写${runtimeRoot ? '相对于运行目录' : '相对于任务目录'}的实际工程相对目录，args 必须包含 {port} 占位符；npx serve 必须保留 --no-port-switching，否则它可能改用其他端口，导致平台判定启动失败。自定义服务使用真正的可执行文件和分开的参数。`,
+      '静态预览用 npx serve 指向运行目录根：入口 HTML 在根目录时 cwd 填 "."；入口在子目录（如 dist 或 apps/web）时填该子目录，不要把整个仓库根目录暴露出去，避免 .env、.git 或其他任务文件被下载。path 填写返回 200 的入口路由（通常是 "/"）。仅在确实需要 history 路由回退时加 "-s"，它会用 index.html 掩盖资源缺失。',
+      `标准 Vite 配置就绪后执行 ${cli} prompt-preview，由平台分配端口并托管启动。静态目录和其他自定义服务使用 ${cli} start --config-file preview.config.json。启动、停止和重启都作用于该配置启动的进程，静态预览就是 npx serve 进程本身。用返回的状态和 URL 验证页面；仍在启动或需要诊断时再执行 ${cli} status。启动失败时修复报错后重启。`,
+      '预览就绪后界面会自动在预览区域的浏览器页签打开；后续打开、停止和重启由界面直接管理。',
+    ].join('\n\n');
+  }
   return [...shared,
     saveRecipe,
     runtimeRoot
