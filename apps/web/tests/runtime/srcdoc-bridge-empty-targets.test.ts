@@ -178,6 +178,51 @@ function setupBridgeDom(
 }
 
 describe('selection bridge — empty annotation surface (#890)', () => {
+  it('saves the default route after observing a button navigate back to it', async () => {
+    const { win, parentPostMessage, observeClick } = setupBridgeDom(
+      '<nav><button type="button" id="home">Home</button></nav>'
+      + '<main id="view"><h1 data-od-id="title">Library</h1></main>',
+      'comment', ['nav', '#home', '#view', 'h1'],
+    );
+    try {
+      const button = win.document.getElementById('home')!;
+      const heading = win.document.querySelector('h1')!;
+      for (const element of [button.parentElement!, button, heading, win.document.querySelector('main')!]) {
+        Object.defineProperty(element, 'getClientRects', { value: () => [element.getBoundingClientRect()] });
+      }
+      const pick = () => {
+        heading.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 25 }));
+        return postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
+      };
+      const unobserved = pick();
+      expect((unobserved.position as PreviewCommentPosition).interactionSteps).toEqual([
+        expect.objectContaining({ kind: 'view', contentKey: expect.any(String) }),
+      ]);
+      expect((unobserved.position as PreviewCommentPosition).interactionSteps?.[0]?.routeHash).toBeUndefined();
+
+      win.location.hash = '#/detail';
+      heading.textContent = 'Detail';
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        ...unobserved, type: 'od:comment-focus', requestId: 'unobserved-default',
+        interactionSteps: (unobserved.position as PreviewCommentPosition).interactionSteps,
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ anchorUnavailable: true });
+      expect(heading.textContent).toBe('Detail');
+
+      observeClick(button);
+      win.location.hash = '';
+      heading.textContent = 'Library';
+      const observed = pick();
+      expect((observed.position as PreviewCommentPosition).interactionSteps).toEqual([
+        expect.objectContaining({ kind: 'view', routeHash: '', trigger: '#home', triggerLabel: 'Home' }),
+      ]);
+    } finally {
+      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
+      win.close();
+    }
+  });
+
   it('saves and restores a plain hash-router shell from another rendered view', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
       '<div class="app-shell"><div class="dashboard">Overview</div></div>',

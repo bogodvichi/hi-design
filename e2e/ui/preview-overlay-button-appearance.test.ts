@@ -306,10 +306,14 @@ for (const shareReview of [false, true]) {
       await expect(output).not.toHaveText('unavailable');
       await expect(artifact.locator((await output.textContent())!)).toHaveAttribute('id', targetId);
     };
-    await focus({
-      requestId: 'home', elementId: 'dom:#commented', selector: '#commented',
-      interactionSteps: [{ kind: 'view', selector: '#view', contentKey: viewKey('Library') }],
-    });
+    const homeView = { kind: 'view', selector: '#view', contentKey: viewKey('Library') };
+    const homeTarget = { elementId: 'dom:#commented', selector: '#commented' };
+    await focus({ ...homeTarget, requestId: 'unknown-route', interactionSteps: [homeView] });
+    await expect(page.locator('output')).toHaveAttribute('data-request', 'unknown-route');
+    await expect(page.locator('output')).toHaveText('unavailable');
+    await expect(artifact.getByRole('heading', { name: 'Detail' })).toBeVisible();
+
+    await focus({ ...homeTarget, requestId: 'home', interactionSteps: [{ ...homeView, routeHash: '' }] });
     await expectAnchor('home', 'commented');
     await expect(artifact.getByRole('heading', { name: 'Library' })).toBeVisible();
 
@@ -352,10 +356,10 @@ for (const shareReview of [false, true]) {
     await expect(artifact.getByRole('dialog').getByRole('heading', { name: '极光边界' })).toBeVisible();
 
     await focus({
-      requestId: 'back-to-legacy-dialog', elementId: 'dom:#image', selector: '#image',
-      interactionSteps: [legacyDialog],
+      requestId: 'back-to-home-dialog', elementId: 'dom:#image', selector: '#image',
+      interactionSteps: [{ ...homeView, routeHash: '' }, legacyDialog],
     });
-    await expectAnchor('back-to-legacy-dialog', 'image');
+    await expectAnchor('back-to-home-dialog', 'image');
     await expect(artifact.getByRole('dialog').getByRole('heading', { name: '银色引力' })).toBeVisible();
   });
 }

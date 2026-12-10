@@ -1863,6 +1863,71 @@ test('[P1] prototype comments stay on their page and reopen after reload', async
   await expect(viewPin).toBeVisible();
 });
 
+test('[P1] a new task comment returns to the default route after reload', async ({ page }) => {
+  await routeMockAgents(page);
+  const projectId = await createProjectViaApi(page, 'Comment on the default route');
+  const fileName = 'default-route-comment.html';
+  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><body>
+    <nav><button type="button" id="home">Go home</button>
+      <button type="button" id="detail">Go to detail</button></nav>
+    <main id="view" data-od-route-key=""><h1 data-od-id="view-title">Home view</h1></main>
+    <script>
+      const view = document.querySelector('main');
+      function render() {
+        view.dataset.odRouteKey = location.hash;
+        view.querySelector('h1').textContent = location.hash ? 'Detail view' : 'Home view';
+      }
+      function show(hash) {
+        history.replaceState(null, '', location.href.split('#')[0] + hash);
+        render();
+      }
+      document.querySelector('#home').onclick = () => show('');
+      document.querySelector('#detail').onclick = () => show('#/detail');
+      addEventListener('hashchange', render);
+      render();
+    </script></body></html>`);
+  const conversationId = await latestConversationId(page, projectId);
+  const commentPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
+  await openDesignFile(page, fileName);
+  const frame = artifactPreviewFrame(page).frameLocator('iframe:not([data-od-application-bridge])');
+  const target = frame.locator('main h1');
+  const toggle = page.getByTestId('chrome-comment-panel-toggle');
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
+  await expect(target).toHaveText('Home view');
+  await target.click();
+  const note = 'Review the original home heading';
+  await page.getByTestId('comment-popover-input').fill(note);
+  const saved = page.waitForResponse(response =>
+    response.request().method() === 'POST' && new URL(response.url()).pathname === commentPath);
+  await page.getByTestId('comment-popover-save').click();
+  const response = await saved;
+  expect(response.ok()).toBeTruthy();
+  const { comment } = await response.json();
+  expect(comment.position.interactionSteps).toMatchObject([{ kind: 'view', routeHash: '' }]);
+
+  await page.reload();
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
+  await expect(target).toHaveText('Home view');
+  const card = page.getByTestId('comment-side-item').filter({ hasText: note });
+  await expect(card).toHaveAttribute('data-comment-id', comment.id);
+  await frame.getByRole('button', { name: 'Go to detail' }).click();
+  await expect(target).toHaveText('Detail view');
+  await card.click();
+  await expect(target).toHaveText('Home view');
+  const pin = frame.getByTestId('comment-saved-marker-view-title');
+  await expect(pin).toBeVisible();
+  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText(note);
+  const point = (await pin.boundingBox())!;
+  const rect = (await target.boundingBox())!;
+  expect(point.x + point.width / 2).toBeGreaterThanOrEqual(rect.x);
+  expect(point.x + point.width / 2).toBeLessThanOrEqual(rect.x + rect.width);
+  expect(point.y + point.height / 2).toBeGreaterThanOrEqual(rect.y);
+  expect(point.y + point.height / 2).toBeLessThanOrEqual(rect.y + rect.height);
+});
+
 test('[P1] HTML preview toolbar exposes comments, mark, and edit workflows', async ({ page }) => {
   test.setTimeout(60_000);
 

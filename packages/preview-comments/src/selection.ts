@@ -1170,10 +1170,10 @@ function meaningfulDomFallbackTarget(el) {
   function validCommentRouteHash(hash){
     return typeof hash === 'string' && hash.length <= 1024 && (hash === '' || hash.startsWith('#/')) && !/\\s/.test(hash);
   }
-  function currentCommentViewHash(){
+  function currentCommentViewHash(main){
     var hash = window.location.hash;
-    if (hash && validCommentRouteHash(hash)) return hash;
-    if (document.querySelector('a[href^="#/"]')) return '';
+    if (hash) return validCommentRouteHash(hash) ? hash : undefined;
+    if (interactionRecorder.hasDefaultViewRoute(main)) return '';
   }
   function hasRoutedCommentNavigation(){
     return Boolean(document.querySelector('nav a[href^="#/"], [role="navigation"] a[href^="#/"]'));
@@ -1272,7 +1272,7 @@ function meaningfulDomFallbackTarget(el) {
         rememberCommentView();
         var viewTrigger = knownCommentViewTriggers.get(viewKey);
         var knownView = !forCapture && !viewTrigger && knownCommentViews.get(viewKey)?.step;
-        var routeHash = interactionRecorder?.abilityKey(main) ? undefined : currentCommentViewHash();
+        var routeHash = interactionRecorder?.abilityKey(main) ? undefined : currentCommentViewHash(main);
         if (!hasDialog || viewTrigger || routeHash !== undefined) {
           steps.unshift({ kind:'view', selector:viewSelector, contentKey:viewKey,
             trigger:!forCapture ? viewTrigger || knownView?.trigger : undefined, triggerLabel:knownView?.triggerLabel, routeHash:routeHash });
@@ -1339,7 +1339,7 @@ function meaningfulDomFallbackTarget(el) {
         && (route.marker || (interactionRecorder.routeSurfaceReady(route) && (step.routePageKey || interactionRecorder.routePageConfirmed(route)))));
     }
     if (step.kind === 'view') return el && step.contentKey && commentViewKey(el) === step.contentKey
-      && (!step.routeHash || currentLegacyRouteMatches(step.routeHash));
+      && (step.routeHash === undefined || currentLegacyRouteMatches(step.routeHash));
     return el && commentStateKind(el) === step.kind && commentStateVisible(el, step.kind)
       && (step.kind !== 'dialog' || !dialogAwaitingContent(el))
       && (!step.contentKey || dialogContentKey(el) === step.contentKey);
@@ -1392,6 +1392,7 @@ function meaningfulDomFallbackTarget(el) {
     return route?.href === step.routeHash && interactionRecorder.matchesLabel(route.link, step.triggerLabel) ? route.link : null;
   }
   function currentLegacyRouteMatches(hash){
+    if (hash === '') return window.location.hash === '';
     var route = interactionRecorder.routeState();
     return route.href ? route.href === hash && (route.marker === hash || interactionRecorder.routePageConfirmed(route))
       : window.location.hash === hash;
@@ -2374,14 +2375,17 @@ function meaningfulDomFallbackTarget(el) {
       if (attemptedRouteHashes.has(routeHash)) return true;
       if (!validCommentRouteHash(routeHash) || window.location.hash === routeHash) return false;
       try {
-        if (window.location.protocol === 'blob:') {
-          // The artifact base points to its assets. Keep the document on its
-          // Blob URL and notify the router without navigating the preview.
+        var nativeDefaultRoute = routeHash === '' && window !== globalThis;
+        if (window.location.protocol === 'blob:' || nativeDefaultRoute) {
+          // Keep the same document. The native bridge also needs History
+          // because its sandbox blocks Location navigation of the sibling preview.
           var oldURL = window.location.href;
           window.history.replaceState(window.history.state, '', oldURL.split('#')[0] + routeHash);
           if (window.location.hash !== routeHash) return false;
-          if (notifyHistory) window.dispatchEvent(new PopStateEvent('popstate', { state:window.history.state }));
-          window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL:oldURL, newURL:window.location.href }));
+          if (notifyHistory || nativeDefaultRoute) {
+            window.dispatchEvent(new window.PopStateEvent('popstate', { state:window.history.state }));
+          }
+          window.dispatchEvent(new window.HashChangeEvent('hashchange', { oldURL:oldURL, newURL:window.location.href }));
         } else {
           window.location.hash = routeHash;
         }
@@ -2401,7 +2405,7 @@ function meaningfulDomFallbackTarget(el) {
       if (!restoreHistoricalNotice && !hasRecordedRoute && Array.isArray(savedData.interactionSteps)
         && hasRoutedCommentNavigation()
         && savedData.interactionSteps.some(function(step){
-          return step?.kind === 'view' && step.contentKey && !step.routeHash && !step.triggerLabel;
+          return step?.kind === 'view' && step.contentKey && step.routeHash === undefined && !step.triggerLabel;
         })) { finish(null, false, true); return; }
       var wanted = new Set(steps.filter(function(step){ return step?.kind === 'dialog' || step?.kind === 'popover'; })
         .map(function(step){ return queryCommentElement(step.selector); }));

@@ -192,10 +192,13 @@ for (const overview of [false, true]) {
     const asset = `<!doctype html><head>
       <link rel="stylesheet" href="./styles.css?asset_key=style">
       <script type="module" src="./controls.js?asset_key=module"></script>
-      </head><body><main>
+      </head><body><nav><a href="#/detail">Go to detail</a></nav><main>
+      <h1>Review home</h1>
+      <section id="home-controls">
       <button type="button" id="menu-button" aria-controls="menu" aria-expanded="false">Dates</button>
       <div id="menu" role="menu" hidden><button type="button" id="option" role="menuitem">Last 30 days</button></div>
       <div id="help"><button type="button" id="help-trigger">Help</button><span id="tip" role="tooltip">Original hint</span></div>
+      </section>
       </main></body>`;
     const css = `body { font: 16px sans-serif }
       main { padding: 36px; display: grid; gap: 64px; justify-items: start }
@@ -205,6 +208,17 @@ for (const overview of [false, true]) {
     const module = `
       const trigger = document.querySelector('#menu-button');
       const menu = document.querySelector('#menu');
+      function renderPage() {
+        const detail = location.hash === '#/detail';
+        document.querySelector('h1').textContent = detail ? 'Review detail' : 'Review home';
+        document.querySelector('#home-controls').hidden = detail;
+      }
+      document.querySelector('nav a').addEventListener('click', event => {
+        event.preventDefault();
+        location.hash = '#/detail';
+      });
+      addEventListener('hashchange', renderPage);
+      renderPage();
       trigger.addEventListener('click', () => {
         menu.hidden = !menu.hidden;
         trigger.setAttribute('aria-expanded', String(!menu.hidden));
@@ -272,7 +286,10 @@ for (const overview of [false, true]) {
 
     async function save(note: string, id: string) {
       await popover.getByRole('textbox').fill(note);
+      const saved = page.waitForResponse(response => response.url() === review
+        && response.request().method() === 'POST' && response.request().postDataJSON().action === 'create');
       await popover.getByRole('button', { name: '评论', exact: true }).click();
+      expect((await saved).ok()).toBeTruthy();
       await expect(cardFor(id)).toContainText(note);
     }
     await menuButton.click();
@@ -280,7 +297,10 @@ for (const overview of [false, true]) {
     await option.click({ modifiers: ['Alt'] });
     await save('Member on an open menu', 'member-comment');
     expect(comments[0]?.position).toMatchObject({
-      interactionSteps: expect.arrayContaining([expect.objectContaining({ kind: 'popover', triggerAction: 'click' })]),
+      interactionSteps: [
+        expect.objectContaining({ kind: 'view', routeHash: '' }),
+        expect.objectContaining({ kind: 'popover', triggerAction: 'click' }),
+      ],
     });
     await popover.getByRole('button', { name: '关闭' }).click();
     await menuButton.click();
@@ -316,7 +336,12 @@ for (const overview of [false, true]) {
       ['member-comment', option, 'Member on an open menu'],
       ['guest-comment', tip, 'Guest on a CSS tooltip'],
     ] as const) {
+      if (id === 'member-comment') {
+        await artifact.getByRole('link', { name: 'Go to detail' }).click();
+        await expect(artifact.getByRole('heading', { name: 'Review detail' })).toBeVisible();
+      }
       await cardFor(id).click();
+      await expect(artifact.getByRole('heading', { name: 'Review home' })).toBeVisible();
       await expect(target).toBeVisible();
       await expect(surface.locator('button.comment-saved-pin[data-comment-id="' + id + '"]')).toBeVisible();
       await expect(popover).toContainText(note);

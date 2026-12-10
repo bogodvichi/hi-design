@@ -111,6 +111,10 @@ export const PREVIEW_COMMENT_RECORDER = `function(selectorFor, prepareDialogClos
     var viewKey = abilityKey(main) || (heading && key(normalize(heading.textContent)));
     return viewKey && { main:main, key:viewKey, route:window.location.hash };
   }
+  function hasDefaultViewRoute(main){
+    return window.location.hash === '' && !abilityKey(main)
+      && (main?.getAttribute('data-od-route-key') === '' || Boolean(document.querySelector('a[href^="#/"]')));
+  }
   function routeHref(control){
     if (!control?.matches('a[href^="#/"]') || !control.closest(navigationSelector)) return null;
     var href = control.getAttribute('href');
@@ -716,7 +720,11 @@ export const PREVIEW_COMMENT_RECORDER = `function(selectorFor, prepareDialogClos
       var viewChanged = ability
         ? afterView && afterView.key === key('ability:' + ability)
         : control.closest(navigationSelector + ', ' + mainSelector);
-      if (!originView && !owner && action === 'click' && viewChanged && beforeView && afterView && beforeView.key !== afterView.key) {
+      var returningToDefault = originView && action === 'click' && !ability && afterView?.route === ''
+        && control.closest(navigationSelector)
+        && !Array.from(visibleLayers().keys()).some(function(layer){ return !before.has(layer); });
+      if ((!originView || returningToDefault) && !owner && action === 'click'
+        && viewChanged && beforeView && afterView && beforeView.key !== afterView.key) {
         var selector = uniqueSelector(afterView.main);
         var route = afterView.route;
         var hasRoute = !ability && route.length <= 1024 && (route.startsWith('#/') || (!route && beforeView.route.startsWith('#/')));
@@ -840,9 +848,11 @@ export const PREVIEW_COMMENT_RECORDER = `function(selectorFor, prepareDialogClos
     var hashView = !steps.length && (child?.originView || (captureCurrentRoute && hashViewStep(target)));
     if (hashView) steps.push(hashView);
     var viewStep = view && viewSteps.get([activeRouteHref, view.key].join(' '));
+    if (viewStep?.routeHash !== undefined && viewStep.routeHash !== view.route) viewStep = null;
     if (viewStep && viewStep.contentKey === view?.key && (view.main.contains(target) || layer)) steps.push(viewStep);
     var selector = !hashView && !viewStep && layer && view && uniqueSelector(view.main);
-    if (selector) steps.push({ kind:'view', selector:selector, contentKey:view.key });
+    if (selector) steps.push({ kind:'view', selector:selector, contentKey:view.key,
+      routeHash:hasDefaultViewRoute(view.main) ? '' : undefined });
     var seenContainers = new Set();
     function addAncestorSteps(el){
       var chain = [];
@@ -892,6 +902,7 @@ export const PREVIEW_COMMENT_RECORDER = `function(selectorFor, prepareDialogClos
     disclosurePanel:disclosurePanel, disclosureLayer:disclosureLayer, disclosureStep:disclosureStep,
     matchesDisclosureOpener:matchesDisclosureOpener,
     abilityKey:abilityKey, isAbilityControl:isAbilityControl, specializedControl:specializedControl,
+    hasDefaultViewRoute:hasDefaultViewRoute,
     routeHref:routeHref, routeState:routeState, hashViewStep:hashViewStep, hashViewMatches:hashViewMatches,
     routeContentChanged:routeContentChanged, routeSurfaceReady:routeSurfaceReady,
     routeMatches:routeMatches, activeRouteMatches:activeRouteMatches,
