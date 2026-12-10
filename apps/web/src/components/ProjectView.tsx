@@ -215,12 +215,7 @@ import { InlineModelSwitcher } from './InlineModelSwitcher';
 import type { ProviderModelsCache } from './providerModelsCache';
 import { Icon } from './Icon';
 import { isProjectHtmlFile } from './project-file-html';
-import { PresenceBar } from '../collab/PresenceBar';
 import { useProjectCollab, type ProjectCollab } from '../collab/useProjectCollab';
-import {
-  currentUserDirectoryEntry,
-  useTeamMembers,
-} from '../collab/useTeamMembers';
 import {
   workspaceIdentityCacheKey,
   workspaceProjectHeaders,
@@ -2219,10 +2214,6 @@ export function ProjectView({
         || projectWorkspaceScopeState.scope?.kind === 'personal'),
   );
   const projectViewerOnlyPresentation = projectReadOnlyPresentationRef.current.readOnly;
-  const { resolve: resolvePresenceMember } = useTeamMembers(
-    currentUserDirectoryEntry(projectRunWorkspaceContext),
-    projectRunWorkspaceContext,
-  );
   // Tab layout is private browser state for a read-only Team viewer. Keep its
   // identity-partitioned local cache working, but only let a positively proven
   // project writer update the daemon's shared project row. Personal and legacy
@@ -11653,14 +11644,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           githubConnected={githubConnected}
           commentPortalId={commentInspectorPortalId}
           onCommentModeChange={setCommentInspectorActive}
-          fileActionsBefore={projectCollab.enabled ? (
-            <PresenceBar
-              members={projectCollab.present}
-              selfMember={projectCollab.member}
-              resolveMember={resolvePresenceMember}
-              {...(projectCollab.member ? { selfMemberId: projectCollab.member.memberId } : {})}
-            />
-          ) : null}
           chatConfig={config}
           chatAgentsById={agentsById}
           handoffAgents={agents}

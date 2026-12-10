@@ -437,32 +437,28 @@ test('[P0] two isolated clients converge live content, presence, and owner unsha
     await memberPage.getByTestId('workspace-focus-toggle').click();
     await expect(memberPage.getByTestId('workspace-focus-toggle')).toHaveCount(0);
     await expect(memberPage.getByTestId('design-files-toggle')).toBeVisible();
-    const twoPersonPresence = memberPage.getByRole('group', {
-      name: /2 collaborators online/i,
-    });
-    await expect(twoPersonPresence).toHaveCount(0);
-
     await ownerPage.bringToFront();
-    await ownerPage.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
+    const presencePath = `/api/projects/${projectId}/presence`;
+    await Promise.all([
+      memberPage.waitForResponse(async (response) => {
+        const path = new URL(response.url()).pathname;
+        if ((path !== presencePath && path !== `${presencePath}/heartbeat`) || !response.ok()) {
+          return false;
+        }
+        const body = await response.json() as { present?: Array<{ memberId: string }> };
+        const memberIds = new Set(body.present?.map((member) => member.memberId));
+        return memberIds.has(OWNER.memberId) && memberIds.has(MEMBER.memberId);
+      }, { timeout: T.long }),
+      ownerPage.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' }),
+    ]);
     await expect(ownerPage.getByTestId('file-workspace')).toBeVisible({
       timeout: T.long,
     });
     await expect(ownerPage.getByTestId('workspace-focus-toggle')).toHaveCount(0);
     await expect(ownerPage.getByTestId('design-files-toggle')).toBeVisible();
-    await hub.waitForCommand(
-      (entry) =>
-        entry.memberId === OWNER.memberId &&
-        entry.args[0] === 'collab' &&
-        entry.args[1] === 'presence' &&
-        entry.args[2] === 'heartbeat' &&
-        entry.args[3] === projectId,
-      T.long,
-    );
-    await expect(twoPersonPresence).toBeVisible({
-      timeout: T.long,
-    });
-    await expect(twoPersonPresence.locator('[data-self="true"]')).toHaveCount(1);
-    await expect(twoPersonPresence.locator('[title]')).toHaveCount(2);
+    for (const clientPage of [ownerPage, memberPage]) {
+      await expect(clientPage.getByRole('group', { name: /collaborators? online/i })).toHaveCount(0);
+    }
 
     await test.step('relay a member comment into the owner UI', async () => {
       const [ownerConversationId, memberConversationId] = await Promise.all([
