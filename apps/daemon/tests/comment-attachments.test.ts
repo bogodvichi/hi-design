@@ -42,13 +42,41 @@ afterEach(() => {
 });
 
 describe('preview comment persistence', () => {
-  it('preserves page and content coordinates on reload, edits and team merge while reading legacy positions', () => {
+  it('keeps a recorded notice presentation when editing the same comment', () => {
+    const db = seededDb();
+    const origin = { x: 10, y: 20, width: 240, height: 40 };
+    const noticePresentation = { markup: '<div class="el-message"><p>Transfer failed</p></div>', top: 20 };
+    const messageTarget = target({
+      elementId: 'dom:#notice', selector: '#notice', text: 'Transfer failed',
+      position: { ...origin, noticePresentation },
+    });
+    const comment = upsertPreviewComment(db, 'project-1', 'conversation-1', { target: messageTarget, note: 'Check this failure' });
+    if (!comment) throw new Error('comment upsert failed');
+    upsertPreviewComment(db, 'project-1', 'conversation-1', {
+      id: comment.id, target: { ...messageTarget, position: origin }, note: 'Check this notice',
+    });
+    expect(listPreviewComments(db, 'project-1', 'conversation-1')[0]?.position)
+      .toEqual(messageTarget.position);
+  });
+
+  it('preserves page, content and collection anchors on reload, edits and team merge', () => {
     const db = seededDb();
     const legacyTarget = target({ elementId: 'pin-legacy' });
     const pagePoint = { x: 0.375, y: 0.65 };
+    const collectionAnchor = {
+      selector: '#records', scopeKey: '9aeffffe9aeffffe', itemKey: '5ade00005ade0000',
+      itemPath: ' > td:nth-of-type(2)', pager: { selector: '#pager', page: 2 },
+      appliedFilters: {
+        action: { selector: '#apply', key: '9aeffffe9aeffffe' },
+        choices: [{
+          selector: '#status', key: '9aeffffe9aeffffe', valueKey: '9aeffffe9aeffffe',
+          optionKey: '5ade00005ade0000', popupKey: 'combo', triggerAction: 'click' as const,
+        }],
+      },
+    };
     const scopedTarget = target({
-      elementId: 'pin-detail',
-      position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint, contentPoint: { x: 0, y: 32 } },
+      elementId: 'dom:td',
+      position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint, contentPoint: { x: 0, y: 32 }, collectionAnchor },
     });
     const legacy = upsertPreviewComment(db, 'project-1', 'conversation-1', { target: legacyTarget, note: 'Legacy' });
     const saved = upsertPreviewComment(db, 'project-1', 'conversation-1', { target: scopedTarget, note: 'Detail' });
@@ -68,6 +96,58 @@ describe('preview comment persistence', () => {
     } as Parameters<typeof mergeSyncedPreviewComment>[3])).toBe(true);
     expect(listPreviewComments(db, 'project-1', 'conversation-1').find(({ id }) => id === 'from-teammate')?.position)
       .toEqual(scopedTarget.position);
+  });
+
+  it.each([
+    ['body > main:nth-of-type(1) > table:nth-of-type(1)', 'body > div:nth-of-type(1)'],
+    ['#records', '#options'],
+  ])('drops an unrelated trailing popup when saving a collection comment at %s', (collectionSelector, popupSelector) => {
+    const db = seededDb();
+    const view = { kind: 'view' as const, selector: 'main', contentKey: 'records' };
+    const popup = { kind: 'popover' as const, selector: popupSelector, trigger: '#status' };
+    const collectionAnchor = {
+      selector: collectionSelector, scopeKey: '9aeffffe9aeffffe', itemKey: '5ade00005ade0000',
+      itemPath: ' > td:nth-of-type(2)', pager: { selector: '#pager', page: 2 },
+    };
+    const listTarget = target({
+      position: {
+        x: 10, y: 20, width: 24, height: 24, collectionAnchor, interactionSteps: [view, popup],
+      },
+    });
+    const list = upsertPreviewComment(db, 'project-1', 'conversation-1', { target: listTarget, note: 'Table cell' });
+    if (!list) throw new Error('comment upsert failed');
+    const stored = db.prepare('SELECT position_json FROM preview_comments WHERE id = ?').get(list.id) as { position_json: string };
+    expect(JSON.parse(stored.position_json).interactionSteps).toEqual([view]);
+    expect(list.position.interactionSteps).toEqual([view]);
+    expect(list.position.collectionAnchor).toEqual(collectionAnchor);
+
+    db.prepare('UPDATE preview_comments SET position_json = ? WHERE id = ?').run(JSON.stringify(listTarget.position), list.id);
+    expect(listPreviewComments(db, 'project-1', 'conversation-1').find(({ id }) => id === list.id)?.position.interactionSteps)
+      .toEqual([view]);
+
+    upsertPreviewComment(db, 'project-1', 'conversation-1', {
+      id: list.id, note: 'Edited table cell',
+      target: { ...listTarget, position: { x: 10, y: 20, width: 24, height: 24, interactionSteps: [view, popup] } },
+    });
+    const edited = db.prepare('SELECT position_json FROM preview_comments WHERE id = ?').get(list.id) as { position_json: string };
+    expect(JSON.parse(edited.position_json).interactionSteps).toEqual([view]);
+
+    const option = upsertPreviewComment(db, 'project-1', 'conversation-1', {
+      target: target({ position: { x: 10, y: 20, width: 24, height: 24, interactionSteps: [view, popup] } }),
+      note: 'Dropdown option',
+    });
+    expect(option?.position.interactionSteps).toEqual([view, popup]);
+
+    const tableDialog = { kind: 'dialog' as const, selector: 'body > div:nth-of-type(2)' };
+    const nested = upsertPreviewComment(db, 'project-1', 'conversation-1', {
+      target: { ...listTarget, position: {
+        ...listTarget.position,
+        collectionAnchor: { ...collectionAnchor, selector: tableDialog.selector + ' > table:nth-of-type(1)' },
+        interactionSteps: [view, popup, tableDialog],
+      } },
+      note: 'Table in a dialog opened from the menu',
+    });
+    expect(nested?.position.interactionSteps).toEqual([view, popup, tableDialog]);
   });
 
   it('keeps the content point from creation when a comment is edited', () => {
@@ -170,6 +250,57 @@ describe('preview comment persistence', () => {
     const listedReply = listed.find((comment) => comment.id === reply.id);
     expect(listedReply?.parentId).toBe(root.id);
     expect(listedReply?.rootCommentId).toBe(root.id);
+  });
+
+  it('keeps learned legacy pagination when another viewer submits an earlier anchor observation', () => {
+    const db = seededDb();
+    const position = {
+      x: 10, y: 20, width: 24, height: 24,
+      interactionSteps: [{ kind: 'view' as const, selector: '#view', contentKey: 'abc' }],
+      collectionAnchor: {
+        selector: '#records', scopeKey: '1122334455667788', itemKey: 'aabbccddeeff0011',
+        itemPath: ' > td:nth-of-type(1)',
+      },
+    };
+    const saved = upsertPreviewComment(db, 'project-1', 'conversation-1', {
+      target: target({ elementId: 'dom:#records td', position }), note: 'Legacy',
+    });
+    if (!saved) throw new Error('comment upsert failed');
+    const viewOnly = {
+      ...position,
+      interactionSteps: [{ ...position.interactionSteps[0]!, trigger: '#stock', triggerLabel: 'Stock', routeHash: '#stock' }],
+    };
+    updatePreviewCommentAnchor(db, 'project-1', 'conversation-1', saved.id, {
+      anchorState: 'anchored',
+      lastGoodPosition: {
+        ...viewOnly, collectionAnchor: { ...position.collectionAnchor, pager: { selector: '#pager', page: 2 } },
+      },
+    });
+    const result = updatePreviewCommentAnchor(db, 'project-1', 'conversation-1', saved.id, {
+      anchorState: 'anchored', lastGoodPosition: viewOnly,
+    });
+    expect(result?.position).toEqual(position);
+    expect(result?.lastGoodPosition?.interactionSteps).toEqual(viewOnly.interactionSteps);
+    expect(result?.lastGoodPosition?.collectionAnchor?.pager).toEqual({ selector: '#pager', page: 2 });
+  });
+
+  it('keeps the saved route when an anchor write-back proposes a conflicting or unbound route', () => {
+    const db = seededDb();
+    const route = { kind: 'view' as const, selector: '#view', routeHash: '#/other', trigger: '#other', triggerLabel: 'Other' };
+    const view = { kind: 'view' as const, selector: '#view', contentKey: 'abc' };
+    const collectionAnchor = { selector: '#records', scopeKey: '1122334455667788', itemKey: 'aabbccddeeff0011', itemPath: '' };
+    for (const original of [view, { ...view, routeHash: '#/events' }]) {
+      const position = { x: 10, y: 20, width: 24, height: 24, interactionSteps: [original], collectionAnchor };
+      const saved = upsertPreviewComment(db, 'project-1', 'conversation-1', {
+        target: target({ elementId: 'dom:#records td', position }), note: 'Legacy',
+      });
+      if (!saved) throw new Error('comment upsert failed');
+      const result = updatePreviewCommentAnchor(db, 'project-1', 'conversation-1', saved.id, {
+        anchorState: 'anchored', lastGoodPosition: { ...position, x: 22, interactionSteps: [route, view] },
+      });
+      expect(result?.position).toEqual(position);
+      expect(result?.lastGoodPosition).toEqual({ ...position, x: 22 });
+    }
   });
 
   it('writes back resolved anchor state and keeps last-good position on a lost resolve', () => {

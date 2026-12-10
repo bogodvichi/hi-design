@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { mergeObservedCommentRecovery, mergeSavedCommentRecovery, normalizePreviewCommentInteractionSteps } from '@open-design/contracts';
 import {
   buildBoardCommentAttachments,
   buildVisualAnnotationAttachment,
@@ -38,6 +39,224 @@ function commentAttachment(
     ...overrides,
   };
 }
+
+it('restores only the missing actions for the same saved view, collection and row', () => {
+  const position: PreviewComment['position'] = {
+    x: 10, y: 20, width: 120, height: 48,
+    interactionSteps: [{ kind: 'view', selector: '#view', contentKey: 'abc' }],
+    collectionAnchor: { selector: '#records', scopeKey: '1122334455667788', itemKey: 'aabbccddeeff0011', itemPath: ' > td:nth-of-type(1)' },
+  };
+  const evidence: PreviewComment['position'] = {
+    ...position, x: 90,
+    interactionSteps: [{ kind: 'view', selector: '#view', contentKey: 'abc', trigger: '#stock', triggerLabel: 'Stock' }],
+    collectionAnchor: { ...position.collectionAnchor!, pager: { selector: '#pager', page: 2 } },
+  };
+  const recovered = mergeObservedCommentRecovery(position, evidence);
+  expect(recovered).toEqual({ ...position, interactionSteps: evidence.interactionSteps, collectionAnchor: evidence.collectionAnchor });
+  expect(mergeObservedCommentRecovery(recovered, evidence)).toBe(recovered);
+  expect(mergeObservedCommentRecovery(position, {
+    ...evidence, collectionAnchor: { ...evidence.collectionAnchor!, itemKey: '1122334455667788' },
+  })).toBe(position);
+  expect(mergeObservedCommentRecovery(recovered, {
+    ...evidence,
+    interactionSteps: [{ kind: 'view', selector: '#view', contentKey: 'abc', trigger: '#orders', triggerLabel: 'Orders' }],
+    collectionAnchor: { ...evidence.collectionAnchor!, pager: { selector: '#pager', page: 3 } },
+  })).toBe(recovered);
+});
+
+it('learns an observed ability for a legacy row and the opener for the exact saved page-size popup', () => {
+  const row: PreviewComment['position'] = {
+    x: 10, y: 20, width: 120, height: 48,
+    collectionAnchor: { selector: '#records', scopeKey: '1122334455667788', itemKey: 'aabbccddeeff0011', itemPath: '' },
+  };
+  const ability = { kind: 'view', selector: 'main', contentKey: 'abc', trigger: '#access', triggerLabel: 'ability:event_acs' };
+  const rowEvidence = { ...row, interactionSteps: [ability] };
+  expect(mergeObservedCommentRecovery(row, rowEvidence)).toEqual(rowEvidence);
+  expect(mergeObservedCommentRecovery(row, { ...rowEvidence, interactionSteps: [{ ...ability, triggerLabel: 'Access' }] })).toBe(row);
+
+  const saved = { kind: 'popover' as const, selector: 'body > div:nth-of-type(2)', contentKey: '64d3o5' };
+  const popup: PreviewComment['position'] = { x: 10, y: 20, width: 120, height: 48, interactionSteps: [saved] };
+  const observed = { ...saved, trigger: '#page-size', triggerLabel: '每页条数', triggerAction: 'click' };
+  const popupEvidence = { ...popup, interactionSteps: [observed] };
+  const recovered = mergeObservedCommentRecovery(popup, popupEvidence);
+  expect(recovered).toEqual(popupEvidence);
+  expect(mergeObservedCommentRecovery(recovered, popup)).toBe(recovered);
+  expect(mergeObservedCommentRecovery(popup, { ...popupEvidence, interactionSteps: [{ ...observed, contentKey: 'other' }] })).toBe(popup);
+});
+
+it('adds an observed dismissal without replacing any saved steps', () => {
+  const tab = { kind: 'tab' as const, selector: '#pane', trigger: '#tab' };
+  const dialog = { kind: 'dialog' as const, selector: '#dialog', trigger: '#open', contentKey: 'abc' };
+  const position: PreviewComment['position'] = { x: 10, y: 20, width: 120, height: 48, interactionSteps: [tab, dialog] };
+  const dismiss = { selector: '#cancel', label: 'Cancel', contentKey: 'abc' };
+  const evidence = { ...position, interactionSteps: [tab, { ...dialog, dismiss }] };
+  const recovered = mergeObservedCommentRecovery(position, evidence);
+  expect(recovered).toEqual(evidence);
+  expect(mergeObservedCommentRecovery(position, {
+    ...evidence, interactionSteps: [tab, { ...dialog, trigger: '#another', dismiss }],
+  })).toBe(position);
+  expect(mergeObservedCommentRecovery(recovered, position)).toBe(recovered);
+});
+
+it('prepends observed navigation only for the same saved collection row and ability', () => {
+  const view = { kind: 'view' as const, selector: 'main', contentKey: 'abc', trigger: '#ability', triggerLabel: 'ability:events_access', routeHash: '#/events' };
+  const position: PreviewComment['position'] = {
+    x: 10, y: 20, width: 120, height: 48, interactionSteps: [view],
+    collectionAnchor: { selector: '#records', scopeKey: '1122334455667788', itemKey: 'aabbccddeeff0011', itemPath: '' },
+  };
+  const route = { kind: 'view' as const, selector: 'main', trigger: '#events', triggerLabel: 'Events', routeHash: '#/events' };
+  const evidence = { ...position, interactionSteps: [route, view] };
+  expect(mergeObservedCommentRecovery(position, evidence)).toEqual(evidence);
+  expect(mergeObservedCommentRecovery(position, {
+    ...evidence, collectionAnchor: { ...position.collectionAnchor!, itemKey: '1122334455667788' },
+  })).toBe(position);
+  expect(mergeObservedCommentRecovery(position, {
+    ...evidence, interactionSteps: [route, { ...view, trigger: '#other-ability' }],
+  })).toBe(position);
+
+  const oldPopup = { kind: 'popover' as const, selector: '#options', contentKey: 'abc' };
+  const popupPosition = { x: 10, y: 20, width: 120, height: 48, interactionSteps: [oldPopup] };
+  const observed = { ...oldPopup, trigger: '#size', triggerLabel: '每页条数', triggerAction: 'click' };
+  const popupEvidence = { ...popupPosition, interactionSteps: [route, observed] };
+  expect(mergeObservedCommentRecovery(popupPosition, popupEvidence)).toBe(popupPosition);
+  expect(mergeSavedCommentRecovery(popupPosition, popupEvidence)).toEqual(popupEvidence);
+});
+
+it('keeps the confirmed outer page while filling an inner view and exact pager later', () => {
+  const route = { kind: 'view' as const, selector: 'main', trigger: '#events', triggerLabel: 'Events', routeHash: '#/events', routePageKey: 'def' };
+  const inner = { kind: 'view' as const, selector: 'main', contentKey: 'abc', routeHash: '#/events' };
+  const tab = { kind: 'tab' as const, selector: '#details', trigger: '#details-tab' };
+  const collection = { selector: '#records', scopeKey: '1122334455667788', itemKey: 'aabbccddeeff0011', itemPath: '' };
+  const position = { x: 10, y: 20, width: 120, height: 48, interactionSteps: [inner, tab], collectionAnchor: collection };
+  const withRoute = { ...position, interactionSteps: [route, inner, tab] };
+  const observed = { ...inner, trigger: '#access', triggerLabel: 'ability:events_access' };
+  const complete = { ...withRoute, interactionSteps: [route, observed, tab],
+    collectionAnchor: { ...collection, pager: { selector: '#pager', page: 3 } } };
+  const recovered = mergeObservedCommentRecovery(position, withRoute);
+  expect(recovered).toEqual(withRoute);
+  expect(mergeObservedCommentRecovery(recovered, complete)).toEqual(complete);
+  expect(mergeObservedCommentRecovery(position, complete)).toEqual(complete);
+  const { routePageKey: _pageKey, ...legacyRoute } = route;
+  expect(mergeObservedCommentRecovery({ ...withRoute, interactionSteps: [legacyRoute, inner, tab] }, complete)).toEqual(complete);
+  expect(mergeObservedCommentRecovery(recovered, {
+    ...complete, interactionSteps: [{ ...route, routeHash: '#/other' }, observed, tab],
+  })).toBe(recovered);
+});
+
+it('refuses to add a route that contradicts the original anchor even when the row and view match', () => {
+  const inner = { kind: 'view' as const, selector: 'main', contentKey: 'abc', routeHash: '#/events' };
+  const position = { x: 10, y: 20, width: 120, height: 48, interactionSteps: [inner],
+    collectionAnchor: { selector: '#records', scopeKey: '1122334455667788', itemKey: 'aabbccddeeff0011', itemPath: '' } };
+  const route = { kind: 'view' as const, selector: 'main', trigger: '#other', triggerLabel: 'Other', routeHash: '#/other' };
+  expect(mergeObservedCommentRecovery(position, { ...position, interactionSteps: [route, inner] })).toBe(position);
+  const { routeHash: _routeHash, ...unboundInner } = inner;
+  const unbound = { ...position, interactionSteps: [unboundInner] };
+  expect(mergeObservedCommentRecovery(unbound, { ...unbound, interactionSteps: [route, ...unbound.interactionSteps] })).toBe(unbound);
+  const storedConflict = { ...position, interactionSteps: [route, inner] };
+  expect(mergeSavedCommentRecovery(position, storedConflict)).toBe(position);
+  expect(normalizePreviewCommentInteractionSteps([inner, route])).toBeUndefined();
+  expect(normalizePreviewCommentInteractionSteps([route, route])).toBeUndefined();
+});
+
+it('keeps a verified direct route across later position writes without accepting a newly inferred route', () => {
+  const original = { x: 10, y: 20, width: 120, height: 48 };
+  const route = { kind: 'view' as const, selector: '.app-shell', routeHash: '#/overview', routePageKey: 'def' };
+  const observed = { ...original, x: 12, y: 25, interactionSteps: [route] };
+  expect(mergeObservedCommentRecovery(original, observed)).toBe(original);
+  expect(mergeSavedCommentRecovery(original, observed)).toEqual({ ...original, interactionSteps: [route] });
+});
+
+it('preserves observed CSS hover and drag steps without replacing an existing action', () => {
+  const view = { kind: 'view', selector: 'main', contentKey: 'abc' } as const;
+  const original = { x: 10, y: 20, width: 120, height: 48, interactionSteps: [view] };
+  const hover = { kind: 'popover', selector: '#tip', trigger: '#control', triggerLabel: 'Help',
+    triggerAction: 'pointerover', hoverDisplay: 'flex', contentKey: 'tip' } as const;
+  const drop = { kind: 'popover', selector: '#result', trigger: '#ticket', triggerLabel: 'drag:abc',
+    triggerAction: 'drop', dropTarget: { selector: '#done', key: 'def' }, contentKey: 'done' } as const;
+  for (const step of [hover, drop]) {
+    const evidence = { ...original, interactionSteps: [view, step] };
+    const recovered = mergeObservedCommentRecovery(original, evidence);
+    expect(recovered).toEqual(evidence);
+    expect(mergeSavedCommentRecovery(original, recovered)).toEqual(evidence);
+    expect(mergeObservedCommentRecovery(recovered, {
+      ...evidence, interactionSteps: [view, { ...step, trigger: '#other' }],
+    })).toBe(recovered);
+    expect(mergeObservedCommentRecovery(original, {
+      ...evidence, interactionSteps: [{ ...view, contentKey: 'other' }, step],
+    })).toBe(original);
+  }
+  expect(normalizePreviewCommentInteractionSteps([{ ...hover, hoverDisplay: 'none' }])).toBeUndefined();
+  expect(normalizePreviewCommentInteractionSteps([{ ...drop, dropTarget: undefined }])).toBeUndefined();
+});
+
+it('stores a verified non-hash navigation entry for a coordinate-only legacy view', () => {
+  const position = { x: 10, y: 20, width: 120, height: 48, mx: 30, my: 20 };
+  const view = { kind: 'view', selector: '#view', contentKey: 'abc', trigger: '#home', triggerLabel: 'Home' } as const;
+  const evidence = { ...position, interactionSteps: [view] };
+  expect(mergeObservedCommentRecovery(position, evidence)).toEqual(evidence);
+  expect(mergeSavedCommentRecovery(position, evidence)).toEqual(evidence);
+  expect(mergeObservedCommentRecovery(position, {
+    ...evidence, interactionSteps: [{ ...view, routeHash: '#/other' }],
+  })).toBe(position);
+  expect(mergeObservedCommentRecovery(evidence, {
+    ...evidence, interactionSteps: [{ ...view, trigger: '#other' }],
+  })).toBe(evidence);
+});
+
+it('repairs a CSS tooltip recorded as its own opener without replacing other evidence', () => {
+  const view = { kind: 'view', selector: 'main', contentKey: 'abc' } as const;
+  const wrong = { kind: 'popover', selector: '#tip', trigger: '#tip', triggerLabel: 'Help text',
+    triggerAction: 'pointerover', hoverDisplay: 'flex', contentKey: 'tip' } as const;
+  const original = { x: 10, y: 20, width: 120, height: 48, interactionSteps: [view, wrong] };
+  const observed = { ...wrong, trigger: '#opener', triggerLabel: 'Help' };
+  const evidence = { ...original, interactionSteps: [view, observed] };
+  const recovered = mergeObservedCommentRecovery(original, evidence);
+  expect(recovered).toEqual(evidence);
+  expect(mergeSavedCommentRecovery(original, recovered)).toEqual(evidence);
+  expect(mergeObservedCommentRecovery(original, {
+    ...original, interactionSteps: [view, { ...observed, contentKey: 'other' }],
+  })).toBe(original);
+  expect(mergeObservedCommentRecovery(original, {
+    ...original, interactionSteps: [{ ...view, contentKey: 'other' }, observed],
+  })).toBe(original);
+  expect(mergeObservedCommentRecovery(recovered, {
+    ...original, interactionSteps: [view, { ...observed, trigger: '#other' }],
+  })).toBe(recovered);
+});
+
+it('fills a missing expansion page while rejecting changes to the saved route, target, and page', () => {
+  const route = { kind: 'view' as const, selector: 'main', trigger: '#stock', triggerLabel: 'Stock', routeHash: '#/stock' };
+  const row = { kind: 'details' as const, selector: '#records', trigger: '#expand', triggerLabel: 'hui-row-expand:abc', contentKey: 'def' };
+  const tab = { kind: 'tab' as const, selector: '#details', trigger: '#details-tab' };
+  const position = { x: 10, y: 20, width: 120, height: 48, interactionSteps: [route, row, tab],
+    collectionAnchor: { selector: '#dictionary', scopeKey: '1122334455667788', itemKey: 'aabbccddeeff0011', itemPath: '' } };
+  const pagedRow = { ...row, pager: { selector: '#pager', page: 2 } };
+  const observed = { ...position, interactionSteps: [route, pagedRow, tab] };
+  expect(mergeObservedCommentRecovery(position, observed)).toEqual(observed);
+  expect(mergeSavedCommentRecovery(position, observed)).toEqual(observed);
+  expect(mergeObservedCommentRecovery(position, {
+    ...observed, interactionSteps: [{ ...route, routeHash: '#/archive' }, pagedRow, tab],
+  })).toBe(position);
+  expect(mergeObservedCommentRecovery(position, {
+    ...observed, collectionAnchor: { ...position.collectionAnchor, itemKey: '1122334455667788' },
+  })).toBe(position);
+  expect(mergeObservedCommentRecovery(observed, {
+    ...observed, interactionSteps: [route, { ...pagedRow, pager: { selector: '#pager', page: 1 } }, tab],
+  })).toBe(observed);
+});
+
+it('reloads a saved legacy route after the observer adds a page identity', () => {
+  const view = { kind: 'view' as const, selector: 'main', contentKey: 'abc', trigger: '#ability', triggerLabel: 'ability:events_access' };
+  const position = { x: 10, y: 20, width: 120, height: 48, interactionSteps: [view],
+    collectionAnchor: { selector: '#records', scopeKey: '1122334455667788', itemKey: 'aabbccddeeff0011', itemPath: '' } };
+  const route = { kind: 'view' as const, selector: 'main', trigger: '#events', triggerLabel: 'Events', routeHash: '#/events' };
+  const stored = { ...position, interactionSteps: [route, view] };
+  const observed = { ...position, interactionSteps: [{ ...route, routePageKey: 'def' }, view] };
+  const upgraded = mergeObservedCommentRecovery(mergeSavedCommentRecovery(position, stored), observed);
+  expect(upgraded).toEqual(observed);
+  expect(mergeSavedCommentRecovery(position, upgraded)).toEqual(observed);
+  expect(mergeObservedCommentRecovery(position, observed)).toBe(position);
+});
 
 describe('preview comment attachment helpers', () => {
   it('builds compact target context from an iframe snapshot', () => {

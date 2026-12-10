@@ -1,4 +1,4 @@
-import { normalizePreviewCommentContentPoint, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, type WorkspaceCollabContext } from '@open-design/contracts';
+import { normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentPageAnchor, type WorkspaceCollabContext } from '@open-design/contracts';
 import type {
   ChatCommentAttachment,
   ChatCommentSelectionKind,
@@ -232,6 +232,8 @@ export function commentSnapshotOverlayEqual(
     && positionA.width === positionB.width
     && positionA.height === positionB.height
     && positionA.pageId === positionB.pageId
+    && positionA.collectionAnchor?.itemKey === positionB.collectionAnchor?.itemKey
+    && positionA.collectionAnchor?.scopeKey === positionB.collectionAnchor?.scopeKey
     && positionA.pagePoint?.x === positionB.pagePoint?.x
     && positionA.pagePoint?.y === positionB.pagePoint?.y
     && positionA.contentPoint?.x === positionB.contentPoint?.x
@@ -788,6 +790,10 @@ function normalizePosition(input: PreviewComment['position']): PreviewComment['p
   };
   const mx = optionalFinite(input?.mx);
   const my = optionalFinite(input?.my);
+  const collectionAnchor = normalizePreviewCommentCollectionAnchor(input?.collectionAnchor);
+  if (collectionAnchor) position.collectionAnchor = collectionAnchor;
+  const noticePresentation = normalizePreviewCommentNoticePresentation(input?.noticePresentation);
+  if (noticePresentation) position.noticePresentation = noticePresentation;
   const contentPoint = normalizePreviewCommentContentPoint(input?.contentPoint);
   if (contentPoint) position.contentPoint = contentPoint;
   if (mx !== undefined && my !== undefined) {

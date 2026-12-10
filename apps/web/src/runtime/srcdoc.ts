@@ -1625,19 +1625,61 @@ function injectSandboxShim(doc: string): string {
 
 function injectPreviewFocusGuard(doc: string): string {
   const script = `<script data-od-preview-focus-guard>(function(){
+  var guardKey = Symbol.for('open-design.preview-focus-guard');
+  // document.open() clears listeners but keeps the Window and its prototypes.
+  // Rebind the existing guard instead of wrapping its focus methods again.
+  if (typeof window[guardKey] === 'function') {
+    window[guardKey]();
+    return;
+  }
   var lastTrustedInputAt = 0;
+  var commentFocusId = '';
+  var commentFocusUntil = 0;
+  var commentFocusSelectors = [];
+  function receiveCommentFocus(event){
+    if (!event.isTrusted || event.source !== window.parent) return;
+    var data = event.data;
+    if (data?.type === 'od:comment-focus-cancel' && data.requestId === commentFocusId) {
+      commentFocusSelectors = [];
+    }
+    if (data?.type !== 'od:comment-focus' || typeof data.requestId !== 'string'
+      || data.requestId === commentFocusId || !Array.isArray(data.interactionSteps)) return;
+    commentFocusId = data.requestId;
+    commentFocusUntil = Date.now() + 2000;
+    commentFocusSelectors = data.interactionSteps.filter(function(step){
+      return step?.triggerAction === 'focus' && typeof step.trigger === 'string' && step.trigger.length <= 1024;
+    }).map(function(step){ return step.trigger; });
+  }
+  function consumeCommentFocus(target, options){
+    if (options?.preventScroll !== true || Date.now() >= commentFocusUntil) return false;
+    for (var i = 0; i < commentFocusSelectors.length; i++) {
+      try {
+        var matches = document.querySelectorAll(commentFocusSelectors[i]);
+        if (matches.length === 1 && matches[0] === target) {
+          commentFocusSelectors.splice(i, 1);
+          return true;
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
   function userActivated(){
     return Date.now() - lastTrustedInputAt < 1000;
   }
   function markTrustedInput(event){
     if (event && event.isTrusted) lastTrustedInputAt = Date.now();
   }
-  document.addEventListener('pointerdown', function(event){
-    markTrustedInput(event);
-  }, true);
-  document.addEventListener('keydown', function(event){
-    markTrustedInput(event);
-  }, true);
+  function bindFocusGuard(){
+    lastTrustedInputAt = 0;
+    commentFocusId = '';
+    commentFocusUntil = 0;
+    commentFocusSelectors = [];
+    window.addEventListener('message', receiveCommentFocus);
+    document.addEventListener('pointerdown', markTrustedInput, true);
+    document.addEventListener('keydown', markTrustedInput, true);
+  }
+  Object.defineProperty(window, guardKey, { value:bindFocusGuard });
+  bindFocusGuard();
   try {
     var nativeWindowFocus = window.focus && window.focus.bind(window);
     Object.defineProperty(window, 'focus', {
@@ -1654,7 +1696,7 @@ function injectPreviewFocusGuard(doc: string): string {
       configurable: true,
       writable: true,
       value: function(options){
-        if (userActivated()) return nativeElementFocus.call(this, options);
+        if (consumeCommentFocus(this, options) || userActivated()) return nativeElementFocus.call(this, options);
       }
     });
   } catch (_) {}

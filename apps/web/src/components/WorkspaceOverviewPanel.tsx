@@ -2,7 +2,7 @@ import { Modal } from './Modal';
 import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView, installNativeScrollbars } from '@open-design/components';
-import { validOverviewPath, WORKSPACE_LIBRARY_NAME_MAX_LENGTH, type CollabMemberRole, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
+import { WORKSPACE_LIBRARY_NAME_MAX_LENGTH, type CollabMemberRole, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
 import { buildPreviewRedirectGuard, buildPreviewSandboxShim, isPreviewExecutableScriptType, previewHtmlHasLoadTimeLocationNavigation, previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
 import { getStoredUsername } from '../auth/auth';
 import { workspaceIdentityCacheKey } from '../collab/workspace-identity';
@@ -18,7 +18,7 @@ import { OverviewFileComments } from './OverviewFileComments';
 import { WorkspaceProjectIcon } from './WorkspaceProjectIcon';
 import { loadOverview, loadOverviewFiles, loadOverviewSourceNodes, overviewContentUrl, overviewSourceToView, saveOverview } from './workspace-overview-api';
 import { notifyToast } from './toast-context';
-import { invalidatePublishedReadonlyPreview, usePublishedReadonlyPreview } from './published-readonly-preview';
+import { invalidatePublishedReadonlyPreview, publishedPreviewLink, usePublishedReadonlyPreview } from './published-readonly-preview';
 import { addOverviewReferences, filterOverviewItems, moveOverviewItem, overviewDescendants, overviewNameIssue, overviewPath, overviewSourcePath, overviewSourcesAt, overviewTasksAt, ungroupOverviewFolder, type OverviewFileKind, type OverviewItem, type OverviewPlacement, type OverviewSession, type OverviewSource, type OverviewSourceKind, type OverviewSourceNode } from './workspace-overview-model';
 import styles from './WorkspaceOverviewPanel.module.css';
 import pickerStyles from './PublishDialog.module.css';
@@ -425,9 +425,10 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
           {previews.map(preview => {
             if (!preview) return null;
             const previewActive = preview.key === activePreview?.key;
+            const onRuntimeLoaded = (expiresAt: number) => setRetainedPreview({ itemId: preview.itemId, key: preview.key, expiresAt });
             const content = <OverviewLivePreview source={preview.source} url={overviewContentUrl(workspaceId, preview.itemId, preview.path)}
               context={workspaceContext} active={active && preview.key === activePreview?.key} generation={previewGeneration}
-              onRuntimeLoaded={expiresAt => setRetainedPreview({ itemId: preview.itemId, key: preview.key, expiresAt })} />;
+              onRuntimeLoaded={onRuntimeLoaded} />;
             const taskId = preview.source.taskId;
             const commentTarget = commentActionsTarget ?? localCommentActions;
             return <div key={preview.key} className={styles.livePreview} hidden={!previewActive}>
@@ -436,7 +437,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
                 && workspaceContext.lifecycleState === 'active' && workspaceContext.role !== 'guest'
                 ? <OverviewFileComments key={workspaceIdentityCacheKey(workspaceContext)} taskId={taskId} path={preview.path}
                     version={preview.source.publishedVersion} context={workspaceContext} actionsTarget={commentTarget}
-                    fullscreen={fullscreen} onOpenTask={onOpenSource
+                    fullscreen={fullscreen} onRuntimeLoaded={onRuntimeLoaded} onOpenTask={onOpenSource
                       ? () => onOpenSource(taskId, preview.source.conversation, preview.path)
                       : undefined}
                     active={active && previewActive}>{content}</OverviewFileComments>
@@ -488,17 +489,14 @@ function OverviewHtmlFrame({ name, src, srcDoc, cacheKey, publishedUrl, allowScr
   const loading = !content || loadedContent !== content;
   useEffect(() => {
     if (!srcDoc || !publishedUrl || linkedSrc) return;
-    const scope = new URL(publishedUrl, window.location.origin).pathname.split('/').slice(0, 6).join('/');
+    const entry = publishedUrl;
     function followLink(event: MessageEvent) {
       if (event.source !== frame.current?.contentWindow || event.data?.type !== 'od:preview-open-file') return;
       const { fileName, search, hash } = event.data;
-      if (!validOverviewPath(fileName) || !/\.html?$/i.test(fileName)) return;
       // The preview bridge intercepts local links before the frame navigates.
       // Keep the original entry parked while browsing the linked snapshot page.
-      const target = new URL(`${scope}/${fileName.split('/').map(encodeURIComponent).join('/')}`, window.location.origin);
-      if (typeof search === 'string') target.search = search;
-      if (typeof hash === 'string') target.hash = hash;
-      setLinkedSrc(target.href);
+      const target = publishedPreviewLink(entry, fileName, search, hash);
+      if (target) setLinkedSrc(target);
     }
     window.addEventListener('message', followLink);
     return () => window.removeEventListener('message', followLink);
@@ -709,7 +707,7 @@ function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKi
   const rootId = `${id}-root`;
   const { sources, sourceNodes } = session;
   const first = sources.find(source => source.id === sourceIds[0]);
-  const initialTaskId = first?.conversationId ?? sourceNodes.find(node => node.kind === 'conversation')?.id ?? null;
+  const initialTaskId = first?.conversationId ?? null;
   const [query, setQuery] = useState('');
   const [locationId, setLocationId] = useState<string | null>(initialTaskId);
   const [category, setCategory] = useState<OverviewFileKind | 'all'>(first?.fileKind ?? 'all');

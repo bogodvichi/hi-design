@@ -12,6 +12,7 @@ import { deletePreviewComment, fetchPreviewComments, fetchProjectFiles, patchPre
 import { getProject, listConversations } from '../state/projects';
 import { FileViewer } from './FileViewer';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
+import { CenteredLoader } from './Loading';
 import { sendOverviewComments } from './overview-comment-send';
 import { notifyToast } from './toast-context';
 import presentHeaderStyles from './FileViewerPresentHeader.module.css';
@@ -26,6 +27,7 @@ interface Props {
   active: boolean;
   fullscreen?: boolean;
   onOpenTask?: () => void | boolean | Promise<void | boolean>;
+  onRuntimeLoaded: (expiresAt: number) => void;
   children: ReactNode;
 }
 
@@ -36,10 +38,10 @@ interface CommentSource {
   isOwner: boolean;
 }
 
-export function OverviewFileComments({ taskId, path, version, context, actionsTarget, active, fullscreen = false, onOpenTask, children }: Props) {
+export function OverviewFileComments({ taskId, path, version, context, actionsTarget, active, fullscreen = false, onOpenTask, onRuntimeLoaded, children }: Props) {
   const t = useT();
   const [requested, setRequested] = useState(false);
-  const [source, setSource] = useState<CommentSource | null>(null);
+  const [source, setSource] = useState<CommentSource | null>();
   const [commentRoute, setCommentRoute] = useState<string>();
   const [writer, setWriter] = useState(false);
   const [comments, setComments] = useState<PreviewComment[]>([]);
@@ -47,8 +49,10 @@ export function OverviewFileComments({ taskId, path, version, context, actionsTa
   const collab = useProjectCollabContext();
   const contextKey = workspaceIdentityCacheKey(context);
 
+  // Prepare the task viewer before showing the preview so the comment button
+  // can toggle the bridge on the same document.
   useEffect(() => {
-    if (!active || !requested || source) return;
+    if (!active || source || (source === null && !requested)) return;
     const controller = new AbortController();
     const options = { workspaceContext: context, signal: controller.signal };
     const readSource = async (fresh = false) => {
@@ -68,17 +72,18 @@ export function OverviewFileComments({ taskId, path, version, context, actionsTa
     };
     void (async () => {
       let result = await readSource();
-      if (!result && !controller.signal.aborted) {
+      if (!result && requested && !controller.signal.aborted) {
         await new CollabClient({ projectId: taskId, member: null, workspaceContext: context }).pull();
         if (!controller.signal.aborted) result = await readSource(true);
       }
       if (controller.signal.aborted) return;
-      if (!result) throw new Error('Comment source unavailable');
+      if (!result && requested) throw new Error('Comment source unavailable');
       setSource(result);
     })().catch(() => {
       if (controller.signal.aborted) return;
+      setSource(null);
       setRequested(false);
-      notifyToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
+      if (requested) notifyToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
     });
     return () => controller.abort();
     // Scope by the wire identity so an equivalent workspace object keeps the load alive.
@@ -89,8 +94,7 @@ export function OverviewFileComments({ taskId, path, version, context, actionsTa
   const refresh = useCallback(async () => {
     const generation = ++readGeneration.current;
     if (!conversationId) {
-      // Reading the badge only needs a comment route. Defer loading or
-      // materializing the task files until the user opens the panel.
+      // Keep the badge available even when the task files need materialization.
       const conversations = await listConversations(taskId, { workspaceContext: context });
       if (generation === readGeneration.current && conversations[0]) {
         setCommentRoute(conversations[0].id);
@@ -151,15 +155,16 @@ export function OverviewFileComments({ taskId, path, version, context, actionsTa
   };
 
   const count = countUnresolvedPreviewCommentThreads(comments, path);
+  const preparing = source === undefined;
   if (!source || !conversationId) return <>
-    {children}
+    {preparing ? <div className={styles.previewLoading} role="status" aria-busy="true" aria-label={t('fileViewer.loading')}><CenteredLoader label={t('fileViewer.loading')} /></div> : children}
     {active && actionsTarget && createPortal(<FileViewerCommentButton
       className={actionsTarget.closest('[data-preview-header]')
         ? `${presentHeaderStyles.icon} od-tooltip`
         : 'viewer-action viewer-comment-toggle od-tooltip'}
       count={count}
       aria-label={t('fileViewer.openComments')}
-      aria-busy={requested || undefined} disabled={requested}
+      aria-busy={requested || preparing || undefined} disabled={requested || preparing}
       onClick={() => setRequested(true)}
     />, actionsTarget)}
   </>;
@@ -176,7 +181,7 @@ export function OverviewFileComments({ taskId, path, version, context, actionsTa
     }}>
       <FileViewer projectId={taskId} projectKind={source.projectKind} file={source.file}
         isDeck={source.projectKind === 'slide_deck'} viewerOnly workspaceActive={active}
-        overviewComments={{ actionsTarget, publishedVersion: version, fullscreen }}
+        overviewComments={{ actionsTarget, publishedVersion: version, fullscreen, openOnEntry: requested, onRuntimeLoaded }}
         onSendBoardCommentAttachments={fullscreen && writer && onOpenTask
           ? async attachments => {
               if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);

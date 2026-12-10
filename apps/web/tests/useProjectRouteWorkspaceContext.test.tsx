@@ -105,6 +105,50 @@ describe('fresh project route Workspace gate', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('starts a deep-linked Team route with the verified role before the first focus refresh', async () => {
+    const admin = { ...WORKSPACE_A, role: 'admin' as const };
+    const localScope = { ...admin, role: 'member' as const };
+    const respond = () => new Response(JSON.stringify(workspaceDirectoryFixture([admin])));
+    let completeDirectory!: (response: Response) => void;
+    const firstDirectory = new Promise<Response>((resolve) => { completeDirectory = resolve; });
+    const fetchMock = vi.fn(async () => respond()).mockReturnValueOnce(firstDirectory);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const hook = renderHook(() => useProjectRouteWorkspaceContext(
+      admin.workspaceId,
+      { context: WORKSPACE_B, loading: false },
+      localScope,
+      { bootstrapFromLocalScope: true },
+    ));
+
+    expect(hook.result.current).toMatchObject({ context: null, loading: true });
+    expect(projectResourceReadsCanStart(admin.workspaceId, hook.result.current)).toBe(false);
+
+    await act(async () => { completeDirectory(respond()); });
+    expect(hook.result.current.context?.role).toBe('admin');
+    const authority = workspaceIdentityCacheKey(hook.result.current.context);
+
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(workspaceIdentityCacheKey(hook.result.current.context)).toBe(authority);
+  });
+
+  it('does not use a local Team scope as a membership when the directory has no matching workspace', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify(workspaceDirectoryFixture([WORKSPACE_B])),
+    )));
+    const hook = renderHook(() => useProjectRouteWorkspaceContext(
+      WORKSPACE_A.workspaceId,
+      { context: WORKSPACE_B, loading: false },
+      { ...WORKSPACE_A, role: 'member' },
+      { bootstrapFromLocalScope: true },
+    ));
+
+    await waitFor(() => {
+      expect(hook.result.current).toMatchObject({ context: null, loading: false, failure: 'forbidden' });
+    });
+  });
+
   it('separates ambient Workspace selection from real account generations', () => {
     expect(currentWorkspaceAccountGeneration()).toBe(0);
     notifyWorkspaceContextRefresh({ context: WORKSPACE_B });

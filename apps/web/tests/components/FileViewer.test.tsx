@@ -9405,7 +9405,7 @@ describe('FileViewer tweaks toolbar', () => {
     });
   });
 
-  it('keeps the URL-loaded preview mounted when opening comments', async () => {
+  it('switches to srcDoc when opening comments even if the URL bridge is ready', async () => {
     render(
       <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
@@ -9414,7 +9414,6 @@ describe('FileViewer tweaks toolbar', () => {
 
     const urlFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     const srcDocFrame = screen.getByTestId('artifact-preview-frame-srcdoc') as HTMLIFrameElement;
-    const postSpy = vi.spyOn(urlFrame.contentWindow!, 'postMessage');
     expect(urlFrame.getAttribute('data-od-render-mode')).toBe('url-load');
     expect(urlFrame.getAttribute('src')).toContain('odPreviewBridge=selection');
     expect(srcDocFrame.getAttribute('data-od-active')).toBe('false');
@@ -9431,15 +9430,52 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('artifact-preview-frame')).toBe(urlFrame);
-      expect(urlFrame.getAttribute('data-od-render-mode')).toBe('url-load');
-      expect(urlFrame.getAttribute('data-od-active')).toBe('true');
-      expect(srcDocFrame.getAttribute('data-od-active')).toBe('false');
-      expect(postSpy).toHaveBeenCalledWith(
-        { type: 'od:comment-mode', enabled: true, mode: 'inspect' },
-        '*',
-      );
+      const active = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      expect(active.getAttribute('data-od-render-mode')).toBe('srcdoc');
+      expect(active.getAttribute('data-od-active')).toBe('true');
+      expect(active.srcdoc).toContain('data-od-selection-bridge');
     });
+  });
+
+  it('sends saved comment replay to srcDoc when the URL document reports its own bridge', async () => {
+    const comment: PreviewComment = {
+      id: 'comment-saved', projectId: 'project-1', conversationId: 'conversation-1',
+      filePath: 'preview.html', elementId: 'hero', selector: '[data-od-id="hero"]',
+      label: 'Hero', text: 'Hero', htmlHint: '<main data-od-id="hero">',
+      position: {
+        x: 8, y: 12, width: 120, height: 48,
+        interactionSteps: [{ kind: 'view', selector: 'main', contentKey: 'hero' }],
+      },
+      note: 'Existing note', status: 'open', createdAt: 10, updatedAt: 10,
+    };
+    render(
+      <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
+        liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
+        previewComments={[comment]}
+      />,
+    );
+
+    const urlFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const source = urlFrame.getAttribute('src')!;
+    const srcDocFrame = screen.getByTestId('artifact-preview-frame-srcdoc') as HTMLIFrameElement;
+    const postMessage = vi.spyOn(srcDocFrame.contentWindow!, 'postMessage');
+    act(() => {
+      const href = new URL(source, window.location.href);
+      href.hash = '#/active';
+      window.dispatchEvent(new MessageEvent('message', {
+        source: urlFrame.contentWindow,
+        data: { type: 'od:url-selection-bridge-ready', href: href.href, commentReplay: true },
+      }));
+    });
+
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(srcDocFrame);
+    fireEvent.click(screen.getByTestId('comment-side-item'));
+
+    await waitFor(() => expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'od:comment-focus', commentId: comment.id, interactionSteps: comment.position.interactionSteps,
+    }), '*'));
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(srcDocFrame);
   });
 
   it('falls back to srcDoc comments when the URL selection bridge is not ready', async () => {
@@ -9521,7 +9557,7 @@ describe('FileViewer tweaks toolbar', () => {
     expect(srcDocFrame.srcdoc).toContain('data-od-selection-bridge');
   });
 
-  it('accepts a URL selection bridge ready matching the current preview URL', async () => {
+  it('uses srcDoc comments even after a matching URL bridge handshake', async () => {
     const { rerender } = render(
       <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile({ mtime: 1710000001 })}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
@@ -9552,13 +9588,8 @@ describe('FileViewer tweaks toolbar', () => {
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
-    // A matching-href ready keeps Comment on the URL-load engine instead of
-    // falling back to srcdoc. od:comment-mode delivery to the URL frame is
-    // covered by the "keeps the URL-loaded preview mounted when opening
-    // comments" test.
     await waitFor(() => {
-      expect(screen.getByTestId('artifact-preview-frame')).toBe(urlFrame);
-      expect(urlFrame.getAttribute('data-od-render-mode')).toBe('url-load');
+      expect(screen.getByTestId('artifact-preview-frame').getAttribute('data-od-render-mode')).toBe('srcdoc');
     });
   });
 
@@ -10426,7 +10457,7 @@ describe('FileViewer tweaks toolbar', () => {
     });
   });
 
-  it('portals the comment composer to the preview viewport instead of the clipped canvas', async () => {
+  it('portals the comment composer without covering the comments dock', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function getBoundingClientRectMock(this: HTMLElement) {
         if (this.classList.contains('viewer-body')) return testRect(0, 0, 900, 700);
@@ -10455,8 +10486,8 @@ describe('FileViewer tweaks toolbar', () => {
         selector: '[data-od-id="hero"]',
         label: 'Hero',
         text: 'Hero',
-        position: { x: 8, y: 12, width: 120, height: 48 },
-        hoverPoint: { x: 12, y: 16 },
+        position: { x: 260, y: 12, width: 120, height: 48 },
+        hoverPoint: { x: 270, y: 16 },
         htmlHint: '<main data-od-id="hero">Hero</main>',
       },
     }));
@@ -10469,6 +10500,8 @@ describe('FileViewer tweaks toolbar', () => {
       const popover = screen.getByTestId('comment-popover');
       expect(layout.contains(popover)).toBe(true);
       expect(canvas.contains(popover)).toBe(false);
+      expect(Number.parseFloat(popover.style.left)).toBeGreaterThanOrEqual(260);
+      expect(Number.parseFloat(popover.style.left) + 320).toBeLessThanOrEqual(650);
     });
   });
 
@@ -11650,6 +11683,28 @@ describe('FileViewer tweaks toolbar', () => {
     expect(legacyPin?.style.top).toBe('0px');
   });
 
+  it('keeps the author initial out of the saved pin while its avatar loads', () => {
+    const comment: PreviewComment = {
+      id: 'loading-avatar', projectId: 'project-1', conversationId: 'conversation-1', filePath: 'preview.html',
+      elementId: 'pin-loading-avatar', selector: '', label: 'Pinned point', text: '', htmlHint: '',
+      position: { x: 10, y: 10, width: 1, height: 1 }, note: 'Saved comment', status: 'open', createdAt: 1, updatedAt: 1,
+      authorDisplayName: 'Alice', authorAvatarUrl: 'https://example.test/avatar.png',
+    };
+    render(<FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
+      liveHtml="<main>Preview</main>" previewComments={[comment]} />);
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const marker = screen.getByTestId('comment-saved-marker-pin-loading-avatar');
+    const image = marker.querySelector('img')!;
+    expect(image.hidden).toBe(true);
+    expect(marker.textContent).toBe('');
+    fireEvent.load(image);
+    expect(image.hidden).toBe(false);
+    expect(marker.textContent).toBe('');
+    fireEvent.error(image);
+    expect(marker.querySelector('img')).toBeNull();
+    expect(marker.textContent).toBe('A');
+  });
+
   it.each([
     {
       source: 'signed OA',
@@ -11693,9 +11748,13 @@ describe('FileViewer tweaks toolbar', () => {
         origins: [{ selector: '', x: 0, y: 0, scaleX: 1, scaleY: 1 }],
       } })));
 
+      expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'od:comment-pin-layer',
+        markers: [expect.objectContaining({ id: 'avatar-pin', avatar: '', avatarPending: true })],
+      }), '*');
       await waitFor(() => expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
         type: 'od:comment-pin-layer',
-        markers: [expect.objectContaining({ id: 'avatar-pin', avatar: 'data:image/png;base64,iVBORw==' })],
+        markers: [expect.objectContaining({ id: 'avatar-pin', avatar: 'data:image/png;base64,iVBORw==', avatarPending: false })],
       }), '*'));
       expect(JSON.stringify(postMessage.mock.calls)).not.toContain(avatarUrl);
       expect(fetchAvatar.mock.calls.filter(([input]) => input === requestUrl)).toHaveLength(1);

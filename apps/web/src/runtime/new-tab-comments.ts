@@ -6,7 +6,7 @@ import type {
   PreviewCommentStatus,
   PreviewCommentTarget,
 } from '@open-design/contracts';
-import { normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, normalizePreviewCommentContentPoint } from '@open-design/contracts';
+import { mergeSavedCommentRecovery, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentPageAnchor, normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint } from '@open-design/contracts';
 import { taskCommentPinNumbers } from '../comments';
 import { loadCommentPinAvatarThumbnail } from './comment-pin-avatar';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
@@ -68,6 +68,7 @@ export interface NewTabCommentSnapshot {
   authorDisplayName?: string;
   authorAvatarUrl?: string;
   pinAvatarDataUrl?: string;
+  pinAvatarPending?: boolean;
   authorAvatarColor?: string;
   canDelete: boolean;
 }
@@ -204,6 +205,10 @@ function cleanPosition(value: unknown): PreviewCommentTarget['position'] | null 
   }
   const interactionSteps = normalizePreviewCommentInteractionSteps(value.interactionSteps);
   if (interactionSteps) position.interactionSteps = interactionSteps;
+  const collectionAnchor = normalizePreviewCommentCollectionAnchor(value.collectionAnchor);
+  if (collectionAnchor) position.collectionAnchor = collectionAnchor;
+  const noticePresentation = normalizePreviewCommentNoticePresentation(value.noticePresentation);
+  if (noticePresentation) position.noticePresentation = noticePresentation;
   const contentPoint = normalizePreviewCommentContentPoint(value.contentPoint);
   if (contentPoint) position.contentPoint = contentPoint;
   return position;
@@ -297,7 +302,7 @@ function snapshotComment(
     selector: comment.selector,
     label: comment.label,
     text: comment.text,
-    position: { ...comment.position },
+    position: { ...mergeSavedCommentRecovery(comment.position, comment.lastGoodPosition) },
     htmlHint: comment.htmlHint,
     note: comment.note,
     status: comment.status,
@@ -426,7 +431,7 @@ export function createNewTabCommentSession(
     if (avatar?.pending) pendingAvatars?.add(avatar.pending);
     return {
       ...value,
-      ...(avatar ? { pinAvatarDataUrl: avatar.dataUrl } : {}),
+      ...(avatar ? { pinAvatarDataUrl: avatar.dataUrl, pinAvatarPending: Boolean(avatar.pending) } : {}),
       taskPinNumber: comment.taskPinNumber ?? pinNumbers.get(comment.id),
       targetType: options.describeTarget?.(comment),
       canSend: canSendComment(comment),

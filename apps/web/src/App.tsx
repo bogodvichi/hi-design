@@ -160,7 +160,7 @@ import {
   createPluginUseHandoff,
   stashHomePromptHandoff,
 } from './components/home-hero/plugin-authoring';
-import { navigate, parseRoute, useRoute, type Route } from './router';
+import { isSettingsRoute, navigate, parseRoute, useRoute, type Route } from './router';
 import {
   fetchDaemonConfig,
   DEFAULT_CONFIG,
@@ -1506,7 +1506,7 @@ function AppInner() {
     }
   }, [layoutRouteProjectId]);
   const projectReturnRouteRef = useRef<Route>(
-    route.kind === 'project' ? { kind: 'home', view: 'home' } : route,
+    route.kind === 'project' || isSettingsRoute(route) ? { kind: 'home', view: 'home' } : route,
   );
   const previousRouteForProjectReturnRef = useRef<Route>(route);
   useEffect(() => {
@@ -1518,7 +1518,7 @@ function AppInner() {
       route.kind === 'project'
       && previousRoute.kind !== 'project'
       && previousRoute.kind !== 'external'
-      && !(previousRoute.kind === 'home' && previousRoute.view === 'settings')
+      && !isSettingsRoute(previousRoute)
     ) {
       projectReturnRouteRef.current = previousRoute.kind === 'new-task'
         ? parseRoute(previousRoute.sourcePath)
@@ -1539,6 +1539,12 @@ function AppInner() {
   }
   const settingsReturnTargetRef = useRef<SettingsReturnTarget | null>(null);
   const settingsTabsRightInsetRef = useRef('');
+  const settingsPageActive = isSettingsRoute(route);
+  useEffect(() => {
+    if (settingsPageActive) return;
+    settingsReturnTargetRef.current = null;
+    settingsDraftConfigRef.current = null;
+  }, [settingsPageActive]);
   const workspaceProjectView = workspaceProjectListViewForRoute(route);
   // Read-only mirror for the boot effect. The boot pass needs to know which
   // project list to seed, but it must NOT restart when that answer changes:
@@ -4895,13 +4901,14 @@ if (fetchedProject) {
   // context has resolved. Derive the exact caller from the persisted project
   // binding + signed-in account directory instead; this is independent of
   // whichever Workspace another tab or the navigation rail currently selects.
+  const projectWorkspaceSnapshot = routeProjectSnapshotRef.current?.project.id === loadedActiveProject?.id
+    ? routeProjectSnapshotRef.current
+    : null;
   const projectRouteWorkspaceContext = useProjectRouteWorkspaceContext(
     loadedActiveProject?.workspaceId,
     workspaceContextState,
-    routeProjectSnapshotRef.current?.project.id === loadedActiveProject?.id
-      ? routeProjectSnapshotRef.current?.workspaceContext
-        ?? routeProjectSnapshotRef.current?.workspaceScope?.context
-      : null,
+    projectWorkspaceSnapshot?.workspaceContext ?? projectWorkspaceSnapshot?.workspaceScope?.context,
+    { bootstrapFromLocalScope: !projectWorkspaceSnapshot?.workspaceContext },
   );
   // Never mount ProjectView around the synthetic "Untitled" placeholder. Its
   // effects immediately fan out project-owned reads, but before the project
@@ -5568,7 +5575,6 @@ if (fetchedProject) {
   // EntryView / ProjectView split so the discovery surface stays
   // independent of any active project.
   let appMain: ReactNode;
-  const settingsPageActive = route.kind === 'home' && route.view === 'settings';
   const pendingFirstRunOnboardingRoute =
     route.kind === 'home' &&
     route.view === 'home' &&

@@ -5,8 +5,9 @@ import { SHARE_REVIEW_LOOPBACK } from '@open-design/contracts';
 const { makeShareCommentDocument, COMMENT_POINTER_FACTORY } = createRequire(import.meta.url)('../../hidesign-web/app/utils/share-preview-comments.ts') as
   typeof import('../../hidesign-web/app/utils/share-preview-comments.ts');
 
-const { injectOverviewReviewBridge } = createRequire(import.meta.url)('../../hidesign-web/app/utils/workspace-overview-share.ts') as
-  { injectOverviewReviewBridge(html: string): string };
+const { OVERVIEW_SHARE_PAGE_CSP, overviewShareArtifactPolicy } =
+  createRequire(import.meta.url)('../../hidesign-web/app/utils/workspace-overview-share.ts') as
+  typeof import('../../hidesign-web/app/utils/workspace-overview-share.ts');
 const { previewNavigation } = createRequire(import.meta.url)('../../packages/components/src/preview-navigation.ts') as
   typeof import('../../packages/components/src/preview-navigation.ts');
 
@@ -105,14 +106,8 @@ test('interactive share pins follow responsive HTML and hide with the collapsed 
   await expect.poll(() => markerBox('navigation')).not.toBeNull();
   await expect(popover).toBeVisible();
 
-  const content = artifact.locator('#content');
   await banner.evaluate(node => node.remove());
-  await expect.poll(async () => {
-    const [pin, area, scrolled] = await Promise.all([
-      markerBox('banner'), content.boundingBox(), content.evaluate(node => node.scrollTop),
-    ]);
-    return pin && area ? Math.round(pin.y + pin.height / 2 - area.y + scrolled) : null;
-  }).toBe(230);
+  await expect.poll(() => markerBox('banner')).toBeNull();
 });
 
 test('share URL fallback hides an open thread with its responsive navigation pin', async ({ page }) => {
@@ -175,6 +170,187 @@ test('share URL fallback hides an open thread with its responsive navigation pin
 
 for (const overview of [false, true]) {
   const title = overview ? 'Overview share' : 'Task share';
+  test(title + ' records and replays interactions for members and guests after reload', async ({ page }) => {
+    const token = 'observedshare00001';
+    const origin = 'http://localhost';
+    const share = origin + '/share/' + token;
+    const review = share + '/review' + (overview ? '?reference=reference' : '');
+    const assetPath = overview ? '/references/reference/content' : '/public/webresources/projects/fixture';
+    const json = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
+    const shell = (await readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8'))
+      .replace('<!-- PREVIEW_NAV_OPEN -->', () => previewNavigation.openButton)
+      .replace('<!-- PREVIEW_NAV_SIDEBAR -->', () => previewNavigation.sidebar)
+      .replace('/* PREVIEW_NAV_SCRIPT */', () => previewNavigation.script)
+      .replace('/*LIVE_REVIEW*/false', 'true')
+      .replace('/*SHARED_COMMENTS*/null', () => json(makeShareCommentDocument()))
+      .replace('/*HTML_FILES_DATA*/[]', () => json([{
+        name: 'Fixture', filePath: 'index.html', url: assetPath + '/index.html', referenceId: 'reference', interactive: true,
+      }]))
+      .replace('/*OVERVIEW_DATA*/null', () => json(overview ? {
+        title: 'Fixture', directory: [{ kind: 'reference', id: 'reference', parentId: null }],
+      } : null));
+    const asset = `<!doctype html><head>
+      <link rel="stylesheet" href="./styles.css?asset_key=style">
+      <script type="module" src="./controls.js?asset_key=module"></script>
+      </head><body><nav><a href="#/detail">Go to detail</a></nav><main>
+      <h1>Review home</h1>
+      <section id="home-controls">
+      <button type="button" id="menu-button" aria-controls="menu" aria-expanded="false">Dates</button>
+      <div id="menu" role="menu" hidden><button type="button" id="option" role="menuitem">Last 30 days</button></div>
+      <div id="help"><button type="button" id="help-trigger">Help</button><span id="tip" role="tooltip">Original hint</span></div>
+      </section>
+      </main></body>`;
+    const css = `body { font: 16px sans-serif }
+      main { padding: 36px; display: grid; gap: 64px; justify-items: start }
+      #menu { position: absolute; top: 74px; left: 44px }
+      #tip { display: none; background: rgb(91, 60, 173); color: white; padding: 12px }
+      #help:hover #tip { display: inline-block }`;
+    const module = `
+      const trigger = document.querySelector('#menu-button');
+      const menu = document.querySelector('#menu');
+      function renderPage() {
+        const detail = location.hash === '#/detail';
+        document.querySelector('h1').textContent = detail ? 'Review detail' : 'Review home';
+        document.querySelector('#home-controls').hidden = detail;
+      }
+      document.querySelector('nav a').addEventListener('click', event => {
+        event.preventDefault();
+        location.hash = '#/detail';
+      });
+      addEventListener('hashchange', renderPage);
+      renderPage();
+      trigger.addEventListener('click', () => {
+        menu.hidden = !menu.hidden;
+        trigger.setAttribute('aria-expanded', String(!menu.hidden));
+      });
+      document.querySelector('#option').addEventListener('click', () => document.body.dataset.selected = 'true');
+      document.body.dataset.ready = 'true';
+    `;
+    const member = { id: 'member', displayName: 'Review Member', isGuest: false };
+    const guest = { id: 'guest', displayName: 'Review Guest', isGuest: true };
+    let actor: typeof member | null = member;
+    const comments: Array<Record<string, unknown>> = [];
+    const writes: string[] = [];
+    await page.route(origin + '/**', async route => {
+      const request = route.request();
+      if (request.url() === review) {
+        if (request.method() === 'GET') {
+          return route.fulfill({ json: { comments, actor, guestAvailable: true, accountLoginAvailable: true } });
+        }
+        const body = request.postDataJSON();
+        if (body.action === 'logout') {
+          actor = null;
+          return route.fulfill({ json: { ok: true } });
+        }
+        if (body.action === 'guest') {
+          expect(body.nickname).toBe(guest.displayName);
+          actor = guest;
+          return route.fulfill({ json: { ok: true } });
+        }
+        expect(body.action).toBe('create');
+        if (!actor) return route.fulfill({ status: 401 });
+        writes.push(actor.id);
+        const id = actor.id + '-comment';
+        comments.push({ ...body, id, memberId: actor.id, displayName: actor.displayName, status: 'open', createdAt: Date.now() });
+        return route.fulfill({ json: { id, seq: comments.length } });
+      }
+      const path = new URL(request.url()).pathname;
+      if (path === '/share/' + token) {
+        return route.fulfill({ contentType: 'text/html', body: shell,
+          headers: overview ? { 'content-security-policy': OVERVIEW_SHARE_PAGE_CSP } : {} });
+      }
+      const cors = { 'access-control-allow-origin': '*' };
+      if (path === assetPath + '/styles.css') return route.fulfill({ contentType: 'text/css', body: css, headers: cors });
+      if (path === assetPath + '/controls.js') return route.fulfill({ contentType: 'text/javascript', body: module, headers: cors });
+      if (path === assetPath + '/index.html') {
+        return route.fulfill({ contentType: 'text/html', body: asset,
+          headers: overview ? { 'content-security-policy': overviewShareArtifactPolicy(true) } : {} });
+      }
+      return route.fulfill({ status: 404 });
+    });
+    await page.setViewportSize({ width: 1280, height: 760 });
+    await page.goto(share);
+    const open = page.getByRole('button', { name: '打开评论' });
+    await open.click();
+    const surface = page.frameLocator('iframe[title="分享预览"]');
+    const artifact = surface.frameLocator('iframe#preview');
+    const popover = surface.locator('#comment-popover');
+    const menuButton = artifact.locator('#menu-button');
+    const option = artifact.locator('#option');
+    const help = artifact.locator('#help-trigger');
+    const tip = artifact.locator('#tip');
+    const cardFor = (id: string) => surface.locator('[data-comment-card][data-comment-id="' + id + '"]');
+    await expect(surface.locator('iframe#preview')).toHaveAttribute('sandbox', 'allow-scripts');
+    await expect(surface.locator('iframe#preview')).toHaveAttribute('srcdoc', /__odScheduleCommentTargets/);
+    await expect(artifact.locator('body')).toHaveAttribute('data-ready', 'true');
+
+    async function save(note: string, id: string) {
+      await popover.getByRole('textbox').fill(note);
+      const saved = page.waitForResponse(response => response.url() === review
+        && response.request().method() === 'POST' && response.request().postDataJSON().action === 'create');
+      await popover.getByRole('button', { name: '评论', exact: true }).click();
+      expect((await saved).ok()).toBeTruthy();
+      await expect(cardFor(id)).toContainText(note);
+    }
+    await menuButton.click();
+    await expect(option).toBeVisible();
+    await option.click({ modifiers: ['Alt'] });
+    await save('Member on an open menu', 'member-comment');
+    expect(comments[0]?.position).toMatchObject({
+      interactionSteps: [
+        expect.objectContaining({ kind: 'view', routeHash: '' }),
+        expect.objectContaining({ kind: 'popover', triggerAction: 'click' }),
+      ],
+    });
+    await popover.getByRole('button', { name: '关闭' }).click();
+    await menuButton.click();
+    await cardFor('member-comment').click();
+    await expect(option).toBeVisible();
+    await expect(popover).toContainText('Member on an open menu');
+    await popover.getByRole('button', { name: '关闭' }).click();
+    await menuButton.click();
+
+    await page.getByRole('button', { name: member.displayName, exact: true }).click();
+    await page.getByRole('menuitem', { name: '退出登录' }).click();
+    await page.getByRole('button', { name: '登录', exact: true }).click();
+    const identity = page.getByRole('dialog');
+    await identity.getByRole('button', { name: '通过游客登录', exact: true }).click();
+    await identity.getByRole('textbox', { name: '游客用户名' }).fill(guest.displayName);
+    await identity.getByRole('button', { name: '登录', exact: true }).click();
+    await expect(page.getByRole('button', { name: guest.displayName, exact: true })).toBeVisible();
+    await help.hover();
+    await expect(tip).toBeVisible();
+    await tip.click({ modifiers: ['Alt'] });
+    await save('Guest on a CSS tooltip', 'guest-comment');
+    expect(comments[1]?.position).toMatchObject({
+      interactionSteps: expect.arrayContaining([expect.objectContaining({
+        kind: 'popover', trigger: '#help-trigger', triggerAction: 'pointerover', hoverDisplay: 'inline-block',
+      })]),
+    });
+    await page.reload();
+    await open.click();
+    await expect(option).toBeHidden();
+    await expect(tip).toBeHidden();
+    for (const [id, target, note] of [
+      ['guest-comment', tip, 'Guest on a CSS tooltip'],
+      ['member-comment', option, 'Member on an open menu'],
+      ['guest-comment', tip, 'Guest on a CSS tooltip'],
+    ] as const) {
+      if (id === 'member-comment') {
+        await artifact.getByRole('link', { name: 'Go to detail' }).click();
+        await expect(artifact.getByRole('heading', { name: 'Review detail' })).toBeVisible();
+      }
+      await cardFor(id).click();
+      await expect(artifact.getByRole('heading', { name: 'Review home' })).toBeVisible();
+      await expect(target).toBeVisible();
+      await expect(surface.locator('button.comment-saved-pin[data-comment-id="' + id + '"]')).toBeVisible();
+      await expect(popover).toContainText(note);
+    }
+    await expect(tip).toHaveCSS('background-color', 'rgb(91, 60, 173)');
+    await expect(artifact.locator('body')).not.toHaveAttribute('data-selected');
+    expect(writes).toEqual(['member', 'guest']);
+  });
+
   test(title + ' links comments and pins, saves replies, and stacks the narrow dock', async ({ page }) => {
     await page.addInitScript((windows) => {
       Object.defineProperty(navigator, 'platform', { value: windows ? 'Win32' : 'MacIntel' });
@@ -330,9 +506,11 @@ for (const overview of [false, true]) {
         }
         return;
       }
+      const shell = request.url().startsWith(share);
       await route.fulfill({
         contentType: 'text/html',
-        body: request.url().startsWith(share) ? html : overview ? injectOverviewReviewBridge(asset) : asset,
+        headers: overview ? { 'content-security-policy': shell ? OVERVIEW_SHARE_PAGE_CSP : overviewShareArtifactPolicy(true) } : {},
+        body: shell ? html : asset,
       });
     });
     await page.setViewportSize({ width: 1024, height: 740 });
@@ -368,7 +546,7 @@ for (const overview of [false, true]) {
     await shareAction.click();
     const copyStatus = page.locator('#previewCopyStatus');
     await expect(copyStatus).toHaveText('已复制分享链接');
-    expect(await copyStatus.evaluate(node => getComputedStyle(node).borderRadius)).toBe('999px');
+    await expect(copyStatus).toHaveCSS('border-radius', '20px');
     await expect(copyStatus).toHaveCSS('background-color', 'color(srgb 0.884706 0.950039 0.902824)');
     await expect(copyStatus.locator('.od-toast-icon svg:visible')).toHaveCount(1);
     const toast = (await copyStatus.boundingBox())!;

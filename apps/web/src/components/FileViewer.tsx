@@ -33,7 +33,7 @@ import {
   commentSendSucceeded,
   type CommentSendResult,
 } from './comment-send-result';
-import { applyProjectFileTextEdits, normalizePreviewCommentContentPoint, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
+import { applyProjectFileTextEdits, mergeObservedCommentRecovery, mergeSavedCommentRecovery, normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
 import { PREVIEW_URL_GUARD_MAX_HTML_BYTES } from '@open-design/contracts/runtime/preview-guards';
 import {
@@ -232,6 +232,7 @@ import {
   useProjectCollabContext,
   type ProjectResourceAuthority,
 } from '../collab/collab-context';
+import { persistCommentAnchor } from '../collab/comment-anchor-client';
 import { currentUserDirectoryEntry, useTeamMembers } from '../collab/useTeamMembers';
 import { applyPodMemberRemoval } from '../lib/pod-members';
 import { AnnotationHoverPopover, BoardComposerPopover, type BoardComposerDraft } from './BoardComposerPopover';
@@ -241,7 +242,7 @@ import {
   previewIframeKeepAliveKey,
   useIframeKeepAlivePool,
 } from './IframeKeepAlivePool';
-import { invalidatePublishedReadonlyPreview, usePublishedReadonlyPreview } from './published-readonly-preview';
+import { invalidatePublishedReadonlyPreview, publishedPreviewLink, usePublishedReadonlyPreview } from './published-readonly-preview';
 
 import type {
   ChatCommentAttachment,
@@ -1600,6 +1601,8 @@ interface OverviewCommentControls {
   fullscreen?: boolean;
   actionsTarget: HTMLElement | null;
   publishedVersion?: number;
+  openOnEntry?: boolean;
+  onRuntimeLoaded?: (expiresAt: number) => void;
 }
 
 interface Props {
@@ -4236,6 +4239,7 @@ function sameCommentDraftTarget(
   return current?.filePath === target.filePath
     && current.elementId === target.elementId
     && current.position.pageId === target.position.pageId
+    && current.position.collectionAnchor?.itemKey === target.position.collectionAnchor?.itemKey
     && current.slideIndex === target.slideIndex
     && current.selectionKind === target.selectionKind;
 }
@@ -4281,8 +4285,9 @@ function commentAuthorInitials(name: string): string {
   return (first ?? '?').toUpperCase();
 }
 
-function CommentAuthorAvatarImage({ src }: { src?: string | null }) {
-  if (!src) return null;
+function CommentAuthorAvatarImage({ src, fallback }: { src?: string | null; fallback?: ReactNode }) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  if (!src || src === failedSrc) return fallback ?? null;
   return (
     <img
       key={src}
@@ -4290,8 +4295,12 @@ function CommentAuthorAvatarImage({ src }: { src?: string | null }) {
       src={src}
       alt=""
       hidden
+      ref={(image) => {
+        if (image?.complete && image.naturalWidth > 0) image.hidden = false;
+      }}
       onError={(event) => {
         event.currentTarget.hidden = true;
+        if (fallback) setFailedSrc(src);
       }}
       onLoad={(event) => {
         event.currentTarget.hidden = false;
@@ -6305,6 +6314,7 @@ function CommentPreviewOverlays({
       type: 'od:comment-pin-layer', pinSession: pinBridge.session, scale,
       markers: markers.map(({ avatarSource, ...marker }, index) => ({
         ...marker, avatar: avatars[index]?.dataUrl ?? embeddedCommentAvatar(avatarSource),
+        avatarPending: Boolean(avatars[index]?.pending),
       })),
     }, '*');
     postPins();
@@ -6350,10 +6360,7 @@ function CommentPreviewOverlays({
               className="comment-saved-pin"
               aria-expanded={comment.id === activeExistingCommentId}
               data-comment-hovered={hoveredCommentId === comment.id ? '' : undefined}
-              style={{
-                ...savedCommentPinStyle(point ? { ...snapshot, hoverPoint: point } : snapshot, scale),
-                background: avatarColorForDisplayName(authorName),
-              }}
+              style={savedCommentPinStyle(point ? { ...snapshot, hoverPoint: point } : snapshot, scale)}
               onClick={(event) => {
                 event.stopPropagation();
                 onToggleCommentRef.current(comment, snapshot);
@@ -6369,8 +6376,14 @@ function CommentPreviewOverlays({
               }
               aria-label={`Open comment for ${label}`}
             >
-              <span aria-hidden="true">{commentAuthorInitials(authorName)}</span>
-              <CommentAuthorAvatarImage src={comment.authorAvatarUrl?.trim() || author?.avatarUrl} />
+              <CommentAuthorAvatarImage
+                src={comment.authorAvatarUrl?.trim() || author?.avatarUrl}
+                fallback={(
+                  <span aria-hidden="true" className="comment-saved-pin-fallback" style={{ background: avatarColorForDisplayName(authorName) }}>
+                    {commentAuthorInitials(authorName)}
+                  </span>
+                )}
+              />
             </button>
           </div>
         );
@@ -8746,8 +8759,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // iframes still streaming in) — leaving a bare white pane with no feedback.
   // Until that first load event lands, keep a loader over the transport stack.
   const [urlPreviewLoadedKeys, setUrlPreviewLoadedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [urlSelectionBridge, setUrlSelectionBridge] = useState<{ href: string } | null>(null);
+  const urlSelectionBridgeReady = urlSelectionBridge !== null;
   const [boardMode, setBoardMode] = useState(false);
-  const [commentAnchorFocusFile, setCommentAnchorFocusFile] = useState<string | null>(null);
   const [activeCommentPageId, setActiveCommentPageId] = useState<string | undefined>();
   const [hiddenCommentIds, setHiddenCommentIds] = useState<ReadonlySet<string> | null>(null);
   const [commentFocus, setCommentFocus] = useState<{
@@ -8756,6 +8770,8 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     fallback: PreviewCommentSnapshot | null;
   } | null>(null);
   const commentFocusRef = useRef(commentFocus);
+  const observedRecoveryPositions = useRef(new Map<string, PreviewComment['position']>());
+  const pendingRecoveryWrites = useRef(new Map<string, Promise<void>>());
   const commentFocusPrefix = useId();
   const commentFocusSerial = useRef(0);
   commentFocusRef.current = commentFocus;
@@ -8963,12 +8979,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
       source === srcDocPreviewIframeRef.current?.contentWindow
     );
   }, [workspaceActive]);
-  const isCommentPreviewIframeSource = useCallback((source: MessageEventSource | null) => {
-    if (!workspaceActive || !source) return false;
-    return inTabPresent
-      ? source === presentIframeRef.current?.contentWindow
-      : isOurPreviewIframeSource(source);
-  }, [inTabPresent, isOurPreviewIframeSource, workspaceActive]);
   const isRetainedPreviewIframeSource = useCallback((source: MessageEventSource | null) => {
     if (!source) return false;
     return (
@@ -10428,7 +10438,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // preview with the dormant tool bridges so opening a panel keeps the live
   // document. Large HTML stays on the bounded passive-preview path.
   const workspaceHtmlToolbar = onManualEditExitHandlerChange !== undefined;
-  const taskToolbarBridges = workspaceHtmlToolbar
+  const taskToolbarBridges = (workspaceHtmlToolbar || Boolean(overviewComments))
     && file.size <= HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT && !needsPowered
     && (source !== null || routingSourceFailureIdentity !== currentSourceIdentity);
   const verifiedPublished = usePublishedReadonlyPreview({
@@ -10443,12 +10453,22 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const verifiedDocument = verifiedPublished.preview?.document;
   const editedPublishedKey = !overviewComments && verifiedDocument && source !== null && source !== verifiedDocument.source
     ? verifiedPublished.preview?.cacheKey : undefined;
-  // A URL-only snapshot has no selection bridge. Use the task's normal
-  // preview transport in the comment viewer for those files.
-  const publishedWithoutCommentBridge = overviewComments && verifiedPublished.preview && !verifiedDocument;
+  // URL-only snapshots use the task's comment transport when the panel needs
+  // the srcDoc bridge, leaving the published document parked while it is open.
+  const publishedWithoutCommentBridge = overviewComments && boardMode && verifiedPublished.preview && !verifiedDocument;
   const publishedReadonly = editedPublishedKey || publishedWithoutCommentBridge
     ? { preview: null, pending: false } : verifiedPublished;
-  const publishedSrcDoc = publishedReadonly.preview?.document?.srcDoc;
+  const [overviewPublishedLink, setOverviewPublishedLink] = useState<{ entry: string; url: string }>();
+  const overviewLinkedUrl = overviewPublishedLink?.entry === publishedReadonly.preview?.url
+    ? overviewPublishedLink?.url : undefined;
+  const publishedSrcDoc = overviewLinkedUrl ? undefined : publishedReadonly.preview?.document?.srcDoc;
+  const overviewPublishedEntry = overviewComments && publishedSrcDoc ? publishedReadonly.preview?.url : undefined;
+  const isCommentPreviewIframeSource = useCallback((source: MessageEventSource | null) => {
+    if (!workspaceActive || !source || overviewLinkedUrl) return false;
+    return inTabPresent
+      ? source === presentIframeRef.current?.contentWindow
+      : isOurPreviewIframeSource(source);
+  }, [inTabPresent, isOurPreviewIframeSource, overviewLinkedUrl, workspaceActive]);
   useLayoutEffect(() => {
     if (!editedPublishedKey) return;
     // A task edit can change the live document before the file watcher runs.
@@ -10734,17 +10754,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (needsRedirectGuard && !needsPowered) query.push('odPreviewBridge=redirect');
     return query.join('&');
   }, [needsFocusGuard, needsPowered, needsRedirectGuard, needsSandboxShim]);
-  const [urlSelectionBridgeReady, setUrlSelectionBridgeReady] = useState(false);
   const urlLoadDecision: UrlLoadDecision = {
     mode,
     applicationRuntime: applicationPreview !== null || applicationPending || applicationFailed,
     taskToolbarBridges,
     isDeck: effectiveDeck,
     commentMode: boardMode,
-    commentAnchorFocus: commentAnchorFocusFile === previewFileIdentityRef.current,
     commentPages: !needsPowered && /\bdata-od-page-id\b/.test(routingHtmlSource ?? ''),
     commentDialogs: !needsPowered && /<dialog\b|\b(?:role\s*=\s*["']dialog|aria-modal\s*=\s*["']true)/i.test(routingHtmlSource ?? ''),
-    urlCommentBridge: urlSelectionBridgeReady,
     urlSnapshotBridge: urlSelectionBridgeReady,
     editMode: manualEditMode,
     urlModeBridge,
@@ -11102,7 +11119,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (filesRefreshPending || previewSrcCarriesCurrentRefresh) return;
     setPreviewSrcUrl(effectiveBasePreviewSrcUrl);
-    setUrlSelectionBridgeReady(false);
+    setUrlSelectionBridge(null);
   }, [effectiveBasePreviewSrcUrl, filesRefreshPending, previewSrcCarriesCurrentRefresh]);
   const previewObservabilitySeenRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -11945,7 +11962,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     `${previewIframeKeepAliveKey(projectId, file.name)}`
     + `:scope:${encodeURIComponent(sourceAuthorizationScopeKey ?? 'pending')}`
     + (usePoweredPreview ? ':powered' : '');
-  const activeUrlPreviewKeepAliveKey = publishedReadonly.preview?.cacheKey ?? urlPreviewKeepAliveKey;
+  const activeUrlPreviewKeepAliveKey = overviewLinkedUrl
+    ? `${publishedReadonly.preview!.cacheKey}:link:${overviewLinkedUrl}`
+    : publishedReadonly.preview?.cacheKey ?? urlPreviewKeepAliveKey;
   const previousUrlPreviewKeepAliveKeyRef = useRef(urlPreviewKeepAliveKey);
   useEffect(() => {
     const previousKey = previousUrlPreviewKeepAliveKeyRef.current;
@@ -12157,15 +12176,17 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       // The latch must describe the currently committed document's bridge, so
       // the ready must carry and match the document href.
       if (typeof data.href !== 'string' || data.href.length === 0) return;
-      let matches: boolean;
       try {
-        matches = new URL(data.href, window.location.href).href
-          === new URL(frame.getAttribute('src') ?? '', window.location.href).href;
+        const documentUrl = new URL(data.href, window.location.href);
+        const frameUrl = new URL(frame.getAttribute('src') ?? '', window.location.href);
+        documentUrl.hash = '';
+        frameUrl.hash = '';
+        if (documentUrl.href !== frameUrl.href) return;
+        const href = documentUrl.href;
+        setUrlSelectionBridge((current) => current?.href === href ? current : { href });
       } catch {
         return;
       }
-      if (!matches) return;
-      setUrlSelectionBridgeReady(true);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -12283,7 +12304,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     ? lastRenderedUrlFrameSrcRef.current
     : activePoweredPreviewSrcOverride ?? computedUrlFrameSrc;
   lastRenderedUrlFrameSrcRef.current = ordinaryUrlFrameSrc;
-  const urlFrameSrc = publishedReadonly.pending || publishedSrcDoc ? 'about:blank' : publishedReadonly.preview?.url ?? ordinaryUrlFrameSrc;
+  const urlFrameSrc = publishedReadonly.pending || publishedSrcDoc ? 'about:blank' : overviewLinkedUrl ?? publishedReadonly.preview?.url ?? ordinaryUrlFrameSrc;
   const urlFrameSandbox = publishedReadonly.preview ? 'allow-scripts' : usePoweredPreview
     ? POWERED_PREVIEW_SANDBOX
     : 'allow-scripts allow-downloads';
@@ -12308,7 +12329,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       : new URL(src, window.location.href).searchParams.get('odPreviewEpoch') ?? '';
     if (useUrlLoadPreview) beginDesktopPreviewContentMeasurementGeneration(frame);
     if (publishedSrcDoc || src !== 'about:blank') markUrlPreviewLoaded();
-    setUrlSelectionBridgeReady(false);
+    if (workspaceActive && publishedReadonly.preview && urlPreviewFirstLoadPending) {
+      overviewComments?.onRuntimeLoaded?.(publishedReadonly.preview.expiresAt);
+    }
+    const loadedUrl = new URL(src, window.location.href);
+    loadedUrl.hash = '';
+    setUrlSelectionBridge((current) => current?.href === loadedUrl.href ? current : null);
     dcViewportRestoreAtRef.current = Date.now();
     frame.contentWindow?.postMessage({ type: '__dc_set_viewport', ...dcViewportRef.current }, '*');
     if (!publishedSrcDoc) frame.contentWindow?.postMessage({ type: 'od:url-selection-bridge-probe' }, '*');
@@ -12677,7 +12703,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       } else if (!isActivePreviewIframeSource(ev.source)) {
         return;
       }
-      const data = ev.data as { type?: unknown; fileName?: unknown } | null;
+      const data = ev.data as { type?: unknown; fileName?: unknown; search?: unknown; hash?: unknown } | null;
       if (
         data?.type !== 'od:preview-open-file' ||
         typeof data.fileName !== 'string' ||
@@ -12689,13 +12715,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       if (inTabPresent && presentation) {
         presentation.onNavigate(data.fileName);
+      } else if (overviewPublishedEntry) {
+        const url = publishedPreviewLink(overviewPublishedEntry, data.fileName, data.search, data.hash);
+        if (url) setOverviewPublishedLink({ entry: overviewPublishedEntry, url });
       } else {
         onOpenFileReplacing?.(data.fileName, file.name);
       }
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [file.name, inTabPresent, isActivePreviewIframeSource, onOpenFileReplacing, presentation, workspaceActive]);
+  }, [file.name, inTabPresent, isActivePreviewIframeSource, onOpenFileReplacing, overviewPublishedEntry, presentation, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive) return;
@@ -12960,34 +12989,38 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [selectedManualEditTarget?.id]);
 
   const draftContentContainer = activeCommentTarget?.position.contentPoint?.containerSelector;
+  const commentsUseUrlFrame = Boolean(publishedSrcDoc);
   const watchedCommentAnchors = useMemo(() => ({
     type: 'od:comment-watch-anchors',
     draftContentContainer,
     comments: previewComments
       .filter((comment) => comment.filePath === file.name && !comment.parentId)
-      .map(({ id, elementId, selector, position, label, htmlHint, text, podMembers }) => ({
-        id, elementId, selector, label, htmlHint, text, position, interactionSteps: position.interactionSteps,
-        contentPoint: position.contentPoint,
-        documentPoint: { x: position.x + (position.mx ?? 0), y: position.y + (position.my ?? 0) },
-        ...normalizePreviewCommentPageAnchor(position),
-        members: podMembers?.map(({ elementId, selector }) => ({ elementId, selector })),
-      })),
+      .map(({ id, elementId, selector, position, lastGoodPosition, label, htmlHint, text, podMembers }) => {
+        const anchor = mergeSavedCommentRecovery(position, lastGoodPosition);
+        return {
+          id, elementId, selector, label, htmlHint, text, position: anchor, interactionSteps: anchor.interactionSteps,
+          contentPoint: anchor.contentPoint,
+          documentPoint: { x: anchor.x + (anchor.mx ?? 0), y: anchor.y + (anchor.my ?? 0) },
+          ...normalizePreviewCommentPageAnchor(anchor),
+          members: podMembers?.map(({ elementId, selector }) => ({ elementId, selector })),
+        };
+      }),
   }), [draftContentContainer, file.name, previewComments]);
 
   useEffect(() => {
-    if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !publishedSrcDoc)) return;
+    if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame)) return;
     const frame = inTabPresent ? presentIframeRef.current
-      : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+      : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
     frame?.contentWindow?.postMessage(watchedCommentAnchors, '*');
-  }, [boardMode, inTabPresent, publishedSrcDoc, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
+  }, [boardMode, commentsUseUrlFrame, inTabPresent, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
-    if (!commentFocus || !workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !publishedSrcDoc)) return;
+    if (!commentFocus || !workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame)) return;
     const { id, comment } = commentFocus;
     let sentTo: Window | null = null;
     const sendFocus = () => {
       const frame = inTabPresent ? presentIframeRef.current
-        : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+        : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
       const target = frame?.contentWindow ?? null;
       if (sentTo && sentTo !== target) sentTo.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
       sentTo = target;
@@ -12999,6 +13032,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         selector: comment.selector,
         htmlHint: comment.htmlHint,
         text: comment.text,
+        historicalNoticeLabel: t('chat.comments.historicalNotice'),
         position: comment.position,
         anchorOffset: { x: comment.position.mx ?? 0, y: comment.position.my ?? 0 },
         documentPoint: {
@@ -13019,7 +13053,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const timer = window.setInterval(sendFocus, 240);
     const timeout = window.setTimeout(() => {
       if (commentFocusRef.current?.id !== id) return;
-      if (comment.position.pageId) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
+      if (comment.position.pageId || comment.position.collectionAnchor) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
       setCommentFocus(null);
     }, 4400);
     return () => {
@@ -13027,11 +13061,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       window.clearTimeout(timeout);
       sentTo?.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
     };
-  }, [boardMode, commentFocus, inTabPresent, publishedSrcDoc, t, useUrlLoadPreview, workspaceActive]);
+  }, [boardMode, commentFocus, commentsUseUrlFrame, inTabPresent, t, useUrlLoadPreview, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) {
-      setCommentAnchorFocusFile(null);
       setCommentCreateMode(false);
       setHoveredCommentId(null);
       setHiddenCommentIds(null);
@@ -13051,6 +13084,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       const mx = finiteBridgeInteger(data.position?.mx);
       const my = finiteBridgeInteger(data.position?.my);
       const interactionSteps = normalizePreviewCommentInteractionSteps(data.position?.interactionSteps);
+      const collectionAnchor = normalizePreviewCommentCollectionAnchor(data.position?.collectionAnchor);
+      const noticePresentation = normalizePreviewCommentNoticePresentation(data.position?.noticePresentation);
       const contentPoint = normalizePreviewCommentContentPoint(data.position?.contentPoint);
       return {
         filePath: file.name,
@@ -13066,7 +13101,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           ...(mx === undefined ? {} : { mx }),
           ...(my === undefined ? {} : { my }),
           ...(interactionSteps ? { interactionSteps } : {}),
+          ...(noticePresentation ? { noticePresentation } : {}),
           ...(contentPoint ? { contentPoint } : {}),
+          ...(collectionAnchor ? { collectionAnchor } : {}),
           ...normalizePreviewCommentPageAnchor(data.position),
         },
         hoverPoint: data.hoverPoint
@@ -13094,6 +13131,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         anchorUnavailable?: boolean;
         pageId?: string;
         hiddenCommentIds?: string[];
+        observedRecoveries?: Array<{ commentId: string; position: unknown }>;
         origins?: CommentContentOrigin[];
         pinSession?: string;
         freePin?: boolean;
@@ -13101,7 +13139,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }) | null;
       if (!data?.type) return;
       const frame = inTabPresent ? presentIframeRef.current
-        : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+        : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
       if (data.type === 'od:comment-content-origins') {
         if (ev.source !== frame?.contentWindow || !Array.isArray(data.origins)) return;
         const pinSession = data.pinSession;
@@ -13127,6 +13165,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
             && [...hidden].every((id) => current.has(id)) ? current : hidden);
           const activeId = activePreviewCommentIdRef.current;
           if (activeId && hidden.has(activeId) && !commentFocusRef.current) {
+            setActiveCommentTarget((current) => current?.position.collectionAnchor ? null : current);
             setHoveredCommentTarget(null);
           }
         } else if (data.type === 'od:comment-targets') {
@@ -13142,7 +13181,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         if (data.anchorUnavailable) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
         const target = snapshotFromData(data);
         if (!target.elementId || !isValidCommentOverlayPosition(target.position)) {
-          if (!data.hidden) {
+          if (!data.hidden && !focus.comment.position.collectionAnchor) {
             const fallback = focus.fallback ?? liveSnapshotForComment(focus.comment, new Map());
             setActiveCommentTarget(fallback);
             setHoveredCommentTarget(fallback);
@@ -13162,6 +13201,33 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         return;
       }
       if (data.type === 'od:comment-targets' && Array.isArray(data.targets)) {
+        if (!commentFocusRef.current && Array.isArray(data.observedRecoveries)) {
+          for (const evidence of data.observedRecoveries) {
+            const comment = evidence && previewComments.find((entry) => entry.id === evidence.commentId
+              && entry.projectId === projectId && entry.filePath === file.name && !entry.parentId);
+            if (!comment) continue;
+            const stored = mergeSavedCommentRecovery(comment.position, comment.lastGoodPosition);
+            const previous = mergeObservedCommentRecovery(stored, observedRecoveryPositions.current.get(comment.id));
+            const recovered = mergeObservedCommentRecovery(previous, evidence.position);
+            if (recovered === previous) continue;
+
+            observedRecoveryPositions.current.set(comment.id, recovered);
+            const pending = pendingRecoveryWrites.current.get(comment.id);
+            const write = (pending ?? Promise.resolve()).then(() => persistCommentAnchor({
+              projectId: comment.projectId,
+              conversationId: comment.conversationId,
+              workspaceContext,
+              writeBack: { commentId: comment.id, anchorState: 'anchored', lastGoodPosition: recovered },
+            })).catch(() => {
+              if (observedRecoveryPositions.current.get(comment.id) === recovered) {
+                observedRecoveryPositions.current.delete(comment.id);
+              }
+            }).finally(() => {
+              if (pendingRecoveryWrites.current.get(comment.id) === write) pendingRecoveryWrites.current.delete(comment.id);
+            });
+            pendingRecoveryWrites.current.set(comment.id, write);
+          }
+        }
         const pageId = normalizePreviewCommentPageId(data.pageId);
         const next = new Map<string, PreviewCommentSnapshot>();
         const verified = new Map<string, PreviewCommentSnapshot>();
@@ -13183,6 +13249,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           if (current.position.pageId && current.position.pageId !== pageId) return current;
           const activeId = activePreviewCommentIdRef.current;
           const verifiedUpdate = activeId ? verified.get(activeId) : undefined;
+          if (current.position.collectionAnchor && !verifiedUpdate) return current;
           const updated = verifiedUpdate && current.position.contentPoint
             ? { ...verifiedUpdate, elementId: current.elementId }
             : verifiedUpdate ?? next.get(current.elementId);
@@ -13222,6 +13289,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setActiveCommentTarget((current) => {
           if (!current || current.elementId !== snapshot.elementId
             || current.position.pageId !== snapshot.position.pageId) return current;
+          if (current.position.collectionAnchor && !snapshot.position.collectionAnchor) return current;
           const retained = retainCommentHoverPoint(current, snapshot);
           return commentSnapshotEqual(current, retained) ? current : retained;
         });
@@ -13332,7 +13400,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, publishedSrcDoc, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive]);
+  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, commentsUseUrlFrame, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, projectId, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive, workspaceContext]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
@@ -15048,6 +15116,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function activatePreviewComment(comment: PreviewComment) {
+    const stored = mergeSavedCommentRecovery(comment.position, comment.lastGoodPosition);
+    const position = mergeObservedCommentRecovery(stored, observedRecoveryPositions.current.get(comment.id));
+    if (position !== comment.position) comment = { ...comment, position };
     resumedCommentDraftRef.current = null;
     revealCommentInFrameRef.current = comment.id;
     const snapshot = liveSnapshotForComment(comment, liveCommentTargets) ?? {
@@ -15076,10 +15147,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       || (comment.selectionKind !== 'pod' && !comment.elementId.startsWith('file-comment-')
         && (!comment.elementId.startsWith('pin-') || hasState || urlLoadDecision.commentPages
           || hiddenCommentIds?.has(comment.id)));
-    // Keep the focus bridge active until comment mode closes so completing
-    // a scroll or dismissing its popover doesn't swap the preview back.
-    if (shouldFocus && !inTabPresent) setCommentAnchorFocusFile(previewFileIdentityRef.current);
-    const available = !hiddenCommentIds?.has(comment.id) && (!hasState || hiddenCommentIds !== null)
+    const available = !comment.position.collectionAnchor && !hiddenCommentIds?.has(comment.id) && (!hasState || hiddenCommentIds !== null)
       && (!comment.position.pageId || comment.position.pageId === activeCommentPageId);
     const focus = shouldFocus ? {
       id: `${commentFocusPrefix}-${++commentFocusSerial.current}`,
@@ -15215,12 +15283,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   const enableOverviewComments = Boolean(overviewComments);
-  const openOverviewCommentsOnEntry = enableOverviewComments && (workspaceActive || overviewComments?.fullscreen === true);
+  const openOverviewCommentsOnEntry = overviewComments?.openOnEntry === true;
+  const overviewCommentEntryHandled = useRef(false);
   useEffect(() => {
-    if (openOverviewCommentsOnEntry && workspaceActive && !commentPanelOpen) toggleCommentMode();
-    // Keep the entry flag stable while fullscreen previews are parked and reselected.
+    if (!openOverviewCommentsOnEntry || !workspaceActive || overviewCommentEntryHandled.current) return;
+    overviewCommentEntryHandled.current = true;
+    if (!commentPanelOpen) toggleCommentMode();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openOverviewCommentsOnEntry, projectId, file.name]);
+  }, [openOverviewCommentsOnEntry, workspaceActive]);
 
   function activateManualEditTool() {
     if (viewerOnly || pagePilotOpen || pagePilotLoading || (!manualEditMode && !manualEditEntryAllowed)) return;
@@ -16618,13 +16688,20 @@ async function openReviewListModal() {
     const hostRect = commentComposerHost.getBoundingClientRect();
     const canvasRect = commentPreviewCanvasNode.getBoundingClientRect();
     if (hostRect.width <= 0 || hostRect.height <= 0) return null;
+    // The portal shares a host with the dock, but placement belongs to the
+    // visible canvas so the floating thread cannot cover the next comment.
+    const left = localCommentSideDockActive ? Math.max(hostRect.left, canvasRect.left) : hostRect.left;
+    const top = localCommentSideDockActive ? Math.max(hostRect.top, canvasRect.top) : hostRect.top;
+    const right = localCommentSideDockActive ? Math.min(hostRect.right, canvasRect.right) : hostRect.right;
+    const bottom = localCommentSideDockActive ? Math.min(hostRect.bottom, canvasRect.bottom) : hostRect.bottom;
+    const hasCanvasBounds = right > left && bottom > top;
     return {
       host: commentComposerHost,
       bounds: {
-        width: hostRect.width,
-        height: hostRect.height,
-        scrollLeft: commentComposerHost.scrollLeft,
-        scrollTop: commentComposerHost.scrollTop,
+        width: hasCanvasBounds ? right - left : hostRect.width,
+        height: hasCanvasBounds ? bottom - top : hostRect.height,
+        scrollLeft: commentComposerHost.scrollLeft + (hasCanvasBounds ? left - hostRect.left : 0),
+        scrollTop: commentComposerHost.scrollTop + (hasCanvasBounds ? top - hostRect.top : 0),
       },
       offset: {
         x: canvasRect.left - hostRect.left + commentComposerHost.scrollLeft + commentOverlayOffset.x,
@@ -16798,7 +16875,7 @@ async function openReviewListModal() {
     />
   ) : null;
   const commentOverlayFrame = inTabPresent ? presentIframeRef.current
-    : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+    : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
   const overlayPinBridge = commentPinBridge?.frame === commentOverlayFrame && !effectiveDeck ? commentPinBridge : null;
   const commentPreviewOverlays = boardMode ? (
     <CommentPreviewOverlays
@@ -16806,7 +16883,7 @@ async function openReviewListModal() {
         (comment.status === 'open' || comment.id === activePreviewCommentId)
         && !hiddenCommentIds?.has(comment.id)
         && (!comment.position.pageId || comment.position.pageId === activeCommentPageId)
-        && (!comment.elementId.startsWith('dom:') || ((overlayPinBridge || effectiveDeck)
+        && (!(comment.position.collectionAnchor || comment.elementId.startsWith('dom:')) || ((overlayPinBridge || effectiveDeck)
           && verifiedCommentTargets.has(comment.id)))
         && (hiddenCommentIds !== null || (!comment.position.interactionSteps?.length && !urlLoadDecision.commentPages)),
       ) : []}

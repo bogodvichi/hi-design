@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const blobStore = require('../../utils/blob-store.js');
 const { readPreviewData } = require('./share_link');
 const { ReviewOaError, verifyReviewPassword } = require('../../utils/share-review-oa');
-const { normalizePreviewCommentPageAnchor, normalizePreviewCommentInteractionSteps, normalizePreviewCommentContentPoint } =
+const { mergeSavedCommentRecovery, normalizePreviewCommentPageAnchor, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentContentPoint, normalizePreviewCommentCollectionAnchor } =
   require('../../../../packages/contracts/src/api/comments.ts');
 
 const VALID_ROLES = new Set(['owner', 'admin', 'member', 'guest']);
@@ -203,7 +203,7 @@ class CommentController extends Controller {
         comments: comments.map(comment => ({
           id: comment.id, memberId: comment.memberId, displayName: comment.displayName,
           avatarUrl: comment.avatarUrl, note: comment.note, text: comment.text,
-          filePath: comment.filePath, position: comment.position, selector: comment.selector,
+          filePath: comment.filePath, position: mergeSavedCommentRecovery(comment.position, comment.lastGoodPosition), selector: comment.selector,
           elementId: comment.elementId, label: comment.label, htmlHint: comment.htmlHint, slideIndex: comment.slideIndex,
           ...(publishedImages.size && Array.isArray(comment.attachments) ? {
             previewAttachments: comment.attachments.flatMap(attachment => {
@@ -326,11 +326,16 @@ class CommentController extends Controller {
         && [anchor.width, anchor.height, anchor.mx, anchor.my].every(value =>
           Number.isFinite(value) && value >= 0 && value <= 10000000);
       const pageAnchor = parent ? {} : normalizePreviewCommentPageAnchor(anchor);
-      const interactionSteps = !parent && (anchored || contentPoint) && normalizePreviewCommentInteractionSteps(anchor.interactionSteps);
+      const interactionSteps = !parent && (anchored || contentPoint || pageAnchor.pagePoint)
+        && normalizePreviewCommentInteractionSteps(anchor.interactionSteps);
+      const collectionAnchor = !parent && anchored && normalizePreviewCommentCollectionAnchor(anchor.collectionAnchor);
+      const noticePresentation = !parent && anchored && normalizePreviewCommentNoticePresentation(anchor.noticePresentation);
       const positionMetadata = {
         ...pageAnchor,
         ...(contentPoint ? { contentPoint } : {}),
         ...(interactionSteps ? { interactionSteps } : {}),
+        ...(collectionAnchor ? { collectionAnchor } : {}),
+        ...(noticePresentation ? { noticePresentation } : {}),
       };
       ctx.request.body = { comment: {
         id: commentId, filePath: targetPath, note: text,

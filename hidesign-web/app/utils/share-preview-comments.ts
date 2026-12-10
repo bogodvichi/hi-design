@@ -5,6 +5,7 @@ import {
 import { buildNativeScrollbarsScript } from '../../../packages/components/src/overlay-scrollbars-runtime.ts';
 import { PREVIEW_OVERLAY_BUTTON_CSS } from '../../../packages/components/src/preview-overlay-css.ts';
 import { PREVIEW_COMMENT_PAGE_ID_PATTERN } from '../../../packages/contracts/src/api/comments.ts';
+import { buildPreviewSandboxShim } from '../../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
 import { buildPreviewSelectionBridge, DEFAULT_COMMENT_ALT_HINT } from '../../../packages/preview-comments/src/selection.ts';
 export { COMMENT_ELEMENT_ANNOTATOR, COMMENT_POINTER_FACTORY } from '../../../packages/preview-comments/src/selection.ts';
 
@@ -56,11 +57,12 @@ export function makeShareCommentDocument() {
       hoursAgo: '{n} 小时前',
       daysAgo: '{n} 天前',
       anchorUnavailable: '无法在预览中定位这条评论',
+      historicalNotice: '评论时的提示',
     },
   }, {
     overlayButtonCss: PREVIEW_OVERLAY_BUTTON_CSS,
     icons: PREVIEW_COMMENT_ICONS,
     scrollbarsScript: buildNativeScrollbarsScript(),
   });
-  return { token, html, selectionBridge: buildShareCommentSelection() };
+  return { token, html, selectionBridge: buildShareCommentSelection(), sandboxShim: buildPreviewSandboxShim() };
 }

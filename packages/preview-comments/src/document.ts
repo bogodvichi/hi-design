@@ -2,6 +2,7 @@ export interface NewTabCommentLabels {
   comments: string;
   openComments: string;
   anchorUnavailable?: string;
+  historicalNotice?: string;
   altHint?: string;
   closeComments: string;
   comment: string;
@@ -633,6 +634,7 @@ export function buildPreviewCommentDocument(
       padding:0;
       border:3px solid #fff;
       border-radius:50%;
+      background:transparent;
       color:#fff;
       font-size:13px;
       font-weight:650;
@@ -729,8 +731,6 @@ export function buildPreviewCommentDocument(
     ${COMMENT_APPEARANCE_CSS}
     ${assets.overlayButtonCss}
     ${options.parentToolbar ? "" : assets.headerStyles ?? ""}
-    .share-picker { position:absolute; inset:0; z-index:13; cursor:crosshair; }
-    .share-picker[hidden] { display:none; }
     .share-draft-pin {
       position:absolute; width:32px; height:32px; border:3px solid #fff;
       border-radius:50% 50% 50% 10px; background:var(--comment-accent);
@@ -753,7 +753,6 @@ export function buildPreviewCommentDocument(
   <main class="app" id="app" data-comments-open="false">
     <section class="stage" id="stage" aria-label="${safeTitle}">
       <iframe id="preview" title="${safeTitle}" sandbox="${sandbox}" srcdoc="${escapeHtmlAttribute(doc)}"></iframe>
-      <div class="share-picker" id="share-picker" hidden></div>
       <div class="hover-box" id="hover-box"><div class="hover-label" id="hover-label"></div></div>
       <div class="pins" id="pins" hidden></div>
       ${header ? "" : `<div class="toolbar" data-preview-overlay-toolbar="">${commentsToggle.replace('<button ', '<button data-preview-overlay-button="" ')}</div>`}
@@ -808,7 +807,6 @@ export function buildPreviewCommentDocument(
     var app = document.getElementById("app");
     var stage = document.getElementById("stage");
     var frame = document.getElementById("preview");
-    var sharePicker = document.getElementById("share-picker");
     var pinsEl = document.getElementById("pins");
     var hoverBox = document.getElementById("hover-box");
     var hoverLabel = document.getElementById("hover-label");
@@ -864,7 +862,6 @@ export function buildPreviewCommentDocument(
     var focusedPinPoint = null;
     var shareAnchorBridge = false;
     var shareAnchorScroll = { x:0, y:0 };
-    var shareOverlayPicking = false;
     var fileDrafts = new Map();
     var newDraft = "";
     var drafts = Object.create(null);
@@ -920,8 +917,48 @@ export function buildPreviewCommentDocument(
         }
         position.contentPoint = contentPoint;
       }
-      if (Array.isArray(value.interactionSteps) && value.interactionSteps.length <= 8) {
+      if (Array.isArray(value.interactionSteps) && value.interactionSteps.length) {
         position.interactionSteps = value.interactionSteps;
+      }
+      var notice = value.noticePresentation;
+      if (cleanString(notice?.markup, 12000) && (notice.top === undefined || (finite(notice.top) && Math.abs(notice.top) <= 10000))) {
+        position.noticePresentation = { markup:notice.markup, top:notice.top,
+          anchorPath:cleanString(notice.anchorPath, 1024) || undefined };
+      }
+      var collection = value.collectionAnchor;
+      if (collection && cleanString(collection.selector, 1024)
+        && /^[a-f0-9]{16}$/.test(collection.scopeKey) && /^[a-f0-9]{16}$/.test(collection.itemKey)
+        && typeof collection.itemPath === "string" && collection.itemPath.length <= 1024) {
+        var anchor = { selector:collection.selector, scopeKey:collection.scopeKey,
+          itemKey:collection.itemKey, itemPath:collection.itemPath };
+        if (/^[a-f0-9]{16}$/.test(collection.columnKey)) anchor.columnKey = collection.columnKey;
+        if (collection.ambiguous === true) anchor.ambiguous = true;
+        var pager = collection.pager;
+        if (cleanString(pager?.selector, 1024) && Number.isSafeInteger(pager.page) && pager.page > 0) {
+          anchor.pager = { selector:pager.selector, page:pager.page };
+        }
+        var scroll = collection.scroll;
+        if (cleanString(scroll?.selector, 1024) && safePoint({ x:scroll.top, y:scroll.left })) {
+          anchor.scroll = { selector:scroll.selector, top:scroll.top, left:scroll.left };
+        }
+        var applied = collection.appliedFilters;
+        if (cleanString(applied?.action?.selector, 1024) && /^[a-f0-9]{16}$/.test(applied.action.key)
+          && Array.isArray(applied.choices) && applied.choices.length > 0 && applied.choices.length <= 4
+          && applied.choices.every(function(choice){
+            return cleanString(choice?.selector, 1024) && /^[a-f0-9]{16}$/.test(choice.key)
+              && /^[a-f0-9]{16}$/.test(choice.valueKey) && /^[a-f0-9]{16}$/.test(choice.optionKey)
+              && /^[0-9a-z]{1,7}$/.test(choice.popupKey)
+              && (choice.triggerAction === "focus" || choice.triggerAction === "click");
+          })) {
+          anchor.appliedFilters = {
+            action:{ selector:applied.action.selector, key:applied.action.key },
+            choices:applied.choices.map(function(choice){
+              return { selector:choice.selector, key:choice.key, valueKey:choice.valueKey,
+                optionKey:choice.optionKey, popupKey:choice.popupKey, triggerAction:choice.triggerAction };
+            })
+          };
+        }
+        position.collectionAnchor = anchor;
       }
       if (typeof value.pageId === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value.pageId)) {
         position.pageId = value.pageId;
@@ -1016,6 +1053,7 @@ export function buildPreviewCommentDocument(
         pinAvatarDataUrl:!CONFIG.sharePreview && typeof value.pinAvatarDataUrl === "string"
           ? (/^data:image\\/png;base64,[A-Za-z0-9+/=]+$/.test(cleanString(value.pinAvatarDataUrl, 45000)) ? value.pinAvatarDataUrl : "")
           : undefined,
+        pinAvatarPending:!CONFIG.sharePreview && value.pinAvatarPending === true,
         authorAvatarColor:cleanString(value.authorAvatarColor, 128) || undefined,
         previewAttachments:CONFIG.sharePreview && Array.isArray(value.previewAttachments)
           ? value.previewAttachments.filter(function(attachment) {
@@ -1158,6 +1196,7 @@ export function buildPreviewCommentDocument(
     function sendCommentFocus(comment) {
       sendFrame("od:comment-focus", {
         requestId:focusRequest, commentId:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint, text:comment.text,
+        historicalNoticeLabel:CONFIG.labels.historicalNotice,
         position:comment.position, anchorOffset:{ x:comment.position.mx || 0, y:comment.position.my || 0 },
         elementPoint:legacyCommentElementPoint(comment),
         pageId:comment.position.pageId, pagePoint:comment.position.pagePoint,
@@ -1206,7 +1245,6 @@ export function buildPreviewCommentDocument(
       toggle.setAttribute("aria-pressed", open ? "true" : "false");
       toggle.setAttribute("aria-expanded", open ? "true" : "false");
       panel.hidden = !open;
-      if (CONFIG.sharePreview) sharePicker.hidden = !open || !capabilities.canCreate || !shareOverlayPicking;
       pinsEl.hidden = !open;
       if (!open) {
         if (focusRequest) activeCommentId = null;
@@ -2014,6 +2052,7 @@ export function buildPreviewCommentDocument(
           x:position.x + (position.mx || 0), y:position.y + (position.my || 0),
           label:label, title:(comment.taskPinNumber ? "#" + comment.taskPinNumber + " · " : "") + label,
           status:comment.status, initial:commentAuthorInitial(author), color:avatarColor(author), avatar:avatar,
+          avatarPending:comment.pinAvatarPending,
           expanded:activeCommentId === comment.id && !focusRequest, hovered:hoveredCommentId === comment.id
         };
       }) : [];
@@ -2491,7 +2530,6 @@ export function buildPreviewCommentDocument(
         }
         var anchorBridgeChanged = shareAnchorBridge !== (data.anchorBridge === true);
         shareAnchorBridge = data.anchorBridge === true;
-        shareOverlayPicking = data.overlayPicking === true;
         shareMultipleFiles = data.multipleFiles === true;
         if (!shareMultipleFiles) onlyCurrentPage = true;
         var memberId = data.memberId || null;
@@ -2514,10 +2552,6 @@ export function buildPreviewCommentDocument(
       }
       if (CONFIG.sharePreview && data.type === "share-anchor-focus-cancel") {
         if (shareAnchorBridge) frame.contentWindow?.postMessage({ type:"od:comment-focus-cancel", requestId:data.requestId }, "*");
-        return;
-      }
-      if (CONFIG.sharePreview && data.type === "share-overview-command") {
-        frame.contentWindow?.postMessage(data.command, "*");
         return;
       }
       if (CONFIG.sharePreview && data.type === "share-positions") {
@@ -2578,7 +2612,6 @@ export function buildPreviewCommentDocument(
             canSend:!CONFIG.sharePreview && !!data.capabilities.canSend
           };
         }
-        if (CONFIG.sharePreview) sharePicker.hidden = !commentMode || !capabilities.canCreate || !shareOverlayPicking;
         if (activeCommentId && !findComment(activeCommentId)) activeCommentId = null;
         watchCommentAnchors();
         render();
@@ -2702,19 +2735,6 @@ export function buildPreviewCommentDocument(
     window.addEventListener("message", handleFrameMessage);
     if (CONFIG.sharePreview) {
       window.addEventListener("message", handleChannelMessage);
-      window.addEventListener("message", function(event) {
-        if (event.source !== frame.contentWindow || event.origin !== "null"
-          || event.data?.type !== "overview-review-scroll") return;
-        postHost("share-overview-scroll", { x:event.data.x, y:event.data.y, anchorBridge:event.data.anchorBridge === true });
-      });
-      sharePicker.addEventListener("click", function(event) {
-        postHost("share-pick", { x:event.offsetX, y:event.offsetY });
-      });
-      sharePicker.addEventListener("wheel", function(event) {
-        if (!shareOverlayPicking || event.ctrlKey) return;
-        var unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? frame.clientHeight : 1;
-        postHost("share-overview-wheel", { x:event.deltaX * unit, y:event.deltaY * unit });
-      }, { passive:true });
     }
     if (CONFIG.parentToolbar && !CONFIG.sharePreview) {
       window.addEventListener("message", function(event) {
