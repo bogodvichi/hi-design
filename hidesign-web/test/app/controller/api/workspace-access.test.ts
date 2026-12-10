@@ -257,6 +257,7 @@ for (const automatic of [false, true]) {
       body: {} as Record<string, string>,
     };
     controller.ctx = ctx;
+    if (automatic) controller.reviewAccount(link, 'previous-desktop-user', { automatic: true });
     ctx.request.body = { action: 'desktopStart', automatic };
     await controller.review();
     const challengeCookie = automatic ? 'hdw_review_challenge_' + ctx.body.challenge : 'hdw_review_challenge';
@@ -278,11 +279,11 @@ for (const automatic of [false, true]) {
     await controller.review();
     assert.equal(controller.reviewAccount(link, undefined, { automatic }), 'alice');
     assert.equal(cookies.has(challengeCookie), false);
-    await assert.rejects(controller.review(), automatic ? /409/ : /401/);
+    await assert.rejects(controller.review(), /401/);
   });
 }
 
-test('share logout and guest selection take priority over a late desktop session', async () => {
+test('share logout blocks a late desktop session until the link opens again', async () => {
   const controller = reviewController(async () => true);
   const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
   const cookies = new Map<string, string>();
@@ -291,11 +292,12 @@ test('share logout and guest selection take priority over a late desktop session
   const desktopActor = { id: 'desktop', username: 'desktop-user', displayName: 'Desktop user' };
   const accounts = new Map([[account.username, account], [desktopActor.username, desktopActor]]);
   let preferenceCookie = '';
+  let requestHeaders: Record<string, string> = { origin: 'https://share.test' };
   const ctx = {
     method: 'GET', params: {}, ip: '127.0.0.1', request: { body: {} as Record<string, string> },
     state: { reviewLink: link, reviewActor: browserActor,
       findReviewActor: async (username: string) => accounts.get(username) },
-    get: () => 'https://share.test',
+    get: (name: string) => requestHeaders[name] ?? '',
     cookies: { get: (name: string) => cookies.get(name) },
     append: (_name: string, value: string) => {
       const [name, data] = value.split(';')[0].split('=');
@@ -309,19 +311,22 @@ test('share logout and guest selection take priority over a late desktop session
   controller.ctx = ctx;
   controller.pullComments = async () => { ctx.body = { comments: [] }; };
   const existingGuest = controller.reviewGuest(link, 'Guest');
-  async function read() {
+  async function read(opening = false, fetchSite = 'same-origin') {
     ctx.method = 'GET';
+    requestHeaders = { 'x-hdw-share-open': opening ? '1' : '', 'sec-fetch-site': fetchSite };
     await controller.review();
     return ctx.body.actor;
   }
   async function write(body: Record<string, string>) {
     ctx.method = 'POST';
+    requestHeaders = { origin: 'https://share.test' };
     ctx.request.body = body;
     await controller.review();
   }
   assert.equal((await read()).id, browserActor.id);
   controller.reviewAccount(link, desktopActor.username, { automatic: true });
   assert.equal((await read()).id, desktopActor.id);
+  assert.equal(ctx.body.autoDesktopLoginAvailable, true);
   await write({ action: 'logout' });
   assert.match(preferenceCookie, /^hdw_review_preference=signed-out; Max-Age=2592000;/);
   controller.reviewAccount(link, desktopActor.username, { automatic: true });
@@ -330,7 +335,8 @@ test('share logout and guest selection take priority over a late desktop session
   assert.equal(ctx.body.autoDesktopLoginAvailable, false);
   await write({ action: 'guest', nickname: 'Guest' });
   assert.match(preferenceCookie, /^hdw_review_preference=guest; Max-Age=2592000;/);
-  assert.equal((await read()).id, existingGuest.id);
+  assert.equal((await read(true)).id, existingGuest.id);
+  assert.equal(cookies.get('hdw_review_preference'), 'guest');
   await write({ action: 'guest', nickname: 'Renamed guest' });
   assert.equal((await read()).id, existingGuest.id);
   assert.equal(ctx.body.actor.displayName, 'Renamed guest');
@@ -341,6 +347,15 @@ test('share logout and guest selection take priority over a late desktop session
   await write({ action: 'logout' });
   assert.equal(cookies.has('hdw_review_account'), false);
   assert.equal(await read(), null);
+  assert.equal(await read(true, 'cross-site'), null);
+  assert.equal(cookies.get('hdw_review_preference'), 'signed-out');
+  delete (ctx.state as { reviewActor?: typeof browserActor }).reviewActor;
+  await read(true);
+  assert.match(preferenceCookie, /^hdw_review_preference=; Max-Age=0;/);
+  assert.equal(cookies.has('hdw_review_preference'), false);
+  assert.equal(ctx.body.autoDesktopLoginAvailable, true);
+  assert.equal(ctx.body.guestDisplayName, 'Renamed guest');
+  assert.ok(cookies.has('hdw_review'));
 });
 
 test('signing in preserves same-browser guest edit rights and the original author', async () => {

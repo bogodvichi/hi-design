@@ -377,10 +377,13 @@ for (const overview of [false, true]) {
     let guest = { id: 'guest', displayName: '体验访客', isGuest: true };
     let lastGuestName: string | null = null;
     const renamedGuest = '修改后的游客';
-    let actor: typeof member | null = null;
+    let actor: typeof member | null = overview ? { id: 'previous-reviewer', displayName: 'Previous account', isGuest: false } : null;
     let autoDesktopAvailable = true;
+    let signedOut = false;
     let reviewReadOnly = false;
     let manualDesktopRequested = false;
+    let releaseArtifact = () => {};
+    const artifactReady = new Promise<void>(resolve => { releaseArtifact = resolve; });
     const comments = [{
       id: 'thread', filePath: 'index.html', selector: '#target', elementId: 'target',
       position: { x: 70, y: 720, width: 100, height: 45, mx: 12, my: 12, pageId: 'detail' },
@@ -476,6 +479,7 @@ for (const overview of [false, true]) {
           } else if (operation.action === 'logout') {
             expect(actor).toBe(member);
             actor = null;
+            signedOut = true;
             autoDesktopAvailable = false;
             await route.fulfill({ json: { ok: true } });
           } else if (operation.action === 'desktopStart') {
@@ -483,7 +487,7 @@ for (const overview of [false, true]) {
             await route.fulfill({ json: { challenge: manualDesktopRequested ? 'manual-challenge' : 'fixture-challenge' } });
           } else if (operation.action === 'desktopFinish') {
             expect(operation.ticket).toBe(operation.automatic ? 'automatic-ticket' : overview ? 'fixture-ticket' : 'manual-ticket');
-            autoDesktopAvailable = false;
+            if (!operation.automatic) autoDesktopAvailable = false;
             actor = member;
             await route.fulfill({ json: { ok: true } });
           } else if (operation.action === 'resolve') {
@@ -498,6 +502,10 @@ for (const overview of [false, true]) {
             await route.fulfill({ json: { id: 'reply', seq: 2 } });
           }
         } else {
+          if (signedOut && request.headers()['x-hdw-share-open'] === '1') {
+            signedOut = false;
+            autoDesktopAvailable = true;
+          }
           await route.fulfill({ json: {
             comments: comments.map(comment => ({ ...comment, canChangeStatus: actor === member && !comment.parentId })),
             actor, guestDisplayName: lastGuestName, reviewReadOnly, guestAvailable: !reviewReadOnly, accountLoginAvailable: !reviewReadOnly,
@@ -507,6 +515,7 @@ for (const overview of [false, true]) {
         return;
       }
       const shell = request.url().startsWith(share);
+      if (overview && request.url() === 'http://localhost/asset') await artifactReady;
       await route.fulfill({
         contentType: 'text/html',
         headers: overview ? { 'content-security-policy': shell ? OVERVIEW_SHARE_PAGE_CSP : overviewShareArtifactPolicy(true) } : {},
@@ -514,7 +523,18 @@ for (const overview of [false, true]) {
       });
     });
     await page.setViewportSize({ width: 1024, height: 740 });
-    await page.goto(share);
+    if (overview) {
+      const now = Date.now();
+      await page.clock.install({ time: now });
+      await page.clock.pauseAt(now + 60_000);
+    }
+    try {
+      await page.goto(share, { waitUntil: 'domcontentloaded' });
+      if (overview) await expect(page.getByRole('button', { name: member.displayName, exact: true })).toBeVisible();
+    } finally {
+      releaseArtifact();
+      if (overview) await page.clock.resume();
+    }
     const surface = page.frameLocator('iframe[title="分享预览"]');
     const panel = surface.locator('[data-comment-panel]');
     const popover = surface.locator('#comment-popover');
@@ -743,6 +763,11 @@ for (const overview of [false, true]) {
     await expect(signIn).toBeEnabled();
     if (!overview) lastGuestName = null;
     await page.reload();
+    if (overview) {
+      await expect(memberAccount).toBeVisible();
+      await memberAccount.click();
+      await actions.getByRole('menuitem', { name: '退出登录' }).click();
+    }
     await openComments.click();
     await expect(signIn).toBeEnabled();
     if (overview) {

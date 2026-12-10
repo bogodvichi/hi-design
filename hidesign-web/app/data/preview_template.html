@@ -524,6 +524,8 @@
       var reviewUpgrading = false;
       var reviewIdentityFocus = null;
       var automaticReviewEndpoint = null;
+      var automaticReviewComplete = false;
+      var isFirstReviewRequest = true;
       var reviewRequest = 0;
       var currentOverviewFile = null;
       var sharedFrame = null;
@@ -950,6 +952,7 @@
           postSharedCommentState(true);
           postSharedPositions();
         }
+        if (LIVE_REVIEW) void syncReview();
         var observedDocument = null;
         if (sharedPreview && (!OVERVIEW || file.interactive) && SHARED_COMMENTS.selectionBridge) {
           try {
@@ -1107,7 +1110,6 @@
           iframe.srcdoc = file.content || file.path || '';
         }
         if (!sharedPreview) iframeContainer.appendChild(iframe);
-        if (LIVE_REVIEW) void syncReview();
       }
 
       function showLoading() {
@@ -1203,7 +1205,9 @@
         var endpoint = reviewEndpoint(true);
         if (!endpoint) return;
         var request = ++reviewRequest;
-        var response = await fetch(endpoint, { cache: 'no-store' });
+        var headers = isFirstReviewRequest ? { 'X-HDW-Share-Open': '1' } : undefined;
+        isFirstReviewRequest = false;
+        var response = await fetch(endpoint, { cache: 'no-store', headers: headers });
         if (!response.ok) throw new Error('无法同步评论');
         var data = await response.json();
         if (request !== reviewRequest || reviewEndpoint(true) !== endpoint) return;
@@ -1281,14 +1285,17 @@
       }
 
       async function useCurrentDesktopAccount(endpoint) {
-        if (reviewPending || reviewIdentity.open || automaticReviewEndpoint === endpoint) return;
+        if (reviewPending || reviewIdentity.open || automaticReviewComplete || automaticReviewEndpoint === endpoint) return;
         automaticReviewEndpoint = endpoint;
         try {
           var signedIn = await exchangeDesktopReview(endpoint, true, function() {
             return reviewEndpoint(true) === endpoint && !reviewIdentity.open && !reviewPending
               && sharedReviewSettings?.autoDesktopLoginAvailable;
           });
-          if (signedIn) await refreshReview();
+          if (signedIn) {
+            automaticReviewComplete = true;
+            await refreshReview();
+          }
         } catch (_) {
           // Visitors can still review the share when automatic login is unavailable.
         }
@@ -1452,6 +1459,7 @@
           if (!response.ok) throw new Error('评论操作未完成');
           if (!identityAction) setReviewDraft(null);
           if (body.action === 'logout') {
+            automaticReviewComplete = true;
             reviewActor = null;
             updatePreviewAccount();
             postSharedCommentState();
