@@ -154,6 +154,13 @@
       background: transparent;
       color: var(--text-muted);
     }
+    @media (max-height: 600px) {
+      #reviewIdentity { padding-block: 24px 16px; }
+      #reviewIdentity:not([data-client-only]) { min-height: 0; }
+      .review-identity-brand { min-height: 0; margin-bottom: 16px; }
+      .review-identity-brand .od-login-brand-mark { width: 44px; height: 44px; }
+      #reviewGuestOption, #reviewDesktop { margin-top: 16px; }
+    }
     .preview-header .fab-btn[aria-expanded="true"] .nav-open,
     .preview-header .fab-btn[aria-expanded="false"] .nav-close,
     html:fullscreen .fullscreen-enter,

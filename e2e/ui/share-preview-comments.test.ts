@@ -699,6 +699,9 @@ for (const overview of [false, true]) {
       await guestAccount.click();
       await switchToAccount.click();
       await expect(page.getByRole('dialog', { name: 'HiDesign 登录' })).toBeVisible();
+      await page.setViewportSize({ width: 500, height: 460 });
+      const loginContent = identity.locator('.review-identity-scroll');
+      await expect.poll(() => loginContent.evaluate(element => element.scrollHeight - element.clientHeight)).toBe(0);
       await page.setViewportSize({ width: 500, height: 365 });
       const guestOption = identity.getByRole('button', { name: '通过游客登录' });
       await expect(guestOption).toBeInViewport({ ratio: 1 });
