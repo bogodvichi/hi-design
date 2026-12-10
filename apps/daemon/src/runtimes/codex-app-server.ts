@@ -17,6 +17,7 @@ type SpawnLike = typeof spawn;
 
 const RUN_SCOPED_ENV_KEYS = new Set([
   'OD_TOOL_TOKEN',
+  'DSH_OD_TOOL_TOKEN',
   'OD_PROJECT_ID',
   'OD_PROJECT_DIR',
   'OD_PROCESS_DIR',
@@ -32,7 +33,8 @@ function sanitizeManagerEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    if (RUN_SCOPED_ENV_KEYS.has(key) || key.startsWith('OD_MCP_BRIDGE_')) continue;
+    const normalized = key.toUpperCase();
+    if (RUN_SCOPED_ENV_KEYS.has(normalized) || normalized.startsWith('OD_MCP_BRIDGE_')) continue;
     out[key] = value;
   }
   return out;

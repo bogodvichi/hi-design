@@ -5,8 +5,28 @@ import { PassThrough } from 'node:stream';
 import { describe, test } from 'vitest';
 import { identityFrame, modelsFrame, parseHostCommand } from '../src/protocol.js';
 import { internals } from '../src/index.js';
+import { registerRunToolToken } from '../src/shell-tool-token.js';
 
 describe('@open-design/dsh-runtime protocol', () => {
+  test('contributes only the current agent’s Run token to its tool environment', () => {
+    const currentAgent = {};
+    let agent: object | undefined;
+    let resolve: (execution: { agent?: unknown }) => Record<string, string> = () => ({});
+    let disposed = false;
+    const shellEnv = { register(contribution: { resolve: typeof resolve }) {
+      resolve = contribution.resolve;
+      return () => { disposed = true; };
+    } };
+    const unregister = registerRunToolToken(shellEnv, 'fixture-run-token', () => agent);
+    assert.deepEqual(resolve({ agent: currentAgent }), {});
+    agent = currentAgent;
+    assert.deepEqual(resolve({ agent: currentAgent }), { DSH_OD_TOOL_TOKEN: 'fixture-run-token' });
+    assert.deepEqual(resolve({ agent: {} }), {});
+    assert.deepEqual(resolve({}), {});
+    unregister();
+    assert.equal(disposed, true);
+  });
+
   test('declares a dsh profile bundle patch', () => {
     const manifest = JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as {
       dsh?: { bundle?: { patch?: string } };
@@ -28,6 +48,7 @@ describe('@open-design/dsh-runtime protocol', () => {
         structured_events: true,
         model_profiles: true,
         assistant_stream: true,
+        shell_tool_token: true,
       },
     });
   });
@@ -192,7 +213,7 @@ describe('@open-design/dsh-runtime protocol', () => {
     const chunks: string[] = [];
     const exitCodes: number[] = [];
     const serving = internals.serve(
-      ctx as never,
+      { ...ctx, get: () => undefined } as never,
       { write: (chunk: string) => chunks.push(chunk) },
       (code) => exitCodes.push(code),
       input,

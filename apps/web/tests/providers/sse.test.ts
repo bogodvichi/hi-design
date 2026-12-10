@@ -76,21 +76,24 @@ describe('streamViaDaemon', () => {
     expect(body.skillIds).toEqual(['frontend-design', 'imagegen']);
   });
 
-  it('keeps the bound ID on the wire and marks only eligible project defaults', async () => {
+  it('marks project defaults on the wire and preserves inline Skill delivery when needed', async () => {
     const history = [{ id: 'a', role: 'assistant' as const, agentId: 'codex', agentName: 'Codex', content: '' }];
     const options = { skillId: 'bound', mode: 'chat' as const, history, isRetry: false, agentId: 'codex', agentName: 'Codex' };
     const inherited = projectSkillForTurn(options);
     expect(inherited).toEqual({ skillId: 'bound', skillIdSource: 'project' });
     for (const overrides of [{ isRetry: true }, { mode: 'design' as const }, { agentId: 'another' }, { agentName: 'New model' }]) {
-      expect(projectSkillForTurn({ ...options, ...overrides })).toEqual({ skillId: 'bound' });
+      expect(projectSkillForTurn({ ...options, ...overrides })).toEqual({ skillId: 'bound', skillIdSource: 'project-inline' });
     }
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input) === '/api/runs'
       ? jsonResponse({ runId: 'bound-run' }) : sseResponse('event: end\ndata: {"code":0,"status":"succeeded"}\n\n'));
     vi.stubGlobal('fetch', fetchMock);
-    await streamViaDaemon({ ...inherited, agentId: 'codex', history: [{ id: 'u', role: 'user', content: 'Explain' }],
-      skillIds: ['mentioned'], signal: new AbortController().signal, handlers: createDaemonHandlers() });
-    const [, init] = fetchMock.mock.calls[0] as unknown as [RequestInfo | URL, RequestInit];
-    expect(JSON.parse(String(init.body))).toMatchObject({ skillId: 'bound', skillIdSource: 'project', skillIds: ['mentioned'] });
+    for (const selection of [inherited, projectSkillForTurn({ ...options, isRetry: true })]) {
+      fetchMock.mockClear();
+      await streamViaDaemon({ ...selection, agentId: 'codex', history: [{ id: 'u', role: 'user', content: 'Explain' }],
+        skillIds: ['mentioned'], signal: new AbortController().signal, handlers: createDaemonHandlers() });
+      const [, init] = fetchMock.mock.calls[0] as unknown as [RequestInfo | URL, RequestInit];
+      expect(JSON.parse(String(init.body))).toMatchObject({ ...selection, skillIds: ['mentioned'] });
+    }
   });
 
   it('keeps the visible user prompt separate from model-only attachment context', async () => {

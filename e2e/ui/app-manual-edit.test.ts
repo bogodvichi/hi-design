@@ -1069,6 +1069,37 @@ test.beforeEach(async ({ page }) => {
   }));
 });
 
+test('[P1] artifact comments and original editing select an opaque srcdoc content frame', async ({ page }) => {
+  const taskId = await createEmptyProject(page, 'Nested artifact editing');
+  const file = 'nested-artifact.html';
+  await seedHtmlArtifact(page, taskId, file, `<!doctype html><html><head><title>Attendance</title></head><body>
+    <h1>Navigation</h1><script>
+      const frame = document.createElement('iframe');
+      frame.id = 'attendance_workbench';
+      frame.srcdoc = '<main><h1>Attendance content</h1></main>';
+      document.body.append(frame);
+    </script></body></html>`);
+  await page.goto(`/projects/${taskId}/files/${file}`);
+  const commentButton = page.getByTestId('chrome-comment-panel-toggle');
+  const content = artifactPreviewFrame(page).frameLocator('#attendance_workbench');
+  const heading = content.getByRole('heading', { name: 'Attendance content' });
+  await commentButton.click();
+  await heading.click();
+  const composer = page.getByTestId('comment-popover');
+  await expect(composer).toContainText('h1');
+  await commentButton.click();
+
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await heading.click();
+  await expect(heading).toHaveAttribute('data-od-edit-selected', 'true');
+  const size = inspectorSection(page, 'Parameters').locator('.cc-row').filter({ hasText: 'Font size' }).locator('input');
+  await size.fill('24');
+  await expect(heading).toHaveCSS('font-size', '24px');
+  await expectFileSource(page, taskId, file, ['od-manual-edit-nested-apply', 'iframe#attendance_workbench > body', 'font-size: 24px']);
+  await page.reload();
+  await expect(heading).toHaveCSS('font-size', '24px');
+});
+
 test('[P0] manual edit inspector previews and persists page and selected element styles', async ({ page }, testInfo) => {
   await routeMockAgents(page);
   const projectId = await createEmptyProject(page, 'Manual edit smoke');

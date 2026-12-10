@@ -341,9 +341,71 @@ export function isBrowserPageArchiveManifest(value: unknown): value is BrowserPa
   );
 }
 
+const BROWSER_FRAME_SELECTOR_PREFIX = 'frame-path:';
+
+export function isBrowserFrameSelector(selector: string): boolean {
+  return selector.startsWith(BROWSER_FRAME_SELECTOR_PREFIX);
+}
+
+// Shared by the picker, comment positioning and the live editor in the preview.
+const BROWSER_FRAME_TARGET_HELPERS = `
+  const frameSelectorPrefix = ${JSON.stringify(BROWSER_FRAME_SELECTOR_PREFIX)};
+  function frameDocument(el) {
+    if (el?.localName !== 'iframe' && el?.localName !== 'frame') return null;
+    return el.contentDocument;
+  }
+  function frameRoute(doc) {
+    // Keep route identity without copying query values into stored comments or AI attachments.
+    const url = new URL(doc.URL);
+    let hash = 2166136261;
+    for (const ch of url.pathname + url.search + url.hash) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619);
+    return (hash >>> 0).toString(36);
+  }
+  function resolveBrowserTarget(selector) {
+    try {
+      if (!selector.startsWith(frameSelectorPrefix)) return document.querySelector(selector);
+      const { frames, target } = JSON.parse(selector.slice(frameSelectorPrefix.length));
+      let doc = document;
+      for (const { selector: frameSelector, route } of frames) {
+        doc = frameDocument(doc.querySelector(frameSelector));
+        if (!doc || frameRoute(doc) !== route) return null;
+      }
+      return doc.querySelector(target);
+    } catch (_) {
+      return null;
+    }
+  }
+  function previewRect(doc, { x, y, width, height }, clipToFrames = false) {
+    while (doc !== document) {
+      const frame = doc.defaultView?.frameElement;
+      if (!frame?.isConnected || frameDocument(frame) !== doc) return null;
+      const bounds = frame.getBoundingClientRect();
+      const scaleX = frame.offsetWidth ? bounds.width / frame.offsetWidth : 1;
+      const scaleY = frame.offsetHeight ? bounds.height / frame.offsetHeight : 1;
+      const left = bounds.left + frame.clientLeft * scaleX;
+      const top = bounds.top + frame.clientTop * scaleY;
+      x = left + x * scaleX;
+      y = top + y * scaleY;
+      width *= scaleX;
+      height *= scaleY;
+      if (clipToFrames) {
+        const right = Math.min(x + width, left + frame.clientWidth * scaleX);
+        const bottom = Math.min(y + height, top + frame.clientHeight * scaleY);
+        x = Math.max(x, left);
+        y = Math.max(y, top);
+        width = Math.max(0, right - x);
+        height = Math.max(0, bottom - y);
+      }
+      doc = frame.ownerDocument;
+    }
+    return { x, y, width, height };
+  }
+`;
+
 export function browserElementPickerScript(filePath: string, expectedPageUrl?: string): string {
   return `
 (() => new Promise((resolve) => {
+  ${BROWSER_FRAME_TARGET_HELPERS}
   const expectedPageUrl = ${JSON.stringify(expectedPageUrl ?? null)};
   if (expectedPageUrl && location.href !== expectedPageUrl) return resolve(null);
   const previousCancel = window.__openDesignBrowserPickerCancel;
@@ -351,17 +413,24 @@ export function browserElementPickerScript(filePath: string, expectedPageUrl?: s
     try { previousCancel(); } catch (_) {}
   }
   const filePath = ${JSON.stringify(filePath)};
-  const style = document.createElement('style');
-  style.setAttribute('data-open-design-browser-picker', 'true');
-  style.textContent = [
-    '* { cursor: crosshair !important; }',
-    '.__open_design_browser_pick_hover__ { outline: 2px solid #1677ff !important; outline-offset: 2px !important; }',
-    '.__open_design_browser_pick_hover__::selection { background: rgba(22, 119, 255, 0.22) !important; }'
-  ].join('\\n');
-  document.head.appendChild(style);
+  const outline = document.createElement('div');
+  outline.setAttribute('data-open-design-browser-picker-outline', '');
+  outline.setAttribute('aria-hidden', 'true');
+  outline.style.cssText = 'all:initial!important;position:fixed!important;inset:auto!important;margin:0!important;'
+    + 'padding:0!important;box-sizing:border-box!important;border:2px solid #1677ff!important;'
+    + 'pointer-events:none!important;z-index:2147483647!important;visibility:hidden!important;';
+  document.documentElement.appendChild(outline);
+  if (typeof outline.showPopover === 'function') {
+    outline.setAttribute('popover', 'manual');
+    outline.showPopover();
+  }
 
   let hovered = null;
+  let hoveredLayer = null;
   let finished = false;
+  const watched = new Map();
+  const listeners = new AbortController();
+  const capture = { capture: true, signal: listeners.signal };
 
   function escIdent(value) {
     if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(String(value));
@@ -375,19 +444,19 @@ export function browserElementPickerScript(filePath: string, expectedPageUrl?: s
     if (!rect || rect.width <= 0 || rect.height <= 0) return null;
     return rect;
   }
-  function elementFor(node) {
+  function elementFor(node, doc) {
     let el = node && node.nodeType === 1 ? node : null;
-    while (el && el !== document.documentElement) {
+    while (el && el !== doc.documentElement) {
       const tag = el.tagName ? el.tagName.toLowerCase() : '';
       if (!/^(script|style|template|meta|link|title|noscript)$/i.test(tag) && visibleRect(el)) return el;
       el = el.parentElement;
     }
-    return visibleRect(document.body) ? document.body : document.documentElement;
+    return doc.body && visibleRect(doc.body) ? doc.body : doc.documentElement;
   }
   function domSelectorFor(el) {
     const parts = [];
     let node = el;
-    while (node && node.nodeType === 1 && node !== document.documentElement) {
+    while (node && node.nodeType === 1 && node !== el.ownerDocument.documentElement) {
       const tag = node.tagName.toLowerCase();
       if (node.id) {
         parts.unshift(tag + '#' + escIdent(node.id));
@@ -412,8 +481,22 @@ export function browserElementPickerScript(filePath: string, expectedPageUrl?: s
     const selector = domSelectorFor(el);
     return { elementId: 'dom:' + selector, selector };
   }
+  function scopedIdentity(el) {
+    const identity = selectorFor(el);
+    const frames = [];
+    let doc = el.ownerDocument;
+    while (doc !== document) {
+      const frame = doc.defaultView?.frameElement;
+      if (!frame?.isConnected || frameDocument(frame) !== doc) return null;
+      frames.unshift({ selector: domSelectorFor(frame), route: frameRoute(doc) });
+      doc = frame.ownerDocument;
+    }
+    if (!frames.length) return identity;
+    const selector = frameSelectorPrefix + JSON.stringify({ frames, target: identity.selector });
+    return { selector, elementId: 'dom:' + selector };
+  }
   function styleSnapshot(el) {
-    const s = window.getComputedStyle(el);
+    const s = el.ownerDocument.defaultView.getComputedStyle(el);
     return {
       color: s.color,
       backgroundColor: s.backgroundColor,
@@ -430,11 +513,13 @@ export function browserElementPickerScript(filePath: string, expectedPageUrl?: s
     };
   }
   function snapshotFor(el, ev) {
-    const rect = el.getBoundingClientRect();
-    const identity = selectorFor(el);
+    const rect = previewRect(el.ownerDocument, el.getBoundingClientRect());
+    const identity = scopedIdentity(el);
+    if (!rect || !identity) return null;
+    const point = previewRect(el.ownerDocument, { x: ev.clientX, y: ev.clientY, width: 0, height: 0 });
     const tag = el.tagName ? el.tagName.toLowerCase() : 'element';
     const cls = typeof el.className === 'string' && el.className.trim()
-      ? el.className.trim().split(/\\s+/).filter(name => name !== '__open_design_browser_pick_hover__').slice(0, 2).map(name => '.' + name).join('')
+      ? el.className.trim().split(/\\s+/).slice(0, 2).map(name => '.' + name).join('')
       : '';
     let htmlHint = '';
     try {
@@ -457,48 +542,89 @@ export function browserElementPickerScript(filePath: string, expectedPageUrl?: s
         width: Math.round(rect.width),
         height: Math.round(rect.height)
       },
-      hoverPoint: ev ? { x: Math.round(ev.clientX), y: Math.round(ev.clientY) } : undefined,
+      hoverPoint: point ? { x: Math.round(point.x), y: Math.round(point.y) } : undefined,
       htmlHint: htmlHint.slice(0, 220),
       style: styleSnapshot(el),
       selectionKind: 'element'
     };
   }
-  function setHover(el) {
-    if (hovered === el) return;
-    if (hovered) hovered.classList.remove('__open_design_browser_pick_hover__');
-    hovered = el;
-    if (hovered) hovered.classList.add('__open_design_browser_pick_hover__');
+  function positionOutline() {
+    const rect = hovered?.isConnected ? previewRect(hovered.ownerDocument, hovered.getBoundingClientRect(), true) : null;
+    outline.style.setProperty('visibility', rect?.width > 0 && rect.height > 0 ? 'visible' : 'hidden', 'important');
+    if (!rect) return;
+    for (const [name, value] of Object.entries({ left: rect.x, top: rect.y, width: rect.width, height: rect.height })) {
+      outline.style.setProperty(name, value + 'px', 'important');
+    }
   }
   function cleanup(result) {
     if (finished) return;
     finished = true;
-    document.removeEventListener('mousemove', onMove, true);
-    document.removeEventListener('click', onClick, true);
-    document.removeEventListener('keydown', onKeyDown, true);
-    if (hovered) hovered.classList.remove('__open_design_browser_pick_hover__');
-    style.remove();
+    listeners.abort();
+    for (const style of watched.values()) style.remove();
+    outline.remove();
     window.__openDesignBrowserPickerCancel = null;
     resolve(result || null);
   }
   function onMove(ev) {
-    setHover(elementFor(ev.target));
+    const target = elementFor(ev.target, ev.currentTarget.document);
+    if (hovered === target) return;
+    hovered = target;
+    if (typeof outline.showPopover === 'function') {
+      const layer = hovered.closest(':modal, :popover-open');
+      if (layer && layer !== hoveredLayer) {
+        outline.hidePopover();
+        outline.showPopover();
+      }
+      hoveredLayer = layer;
+    }
+    positionOutline();
   }
   function onClick(ev) {
     if (expectedPageUrl && location.href !== expectedPageUrl) return cleanup(null);
-    const el = elementFor(ev.target);
+    const el = elementFor(ev.target, ev.currentTarget.document);
     if (!el) return;
     ev.preventDefault();
-    ev.stopPropagation();
+    ev.stopImmediatePropagation();
     cleanup(snapshotFor(el, ev));
   }
   function onKeyDown(ev) {
-    if (ev.key === 'Escape') cleanup(null);
+    if (ev.key !== 'Escape') return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    cleanup(null);
   }
 
+  function watchFrame(frame) {
+    const doc = frameDocument(frame);
+    if (doc) watchDocument(doc);
+  }
+  function watchDocument(doc) {
+    if (watched.has(doc) || !doc.defaultView || !doc.head) return;
+    const style = doc.createElement('style');
+    style.setAttribute('data-open-design-browser-picker', '');
+    style.textContent = '* { cursor: crosshair !important; }';
+    doc.head.appendChild(style);
+    watched.set(doc, style);
+    const view = doc.defaultView;
+    view.addEventListener('mousemove', onMove, capture);
+    view.addEventListener('mouseout', event => {
+      if (!event.relatedTarget) {
+        hovered = null;
+        positionOutline();
+      }
+    }, capture);
+    view.addEventListener('click', onClick, capture);
+    view.addEventListener('keydown', onKeyDown, capture);
+    view.addEventListener('scroll', positionOutline, capture);
+    view.addEventListener('resize', positionOutline, capture);
+    doc.addEventListener('load', event => {
+      watchFrame(event.target);
+      positionOutline();
+    }, capture);
+    doc.querySelectorAll('iframe,frame').forEach(watchFrame);
+  }
   window.__openDesignBrowserPickerCancel = () => cleanup(null);
-  document.addEventListener('mousemove', onMove, true);
-  document.addEventListener('click', onClick, true);
-  document.addEventListener('keydown', onKeyDown, true);
+  watchDocument(document);
 }))()
 `;
 }
@@ -509,6 +635,7 @@ export function browserMeasureTargetsScript(
 ): string {
   return `
 (() => {
+  ${BROWSER_FRAME_TARGET_HELPERS}
   const filePath = ${JSON.stringify(filePath)};
   const targets = ${JSON.stringify(targets)};
   function visibleRect(el) {
@@ -518,7 +645,7 @@ export function browserMeasureTargetsScript(
     return rect;
   }
   function styleSnapshot(el) {
-    const s = window.getComputedStyle(el);
+    const s = el.ownerDocument.defaultView.getComputedStyle(el);
     return {
       color: s.color,
       backgroundColor: s.backgroundColor,
@@ -535,10 +662,10 @@ export function browserMeasureTargetsScript(
     };
   }
   function snapshotFor(target) {
-    let el = null;
-    try { el = document.querySelector(String(target.selector || '')); } catch (_) { el = null; }
-    const rect = visibleRect(el);
-    if (!el || !rect) return null;
+    const el = resolveBrowserTarget(String(target.selector || ''));
+    const bounds = visibleRect(el);
+    const rect = bounds && previewRect(el.ownerDocument, bounds);
+    if (!rect) return null;
     const tag = el.tagName ? el.tagName.toLowerCase() : 'element';
     const cls = typeof el.className === 'string' && el.className.trim()
       ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.')
@@ -578,7 +705,8 @@ export function browserApplyStyleScript(
 ): string {
   return `
 (() => {
-  const el = document.querySelector(${JSON.stringify(selector)});
+  ${BROWSER_FRAME_TARGET_HELPERS}
+  const el = resolveBrowserTarget(${JSON.stringify(selector)});
   if (!el || !el.style) return false;
   el.style[${JSON.stringify(prop)}] = ${JSON.stringify(value)};
   return true;
@@ -589,7 +717,8 @@ export function browserApplyStyleScript(
 export function browserApplyTextScript(selector: string, value: string): string {
   return `
 (() => {
-  const el = document.querySelector(${JSON.stringify(selector)});
+  ${BROWSER_FRAME_TARGET_HELPERS}
+  const el = resolveBrowserTarget(${JSON.stringify(selector)});
   if (!el) return false;
   el.textContent = ${JSON.stringify(value)};
   return true;

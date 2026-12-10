@@ -53,6 +53,7 @@ import {
 import { isApprovedFontStylesheetHref } from './deck-thumbnail-parser';
 import { buildScopedModulePreloadLinks } from './preview-module-preloads';
 import { buildPagePilotRuntimeBridge } from './page-pilot-runtime';
+import { buildNestedPreviewTools } from './nested-preview-tools';
 
 export type SrcdocOptions = {
   /** Product preview scrollbars, executed inside the existing opaque sandbox. */
@@ -473,12 +474,16 @@ export function buildSrcdoc(
     ? injectPaletteBridge(withSelection, { initialPalette: options.initialPalette ?? null })
     : withSelection;
   const withEdit = options.editBridge ? injectManualEditBridge(withPalette) : withPalette;
+  const nestedCommentTools = Boolean(options.selectionBridge || options.commentBridge || options.inspectBridge);
+  const withNestedTools = nestedCommentTools || options.editBridge
+    ? injectAfterHeadOpen(withEdit, buildNestedPreviewTools(nestedCommentTools, Boolean(options.editBridge)))
+    : withEdit;
   // The tweaks bridge is always injected — it's a passive listener that
   // toggles a `.tw-panel`'s visibility in response to host postMessage. Tying
   // it to a per-call option would force iframe srcdoc regeneration (and a
   // visible flash) every time the host toggle flips.
   const withPilot = options.pagePilotRuntime
-    ? injectAfterHeadOpen(withEdit, buildPagePilotRuntimeBridge(options.pagePilotRuntime)) : withEdit;
+    ? injectAfterHeadOpen(withNestedTools, buildPagePilotRuntimeBridge(options.pagePilotRuntime)) : withNestedTools;
   const withTweaks = injectTweaksBridge(withPilot);
   const withTransport = injectSrcdocTransportActivationBridge(
     injectExportCaptureBridge(injectSnapshotBridge(injectPreviewContentSizeBridge(

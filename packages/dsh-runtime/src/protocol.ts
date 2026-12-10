@@ -6,6 +6,7 @@ export const CAPABILITIES = {
   structured_events: true,
   model_profiles: true,
   assistant_stream: true,
+  shell_tool_token: true,
 } as const;
 
 export type ModelCatalogEntry = {

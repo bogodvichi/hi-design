@@ -4238,6 +4238,7 @@ export const en: Dict = {
   'tool.runNodeScript': 'Run Node.js script',
   'tool.runPythonScript': 'Run Python script',
   'tool.activityCount': '{n} actions',
+  'tool.activityThinkingCount': 'Thinking ×{n}',
   'tool.glob': 'Glob',
   'tool.grep': 'Grep',
   'tool.fetch': 'Fetch',

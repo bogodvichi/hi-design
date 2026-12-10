@@ -174,7 +174,7 @@ export function buildManualEditKeyboardGuard(): string {
 })();</script>`;
 }
 
-export function buildManualEditBridge(enabled: boolean): string {
+export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): string {
   return `<script data-od-edit-bridge>(function(){
   var enabled = ${JSON.stringify(enabled)};
   var discoverySelector = ${JSON.stringify(MANUAL_EDIT_DISCOVERY_SELECTOR)};
@@ -185,6 +185,7 @@ export function buildManualEditBridge(enabled: boolean): string {
     return !!(el && el.matches && el.matches(hostNodeSelector));
   }
   function stableId(el){
+    if (${JSON.stringify(runtimeOnly)}) return runtimeId(el);
     var explicit = el.getAttribute('data-od-id');
     if (explicit) return explicit;
     var generated = el.getAttribute(sourcePathAttr) || el.getAttribute('data-od-runtime-id') || runtimeId(el);
@@ -927,7 +928,8 @@ export function buildManualEditBridge(enabled: boolean): string {
     }
   }
   window.addEventListener('message', function(ev){
-    if (!ev.data) return;
+    if (!ev.data || (${JSON.stringify(runtimeOnly)} && ev.source !== window.parent)) return;
+    if (/^runtime:iframe#/.test(ev.data.id || ev.data.patch?.id || '')) return;
     if (ev.data.type === 'od-edit-mode') {
       enabled = !!ev.data.enabled;
       document.documentElement.toggleAttribute('data-od-edit-mode', enabled);

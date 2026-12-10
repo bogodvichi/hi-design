@@ -36,6 +36,12 @@ import type { ArtifactLintFinding, HdwShareLinkRevokeResponse, LintArtifactCliRe
 
 const argv = process.argv.slice(2);
 
+// DeepSeek Harness projects only registered DSH_* facts into its tool shell.
+// Keep the ordinary environment contract for all CLI subcommands.
+if (!process.env.OD_TOOL_TOKEN && process.env.DSH_OD_TOOL_TOKEN) {
+  process.env.OD_TOOL_TOKEN = process.env.DSH_OD_TOOL_TOKEN;
+}
+
 const RESUME_CONTINUE_PROMPT =
   'The previous turn was interrupted by a transient failure. ' +
   'If your last response was cut off, continue it from where you left off ' +

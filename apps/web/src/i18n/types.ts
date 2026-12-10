@@ -5077,6 +5077,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'tool.runNodeScript': string;
   'tool.runPythonScript': string;
   'tool.activityCount': string;
+  'tool.activityThinkingCount': string;
   'tool.glob': string;
   'tool.grep': string;
   'tool.fetch': string;

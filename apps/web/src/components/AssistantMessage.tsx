@@ -3025,42 +3025,29 @@ function SystemReminderBlock({
 
 function ThinkingBlock({
   text,
-  streaming,
+  streaming = false,
+  elapsedSec,
   onLinkClick,
 }: {
   text: string;
   streaming?: boolean;
+  elapsedSec?: number;
   onLinkClick?: MarkdownLinkClickHandler;
 }) {
   const t = useT();
-  const isThinking = streaming === true;
-  // Thinking events carry no server timestamps, so the "用时 X 秒" duration is
-  // measured client-side: stamp the start when streaming begins and freeze the
-  // elapsed once it ends. Blocks restored from history never stream, so they
-  // fall back to the plain "已深度思考" label with no seconds.
-  const startRef = useRef<number | null>(null);
-  const [elapsedSec, setElapsedSec] = useState<number | null>(null);
-  useEffect(() => {
-    if (isThinking) {
-      if (startRef.current === null) startRef.current = Date.now();
-      setElapsedSec(null);
-    } else if (startRef.current !== null) {
-      setElapsedSec(Math.max(1, Math.round((Date.now() - startRef.current) / 1000)));
-      startRef.current = null;
-    }
-  }, [isThinking]);
-  const label = isThinking
+  const label = streaming
     ? t("assistant.thinking")
-    : elapsedSec != null
+    : elapsedSec !== undefined
       ? t("assistant.thoughtFor", { s: elapsedSec })
       : t("assistant.thought");
   return (
     <TaskActivitySummary
-      icon={isThinking ? "spinner" : "sparkles"}
-      title={isThinking ? <span className="shimmer-text">{label}</span> : label}
+      icon={streaming ? "spinner" : "sparkles"}
+      title={streaming ? <span className="shimmer-text">{label}</span> : label}
       className="thinking-block"
       toggleClassName="thinking-toggle"
-      renderDetails={() => <div className={styles.thinkingBody}>{renderMarkdown(text, { onLinkClick })}</div>}
+      detailsClassName={styles.thinkingBody}
+      renderDetails={() => renderMarkdown(text, { onLinkClick })}
     />
   );
 }
@@ -3545,19 +3532,36 @@ function TaskActivityCard({
   const steps = groupTaskActivity(visibleEntries);
   const currentEntry = visibleEntries.at(-1);
   const running = runStreaming;
+  const activeThinking = running && trailingBlockKind === "thinking" && currentEntry?.kind === "thinking"
+    ? currentEntry
+    : undefined;
+  const activeThinkingId = activeThinking?.id;
+  // Both disclosures can unmount the thinking row while its stream is active.
+  const thinkingStart = useRef<{ id: number; at: number } | undefined>(undefined);
+  const [thinkingDurations, setThinkingDurations] = useState<Partial<Record<number, number>>>({});
+  useEffect(() => {
+    const previous = thinkingStart.current;
+    if (previous?.id === activeThinkingId) return;
+    const now = Date.now();
+    thinkingStart.current = activeThinkingId === undefined ? undefined : { id: activeThinkingId, at: now };
+    if (previous) {
+      const seconds = Math.max(1, Math.round((now - previous.at) / 1000));
+      setThinkingDurations((durations) => ({ ...durations, [previous.id]: seconds }));
+    }
+  }, [activeThinkingId]);
   const latestUpdate = visibleEntries[lastMatchingIndex(visibleEntries, (entry) => entry.kind === "tool-loop" || entry.kind === "text")];
   const previewWarning = running && latestUpdate?.kind === "tool-loop" ? latestUpdate.warning : undefined;
   const hasActivity = visibleEntries.length > 0;
   let previewNarration: Extract<TaskActivityEntry, { kind: "text" }> | undefined;
-  let previewActions: TaskActivityAction[] | undefined;
+  let previewGroup: TaskActivityGroup | undefined;
   if (running && !open) {
     for (let index = steps.length - 1; index >= 0; index--) {
       const step = steps[index]!;
-      if (!previewActions) {
+      if (!previewGroup) {
         for (let rowIndex = step.rows.length - 1; rowIndex >= 0; rowIndex--) {
           const row = step.rows[rowIndex]!;
-          if (row.kind !== "actions") continue;
-          previewActions = row.actions;
+          if (row.kind !== "actions" || row.items.every((item) => item.kind === "thinking")) continue;
+          previewGroup = row;
           break;
         }
       }
@@ -3587,18 +3591,21 @@ function TaskActivityCard({
         : hasError
           ? "error"
           : "completed";
-  const renderActions = (actions: TaskActivityAction[]) => (
+  const renderGroup = (group: TaskActivityGroup) => (
     <TaskActivityActions
-      key={activityActionId(actions[0]!, 0)}
-      actions={actions}
+      key={group.key}
+      entries={group.items}
+      activeThinking={activeThinking}
+      thinkingDurations={thinkingDurations}
       runStreaming={runStreaming}
       runSucceeded={runSucceeded}
       projectFileNames={projectFileNames}
       onRequestOpenFile={onRequestOpenFile}
+      onThinkingLinkClick={onThinkingLinkClick}
     />
   );
   const renderRow = (row: TaskActivityRow, index: number) => {
-    if (row.kind === "actions") return renderActions(row.actions);
+    if (row.kind === "actions") return renderGroup(row);
     if (row.kind === "size_recovery") {
       return <TaskActivitySummary key={`size-recovery-${index}`} icon="refresh" title={t(row.limit === "request"
         ? "chat.runRecovery.requestSizeRecovered" : "chat.runRecovery.contextSizeRecovered")} testId="task-activity-size-recovery" />;
@@ -3606,17 +3613,7 @@ function TaskActivityCard({
     if (row.kind === "context_compaction") {
       return <ContextCompactionRow key={row.id} entry={row} streaming={runStreaming} onLinkClick={onThinkingLinkClick} />;
     }
-    if (row.kind === "tool-loop") {
-      return <TaskActivityNotice key={`tool-loop-${index}`} warning={row.warning} stopped={!running && runStatus === "failed"} />;
-    }
-    return (
-      <ThinkingBlock
-        key={`thinking-${index}`}
-        text={row.text}
-        streaming={running && trailingBlockKind === "thinking" && row === currentEntry}
-        onLinkClick={onThinkingLinkClick}
-      />
-    );
+    return <TaskActivityNotice key={`tool-loop-${index}`} warning={row.warning} stopped={!running && runStatus === "failed"} />;
   };
 
   const activity = (
@@ -3665,7 +3662,7 @@ function TaskActivityCard({
   return (
     <>
       {activity}
-      {running && !open && (previewNarration || previewActions || previewWarning) ? (
+      {running && !open && (previewNarration || previewGroup || previewWarning) ? (
         <div className={styles.activityPreview} data-testid="task-activity-preview">
           {previewWarning ? <TaskActivityNotice warning={previewWarning} stopped={false} /> : null}
           {previewNarration && !previewWarning ? (
@@ -3673,7 +3670,7 @@ function TaskActivityCard({
               {renderNarration(previewNarration.text, showNarrationCursor && previewNarration === currentEntry)}
             </div>
           ) : null}
-          {previewActions ? renderActions(previewActions) : null}
+          {previewGroup ? renderGroup(previewGroup) : null}
         </div>
       ) : null}
     </>
@@ -3706,6 +3703,7 @@ function TaskActivitySummary({
   testId,
   className,
   toggleClassName,
+  detailsClassName = styles.activityActionDetails,
   renderDetails,
 }: {
   icon: React.ComponentProps<typeof Icon>["name"];
@@ -3714,6 +3712,7 @@ function TaskActivitySummary({
   testId?: string;
   className?: string;
   toggleClassName?: string;
+  detailsClassName?: string;
   renderDetails?: (() => ReactNode) | undefined;
 }) {
   const panelId = useId();
@@ -3741,7 +3740,7 @@ function TaskActivitySummary({
             <Icon className={styles.activityActionsChevron} name={open ? "chevron-down" : "chevron-right"} size={12} aria-hidden />
           </button>
           <ChatDisclosure id={panelId} open={open}>
-            {() => <div className={styles.activityActionDetails}>{renderDetails()}</div>}
+            {() => <div className={detailsClassName}>{renderDetails()}</div>}
           </ChatDisclosure>
         </>
       ) : <div className={styles.activityActionsToggle} role="status" data-testid={testId}>{heading}</div>}
@@ -3750,51 +3749,91 @@ function TaskActivitySummary({
 }
 
 function TaskActivityActions({
-  actions,
+  entries,
+  activeThinking,
+  thinkingDurations,
   runStreaming,
   runSucceeded,
   projectFileNames,
   onRequestOpenFile,
+  onThinkingLinkClick,
 }: {
-  actions: TaskActivityAction[];
+  entries: TaskActivityGroupEntry[];
+  activeThinking: TaskActivityThinking | undefined;
+  thinkingDurations: Readonly<Partial<Record<number, number>>>;
   runStreaming: boolean;
   runSucceeded: boolean;
   projectFileNames?: Set<string>;
   onRequestOpenFile?: (name: string) => void;
+  onThinkingLinkClick?: MarkdownLinkClickHandler;
 }) {
   const t = useT();
   const { locale } = useI18n();
-  const items = actions.map((action) => ({
-    action,
-    summary: action.kind === "live-tool"
-      ? summarizeToolActivity(action.name)
-      : summarizeToolActivity(action.item.use.name, action.item.use.input),
+  const first = entries[0];
+  if (entries.length === 1 && first?.kind === "thinking") {
+    return (
+      <ThinkingBlock
+        text={first.text}
+        streaming={first === activeThinking}
+        elapsedSec={thinkingDurations[first.id]}
+        onLinkClick={onThinkingLinkClick}
+      />
+    );
+  }
+
+  const items = entries.map((entry) => ({
+    entry,
+    summary: entry.kind === "thinking" ? undefined
+      : entry.kind === "live-tool" ? summarizeToolActivity(entry.name)
+        : summarizeToolActivity(entry.item.use.name, entry.item.use.input),
   }));
-  const categories = [...new Set(items.map(({ summary }) => summary.category))];
-  const labels = [...new Set(items.flatMap(({ summary }) => summary.labels))];
-  const title = new Intl.ListFormat(locale).format(labels.map((label) => t(label)));
-  const count = actions.length > 1 ? t("tool.activityCount", { n: actions.length }) : undefined;
-  const icon = categories.length === 1 ? TOOL_CATEGORY_ICON[categories[0]!] : "blocks";
+  const summaries = items.flatMap(({ summary }) => summary ? [summary] : []);
+  const categories = [...new Set(summaries.map((summary) => summary.category))];
+  const labels = [...new Set(summaries.flatMap((summary) => summary.labels))];
+  const title = labels.length
+    ? new Intl.ListFormat(locale).format(labels.map((label) => t(label)))
+    : t("assistant.thought");
+  const thoughtCount = entries.length - summaries.length;
+  const meta = [
+    summaries.length > 1 ? t("tool.activityCount", { n: summaries.length }) : "",
+    thoughtCount > 0 ? t("tool.activityThinkingCount", { n: thoughtCount }) : "",
+  ].filter(Boolean).join(" · ");
+  const icon = categories.length === 0 ? "sparkles"
+    : categories.length === 1 ? TOOL_CATEGORY_ICON[categories[0]!] : "blocks";
   return (
     <TaskActivitySummary
       icon={icon}
       title={title}
-      meta={count}
+      meta={meta}
       testId="task-activity-actions-toggle"
-      renderDetails={() => items.map(({ action, summary }, index) => action.kind === "live-tool" ? (
-        <LiveCodeBox key={activityActionId(action, index)} name={action.name} raw={action.raw} />
-      ) : (
-        <ToolCard
-          key={activityActionId(action, index)}
-          use={action.item.use}
-          result={action.item.result}
-          runStreaming={runStreaming}
-          runSucceeded={runSucceeded}
-          projectFileNames={projectFileNames}
-          onRequestOpenFile={onRequestOpenFile}
-          activity={summary}
-        />
-      ))}
+      renderDetails={() => items.map(({ entry, summary }, index) => {
+        if (entry.kind === "thinking") {
+          return (
+            <ThinkingBlock
+              key={`thinking-${entry.id}`}
+              text={entry.text}
+              streaming={entry === activeThinking}
+              elapsedSec={thinkingDurations[entry.id]}
+              onLinkClick={onThinkingLinkClick}
+            />
+          );
+        }
+        if (entry.kind === "live-tool") {
+          return <LiveCodeBox key={activityActionId(entry, index)} name={entry.name} raw={entry.raw} />;
+        }
+        return (
+          <ToolCard
+            key={activityActionId(entry, index)}
+            use={entry.item.use}
+            result={entry.item.result}
+            runStreaming={runStreaming}
+            runSucceeded={runSucceeded}
+            projectFileNames={projectFileNames}
+            onRequestOpenFile={onRequestOpenFile}
+            activity={summary}
+          />
+        );
+      })}
     />
   );
 }
@@ -3893,7 +3932,7 @@ type ContextCompactionBlock = Extract<AgentEvent, { kind: "context_compaction" }
 
 type Block =
   | { kind: "text"; text: string }
-  | { kind: "thinking"; text: string }
+  | { kind: "thinking"; id: number; text: string }
   | ContextCompactionBlock
   | { kind: "tool-group"; items: ToolItem[] }
   | { kind: "live-tool"; id: string; name: string; raw: string }
@@ -3910,14 +3949,13 @@ type Block =
   | { kind: "size_recovery"; limit: "request" | "context" };
 
 type TaskActivityAction = Extract<Block, { kind: "live-tool" }> | { kind: "tool"; item: ToolItem };
+type TaskActivityThinking = Extract<Block, { kind: "thinking" }>;
+type TaskActivityGroupEntry = TaskActivityAction | TaskActivityThinking;
+type TaskActivityGroup = { kind: "actions"; key: string; items: TaskActivityGroupEntry[] };
 
-type TaskActivityRow =
-  | Extract<Block, { kind: "thinking" }>
-  | Extract<Block, { kind: "size_recovery" | "tool-loop" }>
-  | ContextCompactionBlock
-  | { kind: "actions"; actions: TaskActivityAction[] };
-
-type TaskActivityEntry = TaskActivityAction | Exclude<TaskActivityRow, { kind: "actions" }> | Extract<Block, { kind: "text" }>;
+type TaskActivityMarker = Extract<Block, { kind: "size_recovery" | "tool-loop" }> | ContextCompactionBlock;
+type TaskActivityRow = TaskActivityGroup | TaskActivityMarker;
+type TaskActivityEntry = TaskActivityGroupEntry | TaskActivityMarker | Extract<Block, { kind: "text" }>;
 
 type TaskActivity = {
   entries: TaskActivityEntry[];
@@ -3928,19 +3966,23 @@ function groupTaskActivity(entries: TaskActivityEntry[]) {
   type Step = { narration: Extract<TaskActivityEntry, { kind: "text" }> | null; rows: TaskActivityRow[] };
   let step: Step = { narration: null, rows: [] };
   const steps = [step];
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
     if (entry.kind === "text") {
       step = { narration: entry, rows: [] };
       steps.push(step);
     } else if (entry.kind === "context_compaction") {
       step = { narration: null, rows: [] };
       steps.push({ narration: null, rows: [entry] }, step);
-    } else if (entry.kind === "thinking" || entry.kind === "size_recovery" || entry.kind === "tool-loop") {
+    } else if (entry.kind === "size_recovery" || entry.kind === "tool-loop") {
       step.rows.push(entry);
     } else {
       const previous = step.rows.at(-1);
-      if (previous?.kind === "actions") previous.actions.push(entry);
-      else step.rows.push({ kind: "actions", actions: [entry] });
+      if (previous?.kind === "actions") {
+        previous.items.push(entry);
+      } else {
+        const key = entry.kind === "thinking" ? `thinking-${entry.id}` : activityActionId(entry, index);
+        step.rows.push({ kind: "actions", key, items: [entry] });
+      }
     }
   }
   return steps;
@@ -4067,6 +4109,7 @@ function toolLoopWarningFromEvent(event: Extract<AgentEvent, { kind: "status" }>
 
 function buildBlocks(events: AgentEvent[]): Block[] {
   const out: Block[] = [];
+  let thinkingIndex = 0;
   const compactionIndices = new Map<string, number>();
   const loopWarnings = new Set<string>();
   let completedCompaction: ContextCompactionBlock | undefined;
@@ -4103,7 +4146,7 @@ function buildBlocks(events: AgentEvent[]): Block[] {
     if (ev.kind === "thinking") {
       const last = out[out.length - 1];
       if (last && last.kind === "thinking") last.text += ev.text;
-      else out.push({ kind: "thinking", text: ev.text });
+      else out.push({ kind: "thinking", id: thinkingIndex++, text: ev.text });
       continue;
     }
     if (ev.kind === "tool_use") {

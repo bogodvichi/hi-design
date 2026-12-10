@@ -288,14 +288,12 @@
 }
 
 .thinkingBody {
-  padding: 4px 8px 8px 3px;
+  margin-inline-start: calc(var(--activity-icon-size) + var(--activity-label-gap));
+  padding: 4px 8px 6px 0;
   color: var(--text-muted);
   font-size: 13px;
   line-height: 1.7;
   overflow-wrap: anywhere;
-  max-height: min(40vh, 320px);
-  overflow-y: auto;
-  mask-image: linear-gradient(to bottom, transparent 0%, black 8px, black calc(100% - 16px), transparent 100%);
 }
 
 .thinkingBody :global(.md-p + .md-p),

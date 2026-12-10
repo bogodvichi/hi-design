@@ -14,6 +14,7 @@ export type DshProfileCapabilities = {
   structured_events: true;
   model_profiles?: boolean;
   assistant_stream?: boolean;
+  shell_tool_token?: boolean;
 };
 
 export type DshProfileModelSelection = {

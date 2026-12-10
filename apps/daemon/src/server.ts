@@ -1700,7 +1700,7 @@ export function createAgentRuntimeEnv(
   // children receive only their run-scoped tool capability, never that broad
   // credential inherited from the daemon process (including Windows casing).
   for (const key of Object.keys(env)) {
-    if (key.toUpperCase() === 'OD_API_TOKEN') delete env[key];
+    if (key.toUpperCase() === 'OD_API_TOKEN' || isRunToolTokenEnvKey(key)) delete env[key];
   }
   // A GUI-launched daemon can inherit a broken PATHEXT such as `.CPL` (issue
   // #6934). Nested native commands then lose stdout/stderr or fail with
@@ -1756,8 +1756,6 @@ export function createAgentRuntimeEnv(
 
   if (toolTokenGrant?.token) {
     env.OD_TOOL_TOKEN = toolTokenGrant.token;
-  } else {
-    delete env.OD_TOOL_TOKEN;
   }
 
   return env;
@@ -1768,7 +1766,7 @@ export function createAgentRuntimeToolPrompt(
   toolTokenGrant: { token?: string } | null = null,
 ): string {
   const tokenLine = toolTokenGrant?.token
-    ? '- `OD_TOOL_TOKEN` is available in your environment for this run. Use it only through project wrapper commands; do not print, persist, or override it.'
+    ? '- Use the current Run token through project wrapper commands. The environment variable is `OD_TOOL_TOKEN` or `DSH_OD_TOOL_TOKEN` in a DeepSeek Harness tool shell. Do not print, persist, or override it.'
     : '- `OD_TOOL_TOKEN` is not available for this run, so `/api/tools/*` wrapper commands may be unavailable.';
 
   return [
@@ -1818,9 +1816,14 @@ export function createDaemonDataDirConfiguredAgentEnv(
   configuredAgentEnv: Record<string, string> = {},
 ): Record<string, string> {
   return {
-    ...configuredAgentEnv,
+    ...Object.fromEntries(Object.entries(configuredAgentEnv).filter(([key]) => !isRunToolTokenEnvKey(key))),
     OD_DATA_DIR: RUNTIME_DATA_DIR,
   };
+}
+
+function isRunToolTokenEnvKey(key: string): boolean {
+  const normalized = key.toUpperCase();
+  return normalized === 'OD_TOOL_TOKEN' || normalized === 'DSH_OD_TOOL_TOKEN';
 }
 
 export function normalizeProjectDisplayStatus(status) {
@@ -10510,9 +10513,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         console.warn('[app-config] readAppConfig failed', err);
       }
     }
-    const effectiveSkillId = frozenSkillPackage
+    const requestedSkillId = typeof skillId === 'string' && skillId ? skillId : null;
+    const selectedSkillId = frozenSkillPackage
       ? null
-      : typeof skillId === 'string' && skillId ? skillId : project?.skillId;
+      : requestedSkillId ?? project?.skillId;
     // Website Clone runs reproduce someone else's site: the fidelity target
     // is the original page. Treating a project/app design system as
     // authoritative would overwrite the cloned site's palette/typography
@@ -10541,13 +10545,24 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       return await allSkillsPromise;
     };
 
+    // A stale project default must not block a new turn. An explicit selection
+    // still fails when unavailable, including an @-mention of the same ID.
+    const primarySkill = selectedSkillId
+      ? findSkillById(await loadAllSkills(), selectedSkillId)
+      : undefined;
+    if (selectedSkillId && !primarySkill) {
+      const inherited = requestedSkillId === null || (
+        (skillIdSource === 'project' || skillIdSource === 'project-inline')
+        && requestedSkillId === project?.skillId
+      );
+      if (!inherited) throw new Error(`Skill "${selectedSkillId}" is not installed for this account. Add it from Community before using it.`);
+      console.warn('[chat] ignoring unavailable project Skill', { projectId, skillId: selectedSkillId });
+    }
+
     // Per-turn skills picked via the composer's @-mention popover. They
     // never persist on the project — we just append their bodies after the
     // primary skill so the agent sees one combined block this turn.
-    const effectiveCanonicalSkillId =
-      typeof effectiveSkillId === 'string' && effectiveSkillId
-        ? resolveSkillId(effectiveSkillId)
-        : null;
+    const effectiveCanonicalSkillId = primarySkill?.id ?? null;
     const adHocSkillIds = frozenSkillPackage
       ? []
       : Array.isArray(skillIds)
@@ -10599,25 +10614,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }
       return current;
     };
-    if (effectiveSkillId) {
-      // Span both functional skills and design templates so a project
-      // saved against either surface keeps its system prompt after the
-      // skills/design-templates split. See specs/current/skills-and-design-templates.md.
-      const allSkills = await loadAllSkills();
-      const skill = findSkillById(allSkills, effectiveSkillId);
-      if (!skill) throw new Error(`Skill "${effectiveSkillId}" is not installed for this account. Add it from Community before using it.`);
-      if (skill) {
-        skillBody = skill.body;
-        skillName = skill.name;
-        registerPrimarySkillMode(skill.mode);
-        registerSkillDir(skill.dir);
-        skillCritiquePolicy = mergeSkillCritiquePolicy(
-          skillCritiquePolicy,
-          skill.critiquePolicy,
-        );
-        if (Array.isArray(skill.craftRequires))
-          skillCraftRequires = skill.craftRequires;
-      }
+    if (primarySkill) {
+      skillBody = primarySkill.body;
+      skillName = primarySkill.name;
+      registerPrimarySkillMode(primarySkill.mode);
+      registerSkillDir(primarySkill.dir);
+      skillCritiquePolicy = mergeSkillCritiquePolicy(skillCritiquePolicy, primarySkill.critiquePolicy);
+      if (Array.isArray(primarySkill.craftRequires)) skillCraftRequires = primarySkill.craftRequires;
     }
     let composedSkillBlocks = '';
     if (adHocSkillIds.length > 0) {
@@ -10751,6 +10754,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       };
       return {
         prompt: composeSystemPrompt(systemPromptInputs),
+        effectiveSkillId: effectiveCanonicalSkillId,
         activeSkillDir,
         activeSkillDirs,
         critiqueShouldRun: false,
@@ -11187,6 +11191,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       odNextStableContextPrompt: odNextStableRequestContext
         ? composeOdNextStrategyStableRequestContextV2(odNextStableRequestContext)
         : '',
+      effectiveSkillId: effectiveCanonicalSkillId,
       activeSkillDir,
       activeSkillDirs: odNextStrategyRecipe ? [] : activeSkillDirs,
       critiqueShouldRun: odNextStrategyRecipe ? false : critiqueShouldRun,
@@ -11976,11 +11981,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           projectGitRuntimeRoot ?? undefined,
         )
       : '';
-    const effectiveRunSkillId = resolveSkillId(
-      typeof skillId === 'string' && skillId
-        ? skillId
-        : projectRecord?.skillId,
-    );
     let runContextPrompt = nativePromptCore
       ? renderSelectedMcpRunContextPrompt(context, projectRecord?.metadata)
       : renderRunContextPrompt(context, projectRecord?.metadata);
@@ -12299,6 +12299,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const promptContext = strategyTaskAtStart
       ? {
           prompt: '',
+          effectiveSkillId: null,
           activeSkillDirs: [],
           critiqueShouldRun: false,
           designSystemSelection: {
@@ -12342,6 +12343,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         frozenSkillPackage: undefined,
       });
     const {
+      effectiveSkillId: effectiveRunSkillId,
       activeSkillDirs,
       critiqueShouldRun,
       designSystemSelection,
@@ -13398,7 +13400,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       && byokProvider.baseUrl?.trim().replace(/\/+$/, '') === LANZ_OPENAI_BASE_URL
       && byokProvider.apiKey && model === LANZ_DEFAULT_MODEL
       && !strategyTaskAtStart && !pendingNativeSessionContinue
-      && runSessionMode !== 'plan' && !effectiveRunSkillId
+      && runSessionMode !== 'plan' && !effectiveRunSkillId && activeSkillDirs.length === 0
       && byokImagePaths.length === 1 && safeAttachments.length <= 1 && safeCommentAttachments.length === 0
       && run.projectId && run.statePath && typeof currentPrompt === 'string' && isPlainImageExtraction(currentPrompt)) {
       const abort = new AbortController();
@@ -15641,8 +15643,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             artifactId: critiqueRunId,
             artifactDir: critiqueArtifactDir,
             adapter: typeof agentId === 'string' ? agentId : 'unknown',
-            // startChatRun resolves this once after loading the project:
-            // request-level skill first, persisted project skill second.
             skill: typeof effectiveRunSkillId === 'string' && effectiveRunSkillId
               ? effectiveRunSkillId
               : undefined,

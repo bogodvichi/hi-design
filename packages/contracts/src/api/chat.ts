@@ -1,4 +1,4 @@
-import type { ProjectFile, ProjectFileKind } from './files';
+import type { ProjectFile, ProjectFileKind } from './files.js';
 import type { RunResultPackageResponse, RunWorkspace } from './workspaces.js';
 import type {
   PreviewCommentAttachment,
@@ -7,12 +7,12 @@ import type {
   PreviewCommentSelectionKind,
   PreviewAnnotationStyle,
   PreviewVisualMarkKind,
-} from './comments';
-import type { ResearchOptions } from './research';
+} from './comments.js';
+import type { ResearchOptions } from './research.js';
 import type { RunContextSelection } from './context.js';
 import type { MediaExecutionPolicy } from './media.js';
 import type { AppliedPluginSnapshot } from '../plugins/apply.js';
-import type { McpAuthMode, McpServerConfig, McpTransport } from './mcp';
+import type { McpAuthMode, McpServerConfig, McpTransport } from './mcp.js';
 import type {
   AnalyticsAttributionQuality,
   AnalyticsDistributionMechanism,
@@ -110,8 +110,8 @@ export interface ChatRequest {
   assistantMessageId?: string | null;
   clientRequestId?: string | null;
   skillId?: string | null;
-  /** The client echoed this project's default Skill. An unmarked supplied ID is an explicit selection. */
-  skillIdSource?: 'project';
+  /** The client echoed the project default. `project-inline` keeps the full Skill body in the prompt. An unmarked ID is an explicit selection. */
+  skillIdSource?: 'project' | 'project-inline';
   // Per-turn skill ids picked via the composer's @-mention popover. The
   // daemon concatenates each skill's body into the system prompt for
   // this run only — they are NOT persisted on the project. Use this to

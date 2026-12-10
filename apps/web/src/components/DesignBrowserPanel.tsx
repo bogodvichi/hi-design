@@ -77,6 +77,7 @@ import {
   browserElementPickerScript,
   browserMeasureTargetsScript,
   browserSnapshotFromUnknown,
+  isBrowserFrameSelector,
   isProjectHtmlBrowserUrl,
   projectRelativePathFromBrowserUrl,
 } from './design-browser-tools';
@@ -2300,7 +2301,7 @@ export function DesignBrowserPanel({
       setStatusMessage(
         aiEdit ? null : tool === 'comment'
           ? t('designBrowser.status.addBrowserComment')
-          : editableProjectHtml
+          : editableProjectHtml && !isBrowserFrameSelector(snapshot.selector)
             ? t('designBrowser.status.tuneElementThenSaveHtml')
             : t('designBrowser.status.tuneLiveOnly'),
       );
@@ -2388,7 +2389,10 @@ export function DesignBrowserPanel({
       : [prop];
     try {
       for (const item of props) {
-        await webviewNode.executeJavaScript(browserApplyStyleScript(target.selector, item, value), true);
+        if (!await webviewNode.executeJavaScript<boolean>(browserApplyStyleScript(target.selector, item, value), true)) {
+          setStatusMessage(t('designBrowser.status.applyStyleFailed'));
+          break;
+        }
       }
     } catch {
       setStatusMessage(t('designBrowser.status.applyStyleFailed'));
@@ -2401,14 +2405,16 @@ export function DesignBrowserPanel({
     setActiveCommentTarget((current) => current ? { ...current, text: value } : current);
     if (!target || !webviewNode) return;
     try {
-      await webviewNode.executeJavaScript(browserApplyTextScript(target.selector, value), true);
+      if (!await webviewNode.executeJavaScript<boolean>(browserApplyTextScript(target.selector, value), true)) {
+        setStatusMessage(t('designBrowser.status.editTextFailed'));
+      }
     } catch {
       setStatusMessage(t('designBrowser.status.editTextFailed'));
     }
   }
 
   async function saveBrowserDomEdit() {
-    if (!webviewNode) return;
+    if (!webviewNode || (activeCommentTarget && isBrowserFrameSelector(activeCommentTarget.selector))) return;
     const relativePath = projectRelativePathFromBrowserUrl(currentUrl, resolvedDir);
     if (!relativePath) {
       setStatusMessage(t('designBrowser.status.onlyProjectHtmlCanSave'));
@@ -2898,7 +2904,7 @@ export function DesignBrowserPanel({
                 mode={activeTool}
                 target={activeCommentTarget}
                 textDraft={textDraft}
-                canSave={editableProjectHtml}
+                canSave={editableProjectHtml && !isBrowserFrameSelector(activeCommentTarget.selector)}
                 saving={savingDomEdit}
                 onApplyStyle={(prop, value) => { void applyBrowserStyle(prop, value); }}
                 onTextDraft={(value) => { void applyBrowserText(value); }}

@@ -22,6 +22,7 @@ describe('Codex transport selection', () => {
       hasImageInput: false,
       pluginIsolation: false,
       hasExplicitSkill: false,
+      platformSupportsAppServer: true,
     })).toEqual({
       requested: 'app-server',
       actual: 'app-server',

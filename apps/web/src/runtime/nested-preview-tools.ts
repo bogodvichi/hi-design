@@ -1,0 +1,175 @@
+import { buildPreviewSelectionBridge } from '@open-design/preview-comments/selection';
+import { PREVIEW_COMMENT_PAGE_ID_PATTERN } from '@open-design/contracts';
+import { buildManualEditBridge, buildManualEditBridgeStyle, buildManualEditKeyboardGuard } from '../edit-mode/bridge';
+import { installNestedSrcdocTransform, nestedScriptArgument } from './nested-srcdoc';
+
+export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
+  const selection = comment ? buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN) : null;
+  const childHead = (selection?.style ?? '') + (edit ? buildManualEditKeyboardGuard() + buildManualEditBridgeStyle() : '');
+  const childTools = (selection?.script ?? '') + (edit ? buildManualEditBridge(false, true) : '');
+  return `<script data-od-nested-preview-tools>(function(){
+    const __name = fn => fn;
+    const install = (${installNestedSrcdocTransform.toString()});
+    const childHead = ${nestedScriptArgument(childHead)};
+    const childTools = ${nestedScriptArgument(childTools)};
+    const frames = new Set();
+    const modes = new Map();
+    const childTargets = new WeakMap();
+    const childHiddenCommentIds = new WeakMap();
+    let watchedAnchors = null;
+    const frameIdPattern = /^[a-zA-Z_][a-zA-Z0-9_-]{0,100}$/;
+    function frameId(frame) {
+      return frameIdPattern.test(frame.id) ? frame.id : '';
+    }
+    function frameFor(id) {
+      const matching = [...frames].filter(frame => frame.id === id && frame.isConnected);
+      return matching.length === 1 ? matching[0] : null;
+    }
+    function post(frame, message) {
+      if (frame.isConnected) frame.contentWindow?.postMessage(message, '*');
+    }
+    function visible(frame) {
+      return frame.isConnected && frame.getClientRects().length && getComputedStyle(frame).visibility === 'visible';
+    }
+    function syncFrame(frame) {
+      modes.forEach(message => post(frame, message));
+      sendWatchedAnchors(frame);
+    }
+    install(function(frame, html) {
+      if (!frameId(frame) || !html.trim()) return html;
+      if (frames.has(frame) && html.includes('data-od-nested-preview-ready')) return html;
+      frame.setAttribute('data-od-nested-preview-frame', '');
+      frames.add(frame);
+      childTargets.delete(frame);
+      childHiddenCommentIds.delete(frame);
+      if (!frame.dataset.odNestedPreviewWatching) {
+        frame.dataset.odNestedPreviewWatching = 'true';
+        frame.addEventListener('load', () => {
+          if (frame.hasAttribute('srcdoc')) syncFrame(frame);
+        });
+      }
+      const ready = '<scr' + 'ipt data-od-nested-preview-ready>parent.postMessage({type:"od:nested-preview-ready"},"*")</scr' + 'ipt>';
+      const bodyEnd = html.toLowerCase().lastIndexOf('</body>');
+      html = bodyEnd < 0 ? html + childTools + ready : html.slice(0, bodyEnd) + childTools + ready + html.slice(bodyEnd);
+      const head = /<head\\b[^>]*>/i;
+      if (head.test(html)) return html.replace(head, opening => opening + childHead);
+      const doctype = /^\\s*<!doctype[^>]*>/i;
+      return doctype.test(html) ? html.replace(doctype, opening => opening + childHead) : childHead + html;
+    });
+    function translate(frame, rect) {
+      if (!rect) return rect;
+      const bounds = frame.getBoundingClientRect();
+      const sx = frame.offsetWidth ? bounds.width / frame.offsetWidth : 1;
+      const sy = frame.offsetHeight ? bounds.height / frame.offsetHeight : 1;
+      return {
+        ...rect,
+        x: bounds.x + (frame.clientLeft + rect.x) * sx,
+        y: bounds.y + (frame.clientTop + rect.y) * sy,
+        ...(Number.isFinite(rect.width) ? { width: rect.width * sx } : {}),
+        ...(Number.isFinite(rect.height) ? { height: rect.height * sy } : {}),
+      };
+    }
+    function scopedEdit(frame, id) {
+      return typeof id === 'string' && id.startsWith('runtime:body > ')
+        ? 'runtime:iframe#' + frame.id + ' > ' + id.slice(8) : null;
+    }
+    function scopedComment(frame, data) {
+      const prefix = 'nested-frame:' + frame.id + '|';
+      return { ...data,
+        elementId: data.elementId ? prefix + data.elementId : data.elementId,
+        selector: data.selector ? prefix + data.selector : data.selector,
+        position: translate(frame, data.position),
+        hoverPoint: translate(frame, data.hoverPoint),
+      };
+    }
+    window.__odNestedCommentTargets = function(){
+      return [...frames].flatMap(frame => visible(frame) && frameFor(frame.id) === frame
+        ? (childTargets.get(frame) || []).map(target => scopedComment(frame, target)) : []);
+    };
+    window.__odNestedHiddenCommentIds = function(){
+      return (watchedAnchors?.comments || []).filter(comment => {
+        if (!comment.elementId?.startsWith('nested-frame:')) return false;
+        const local = localComment(comment);
+        return !local || !visible(local.frame) || (childHiddenCommentIds.get(local.frame) || []).includes(comment.id);
+      }).map(comment => comment.id);
+    };
+    function localComment(data) {
+      const scope = /^nested-frame:([a-zA-Z_][a-zA-Z0-9_-]{0,100})\\|/.exec(data.elementId || '');
+      if (!scope) return null;
+      const frame = frameFor(scope[1]);
+      if (!frame) return null;
+      const prefix = scope[0];
+      return { frame, payload: { ...data, elementId: data.elementId.slice(prefix.length),
+        selector: data.selector?.startsWith(prefix) ? data.selector.slice(prefix.length) : '' } };
+    }
+    function sendWatchedAnchors(frame) {
+      if (!watchedAnchors) return;
+      const comments = (watchedAnchors.comments || []).flatMap(comment => {
+        const local = localComment(comment);
+        return local?.frame === frame ? [local.payload] : [];
+      });
+      post(frame, { ...watchedAnchors, comments });
+    }
+    window.addEventListener('message', event => {
+      const data = event.data;
+      if (!data || typeof data.type !== 'string') return;
+      for (const frame of frames) if (!frame.isConnected) frames.delete(frame);
+      if (event.source === window.parent) {
+        if (['od:comment-mode', 'od-edit-mode', 'od-edit-guides-mode', 'od-edit-capture-chrome'].includes(data.type)) {
+          modes.set(data.type, data);
+          frames.forEach(frame => post(frame, data));
+        } else if (data.type === 'od-edit-hover-reset' || data.type === 'od:comment-focus-cancel') {
+          frames.forEach(frame => post(frame, data));
+        } else if (data.type === 'od:comment-focus') {
+          const local = localComment(data);
+          if (local && visible(local.frame)) post(local.frame, local.payload);
+          else if (data.elementId?.startsWith('nested-frame:')) {
+            window.parent.postMessage({type:'od:comment-focus-result',requestId:data.requestId,hidden:true,anchorUnavailable:true}, '*');
+          }
+        } else if (data.type === 'od:comment-watch-anchors') {
+          watchedAnchors = data;
+          frames.forEach(sendWatchedAnchors);
+        } else if (['od-edit-selected-target', 'od-edit-preview-style', 'od-edit-preview-content',
+          'od-edit-preview-text', 'od-edit-text-finish'].includes(data.type)) {
+          const id = data.patch?.id ?? data.id;
+          const scope = /^runtime:iframe#([a-zA-Z_][a-zA-Z0-9_-]{0,100}) > (body > .+)$/.exec(id || '');
+          const frame = scope && frameFor(scope[1]);
+          if (data.type === 'od-edit-selected-target') frames.forEach(other => {
+            if (other !== frame) post(other, { ...data, id: null });
+          });
+          if (frame && scope) {
+            const localId = 'runtime:' + scope[2];
+            post(frame, data.patch ? { ...data, patch: { ...data.patch, id: localId } } : { ...data, id: localId });
+          }
+        }
+        return;
+      }
+      const frame = [...frames].find(candidate => candidate.contentWindow === event.source);
+      if (!frame || !frame.hasAttribute('srcdoc') || frameFor(frame.id) !== frame) return;
+      if (data.type === 'od:nested-preview-ready') {
+        syncFrame(frame);
+        return;
+      }
+      if (!visible(frame)) return;
+      let message;
+      if (data.type === 'od:comment-targets' && Array.isArray(data.targets)) {
+        childTargets.set(frame, data.targets);
+        if (Array.isArray(data.hiddenCommentIds)) childHiddenCommentIds.set(frame, data.hiddenCommentIds);
+        window.__odScheduleCommentTargets?.();
+      } else if (['od:comment-hover', 'od:comment-target', 'od:comment-focus-result', 'od:comment-active-target-update'].includes(data.type)) {
+        message = scopedComment(frame, data);
+      } else if (data.type === 'od:comment-leave' || data.type === 'od-edit-background') {
+        message = data;
+      } else if (['od-edit-select', 'od-edit-hover', 'od-edit-inspect-select'].includes(data.type)) {
+        const target = data.target;
+        const id = scopedEdit(frame, target?.id);
+        if (id && target.rect) message = { ...data, target: { ...target, id, rect: translate(frame, target.rect) } };
+      } else if (['od-edit-text-session', 'od-edit-text-draft', 'od-edit-text-commit',
+        'od-edit-preview-style-applied', 'od-edit-drag-commit'].includes(data.type)) {
+        const id = scopedEdit(frame, data.id);
+        if (id) message = { ...data, id };
+      }
+      if (message) window.parent.postMessage(message, '*');
+    });
+  })();</script>`;
+}

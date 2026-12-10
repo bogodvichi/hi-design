@@ -14,6 +14,7 @@ const capabilities: DshProfileCapabilities = {
   session_cancel: true,
   structured_events: true,
   model_profiles: true,
+  shell_tool_token: true,
 };
 
 const args = process.argv.slice(2);

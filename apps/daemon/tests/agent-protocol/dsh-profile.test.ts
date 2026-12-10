@@ -137,11 +137,14 @@ describe('DeepSeek Harness profile frame validation', () => {
     const probe = { ...readyFrame, type: 'probe' };
     assert.throws(() => parse(JSON.stringify(probe)), /profile-specific model settings/);
     assert.equal(parse(JSON.stringify({
-      ...probe, capabilities: { ...probe.capabilities, model_profiles: true },
+      ...probe, capabilities: { ...probe.capabilities, model_profiles: true, shell_tool_token: true },
     })), 'fixture-1');
     const oldCompanion = { ...probe, capabilities: { ...probe.capabilities, model_profiles: true } };
     assert.throws(() => parse(JSON.stringify(oldCompanion), '0.2.2-rc.5'), /assistant streams/);
-    assert.equal(parse(JSON.stringify(oldCompanion), '0.1.1-rc.2'), 'fixture-1');
+    assert.throws(() => parse(JSON.stringify(oldCompanion), '0.1.1-rc.2'), /authorize Harness shell tools/);
+    const streamOnly = { ...oldCompanion, capabilities: { ...oldCompanion.capabilities, assistant_stream: true } };
+    assert.throws(() => parse(JSON.stringify(streamOnly), '0.2.2-rc.5'), /authorize Harness shell tools/);
+    assert.equal(parse(JSON.stringify({ ...streamOnly, capabilities: { ...streamOnly.capabilities, shell_tool_token: true } }), '0.2.2-rc.5'), 'fixture-1');
   });
 });
 

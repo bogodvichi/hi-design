@@ -15,7 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve, sep } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import type { ProjectMetadata } from '@open-design/contracts';
+import type { ChatRunCreateResponse, ConversationResponse, CreateProjectResponse, ProjectMetadata } from '@open-design/contracts';
 import {
   bufferedAntigravityGeminiFirstTokenAt,
   composeLiveInstructionPrompt,
@@ -1836,6 +1836,81 @@ process.stdin.on('end', () => {
         expect(body).not.toContain('missing-user-request');
       },
     );
+  });
+
+  it('continues after its project Skill disappears and reports unavailable explicit selections', async () => {
+    const skillId = `removed-skill-${randomUUID()}`;
+    const skillDir = resolve(process.env.OD_DATA_DIR!, 'skills', skillId);
+    const mentionedSkillId = `available-skill-${randomUUID()}`;
+    const mentionedSkillDir = resolve(process.env.OD_DATA_DIR!, 'skills', mentionedSkillId);
+    try {
+      for (const [id, dir, body] of [
+        [skillId, skillDir, 'original-skill-body'],
+        [mentionedSkillId, mentionedSkillDir, 'mentioned-skill-body'],
+      ] as const) {
+        await fsp.mkdir(dir, { recursive: true });
+        await fsp.writeFile(join(dir, 'SKILL.md'), `---\nname: ${id}\ndescription: Chat regression fixture\n---\n${body}\n`);
+      }
+      const created = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: randomUUID(), name: 'Project with a removable Skill', skillId }),
+      });
+      expect(created.ok, await created.clone().text()).toBe(true);
+      const { project, conversationId } = await created.json() as CreateProjectResponse;
+      await withFakeAgent('opencode', `
+let prompt = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => { prompt += chunk; });
+process.stdin.on('end', () => {
+  const selection = prompt.includes('original-skill-body') ? 'with-original-skill' : 'without-original-skill';
+  const mention = prompt.includes('mentioned-skill-body') ? 'with-mention' : 'without-mention';
+  const result = prompt.includes('follow-up-request') ? selection + ' ' + mention : 'missing-user-request';
+  console.log(JSON.stringify({ type: 'text', part: { text: result } }));
+  console.log(JSON.stringify({ type: 'step_finish', part: { tokens: { input: 1, output: 1 } } }));
+});
+`, async () => {
+        const chat = async (selection: Record<string, unknown>, targetConversation = conversationId) => {
+          const response = await fetch(`${baseUrl}/api/runs`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              agentId: 'opencode', projectId: project.id, conversationId: targetConversation,
+              message: 'follow-up-request', sessionMode: 'chat', ...selection,
+            }),
+          });
+          expect(response.status, await response.clone().text()).toBe(202);
+          const { runId } = await response.json() as ChatRunCreateResponse;
+          const events = await fetch(`${baseUrl}/api/runs/${runId}/events`);
+          return readSseUntil(events, 'event: final');
+        };
+        const inheritedInline = { skillId, skillIdSource: 'project-inline' };
+        expect(await chat(inheritedInline)).toContain('with-original-skill without-mention');
+        const removed = await fetch(`${baseUrl}/api/skills/${skillId}`, { method: 'DELETE' });
+        expect(removed.ok, await removed.text()).toBe(true);
+        expect(await chat({})).toContain('without-original-skill without-mention');
+        const next = await fetch(`${baseUrl}/api/projects/${project.id}/conversations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'New conversation after removal', sessionMode: 'chat' }),
+        });
+        expect(next.ok).toBe(true);
+        const { conversation } = await next.json() as ConversationResponse;
+        expect(await chat({ skillId, skillIdSource: 'project', skillIds: [mentionedSkillId] }, conversation.id))
+          .toContain('without-original-skill with-mention');
+        expect(await chat(inheritedInline)).toContain('without-original-skill without-mention');
+
+        for (const selection of [{ skillId }, { ...inheritedInline, skillIds: [skillId] }]) {
+          const error = await chat(selection);
+          expect(error).toContain(skillId);
+          expect(error).toContain('is not installed for this account');
+          expect(error).not.toContain('without-original-skill');
+        }
+      });
+    } finally {
+      await fsp.rm(skillDir, { recursive: true, force: true });
+      await fsp.rm(mentionedSkillDir, { recursive: true, force: true });
+    }
   });
 
   it('preserves a plus-menu MCP selection in native mode without an inline mention', async () => {

@@ -3265,7 +3265,8 @@ function meaningfulDomFallbackTarget(el) {
       }
       hiddenPinIds = nextHidden;
       pinLayer.position();
-      window.parent.postMessage({ type:'od:comment-visibility', pageId:pageId, hiddenCommentIds:hidden }, '*');
+      window.parent.postMessage({ type:'od:comment-visibility', pageId:pageId,
+        hiddenCommentIds:hidden.concat(window.__odNestedHiddenCommentIds?.() ?? []) }, '*');
       postShareCommentPoints();
       if (!publishingTargets) schedulePostTargets(revealed);
     }
@@ -3479,8 +3480,8 @@ function meaningfulDomFallbackTarget(el) {
       });
     }
     window.parent.postMessage({
-      type:'od:comment-targets', targets:targets, pageId:commentPageId(page),
-      hiddenCommentIds:hidden, observedRecoveries:observedRecoveries.length ? observedRecoveries : undefined
+      type: 'od:comment-targets', targets:targets.concat(window.__odNestedCommentTargets?.() ?? []), pageId:commentPageId(page),
+      hiddenCommentIds:hidden?.concat(window.__odNestedHiddenCommentIds?.() ?? []), observedRecoveries:observedRecoveries.length ? observedRecoveries : undefined
     }, '*');
   }
   function schedulePostTargets(onNextFrame){
@@ -3772,6 +3773,7 @@ function meaningfulDomFallbackTarget(el) {
     }
     if (data.type === 'od:comment-watch-anchors' && ev.source === window.parent) {
       watchedComments = Array.isArray(data.comments) ? data.comments : [];
+      if (window.__odNestedCommentTargets) watchedComments = watchedComments.filter(comment => !comment.elementId?.startsWith('nested-frame:'));
       watchedCommentsById = new Map(watchedComments.map(function(comment){ return [comment.id, comment]; }));
       for (var id of legacyCommentFlowAnchors.keys()) {
         if (!watchedCommentsById.has(id)) legacyCommentFlowAnchors.delete(id);
@@ -3783,6 +3785,7 @@ function meaningfulDomFallbackTarget(el) {
       return;
     }
     if (data.type === 'od:comment-focus' && ev.source === window.parent) {
+      if (data.elementId?.startsWith('nested-frame:') && document.querySelector('[data-od-nested-preview-tools]')) return;
       focusSavedComment(data);
       return;
     }
@@ -4238,8 +4241,8 @@ html[data-od-comment-mode][data-od-comment-mode-kind="pod"] body * { cursor: cel
 /* Nested iframes (e.g. shared device frames) consume clicks in their own browsing context.
    While picker modes are on, disable pointer events on outer-document iframes so the
    hit target resolves to an annotated ancestor (card, shell) in this document. */
-html[data-od-comment-mode] body iframe,
-html[data-od-inspect-mode] body iframe { pointer-events: none !important; }
+html[data-od-comment-mode] body iframe:not([data-od-nested-preview-frame]),
+html[data-od-inspect-mode] body iframe:not([data-od-nested-preview-frame]) { pointer-events: none !important; }
 od-comment-history-notice { z-index: 2147483643; pointer-events: none; }
 [data-od-comment-history] { z-index: 2147483643 !important; pointer-events: none !important; }
 od-comment-history-notice:not(.h-message) {

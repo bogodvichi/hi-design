@@ -72,7 +72,7 @@ describe('agent runtime tool environment', () => {
 
   it('injects daemon URL and run-scoped tool token into agent sessions', () => {
     const env = createAgentRuntimeEnv(
-      { PATH: '/bin', OD_TOOL_TOKEN: 'stale-token' },
+      { PATH: '/bin', od_tool_token: 'stale-token', dsh_od_tool_token: 'stale-harness-token' },
       'http://127.0.0.1:7456',
       { token: 'fresh-token' },
       '/opt/open-design/bin/node',
@@ -84,6 +84,8 @@ describe('agent runtime tool environment', () => {
       OD_NODE_BIN: '/opt/open-design/bin/node',
       OD_TOOL_TOKEN: 'fresh-token',
     });
+    expect(env).not.toHaveProperty('od_tool_token');
+    expect(env).not.toHaveProperty('dsh_od_tool_token');
   });
 
   it('prepends node binary directory to PATH when not already present', () => {
@@ -235,7 +237,11 @@ describe('agent runtime tool environment', () => {
     );
     const configuredAgentEnv = createDaemonDataDirConfiguredAgentEnv({
       OD_DATA_DIR: '/stale/configured/data',
+      OD_TOOL_TOKEN: 'configured-token',
+      DSH_OD_TOOL_TOKEN: 'configured-shell-token',
     });
+    expect(configuredAgentEnv).not.toHaveProperty('OD_TOOL_TOKEN');
+    expect(configuredAgentEnv).not.toHaveProperty('DSH_OD_TOOL_TOKEN');
 
     const env = {
       ...spawnEnvForAgent(
@@ -328,8 +334,8 @@ describe('agent runtime tool environment', () => {
     expect(prompt).toContain('`OD_HYPERFRAMES_BIN`');
     expect(prompt).toContain('`"$OD_NODE_BIN" "$OD_BIN" tools ...`');
     expect(prompt).toContain('& $env:OD_NODE_BIN $env:OD_BIN tools ...');
-    expect(prompt).toContain('`OD_TOOL_TOKEN` is available');
-    expect(prompt).toContain('do not print, persist, or override it');
+    expect(prompt).toContain('`OD_TOOL_TOKEN` or `DSH_OD_TOOL_TOKEN`');
+    expect(prompt).toMatch(/do not print, persist, or override it/i);
     expect(prompt).not.toContain('secret-run-token');
   });
 
