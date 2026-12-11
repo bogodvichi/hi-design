@@ -335,7 +335,6 @@ interface Props {
   /** HomeView owns the state; the picker only reports selections and clears. */
   onChangeDefaultGitBranch?: (value: ProjectDefaultGitBranch | null) => void;
   /** Opens the existing create-team / new-project dialog from the working-directory panel. */
-  onOpenNewTeam?: () => void;
   /** Initial project selection for a team task draft, until the user changes or clears it. */
   defaultSelectedProject?: {
     workspaceId: string;
@@ -555,7 +554,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     defaultSelectedProject = null,
     taskDraftWorkspaceId = null,
     onChangeDefaultGitBranch,
-    onOpenNewTeam,
     onPickWorkingDir,
     onPickLocalCodeDir,
     onSelectRecentWorkingDir,
@@ -596,10 +594,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     ? `workspace:${homeFolderWorkspaceId}`
     : 'shared';
   const previousRepositoryScopeRef = useRef(repositoryScopeKey);
-  const selectedProjectIsTeam = Boolean(
-    homeFolderWorkspaceId
-    && teamWorkspaceItems.some((item) => item.workspaceId === homeFolderWorkspaceId),
-  );
   const selectedProjectWorkspaceItem = homeFolderWorkspaceId
     ? teamWorkspaceItems.find((item) => item.workspaceId === homeFolderWorkspaceId)
     : undefined;
@@ -608,6 +602,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     : workspaceContext?.workspaceId === homeFolderWorkspaceId
       ? workspaceContext
       : null;
+  const selectedProjectIsTeam = selectedProjectContext?.workspaceType === 'team';
   useEffect(() => {
     function syncHomeFolderWorkspace(forceExplicit = false) {
       const stored = readStoredHomeFolderWorkspace();
@@ -2086,7 +2081,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
         <div className="home-hero__workdir-row">
           <ProjectLocationPicker
             placement={taskDraft ? 'up' : 'down'}
-            onOpenNewTeam={onOpenNewTeam}
+            taskDraft={taskDraft}
             taskDraftWorkspaceId={taskDraftWorkspaceId}
             defaultSelectedProject={defaultSelectedProject}
             onClearProjectSelection={clearDefaultGitBranch}

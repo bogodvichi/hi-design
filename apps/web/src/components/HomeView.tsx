@@ -297,7 +297,6 @@ interface Props {
   // Stage B: optional callbacks the rail's migration chips need.
   // HomeView itself never imports them; EntryShell threads them
   // through so the dispatcher can stay declarative.
-  onOpenNewTeam?: () => void;
   onStartBlankProject?: () => Promise<void> | void;
   promptHandoff?: HomePromptHandoff | null;
   /** The one shared-state answer for the home strip's cards. Owned by EntryShell
@@ -613,7 +612,6 @@ export function HomeView({
   onBrowseRegistry,
   onOpenIntegrations,
   onOpenMcp,
-  onOpenNewTeam,
   onStartBlankProject,
   promptHandoff,
   isSharedProject,
@@ -3711,7 +3709,6 @@ const handleMcpOpen = useCallback(() => {
         recentDirs={recentDirs}
         defaultGitBranch={defaultGitBranch}
         onChangeDefaultGitBranch={setDefaultGitBranch}
-        onOpenNewTeam={() => onOpenNewTeam?.()}
         onPickWorkingDir={handlePickWorkingDir}
         onPickLocalCodeDir={handlePickLocalCodeDir}
         onSelectRecentWorkingDir={(dir) => {

@@ -1316,6 +1316,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'newTeam.mutationMembersHint': string;
   'newTeam.cancel': string;
   'newTeam.create': string;
+  'newTeam.createAndSelect': string;
+  'newTeam.selecting': string;
+  'newTeam.retrySelect': string;
+  'newTeam.selectError': string;
   'newTeam.creating': string;
   'newTeam.createError': string;
   'newTeam.createSuccess': string;

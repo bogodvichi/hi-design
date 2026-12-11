@@ -75,6 +75,7 @@ import {
   notifyWorkspaceContextRefresh,
   invalidateWorkspaceDirectory,
   readWorkspaceDirectoryForCurrentGeneration,
+  requestWorkspaceActivation,
   useWorkspaceBillingResponse,
   useWorkspaceContext,
   workspaceBillingBalanceUsd,
@@ -1580,19 +1581,8 @@ export function EntryNavRail({
     }
 
     try {
-      const response = await fetch('/api/workspace/active', {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ workspaceId, workspaceMemberId }),
-      });
-      if (!response.ok) throw new Error(`workspace-active ${response.status}`);
-      const body = (await response.json()) as WorkspaceActiveResponse;
-
+      const context = await requestWorkspaceActivation(workspaceId, workspaceMemberId);
       if (accountGeneration !== currentWorkspaceAccountGeneration()) return;
-      const context = body?.context;
-      if (context && (context.workspaceId !== workspaceId || context.workspaceMemberId !== workspaceMemberId)) {
-        throw new Error('workspace-active returned a different membership');
-      }
       const verifiedContext: WorkspaceCollabContext | null = context ? {
         ...context,
         workspaceName: context.workspaceName?.trim() || result.workspace_name,
@@ -1658,15 +1648,6 @@ export function EntryNavRail({
     if (!teamOpen) return;
     void loadWorkspaceDirectory();
   }, [teamOpen, railIdentity]);
-
-  useEffect(() => {
-    function openNewTeam() {
-      setNewTeamOpen(true);
-    }
-
-    window.addEventListener('hdw:open-new-team', openNewTeam);
-    return () => window.removeEventListener('hdw:open-new-team', openNewTeam);
-  }, []);
 
   // Project settings can rename a workspace without refetching the directory.
   // Keep both the rendered list and the module cache in step so reopening the

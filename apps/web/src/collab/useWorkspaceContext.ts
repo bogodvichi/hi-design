@@ -1296,6 +1296,23 @@ export function notifyWorkspaceContextRefresh(
   }
 }
 
+export async function requestWorkspaceActivation(
+  workspaceId: string,
+  workspaceMemberId: string,
+): Promise<WorkspaceCollabContext | null> {
+  const response = await fetch('/api/workspace/active', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ workspaceId, workspaceMemberId }),
+  });
+  if (!response.ok) throw new Error(`workspace-active ${response.status}`);
+  const { context } = await response.json() as WorkspaceActiveResponse;
+  if (context && (context.workspaceId !== workspaceId || context.workspaceMemberId !== workspaceMemberId)) {
+    throw new Error('workspace-active returned a different membership');
+  }
+  return context ?? null;
+}
+
 /**
  * Return the Home composer's no-target creation scope to the account's default
  * Workspace. Project-route authority is independent, so this is safe to call

@@ -2248,17 +2248,14 @@ function AppInner() {
     // Once the stash is cleared, the effect re-runs via the state
     // dependency and reverts to the default workspace.
     if (!isTeamRoute && folderContextWorkspaceId && route.kind !== 'new-task') return;
-    if (isTeamRoute && routeTeamId && readVerifiedWorkspaceSelection(routeTeamId)) return;
+    const targetWorkspaceId = route.kind === 'new-task'
+      ? folderContextWorkspaceId
+      : isTeamRoute ? routeTeamId : null;
+    if (targetWorkspaceId && readVerifiedWorkspaceSelection(targetWorkspaceId)) return;
     void (async () => {
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
         if (cancelled) return;
-        const targetWorkspaceId =
-          route.kind === 'new-task'
-            ? folderContextWorkspaceId
-            : isTeamRoute
-              ? routeTeamId
-              : null;
         const target = targetWorkspaceId
           ? body.items?.find((item) => item.workspaceId === targetWorkspaceId)
           : body.items?.find((item) => item.isDefaultTeam === true);
