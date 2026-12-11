@@ -1675,7 +1675,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
  'teamSpace.daysAgo': string;
  'teamSpace.projectGroupsTitle': string;
 'teamSpace.noProjectGroups': string;
-'teamSpace.projectGroupCount': string;
  'teamSpace.newGroupNameLabel': string;
  'teamSpace.newGroupNamePlaceholder': string;
  'teamSpace.createGroupBtn': string;
@@ -1688,7 +1687,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
  'teamSpace.subFoldersTitle': string;
 'teamSpace.noSubFolders': string;
  'teamSpace.noProjectsInFolder': string;
-'teamSpace.subFolderCount': string;
+ 'teamSpace.folderItemCount': string;
  'teamSpace.newSubFolder': string;
  'teamSpace.newFolderNameLabel': string;
  'teamSpace.renameFolderTitle': string;
