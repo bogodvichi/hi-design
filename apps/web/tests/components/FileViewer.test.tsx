@@ -2393,6 +2393,28 @@ describe('FileViewer SVG artifacts', () => {
       const activations = () => postMessage.mock.calls
         .map(([message]) => message as { type?: unknown; html?: string; generation?: string })
         .filter((message) => message.type === 'od:srcdoc-transport-activate');
+
+      const acknowledgeLatestProbe = () => {
+        const probe = postMessage.mock.calls
+          .map(([message]) => message as {
+            type?: unknown;
+            generation?: string;
+            probeId?: string;
+          })
+          .filter((message) => message.type === 'od:srcdoc-transport-ready-probe')
+          .at(-1);
+        if (probe?.probeId) {
+          window.dispatchEvent(new MessageEvent('message', {
+            source: frame.contentWindow,
+            data: {
+              type: 'od:srcdoc-transport-activated',
+              generation: probe.generation,
+              probeId: probe.probeId,
+              bodyComplete: true,
+            },
+          }));
+        }
+      };
       await waitFor(() => expect(activations()).toHaveLength(1));
       expect(activations()[0]?.html).toContain('Blob preview v1');
       expect(activations()[0]?.html).toContain(
@@ -2490,6 +2512,107 @@ describe('FileViewer SVG artifacts', () => {
       );
     } finally {
       contentWindowGetter.mockRestore();
+      userAgent.mockRestore();
+      if (originalCreateObjectURL) {
+        Object.defineProperty(URL, 'createObjectURL', {
+          configurable: true,
+          value: originalCreateObjectURL,
+        });
+      } else {
+        Reflect.deleteProperty(URL, 'createObjectURL');
+      }
+      if (originalRevokeObjectURL) {
+        Object.defineProperty(URL, 'revokeObjectURL', {
+          configurable: true,
+          value: originalRevokeObjectURL,
+        });
+      } else {
+        Reflect.deleteProperty(URL, 'revokeObjectURL');
+      }
+    }
+  });
+
+  it('keeps activating the shared Electron shell across three HTML refreshes', async () => {
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const createObjectURL = vi.fn((_blob: Blob) => 'blob:od://app/shared-refresh-bootstrap');
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: createObjectURL,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get')
+      .mockReturnValue('HiDesign/0.20 Electron/41.3.0');
+    try {
+      const renderViewer = (filesRefreshKey: number) => (
+        <FileViewer
+          projectId="blob-refresh-project"
+          projectKind="prototype"
+          file={baseFile({
+            name: 'pages/blob-refresh.html',
+            path: 'pages/blob-refresh.html',
+            mime: 'text/html',
+            kind: 'html',
+          })}
+          liveHtml={`<!doctype html><html><body><main>version-fetched</main><script>location.reload()</script></body></html>`}
+          filesRefreshKey={filesRefreshKey}
+          workspaceActive
+        />
+      );
+      const { rerender } = render(renderViewer(0));
+      const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
+      const activations = () => postMessage.mock.calls
+        .map(([message]) => message as { type?: unknown; html?: string; generation?: string })
+        .filter((message) => message.type === 'od:srcdoc-transport-activate');
+      const acknowledgeLatestProbe = () => {
+        const probe = postMessage.mock.calls
+          .map(([message]) => message as {
+            type?: unknown;
+            generation?: string;
+            probeId?: string;
+          })
+          .filter((message) => message.type === 'od:srcdoc-transport-ready-probe')
+          .at(-1);
+        if (!probe?.probeId) return;
+        window.dispatchEvent(new MessageEvent('message', {
+          source: frame.contentWindow,
+          data: {
+            type: 'od:srcdoc-transport-activated',
+            generation: probe.generation,
+            probeId: probe.probeId,
+            bodyComplete: true,
+          },
+        }));
+      };
+
+      fireEvent.load(frame);
+      await waitFor(() => expect(activations()).toHaveLength(1));
+      expect(activations()[0]?.html).toContain('version-fetched');
+      fireEvent.load(frame);
+      acknowledgeLatestProbe();
+
+      rerender(renderViewer(1));
+      await waitFor(() => expect(activations()).toHaveLength(2));
+      expect(activations()[1]?.html).toContain('version-fetched');
+
+      rerender(renderViewer(2));
+      await waitFor(() => expect(activations()).toHaveLength(3));
+      expect(activations()[2]?.html).toContain('version-fetched');
+      expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
+
+      // When the shell reloads itself, it returns to the persistent bootstrap
+      // and posts ready again under the same transport generation.
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od:srcdoc-transport-ready' },
+      }));
+      await waitFor(() => expect(activations()).toHaveLength(4));
+      expect(activations()[3]?.generation).toBe(activations()[2]?.generation);
+    } finally {
       userAgent.mockRestore();
       if (originalCreateObjectURL) {
         Object.defineProperty(URL, 'createObjectURL', {

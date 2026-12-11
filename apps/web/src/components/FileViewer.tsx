@@ -8946,6 +8946,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const previewFileIdentityRef = useRef(`${projectId}\u0000${file.name}`);
   previewFileIdentityRef.current = `${projectId}\u0000${file.name}`;
   const activatedSrcDocTransportHtmlRef = useRef<string | null>(null);
+  const activatedSrcDocTransportGenerationRef = useRef<string | null>(null);
   // Latched by the srcDoc onLoad handler when a load completes in a hidden
   // browser tab; consumed (one-shot) by the visibilitychange recovery effect.
   // See srcDocLoadRequiresFreshParseOnReturnToVisible.
@@ -11766,6 +11767,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     verifiedSrcDocTransportRef.current = null;
     readySrcDocTransportRef.current = null;
     activatedSrcDocTransportHtmlRef.current = null;
+    activatedSrcDocTransportGenerationRef.current = null;
     if (!usesPersistentSrcDocTransport) {
       setSrcDocShellReady(false);
       setSrcDocRecoveryGeneration(generation);
@@ -11986,6 +11988,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       const data = ev.data as { type?: string } | null;
       if (data?.type !== 'od:srcdoc-transport-ready') return;
       setSrcDocShellReady(true);
+      // A persistent shell reloads itself when authored code calls
+      // location.reload(). Its fresh bootstrap shell posts `ready` again, but
+      // the host still holds the prior activation's dedupe value. Clear it so
+      // the same generation can be rewritten into the restored shell.
+      if (activatedSrcDocTransportHtmlRef.current !== null) {
+        activatedSrcDocTransportHtmlRef.current = null;
+        activatedSrcDocTransportGenerationRef.current = null;
+        setSrcDocTransportResetKey((key) => key + 1);
+      }
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -12221,6 +12232,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (!applicationPreview) return;
     setSrcDocShellReady(false);
     activatedSrcDocTransportHtmlRef.current = null;
+    activatedSrcDocTransportGenerationRef.current = null;
     srcDocFrameDedupeResetForRef.current = null;
     invalidateSrcDocTransportActivation();
   }, [applicationPreview?.url, invalidateSrcDocTransportActivation]);
@@ -12341,6 +12353,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       useLazySrcDocTransport,
       shellReady: srcDocShellReady,
       activatedHtml: activatedSrcDocTransportHtmlRef.current,
+      generation: srcDocTransportGeneration,
+      activatedGeneration: activatedSrcDocTransportGenerationRef.current,
     };
     if (!canActivateSrcDocTransport(activationInputs)) {
       // A shared Electron Blob can finish its cached bootstrap navigation
@@ -12381,6 +12395,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       && activatedSrcDocTransportHtmlRef.current !== null
     ) {
       activatedSrcDocTransportHtmlRef.current = null;
+      activatedSrcDocTransportGenerationRef.current = null;
       setSrcDocTransportResetKey((key) => key + 1);
       return true;
     }
@@ -12392,6 +12407,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       generation: srcDocTransportGeneration,
     }, '*');
     activatedSrcDocTransportHtmlRef.current = srcDocActivationContent;
+    activatedSrcDocTransportGenerationRef.current = srcDocTransportGeneration;
     return true;
   }, [
     boardMode,
@@ -12411,6 +12427,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       useLazySrcDocTransport,
       shellReady: true,
       activatedHtml: activatedSrcDocTransportHtmlRef.current,
+      generation: srcDocTransportGeneration,
+      activatedGeneration: activatedSrcDocTransportGenerationRef.current,
     })) return false;
     const win = target?.contentWindow;
     if (!win) return false;
@@ -12420,6 +12438,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       generation: srcDocTransportGeneration,
     }, '*');
     activatedSrcDocTransportHtmlRef.current = srcDocActivationContent;
+    activatedSrcDocTransportGenerationRef.current = srcDocTransportGeneration;
     return true;
   }, [
     publishedSrcDoc,
@@ -12449,6 +12468,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (useUrlLoadPreview) {
       if (!usesPersistentSrcDocTransport) {
         activatedSrcDocTransportHtmlRef.current = null;
+        activatedSrcDocTransportGenerationRef.current = null;
       }
       // Remounting the srcDoc iframe on a render-mode flip resets it to a fresh
       // lazy shell — needed ONLY for the lazy postMessage-activation path
@@ -12476,6 +12496,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     ) {
       setSrcDocTransportResetKey((key) => key + 1);
       activatedSrcDocTransportHtmlRef.current = null;
+      activatedSrcDocTransportGenerationRef.current = null;
     }
     wasUrlLoadPreviewRef.current = false;
     activateSrcDocTransport();
@@ -12503,6 +12524,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       })) return;
       srcDocLoadedWhileDocumentHiddenRef.current = false;
       activatedSrcDocTransportHtmlRef.current = null;
+      activatedSrcDocTransportGenerationRef.current = null;
       setSrcDocTransportResetKey((key) => key + 1);
     }
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -15054,6 +15076,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       // (PR #4652 / issue #4650 mrcfps review).
       setAnnotationFrozenSource(null);
       activatedSrcDocTransportHtmlRef.current = null;
+      activatedSrcDocTransportGenerationRef.current = null;
       if (!usesPersistentSrcDocTransport) {
         setSrcDocShellReady(false);
         setSrcDocTransportResetKey((key) => key + 1);
@@ -17336,6 +17359,8 @@ async function openReviewListModal() {
                               && frame.dataset.odVerifiedPreviewGeneration === srcDocTransportGeneration;
                             activatedSrcDocTransportHtmlRef.current = retainedDocument
                               ? srcDocActivationContent : null;
+                            activatedSrcDocTransportGenerationRef.current = retainedDocument
+                              ? srcDocTransportGeneration : null;
                           }
                           if (useLazySrcDocTransport) setSrcDocShellReady(true);
                           const activatedTransport = activateLoadedSrcDocTransport(frame);

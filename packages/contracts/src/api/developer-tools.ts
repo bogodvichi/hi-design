@@ -1,5 +1,16 @@
-/** Conversation-scoped development tools. Processes are owned by the local daemon. */
-export interface PreviewLaunchConfig {
+/** Serve a static directory with the daemon's built-in preview server. */
+export interface StaticPreviewLaunchConfig {
+  /** Selects the built-in static server instead of a managed process. */
+  static: true;
+  /** Directory relative to the task directory, or to the task-private Git runtime runner for Git-backed tasks. */
+  cwd?: string;
+  /** Initial route within the local preview server. */
+  path?: string;
+  /** Serve index.html for unknown routes so history-style routing works. */
+  spa?: boolean;
+}
+
+export interface ProcessPreviewLaunchConfig {
   /** Executable and argv, never a shell command line. Use {port} for the allocated port. */
   command: string;
   args: string[];
@@ -8,6 +19,9 @@ export interface PreviewLaunchConfig {
   /** Initial route within the local development server. */
   path?: string;
 }
+
+/** Conversation-scoped preview launch configuration. Processes are owned by the local daemon. */
+export type PreviewLaunchConfig = ProcessPreviewLaunchConfig | StaticPreviewLaunchConfig;
 
 export interface BuildRecipe {
   /** Working directory relative to the task directory, or to the task-private Git runtime runner for Git-backed tasks. */
@@ -92,7 +106,7 @@ export interface DeveloperToolsStatus {
     url: string | null;
     pid: number | null;
     error: string | null;
-    /** Bounded tail of the managed process output for diagnostics. */
+    /** Bounded tail of the managed preview output for diagnostics. */
     output: string;
     canRestart: boolean;
     generation: number;
@@ -127,6 +141,8 @@ export interface DeveloperToolsResponse {
 export const TASK_COMMAND_LOGS_API_PATH = '/api/tools/task-process/command-logs';
 export interface TaskCommandLogScope {
   taskRoot: string;
+  /** Git-linked tasks execute builds from this repository runtime directory. */
+  runtimeRoot?: string;
   /** Unique, task-relative directory for this command's output. */
   logDirectory: string;
 }

@@ -628,6 +628,8 @@ export function buildLazySrcdocTransport(): string {
 export interface SrcDocActivationInputs {
   /** The real artifact HTML the host wants to inject into the shell. */
   srcDoc: string;
+  /** Current transport generation the host will activate. */
+  generation: string;
   /** Host is currently showing the URL-loaded iframe (srcDoc iframe is hidden). */
   useUrlLoadPreview: boolean;
   /** Host's render pipeline is routing through the lazy transport shell. */
@@ -636,6 +638,8 @@ export interface SrcDocActivationInputs {
   shellReady: boolean;
   /** Which artifact HTML has already been pushed into this shell (dedupe). */
   activatedHtml: string | null;
+  /** Which transport generation owns that pushed HTML. */
+  activatedGeneration: string | null;
 }
 
 /**
@@ -654,7 +658,14 @@ export function canActivateSrcDocTransport(state: SrcDocActivationInputs): boole
   if (state.useUrlLoadPreview) return false;
   if (!state.useLazySrcDocTransport) return false;
   if (!state.shellReady) return false;
-  if (state.activatedHtml === state.srcDoc) return false;
+  // A generation change means the shell owns a different activation bridge,
+  // even when the underlying artifact bytes are unchanged by a refresh.
+  if (
+    state.activatedHtml === state.srcDoc
+    && state.activatedGeneration === state.generation
+  ) {
+    return false;
+  }
   return true;
 }
 

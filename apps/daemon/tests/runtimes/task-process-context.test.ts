@@ -77,6 +77,22 @@ it('rejects command logging outside the task and runs deletions inside it', asyn
   await expect(lstat(obsolete)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('allows Git-linked command logging from the task runtime directory', async () => {
+  const cwd = await fixture();
+  const runtimeRoot = await fixture();
+  const outside = await fixture();
+  const scope = await allocateTaskCommandLogs(cwd, 'run-1', runtimeRoot);
+  expect(scope.runtimeRoot).toBe(runtimeRoot);
+  await expect(runTaskCommandWithLogs({ command: 'node', args: ['-v'], cwd: outside, scope }))
+    .rejects.toThrow('inside the current task directory or its Git runtime directory');
+  const result = await runTaskCommandWithLogs({
+    command: 'node', cwd: runtimeRoot, scope,
+    args: ['-e', "process.stdout.write('runtime-ok')"],
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.tail).toBe('runtime-ok');
+});
+
 it.each(['../outside', 'nested/run', '', 'a\\b'])('rejects unsafe run identity %j', id => {
   expect(() => taskProcessRelativeRoot(id)).toThrow('Invalid process run ID');
 });

@@ -147,29 +147,33 @@ it('reports a completed build so an already shared project republishes its artif
   }
 });
 
-it('starts the last successful managed launch after service recreation and retains it through a failed launch', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'repeat-preview-'));
-  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+it('starts the last successful managed launch after service recreation and task-directory migration', async () => {
+  const oldRoot = await mkdtemp(path.join(tmpdir(), 'repeat-preview-old-'));
+  const newRoot = await mkdtemp(path.join(tmpdir(), 'repeat-preview-new-'));
+  const db = openDatabase(oldRoot, { dataDir: path.join(oldRoot, '.database') }), now = Date.now();
   insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
   insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
   let service = createDeveloperToolsService(db);
   try {
     const config = { command: 'node', args: ['server.ts', '{port}'] };
-    await writeFile(path.join(root, 'server.ts'), "import {createServer} from 'node:http';createServer((_req,res)=>res.end('ready')).listen(Number(process.argv[2]),'127.0.0.1');");
-    expect((await service.start('conversation', root, config)).preview.state).toBe('running');
-    await service.stop('conversation', root);
-    expect((await service.start('conversation', root, { ...config, args: ['missing.ts', '{port}'] })).preview.state).toBe('failed');
-    const failure = await service.preparePreview('conversation', root);
+    await writeFile(path.join(oldRoot, 'server.ts'), "import {createServer} from 'node:http';createServer((_req,res)=>res.end('ready')).listen(Number(process.argv[2]),'127.0.0.1');");
+    await writeFile(path.join(newRoot, 'server.ts'), "import {createServer} from 'node:http';createServer((_req,res)=>res.end('ready')).listen(Number(process.argv[2]),'127.0.0.1');");
+    expect((await service.start('conversation', oldRoot, config)).preview.state).toBe('running');
+    await service.stop('conversation', oldRoot);
+    expect((await service.start('conversation', oldRoot, { ...config, args: ['missing.ts', '{port}'] })).preview.state).toBe('failed');
+    const failure = await service.preparePreview('conversation', oldRoot);
     expect(failure.status.preview.output).toContain('missing.ts');
     await service.shutdown();
     service = createDeveloperToolsService(db);
-    expect((await service.status('conversation', root)).preview.canRestart).toBe(true);
-    const restored = await service.preparePreview('conversation', root);
+    expect((await service.status('conversation', newRoot)).preview.canRestart).toBe(true);
+    const restored = await service.preparePreview('conversation', newRoot);
     expect(await fetch(restored.status.preview.url!).then(r => r.text())).toBe('ready');
-    expect((await service.preparePreview('conversation', root)).status.preview.pid).toBe(restored.status.preview.pid);
-    expect((await service.status('other', root)).preview.canRestart).toBe(false);
+    expect((await service.preparePreview('conversation', newRoot)).status.preview.pid).toBe(restored.status.preview.pid);
+    expect((await service.status('other', newRoot)).preview.canRestart).toBe(false);
   } finally {
-    await service.shutdown(); closeDatabase(); await rm(root, { recursive: true, force: true });
+    await service.shutdown(); closeDatabase();
+    await rm(oldRoot, { recursive: true, force: true });
+    await rm(newRoot, { recursive: true, force: true });
   }
 });
 

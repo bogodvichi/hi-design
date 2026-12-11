@@ -15099,6 +15099,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const processScopeIsActive = () => !run.cancelRequested && !design.runs.isTerminal(run.status)
       && activeChatRunHandles.get(toolTokenGrant?.runId)?.processScope?.isActive === processScopeIsActive;
     if (toolTokenGrant?.runId) {
+      const processRuntimeRoot = developerToolsGitContext({
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+        projectId,
+        metadata: getProject(db, projectId)?.metadata,
+      })?.runtimeRoot;
       activeChatAgentEventSinks.set(toolTokenGrant.runId, (payload) => {
         lastAgentEventPhase = summarizeAgentEventForInactivity(payload);
         noteAgentActivity();
@@ -15110,6 +15116,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ...(taskProcessEnabled && cwd ? {
           processScope: {
             projectId, conversationId: run.conversationId ?? conversationId, cwd, actorIdentity: toolActorIdentity,
+            ...(processRuntimeRoot ? { runtimeRoot: processRuntimeRoot } : {}),
             isActive: processScopeIsActive,
             onApprovalWait: (expiresAt: number | null) => {
               if (!processScopeIsActive()) return;

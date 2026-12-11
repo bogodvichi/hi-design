@@ -33,7 +33,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
       + 'scratch-allocate [--json] | scratch-release --scratch-id <id> [--json]   Manage temporary files for the active Run\n'
       + 'request-file-delete --file <task-relative file> [--json]   Wait for a user decision in the active Run\n'
       + 'file-delete-approvals [--approval-id <id> --decision <approve|deny>] --task <id> --conversation <id> [--json]\n'
-      + 'start --config-file <path|->   JSON {command,args,cwd?,path?}, args contain {port}\n'
+      + 'start --config-file <path|->   Built-in static JSON {static:true,cwd?,path?,spa?} or process JSON {command,args,cwd?,path?} with {port}\n'
       + 'build-complete --build-id <id> --file <path> [--source-file <entry>] [--recipe-file <path|->]   Register verified HTML and reusable {cwd,buildCommand,verifyCommand,configFiles?}\n'
       + 'build-failed --build-id <id> --error <reason>   Record a failed compilation\n'
       + 'attach-preview --url <local-http-url>   Connect an existing service without taking process ownership\n'

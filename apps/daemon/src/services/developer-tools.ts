@@ -1,13 +1,18 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
+import type { Server } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { collectProcessTreePids, createCommandInvocation, listProcessSnapshots, stopProcesses } from '@open-design/platform';
-import type { BuildRecipe, DevelopmentResult, DeveloperToolsStatus, PreviewLaunchConfig, RepresentativePageObservation } from '@open-design/contracts';
+import type {
+  BuildRecipe, DevelopmentResult, DeveloperToolsStatus, PreviewLaunchConfig,
+  ProcessPreviewLaunchConfig, RepresentativePageObservation, StaticPreviewLaunchConfig,
+} from '@open-design/contracts';
 import type { SqliteDb } from '../db.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
+import { closeStaticPreviewServer, startStaticPreviewServer } from './static-preview-server.js';
 import {
   abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, readCompiledArtifactStatus,
   failCompiledArtifact, syncCompiledArtifactOutputs
@@ -15,7 +20,7 @@ import {
 
 type Entry = {
   key: string; root: string; runtimeRoot?: string; config?: PreviewLaunchConfig; lastLaunch?: PreviewLaunchConfig;
-  child?: ChildProcess; controller?: AbortController;
+  child?: ChildProcess; server?: Server; controller?: AbortController;
   childClosed?: Promise<void>;
   representativeRun?: string;
   status: DeveloperToolsStatus; queue: Promise<unknown>;
@@ -27,6 +32,7 @@ const emptyStatus = (): DeveloperToolsStatus => ({
 // A fresh Vite dev server can spend over a minute loading its config and
 // pre-bundling dependencies on Windows. Keep the wait bounded but generous.
 const PREVIEW_START_TIMEOUT_MS = 5 * 60_000;
+const MAX_STATIC_PREVIEWS = 64;
 
 /** Realpath containment also rejects task-relative symlinks escaping an imported workspace. */
 export const developerToolsFile = compiledArtifactPath;
@@ -34,7 +40,7 @@ export const developerToolsFile = compiledArtifactPath;
 /** Discover only the documented local Vite recipe. Custom commands stay on the explicit start path. */
 async function projectVitePreview(root: string, runtimeRoot?: string): Promise<PreviewLaunchConfig | undefined> {
   let file: string;
-  try { file = await developerToolsFile(root, 'preview.config.json'); }
+  try { file = await developerToolsFile(runtimeRoot ?? root, 'preview.config.json'); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
@@ -54,7 +60,7 @@ async function projectVitePreview(root: string, runtimeRoot?: string): Promise<P
     expected.delete(flag);
   }
   if (expected.size) return undefined;
-  const config = launchConfig({ ...raw, command: 'node',
+  const config = processLaunchConfig({ ...raw, command: 'node',
     args: [viteEntry, '--host', '127.0.0.1', '--port', '{port}', '--strictPort'] });
   const executionRoot = runtimeRoot ?? root;
   await developerToolsFile(executionRoot, config.cwd!);
@@ -68,7 +74,7 @@ async function projectVitePreview(root: string, runtimeRoot?: string): Promise<P
   return config;
 }
 
-function launchConfig(value: PreviewLaunchConfig): PreviewLaunchConfig {
+function processLaunchConfig(value: ProcessPreviewLaunchConfig): ProcessPreviewLaunchConfig {
   if (!value || typeof value.command !== 'string' || !value.command.trim() || value.command.includes('\0')
     || !Array.isArray(value.args) || value.args.length > 128
     || !value.args.every(arg => typeof arg === 'string' && arg.length <= 32_768 && !arg.includes('\0'))
@@ -78,6 +84,34 @@ function launchConfig(value: PreviewLaunchConfig): PreviewLaunchConfig {
     throw new Error('Expected {command,args,cwd?,path?}; args must contain {port}');
   }
   return { command: value.command, args: [...value.args], cwd: value.cwd ?? '.', path: value.path ?? '/' };
+}
+
+function staticLaunchConfig(value: StaticPreviewLaunchConfig): StaticPreviewLaunchConfig {
+  if (!value || value.static !== true || 'command' in value || 'args' in value
+    || value.cwd !== undefined && typeof value.cwd !== 'string'
+    || value.path !== undefined && (typeof value.path !== 'string' || !value.path.startsWith('/') || value.path.startsWith('//'))
+    || value.spa !== undefined && typeof value.spa !== 'boolean') {
+    throw new Error('Expected {static:true,cwd?,path?,spa?} for the built-in static preview');
+  }
+  return { static: true, cwd: value.cwd ?? '.', path: value.path ?? '/',
+    ...(value.spa === undefined ? {} : { spa: value.spa }) };
+}
+
+function isStaticLaunchConfig(value: PreviewLaunchConfig): value is StaticPreviewLaunchConfig {
+  return typeof value === 'object' && value !== null && 'static' in value;
+}
+
+function normalizeLaunchConfig(value: PreviewLaunchConfig): PreviewLaunchConfig {
+  return isStaticLaunchConfig(value) ? staticLaunchConfig(value) : processLaunchConfig(value);
+}
+
+/** Convert the retired npx serve recipe so old receipts restart on the built-in server. */
+function migrateStaticServeConfig(value: PreviewLaunchConfig): PreviewLaunchConfig {
+  if (isStaticLaunchConfig(value)) return value;
+  if (!/^npx(?:\.(?:cmd|exe))?$/i.test(path.basename(value.command))
+    || !value.args.some(arg => /^serve(?:@[^@\s]+)?$/.test(arg))) return value;
+  return staticLaunchConfig({ static: true, cwd: value.cwd ?? '.', path: value.path ?? '/',
+    ...(value.args.some(arg => arg === '-s' || arg === '--single') ? { spa: true } : {}) });
 }
 
 async function allocatePort(): Promise<number> {
@@ -100,19 +134,16 @@ export function createDeveloperToolsService(
     let entry = entries.get(key);
     if (!entry) {
       entry = { key, root, ...(runtimeRoot ? { runtimeRoot } : {}), status: emptyStatus(), queue: Promise.resolve() };
-      const row = db?.prepare('SELECT config_json FROM managed_preview_launches WHERE conversation_id = ? AND task_root = ?')
-        .get(key, root) as { config_json: string } | undefined;
+      const row = db?.prepare('SELECT config_json FROM managed_preview_launches WHERE conversation_id = ?')
+        .get(key) as { config_json: string } | undefined;
       if (row) {
-        entry.config = entry.lastLaunch = launchConfig(JSON.parse(row.config_json));
+        entry.config = entry.lastLaunch = migrateStaticServeConfig(normalizeLaunchConfig(JSON.parse(row.config_json)));
         entry.status.preview.canRestart = true;
       }
       entries.set(key, entry);
     }
-    if (entry.root !== root) throw new Error('Task directory changed; stop its previous preview before starting another');
-    if (runtimeRoot && entry.runtimeRoot !== runtimeRoot) {
-      if (entry.child) throw new Error('Runtime directory changed; stop its previous preview before starting another');
-      entry.runtimeRoot = runtimeRoot;
-    }
+    if (entry.root !== root) entry.root = root;
+    if (runtimeRoot && entry.runtimeRoot !== runtimeRoot) entry.runtimeRoot = runtimeRoot;
     return entry;
   };
   const snapshot = (entry?: Entry): DeveloperToolsStatus => {
@@ -129,6 +160,11 @@ export function createDeveloperToolsService(
     entry.status.preview.state = 'stopping';
     delete entry.status.preview.representativePage;
     entry.controller?.abort();
+    const server = entry.server;
+    if (server) {
+      delete entry.server;
+      await closeStaticPreviewServer(server);
+    }
     const child = entry.child;
     if (child?.pid) {
       const alive = child.exitCode === null && child.signalCode === null;
@@ -145,12 +181,48 @@ export function createDeveloperToolsService(
     delete entry.childClosed;
     Object.assign(entry.status.preview, { state: 'stopped', pid: null, url: null, error: null });
   }
+  async function startStaticOwned(entry: Entry, config: StaticPreviewLaunchConfig, cwd: string) {
+    if ([...entries.values()].filter(item => item.server).length >= MAX_STATIC_PREVIEWS) {
+      throw new Error(`Cannot start more than ${MAX_STATIC_PREVIEWS} static previews; stop an existing preview first`);
+    }
+    const controller = new AbortController();
+    entry.config = config; entry.controller = controller;
+    Object.assign(entry.status.preview, { state: 'starting', url: null, pid: null, error: null, output: '', canRestart: true,
+      generation: entry.status.preview.generation + 1, ownership: 'managed', instanceId: randomUUID() });
+    try {
+      const preview = await startStaticPreviewServer({ root: cwd, spa: config.spa === true });
+      entry.server = preview.server;
+      controller.signal.throwIfAborted();
+      const url = new URL(config.path!, preview.origin);
+      if (url.origin !== preview.origin) throw new Error('Preview path must stay on its allocated local origin');
+      const response = await fetch(url, {
+        redirect: 'manual', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+      });
+      await response.body?.cancel();
+      if (response.status < 200 || response.status >= 400) {
+        throw new Error(`Static preview is not HTTP-ready (${response.status})`);
+      }
+      controller.signal.throwIfAborted();
+      db?.prepare('INSERT OR REPLACE INTO managed_preview_launches (conversation_id, task_root, config_json) VALUES (?, ?, ?)')
+        .run(entry.key, entry.root, JSON.stringify(config));
+      entry.lastLaunch = config;
+      Object.assign(entry.status.preview, { state: 'running', url: url.href });
+      return snapshot(entry);
+    } catch (error) {
+      const failure = controller.signal.aborted ? controller.signal.reason : error;
+      const message = failure instanceof Error ? failure.message : String(failure);
+      await stopOwned(entry);
+      Object.assign(entry.status.preview, { state: 'failed', error: message });
+      return snapshot(entry);
+    }
+  }
   async function startOwned(entry: Entry, raw: PreviewLaunchConfig) {
     if (closed) throw new Error('Daemon is shutting down');
-    const config = launchConfig(raw), cwd = await developerToolsFile(entry.runtimeRoot ?? entry.root, config.cwd!);
+    const config = normalizeLaunchConfig(raw), cwd = await developerToolsFile(entry.runtimeRoot ?? entry.root, config.cwd!);
     if (!(await stat(cwd)).isDirectory()) throw new Error('Preview cwd must be a directory');
-    if (entry.child) await stopOwned(entry);
+    if (entry.child || entry.server) await stopOwned(entry);
     delete entry.status.preview.representativePage;
+    if (isStaticLaunchConfig(config)) return startStaticOwned(entry, config, cwd);
     const port = await allocatePort(), origin = `http://127.0.0.1:${port}`;
     const url = new URL(config.path!, origin);
     if (url.origin !== origin) throw new Error('Preview path must stay on its allocated local origin');
@@ -324,7 +396,7 @@ export function createDeveloperToolsService(
         const url = new URL(rawUrl);
         if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
           || !url.port || url.username || url.password) throw new Error('Expected a local HTTP preview URL with an explicit port');
-        if (entry.child) {
+        if (entry.child || entry.server) {
           if (entry.status.preview.url === url.href) return snapshot(entry);
           throw new Error('Stop the managed preview before attaching another service');
         }
@@ -392,7 +464,7 @@ export function createDeveloperToolsService(
       const matches = [...entries.values()].filter(entry => entry.runtimeRoot
         && (process.platform === 'win32'
           ? path.resolve(entry.runtimeRoot).toLowerCase() === path.resolve(runtimeRoot).toLowerCase()
-          : path.resolve(entry.runtimeRoot) === path.resolve(runtimeRoot)));
+          : path.resolve(entry.runtimeRoot) === path.resolve(runtimeRoot)))
       if (matches.some(entry => entry.status.build?.status === 'building')) {
         throw new Error('Cannot rebuild the Git runtime runner while a build is running; report the build result first');
       }
@@ -400,7 +472,7 @@ export function createDeveloperToolsService(
       for (const entry of matches) {
         if (entry.status.preview.ownership === 'external') continue;
         await serial(entry, async () => {
-          if (entry.child) await stopOwned(entry);
+          if (entry.child || entry.server) await stopOwned(entry);
         });
       }
     },

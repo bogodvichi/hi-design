@@ -243,10 +243,12 @@ describe('srcDoc transport activation witness', () => {
 
 const BASE_STATE: SrcDocActivationInputs = {
   srcDoc: '<html>real</html>',
+  generation: 'generation-1',
   useUrlLoadPreview: false,
   useLazySrcDocTransport: true,
   shellReady: true,
   activatedHtml: null,
+  activatedGeneration: null,
 };
 
 describe('canActivateSrcDocTransport (#2253)', () => {
@@ -281,6 +283,7 @@ describe('canActivateSrcDocTransport (#2253)', () => {
       canActivateSrcDocTransport({
         ...BASE_STATE,
         activatedHtml: BASE_STATE.srcDoc,
+        activatedGeneration: BASE_STATE.generation,
       }),
     ).toBe(false);
   });
@@ -290,6 +293,17 @@ describe('canActivateSrcDocTransport (#2253)', () => {
       canActivateSrcDocTransport({
         ...BASE_STATE,
         activatedHtml: '<html>previous</html>',
+        activatedGeneration: BASE_STATE.generation,
+      }),
+    ).toBe(true);
+  });
+
+  it('activates unchanged html when the transport generation changed', () => {
+    expect(
+      canActivateSrcDocTransport({
+        ...BASE_STATE,
+        activatedHtml: BASE_STATE.srcDoc,
+        activatedGeneration: 'generation-0',
       }),
     ).toBe(true);
   });
