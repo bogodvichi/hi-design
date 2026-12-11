@@ -11718,7 +11718,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           })}
           developmentPreviewEditing={{
             disabled: currentConversationQueueDisabled,
-            conversationId: activeConversationId,
             canEditPage: canEditDevelopmentPreviewPage,
             send: sendDevelopmentPreviewEdit,
           }}

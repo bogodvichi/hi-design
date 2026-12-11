@@ -1,7 +1,7 @@
 import { DeleteCommentButton } from './DeleteCommentButton';
 import { userFacingError } from '../utils/userFacingError';
 import { useAuth } from '../auth/LoginGate';
-import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
 import { Modal } from './Modal';
@@ -89,8 +89,7 @@ import { moveWorkspaceProject } from '../state/projects';
 import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirmDialog';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import type { Dict, Locale } from '../i18n/types';
-import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchPagePilotPreparation, fetchProjectFileTextPreview, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
-import { pagePilotMarkup, readPagePilotStylesheets, resolvePagePilotSource, type PreparedPagePilotSource } from './development-page-source';
+import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchProjectFileTextPreview, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
 import type { ProjectFilePreview } from '@open-design/contracts';
 import { SpreadsheetWorkbookPreview } from './SpreadsheetPreview';
 import { openLocalSpreadsheet } from '../providers/registry';
@@ -7795,7 +7794,6 @@ export interface PreviewCommentActivationRequest {
   nonce: number;
 }
 
-const PageEditPilot = lazy(async () => ({ default: (await import('../page-edit-pilot/PageEditPilot')).PageEditPilot }));
 
 function HtmlViewer({
   projectId,
@@ -8787,23 +8785,14 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // for hint managing hint box state
   const [openHintBox, setOpenHintBox] = useState(true);
   const [manualEditMode, setManualEditModeRaw] = useState(false);
-  const [pagePilot, setPagePilot] = useState<{ identity: string; document: PreparedPagePilotSource; width?: number; height?: number } | null>(null);
-  const [pagePilotLoading, setPagePilotLoading] = useState(false);
-  const pagePilotPreparation = useRef<AbortController | null>(null);
-  const [pagePilotDiscardOpen, setPagePilotDiscardOpen] = useState(false);
-  const pagePilotDirtyRef = useRef(false);
-  const pagePilotSavingRef = useRef(false);
-  const pagePilotDiscardRef = useRef<((discard: boolean) => void) | null>(null);
-  const requestPagePilotExitRef = useRef<() => Promise<boolean>>(async () => true);
-  const pagePilotOpen = pagePilot !== null;
   const manualEditLiveStylesRef = useRef<Map<string, {
     styles: Partial<ManualEditStyles>;
     version: number;
   }>>(new Map());
   useEffect(() => {
-    onRetainActivityChange?.(file.name, manualEditMode || pagePilotOpen);
+    onRetainActivityChange?.(file.name, manualEditMode);
     return () => onRetainActivityChange?.(file.name, false);
-  }, [file.name, manualEditMode, pagePilotOpen, onRetainActivityChange]);
+  }, [file.name, manualEditMode, onRetainActivityChange]);
   const [manualEditSrcDocActive, setManualEditSrcDocActive] = useState(false);
   const [manualEditFrozenSource, setManualEditFrozenSource] = useState<string | null>(null);
   // A successful Manual Edit save mutates the active iframe through the edit
@@ -13797,15 +13786,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return pending;
   };
   useEffect(() => {
-    if (!manualEditMode && !pagePilotOpen) {
+    if (!manualEditMode) {
       onManualEditExitHandlerChange?.(file.name, null);
       return;
     }
-    const handler = () => pagePilotOpen ? requestPagePilotExitRef.current() : requestManualEditSafeExitRef.current();
+    const handler = () => requestManualEditSafeExitRef.current();
     onManualEditExitHandlerChange?.(file.name, handler);
     return () => onManualEditExitHandlerChange?.(file.name, null);
-  }, [file.name, manualEditMode, pagePilotOpen, onManualEditExitHandlerChange]);
-  useEffect(() => () => pagePilotDiscardRef.current?.(false), []);
+  }, [file.name, manualEditMode, onManualEditExitHandlerChange]);
   useEffect(() => {
     if (workspaceActive || !manualEditMode) return;
     void requestManualEditSafeExitRef.current();
@@ -15087,7 +15075,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   function selectMode(nextMode: 'preview' | 'source') {
     // Read-only viewer of a team-shared project can preview but not inspect source.
-    if ((viewerOnly || pagePilotOpen || pagePilotLoading) && nextMode === 'source') return;
+    if (viewerOnly && nextMode === 'source') return;
     if (nextMode === 'source') {
       if (commentPanelOpen) closeCommentMode();
       setDrawOverlayOpen(false);
@@ -15293,7 +15281,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [openOverviewCommentsOnEntry, workspaceActive]);
 
   function activateManualEditTool() {
-    if (viewerOnly || pagePilotOpen || pagePilotLoading || (!manualEditMode && !manualEditEntryAllowed)) return;
+    if (viewerOnly || (!manualEditMode && !manualEditEntryAllowed)) return;
     fireArtifactToolbarClick('edit');
     void capturePreviewScrollPosition();
     if (!manualEditMode) {
@@ -16353,138 +16341,6 @@ async function openReviewListModal() {
   const sourceModeLoading = mode === 'source' && source === null && !sourceModeFailed;
   const boardAvailable = mode === 'preview' && source !== null;
   const showPreviewToolbarControls = mode === 'preview';
-  // A bare .slide class is also common in carousels. Keep the legacy deck
-  // preview fallback without treating it as proof that the editor is unsupported.
-  const pagePilotEntryVisible = showPreviewToolbarControls && (!isDeck || pagePilotOpen);
-  const pagePilotUnavailable = navigableDeckSource ? t('pagePilot.unavailableForSlides')
-    : needsPowered ? t('pagePilot.unavailableForPoweredPreview') : undefined;
-  const pagePilotCanOpen = pagePilotEntryVisible && !navigableDeckSource && !needsPowered && artifactActionAvailable
-    && manualEditEntryAllowed && !viewerOnly && !isTeamGuest && !streaming && !manualEditMode && workspaceActive;
-  const setPagePilotDirty = useCallback((dirty: boolean) => { pagePilotDirtyRef.current = dirty; }, []);
-  const setPagePilotSaving = useCallback((saving: boolean) => { pagePilotSavingRef.current = saving; }, []);
-  const pilotStylesheetPaths = useRef(new Set<string>());
-  const pagePilotSourcePath = pagePilot?.document.fileName ?? file.name;
-  const pagePilotAssetPath = pagePilot?.document.assetFile ?? file.name;
-  const loadPagePilotStylesheets = useCallback(async (refs: string[], signal: AbortSignal) => {
-    const stylesheets = await readPagePilotStylesheets(projectId, pagePilotAssetPath, refs, projectFilePathSet, workspaceContext, signal);
-    if (!signal.aborted) for (const sheet of stylesheets) pilotStylesheetPaths.current.add(sheet.filePath);
-    return stylesheets;
-  }, [projectId, pagePilotAssetPath, projectFilePathSet, workspaceContext]);
-  const preparePagePilotPreview = useCallback((markup: string, stylesheets: ReadonlyMap<string, string>) =>
-    inlineRelativeAssets(pagePilotMarkup(pagePilot?.document ?? null, markup), projectId, pagePilotAssetPath, projectFilePathSet, workspaceContext, {
-      preserveSemantics: true, stylesheets,
-    }),
-  [projectId, pagePilot?.document, pagePilotAssetPath, projectFilePathSet, workspaceContext]);
-  useEffect(() => () => pagePilotPreparation.current?.abort(), [currentSourceIdentity]);
-  useEffect(() => {
-    if (pagePilot && pagePilot.identity !== currentSourceIdentity) {
-      pagePilotDirtyRef.current = false;
-      setPagePilot(null);
-      setPagePilotDiscardOpen(false);
-      pagePilotDiscardRef.current?.(false);
-      pagePilotDiscardRef.current = null;
-    }
-  }, [currentSourceIdentity, pagePilot]);
-
-  function finishPagePilotDiscard(discard: boolean) {
-    const resolve = pagePilotDiscardRef.current;
-    pagePilotDiscardRef.current = null;
-    setPagePilotDiscardOpen(false);
-    if (discard) {
-      pagePilotDirtyRef.current = false;
-      setPagePilot(null);
-    }
-    resolve?.(discard);
-  }
-
-  requestPagePilotExitRef.current = () => {
-    if (pagePilotSavingRef.current || pagePilotDiscardRef.current) return Promise.resolve(false);
-    if (!pagePilotDirtyRef.current) {
-      setPagePilot(null);
-      return Promise.resolve(true);
-    }
-    return new Promise(resolve => {
-      pagePilotDiscardRef.current = resolve;
-      setPagePilotDiscardOpen(true);
-    });
-  };
-
-  async function openPagePilot() {
-    if (pagePilotOpen) {
-      void requestPagePilotExitRef.current();
-      return;
-    }
-    if (!pagePilotCanOpen || pagePilotLoading) return;
-    const identity = currentSourceIdentityRef.current;
-    const controller = new AbortController();
-    pagePilotPreparation.current = controller;
-    setPagePilotLoading(true);
-    try {
-      const result = await fetchPagePilotPreparation(projectId, { kind: 'file', file: file.name }, workspaceContext, controller.signal);
-      if (controller.signal.aborted || currentSourceIdentityRef.current !== identity) return;
-      const document = result.kind === 'ready' ? resolvePagePilotSource(result.document) : null;
-      if (!document) {
-        setExportToast({ message: t('designBrowser.pageEdit.unmapped'), tone: 'error' });
-        return;
-      }
-      pilotStylesheetPaths.current = new Set(document.writableFiles);
-      closeCommentMode();
-      setInspectMode(false);
-      setDrawOverlayOpen(false);
-      closeArtifactToolMenus();
-      const preset = PREVIEW_VIEWPORT_PRESETS.find(item => item.id === previewViewport);
-      const desktopWidth = iframeRef.current?.clientWidth || (previewBodyRef.current?.clientWidth ?? 0) / previewScale;
-      const desktopHeight = iframeRef.current?.clientHeight || (previewBodyRef.current?.clientHeight ?? 0) / previewScale;
-      setPagePilot({
-        identity, document,
-        width: previewViewport === 'desktop' ? desktopWidth || undefined : preset?.width ?? undefined,
-        height: preset?.height ?? (desktopHeight || undefined),
-      });
-    } catch {
-      if (!controller.signal.aborted) setExportToast({ message: t('designBrowser.pageEdit.unavailable'), tone: 'error' });
-    } finally {
-      if (pagePilotPreparation.current === controller) {
-        pagePilotPreparation.current = null;
-        setPagePilotLoading(false);
-      }
-    }
-  }
-
-  async function savePagePilot(targetPath: string, before: string, after: string): Promise<string | null> {
-    const identity = pagePilot?.identity;
-    const isPage = targetPath === file.name;
-    if (!identity || currentSourceIdentityRef.current !== identity || viewerOnly || isTeamGuest || streaming
-      || !pilotStylesheetPaths.current.has(targetPath)) {
-      return t('pagePilot.saveFailed');
-    }
-    const [textPatch, parentVersionId] = await Promise.all([
-      createProjectFileTextPatch(before, after),
-      isPage ? resolveManualEditParentVersionId(before) : undefined,
-    ]);
-    if (currentSourceIdentityRef.current !== identity) return t('pagePilot.saveFailed');
-    const saved = await writeProjectTextFileDetailed(projectId, targetPath, after, {
-      textPatch,
-      ...(isPage ? { artifactManifest: file.artifactManifest } : {}),
-      versionSource: 'manual',
-      versionLabel: t('pagePilot.title'),
-      ...(parentVersionId ? { parentVersionId } : {}),
-    }, workspaceContext);
-    if (!saved.ok) return saved.code === 'FILE_EDIT_CONFLICT' ? t('pagePilot.conflict')
-      : userFacingError(saved, t, 'pagePilot.saveFailed', t('feedback.objectFile'));
-    if (currentSourceIdentityRef.current === identity) {
-      if (isPage) {
-        sourceRef.current = after;
-        setSource(after);
-        captureCoverAfterSave(after);
-      } else if (pagePilot?.document.requiresBuild) {
-        setExportToast({ message: t('designBrowser.pageEdit.rebuildRequired'), tone: 'success' });
-      }
-      setInlinedSource(null);
-      setReloadKey(key => key + 1);
-      void Promise.resolve().then(() => onFileSaved?.()).catch(() => undefined);
-    }
-    return null;
-  }
   const workspacePageSidebar = presentNavigationExpanded === null && presentation && presentation.files.length > 1
     ? presentation
     : null;
@@ -17027,7 +16883,7 @@ async function openReviewListModal() {
             options={[
               { value: 'preview', label: t('fileViewer.preview'), icon: <RemixIcon name="eye-line" size={14} /> },
               { value: 'source', label: t('fileViewer.source'), icon: <RemixIcon name="code-s-slash-line" size={14} />,
-                disabled: viewerOnly || pagePilotOpen || pagePilotLoading, title: viewerOnly ? viewerOnlyDisabledTitle : undefined },
+                disabled: viewerOnly, title: viewerOnly ? viewerOnlyDisabledTitle : undefined },
             ]} />
         </div>
         <FileViewerActionBar open={toolbarMoreOpen && workspaceActive} onOpenChange={setToolbarMoreOpen}
@@ -17037,23 +16893,18 @@ async function openReviewListModal() {
             if (id === 'review') fireArtifactHeaderClick('review_dropdown');
             if (id === 'export') { fireArtifactHeaderClick('download_dropdown'); setExportReadyNudge(false); markExportReadyNudgeSeen(projectId, file.name); }
           }}
-          inPlaceEdit={pagePilotEntryVisible ? { active: pagePilotOpen, onClick: () => void openPagePilot(),
-            disabled: pagePilotLoading || (!pagePilotOpen && !pagePilotCanOpen),
-            title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : pagePilotUnavailable } : undefined}
-          moreDisabled={pagePilotOpen || pagePilotLoading}
           edit={showPreviewToolbarControls ? { active: manualEditMode,
-            disabled: viewerOnly || isTeamGuest || pagePilotOpen || pagePilotLoading
+            disabled: viewerOnly || isTeamGuest
               || (!manualEditMode && (!manualEditEntryAllowed || (workspaceHtmlToolbar && initialPreviewLoading))),
             title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined, onClick: activateManualEditTool } : undefined}
           present={showPreviewToolbarControls && (workspaceHtmlToolbar || showPresent) ? {
-            disabled: !showPresent || pagePilotOpen || pagePilotLoading,
+            disabled: !showPresent,
             onClick: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); },
           } : undefined}
           comments={showPreviewToolbarControls ? { active: commentPanelOpen, count: commentButtonCount,
-            disabled: pagePilotOpen || pagePilotLoading,
             ref: commentPanelToggleRef, onClick: toggleCommentMode } : undefined}
           share={rawCanShare || (workspaceHtmlToolbar && isShareableArtifact) ? { label: shareMenuLabel,
-            disabled: !rawCanShare || !canOpenShareDialog || pagePilotOpen || pagePilotLoading,
+            disabled: !rawCanShare || !canOpenShareDialog,
             title: !canOpenShareDialog ? viewerOnlyDisabledTitle : undefined, onClick: () => setUnifiedShareOpen(true) } : undefined}
           openWith={!viewerOnly && (rawCanShare || rawCanDownload) ? onMenuComplete => <HandoffButton presentation="menu" onMenuComplete={onMenuComplete}
             projectId={projectId} projectName={projectName} projectDir={projectDir} agents={agents} artifactId={artifactId}
@@ -17291,16 +17142,7 @@ async function openReviewListModal() {
       {!overviewComments && (rawCanShare || rawCanDownload) && workspaceActive ? <iframe id="ai-main-iframe" title="Pixso"
         width={1920} height={1080} className={toolbarStyles.pixsoBridge} /> : null}
       <div className="viewer-body" ref={previewBodyRef}>
-        {pagePilot?.identity === currentSourceIdentity ? (
-          <Suspense fallback={<FileViewerLoading />}>
-            <PageEditPilot key={pagePilot.identity} source={pagePilot.document.source} vue={pagePilot.document.vue} fileName={pagePilotSourcePath}
-              active={workspaceActive && !pagePilotDiscardOpen} baseHref={latestSrcDocPreviewBaseHref}
-              viewportWidth={pagePilot.width} viewportHeight={pagePilot.height}
-              preparePreview={preparePagePilotPreview} loadStylesheets={loadPagePilotStylesheets} onSave={savePagePilot}
-              onDirtyChange={setPagePilotDirty} onSavingChange={setPagePilotSaving}
-              onClose={() => void requestPagePilotExitRef.current()} />
-          </Suspense>
-        ) : initialPreviewLoading ? (
+        {initialPreviewLoading ? (
           <FileViewerLoading />
         ) : (
           <>
@@ -18182,17 +18024,6 @@ async function openReviewListModal() {
         />,
         document.body,
      ) : null}
-    {pagePilotDiscardOpen && workspaceActive ? (
-      <Modal
-        alert
-        title={t('pagePilot.discardTitle')}
-        description={t('pagePilot.discardDescription')}
-        cancelLabel={t('common.back')}
-        confirmLabel={t('pagePilot.discard')}
-        onCancel={() => finishPagePilotDiscard(false)}
-        onConfirm={() => finishPagePilotDiscard(true)}
-      />
-    ) : null}
     <ReviewAddModal open={reviewAddModalOpen} onClose={() => setReviewAddModalOpen(false)} projectId={projectId} entryFile={file?.name} workspaceContext={workspaceContext} />
     {unifiedShareOpen ? (
       <UnifiedShareDialog

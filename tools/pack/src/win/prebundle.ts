@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 
-import { PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES } from "../prebundle-runtime-dependencies.js";
 import type { ToolPackConfig } from "../config/index.js";
 
 export const WIN_PREBUNDLED_APP_DIR_NAME = "prebundled";
@@ -62,7 +61,6 @@ export const WIN_PREBUNDLE_POLICIES = {
       "hyperframes",
       "node-pty",
       "sharp",
-      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ],
     forbiddenInputs: [
       "/node_modules/@open-design/daemon/",
@@ -86,7 +84,6 @@ export const WIN_PREBUNDLE_POLICIES = {
       "hyperframes",
       "node-pty",
       "sharp",
-      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ],
     forbiddenInputs: [
       "/node_modules/@open-design/daemon/",

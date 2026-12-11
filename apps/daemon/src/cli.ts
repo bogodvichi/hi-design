@@ -8713,10 +8713,6 @@ async function runFiles(args) {
                                                Read worksheet dimensions and positioned cells as JSON.
   od files open-local <taskId> <relpath.xlsx> [--json]
                                                Open the workbook in the local default spreadsheet app.
-  od files preview-vue <projectId> <entry.html> [--build]
-                                               Compile a Vue preview. Use --json to include source mappings.
-  od files prepare-page <taskId> --prompt-file <path|-> [--json]
-                                               Resolve the source-backed editor for a file or registered preview.
   od files write  <projectId> <relpath> [< stdin]
                                                Write content from stdin.
   od files patch  <projectId> <relpath> --prompt-file <path|->
@@ -8882,45 +8878,6 @@ Common options:
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
       const files = Array.isArray(data?.files) ? data.files : [];
       for (const f of files) console.log(`${f.size}\t${f.name ?? f.path}`);
-      return;
-    }
-    case 'prepare-page': {
-      const [taskId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
-      if (!taskId || typeof flags['prompt-file'] !== 'string') {
-        console.error('Usage: od files prepare-page <taskId> --prompt-file <path|-> [--json]');
-        process.exit(2);
-      }
-      const request: import('@open-design/contracts').PagePilotPreparationRequest = safeReadJsonFile(flags['prompt-file']);
-      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/page-pilot/prepare`, {
-        method: 'POST',
-        headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) },
-        body: JSON.stringify(request),
-      });
-      if (!response.ok) return structuredHttpFailure(response, 'page-editor-unavailable');
-      const result: import('@open-design/contracts').PagePilotPreparationResponse = await response.json();
-      const output = flags.json ? JSON.stringify(result, null, 2)
-        : result.kind === 'ready' ? result.document.fileName : result.kind === 'choose-entry' ? result.entries.join('\n') : 'No editable source mapping';
-      await new Promise<void>((resolve, reject) => process.stdout.write(output + '\n', error => error ? reject(error) : resolve()));
-      return;
-    }
-    case 'preview-vue': {
-      const [id, entry] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
-      if (!id || !entry) {
-        console.error('Usage: od files preview-vue <projectId> <entry.html> [--build] [--json]');
-        process.exit(2);
-      }
-      const query = new URLSearchParams({ file: entry });
-      const url = `${base}/api/projects/${encodeURIComponent(id)}/page-pilot/vue`;
-      const body: import('@open-design/contracts').PagePilotVueBuildRequest = { file: entry };
-      const resp = flags.build
-        ? await fetch(url, { method: 'POST', headers: { ...workspaceHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-        : await fetch(`${url}?${query}`, { headers: workspaceHeaders });
-      if (!resp.ok) return structuredHttpFailure(resp);
-      const data = await resp.json();
-      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
-      if (data?.html) return process.stdout.write(data.html);
-      console.error('The entry does not contain a Vue project.');
-      process.exitCode = 1;
       return;
     }
     case 'read': {

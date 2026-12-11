@@ -416,26 +416,6 @@ export async function readCompiledArtifact(root: string, conversationId: string)
   });
 }
 
-/** The source mapping stays useful for editing after a save makes a delivery stale. */
-export async function findPagePilotBuild(root: string, target: { file: string } | { conversationId: string }) {
-  const { builds } = await records(root);
-  const hasSource = (build: CompiledArtifactBuild | undefined): build is CompiledArtifactBuild =>
-    !!build && !!(build.outputDigest || build.inputCaptured) && build.sourceFile !== build.outputFile;
-  if ('conversationId' in target) {
-    const build = builds[target.conversationId];
-    return hasSource(build) ? build : undefined;
-  }
-  const { file } = target;
-  return Object.values(builds)
-    .filter(build => hasSource(build) && (build.outputFile === file || build.sourceFile === file))
-    .sort((a, b) => Number(b.outputFile === file) - Number(a.outputFile === file)
-      || Number(Boolean(b.outputDigest)) - Number(Boolean(a.outputDigest)) || b.startedAt - a.startedAt)[0];
-}
-
-export async function findCompiledArtifactSource(root: string, file: string): Promise<string | undefined> {
-  return (await findPagePilotBuild(root, { file }))?.sourceFile;
-}
-
 /** Deliver a whitelisted output that has no conversation receipt. */
 async function dynamicCompiledDelivery(root: string, requestedFile?: string) {
   const inventory = await inspectCompiledArtifactInventory(root);

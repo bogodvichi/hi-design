@@ -3733,9 +3733,6 @@ export function FileWorkspace({
               browserActive={activeTab === browserTab.id}
               developmentPreviewEditing={browserTab.id === DEVELOPMENT_PREVIEW_TAB_ID
                 ? developmentPreviewEditing : undefined}
-              projectFilePaths={browserTab.id === DEVELOPMENT_PREVIEW_TAB_ID ? sideChatFileNames : undefined}
-              onPageEditExitHandlerChange={handleManualEditExitHandlerChange}
-              onPageEditActivityChange={handleHtmlViewerRetainActivityChange}
               onPageSnapshotToast={handleBrowserPageSnapshotToast}
               onRefreshFiles={refreshFilesWithoutResult}
               onOpenDesignFiles={() => setPersistedActive(DESIGN_FILES_TAB)}

@@ -9717,62 +9717,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
   });
 
-  app.get('/api/projects/:id/page-pilot/vue', async (req, res) => {
-    const project = getProject(db, req.params.id);
-    if (!project || project.metadata?.teamMirrorRevokedAt) return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
-    if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
-    const entry = typeof req.query.file === 'string' ? req.query.file : '';
-    if (!/\.html?$/i.test(entry)) return sendApiError(res, 400, 'BAD_REQUEST', 'An HTML entry is required');
-    const sources = new Map<string, Promise<string | null>>();
-    let bytes = 0;
-    function read(name: string) {
-      const previous = sources.get(name);
-      if (previous) return previous;
-      if (sources.size >= 400) throw new Error('Too many project modules');
-      const next = (async () => {
-        const file = await resolveProjectFilePath(PROJECTS_DIR, project.id, name, project.metadata).catch(() => null);
-        if (!file || file.size > 4_500_000) return null;
-        bytes += file.size;
-        if (bytes > 12_000_000) throw new Error('Project preview source is too large');
-        const content = await readProjectFile(PROJECTS_DIR, project.id, name, project.metadata);
-        return content.buffer.toString('utf8');
-      })();
-      sources.set(name, next);
-      return next;
-    }
-    try {
-      const source = await read(entry);
-      if (source === null) return sendApiError(res, 404, 'FILE_NOT_FOUND', 'HTML entry unavailable');
-      const { preparePagePilotVue } = await import('./page-pilot-vue.js');
-      const body = await preparePagePilotVue(entry, source, read);
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(body);
-    } catch (error) {
-      sendApiError(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Vue preview unavailable');
-    }
-  });
-
-  app.post('/api/projects/:id/page-pilot/vue', async (req, res) => {
-    const project = getProject(db, req.params.id);
-    if (!project || project.metadata?.teamMirrorRevokedAt) return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
-    if (!await authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles' })) return;
-    const { file } = (req.body ?? {}) as Partial<import('@open-design/contracts').PagePilotVueBuildRequest>;
-    if (typeof file !== 'string' || !/\.html?$/i.test(file)) return sendApiError(res, 400, 'BAD_REQUEST', 'An HTML entry is required');
-    const controller = new AbortController();
-    const abort = () => { if (!res.writableEnded) controller.abort(); };
-    res.once('close', abort);
-    try {
-      const { prepareCompiledPagePilotVue } = await import('./page-pilot-vite.js');
-      const root = resolveProjectDir(PROJECTS_DIR, project.id, project.metadata);
-      const preview = await prepareCompiledPagePilotVue(root, file, controller.signal);
-      if (!controller.signal.aborted) res.set('Cache-Control', 'no-store').json(preview);
-    } catch (error) {
-      if (!controller.signal.aborted) sendApiError(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Vue preview unavailable');
-    } finally {
-      res.off('close', abort);
-    }
-  });
-
   app.get(/^\/api\/projects\/([^/]+)\/files\/(.+)\/versions$/u, async (req, res) => {
     try {
       const params = req.params as unknown as { 0?: string; 1?: string };

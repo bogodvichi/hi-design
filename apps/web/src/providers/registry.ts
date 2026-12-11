@@ -2481,19 +2481,6 @@ export async function fetchProjectFilePreview(
   }
 }
 
-export async function fetchPagePilotPreparation(
-  projectId: string, target: import('@open-design/contracts').PagePilotPreparationRequest,
-  workspaceContext?: WorkspaceCollabContext | null, signal?: AbortSignal,
-): Promise<import('@open-design/contracts').PagePilotPreparationResponse> {
-  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/page-pilot/prepare`, {
-    method: 'POST', cache: 'no-store', signal,
-    headers: { ...(workspaceContext ? workspaceProjectHeaders(workspaceContext) : {}), 'Content-Type': 'application/json' },
-    body: JSON.stringify(target),
-  });
-  if (!response.ok) throw new Error('Could not prepare page editing');
-  return response.json();
-}
-
 export async function fetchProjectFileText(
   projectId: string,
   name: string,

@@ -290,9 +290,8 @@ export function createDeveloperToolsService(
         return false;
       }
     },
-    pageEditingPreview(key: string, root: string) {
-      const entry = entryFor(key, root);
-      return { preview: { ...entry.status.preview }, cwd: entry.config?.cwd };
+    previewStatus(key: string, root: string) {
+      return { ...entryFor(key, root).status.preview };
     },
     async status(key: string, root: string, runtimeRoot?: string) {
       const entry = entryFor(key, root, runtimeRoot);

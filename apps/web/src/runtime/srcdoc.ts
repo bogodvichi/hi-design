@@ -52,7 +52,6 @@ import {
 } from '../edit-mode/bridge';
 import { isApprovedFontStylesheetHref } from './deck-thumbnail-parser';
 import { buildScopedModulePreloadLinks } from './preview-module-preloads';
-import { buildPagePilotRuntimeBridge } from './page-pilot-runtime';
 import { buildNestedPreviewTools } from './nested-preview-tools';
 
 export type SrcdocOptions = {
@@ -68,7 +67,6 @@ export type SrcdocOptions = {
   inspectBridge?: boolean;
   selectionBridge?: boolean;
   editBridge?: boolean;
-  pagePilotRuntime?: string;
   paletteBridge?: boolean;
   initialPalette?: string | null;
   previewFocusGuard?: boolean;
@@ -482,9 +480,7 @@ export function buildSrcdoc(
   // toggles a `.tw-panel`'s visibility in response to host postMessage. Tying
   // it to a per-call option would force iframe srcdoc regeneration (and a
   // visible flash) every time the host toggle flips.
-  const withPilot = options.pagePilotRuntime
-    ? injectAfterHeadOpen(withNestedTools, buildPagePilotRuntimeBridge(options.pagePilotRuntime)) : withNestedTools;
-  const withTweaks = injectTweaksBridge(withPilot);
+  const withTweaks = injectTweaksBridge(withNestedTools);
   const withTransport = injectSrcdocTransportActivationBridge(
     injectExportCaptureBridge(injectSnapshotBridge(injectPreviewContentSizeBridge(
       withTweaks,

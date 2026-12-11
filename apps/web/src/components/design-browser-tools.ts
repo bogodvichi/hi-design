@@ -83,7 +83,6 @@ export const DEVELOPMENT_PREVIEW_TAB_ID = '__browser__:dev-preview';
 
 export interface DevelopmentPreviewEditing {
   disabled: boolean;
-  conversationId?: string | null;
   canEditPage: (url: string) => Promise<boolean>;
   send: (url: string, target: BrowserElementSnapshot, instruction: string) => Promise<boolean>;
 }
