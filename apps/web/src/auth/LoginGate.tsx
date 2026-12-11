@@ -219,7 +219,7 @@ export function LoginGate({ children }: LoginGateProps) {
     // confirmed.
    return (
      <div className={styles.appLocked} inert aria-hidden>
-       <div className={styles.bootSurface} aria-hidden />
+       <div className={styles.bootSurface} data-od-window-drag-region aria-hidden />
      </div>
    );
  }
@@ -317,7 +317,7 @@ function LoginScreen({ onAuthed, signOutStatus, onRetrySignOut, fingerprint }: {
   }
 
  return (
-  <div className={styles.backdrop}>
+  <div className={styles.backdrop} data-od-window-drag-region>
     <div className={styles.splitImage} aria-hidden>
         {LANDSCAPE_IMAGES.map((src, i) => (
           <div
