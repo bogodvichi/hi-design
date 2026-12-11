@@ -223,6 +223,7 @@ import {
   workspaceProjectHeaders,
 } from '../collab/workspace-identity';
 import { captureAndUploadCover, captureCoverForEditedHtml } from '../lib/capture-cover';
+import { requestProjectCoverChecksIfNeeded } from '../lib/project-cover-repair';
 import { updateRecentlyOpenedProjectCover } from '../lib/recently-opened-projects';
 import {
   currentWorkspaceAccountGeneration,
@@ -2086,6 +2087,13 @@ export function ProjectView({
   projectResourceAuthorityRef.current = projectResourceAuthority;
   const projectRunWorkspaceContextRef = useRef(projectRunWorkspaceContext);
   projectRunWorkspaceContextRef.current = projectRunWorkspaceContext;
+  useEffect(() => {
+    void requestProjectCoverChecksIfNeeded(
+      [{ id: project.id, metadata: project.metadata }],
+      projectRunWorkspaceContext,
+      { refreshVueClassification: true },
+    ).catch(() => {});
+  }, [project.id, project.metadata, projectRunWorkspaceContext]);
   const taskWorkspaceCacheKey = projectRunWorkspaceContext
     && projectRunWorkspaceContext.role !== 'guest'
     && !initialSharedWithMe

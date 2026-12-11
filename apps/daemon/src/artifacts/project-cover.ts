@@ -3,12 +3,18 @@ import { readFile, unlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
+import sharp from 'sharp';
 import type { DesktopExportArtifactInput, DesktopExportArtifactResult } from '@open-design/sidecar-proto';
 import { buildDocumentPreview } from '../document-preview.js';
 import { kindFor, mimeFor, parseByteRange } from '../projects.js';
 
 type CoverFile = { name: string; buffer: Buffer };
 type Exporter = (input: DesktopExportArtifactInput) => Promise<DesktopExportArtifactResult>;
+
+export const PROJECT_COVER_WIDTH = 426;
+export const PROJECT_COVER_HEIGHT = 284;
+
+const COVER_RETRY_DELAYS_MS = [250, 750, 1500];
 
 export function selectProjectCoverEntry(files: Array<{ name: string }>, preferred?: string | null): string | null {
   if (preferred && files.some((file) => file.name === preferred)) return preferred;
@@ -17,14 +23,59 @@ export function selectProjectCoverEntry(files: Array<{ name: string }>, preferre
     .sort((a, b) => rank.indexOf(kindFor(a.name)) - rank.indexOf(kindFor(b.name)) || a.name.localeCompare(b.name))[0]?.name ?? null;
 }
 
+/** The task list and card grid use this fixed 3:2 raster regardless of source. */
+export async function normalizeProjectCover(buffer: Buffer): Promise<Buffer> {
+  return sharp(buffer)
+    .resize(PROJECT_COVER_WIDTH, PROJECT_COVER_HEIGHT, { fit: 'cover' })
+    .png()
+    .toBuffer();
+}
+
+export async function isLikelyBlankCover(buffer: Buffer): Promise<boolean> {
+  try {
+    const decoded = await sharp(buffer)
+      .resize(PROJECT_COVER_WIDTH, PROJECT_COVER_HEIGHT, { fit: 'fill' })
+      .flatten({ background: '#ffffff' })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const { data, info } = decoded;
+    const pixels = info.width * info.height;
+    if (!data || pixels === 0) return true;
+
+    const colorCounts = new Map<string, number>();
+    let luminanceSum = 0;
+    let luminanceSquaredSum = 0;
+    for (let index = 0; index < pixels; index += 1) {
+      const offset = index * info.channels;
+      const red = data[offset] ?? 0;
+      const green = data[offset + 1] ?? 0;
+      const blue = data[offset + 2] ?? 0;
+      const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+      luminanceSum += luminance;
+      luminanceSquaredSum += luminance * luminance;
+      const key = `${red >> 4}_${green >> 4}_${blue >> 4}`;
+      colorCounts.set(key, (colorCounts.get(key) ?? 0) + 1);
+    }
+
+    const dominantRatio = Math.max(...colorCounts.values()) / pixels;
+    const luminanceMean = luminanceSum / pixels;
+    const luminanceVariance = Math.max(0, luminanceSquaredSum / pixels - luminanceMean ** 2);
+    return dominantRatio >= 0.995 || luminanceVariance < 2;
+  } catch {
+    return true;
+  }
+}
+
 /** The same native renderer serves project publishing, covers, and CLI-backed publishing. */
+type CoverCandidate = { html: string; sourceUrl?: string };
+
 export async function renderProjectCover(options: {
   file: CoverFile;
   title: string;
   baseHref?: string;
   sourceUrl?: string;
   exporter: Exporter;
-}): Promise<Buffer> {
+}): Promise<Buffer | null> {
   const { file, title, exporter } = options;
   const kind = kindFor(file.name);
   const fallback = coverDocument(file, title, `<div class="file-icon">${escapeHtml(path.extname(file.name).slice(1).toUpperCase() || 'FILE')}</div>`);
@@ -32,6 +83,35 @@ export async function renderProjectCover(options: {
   let sourceUrl: string | undefined = options.sourceUrl;
   let height = 800;
   let closeSource: (() => Promise<void>) | undefined;
+  const capture = async (candidate: CoverCandidate): Promise<Buffer> => {
+    const result = await exporter({
+      deck: false, viewportOnly: true, format: 'image', imageFormat: 'png', width: 1200, height,
+      title, html: candidate.html, ...(kind === 'html' && options.baseHref ? { baseHref: options.baseHref } : {}),
+      ...(candidate.sourceUrl ? { sourceUrl: candidate.sourceUrl } : {}),
+    });
+    if (!result.ok || !result.path) {
+      throw new Error(result.error?.split(' loading ')[0] ?? 'no output');
+    }
+    try { return await readFile(result.path); }
+    finally { await unlink(result.path).catch(() => {}); }
+  };
+  const captureWithRetry = async (candidates: CoverCandidate[]): Promise<Buffer | null> => {
+    for (const candidate of candidates) {
+      for (let attempt = 0; attempt <= COVER_RETRY_DELAYS_MS.length; attempt += 1) {
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, COVER_RETRY_DELAYS_MS[attempt - 1]));
+        try {
+          const buffer = await capture(candidate);
+          const normalized = await normalizeProjectCover(buffer);
+          if (!await isLikelyBlankCover(normalized)) return normalized;
+          console.warn(`[project-cover] capture appeared blank for ${file.name} (attempt ${attempt + 1})`);
+        } catch (error) {
+          console.warn(`[project-cover] capture failed for ${file.name}: ${(error as Error).message}`);
+          break;
+        }
+      }
+    }
+    return null;
+  };
   try {
     try {
       if (kind === 'html') {
@@ -66,22 +146,10 @@ export async function renderProjectCover(options: {
       html = fallback;
     }
 
-    for (const source of sourceUrl ? [html, fallback] : new Set([html, fallback])) {
-      const result = await exporter({
-        deck: false, viewportOnly: true, format: 'image', imageFormat: 'png', width: 1200, height,
-        title, html: source, ...(kind === 'html' && options.baseHref ? { baseHref: options.baseHref } : {}),
-        ...(sourceUrl ? { sourceUrl } : {}),
-      });
-      if (!result.ok || !result.path) {
-        console.warn(`[project-cover] capture failed for ${file.name}: ${result.error?.split(' loading ')[0] ?? 'no output'}`);
-        sourceUrl = undefined;
-        height = 800;
-        continue;
-      }
-      try { return await readFile(result.path); }
-      finally { await unlink(result.path).catch(() => {}); }
-    }
-    throw new Error('project cover renderer returned no image');
+    const candidates: CoverCandidate[] = sourceUrl
+      ? [{ html, sourceUrl }, { html: fallback }]
+      : [{ html }, { html: fallback }];
+    return await captureWithRetry(candidates);
   } finally {
     await closeSource?.();
   }

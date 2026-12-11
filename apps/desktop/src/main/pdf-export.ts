@@ -12,6 +12,9 @@ export type PrintReadyPdfOptions = {
   deck?: boolean;
 };
 
+const VIEWPORT_SETTLE_QUIET_MS = 250;
+const VIEWPORT_SETTLE_MAX_MS = 2_500;
+
 type PrintToPdfOptions = {
   margins: { bottom: number; left: number; right: number; top: number };
   pageSize: PageSize;
@@ -391,7 +394,70 @@ export async function waitForPrintableContent(window: BrowserWindow, viewportOnl
         return new Promise(function(resolve) { requestAnimationFrame(function() { resolve(true); }); });
       }
 
+      function waitForDocumentComplete() {
+        if (!document.readyState || document.readyState === 'complete') return Promise.resolve();
+        return new Promise(function(resolve) {
+          var settled = false;
+          function finish() {
+            if (settled) return;
+            settled = true;
+            resolve(true);
+          }
+          if (typeof window.addEventListener === 'function') window.addEventListener('load', finish, { once: true });
+          if (document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+            document.addEventListener('DOMContentLoaded', finish, { once: true });
+          } else {
+            setTimeout(finish, 1000);
+          }
+          setTimeout(finish, 5000);
+        });
+      }
+
+      function waitForViewportSettle() {
+        if (!document.getAnimations) return Promise.resolve();
+        try {
+          document.getAnimations().forEach(function(animation) {
+            var iterations;
+            try { iterations = animation.effect && animation.effect.getTiming ? animation.effect.getTiming().iterations : undefined; } catch (error) {}
+            try {
+              if (iterations === Infinity) animation.pause();
+              else animation.finish();
+            } catch (error) {}
+          });
+        } catch (error) {}
+
+        if (typeof MutationObserver !== 'function') {
+          return new Promise(function(resolve) { setTimeout(resolve, ${VIEWPORT_SETTLE_QUIET_MS}); });
+        }
+
+        return new Promise(function(resolve) {
+          var finished = false;
+          var quietTimer;
+          function finish() {
+            if (finished) return;
+            finished = true;
+            clearTimeout(maxTimer);
+            clearTimeout(quietTimer);
+            observer.disconnect();
+            resolve(true);
+          }
+          var observer = new MutationObserver(function() {
+            clearTimeout(quietTimer);
+            quietTimer = setTimeout(finish, ${VIEWPORT_SETTLE_QUIET_MS});
+          });
+          var maxTimer = setTimeout(finish, ${VIEWPORT_SETTLE_MAX_MS});
+          quietTimer = setTimeout(finish, ${VIEWPORT_SETTLE_QUIET_MS});
+          observer.observe(document.documentElement || document, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+          });
+        });
+      }
+
       return Promise.all([
+        waitForDocumentComplete(),
+        ${viewportOnly ? 'waitForViewportSettle()' : 'Promise.resolve()'},
         document.fonts && document.fonts.ready
           ? withDeadline(document.fonts.ready.catch(function(){}))
           : Promise.resolve(),

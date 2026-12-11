@@ -15,13 +15,20 @@
 
 import { useSyncExternalStore } from 'react';
 
-export type LocalCoverSource = 'save' | 'local-read';
+export type LocalCoverSource = 'save' | 'local-read' | 'daemon';
 
 const coverDigests = new Map<string, { digest: string | null; source: LocalCoverSource }>();
 /** Per-project bump used to cache-bust local cover URLs without a digest. */
 const coverVersions = new Map<string, number>();
 const subscribers = new Set<() => void>();
 let revision = 0;
+
+/** Daemon events are newest proof; a pending client capture cannot replace them. */
+const COVER_SOURCE_RANK = {
+  save: 2,
+  'local-read': 1,
+  daemon: 3,
+} as const;
 
 /** Announce a freshly generated cover digest. No network, no list refresh. */
 export function publishProjectCoverDigest(
@@ -31,7 +38,7 @@ export function publishProjectCoverDigest(
 ): void {
   if (!projectId) return;
   const current = coverDigests.get(projectId);
-  if (current?.source === 'save' && source === 'local-read') return;
+  if (COVER_SOURCE_RANK[source] < COVER_SOURCE_RANK[current?.source ?? 'local-read']) return;
   if (current?.digest === coverDigest && current.source === source) return;
   coverDigests.set(projectId, { digest: coverDigest, source });
   coverVersions.set(projectId, (coverVersions.get(projectId) ?? 0) + 1);
@@ -42,7 +49,7 @@ export function publishProjectCoverDigest(
 /** Once a newer catalog cover arrives, use it for team cards. */
 export function acknowledgeTeamProjectCover(projectId: string): void {
   const current = coverDigests.get(projectId);
-  if (current?.source !== 'save') return;
+  if (current?.source !== 'save' && current?.source !== 'daemon') return;
   coverDigests.set(projectId, { ...current, source: 'local-read' });
   revision += 1;
   for (const listener of subscribers) listener();
@@ -119,7 +126,7 @@ export function projectCardCoverUrl(
   isPersonal: boolean,
 ): string | null {
   const local = projectId ? coverDigests.get(projectId) : undefined;
-  if (projectId && (isPersonal || local?.source === 'save')) {
+  if (projectId && (isPersonal || local?.source === 'save' || local?.source === 'daemon')) {
     return projectCoverDigestFor(projectId, rowDigest)
       ? localProjectCoverUrl(projectId, rowDigest)
       : null;

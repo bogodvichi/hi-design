@@ -812,6 +812,7 @@ import {
   registerCollabSyncRoutes,
   type TeamMirrorPullScope,
 } from './routes/collab-sync.js';
+import { waitForProjectContentSync as waitUntilProjectContentSynced } from './collab/project-content-sync-waiter.js';
 import {
   emitWorkspaceEventToAllScopes,
   emitWorkspaceEventToScope,
@@ -9298,6 +9299,53 @@ const resolveShareAccess = async (projectId: string, _req: any) => {
     return null;
   }
 };
+// Cover screenshots must render the fully synchronized task tree: settle any
+// in-flight pull first, then compare the published head against the
+// materialized version evidence. A hung dependency or version mismatch fails
+// the capture instead of screenshotting stale content.
+const waitForProjectContentSync = (projectId: string) =>
+  waitUntilProjectContentSynced(projectId, {
+    waitForInFlightContentPull: (id) =>
+      collabSyncRoutes.waitForProjectContentTransfer(id),
+    readScope: async (id) => {
+      const shared = await resolveShareAccess(id, null);
+      if (shared) return shared;
+      const wp = getWorkspaceProjectByProjectId(db, id);
+      if (!wp || wp.visibility !== 'team' || !wp.workspaceId) return null;
+      const { getSharedSpaceMemberId } = await import('./ids.js');
+      const { readSsoUsername } = await import('./http/hik_logins/hicoo.js');
+      const viewerMemberId = getSharedSpaceMemberId(readSsoUsername(RUNTIME_DATA_DIR));
+      return {
+        workspaceId: wp.workspaceId,
+        resourceTeamId: wp.workspaceId,
+        viewerMemberId: viewerMemberId || '',
+        ownerMemberId: wp.createdByWorkspaceMemberId || '',
+      };
+    },
+    readContentTransferState: (id, scope) =>
+      projectContentTransferStates.read({ projectId: id, ...scope }),
+    readPublishedVersion: (id, scope) =>
+      collab.publishedHead(id, {
+        teamId: scope.resourceTeamId,
+        memberId: scope.ownerMemberId,
+        role: 'member',
+        lifecycleState: 'active',
+        workspaceType: 'team',
+      }),
+    readMaterializedVersion: (id, scope) => {
+      const authorized = getTeamProjectMaterialization(db, scope.workspaceId, id);
+      return latestTeamProjectMaterializationVersion(
+        authorized,
+        teamResourceVersions.get(
+          scope.workspaceId,
+          'project-content',
+          teamProjectContentResourceId(id, scope),
+        ),
+        id,
+        scope,
+      );
+    },
+  });
 const projectRouteResult = registerProjectRoutes(app, {
     db,
     onLocalCommentsChanged: (projectId) => {
@@ -9319,6 +9367,15 @@ const projectRouteResult = registerProjectRoutes(app, {
        projectId,
        kind: 'metadata',
      }),
+   notifyProjectCoverChanged: (workspaceId, projectId, coverDigest) => {
+     emitWorkspaceEvent(workspaceId, {
+       type: 'project-cover-changed',
+       projectId,
+       coverDigest,
+       at: Date.now(),
+     });
+   },
+   waitForProjectContentSync,
    // Same provider `collab` was built with (collab.workspaceContext ===
     // workspaceContext) — see the mutation-gate cross-check note above.
     verifyWorkspaceReadAuthority,
@@ -9573,7 +9630,7 @@ const projectRouteResult = registerProjectRoutes(app, {
         ? { projectId: run.projectId, conversationId: run.conversationId }
         : null;
     },
-    onBuildCompleted: (projectId) => {
+    onBuildCompleted: (projectId, build) => {
       void ensureProjectVueClassificationBeforePublication({
         db,
         projectId,
@@ -9588,6 +9645,20 @@ const projectRouteResult = registerProjectRoutes(app, {
           // build may change what members should receive.
           collab.scheduler.notifyChanged(projectId, 'build');
           collab.scheduler.runBoundary(projectId);
+          if (build.status !== 'ready' || !/\.html?$/i.test(build.outputFile)) return;
+          void (async () => {
+            try {
+              const project = getProject(db, projectId);
+              if (!project) return;
+              const file = await readProjectFile(PROJECTS_DIR, projectId, build.outputFile, project.metadata);
+              await projectRouteResult.generateProjectCover(projectId, build.outputFile, file.buffer, {
+                name: project.name,
+                metadata: project.metadata,
+              });
+            } catch (error) {
+              console.warn(`[project-cover] regeneration after build failed (${projectId}):`, error);
+            }
+          })();
         })
     },
   });
@@ -9750,6 +9821,7 @@ const projectRouteResult = registerProjectRoutes(app, {
   daemonUrlRef,
   hdwCloudClient,
   collabSync: { resolveShareAccess },
+  waitForProjectContentSync,
   notifyProjectFileChange: (projectId) =>
     collab.scheduler.notifyChanged(projectId, 'file-change'),
 });
@@ -10056,16 +10128,18 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               ...(exportInput.baseHref ? { baseHref: exportInput.baseHref } : {}),
               exporter: desktopArtifactExporter,
             });
-            const { promises: fsp } = await import('node:fs');
-            const tmpCoverPath = `${folder}.cover.png`;
-            try {
-              await fsp.writeFile(tmpCoverPath, coverBuffer);
-              const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, RUNTIME_DATA_DIR);
-              if (coverBlob) {
-                cliArgs.push('--cover-digest', coverBlob.digest);
-                capturedCoverDigest = coverBlob.digest;
+            if (coverBuffer) {
+              const { promises: fsp } = await import('node:fs');
+              const tmpCoverPath = `${folder}.cover.png`;
+              try {
+                await fsp.writeFile(tmpCoverPath, coverBuffer);
+                const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, RUNTIME_DATA_DIR);
+                if (coverBlob) {
+                  cliArgs.push('--cover-digest', coverBlob.digest);
+                  capturedCoverDigest = coverBlob.digest;
+                }
+              } finally { await fsp.unlink(tmpCoverPath).catch(() => {}); }
               }
-            } finally { await fsp.unlink(tmpCoverPath).catch(() => {}); }
           }
         } catch (error) { console.warn('[community] cover generation failed:', (error as Error).message); }
       }
@@ -10075,9 +10149,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         try {
           const { uploadHdwCommunityBlob } = await import('./http/hdw.js');
           const { promises: fsp } = await import('node:fs');
+          const { normalizeProjectCover } = await import('./artifacts/project-cover.js');
           const base64Match = body.coverImage.match(/^data:image\/[\w+]+;base64,(.+)$/);
           if (base64Match) {
-            const coverBuffer = Buffer.from(base64Match[1], 'base64');
+            const rawCoverBuffer = Buffer.from(base64Match[1], 'base64');
+            const coverBuffer = await normalizeProjectCover(rawCoverBuffer);
             const tmpCoverPath = folder + '.cover.png';
             await fsp.writeFile(tmpCoverPath, coverBuffer);
             const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, RUNTIME_DATA_DIR);
@@ -10439,6 +10515,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     desktopArtifactExporter,
     daemonUrlRef,
     hdwCloudClient,
+    waitForProjectContentSync,
+    notifyTeamProjectCoverChanged: (workspaceId, projectId) =>
+      emitTeamProjectsChanged(workspaceId, {
+        projectId,
+        kind: 'metadata',
+      }),
+    notifyProjectCoverChanged: (workspaceId, projectId, coverDigest) => {
+      emitWorkspaceEvent(workspaceId, {
+        type: 'project-cover-changed',
+        projectId,
+        coverDigest,
+        at: Date.now(),
+      });
+    },
     projectStore: projectStoreDeps,
     authorizeProjectRequest,
     authorizeProjectToolRequest,
@@ -17506,59 +17596,26 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           // Saves to the local database and syncs to HDW cloud for team
           // projects.  Best-effort: a failure leaves the project without
           // a cover, not without a completed run.
-          if (deliverable.valid && deliverable.entryFile && typeof run.projectId === 'string' && projectRecord) {
-           void (async () => {
-             try {
-               if (typeof desktopArtifactExporter !== 'function') return;
-               const { readProjectFile: readProjFile } = await import('./projects.js');
-                const { buildDesktopArtifactExportInput: buildExportInput } = await import('./pdf-export.js');
-                const fileResult = await readProjFile(PROJECTS_DIR, run.projectId, deliverable.entryFile, projectRecord.metadata);
-                const htmlContent = fileResult.buffer.toString('utf8');
-                const exportInput = await buildExportInput({
-                  daemonUrl: daemonUrlRef.current,
-                  fileName: deliverable.entryFile,
-                  format: 'image',
-                  imageFormat: 'png',
-                  width: 1200,
-                  height: 800,
-                  sourceHtml: htmlContent,
-                  projectId: run.projectId,
-                  projectsRoot: PROJECTS_DIR,
-                  title: projectRecord.name || deliverable.entryFile,
-                });
-                const coverResult = await desktopArtifactExporter(exportInput);
-                if (!coverResult?.ok || !coverResult.path) return;
-                const { promises: fsp } = await import('node:fs');
-                const { createHash: hash } = await import('node:crypto');
-                const coverBuffer = await fsp.readFile(coverResult.path);
-                const digest = hash('sha256').update(coverBuffer).digest('hex');
-                const { ensureProject: ensureProj } = await import('./projects.js');
-                const dir = await ensureProj(PROJECTS_DIR, run.projectId, projectRecord.metadata);
-                const coverFile = path.join(dir, '.cover.png');
-                await fsp.writeFile(coverFile, coverBuffer);
-                updateProject(db, run.projectId, { coverDigest: digest });
-                // Sync to HDW cloud for team projects.
-                const wp = getWorkspaceProjectByProjectId(db, run.projectId);
-                if (wp && wp.visibility === 'team' && wp.resourceHubResourceId) {
-                  try {
-                    const { uploadHdwCommunityBlob } = await import('./http/hdw.js');
-                    const tmpPath = path.join(dir, '.cover.tmp.png');
-                    await fsp.writeFile(tmpPath, coverBuffer);
-                    const blob = await uploadHdwCommunityBlob(tmpPath, RUNTIME_DATA_DIR);
-                    await fsp.unlink(tmpPath).catch(() => {});
-                    if (blob && hdwCloudClient?.upsertTeamProject) {
-                      await hdwCloudClient.upsertTeamProject(
-                        wp.workspaceId,
-                        run.projectId,
-                        {
-                          resourceId: wp.resourceHubResourceId,
-                          coverDigest: blob.digest,
-                          ownerMemberId: wp.createdByWorkspaceMemberId || undefined,
-                        },
-                      );
-                    }
-                  } catch { /* best-effort: local cover is still set */ }
-                }
+          const coverProjectId = run.projectId;
+          if (deliverable.valid && deliverable.entryFile && typeof coverProjectId === 'string' && projectRecord) {
+            void (async () => {
+              try {
+                const { readProjectFile: readProjFile } = await import('./projects.js');
+                const fileResult = await readProjFile(
+                  PROJECTS_DIR,
+                  coverProjectId,
+                  deliverable.entryFile,
+                  projectRecord.metadata,
+                );
+                await projectRouteResult.generateProjectCover(
+                  coverProjectId,
+                  deliverable.entryFile,
+                  fileResult.buffer,
+                  {
+                    name: projectRecord.name || deliverable.entryFile,
+                    metadata: projectRecord.metadata,
+                  },
+                );
               } catch { /* best-effort: no cover */ }
             })();
           }

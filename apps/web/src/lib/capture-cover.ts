@@ -14,8 +14,10 @@ import { isOpenDesignHostAvailable } from '@open-design/host';
  * returned.
  */
 
-const COVER_WIDTH = 400;
-const COVER_HEIGHT = 300;
+const COVER_WIDTH = 426;
+const COVER_HEIGHT = 284;
+const CAPTURE_WIDTH = 1200;
+const CAPTURE_HEIGHT = 800;
 /** 1×1 transparent PNG used as a placeholder for unfetchable images. */
 const TRANSPARENT_PX =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYPhfDwAChw9E8oU7AAAAAElFTkSuQmCC';
@@ -143,7 +145,7 @@ async function inlineExternalResources(doc: Document): Promise<void> {
 export async function captureProjectCover(html: string): Promise<Blob | null> {
   const iframe = document.createElement('iframe');
   iframe.style.cssText =
-    'position:fixed;left:-9999px;top:0;width:800px;height:600px;border:0;opacity:0;pointer-events:none;';
+    'position:fixed;left:-9999px;top:0;width:1200px;height:800px;border:0;opacity:0;pointer-events:none;';
   iframe.setAttribute('sandbox', 'allow-same-origin');
   iframe.srcdoc = html;
   document.body.appendChild(iframe);
@@ -166,7 +168,7 @@ export async function captureProjectCover(html: string): Promise<Blob | null> {
 
     const serialized = new XMLSerializer().serializeToString(doc.documentElement);
     const svg =
-      '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">' +
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800">' +
       '<foreignObject width="100%" height="100%">' +
       serialized +
       '</foreignObject></svg>';
@@ -184,7 +186,22 @@ export async function captureProjectCover(html: string): Promise<Blob | null> {
         if (!ctx) { resolve(null); return; }
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, COVER_WIDTH, COVER_HEIGHT);
-        ctx.drawImage(img, 0, 0, COVER_WIDTH, COVER_HEIGHT);
+        const scale = Math.max(COVER_WIDTH / CAPTURE_WIDTH, COVER_HEIGHT / CAPTURE_HEIGHT);
+        const sourceWidth = COVER_WIDTH / scale;
+        const sourceHeight = COVER_HEIGHT / scale;
+        const sourceX = (CAPTURE_WIDTH - sourceWidth) / 2;
+        const sourceY = (CAPTURE_HEIGHT - sourceHeight) / 2;
+        ctx.drawImage(
+          img,
+          sourceX,
+          sourceY,
+          sourceWidth,
+          sourceHeight,
+          0,
+          0,
+          COVER_WIDTH,
+          COVER_HEIGHT,
+        );
         try {
           canvas.toBlob((b) => resolve(b), 'image/png');
         } catch {
