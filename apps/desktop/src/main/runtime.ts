@@ -1030,7 +1030,7 @@ function createPendingHtml(): string {
         content: "";
         position: fixed;
         top: 0;
-        right: 0;
+        right: var(--window-controls-right-inset, 0px);
         left: 0;
         height: 52px;
         z-index: 1;
@@ -1094,7 +1094,7 @@ function createPendingHtml(): string {
       }
     </style>
   </head>
-  <body>
+  <body data-od-window-drag-region>
     <video
       id="splash"
       autoplay
