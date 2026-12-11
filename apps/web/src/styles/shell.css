@@ -29,12 +29,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 44px minmax(0, 1fr);
-  /* Same ground as the home page: paint nothing, let the body app-wash
-     (browser) / wallpaper vibrancy + cream scrim (desktop) show through —
-     the project view and home share one identical frosted ground by
-     construction. --veil-shell restores the solid --bg-app under reduced
-     transparency / missing backdrop-filter (app-wash.css), so degradation
-     stays intact. */
+  /* Transparent shells share the document's solid application background. */
   background: var(--veil-shell);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -2380,8 +2375,7 @@ a.avatar-item:visited {
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
-  /* Translucent: the app wash peeks through the resize gutter between the
-     chat pane and workspace, so panels read as floating on the wash. */
+  /* The resize gutter shares the application ground behind the panels. */
   background: var(--veil-page);
   /* Default ("enter") duration — this is the after-change style whenever
      `.split-focus` is REMOVED (expanding back to the 3-column layout), so it

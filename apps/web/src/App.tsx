@@ -1100,26 +1100,6 @@ function AppInner() {
       document.querySelectorAll('.od-loading-shell').forEach((node) => node.remove());
     }
   }, []);
-  // Desktop vibrancy focus response: an unfocused window drops the cream
-  // scrim to let the wallpaper show through more clearly; on focus the scrim
-  // returns to full strength (app-wash.css keys off this class).
-  useEffect(() => {
-    if (
-      clientType !== 'desktop'
-      || hostPlatform !== 'darwin'
-      || typeof window === 'undefined'
-    ) return undefined;
-    const root = document.documentElement;
-    const sync = () => root.classList.toggle('is-window-blurred', !document.hasFocus());
-    sync();
-    window.addEventListener('focus', sync);
-    window.addEventListener('blur', sync);
-    return () => {
-      window.removeEventListener('focus', sync);
-      window.removeEventListener('blur', sync);
-      root.classList.remove('is-window-blurred');
-    };
-  }, [clientType, hostPlatform]);
   const [config, setConfig] = useState<AppConfig>(() => {
     const loaded = loadConfig();
     const scoped = scopeLanzAccountConfig(loaded, username);

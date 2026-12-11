@@ -866,11 +866,8 @@ const MAC_WINDOW_CHROME =
         // reintroduced the misalignment — don't repeat that without first
         // measuring the live header height.
         trafficLightPosition: { x: 12, y: 20 },
-        // Frosted-glass window: the desktop wallpaper blurs through the whole
-        // window (NSVisualEffectView). The web shell keeps html/body
-        // transparent in desktop mode (see apps/web app-wash.css) so the
-        // vibrancy is actually visible; 'active' keeps the blur when the
-        // window loses focus instead of flattening to gray.
+        // The native window keeps its vibrancy. The web document paints
+        // the shared solid application background over it.
         vibrancy: "under-window" as const,
         visualEffectState: "active" as const,
         backgroundColor: "#00000000",

@@ -4,6 +4,7 @@
 
 | 文档 | 内容 | 实现入口 |
 | --- | --- | --- |
+| [应用底色](workspace-background.md) | Web、macOS、Windows 的默认底色、加载占位和透明页面区域 | `--content-frame-ground` |
 | [对话框规范](dialogs.md) | 固定区域、内容滚动、字段、卡片、图形选项状态 | `Dialog`、`DialogToolbar`、`FieldGroup`、`VisualChoiceGroup` |
 | [全局滚动条规范](scrollbars.md) | 原生布局、尺寸、颜色、兼容边界、生命周期 | `NativeScrollbars` |
 | [Tabs 选型与使用范围](tabs.md) | 深色主导航的五个适用场景、浅灰内容切换及开发选型顺序 | 既有主导航实现、`FilterChip`、`ViewModeSwitch` |

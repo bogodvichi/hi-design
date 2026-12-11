@@ -2,8 +2,12 @@ import { readFileSync } from 'node:fs';
 import postcss, { type Declaration, type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
 
-const appWashCss = readFileSync(
-  new URL('../../src/styles/app-wash.css', import.meta.url),
+const workspaceBackgroundCss = readFileSync(
+  new URL('../../src/styles/workspace-background.css', import.meta.url),
+  'utf8',
+);
+const baseCss = readFileSync(
+  new URL('../../src/styles/base.css', import.meta.url),
   'utf8',
 );
 const entryShellCss = readFileSync(
@@ -24,28 +28,23 @@ function ruleValue(css: string, selector: string, property: string): string | un
   )?.value;
 }
 
-describe('desktop background styles', () => {
-  it('paints a shared neutral workspace background over the body wash on active surfaces', () => {
+describe('workspace background styles', () => {
+  it('uses the shared background on active workspace surfaces', () => {
     const entryShell = ':global(.workspace-shell):has(> :global(.workspace-shell__body) > .activeShell)';
     const projectShell = ':global(.workspace-shell):has(> :global(.workspace-shell__body) > :global(.app) > .contentFrame)';
 
     expect(ruleValue(entryShellCss, entryShell, 'background')).toBe('var(--content-frame-ground)');
     expect(ruleValue(projectViewCss, projectShell, '--project-content-frame-ground')).toBe('var(--content-frame-ground)');
     expect(ruleValue(projectViewCss, projectShell, 'background')).toBe('var(--project-content-frame-ground)');
-    expect(ruleValue(appWashCss, '.workspace-shell[data-settings-page]', 'background')).toBe('var(--content-frame-ground)');
+    expect(ruleValue(workspaceBackgroundCss, '.workspace-shell[data-settings-page]', 'background')).toBe('var(--content-frame-ground)');
   });
 
-  it('limits window-vibrancy material rules to macOS desktop hosts', () => {
-    const macDesktopSelector =
-      ":has(.workspace-shell--desktop[data-host-platform='darwin'])";
-    const vibrancySelectors = appWashCss
-      .match(
-        /html(?:\.is-window-blurred)?:has\(\.workspace-shell--desktop[^)]*\)(?: body(?:::before)?)?/g,
-      )
-      ?.filter((selector) => !selector.includes("data-host-platform='win32'"));
+  it('uses one solid background for the document, loading shell, and tabs on every host', () => {
+    const ground = 'var(--content-frame-ground)';
+    const tabChrome = '.workspace-shell[data-client-type] .workspace-tabs-chrome.app-chrome-header';
 
-    expect(vibrancySelectors).not.toBeNull();
-    expect(vibrancySelectors).not.toHaveLength(0);
-    expect(vibrancySelectors?.every((selector) => selector.includes(macDesktopSelector))).toBe(true);
+    expect(ruleValue(baseCss, 'html, body', 'background')).toBe(ground);
+    expect(ruleValue(baseCss, '.od-loading-shell', 'background')).toBe(ground);
+    expect(ruleValue(workspaceBackgroundCss, tabChrome, '--workspace-tab-bar-bg')).toBe(ground);
   });
 });

@@ -140,9 +140,7 @@
   color: var(--text-strong);
   box-shadow: 0 1px 2px color-mix(in srgb, #000 7%, transparent);
 }
-/* Selected scope tab / category chip: white fill matching the segmented
-   switch's active thumb — the pastel app wash behind the page gives the
-   white enough contrast to read as a fill, with a whisper shadow to lift it. */
+/* Match the white fill and subtle shadow of the active segmented control. */
 .plugin-marketplace__filters button.is-active,
 .plugin-marketplace__category-tags button.is-active {
   border-color: transparent;
@@ -1652,23 +1650,6 @@
   -webkit-backdrop-filter: var(--scrim-backdrop);
   backdrop-filter: var(--scrim-backdrop);
 }
-/* Shape-blur layer on the scrim itself: soft radial blobs (blurred by
-   construction, the app-wash language) so the backdrop carries its own
-   frosted material instead of relying solely on the content blur beneath.
-   z-index -1 keeps it above the scrim tint but under the preview panel. */
-.community-template-preview::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background:
-    radial-gradient(46% 38% at 16% 8%, var(--wash-blue) 0%, transparent 66%),
-    radial-gradient(40% 34% at 86% 12%, var(--wash-pink) 0%, transparent 64%),
-    radial-gradient(48% 42% at 78% 92%, var(--wash-peach) 0%, transparent 62%),
-    radial-gradient(52% 44% at 12% 96%, var(--wash-mist) 0%, transparent 68%);
-}
-
 .community-template-preview__panel {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;

@@ -40,7 +40,7 @@
   --content-divider: color-mix(in srgb, var(--border) 45%, transparent);
   --comment-panel-bg: light-dark(var(--bg), var(--bg-panel));
 
-  /* Shared page frame for task content and the entry directory workspace. */
+  /* Shared application and page-frame ground. */
   --content-frame-ground: #F7F7F7;
   --content-frame-radius: 16px;
   --content-frame-stroke: 0 0 0 .5px light-dark(
