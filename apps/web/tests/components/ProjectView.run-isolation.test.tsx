@@ -9,6 +9,7 @@ import {
   listConversationsWithRetry,
   mergeSavedPreviewComment,
 } from '../../src/components/ProjectView';
+import { ToastProvider } from '../../src/components/ToastProvider';
 import { ProjectConversationsHttpError } from '../../src/state/projects';
 import type { ProjectWorkspaceScopeState } from '../../src/collab/useProjectWorkspaceScope';
 import type { ConversationExecutionSelection, WorkspaceCollabContext } from '@open-design/contracts';
@@ -1476,10 +1477,8 @@ describe('ProjectView conversation run isolation', () => {
     );
   });
 
-  it('hard-blocks the AMR send and shows the balance dialog when the wallet is empty', async () => {
+  it('queues an AMR send and shows an error toast when the wallet is empty', async () => {
     conversationAMessages = [];
-    // Both the cached read and the refresh confirmation report an empty
-    // wallet, so the send must be hard-blocked before any run spawns.
     fetchAmrWalletSnapshot.mockResolvedValue({
       status: 'available',
       profile: 'prod',
@@ -1492,7 +1491,7 @@ describe('ProjectView conversation run isolation', () => {
       source: 'vela_api',
     });
     stubAuthoritativePersonalWorkspaceBalance('0');
-    renderProjectView(
+    render(projectViewElement(
       { ...config, agentId: 'amr' },
       project,
       [
@@ -1504,18 +1503,20 @@ describe('ProjectView conversation run isolation', () => {
           models: [{ id: 'glm-5', label: 'GLM 5' }],
         },
       ],
-    );
+    ), { wrapper: ToastProvider });
 
     await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'));
     await waitFor(() => expect(screen.getByTestId('send-message')).toHaveProperty('disabled', false));
 
     fireEvent.click(screen.getByTestId('send-message'));
 
-    await waitFor(() => expect(screen.getByTestId('amr-balance-dialog')).toBeTruthy());
+    const toast = await screen.findByText('chat.amrBalanceGate.message');
+    expect(toast.closest('[role="alert"]')).not.toBeNull();
+    expect(screen.getByTestId('send-queued-0').textContent).toBe('hello from b');
     expect(streamViaDaemon).not.toHaveBeenCalled();
   });
 
-  it('soft-warns on a low AMR wallet and proceeds with the same send on confirmation', async () => {
+  it('starts a paid AMR run without confirmation when the wallet balance is low but positive', async () => {
     conversationAMessages = [];
     fetchAmrWalletSnapshot.mockResolvedValue({
       status: 'available',
@@ -1548,13 +1549,11 @@ describe('ProjectView conversation run isolation', () => {
 
     fireEvent.click(screen.getByTestId('send-message'));
 
-    // The reminder holds the send: no run yet.
-    await waitFor(() => expect(screen.getByTestId('amr-low-balance-dialog')).toBeTruthy());
-    expect(streamViaDaemon).not.toHaveBeenCalled();
-
-    // "Start anyway" resolves the pending send — the run starts without a re-submit.
-    fireEvent.click(screen.getByTestId('amr-low-balance-dialog-proceed'));
     await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/workspace/billing?scope=workspace&workspaceId=workspace-personal&freshness=authoritative',
+      { cache: 'no-store' },
+    );
     expect(streamViaDaemon).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: 'amr' }),
     );
@@ -1969,7 +1968,7 @@ describe('ProjectView conversation run isolation', () => {
     });
   });
 
-  it('notifies when a detached active run is terminal after returning to its conversation', async () => {
+  it('plays the success sound once on returning to a conversation with a delivered result', async () => {
     renderProjectView();
 
     await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'));
@@ -1980,11 +1979,12 @@ describe('ProjectView conversation run isolation', () => {
     if (!resolveConversationBMessages) throw new Error('Expected conv-b message load to be pending');
     resolveConversationBMessages([]);
     await waitFor(() => expect(screen.getByTestId('streaming-state').textContent).toBe('idle'));
+    expect(playSound).not.toHaveBeenCalled();
 
-    conversationAMessages = [succeededAssistant];
+    conversationAMessages = [{ ...succeededAssistant, resultDeliveryState: 'delivered' }];
     fireEvent.click(screen.getByTestId('conversation-select-conv-a'));
 
-    await waitFor(() => expect(playSound).toHaveBeenCalledWith('success-sound'));
+    await waitFor(() => expect(playSound).toHaveBeenCalledExactlyOnceWith('success-sound'));
     expect(showCompletionNotification).not.toHaveBeenCalled();
   });
 
