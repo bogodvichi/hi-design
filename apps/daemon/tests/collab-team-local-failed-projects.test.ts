@@ -9,6 +9,7 @@ import {
   ensureWorkspaceProject,
   insertProject,
   openDatabase,
+  updateProject,
   type SqliteDb,
 } from '../src/db.js';
 import {
@@ -18,11 +19,19 @@ import type { VelaTeamProjectCatalog } from '../src/collab/vela-cli-team-project
 
 const hdw = vi.hoisted(() => ({
   fetchHdwTeams: vi.fn(),
+  hdwGet: vi.fn(),
+  readSsoConfigFile: vi.fn(),
 }));
 
 vi.mock('../src/http/hdw.js', async (original) => ({
   ...await original<typeof import('../src/http/hdw.js')>(),
   fetchHdwTeams: hdw.fetchHdwTeams,
+  hdwGet: hdw.hdwGet,
+}));
+
+vi.mock('../src/http/hik_logins/hicoo.js', async (original) => ({
+  ...await original<typeof import('../src/http/hik_logins/hicoo.js')>(),
+  readSsoConfigFile: hdw.readSsoConfigFile,
 }));
 
 const WORKSPACE_ID = 'ws-local-failed';
@@ -34,6 +43,8 @@ let server: http.Server | null = null;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  hdw.hdwGet.mockReset();
+  hdw.readSsoConfigFile.mockReset();
   hdw.fetchHdwTeams.mockResolvedValue([
     {
       workspace_id: WORKSPACE_ID,
@@ -43,6 +54,64 @@ beforeEach(() => {
       workspace_kind: 'normal',
     },
   ]);
+});
+
+it('marks a cloud task in a team folder until its local content is synced', async () => {
+  tempDir = await mkdtemp(path.join(tmpdir(), 'od-team-folder-readiness-'));
+  db = openDatabase(tempDir, { dataDir: tempDir });
+  hdw.readSsoConfigFile.mockReturnValue({ username: 'viewer' });
+  hdw.hdwGet.mockResolvedValue({
+    projects: [
+      { project_id: 'cloud-task', folder_id: 'folder-1' },
+      { project_id: 'cloud-task-without-metadata', folder_id: 'folder-1' },
+    ],
+  });
+  const cloudTask = {
+    projectId: 'cloud-task',
+    ownerMemberId: OWNER_MEMBER_ID,
+    sharedAt: '2026-12-04T00:00:00.000Z',
+    updatedAt: 2_000,
+    metadata: { kind: 'prototype' as const },
+    coverDigest: 'cloud-cover',
+  };
+  const baseUrl = await startServer(createCatalog(async () => [
+    cloudTask,
+    {
+      projectId: 'cloud-task-without-metadata',
+      ownerMemberId: OWNER_MEMBER_ID,
+      sharedAt: cloudTask.sharedAt,
+    },
+  ]));
+  const readFolder = () => fetchTeamProjects(baseUrl, '?folder_id=folder-1');
+
+  expect((await readFolder()).projects).toEqual([
+    expect.objectContaining({
+      projectId: 'cloud-task',
+      folderId: 'folder-1',
+      updatedAt: 2_000,
+      coverDigest: 'cloud-cover',
+      metadata: { kind: 'prototype', sharedProjectPlaceholderAt: expect.any(Number) },
+    }),
+    expect.objectContaining({
+      projectId: 'cloud-task-without-metadata',
+      metadata: { kind: 'other', sharedProjectPlaceholderAt: expect.any(Number) },
+    }),
+  ]);
+
+  insertWorkspaceProject({ id: 'cloud-task', name: 'Shared task', visibility: 'team', syncState: 'synced' });
+  updateProject(db, 'cloud-task', { metadata: { sharedProjectPlaceholderAt: 3_000 } });
+  expect((await readFolder()).projects[0]?.metadata).toEqual({
+    kind: 'prototype',
+    sharedProjectPlaceholderAt: 3_000,
+  });
+
+  updateProject(db, 'cloud-task', { metadata: {} });
+  expect((await readFolder()).projects[0]).toEqual(expect.objectContaining({
+    projectId: 'cloud-task',
+    updatedAt: 2_000,
+    metadata: { kind: 'prototype' },
+    coverDigest: 'cloud-cover',
+  }));
 });
 
 afterEach(async () => {

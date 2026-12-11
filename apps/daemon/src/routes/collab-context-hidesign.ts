@@ -19,6 +19,7 @@ import { readSsoConfigFile } from '../http/hik_logins/hicoo.js';
 import { getSsoUser } from '../sso-user.js';
 import type { VelaTeamProjectCatalog } from '../collab/vela-cli-team-projects.js';
 import type { ResourceHubPrincipal } from '../collab/resource-principal.js';
+import { sharedProjectPlaceholderStamp } from '../collab/shared-project-placeholder.js';
 import {
   buildWorkspacePermissions,
   type ProjectMetadata,
@@ -77,7 +78,7 @@ interface HdwFolderProjectRow {
   project_id: string;
 }
 
-type LocalFailedWorkspaceProjectRow = {
+type LocalWorkspaceProjectRow = {
   id: string;
   name?: string;
   skillId?: string | null;
@@ -122,14 +123,12 @@ function parseProjectMetadata(value: unknown): ProjectMetadata | undefined {
 }
 
 function localFailedTeamProjects(
-  db: SqliteDb | null | undefined,
-  workspaceId: string,
+  rows: LocalWorkspaceProjectRow[],
   viewerMemberId: string,
   folderFilter: string | undefined,
   remoteProjectIds: ReadonlySet<string>,
 ): TeamProject[] {
-  if (!db || !viewerMemberId) return [];
-  const rows = listWorkspaceProjects(db, workspaceId) as LocalFailedWorkspaceProjectRow[];
+  if (!viewerMemberId) return [];
   return rows
     .filter((row) =>
       row.workspaceVisibility === 'personal'
@@ -799,11 +798,35 @@ export function registerCollabContextHideSignRoutes(
    } catch {
      // Best-effort: if the directory fetch fails, return the original data.
    }
+   const localRows = deps.db ? listWorkspaceProjects(deps.db, wsId) as LocalWorkspaceProjectRow[] : [];
+   if (deps.db) {
+     const localById = new Map(localRows.map((row) => [row.id, row]));
+     projects = projects.map((project): TeamProject => {
+       const local = localById.get(project.projectId);
+       const localMetadata = parseProjectMetadata(local?.metadataJson);
+       const localStamp = sharedProjectPlaceholderStamp(localMetadata);
+       const revoked = localMetadata && 'teamMirrorRevokedAt' in localMetadata && localMetadata.teamMirrorRevokedAt;
+       // Only the local mirror can tell whether a card may probe local files.
+       if (!local || local.resourceState === 'deleted' || revoked || localStamp != null) {
+         return {
+           ...project,
+           metadata: {
+             ...project.metadata,
+             kind: project.metadata?.kind ?? localMetadata?.kind ?? 'other',
+             sharedProjectPlaceholderAt: localStamp ?? project.updatedAt ?? timestampMs(project.sharedAt) ?? 0,
+           },
+         };
+       }
+       if (project.metadata?.sharedProjectPlaceholderAt == null) return project;
+       const metadata = { ...project.metadata };
+       delete metadata.sharedProjectPlaceholderAt;
+       return { ...project, metadata };
+     });
+   }
    projects = [
      ...projects,
      ...localFailedTeamProjects(
-       deps.db,
-       wsId,
+       localRows,
        viewerMemberId,
        folderFilter,
        new Set(projects.map((project) => project.projectId)),

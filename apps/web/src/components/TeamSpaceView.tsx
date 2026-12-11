@@ -2,7 +2,7 @@ import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
 import { ModulePageHeader } from './ModulePageHeader';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type SetStateAction } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Button,
@@ -47,7 +47,9 @@ import {
   subscribeTeamProjectCatalog,
   workspaceContextFromDirectoryItem,
 } from '../collab/useWorkspaceContext';
+import { useWorkspaceInvalidation } from '../collab/workspace-events';
 import { moveWorkspaceProject } from '../state/projects';
+import { invalidateProjectCoverSnapshots } from '../lib/project-cover-cache';
 import { projectCardCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
 import type { DesignSystemSummary, Project } from '../types';
 import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
@@ -1030,8 +1032,68 @@ function teamProjectToProject(tp: TeamProject, teamId: string): Project {
   };
 }
 
-/** Merge refreshed catalog fields into the rows already loaded for this folder. */
-function useTeamCollectionProjects(projects: Project[], context: WorkspaceCollabContext | null) {
+const TEAM_FOLDER_SYNC_POLL_MS = 15_000;
+
+/** Keep loaded folder cards in sync with catalog metadata and local readiness. */
+function useTeamCollectionProjects(
+  projects: Project[],
+  setProjects: Dispatch<SetStateAction<Project[]>>,
+  context: WorkspaceCollabContext | null,
+  folderId: string | undefined,
+) {
+  const workspaceId = context?.workspaceId;
+  const pendingIds = useMemo(() => new Set(projects
+    .filter((project) => project.metadata?.sharedProjectPlaceholderAt != null)
+    .map((project) => project.id)), [projects]);
+  const pendingIdsRef = useRef(pendingIds);
+  pendingIdsRef.current = pendingIds;
+  const awaitingSync = pendingIds.size > 0;
+  const refreshPending = useRef<(() => void) | null>(null);
+  useWorkspaceInvalidation({
+    'team-project-content-ready': (event) => {
+      if (event.workspaceId === workspaceId && pendingIds.has(event.projectId)) refreshPending.current?.();
+    },
+  }, { workspaceContext: context, enabled: awaitingSync });
+
+  useEffect(() => {
+    if (!awaitingSync || !workspaceId || !folderId) return;
+    let cancelled = false;
+    let inFlight = false;
+    const refresh = async () => {
+      if (inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        const rows = await fetchTeamProjects(workspaceId, folderId);
+        if (cancelled) return;
+        const readyIds = new Set(rows
+          .filter((row) => pendingIdsRef.current.has(row.projectId) && row.metadata?.sharedProjectPlaceholderAt == null)
+          .map((row) => row.projectId));
+        if (readyIds.size === 0) return;
+        for (const projectId of readyIds) invalidateProjectCoverSnapshots(projectId);
+        setProjects((current) => current.map((project) => {
+          if (project.metadata?.sharedProjectPlaceholderAt == null || !readyIds.has(project.id)) return project;
+          const metadata = { ...project.metadata };
+          delete metadata.sharedProjectPlaceholderAt;
+          return { ...project, metadata };
+        }));
+      } catch {
+        // Retain the pending marker when the catalog cannot confirm readiness.
+      } finally {
+        inFlight = false;
+      }
+    };
+    refreshPending.current = refresh;
+    // A folder may be open in a window that missed the content-ready event.
+    const timer = window.setInterval(refresh, TEAM_FOLDER_SYNC_POLL_MS);
+    window.addEventListener('focus', refresh);
+    return () => {
+      cancelled = true;
+      refreshPending.current = null;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [awaitingSync, folderId, setProjects, workspaceId]);
+
   const catalog = useSyncExternalStore(
     subscribeTeamProjectCatalog,
     () => lastResolvedTeamProjects(context),
@@ -1100,7 +1162,9 @@ function ProjectsPanel({
   const [projects, setProjects] = useState<Project[]>([]);
   const { catalogById: catalogCovers, displayProjects } = useTeamCollectionProjects(
     projects,
+    setProjects,
     workspaceContext?.workspaceId === teamId ? workspaceContext : null,
+    'root',
   );
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -2283,7 +2347,9 @@ function FoldersPanel({
   const [projects, setProjects] = useState<Project[]>([]);
   const { catalogById: catalogCovers, displayProjects } = useTeamCollectionProjects(
     projects,
+    setProjects,
     workspaceContext?.workspaceId === teamId ? workspaceContext : null,
+    folderId,
   );
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [loading, setLoading] = useState(false);
