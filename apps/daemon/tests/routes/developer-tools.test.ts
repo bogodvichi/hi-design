@@ -11,11 +11,25 @@ import type {
 } from '../../src/collab/project-request-authority.js';
 import { createToolRequestAuth } from '../../src/http/tool-request-auth.js';
 import { ToolTokenRegistry } from '../../src/tool-tokens.js';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { closeDatabase, insertProject, insertConversation, openDatabase, upsertMessage, listMessages } from '../../src/db.js';
 import type { DeveloperToolsResponse } from '@open-design/contracts';
+import sharp from 'sharp';
+import { normalizeProjectCover } from '../../src/artifacts/project-cover.js';
+
+async function variedPngBase64(phase: 0 | 1 | 2 = 0): Promise<string> {
+  const raw = Buffer.alloc(8 * 8 * 3);
+  for (let index = 0; index < 64; index++) {
+    const dark = index < (phase + 1) * 8;
+    const light = dark ? false : (index + phase) % 3 < 2;
+    raw[index * 3] = light ? 255 : 0;
+    raw[index * 3 + 1] = light ? 255 : 0;
+    raw[index * 3 + 2] = light ? 255 : 0;
+  }
+  return (await sharp(raw, { raw: { width: 8, height: 8, channels: 3 } }).png().toBuffer()).toString('base64');
+}
 
 it('registers a user-started build on the originating Run and invalidates changed files', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'development-route-'));
@@ -96,6 +110,76 @@ it('registers a user-started build on the originating Run and invalidates change
   }
 });
 
+it('captures a running preview cover only when the existing cover is unhealthy', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'preview-cover-route-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  const server = createServer((_req, res) => res.end('<html><body>preview</body></html>'));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const previewUrl = `http://127.0.0.1:${address.port}/`;
+  const app = express(); app.use(express.json());
+  const service = createDeveloperToolsService();
+  await service.attach('conversation', root, previewUrl);
+  const observePreviewPage = vi.fn(async () => ({
+    state: 'observed' as const, checkedAt: 1, visibleTextChars: 12, nextCheck: 'ok',
+  }));
+  const screenshot = await variedPngBase64();
+  const capturePreviewPage = vi.fn(async () => screenshot);
+  const syncPreviewCoverToHdw = vi.fn(async (_projectId: string, _cover: Buffer, _projectDir: string) => {});
+  const notifyPreviewCoverChanged = vi.fn();
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true,
+    observePreviewPage, capturePreviewPage,
+    syncPreviewCoverToHdw, notifyPreviewCoverChanged,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const httpServer = createServer(app);
+  await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+  const httpAddress = httpServer.address(); if (!httpAddress || typeof httpAddress === 'string') throw new Error('No HTTP port');
+  const url = `http://127.0.0.1:${httpAddress.port}/api/projects/task/conversations/conversation/developer-tools`;
+  try {
+    const post = (body: unknown) => fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    expect((await fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>)).status.preview).toMatchObject({
+      state: 'running', ownership: 'external', url: previewUrl,
+    });
+    const coverFile = path.join(root, '.cover.png');
+    await vi.waitFor(async () => {
+      expect(await readFile(coverFile)).toBeDefined();
+    }, { timeout: 1000, interval: 20 });
+    expect(observePreviewPage).toHaveBeenCalledOnce();
+    expect(capturePreviewPage).toHaveBeenCalledOnce();
+    expect((await sharp(coverFile).metadata()).width).toBe(426);
+    expect(syncPreviewCoverToHdw).toHaveBeenCalledExactlyOnceWith('task', expect.any(Buffer), root);
+    expect(notifyPreviewCoverChanged).toHaveBeenCalledExactlyOnceWith('task', expect.any(String));
+
+    const healthyCover = await sharp(coverFile).toBuffer();
+    expect((await post({ action: 'attach-preview', url: previewUrl })).status).toBe(200);
+    await vi.waitFor(async () => {
+      expect(await readFile(coverFile)).toEqual(healthyCover);
+    }, { timeout: 1000, interval: 20 });
+    expect(observePreviewPage).toHaveBeenCalledTimes(2);
+    expect(capturePreviewPage).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+      expect(syncPreviewCoverToHdw).toHaveBeenCalledTimes(2);
+    }, { timeout: 1000, interval: 20 });
+    expect(syncPreviewCoverToHdw).toHaveBeenNthCalledWith(2, 'task', healthyCover, root);
+    await post({ action: 'stop' });
+  } finally {
+    await new Promise<void>(resolve => httpServer.close(() => resolve()));
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await service.shutdown();
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
 it('reports a completed build so an already shared project republishes its artifacts', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'development-build-notify-'));
   const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
@@ -144,6 +228,136 @@ it('reports a completed build so an already shared project republishes its artif
     await new Promise<void>(resolve => server.close(() => resolve()));
     closeDatabase();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('does not capture a cover when the task browser opens a preview', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'task-browser-cover-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  const previewServer = createServer((_req, res) => res.end('<html><body>preview</body></html>'));
+  await new Promise<void>(resolve => previewServer.listen(0, '127.0.0.1', resolve));
+  const previewAddress = previewServer.address(); if (!previewAddress || typeof previewAddress === 'string') throw new Error('No preview port');
+  const previewUrl = `http://127.0.0.1:${previewAddress.port}/preview`;
+  const app = express(); app.use(express.json());
+  const service = createDeveloperToolsService();
+  await service.attach('conversation', root, previewUrl);
+  const observePreviewPage = vi.fn(async () => ({
+    state: 'observed' as const, checkedAt: 1, visibleTextChars: 12, nextCheck: 'ok',
+  }));
+  const capturePreviewPage = vi.fn(async () => await variedPngBase64());
+  const executeBrowser = vi.fn(async () => ({ state: 'open', value: 'Observed by the Agent' }));
+  const registry = new ToolTokenRegistry();
+  const authorizeProjectToolRequest = vi.fn<AuthorizeProjectToolRequest>(async (): Promise<AuthorizedProjectToolRequest> => ({
+    workspace: { workspaceId: 'current-space', workspaceMemberId: 'current-member' },
+  }));
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true,
+    observePreviewPage, capturePreviewPage, taskBrowser: { execute: executeBrowser },
+    authorizeProjectToolRequest, auth: createToolRequestAuth(registry), isApiTokenAuthorization: () => false,
+    findRunConversation: (runId: string) => runId === 'run' ? { projectId: 'task', conversationId: 'conversation' } : null,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
+  const post = (token: string, body: unknown) => fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    const grant = registry.mint({ runId: 'run', projectId: 'task' });
+    expect((await fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>)).status.preview).toMatchObject({
+      state: 'running', url: previewUrl,
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(observePreviewPage).toHaveBeenCalledOnce();
+    expect(capturePreviewPage).toHaveBeenCalledOnce();
+
+    const command = { operation: 'evaluate', expression: 'document.title' };
+    const browser = await post(grant.token, { action: 'browser', command });
+    expect(await browser.json()).toEqual({ state: 'open', value: 'Observed by the Agent' });
+    expect(executeBrowser).toHaveBeenCalledExactlyOnceWith('run', root, command, previewUrl);
+    expect(observePreviewPage).toHaveBeenCalledOnce();
+    expect(capturePreviewPage).toHaveBeenCalledOnce();
+
+    await post(grant.token, { action: 'stop' });
+  } finally {
+    await new Promise<void>(resolve => previewServer.close(() => resolve()));
+    registry.clear();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await service.shutdown();
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('re-captures preview covers on start and restart even when a healthy cover exists', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'preview-cover-refresh-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  const app = express(); app.use(express.json());
+  const service = createDeveloperToolsService();
+  await writeFile(path.join(root, 'index.html'), '<html><body>preview</body></html>');
+  const coverFile = path.join(root, '.cover.png');
+  const screenshots = [
+    await variedPngBase64(0), await variedPngBase64(1), await variedPngBase64(2),
+  ];
+  await writeFile(coverFile, await normalizeProjectCover(Buffer.from(screenshots[0]!, 'base64')));
+  const existingCover = await sharp(coverFile).toBuffer();
+  const observePreviewPage = vi.fn(async () => ({
+    state: 'observed' as const, checkedAt: 1, visibleTextChars: 12, nextCheck: 'ok',
+  }));
+  let screenshotIndex = 1;
+  const capturePreviewPage = vi.fn(async () => screenshots[screenshotIndex++]!);
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true,
+    observePreviewPage, capturePreviewPage,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
+  const post = (body: unknown) => fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  try {
+    const start = await post({ action: 'start', config: { static: true, cwd: '.', path: '/' } });
+    expect(start.status).toBe(200);
+    const startStatus = await start.json() as DeveloperToolsResponse;
+    expect(startStatus.status.preview).toMatchObject({ state: 'running', ownership: 'managed' });
+    await vi.waitFor(async () => {
+      expect(await readFile(coverFile)).toBeDefined();
+    }, { timeout: 1000, interval: 20 });
+    expect(observePreviewPage).toHaveBeenCalledOnce();
+    expect(capturePreviewPage).toHaveBeenCalledOnce();
+
+    const restart = await post({ action: 'restart' });
+    expect(restart.status).toBe(200);
+    const restartStatus = await restart.json() as DeveloperToolsResponse;
+    expect(restartStatus.status.preview).toMatchObject({ state: 'running', ownership: 'managed' });
+    await vi.waitFor(async () => {
+      expect(await readFile(coverFile)).toBeDefined();
+    }, { timeout: 1000, interval: 20 });
+    expect(observePreviewPage).toHaveBeenCalledTimes(2);
+    expect(capturePreviewPage).toHaveBeenCalledTimes(2);
+    await post({ action: 'stop' });
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await service.shutdown();
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 

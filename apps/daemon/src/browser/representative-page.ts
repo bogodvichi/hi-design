@@ -125,3 +125,69 @@ export async function observeRepresentativePage(browser: BrowserSessionService, 
     if (sessionId) await browser.close(sessionId).catch(() => {});
   }
 }
+
+/** Capture the observed preview as a project cover. Fire-and-forget; callers
+ * must handle null for when the preview is not rendering or no browser is
+ * available. Uses the same isolated-browser workflow as page observation. */
+export async function capturePreviewCover(browser: BrowserSessionService, url: string): Promise<string | null> {
+  const target = new URL(url);
+  if (!['http:', 'https:'].includes(target.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)) return null;
+  let sessionId: string | undefined;
+  let socket: WebSocket | undefined;
+  try {
+    const session = await browser.create();
+    sessionId = session.id;
+    const endpoint = new URL(session.websocketUrl);
+    const disconnect = new AbortController();
+    const signal = AbortSignal.any([AbortSignal.timeout(15_000), disconnect.signal]);
+    const pages = await fetch(`http://${endpoint.host}/json/list`, { signal, redirect: 'error' }).then(response => response.json());
+    if (!Array.isArray(pages)) throw new Error('No isolated page');
+    const page = pages.find(item => item?.type === 'page' && item.url === 'about:blank');
+    if (typeof page?.webSocketDebuggerUrl !== 'string' || new URL(page.webSocketDebuggerUrl).host !== endpoint.host) throw new Error('No isolated page');
+    const ws = socket = new WebSocket(page.webSocketDebuggerUrl);
+    const replies = new EventEmitter();
+    let serial = 0;
+    ws.onclose = ws.onerror = () => disconnect.abort();
+    ws.onmessage = event => {
+      const message = JSON.parse(String(event.data));
+      if (message.id) replies.emit(String(message.id), message);
+    };
+    await once(ws, 'open', { signal });
+    async function command(method: string, params: Record<string, unknown> = {}) {
+      const id = ++serial;
+      const reply = once(replies, String(id), { signal });
+      ws.send(JSON.stringify({ id, method, params }));
+      const [message] = await reply;
+      if (message.error) throw new Error('Browser command failed');
+      return message.result;
+    }
+    await command('Runtime.enable');
+    // A 3:2 viewport matches the cover dimensions and avoids an aggressive crop.
+    await command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 854, deviceScaleFactor: 1, mobile: false });
+    const navigation = await command('Page.navigate', { url });
+    if (navigation.errorText) throw new Error('Preview navigation failed');
+    const until = Date.now() + 5500;
+    let firstDocumentAt = 0;
+    let ready = false;
+    do {
+      const result = await command('Runtime.evaluate', { returnByValue: true, expression: 'document.readyState !== "loading"' });
+      ready = result.result?.value === true;
+      if (ready) {
+        firstDocumentAt ||= Date.now();
+        if (Date.now() - firstDocumentAt >= 1000) break;
+      }
+      if (Date.now() >= until) break;
+      await delay(150, undefined, { signal });
+    } while (true);
+    if (!ready) return null;
+    // Brief settle for async mounts and CSS transitions before capturing.
+    await delay(500, undefined, { signal });
+    const { data } = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    return typeof data === 'string' && data.length > 0 && data.length <= 4_000_000 ? data : null;
+  } catch {
+    return null;
+  } finally {
+    socket?.close();
+    if (sessionId) await browser.close(sessionId).catch(() => {});
+  }
+}

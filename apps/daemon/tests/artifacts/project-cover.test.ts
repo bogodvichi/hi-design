@@ -105,12 +105,17 @@ describe('project community covers', () => {
     await renderProjectCover({ file: { name: `file.${extension}`, buffer: Buffer.from('<script>') }, title: 'Project <title>', exporter: capture.render });
   });
 
-  it('falls back to a file cover when a content renderer fails', async () => {
+  it('discards an HTML cover instead of falling back to a file cover', async () => {
     const capture = await renderer(() => {});
     capture.render.mockImplementationOnce(async () => ({ ok: false, path: '' }));
-    await renderProjectCover({ file: { name: 'index.html', buffer: Buffer.from('<h1>Broken</h1>') }, title: 'Fallback', exporter: capture.render });
-    expect(capture.render).toHaveBeenCalledTimes(2);
-    expect(capture.render.mock.calls[1]![0].html).toContain('file-icon');
+    const result = await renderProjectCover({
+      file: { name: 'index.html', buffer: Buffer.from('<h1>Broken</h1>') },
+      title: 'Fallback',
+      exporter: capture.render,
+    });
+    expect(result).toBeNull();
+    expect(capture.render).toHaveBeenCalledTimes(1);
+    expect(capture.render.mock.calls[0]![0].html).not.toContain('file-icon');
   });
 
   it('retries a blank capture before accepting a usable image', async () => {
@@ -154,7 +159,7 @@ describe('project community covers', () => {
       exporter: capture.render,
     });
     expect(result).toBeNull();
-    expect(capture.render).toHaveBeenCalledTimes(8);
+    expect(capture.render).toHaveBeenCalledTimes(4);
     await expect(access(capture.output)).rejects.toThrow();
   });
 });

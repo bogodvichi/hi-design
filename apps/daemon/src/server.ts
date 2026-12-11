@@ -798,7 +798,7 @@ import { registerBrowserSessionRoutes } from './routes/browser-sessions.js';
 import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
 import { createBrowserSessionService } from './browser-sessions.js';
-import { observeRepresentativePage } from './browser/representative-page.js';
+import { capturePreviewCover, observeRepresentativePage } from './browser/representative-page.js';
 import { createTaskBrowserService } from './browser/task-browser.js';
 import { registerSocialShareRoutes } from './routes/social-share.js';
 import { registerOpenDesignPublicMetadataRoutes } from './routes/open-design-public-metadata.js';
@@ -9622,6 +9622,19 @@ const projectRouteResult = registerProjectRoutes(app, {
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, taskBrowser, authorizeProjectRequest,
+    observePreviewPage: url => observeRepresentativePage(browserSessionService, url),
+    capturePreviewPage: url => capturePreviewCover(browserSessionService, url),
+    syncPreviewCoverToHdw: projectRouteResult.coverHelpers.syncCoverToHdw,
+    notifyPreviewCoverChanged: (projectId, coverDigest) => {
+      const wp = getWorkspaceProjectByProjectId(db, projectId);
+      if (!wp?.workspaceId) return;
+      emitWorkspaceEvent(wp.workspaceId, {
+        type: 'project-cover-changed',
+        projectId,
+        coverDigest,
+        at: Date.now(),
+      });
+    },
     gitRuntimeSync,
     authorizeProjectToolRequest, auth: authDeps, isApiTokenAuthorization,
     findRunConversation: (runId) => {
@@ -12152,6 +12165,21 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         activeChatRunHandles.delete(sinkRunId);
       };
     }
+    // A stopped run must not leave its compiled-artifact receipt in `building`.
+    // The build command itself is owned by the agent process tree, which the
+    // run cancellation tears down; this retires the receipt so the UI stops
+    // showing an in-progress build and later runtime-root rebuilds unblock.
+    const retirePendingBuild = run.onFinalize;
+    run.onFinalize = () => {
+      retirePendingBuild?.();
+      if (cwd && typeof run.conversationId === 'string' && run.conversationId) {
+        void developerTools.abandonBuild(
+          run.conversationId,
+          cwd,
+          'Run ended before the build completed',
+        ).catch(() => { /* best-effort */ });
+      }
+    };
     const runtimeToolPrompt = nativePromptCore
       ? ''
       : createAgentRuntimeToolPrompt(daemonUrl, toolTokenGrant);

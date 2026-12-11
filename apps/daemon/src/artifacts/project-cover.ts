@@ -78,8 +78,7 @@ export async function renderProjectCover(options: {
 }): Promise<Buffer | null> {
   const { file, title, exporter } = options;
   const kind = kindFor(file.name);
-  const fallback = coverDocument(file, title, `<div class="file-icon">${escapeHtml(path.extname(file.name).slice(1).toUpperCase() || 'FILE')}</div>`);
-  let html = fallback;
+  let html: string | undefined;
   let sourceUrl: string | undefined = options.sourceUrl;
   let height = 800;
   let closeSource: (() => Promise<void>) | undefined;
@@ -143,12 +142,13 @@ export async function renderProjectCover(options: {
       }
     } catch (error) {
       console.warn(`[project-cover] preview unavailable for ${file.name}: ${(error as Error).message}`);
-      html = fallback;
+      return null;
     }
 
+    if (!html) return null;
     const candidates: CoverCandidate[] = sourceUrl
-      ? [{ html, sourceUrl }, { html: fallback }]
-      : [{ html }, { html: fallback }];
+      ? [{ html, sourceUrl }]
+      : [{ html }];
     return await captureWithRetry(candidates);
   } finally {
     await closeSource?.();

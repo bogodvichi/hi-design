@@ -321,7 +321,7 @@ export async function beginCompiledArtifact(
   return mutate(root, receipt => {
     const prior = receipt.builds[conversationId];
     if (!input && prior?.status === 'building') return prior;
-    if (input?.buildId && (prior?.id !== input.buildId || prior.status !== 'building')) throw new Error('Build attempt is no longer current');
+    if (input?.buildId && prior?.id !== input.buildId) throw new Error('Build attempt is no longer current');
     const build: CompiledArtifactBuild = { id: input?.buildId ?? randomUUID(), status: 'building', sourceFile: input?.sourceFile ?? prior?.sourceFile ?? 'index.html',
       outputFile: input?.file ?? prior?.outputFile ?? 'preview-dist/index.html', sourceDigest: captured, outputDigest: null,
       ...(input ? { inputCaptured: true } : {}),
