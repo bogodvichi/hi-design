@@ -122,6 +122,7 @@ import {
 } from './collab/team-projects-catalog';
 import { fetchSharedWithMeCatalog } from './collab/shared-space-catalog';
 import { useWorkspaceInvalidation } from './collab/workspace-events';
+import { publishProjectCoverDigest } from './lib/project-cover-refresh';
 import { useWorkspaceSnapshotActivation } from './collab/workspace-snapshot-activation';
 import { workspaceProjectHeaders } from './collab/workspace-identity';
 import {
@@ -1357,6 +1358,9 @@ function AppInner() {
         return;
       }
       refreshProjectCatalogRef.current();
+    },
+    'project-cover-changed': (payload) => {
+      publishProjectCoverDigest(payload.projectId, payload.coverDigest, 'daemon');
     },
     'team-resources-changed': (payload) => {
       if (payload.resourceKind === 'skill') {

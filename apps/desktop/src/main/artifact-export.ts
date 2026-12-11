@@ -49,7 +49,12 @@ export async function exportArtifact(
       );
     }
     await window.webContents.executeJavaScript(
-      'Promise.race([Promise.resolve(window.__odCoverReady), new Promise(resolve => setTimeout(resolve, 8000))])',
+      `Promise.race([
+        window.__odCoverReady && typeof window.__odCoverReady.then === 'function'
+          ? window.__odCoverReady
+          : Promise.resolve(),
+        new Promise(resolve => setTimeout(resolve, 8000)),
+      ])`,
     );
     if (input.format === "pdf") {
       await waitForPrintableContent(window);

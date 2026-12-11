@@ -1,6 +1,6 @@
 import type { Express } from 'express';
 import { stat } from 'node:fs/promises';
-import type { DeveloperToolsAction, DeveloperToolsStatus } from '@open-design/contracts';
+import type { CompiledArtifactBuild, DeveloperToolsAction, DeveloperToolsStatus } from '@open-design/contracts';
 import type { RouteDeps } from '../server-context.js';
 import type {
   AuthorizedProjectToolRequest,
@@ -33,7 +33,8 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http
    * this to republish immediately: compiled outputs can sit in watcher-ignored
    * directories, so file events alone are not a reliable trigger.
    */
-  onBuildCompleted?: (projectId: string) => void;
+  /** The ready build receipt lets callers regenerate derived views, such as covers. */
+  onBuildCompleted?: (projectId: string, build: CompiledArtifactBuild) => void;
 }
 
 export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDeveloperToolsRoutesDeps): void {
@@ -229,7 +230,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           const status = await ctx.developerTools.completeBuild(
             key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined,
           );
-          ctx.onBuildCompleted?.(project.id);
+          const completedBuild = status.build;
+          if (!completedBuild) throw new Error('Compiled artifact receipt is missing');
+          ctx.onBuildCompleted?.(project.id, completedBuild);
           return await finish(status, 'build');
         }
         case 'build-failed':

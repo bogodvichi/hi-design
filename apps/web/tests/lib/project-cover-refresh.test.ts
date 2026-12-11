@@ -3,9 +3,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  acknowledgeTeamProjectCover,
   localProjectCoverUrl,
   projectCardCoverUrl,
   projectCoverDigestFor,
+  publishProjectCoverDigest,
   resetProjectCoverOverrides,
   sharedProjectCoverUrl,
 } from '../../src/lib/project-cover-refresh';
@@ -135,6 +137,23 @@ describe('targeted project cover refresh', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('lets a daemon-generated cover replace a save-time capture', () => {
+    updateRecentlyOpenedProjectCover('project-1', 'digest-old', 'save');
+    publishProjectCoverDigest('project-1', 'digest-daemon', 'daemon');
+
+    expect(projectCoverDigestFor('project-1', 'digest-old')).toBe('digest-daemon');
+    expect(projectCardCoverUrl('project-1', 'hdw-old', false))
+      .toContain('/api/projects/project-1/cover?');
+  });
+
+  it('keeps the daemon-generated cover over a late client capture', () => {
+    publishProjectCoverDigest('project-1', 'digest-daemon', 'daemon');
+    updateRecentlyOpenedProjectCover('project-1', 'digest-old', 'save');
+    updateRecentlyOpenedProjectCover('project-1', 'digest-old', 'local-read');
+
+    expect(projectCoverDigestFor('project-1', 'digest-old')).toBe('digest-daemon');
+  });
+
   it('uses the published team cover after opening and returning from a task with an old local PNG', () => {
     seedRecent('project-1', 'local-old');
     updateRecentlyOpenedProjectCover('project-1', 'local-old', 'local-read');
@@ -153,6 +172,17 @@ describe('targeted project cover refresh', () => {
 
     expect(projectCardCoverUrl('project-1', 'cloud-new', false))
       .toBe('/api/hdw/api/community/cover/cloud-new');
+  });
+
+  it('uses the catalog after it acknowledges a daemon-generated cover', () => {
+    publishProjectCoverDigest('project-1', 'digest-daemon', 'daemon');
+    expect(projectCardCoverUrl('project-1', 'hdw-old', false))
+      .toContain('/api/projects/project-1/cover?');
+
+    acknowledgeTeamProjectCover('project-1');
+    expect(projectCoverDigestFor('project-1', 'hdw-old')).toBe('digest-daemon');
+    expect(projectCardCoverUrl('project-1', 'hdw-old', false))
+      .toBe('/api/hdw/api/community/cover/hdw-old');
   });
 
   it('does not invent a digest when none was saved', () => {

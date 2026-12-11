@@ -3,12 +3,37 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
+import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopExportArtifactInput } from '@open-design/sidecar-proto';
-import { renderProjectCover, selectProjectCoverEntry } from '../../src/artifacts/project-cover.js';
+import {
+  PROJECT_COVER_HEIGHT,
+  PROJECT_COVER_WIDTH,
+  normalizeProjectCover,
+  renderProjectCover,
+  selectProjectCoverEntry,
+} from '../../src/artifacts/project-cover.js';
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
+
+async function usableCoverBuffer(): Promise<Buffer> {
+  const pixels = Buffer.alloc(8 * 8 * 3);
+  for (let offset = 0; offset < pixels.length; offset += 3) {
+    const pixel = offset / 3;
+    const x = pixel % 8;
+    const y = Math.floor(pixel / 8);
+    pixels[offset] = 24 + y * 24;
+    pixels[offset + 1] = 64 + x * 24;
+    pixels[offset + 2] = (x + y) % 2 === 0 ? 48 : 208;
+  }
+  return sharp(pixels, { raw: { width: 8, height: 8, channels: 3 } }).png().toBuffer();
+}
+
+async function blankCoverBuffer(): Promise<Buffer> {
+  const pixels = Buffer.alloc(16 * 24 * 3, 240);
+  return sharp(pixels, { raw: { width: 16, height: 24, channels: 3 } }).png().toBuffer();
+}
 
 async function renderer(check: (input: DesktopExportArtifactInput) => void | Promise<void>) {
   const root = await mkdtemp(path.join(tmpdir(), 'od-cover-test-'));
@@ -16,7 +41,7 @@ async function renderer(check: (input: DesktopExportArtifactInput) => void | Pro
   const output = path.join(root, 'cover.png');
   return { output, render: vi.fn(async (input: DesktopExportArtifactInput) => {
     await check(input);
-    await writeFile(output, Buffer.from('cover-png'));
+    await writeFile(output, await usableCoverBuffer());
     return { ok: true, path: output };
   }) };
 }
@@ -37,7 +62,8 @@ describe('project community covers', () => {
       expect(input.viewportOnly).toBe(true);
       expect(input.baseHref).toBe('http://127.0.0.1:1234/raw/');
     });
-    expect(await renderProjectCover({ file: { name: 'index.html', buffer: Buffer.from(source) }, title: 'Demo', baseHref: 'http://127.0.0.1:1234/raw/', exporter: capture.render })).toEqual(Buffer.from('cover-png'));
+    const cover = await normalizeProjectCover(await usableCoverBuffer());
+    expect(await renderProjectCover({ file: { name: 'index.html', buffer: Buffer.from(source) }, title: 'Demo', baseHref: 'http://127.0.0.1:1234/raw/', exporter: capture.render })).toEqual(cover);
     await expect(access(capture.output)).rejects.toThrow();
   });
 
@@ -85,5 +111,50 @@ describe('project community covers', () => {
     await renderProjectCover({ file: { name: 'index.html', buffer: Buffer.from('<h1>Broken</h1>') }, title: 'Fallback', exporter: capture.render });
     expect(capture.render).toHaveBeenCalledTimes(2);
     expect(capture.render.mock.calls[1]![0].html).toContain('file-icon');
+  });
+
+  it('retries a blank capture before accepting a usable image', async () => {
+    const source = '<html><body><h1>Ready</h1></body></html>';
+    const blank = await blankCoverBuffer();
+    const capture = await renderer(() => {});
+    capture.render.mockImplementationOnce(async (input) => {
+      expect(input.html).toContain('Ready');
+      await writeFile(capture.output, blank);
+      return { ok: true, path: capture.output };
+    });
+    capture.render.mockImplementationOnce(async () => {
+      await writeFile(capture.output, blank);
+      return { ok: true, path: capture.output };
+    });
+    const cover = await renderProjectCover({
+      file: { name: 'index.html', buffer: Buffer.from(source) },
+      title: 'Retry',
+      exporter: capture.render,
+    });
+    expect(capture.render).toHaveBeenCalledTimes(3);
+    expect(cover).not.toBeNull();
+    expect(await sharp(cover!).metadata()).toMatchObject({
+      width: PROJECT_COVER_WIDTH,
+      height: PROJECT_COVER_HEIGHT,
+    });
+    await expect(access(capture.output)).rejects.toThrow();
+  });
+
+  it('discards a cover after every capture attempt stays blank or monochrome', async () => {
+    const blank = await blankCoverBuffer();
+    const capture = await renderer(() => {});
+    capture.render.mockImplementation(async () => {
+      const output = capture.output;
+      await writeFile(output, blank);
+      return { ok: true, path: output };
+    });
+    const result = await renderProjectCover({
+      file: { name: 'index.html', buffer: Buffer.from('<h1>Loading</h1>') },
+      title: 'Loading',
+      exporter: capture.render,
+    });
+    expect(result).toBeNull();
+    expect(capture.render).toHaveBeenCalledTimes(8);
+    await expect(access(capture.output)).rejects.toThrow();
   });
 });

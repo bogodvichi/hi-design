@@ -44,13 +44,13 @@
   overflow: hidden;
 }
 
-/* Match the desktop header while keeping the updater above the drag band. */
+/* Keep the native drag band out of the desktop caption button area. */
 .bootSurface::before,
 .backdrop::before {
   content: '';
   position: fixed;
   top: 0;
-  right: 0;
+  right: var(--window-controls-right-inset, 0px);
   left: 0;
   height: 52px;
   z-index: 2;

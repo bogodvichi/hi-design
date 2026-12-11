@@ -78,6 +78,7 @@ import {
   projectCardCoverUrl,
   useProjectCoverRefresh,
 } from '../lib/project-cover-refresh';
+import { requestProjectCoverChecksIfNeeded } from '../lib/project-cover-repair';
 import { useInView } from './plugins-home/useInView';
 import { resolveFloatingMenuHorizontalAlign } from '../utils/floating-menu-placement';
 import { ellipsisTitleHoverProps } from '../utils/ellipsis-title';
@@ -1486,6 +1487,12 @@ const disabledKeys = useMemo(() => {
       setCoverByProject({});
       return;
     }
+    // Existing covers may be blank/single-color from older renders. Check each
+    // visible task once per session; daemon scheduling and SSE update cards.
+    void requestProjectCoverChecksIfNeeded(
+      visibleProjects.map(({ project }) => project),
+      workspaceContextRef.current,
+    );
     setCoverByProject((current) => {
       const entries = Object.entries(current).filter(([projectId]) => visibleIds.has(projectId));
       return entries.length === Object.keys(current).length

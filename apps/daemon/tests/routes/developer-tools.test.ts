@@ -135,7 +135,10 @@ it('reports a completed build so an already shared project republishes its artif
     const complete = await post({ action: 'build-complete', buildId: status.build!.id, file: 'review.html', sourceFile: 'source.html' });
     expect(complete.ok, await complete.text()).toBe(true);
     expect(onBuildCompleted).toHaveBeenCalledOnce();
-    expect(onBuildCompleted).toHaveBeenCalledWith('task');
+    expect(onBuildCompleted).toHaveBeenCalledWith('task', expect.objectContaining({
+      status: 'ready',
+      outputFile: 'review.html',
+    }));
   } finally {
     await service.shutdown();
     await new Promise<void>(resolve => server.close(() => resolve()));

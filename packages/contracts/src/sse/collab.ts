@@ -84,6 +84,14 @@ export interface TeamProjectsChangedSsePayload {
   at?: number;
 }
 
+/** A local project cover finished rendering; mounted cards can swap the image immediately. */
+export interface ProjectCoverChangedSsePayload {
+  type: 'project-cover-changed';
+  projectId: string;
+  coverDigest: string | null;
+  at?: number;
+}
+
 /** One team project's pulled content and local read-only binding are ready. */
 export interface TeamProjectContentReadySsePayload {
   type: 'team-project-content-ready';
@@ -176,6 +184,7 @@ export interface WorkspaceWalletBalanceChangedSsePayload {
  */
 export type WorkspaceInvalidationSsePayload =
   | TeamProjectsChangedSsePayload
+  | ProjectCoverChangedSsePayload
   | TeamProjectContentReadySsePayload
   | TeamResourcesChangedSsePayload
   | WorkspaceMembersChangedSsePayload
@@ -188,6 +197,7 @@ export type WorkspaceInvalidationSsePayload =
 /** The SSE `event:` names for the workspace-scoped invalidations. */
 export const WORKSPACE_INVALIDATION_EVENTS = [
   'team-projects-changed',
+  'project-cover-changed',
   'team-project-content-ready',
   'team-resources-changed',
   'members-changed',
