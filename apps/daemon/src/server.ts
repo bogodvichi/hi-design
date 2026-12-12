@@ -13500,8 +13500,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }
       if (previewStartBlocked && !reason) {
         send('error', createSseErrorPayload('DEVELOPER_TOOLS_FAILED', chinese
-          ? 'Codex 执行策略拒绝了预览启动命令。请在开发工具中点击“启动预览服务”使用项目的标准 Vite 配置。'
-          : 'Codex execution policy blocked the preview launch. Use Start preview service in Developer tools for a standard Vite configuration.'));
+          ? 'Codex 执行策略拒绝了预览启动命令。请执行开发工具的 prompt-preview。'
+          : 'Codex execution policy blocked the preview launch. Run Developer tools prompt-preview.'));
         return 'failed';
       }
       const missing = developmentAction === 'preview'

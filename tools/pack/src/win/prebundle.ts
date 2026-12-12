@@ -58,6 +58,7 @@ export const WIN_PREBUNDLE_POLICIES = {
     externals: [
       "better-sqlite3",
       "blake3-wasm",
+      "fsevents",
       "hyperframes",
       "node-pty",
       "sharp",
@@ -67,6 +68,7 @@ export const WIN_PREBUNDLE_POLICIES = {
       "/node_modules/better-sqlite3/",
       "/node_modules/blake3-wasm/",
       "/node_modules/electron/",
+      "/node_modules/fsevents/",
       "/node_modules/hyperframes/",
       "/node_modules/next/",
       "/node_modules/node-pty/",
@@ -81,6 +83,7 @@ export const WIN_PREBUNDLE_POLICIES = {
     externals: [
       "better-sqlite3",
       "blake3-wasm",
+      "fsevents",
       "hyperframes",
       "node-pty",
       "sharp",
@@ -90,6 +93,7 @@ export const WIN_PREBUNDLE_POLICIES = {
       "/node_modules/better-sqlite3/",
       "/node_modules/blake3-wasm/",
       "/node_modules/electron/",
+      "/node_modules/fsevents/",
       "/node_modules/hyperframes/",
       "/node_modules/next/",
       "/node_modules/node-pty/",

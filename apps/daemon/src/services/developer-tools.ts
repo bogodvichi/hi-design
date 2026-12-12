@@ -37,8 +37,12 @@ const MAX_STATIC_PREVIEWS = 64;
 /** Realpath containment also rejects task-relative symlinks escaping an imported workspace. */
 export const developerToolsFile = compiledArtifactPath;
 
-/** Discover only the documented local Vite recipe. Custom commands stay on the explicit start path. */
-async function projectVitePreview(root: string, runtimeRoot?: string): Promise<PreviewLaunchConfig | undefined> {
+/**
+ * Prompt-preview owns every documented preview recipe so agents do not need to
+ * pass the launch command through a shell. Shell policy may reject
+ * ``start --config-file`` even though status/prompt-preview are allowed.
+ */
+async function projectPreview(root: string, runtimeRoot?: string): Promise<PreviewLaunchConfig | undefined> {
   let file: string;
   try { file = await developerToolsFile(runtimeRoot ?? root, 'preview.config.json'); }
   catch (error) {
@@ -48,18 +52,26 @@ async function projectVitePreview(root: string, runtimeRoot?: string): Promise<P
   const info = await stat(file);
   if (!info.isFile() || info.size > 64 * 1024) throw new Error('Expected a small preview.config.json file');
   const raw = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
-  if (!raw || !['node', process.execPath].includes(raw.command) || !Array.isArray(raw.args)) return undefined;
-  const [bin, ...flags] = raw.args;
-  if (typeof bin !== 'string' || bin.replaceAll('\\', '/').replace(/^\.\//, '') !== viteEntry) return undefined;
+  if (!raw || typeof raw !== 'object') return undefined;
+  if (isStaticLaunchConfig(raw)) return staticLaunchConfig(raw);
+  if (!isProcessLaunchConfig(raw)) return undefined;
+  if (!['node', process.execPath].includes(raw.command) || !isStringArray(raw.args)) return undefined;
+  const args = raw.args;
+  const [bin] = args;
+  const isVite = typeof bin === 'string' && bin.replaceAll('\\', '/').replace(/^\.\//, '') === viteEntry;
+  if (!isVite) return processLaunchConfig(raw);
   const expected = new Map([['--host', '127.0.0.1'], ['--port', '{port}']]);
   let strict = false;
-  for (let index = 0; index < flags.length; index++) {
-    const flag = flags[index];
-    if (flag === '--strictPort' && !strict) { strict = true; continue; }
-    if (!expected.has(flag) || flags[++index] !== expected.get(flag)) return undefined;
+  for (let index = 1; index < args.length; index++) {
+    const flag = args[index];
+    if (flag === undefined) return processLaunchConfig(raw);
+    if (isVite && flag === '--strictPort' && !strict) { strict = true; continue; }
+    if (!expected.has(flag) || args[++index] !== expected.get(flag)) {
+      return processLaunchConfig(raw);
+    }
     expected.delete(flag);
   }
-  if (expected.size) return undefined;
+  if (isVite && expected.size) return processLaunchConfig(raw);
   const config = processLaunchConfig({ ...raw, command: 'node',
     args: [viteEntry, '--host', '127.0.0.1', '--port', '{port}', '--strictPort'] });
   const executionRoot = runtimeRoot ?? root;
@@ -99,6 +111,14 @@ function staticLaunchConfig(value: StaticPreviewLaunchConfig): StaticPreviewLaun
 
 function isStaticLaunchConfig(value: PreviewLaunchConfig): value is StaticPreviewLaunchConfig {
   return typeof value === 'object' && value !== null && 'static' in value;
+}
+
+function isProcessLaunchConfig(value: PreviewLaunchConfig): value is ProcessPreviewLaunchConfig {
+  return typeof value === 'object' && value !== null && 'command' in value;
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string');
 }
 
 function normalizeLaunchConfig(value: PreviewLaunchConfig): PreviewLaunchConfig {
@@ -335,7 +355,7 @@ export function createDeveloperToolsService(
         if (state === 'stopped' || (state === 'failed' && !entry.lastLaunch && entry.status.preview.ownership !== 'external')) {
           try {
             attemptedProjectConfig = !entry.lastLaunch;
-            const config = entry.lastLaunch ?? await projectVitePreview(root, runtimeRoot);
+            const config = entry.lastLaunch ?? await projectPreview(root, runtimeRoot);
             if (config) await startOwned(entry, config);
             else attemptedProjectConfig = false;
           }

@@ -27,7 +27,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
   } });
   const [action = 'status'] = positionals;
   if (values.help) {
-    console.log('od dev-tools <status|prompt-preview|start|stop|restart|attach-preview|browser|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]\n'
+    console.log('od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|attach-preview|browser|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]\n'
       + 'install-pnpm [--pnpm <executable-or-script>] [--check-only] [--json]   Validate project npm registries and install from the current package directory\n'
       + 'run-logged [--json] -- <executable> [args...]   Run inside the current task and retain stdout/stderr in the active Run\n'
       + 'scratch-allocate [--json] | scratch-release --scratch-id <id> [--json]   Manage temporary files for the active Run\n'
@@ -38,12 +38,12 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
       + 'build-failed --build-id <id> --error <reason>   Record a failed compilation\n'
       + 'attach-preview --url <local-http-url>   Connect an existing service without taking process ownership\n'
       + 'browser --config-file <path|-> [--screenshot-file <new-png-path>]   Send a JSON operation to the current Run\'s task browser\n'
-      + 'begin-build --build-id <id> --file <output.html> --source-file <entry>   Capture inputs for a build started in the client\n'
+      + 'prompt-build   Start an offline HTML compilation attempt and return the build instructions\n'
+      + 'begin-build --build-id <id> --file <output.html> --source-file <entry>   Capture inputs for the current build attempt\n'
       + 'use-build   Reuse the verified current build for this Run\n'
       + 'Optional: --workspace <id> --workspace-member <id> --workspace-type <personal|team> --daemon-url <url> --run-id <id> --instance-id <id>');
     return;
   }
-  if (action === 'prompt-build') throw new Error('Click "Compile artifact" in the client to start a build.');
   if (action === 'scratch-allocate' || action === 'scratch-release' || action === 'request-file-delete') {
     const { OD_DAEMON_URL: daemonUrl, OD_TOOL_TOKEN: token } = process.env;
     if (!daemonUrl || !token) throw new Error('This operation requires an active task Run');
@@ -143,7 +143,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
     if (!values['config-file'] || !process.env.OD_TOOL_TOKEN) throw new Error('Browser operations require --config-file and an active task Run');
     body = { action, command: readJsonArgument(values['config-file']) };
   } else if (action === 'begin-build') {
-    if (!values['build-id']?.trim()) throw new Error('begin-build requires the --build-id from "Compile artifact" in the client.');
+    if (!values['build-id']?.trim()) throw new Error('begin-build requires the --build-id from prompt-build.');
     if (!values.file || !values['source-file']) throw new Error('begin-build requires --file and --source-file');
     body = { action, file: values.file, sourceFile: values['source-file'], buildId: values['build-id'] };
   } else if (action === 'build-complete') {
@@ -153,7 +153,8 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
   } else if (action === 'build-failed') {
     if (!values['build-id'] || !values.error) throw new Error('build-failed requires --build-id and --error');
     body = { action, buildId: values['build-id'], error: values.error };
-  } else if (action === 'stop' || action === 'restart' || action === 'prompt-preview' || action === 'use-build') body = { action };
+  } else if (action === 'stop' || action === 'restart' || action === 'prompt-preview'
+    || action === 'prompt-build' || action === 'use-build') body = { action };
   else if (action !== 'status') throw new Error(`Unknown dev-tools action: ${action}`);
   const runId = values['run-id'] ?? context.runId;
   if (body && runId) body.runId = runId;

@@ -196,14 +196,6 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     if (!conversation || conversation.projectId !== project.id) {
       return ctx.http.sendApiError(res, 404, 'CONVERSATION_NOT_FOUND', 'Conversation not found in this task');
     }
-    if (body?.action === 'prompt-build') {
-      // Browser origins are checked by the daemon's API middleware. Agent
-      // runs can continue a build via its ID, but cannot issue the UI action.
-      const origin = req.get('origin');
-      if (toolGrant || body.runId !== undefined || !origin || origin === 'null') {
-        return ctx.http.sendApiError(res, 403, 'FORBIDDEN', manualBuildRequired);
-      }
-    }
     if (body?.action === 'begin-build' && (typeof body.buildId !== 'string' || !body.buildId.trim())) {
       return ctx.http.sendApiError(res, 403, 'FORBIDDEN', manualBuildRequired);
     }
@@ -257,7 +249,17 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         } else {
           const git = developerToolsGitContext({ projectsRoot: ctx.paths.PROJECTS_DIR, dataDir: ctx.paths.RUNTIME_DATA_DIR,
             projectId: project.id, metadata: project.metadata });
-          status.capabilities = await frontendCapabilities(root, git);
+          if (project.metadata?.framework === 'vue') {
+            status.capabilities = { preview: true, build: true, checkoutPending: git?.preparing ?? false };
+          } else {
+            status.capabilities = await frontendCapabilities(root, git);
+            if (status.artifactPresent === true) {
+              // A whitelisted output proves the project can compile; an HTML
+              // output page can also serve as the preview.
+              status.capabilities.build = true;
+              if (/\.html?$/i.test(status.build?.outputFile ?? '')) status.capabilities.preview = true;
+            }
+          }
           // Entering a conversation is cheap: keep a healthy existing cover.
           if (status.preview.state === 'running' && status.preview.url) {
             schedulePreviewCover(project.id, key, root);

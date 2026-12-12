@@ -355,7 +355,7 @@ describe('ProjectView pending prompt seeding', () => {
     expect(onClearPendingPrompt).toHaveBeenCalledTimes(1);
   });
 
-  it('mounts developer tools for every project and assumes capabilities only for confirmed Vue projects', async () => {
+  it('mounts developer tools for every project and assumes capabilities for Vue projects', async () => {
     const cases: Array<{
       id: string;
       metadata: Project['metadata'];
@@ -377,7 +377,7 @@ describe('ProjectView pending prompt seeding', () => {
           framework: 'vue',
           vueArtifactCheck: { status: 'unresolved' },
         },
-        assumedCapabilities: false,
+        assumedCapabilities: true,
       },
       {
         id: 'confirmed-other',

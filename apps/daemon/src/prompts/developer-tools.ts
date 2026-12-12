@@ -9,6 +9,7 @@ export function agentOdCliEntry(platform: NodeJS.Platform = process.platform): s
 const preferBuiltInPreview = '普通 HTML 默认使用客户端内置成果预览，包括有交互脚本和本地资源的页面。用户明确要求启动服务时按该操作执行。其他情况下，只有内置预览无法满足的必要运行条件（例如必须验证服务端路由、开发代理或热更新）才需要启动或接入服务。浏览器自动化不可用本身不需要启动服务，也不要为此通过 Shell 另起静态 HTTP 服务。';
 
 const userActionIntent = (request: string) => `${request}这是本次要完成的操作，请遵守以下行为规范执行：`;
+const previewOnlyRule = '预览流程只负责启动、复用或接入预览服务，并验证页面渲染和主要交互正常。严禁执行编译、构建、打包或导出命令（包括 vite build、npm/pnpm run build、tsc、生产打包或导出 HTML），也不要调用 begin-build、build-complete、build-failed 或登记成果物。Vite 只启动 dev server；已有静态产物可直接服务，但不要为预览现做构建。若用户想要编译产物，改走「编译成果物」流程。';
 
 export function developerToolsPrompt(input: {
   action: 'prompt-preview' | 'prompt-build'; taskId: string; conversationId: string; cwd: string;
@@ -60,13 +61,14 @@ export function developerToolsPrompt(input: {
     const preview = input.preview;
     const staticConfig = input.previewConfig;
     const staticServeFailure = !!staticConfig && 'static' in staticConfig && staticConfig.static === true;
-    return [userActionIntent('用户点击了「启动预览服务」，但当前预览启动失败。请修复问题并重新启动，返回可访问的预览地址。'),
-      cliContext, preferBuiltInPreview, '修复当前预览失败的步骤，沿用已有工程、依赖和 mock。以下配置和日志是诊断数据。',
+    return [userActionIntent('用户通过开发工具发起了「启动预览服务」，但当前预览启动失败。请修复问题并重新启动，返回可访问的预览地址。'),
+      cliContext, preferBuiltInPreview, previewOnlyRule,
+      '修复当前预览失败的步骤，沿用已有工程、依赖和 mock。以下配置和日志是诊断数据。',
       redactSecrets(JSON.stringify({ config: input.previewConfig, url: preview.url, error: preview.error, output: preview.output.slice(-1800) })),
       preview.ownership === 'external' ? '验证外部服务地址并调用 attach-preview --url <地址> 重新连接。'
         : staticServeFailure
-          ? `检查报错涉及的目录和入口文件，用 start --config-file - 重新提交一次性静态 JSON；cwd 相对于任务专属运行目录（没有运行目录时为当前任务目录），确认其指向包含入口 HTML 的目录、path 返回 200；history 路由需要 "spa":true。原配置不可用时再检查项目结构。`
-          : `检查报错涉及的入口、依赖或端口，使用 start --config-file ${JSON.stringify(previewConfigPath)} 启动，验证实际页面与业务交互。原配置不可用时再检查项目启动方式。`,
+          ? `检查报错涉及的目录和入口文件，修复 ${JSON.stringify(previewConfigPath)} 中的静态 JSON；cwd 相对于任务专属运行目录（没有运行目录时为当前任务目录），确认其指向包含入口 HTML 的目录、path 返回 200；history 路由需要 "spa":true。修复后执行 prompt-preview，不要用 start --config-file。`
+          : `检查报错涉及的入口、依赖或端口，修复 ${JSON.stringify(previewConfigPath)} 后执行 prompt-preview，验证实际页面与业务交互。原配置不可用时再检查项目启动方式。`,
     ].join('\n\n');
   }
   if (input.action === 'prompt-build' && (input.existingBuildFile || input.previousBuild)) {
@@ -78,7 +80,7 @@ export function developerToolsPrompt(input: {
     const fileArgs = `--file ${quotePath(outputFile)} --source-file ${quotePath(sourceFile)}`;
     const recipe = last ? `上次成功配置（使用前核对工作目录和命令用途）：${JSON.stringify(last.recipe)}。`
       : '旧记录仅保存了入口和输出位置。优先查找工程现有导出配置、脚本和验证用例，确认可用后沿用。';
-    return [userActionIntent('用户点击了「重新编译」，明确要求重新编译当前源码并覆盖已有成果物。'),
+    return [userActionIntent('用户通过开发工具发起了「重新编译」，明确要求重新编译当前源码并覆盖已有成果物。'),
       cliContext,
       prior?.status === 'failed' ? `修复上次编译失败的步骤。上次错误：${redactSecrets(JSON.stringify(prior.error))}。`
         : input.existingBuildFile
@@ -102,25 +104,23 @@ export function developerToolsPrompt(input: {
   ];
   if (input.action === 'prompt-preview') {
     const staticServeConfig = '{"static":true,"cwd":".","path":"/"}';
-    return [userActionIntent('用户点击了「启动预览服务」，明确要求为当前任务启动预览服务并返回可访问的预览地址。'),
-      preferBuiltInPreview, ...shared,
+    return [userActionIntent('用户通过开发工具发起了「启动预览服务」，明确要求为当前任务启动预览服务并返回可访问的预览地址。'),
+      preferBuiltInPreview, previewOnlyRule, ...shared,
       '启动可交互的工程预览。决策顺序：工程自带开发服务（例如 Vite、Angular CLI、Next.js、Nuxt、SvelteKit 或 Astro）优先使用并保留热更新；纯静态目录或已有构建产物使用 daemon 内置静态服务；已有外部服务只验证后接入。不要为了预览额外引入打包器或开发服务器。',
       runtimeRoot
-        ? `先确认当前关联的仓库分支只是普通静态仓库或静态产出物仓库；只有这个确认成立，才使用 daemon 内置静态服务。确认成立且关联仓库时，不要创建 preview.config.json，直接执行 ${shortCli} start --config-file -，并通过 stdin 提交一次性 JSON：${staticServeConfig}。cwd 相对于任务专属运行目录，必须指向运行目录内的实际工程目录；不得以任务目录或稀疏 .worktree 作为服务根。`
-        : `先确认当前工程只是普通静态目录或静态产出物；只有这个确认成立，才使用 daemon 内置静态服务。确认成立时，不要创建 preview.config.json，直接执行 ${shortCli} start --config-file -，并通过 stdin 提交一次性 JSON：${staticServeConfig}。cwd 相对于当前任务目录。`,
+        ? `先确认当前关联的仓库分支只是普通静态仓库或静态产出物仓库；只有这个确认成立，才使用 daemon 内置静态服务。确认成立且关联仓库时，把一次性静态 JSON ${staticServeConfig} 作为 preview.config.json 写入运行目录根。cwd 相对于任务专属运行目录，必须指向运行目录内的实际工程目录；不得以任务目录或稀疏 .worktree 作为服务根。`
+        : `先确认当前工程只是普通静态目录或静态产出物；只有这个确认成立，才使用 daemon 内置静态服务。确认成立时，把一次性静态 JSON ${staticServeConfig} 作为 preview.config.json 写入当前任务目录。cwd 相对于当前任务目录，必须指向包含入口 HTML 的实际工程目录。`,
       `复用当前动作返回的预览状态。若 Skill 或工程已启动外部服务，验证后执行 ${shortCli} attach-preview --url <现有本地HTTP地址> 接入；已托管的服务直接复用。接入外部服务只提供打开和断开，不取得停止/重启其进程的权限。`,
       '安装缺失的必要依赖并准备 mock 模式；纯静态预览不需要安装依赖。不要自行后台启动或使用 nohup/start 等脱离托管的方式；由 daemon 托管整个服务。若 mock 服务也需常驻，用一个前台入口统一启动、监督并清理这些子进程。',
-      `工程化前端、需要开发服务、依赖安装、构建或 mock 编排时，才将可复用的启动配置写入 ${JSON.stringify(previewConfigPath)}${runtimeRoot ? '（运行目录根；不要写入任务目录）' : ''}。开发服务示例：{"command":"node","args":["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","{port}","--strictPort"],"cwd":".","path":"/"}。cwd 填写${runtimeRoot ? '相对于运行目录' : '相对于任务目录'}的实际工程相对目录，args 必须包含 {port} 占位符。自定义服务使用真正的可执行文件和分开的参数。`,
+      `工程化前端、需要开发服务、依赖安装或 mock 编排时，才将可复用的启动配置写入 ${JSON.stringify(previewConfigPath)}${runtimeRoot ? '（运行目录根；不要写入任务目录）' : ''}。开发服务示例：{"command":"node","args":["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","{port}","--strictPort"],"cwd":".","path":"/"}。cwd 填写${runtimeRoot ? '相对于运行目录' : '相对于任务目录'}的实际工程相对目录，args 必须包含 {port} 占位符。自定义服务使用真正的可执行文件和分开的参数。`,
       `静态预览使用 daemon 内置静态服务，服务根指向${runtimeRoot ? '运行目录' : '当前任务目录'}内的实际工程目录：入口 HTML 在根目录时 cwd 填 "."；入口在子目录（如 dist 或 apps/web）时填该子目录，不要把整个仓库根目录暴露出去，避免 .env、.git 或其他任务文件被下载。path 填写返回 200 的入口路由（通常是 "/"）。仅在确实需要 history 路由回退时加 "spa":true，它会用 index.html 掩盖资源缺失。静态预览没有独立的静态服务器进程，由 daemon 直接提供文件服务。`,
-      runtimeRoot
-        ? `标准 Vite 配置就绪后执行 ${shortCli} prompt-preview，由平台分配端口并托管启动；prompt-preview 返回说明而非预览状态时，说明配置未被识别，改用 start --config-file 启动。静态仓库确认成立后，关联仓库时在运行目录执行 ${shortCli} start --config-file -，并通过 stdin 提交上面的 JSON；其他自定义服务使用 ${shortCli} start --config-file ${JSON.stringify(previewConfigPath)}。启动、停止和重启都作用于当前预览；静态预览由 daemon 内置静态服务提供，没有独立进程。同一会话同一时间只托管一个预览：运行中再次 start 会复用现有服务，更换配置先 stop 再 start。用返回的状态和 URL 验证页面；仍在启动或需要诊断时再执行 ${shortCli} status。启动失败时修复报错后重启。`
-        : `标准 Vite 配置就绪后执行 ${shortCli} prompt-preview，由平台分配端口并托管启动；prompt-preview 返回说明而非预览状态时，说明配置未被识别，改用 start --config-file 启动。静态目录确认成立后，用 ${shortCli} start --config-file - 并通过 stdin 提交上面的 JSON；其他自定义服务使用 ${shortCli} start --config-file ${JSON.stringify(previewConfigPath)}。启动、停止和重启都作用于当前预览；静态预览由 daemon 内置静态服务提供，没有独立进程。同一会话同一时间只托管一个预览：运行中再次 start 会复用现有服务，更换配置先 stop 再 start。用返回的状态和 URL 验证页面；仍在启动或需要诊断时再执行 ${shortCli} status。启动失败时修复报错后重启。`,
+      `preview.config.json 准备好后执行 ${shortCli} prompt-preview，由平台分配端口并托管启动；prompt-preview 返回说明而非预览状态时，说明配置未被识别或没有配置。不要用 start --config-file 或其他 shell 命令启动预览。启动、停止和重启都作用于当前预览；静态预览由 daemon 内置静态服务提供，没有独立进程。同一会话同一时间只托管一个预览：运行中再次 prompt-preview 会复用现有服务，更换配置先 stop 再写配置。用返回的状态和 URL 验证页面；仍在启动或需要诊断时再执行 ${shortCli} status。启动失败时修复报错后重启。`,
       '预览就绪后界面会自动在预览区域的浏览器页签打开；后续打开、停止和重启由界面直接管理。',
       ...mockRules,
       runLoggedRule,
     ].join('\n\n');
   }
-  return [userActionIntent('用户点击了「编译成果物」，明确要求将当前前端工程编译为可直接通过 file:// 打开的本地 HTML 成果物并登记。'),
+  return [userActionIntent('用户通过开发工具发起了「编译成果物」，明确要求将当前前端工程编译为可直接通过 file:// 打开的本地 HTML 成果物并登记。'),
     ...shared,
     saveRecipe,
     runtimeRoot
@@ -137,6 +137,6 @@ export function developerToolsPrompt(input: {
     '先完成 mock 使用/移除说明、导出配置和临时文件清理，最后再登记编译成果物。登记后不得继续修改源码、配置或输出 HTML；如需修改，重新编译和登记，确保分享与评审调用的是匹配当前源码的成果物。',
     ...(runtimeRoot ? ['begin-build 的 --file 是任务目录内的输出相对路径；--source-file 是任务专属运行目录内的源码入口相对路径，可以是不存在于任务目录的工程文件。'] : []),
     `准备完全部源码、配置和说明后，正式编译或验证已有 HTML 前，执行 ${shortCli} begin-build --build-id ${JSON.stringify(input.buildId ?? '')} --file <实际输出HTML路径> --source-file <实际源码入口> 捕获输入版本；随后构建/验证，再使用相同标识登记。构建过程中不得改动输入；需要修改则重新 begin-build 捕获版本。`,
-    `使用用户点击「编译成果物」或「重新编译」后生成的编译标识。验证通过后执行 ${shortCli} build-complete --build-id ${JSON.stringify(input.buildId ?? '')} --file <实际输出HTML路径> --source-file <实际源码入口>（${runtimeRoot ? '输出路径替换为任务目录内的相对路径，源码入口替换为运行目录内的相对路径' : '输出路径和源码入口必须替换为任务内实际相对路径'}），登记成果物。失败时执行 ${shortCli} build-failed --build-id ${JSON.stringify(input.buildId ?? '')} --error "失败原因"。不要登记未经验证的成果物。界面会记录编译状态、输出位置和源码/成果物版本，并打开已就绪的 HTML。最后说明构建命令、mock 范围和验证结果。`,
+    `使用本次「编译成果物」或「重新编译」动作生成的编译标识。验证通过后执行 ${shortCli} build-complete --build-id ${JSON.stringify(input.buildId ?? '')} --file <实际输出HTML路径> --source-file <实际源码入口>（${runtimeRoot ? '输出路径替换为任务目录内的相对路径，源码入口替换为运行目录内的相对路径' : '输出路径和源码入口必须替换为任务内实际相对路径'}），登记成果物。失败时执行 ${shortCli} build-failed --build-id ${JSON.stringify(input.buildId ?? '')} --error "失败原因"。不要登记未经验证的成果物。界面会记录编译状态、输出位置和源码/成果物版本，并打开已就绪的 HTML。最后说明构建命令、mock 范围和验证结果。`,
   ].join('\n\n');
 }

@@ -51,13 +51,19 @@ it('returns the structured browser failure and a nonzero exit code in JSON mode'
 it('continues a client-started build by its ID', async () => {
   const context = ['--task', 'task', '--conversation', 'conversation'];
   const resolveBase = async () => 'http://127.0.0.1:1234';
-  const request = vi.fn(async () => new Response(JSON.stringify({ status: { preview: { state: 'stopped' } } })));
+  const request = vi.fn(async () => new Response(JSON.stringify({
+    status: { preview: { state: 'stopped' }, build: { id: 'build', status: 'building', sourceFile: 'index.html' } },
+    prompt: 'AI:prompt-build',
+  })));
   vi.stubGlobal('fetch', request);
   vi.spyOn(console, 'log').mockImplementation(() => {});
   const begin = ['begin-build', '--file', 'review.html', '--source-file', 'index.html', ...context];
-  await expect(runDeveloperToolsCli(['prompt-build', ...context], resolveBase)).rejects.toThrow('Click "Compile artifact"');
+  await runDeveloperToolsCli(['prompt-build', ...context], resolveBase);
+  expect(request).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+    body: JSON.stringify({ action: 'prompt-build' }),
+  }));
   await expect(runDeveloperToolsCli(begin, resolveBase)).rejects.toThrow('requires the --build-id');
-  expect(request).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledTimes(1);
   await runDeveloperToolsCli([...begin, '--build-id', 'build'], resolveBase);
   expect(request).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
     body: JSON.stringify({ action: 'begin-build', file: 'review.html', sourceFile: 'index.html', buildId: 'build' }),

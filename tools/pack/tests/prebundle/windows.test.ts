@@ -76,6 +76,7 @@ describe("win standalone prebundle policy", () => {
     expect(WIN_PREBUNDLE_POLICIES.daemonCli.externals).toEqual([
       "better-sqlite3",
       "blake3-wasm",
+      "fsevents",
       "hyperframes",
       "node-pty",
       "sharp",
@@ -83,6 +84,7 @@ describe("win standalone prebundle policy", () => {
     expect(WIN_PREBUNDLE_POLICIES.daemonSidecar.externals).toEqual([
       "better-sqlite3",
       "blake3-wasm",
+      "fsevents",
       "hyperframes",
       "node-pty",
       "sharp",
@@ -190,6 +192,25 @@ describe("assertWinPrebundleMetafile", () => {
       await writeFile(
         metafilePath,
         JSON.stringify({ inputs: { "/repo/node_modules/node-pty/lib/index.js": {} } }),
+        "utf8",
+      );
+
+      await expect(
+        assertWinPrebundleMetafile({ metafilePath, policyName: "daemonSidecar" }),
+      ).rejects.toThrow(/daemon sidecar prebundle included forbidden inputs/);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects a daemon metafile that bundled chokidar's optional fsevents binding", async () => {
+    const root = await mkdtemp(join(tmpdir(), "hi-design-team-win-prebundle-"));
+    const metafilePath = join(root, "unsafe-fsevents-daemon.json");
+
+    try {
+      await writeFile(
+        metafilePath,
+        JSON.stringify({ inputs: { "/repo/node_modules/fsevents/fsevents.js": {} } }),
         "utf8",
       );
 
