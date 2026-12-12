@@ -106,7 +106,7 @@ async function createWorkspaceBuildCacheKey(config: ToolPackConfig): Promise<str
     platform: config.platform,
     pnpmLock: await hashPath(join(config.workspaceRoot, "pnpm-lock.yaml")),
     releaseChannel: config.releaseChannel,
-    schemaVersion: 9,
+    schemaVersion: 10,
     webOutputMode: config.webOutputMode,
   });
 }
@@ -235,7 +235,12 @@ const WEB_STANDALONE_APP_NODE_MODULES = "apps/web/node_modules";
 // standalone build under pnpm workspaces does not hoist them into
 // `<standalone>/apps/web/node_modules`, so the require walk falls out
 // of the standalone tree and the audit aborts the packaged build.
-const STANDALONE_HOISTED_PEER_DEPS = ["react", "react-dom", "styled-jsx"];
+const STANDALONE_HOISTED_PEER_DEPS = ["react", "react-dom", "styled-jsx", "@swc/helpers"];
+
+function pnpmPackageDirectory(packageName: string): string {
+  // pnpm encodes scoped packages as `.pnpm/@scope+name@<version>...`.
+  return packageName.replace("/", "+");
+}
 
 async function symlinkDirectoryForWorkspaceBuild(target: string, linkPath: string): Promise<void> {
   if (process.platform === "win32") {
@@ -264,11 +269,12 @@ async function hoistStandaloneNextPeerDeps(standaloneRoot: string): Promise<void
     // directory, leave it alone.
     const existing = await lstat(linkPath).catch(() => null);
     if (existing && existing.isDirectory() && !existing.isSymbolicLink()) continue;
-    // pnpm dirs look like `react@18.3.1` or
-    // `react-dom@18.3.1_react@18.3.1` — pick the bare version, not a
-    // peer-resolved sibling. The leading `${pkg}@` requirement
-    // distinguishes `react` from `react-dom`.
-    const match = pnpmEntries.find((entry) => entry.startsWith(`${pkg}@`));
+    // pnpm dirs look like `react@18.3.1`, `react-dom@18.3.1_react@18.3.1`,
+    // or `@swc+helpers@0.5.15` — pick the bare version, not a peer-resolved
+    // sibling. The leading `${directory}@` requirement distinguishes `react`
+    // from `react-dom`.
+    const packageDirectory = pnpmPackageDirectory(pkg);
+    const match = pnpmEntries.find((entry) => entry.startsWith(`${packageDirectory}@`));
     if (!match) continue;
     const target = join(pnpmRoot, match, "node_modules", pkg);
     if (!(await pathExists(target))) continue;

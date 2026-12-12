@@ -109,6 +109,26 @@ For tracker tasks, follow the [GitLab issue tracker guide](docs/agents/issue-tra
 - Build success is not packaged-client acceptance. Stable identity remains `Hi Design Team`; the co-installable beta channel is branded `Hi Design Team Beta` so both clients can run side by side with isolated install, data, shortcut, registry, and single-instance identities. Channel distinction lives in namespaces, appIds, registry keys, and updater feeds.
 - Windows beta updater validation must use `release-beta-win`. See `tools/pack/AGENTS.md` for acceptance.
 
+### Hi Design Actions release dispatch
+
+When the user asks for a Hi Design Team beta or stable package, use the release dispatcher instead of hand-writing a `gh workflow run` command:
+
+```bash
+pnpm exec tsx scripts/release-hidesign-actions.ts plan --channel beta --json
+pnpm exec tsx scripts/release-hidesign-actions.ts plan --channel stable --json
+pnpm exec tsx scripts/release-hidesign-actions.ts run --channel beta --version <confirmed-version> --yes
+pnpm exec tsx scripts/release-hidesign-actions.ts run --channel stable --version <confirmed-version> --yes
+```
+
+Agent workflow:
+
+1. Run `plan` first and inspect the dispatch ref, latest beta/stable release, remote `package.json` version, suggested version, tag, and beta smoke inputs.
+2. Present the exact workflow, release version, tag, dispatch ref, and any risk (unpushed/dirty source, newer existing release, or existing tag). Ask the user for explicit confirmation; do not treat planning as permission to dispatch.
+3. Only after confirmation, run the matching `run` command with the confirmed version and `--yes`. The dispatcher requires `--version` whenever `--yes` is used; interactive TTY confirmation is the fallback for a human running the command directly.
+4. By default, watch the run and wait for release assets. Use `--no-watch` only when the user explicitly asks to dispatch without waiting.
+
+The dispatcher reads `repo` and `token` from the sibling release-tool config and supports `--config <path>` or `HIDESIGN_RELEASE_CONFIG`; never copy, log, or commit token material. For beta, override smoke coverage with `--mac-smoke <skip|core|full>` and `--win-smoke <skip|core|full>`. Stable does not accept smoke inputs. Dispatch a pushed branch or tag with `--ref`; verify local changes are committed and pushed before asking Actions to build that ref.
+
 ## Web conventions
 
 - Reuse `@open-design/components` primitives when available. Add a focused primitive to `packages/components` rather than expanding app-local raw classes.

@@ -90,11 +90,21 @@ async function writeOutputs(root: string, value: string): Promise<void> {
 
 async function writeStandalonePeerDeps(root: string): Promise<void> {
   const pnpmRoot = join(root, "apps/web/.next/standalone/node_modules/.pnpm");
-  for (const directory of ["react@18.3.1", "react-dom@18.3.1_react@18.3.1", "styled-jsx@5.1.6_react@18.3.1"]) {
-    const packageName = directory.split("@")[0]!;
-    const packageRoot = join(pnpmRoot, directory, "node_modules", packageName);
+  const peerDeps = [
+    { directory: "react@18.3.1", name: "react" },
+    { directory: "react-dom@18.3.1_react@18.3.1", name: "react-dom" },
+    { directory: "styled-jsx@5.1.6_react@18.3.1", name: "styled-jsx" },
+    { directory: "@swc+helpers@0.5.15", name: "@swc/helpers" },
+  ];
+  for (const peerDep of peerDeps) {
+    const packageRoot = join(pnpmRoot, peerDep.directory, "node_modules", peerDep.name);
     await mkdir(packageRoot, { recursive: true });
-    await writeFile(join(packageRoot, "package.json"), `${JSON.stringify({ name: packageName }, null, 2)}\n`, "utf8");
+    await writeFile(join(packageRoot, "package.json"), `${JSON.stringify({ name: peerDep.name }, null, 2)}\n`, "utf8");
+    if (peerDep.name === "@swc/helpers") {
+      const cjsDirectory = join(packageRoot, "cjs");
+      await mkdir(cjsDirectory, { recursive: true });
+      await writeFile(join(cjsDirectory, "_interop_require_default.cjs"), "module.exports = {};\n", "utf8");
+    }
   }
 }
 
@@ -206,6 +216,10 @@ describe("ensureWorkspaceBuildArtifacts", () => {
         .toContain('"name": "react-dom"');
       expect(await readFile(join(root, "apps/web/.next/standalone/apps/web/node_modules/styled-jsx/package.json"), "utf8"))
         .toContain('"name": "styled-jsx"');
+      expect(await readFile(join(
+        root,
+        "apps/web/.next/standalone/apps/web/node_modules/@swc/helpers/cjs/_interop_require_default.cjs",
+      ), "utf8")).toContain("module.exports");
     } finally {
       await rm(root, { force: true, recursive: true });
     }
