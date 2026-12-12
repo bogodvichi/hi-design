@@ -282,6 +282,9 @@ async function hoistStandaloneNextPeerDeps(standaloneRoot: string): Promise<void
     // from a previous build with different react/react-dom versions)
     // before recreating, so repeated invocations don't EEXIST.
     if (existing) await unlink(linkPath).catch(() => undefined);
+    // Scoped links such as `@swc/helpers` need their scope directory
+    // (`node_modules/@swc`) to exist before `symlink()` can succeed.
+    await mkdir(dirname(linkPath), { recursive: true });
     await symlinkDirectoryForWorkspaceBuild(target, linkPath);
   }
 }
