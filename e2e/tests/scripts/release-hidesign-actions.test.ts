@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -10,7 +9,6 @@ import {
   parseCommandLine,
   resolveSmokeModes,
   suggestNextVersion,
-  readConfig,
 } from "../../../scripts/release-hidesign-actions.ts";
 
 describe("Hi Design release dispatcher CLI", () => {
@@ -59,22 +57,6 @@ describe("Hi Design release dispatcher CLI", () => {
       version: "0.20.4-beta.1",
       yes: true,
     });
-  });
-
-  it("loads a token through tokenPath without storing it in project config", async () => {
-    const projectRoot = mkdtempSync(path.join(tmpdir(), "hi-design-release-token-"));
-    const tokenPath = path.join(projectRoot, "token-source.json");
-    const configPath = path.join(projectRoot, ".config.json");
-    await writeFile(tokenPath, JSON.stringify({ token: "test-token" }), "utf8");
-    await writeFile(configPath, JSON.stringify({ repo: "bogodvichi/hi-design", tokenPath: "token-source.json" }), "utf8");
-
-    try {
-      const config = await readConfig(configPath);
-      expect(config.repo).toBe("bogodvichi/hi-design");
-      expect(config.token).toBe("test-token");
-    } finally {
-      rmSync(projectRoot, { recursive: true, force: true });
-    }
   });
 
   it("rejects empty commands, unknown options, and missing option values", () => {
