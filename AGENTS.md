@@ -128,7 +128,7 @@ Agent workflow:
 4. Only after confirmation, run the matching `run` command with the confirmed version and `--ref dev --workflow-ref dev --yes`. The dispatcher requires `--version` whenever `--yes` is used; interactive TTY confirmation is the fallback for a human running the command directly.
 5. By default, watch the run and wait for release assets. Use `--no-watch` only when the user explicitly asks to dispatch without waiting.
 
-The dispatcher reads `repo` and `token` from the sibling release-tool config and supports `--config <path>` or `HIDESIGN_RELEASE_CONFIG`; never copy, log, or commit token material. For beta, override smoke coverage with `--mac-smoke <skip|core|full>` and `--win-smoke <skip|core|full>`. Stable does not accept smoke inputs. Dispatch only a ref that exists remotely; for releases, use the dev SHA preflight above before dispatching.
+The dispatcher requires the ignored project-root `.config.json` and supports `--config <path>` or `HIDESIGN_RELEASE_CONFIG`; it does not fall back to another default config. Project config may point to another local config with `tokenPath`; never copy, log, or commit token material. For beta, override smoke coverage with `--mac-smoke <skip|core|full>` and `--win-smoke <skip|core|full>`. Stable does not accept smoke inputs. Dispatch only a ref that exists remotely; for releases, use the dev SHA preflight above before dispatching.
 
 ## Web conventions
 

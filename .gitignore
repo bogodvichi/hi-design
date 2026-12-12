@@ -80,6 +80,8 @@ docs/superpowers/
 # Local secrets (PostHog keys, BYOK creds for local testing, etc.)
 .env.local
 .env.*.local
+# Release dispatcher local GitHub credentials; never commit.
+/.config.json
 # Local design assistant context
 .impeccable.md
 

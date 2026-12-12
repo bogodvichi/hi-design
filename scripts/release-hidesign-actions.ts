@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -16,6 +17,10 @@ type ReleaseToolConfig = {
   token: string | null;
   winSmoke: SmokeMode;
   workflowRef: string | null;
+};
+
+type ReleaseTokenSource = {
+  tokenPath: string | null;
 };
 
 type VersionParts = {
@@ -207,7 +212,7 @@ function parseInteger(value: string, name: string): number {
   return parsed;
 }
 
-async function readConfig(pathText: string): Promise<ReleaseToolConfig> {
+export async function readConfig(pathText: string): Promise<ReleaseToolConfig> {
   const configPath = path.resolve(pathText);
   let raw: Record<string, unknown>;
   try {
@@ -220,7 +225,28 @@ async function readConfig(pathText: string): Promise<ReleaseToolConfig> {
   const repo = typeof raw.repo === "string" ? raw.repo.trim() : "";
   if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) throw new Error(`release config repo must be owner/name: ${configPath}`);
 
-  const token = typeof raw.token === "string" && raw.token.trim().length > 0 ? raw.token.trim() : null;
+  const inlineToken = typeof raw.token === "string" && raw.token.trim().length > 0 ? raw.token.trim() : null;
+  const tokenPathText =
+    typeof (raw as ReleaseTokenSource).tokenPath === "string" &&
+    (raw as ReleaseTokenSource).tokenPath!.trim().length > 0
+      ? (raw as ReleaseTokenSource).tokenPath!.trim()
+      : null;
+  let token = inlineToken;
+  if (token == null && tokenPathText != null) {
+    const tokenPath = path.resolve(path.dirname(configPath), tokenPathText);
+    let tokenConfig: Record<string, unknown>;
+    try {
+      tokenConfig = JSON.parse(await readFile(tokenPath, "utf8")) as Record<string, unknown>;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`could not read release token path ${tokenPath}: ${reason}`);
+    }
+    const pathToken = typeof tokenConfig.token === "string" && tokenConfig.token.trim().length > 0
+      ? tokenConfig.token.trim()
+      : null;
+    if (pathToken == null) throw new Error(`release token path has no token: ${tokenPath}`);
+    token = pathToken;
+  }
   const apiBaseUrl =
     typeof raw.apiBaseUrl === "string" && raw.apiBaseUrl.trim().length > 0
       ? raw.apiBaseUrl.trim().replace(/\/$/, "")
@@ -238,10 +264,14 @@ async function readConfig(pathText: string): Promise<ReleaseToolConfig> {
   };
 }
 
-function defaultConfigPath(): string {
+export function defaultConfigPath(projectRoot: string = path.resolve(import.meta.dirname, "..")): string {
   const override = process.env.HIDESIGN_RELEASE_CONFIG;
   if (override) return override;
-  return path.resolve(import.meta.dirname, "..", "..", "githubreleasetoiuxserver", "config.json");
+  const projectConfigPath = path.join(projectRoot, ".config.json");
+  if (!existsSync(projectConfigPath)) {
+    throw new Error(`missing required release config: ${projectConfigPath}; create .config.json before dispatching`);
+  }
+  return projectConfigPath;
 }
 
 function requestHeaders(token: string | null): Record<string, string> {

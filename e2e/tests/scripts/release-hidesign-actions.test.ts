@@ -1,13 +1,41 @@
 import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import {
   assertConfirmedVersion,
+  defaultConfigPath,
   parseCommandLine,
   resolveSmokeModes,
   suggestNextVersion,
+  readConfig,
 } from "../../../scripts/release-hidesign-actions.ts";
 
 describe("Hi Design release dispatcher CLI", () => {
+  it("prefers the ignored project-local .config.json", () => {
+    const projectRoot = mkdtempSync(path.join(tmpdir(), "hi-design-release-config-"));
+    const configPath = path.join(projectRoot, ".config.json");
+    writeFileSync(configPath, "{}", "utf8");
+
+    try {
+      expect(defaultConfigPath(projectRoot)).toBe(configPath);
+    } finally {
+      rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses dispatching without the required project-local .config.json", () => {
+    const projectRoot = mkdtempSync(path.join(tmpdir(), "hi-design-release-missing-"));
+
+    try {
+      expect(() => defaultConfigPath(projectRoot)).toThrow("missing required release config");
+    } finally {
+      rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
   it("parses both separated and inline option values", () => {
     const parsed = parseCommandLine([
       "run",
@@ -31,6 +59,22 @@ describe("Hi Design release dispatcher CLI", () => {
       version: "0.20.4-beta.1",
       yes: true,
     });
+  });
+
+  it("loads a token through tokenPath without storing it in project config", async () => {
+    const projectRoot = mkdtempSync(path.join(tmpdir(), "hi-design-release-token-"));
+    const tokenPath = path.join(projectRoot, "token-source.json");
+    const configPath = path.join(projectRoot, ".config.json");
+    await writeFile(tokenPath, JSON.stringify({ token: "test-token" }), "utf8");
+    await writeFile(configPath, JSON.stringify({ repo: "bogodvichi/hi-design", tokenPath: "token-source.json" }), "utf8");
+
+    try {
+      const config = await readConfig(configPath);
+      expect(config.repo).toBe("bogodvichi/hi-design");
+      expect(config.token).toBe("test-token");
+    } finally {
+      rmSync(projectRoot, { recursive: true, force: true });
+    }
   });
 
   it("rejects empty commands, unknown options, and missing option values", () => {
