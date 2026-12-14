@@ -10,6 +10,7 @@ import type {
   ProjectFileKind,
 } from './types';
 import { isAnthropicSupportedImagePath } from './utils/apiProtocol';
+import { inferProjectFileKind } from './utils/project-file-kind';
 
 const API_ATTACHMENT_TEXT_KINDS = new Set<ProjectFileKind>(['html', 'vue', 'text', 'code']);
 const API_ATTACHMENT_PREVIEW_KINDS = new Set<ProjectFileKind>([
@@ -198,27 +199,6 @@ function canReadRawText(kind: ProjectFileKind, path: string): boolean {
 function isTextSketchPath(path: string): boolean {
   const lower = path.toLowerCase();
   return lower.endsWith('.sketch.json') || lower.endsWith('.svg');
-}
-
-function inferProjectFileKind(name: string): ProjectFileKind {
-  const lower = name.toLowerCase();
-  const baseName = lower.split('/').pop() ?? lower;
-  if (lower.endsWith('.sketch.json')) return 'sketch';
-  if (/\.(html|htm)$/.test(lower)) return 'html';
-  if (lower.endsWith('.vue')) return 'vue';
-  if (lower.endsWith('.svg')) return 'sketch';
-  if (/\.(png|jpe?g|gif|webp|avif)$/.test(lower)) {
-    return baseName.startsWith('sketch-') ? 'sketch' : 'image';
-  }
-  if (/\.(mp4|mov|webm)$/.test(lower)) return 'video';
-  if (/\.(mp3|wav|m4a)$/.test(lower)) return 'audio';
-  if (/\.(md|txt)$/.test(lower)) return 'text';
-  if (/\.(js|mjs|cjs|ts|tsx|json|css|py)$/.test(lower)) return 'code';
-  if (lower.endsWith('.pdf')) return 'pdf';
-  if (lower.endsWith('.docx')) return 'document';
-  if (lower.endsWith('.pptx')) return 'presentation';
-  if (lower.endsWith('.xlsx')) return 'spreadsheet';
-  return 'binary';
 }
 
 function clipAttachmentText(text: string, maxChars: number): string {

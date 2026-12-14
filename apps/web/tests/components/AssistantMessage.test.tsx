@@ -6,7 +6,7 @@
  * streaming turns, failed runs, and empty responses.
  */
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMockOpenDesignHost } from '@open-design/host/testing';
 
@@ -222,24 +222,25 @@ describe('AssistantMessage feedback gate', () => {
     }
   });
 
-  it.each(['Enter', ' '])(
-    'opens a produced file when the user presses %s on its row',
-    (key) => {
-      const onRequestOpenFile = vi.fn();
-      render(
-        <AssistantMessage
-          message={baseMessage({ producedFiles: [producedFile('poster.png')] })}
-          streaming={false}
-          projectId="proj-1"
-          onRequestOpenFile={onRequestOpenFile}
-        />,
-      );
+  it('uses a native button for opening a produced file by keyboard', () => {
+    const onRequestOpenFile = vi.fn();
+    render(
+      <AssistantMessage
+        message={baseMessage({ producedFiles: [producedFile('poster.png')] })}
+        streaming={false}
+        projectId="proj-1"
+        onRequestOpenFile={onRequestOpenFile}
+      />,
+    );
 
-      const row = screen.getByRole('button', { name: 'Open: poster.png' });
-      fireEvent.keyDown(row, { key });
-      expect(onRequestOpenFile).toHaveBeenCalledWith('poster.png');
-    },
-  );
+    const row = screen.getByTestId('file-ops-row-poster.png');
+    const open = within(row).getByRole('button', { name: 'Open: poster.png' });
+    const download = within(row).getByRole('link', { name: 'Download' });
+    expect(open.tagName).toBe('BUTTON');
+    expect(open.classList.contains(download.className)).toBe(true);
+    fireEvent.click(open);
+    expect(onRequestOpenFile).toHaveBeenCalledWith('poster.png');
+  });
 
   it('renders plugin suggestions as compact user decisions with secondary actions in details', () => {
     const message = baseMessage({
@@ -1427,7 +1428,7 @@ describe('AssistantMessage recovered produced files', () => {
       projectId="proj-1"
       projectFiles={[input, report]}
     />);
-    const panel = document.querySelector('.produced-files');
+    const panel = screen.getByTestId('file-ops-summary');
     expect(panel?.textContent).toContain('report.md');
     expect(panel?.textContent).not.toContain('source.jpg');
   });
@@ -1440,7 +1441,7 @@ describe('AssistantMessage recovered produced files', () => {
       projectId="proj-1"
       projectFiles={[{ name: 'source.jpg', size: 100, mtime: 9_536, kind: 'image', mime: 'image/jpeg' }]}
     />);
-    expect(document.querySelector('.produced-files')).toBeNull();
+    expect(screen.queryByTestId('file-ops-summary')).toBeNull();
   });
 
   it('shows linked project files from the assistant summary as files this turn', () => {
@@ -1469,10 +1470,7 @@ describe('AssistantMessage recovered produced files', () => {
       </CollabProvider>,
     );
 
-    // #5517 shape: recovered files land in the flat produced-files block (name
-    // / size / Open / Download), not folded into the collapsible tool-op
-    // summary — that summary lists only ops the turn actually emitted.
-    const produced = document.querySelector('.produced-files');
+    const produced = screen.getByTestId('file-ops-summary');
     expect(produced).toBeTruthy();
     expect(produced?.textContent).toContain('browser-war-deck-outline.md');
     const download = produced?.querySelector('a[download]');
@@ -1480,21 +1478,17 @@ describe('AssistantMessage recovered produced files', () => {
     expect(download?.getAttribute('href')).toBe(
       '/api/projects/proj-1/raw/browser-war-deck-outline.md',
     );
-    expect(screen.queryByTestId('file-ops-summary')).toBeNull();
+    expect(within(produced).queryByText('Write')).toBeNull();
   });
 
-  it('never shows the tool-op summary and the produced-files block at once (P0 recvqaerXd82bE)', () => {
-    // A turn that both writes a file via a tracked tool call AND mentions an
-    // older, already-existing file in its prose recovers that older file into
-    // `displayedProduced` too. Before the fix this rendered two stacked panels
-    // that both read "Files from this turn" — one scoped to the tool call,
-    // one to the wider recovered set — which reads to users as a duplicate,
-    // untrustworthy render rather than two different pieces of information.
+  it('omits older prose references from an operation summary when run timestamps are missing', () => {
     const content = '已创建 index.html，基于更早的 [logo.svg](logo.svg)。';
     render(
       <AssistantMessage
         message={baseMessage({
           content,
+          startedAt: undefined,
+          endedAt: undefined,
           events: [
             { kind: 'text', text: content } as ChatMessage['events'][number],
             {
@@ -1521,10 +1515,42 @@ describe('AssistantMessage recovered produced files', () => {
       />,
     );
 
-    const hasFileOpsSummary = !!screen.queryByTestId('file-ops-summary');
-    const hasProducedFiles = !!document.querySelector('.produced-files');
-    expect(hasFileOpsSummary).toBe(true);
-    expect(hasProducedFiles).toBe(false);
+    expect(screen.getAllByTestId('file-ops-summary')).toHaveLength(1);
+    expect(screen.getByTestId('file-ops-row-index.html')).toBeTruthy();
+    expect(screen.queryByTestId('file-ops-row-logo.svg')).toBeNull();
+  });
+
+  it('lists recorded operations and script outputs together without counting an output twice', () => {
+    const page = producedFile('src/index.html');
+    const builtPage = producedFile('index.html');
+    const stylesheet = { ...producedFile('theme.css'), kind: 'code', mime: 'text/css' } satisfies ProjectFile;
+    const config = { ...stylesheet, name: 'config.json', path: 'config.json', mime: 'application/json' };
+    render(
+      <AssistantMessage
+        message={baseMessage({
+          events: [{ kind: 'tool_use', id: 'tool-1', name: 'Edit', input: { file_path: '/project/src/index.html' } }],
+          preTurnFileNames: [page.name, config.name],
+          producedFiles: [config, page, stylesheet, builtPage],
+        })}
+        streaming={false}
+        projectId="proj-1"
+        projectFiles={[config, page, stylesheet, builtPage]}
+      />,
+    );
+
+    const panel = screen.getByTestId('file-ops-summary');
+    expect(screen.getAllByTestId('file-ops-row-src/index.html')).toHaveLength(1);
+    expect(panel.querySelectorAll('a[download]')).toHaveLength(3);
+    expect(within(panel).getAllByRole('listitem').map((row) => row.querySelector('code')?.textContent)).toEqual([
+      'index.html', 'src/index.html', 'theme.css',
+    ]);
+    expect(within(panel).queryByText('Edit 1')).toBeNull();
+    expect(within(screen.getByTestId('file-ops-row-index.html')).queryByText('Edit')).toBeNull();
+    expect(within(screen.getByTestId('file-ops-row-src/index.html')).getByText('Edit')).toBeTruthy();
+    expect(panel.querySelectorAll('.file-ops-badge svg')[0]?.innerHTML)
+      .toBe(panel.querySelectorAll('.file-ops-badge svg')[1]?.innerHTML);
+    fireEvent.click(screen.getByTestId('file-ops-toggle'));
+    expect(within(panel).getAllByRole('listitem').at(-1)).toHaveTextContent('config.json');
   });
 
   it('lists only the authoritative artifact when an earlier edit targeted a wrong project path', () => {
@@ -1598,7 +1624,7 @@ describe('AssistantMessage recovered produced files', () => {
       />,
     );
 
-    const produced = document.querySelector('.produced-files');
+    const produced = screen.getByTestId('file-ops-summary');
     expect(produced).toBeTruthy();
     expect(produced?.textContent).toContain('browser-war-deck-outline.md');
   });

@@ -1,19 +1,22 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { FileOpsSummary } from '../../src/components/FileOpsSummary';
+import { FileOpsSummary, type TurnFile } from '../../src/components/FileOpsSummary';
 import type { FileOpEntry } from '../../src/runtime/file-ops';
+import type { ProjectFile } from '../../src/types';
 
-function entry(partial: Partial<FileOpEntry> & { path: string }): FileOpEntry {
+function entry(partial: Partial<FileOpEntry> & { path: string }): TurnFile {
   return {
-    fullPath: `/repo/${partial.path}`,
-    ops: ['write'],
-    opCounts: { read: 0, write: 1, edit: 0, delete: 0 },
-    total: 1,
-    status: 'done',
-    ...partial,
+    operation: {
+      fullPath: `/repo/${partial.path}`,
+      ops: ['write'],
+      opCounts: { read: 0, write: 1, edit: 0, delete: 0 },
+      total: 1,
+      status: 'done',
+      ...partial,
+    },
   };
 }
 
@@ -37,12 +40,13 @@ describe('FileOpsSummary', () => {
     );
 
     expect(screen.getByTestId('file-ops-row-result.html')).toBeTruthy();
+    expect(screen.queryByText('Write')).toBeNull();
     expect(container.querySelector('.file-ops')).not.toHaveClass('file-ops--single');
     expect(screen.queryByTestId('file-ops-toggle')).toBeNull();
-    expect(screen.queryByText('Files from this turn')).toBeNull();
+    expect(screen.queryByText('Files edited this turn')).toBeNull();
   });
 
-  it('shows up to four files directly without inheriting the run state', () => {
+  it('shows the turn title and file total without operation counts', () => {
     const { container } = render(
       <FileOpsSummary
         entries={[
@@ -54,18 +58,15 @@ describe('FileOpsSummary', () => {
       />,
     );
 
-    expect(screen.getByText(/Write 2/)).toBeTruthy();
-    // #5909: the "Files from this turn" header counts unique produced files,
-    // not write operations. c.ts was edited three times but is one file, so
-    // the edit total is 2 (a.ts + c.ts), not the op-level count of 4.
-    expect(screen.getByText(/Edit 2/)).toBeTruthy();
+    expect(screen.getByText('Files edited this turn')).toBeTruthy();
+    expect(screen.queryByText(/Write \d/)).toBeNull();
+    expect(screen.queryByText(/Edit \d/)).toBeNull();
     expect(screen.queryByText(/Delete/)).toBeNull();
     expect(screen.queryByText(/Read/)).toBeNull();
     expect(screen.getByTestId('file-ops-row-a.ts')).toBeTruthy();
     expect(screen.getByTestId('file-ops-row-b.ts')).toBeTruthy();
     expect(container.querySelector('.file-ops')).not.toHaveClass('is-streaming');
-    const toggle = screen.getByTestId('file-ops-toggle');
-    expect(toggle.getAttribute('aria-expanded')).toBeNull();
+    expect(container.querySelector('.file-ops-head .file-ops-count')?.textContent).toBe('4');
   });
 
   it('shows small completed result sets without a disclosure click', () => {
@@ -80,6 +81,7 @@ describe('FileOpsSummary', () => {
 
     expect(screen.getByTestId('file-ops-row-a.ts')).toBeTruthy();
     expect(screen.getByTestId('file-ops-row-b.ts')).toBeTruthy();
+    expect(screen.queryByTestId('file-ops-toggle')).toBeNull();
   });
 
   it('keeps a small result set visible across rerenders', () => {
@@ -98,7 +100,7 @@ describe('FileOpsSummary', () => {
     expect(screen.getByTestId('file-ops-row-a.ts')).toBeTruthy();
   });
 
-  it('shows the first four files and collapses only the remaining rows', () => {
+  it('puts the disclosure after the three visible files and toggles the rest', () => {
     render(
       <FileOpsSummary
         entries={[
@@ -112,15 +114,34 @@ describe('FileOpsSummary', () => {
     );
 
     const toggle = screen.getByTestId('file-ops-toggle');
+    const list = screen.getByRole('list');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.getByTestId('file-ops-row-a.ts')).toBeTruthy();
-    expect(screen.getByTestId('file-ops-row-d.ts')).toBeTruthy();
-    expect(screen.queryByTestId('file-ops-row-e.ts')).toBeNull();
-    expect(screen.getByText('+1 more')).toBeTruthy();
+    expect(list.nextElementSibling).toBe(toggle);
+    expect(toggle.getAttribute('aria-controls')).toBe(list.id);
+    expect(screen.getAllByRole('listitem').map((row) => row.textContent)).toEqual(['a.ts', 'b.ts', 'c.ts']);
+    expect(toggle).toHaveTextContent('Show 2 more');
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByTestId('file-ops-row-e.ts')).toBeTruthy();
+    expect(toggle).toHaveTextContent('Show less');
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+  });
+
+  it('puts recorded new files first within their format group for older turns', () => {
+    const oldOutput: ProjectFile = { name: 'old.html', kind: 'html', size: 1, mtime: 1, mime: 'text/html' };
+    const scriptOutput: ProjectFile = { ...oldOutput, name: 'generated.HTM', traceObjectReason: 'new' };
+    render(<FileOpsSummary
+      entries={[{ file: oldOutput }, entry({ path: 'page.html', ops: ['edit'] }), { file: scriptOutput }]}
+      traceObjectFiles={[scriptOutput]}
+    />);
+
+    expect(screen.getAllByRole('listitem').map((row) => row.querySelector('code')?.textContent)).toEqual([
+      'generated.HTM', 'old.html', 'page.html',
+    ]);
   });
 
   it('shows the open button only for files that are present in the project file set', () => {
@@ -197,11 +218,8 @@ describe('FileOpsSummary', () => {
     );
     const row = screen.getByTestId('file-ops-row-index.html');
     expect(row.className).not.toContain('file-ops-row--running');
-    expect(row.querySelector('.file-ops-badge--edit')).toBeTruthy();
-    expect(row.querySelector('.file-ops-badge--read')).toBeNull();
-    expect(row.querySelectorAll('.file-ops-badge')).toHaveLength(1);
-    expect(row.querySelector('.file-ops-badge--edit svg')).toBeTruthy();
-    expect(row.querySelector('.file-ops-badge--edit')?.textContent).toBe('');
+    expect(row.querySelector('.file-ops-badge svg')).toBeTruthy();
+    expect(within(row).getByText('Edit')).toBeTruthy();
     expect(row.querySelector('.file-ops-row-status')).toBeNull();
     expect(screen.queryByText('running…')).toBeNull();
   });

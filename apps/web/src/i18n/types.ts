@@ -5049,6 +5049,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.resumeRunCta': string;
   'assistant.outTokens': string;
   'assistant.producedFiles': string;
+  'assistant.showMoreProducedFiles': string;
   'assistant.openFile': string;
   'assistant.downloadFile': string;
   'assistant.openingSaveDialog': string;
