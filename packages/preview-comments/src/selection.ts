@@ -3968,12 +3968,16 @@ function meaningfulDomFallbackTarget(el) {
     }
   });
   function commentPickerActive(){ return commentEnabled && mode === 'picker' && !inspectEnabled; }
+  function disabledCommentButton(node){
+    return node?.closest?.('button:disabled');
+  }
   function clearPickerHover(){
     if (hoveredId === null) return;
     hoveredId = null;
     window.parent.postMessage({ type: 'od:comment-leave' }, '*');
   }
   function postPickerHover(ev, control){
+    if (!control && ev && commentPickerActive()) control = disabledCommentButton(ev.target);
     var result = ev && (control ? { target:control } : closestTarget(ev));
     if (!result) { clearPickerHover(); return; }
     var payload = targetFrom(result.target, commentPickerActive());
@@ -4046,6 +4050,31 @@ function meaningfulDomFallbackTarget(el) {
   for (var eventName of ['pointermove', 'pointerup', 'pointercancel']) {
     document.addEventListener(eventName, finishObservedPress, true);
   }
+  // Native disabled buttons receive pointer gestures even when the browser suppresses click.
+  var disabledCommentPress = null;
+  var pickedDisabledButton = null;
+  document.addEventListener('pointerdown', function(ev){
+    if (!ev.isTrusted || !ev.isPrimary || ev.button !== 0) return;
+    pickedDisabledButton = null;
+    var button = commentPickerActive() && !ev.shiftKey && disabledCommentButton(ev.target);
+    disabledCommentPress = button ? { button:button, pointerId:ev.pointerId, x:ev.clientX, y:ev.clientY } : null;
+  }, true);
+  function finishDisabledCommentPress(ev){
+    var press = disabledCommentPress;
+    if (!ev.isTrusted || !press || ev.pointerId !== press.pointerId) return;
+    var withinClickDistance = Math.hypot(ev.clientX - press.x, ev.clientY - press.y) <= 7;
+    if (ev.type === 'pointermove' && withinClickDistance) return;
+    disabledCommentPress = null;
+    if (ev.type !== 'pointerup' || ev.button !== 0 || !withinClickDistance || !commentPickerActive() || ev.shiftKey) return;
+    var hit = document.elementFromPoint(ev.clientX, ev.clientY);
+    if (disabledCommentButton(hit) !== press.button) return;
+    pickedDisabledButton = press.button;
+    commentFocusRequest += 1;
+    postSelectedTarget(press.button, hit, ev, true);
+  }
+  for (var eventName of ['pointermove', 'pointerup', 'pointercancel']) {
+    document.addEventListener(eventName, finishDisabledCommentPress, true);
+  }
   for (var eventName of ['dragstart', 'drop', 'dragend']) {
     document.addEventListener(eventName, function(ev){
       if (!inspectEnabled && !replayingCommentControl) interactionRecorder.observeDrag(ev);
@@ -4061,6 +4090,17 @@ function meaningfulDomFallbackTarget(el) {
     }
   }
   window.addEventListener('click', observeNavigationClick, true);
+  function postSelectedTarget(target, clicked, ev, commentPickerClick){
+    ev.preventDefault();
+    if (commentPickerClick) ev.stopImmediatePropagation();
+    else ev.stopPropagation();
+    var clickPoint = commentPickerClick ? { x:ev.clientX, y:ev.clientY } : null;
+    var payload = targetFrom(target, commentPickerClick, clicked, clickPoint);
+    if (!payload) return;
+    activeCommentElementId = payload.elementId || activeCommentElementId;
+    activeCommentSelector = payload.selector || activeCommentSelector;
+    window.parent.postMessage(payload, '*');
+  }
   document.addEventListener('click', function(ev){
     var commentPickerClick = commentPickerActive();
     if (!inspectEnabled && !commentPickerClick) {
@@ -4073,6 +4113,13 @@ function meaningfulDomFallbackTarget(el) {
     if (ev.target?.closest?.('[data-od-comment-pin-layer]')) return;
     if (replayingCommentControl?.contains(ev.target)) return;
     if (ev.target && ev.target.closest && ev.target.closest('.od-scrollbar-layer')) return;
+    var disabled = commentPickerClick && disabledCommentButton(ev.target);
+    if (disabled && disabled === pickedDisabledButton && ev.isTrusted && ev.detail > 0) {
+      pickedDisabledButton = null;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      return;
+    }
     var control = commentPickerClick && commentPointer.controlAt(ev.target);
     var observedControl = commentPickerClick && (interactionRecorder?.specializedControl(ev.target)
       || ev.target?.closest?.('.h-pager > li.number'));
@@ -4083,23 +4130,15 @@ function meaningfulDomFallbackTarget(el) {
     }
     if (commentPickerClick) commentFocusRequest += 1;
     var page = activeCommentPage();
-    var result = control ? { target:control, clicked:ev.target } : closestTarget(ev);
+    var buttonOrControl = disabled || control;
+    var result = buttonOrControl ? { target:buttonOrControl, clicked:ev.target } : closestTarget(ev);
     // A generated container around blank space is a coordinate pin.
     var blankArea = commentPickerClick && result
       && !meaningfulDomFallbackTarget(result.target)
       && (/^path-/.test(result.target.getAttribute('data-od-id') || '')
         || (page && !result.target.hasAttribute('data-od-id')));
     if (result && !blankArea) {
-      ev.preventDefault();
-      if (commentPickerClick) ev.stopImmediatePropagation();
-      else ev.stopPropagation();
-      var clickPoint = commentPickerClick ? { x: ev.clientX, y: ev.clientY } : null;
-      var payload = targetFrom(result.target, commentPickerClick, result.clicked, clickPoint);
-      if (payload) {
-        activeCommentElementId = payload.elementId || activeCommentElementId;
-        activeCommentSelector = payload.selector || activeCommentSelector;
-        window.parent.postMessage(payload, '*');
-      }
+      postSelectedTarget(result.target, result.clicked, ev, commentPickerClick);
       return;
     }
     // Free-pin fallback (comment mode only). Lets users drop a comment

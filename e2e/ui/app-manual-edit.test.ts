@@ -1329,6 +1329,8 @@ test('[P1] design files and fullscreen preserve ordinary clicks and use the plat
     <main style="padding:100px 40px">
       <button data-od-id="design-control" onclick="this.nextElementSibling.value++"><span>Design action</span></button>
       <output id="design-result">0</output>
+      <button data-od-id="disabled-batch-delete" disabled onclick="this.nextElementSibling.value++"><span>Batch delete</span></button>
+      <output id="delete-result">0</output>
       <button data-od-id="fullscreen-control" onclick="this.nextElementSibling.value++"><span>Fullscreen action</span></button>
       <output id="fullscreen-result">0</output>
     </main></body></html>`);
@@ -1383,7 +1385,33 @@ test('[P1] design files and fullscreen preserve ordinary clicks and use the plat
 
   const designToggle = page.getByTestId('chrome-comment-panel-toggle');
   await designToggle.click();
-  await checkControl(artifactPreviewFrame(page), 'Design action', 'design');
+  const design = artifactPreviewFrame(page);
+  await expect(design.locator('html[data-od-comment-picker]')).toHaveCount(1);
+  const disabled = design.getByRole('button', { name: 'Batch delete' });
+  await expect(disabled).toBeDisabled();
+  const disabledText = await disabled.locator('span').boundingBox();
+  if (!disabledText) throw new Error('Disabled delete button is missing from the preview');
+  const x = disabledText.x + disabledText.width / 2;
+  const y = disabledText.y + disabledText.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 20, y);
+  await page.mouse.move(x, y);
+  await page.mouse.up();
+  const composer = page.getByTestId('comment-popover');
+  await expect(composer).toBeHidden();
+  // Exercise Chromium's actual disabled-control events with the mouse.
+  await page.mouse.click(x, y);
+  await composer.getByTestId('comment-popover-input').fill('Comment on disabled delete');
+  const disabledSaved = page.waitForResponse(response =>
+    response.request().method() === 'POST' && new URL(response.url()).pathname === commentsPath);
+  await composer.getByTestId('comment-popover-save').click();
+  const response = await disabledSaved;
+  expect(response.ok()).toBeTruthy();
+  expect(await response.json()).toMatchObject({ comment: { elementId: 'disabled-batch-delete' } });
+  await expect(disabled).toBeDisabled();
+  await expect(design.locator('#delete-result')).toHaveText('0');
+  await checkControl(design, 'Design action', 'design');
   await designToggle.click();
 
   await page.getByRole('button', { name: 'More', exact: true }).click();
