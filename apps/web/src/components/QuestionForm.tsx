@@ -10,6 +10,7 @@ import {
 import type { ReactNode } from 'react';
 import {
   Button,
+  Textarea,
 } from '@open-design/components';
 import { tForLanguageTag, useT } from '../i18n';
 import type { DirectionCard, FormOption, QuestionForm } from '../artifacts/question-form';
@@ -219,24 +220,56 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
     update(q.id, value);
   }
 
-  function renderOtherChip(q: QuestionForm['questions'][number]) {
+  function renderOtherChoice(q: QuestionForm['questions'][number]) {
     const on = customChoiceExpanded(q);
-    // A real <button> keeps the escape hatch in the tab order — the previous
-    // display:none checkbox inside a label was mouse-only for keyboard and
-    // screen-reader users.
-    return (
+    const inline = q.type === 'radio' || q.type === 'checkbox';
+    const trigger = (
       <button
         type="button"
-        className={`qf-chip qf-chip-other${on ? ' qf-chip-on' : ''}`}
+        className={inline ? styles.otherToggle : `qf-chip qf-chip-other${on ? ' qf-chip-on' : ''}`}
         aria-pressed={on}
         aria-expanded={on}
         disabled={locked}
         onClick={() => toggleOther(q)}
       >
+        {inline ? (
+          <i className={`ri-edit-2-line ${styles.optionMarker}`} aria-hidden="true" />
+        ) : null}
         <span className="qf-chip-copy">
           <span>{t('qf.otherOption')}</span>
         </span>
       </button>
+    );
+    if (!inline) return trigger;
+
+    const value = currentAnswers[q.id];
+    const customValue = q.type === 'checkbox' ? customCheckboxValue(q, value) : customSingleValue(q, value);
+    const placeholder = q.customPlaceholder ?? t('qf.customPlaceholder');
+
+    return (
+      <div className={`qf-chip qf-chip-other ${styles.otherRow}${on ? ' qf-chip-on' : ''}`}>
+        {trigger}
+        <CollapsibleCustomChoice open={on}>
+          <label className={styles.otherAnswer}>
+            {q.customLabel ? <span>{q.customLabel}</span> : null}
+            <span className={styles.expandingAnswer} data-text={customValue || placeholder}>
+              <Textarea
+                aria-label={q.customLabel ?? t('qf.customLabel')}
+                rows={1}
+                value={customValue}
+                placeholder={placeholder}
+                disabled={locked || !on}
+                onChange={(event) => {
+                  const text = event.target.value;
+                  if (q.type === 'checkbox') updateCheckboxCustom(q, text);
+                  // Keep the single answer on one line in the submitted message.
+                  else update(q.id, text.replace(/\r?\n/g, ' '));
+                }}
+              />
+            </span>
+          </label>
+        </CollapsibleCustomChoice>
+      </div>
     );
   }
 
@@ -477,8 +510,8 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
               </label>
               {q.help ? <div className="qf-help">{q.help}</div> : null}
               {q.type === 'radio' && q.options ? (
-                <div className="qf-options">
-                  {q.options.map((opt) => (
+                <div className={`qf-options ${styles.optionRows}`}>
+                  {q.options.map((opt, index) => (
                     <label
                       key={opt.value}
                       className={`qf-chip${value === opt.value ? ' qf-chip-on' : ''}`}
@@ -493,28 +526,15 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
                         aria-label={opt.label}
                         onChange={() => pickFixed(q, opt.value)}
                       />
-                      <OptionCopy option={opt} />
+                      <OptionCopy option={opt} number={index + 1} />
                     </label>
                   ))}
-                  {shouldRenderCustomChoice(q) ? renderOtherChip(q) : null}
+                  {shouldRenderCustomChoice(q) ? renderOtherChoice(q) : null}
                 </div>
               ) : null}
-              {q.type === 'radio' &&
-              q.options &&
-              shouldRenderCustomChoice(q) ? (
-                <CollapsibleCustomChoice open={customChoiceExpanded(q)}>
-                  <CustomChoiceInput
-                    label={q.customLabel ?? t('qf.customLabel')}
-                    value={customSingleValue(q, value)}
-                    placeholder={q.customPlaceholder ?? t('qf.customPlaceholder')}
-                    disabled={locked || !customChoiceExpanded(q)}
-                    onChange={(next) => update(q.id, next)}
-                  />
-                </CollapsibleCustomChoice>
-              ) : null}
               {q.type === 'checkbox' && q.options ? (
-                <div className="qf-options">
-                  {q.options.map((opt) => {
+                <div className={`qf-options ${styles.optionRows}`}>
+                  {q.options.map((opt, index) => {
                     const arr = Array.isArray(value) ? value : [];
                     const on = arr.includes(opt.value);
                     const maxed =
@@ -533,25 +553,12 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
                           aria-label={opt.label}
                           onChange={() => toggleCheckbox(q.id, opt.value, q.maxSelections)}
                         />
-                        <OptionCopy option={opt} />
+                        <OptionCopy option={opt} number={index + 1} />
                       </label>
                     );
                   })}
-                  {shouldRenderCustomChoice(q) ? renderOtherChip(q) : null}
+                  {shouldRenderCustomChoice(q) ? renderOtherChoice(q) : null}
                 </div>
-              ) : null}
-              {q.type === 'checkbox' &&
-              q.options &&
-              shouldRenderCustomChoice(q) ? (
-                <CollapsibleCustomChoice open={customChoiceExpanded(q)}>
-                  <CustomChoiceInput
-                    label={q.customLabel ?? t('qf.customLabel')}
-                    value={customCheckboxValue(q, value)}
-                    placeholder={q.customPlaceholder ?? t('qf.customPlaceholder')}
-                    disabled={locked || !customChoiceExpanded(q)}
-                    onChange={(next) => updateCheckboxCustom(q, next)}
-                  />
-                </CollapsibleCustomChoice>
               ) : null}
               {q.type === 'select' && q.options ? (
                 <select
@@ -725,7 +732,7 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
               ) : null}
               {q.type === 'direction-cards' && q.cards && q.cards.length > 0 && shouldRenderCustomChoice(q) ? (
                 <>
-                  <div className="qf-options">{renderOtherChip(q)}</div>
+                  <div className="qf-options">{renderOtherChoice(q)}</div>
                   <CollapsibleCustomChoice open={customChoiceExpanded(q)}>
                     <CustomChoiceInput
                       label={q.customLabel ?? t('qf.customLabel')}
@@ -767,14 +774,16 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
                 {t('questionForm.skip')}
               </Button>
               <span className="qf-submit-actions">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={handlePreviousQuestion}
-                  disabled={submitDisabled || activeQuestionIndex === 0}
-                >
-                  {t('settings.onboardingBack')}
-                </Button>
+                {activeQuestionIndex > 0 ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={handlePreviousQuestion}
+                    disabled={submitDisabled}
+                  >
+                    {t('settings.onboardingBack')}
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   variant="primary"
@@ -842,12 +851,20 @@ export const QuestionFormView = forwardRef<QuestionFormHandle, Props>(function Q
   );
 });
 
-function OptionCopy({ option }: { option: FormOption }) {
+function OptionCopy({ option, number }: { option: FormOption; number: number }) {
+  // Older forms can put the description after a spaced middle dot in the label.
+  // Split only the displayed copy so the original label and value round-trip.
+  const inlineCopy = option.description ? null : /^(.+?)\s·\s(.+)$/s.exec(option.label);
+  const title = inlineCopy?.[1]?.trim() ?? option.label;
+  const description = option.description ?? inlineCopy?.[2]?.trim();
   return (
-    <span className="qf-chip-copy">
-      <span>{option.label}</span>
-      {option.description ? <span className="qf-chip-desc">{option.description}</span> : null}
-    </span>
+    <>
+      <span className={`${styles.optionMarker} ${styles.optionNumber}`} aria-hidden="true">{number}</span>
+      <span className="qf-chip-copy">
+        <span className={styles.optionTitle}>{title}</span>
+        {description ? <span className="qf-chip-desc">{description}</span> : null}
+      </span>
+    </>
   );
 }
 
