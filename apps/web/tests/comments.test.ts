@@ -822,12 +822,12 @@ describe('resolveCommentAnchor drift ladder', () => {
     expect(res.snapshot?.hoverPoint).toEqual({ x: 210, y: 952 });
   });
 
-  it('restores the saved pointer point for free pins and lost anchors', () => {
+  it.each(['', 'nested-frame:attendance_workbench|'])('restores saved free pins and lost anchors with scope "%s"', (scope) => {
     const savedPosition = { x: 30, y: 40, width: 18, height: 18, mx: 5, my: 6 };
     const freePin = resolveCommentAnchor(
       comment({
-        elementId: 'pin-saved',
-        selector: '[data-od-pin="pin-saved"]',
+        elementId: scope + 'pin-saved',
+        selector: scope + '[data-od-pin="pin-saved"]',
         position: savedPosition,
       }),
       new Map(),
@@ -848,6 +848,14 @@ describe('resolveCommentAnchor drift ladder', () => {
     );
     expect(lost.state).toBe('lost');
     expect(lost.snapshot?.hoverPoint).toEqual({ x: 55, y: 66 });
+  });
+
+  it('keeps a nested marker in its original iframe when another frame has matching content', () => {
+    const elementId = 'nested-frame:attendance|dom:original';
+    const other = snap({ elementId: 'nested-frame:history|dom:other', text: 'Attendance' });
+    const resolved = resolveCommentAnchor(comment({ elementId, text: 'Attendance' }), new Map([[other.elementId, other]]));
+    expect(resolved.state).toBe('lost');
+    expect(resolved.snapshot?.elementId).toBe(elementId);
   });
 
   it('moves the saved pointer point with the DOM as the page scrolls', () => {

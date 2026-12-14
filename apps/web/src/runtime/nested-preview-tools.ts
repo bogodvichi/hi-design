@@ -4,7 +4,7 @@ import { buildManualEditBridge, buildManualEditBridgeStyle, buildManualEditKeybo
 import { installNestedSrcdocTransform, nestedScriptArgument } from './nested-srcdoc';
 
 export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
-  const selection = comment ? buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN) : null;
+  const selection = comment ? buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, { nestedPreview: true }) : null;
   const childHead = (selection?.style ?? '') + (edit ? buildManualEditKeyboardGuard() + buildManualEditBridgeStyle() : '');
   const childTools = (selection?.script ?? '') + (edit ? buildManualEditBridge(false, true) : '');
   return `<script data-od-nested-preview-tools>(function(){
@@ -16,7 +16,12 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
     const modes = new Map();
     const childTargets = new WeakMap();
     const childHiddenCommentIds = new WeakMap();
+    const childPinSessions = new WeakMap();
+    const childPinPoints = new WeakMap();
     let watchedAnchors = null;
+    let pinGroups = new Map();
+    let pinPositionFrame = null;
+    let nextProjectionRequest = 0;
     const frameIdPattern = /^[a-zA-Z_][a-zA-Z0-9_-]{0,100}$/;
     function frameId(frame) {
       return frameIdPattern.test(frame.id) ? frame.id : '';
@@ -42,6 +47,8 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
       frames.add(frame);
       childTargets.delete(frame);
       childHiddenCommentIds.delete(frame);
+      childPinSessions.delete(frame);
+      childPinPoints.delete(frame);
       if (!frame.dataset.odNestedPreviewWatching) {
         frame.dataset.odNestedPreviewWatching = 'true';
         frame.addEventListener('load', () => {
@@ -93,15 +100,72 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
         return !local || !visible(local.frame) || (childHiddenCommentIds.get(local.frame) || []).includes(comment.id);
       }).map(comment => comment.id);
     };
-    function localComment(data) {
+    function commentScope(data) {
       const scope = /^nested-frame:([a-zA-Z_][a-zA-Z0-9_-]{0,100})\\|/.exec(data.elementId || '');
       if (!scope) return null;
-      const frame = frameFor(scope[1]);
-      if (!frame) return null;
       const prefix = scope[0];
-      return { frame, payload: { ...data, elementId: data.elementId.slice(prefix.length),
-        selector: data.selector?.startsWith(prefix) ? data.selector.slice(prefix.length) : '' } };
+      return { frameId:scope[1], payload: { ...data, elementId: data.elementId.slice(prefix.length),
+        selector: data.selector?.startsWith(prefix) ? data.selector.slice(prefix.length) : '',
+        // The snapshot rectangle is in the outer viewport. Only the content point belongs to the child document.
+        documentPoint: (data.contentPoint ?? data.point)?.documentPoint } };
     }
+    function localComment(data) {
+      const scope = commentScope(data);
+      const frame = scope && frameFor(scope.frameId);
+      return frame ? { frame, payload:scope.payload } : null;
+    }
+    function sendPins(frame) {
+      const pinSession = childPinSessions.get(frame);
+      if (!pinSession) return;
+      const id = frameId(frame);
+      const group = frameFor(id) === frame ? pinGroups.get(id) : null;
+      post(frame, { type:'od:comment-pin-layer', pinSession,
+        projectionRequest:group?.request ?? 0, markers:group?.markers ?? [] });
+    }
+    window.__odScheduleNestedPinPositions = function() {
+      if (!pinGroups.size || pinPositionFrame !== null) return;
+      pinPositionFrame = requestAnimationFrame(() => {
+        pinPositionFrame = null;
+        window.__odPositionCommentPins?.();
+      });
+    };
+    window.__odNestedCommentPinPoint = function(marker) {
+      const frame = frameFor(marker.nestedFrameId);
+      const projection = frame && childPinPoints.get(frame);
+      if (!projection || projection.request !== pinGroups.get(marker.nestedFrameId)?.request || !visible(frame)) return null;
+      const point = projection.points.get(marker.id);
+      if (!point) return null;
+      const projected = translate(frame, point);
+      // Test the anchor against the frame's current clip. The avatar can extend outside that clip.
+      return document.elementsFromPoint(projected.x, projected.y).includes(frame) ? projected : null;
+    };
+    window.__odRouteNestedCommentPins = function(markers) {
+      const rootMarkers = [];
+      const childMarkers = new Map();
+      for (const marker of markers) {
+        if (!marker.elementId?.startsWith('nested-frame:')) {
+          rootMarkers.push(marker);
+          continue;
+        }
+        const local = commentScope(marker);
+        if (!local) continue;
+        const { id, elementId, selector, point, documentPoint, pageId, pagePoint, elementPoint, mx, my } = local.payload;
+        const markersForFrame = childMarkers.get(local.frameId) ?? [];
+        markersForFrame.push({ id, elementId, selector, point, documentPoint, pageId, pagePoint, elementPoint, mx, my,
+          x:documentPoint?.x, y:documentPoint?.y });
+        childMarkers.set(local.frameId, markersForFrame);
+        rootMarkers.push({ ...marker, nestedPin:true, nestedFrameId:local.frameId, point:undefined });
+      }
+      const groups = new Map();
+      for (const [id, markers] of childMarkers) {
+        const signature = JSON.stringify(markers);
+        const prior = pinGroups.get(id);
+        groups.set(id, prior?.signature === signature ? prior : { markers, signature, request:++nextProjectionRequest });
+      }
+      pinGroups = groups;
+      frames.forEach(sendPins);
+      return rootMarkers;
+    };
     function sendWatchedAnchors(frame) {
       if (!watchedAnchors) return;
       const comments = (watchedAnchors.comments || []).flatMap(comment => {
@@ -148,6 +212,24 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
       if (!frame || !frame.hasAttribute('srcdoc') || frameFor(frame.id) !== frame) return;
       if (data.type === 'od:nested-preview-ready') {
         syncFrame(frame);
+        return;
+      }
+      if (data.type === 'od:comment-content-origins') {
+        if (typeof data.pinSession === 'string' && data.pinSession !== childPinSessions.get(frame)) {
+          childPinSessions.set(frame, data.pinSession);
+          sendPins(frame);
+        }
+        return;
+      }
+      if (data.type === 'od:comment-pin-positions') {
+        const group = pinGroups.get(frameId(frame));
+        if (group && data.pinSession === childPinSessions.get(frame)
+          && data.projectionRequest === group.request && Array.isArray(data.points)) {
+          const points = new Map(data.points.filter(entry => Array.isArray(entry) && typeof entry[0] === 'string'
+            && Number.isFinite(entry[1]?.x) && Number.isFinite(entry[1]?.y)));
+          childPinPoints.set(frame, { request:group.request, points });
+          window.__odScheduleNestedPinPositions();
+        }
         return;
       }
       if (!visible(frame)) return;

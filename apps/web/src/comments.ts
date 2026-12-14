@@ -29,6 +29,16 @@ export interface PreviewCommentSnapshot {
   slideIndex?: number;
 }
 
+const NESTED_PREVIEW_COMMENT_PREFIX = /^nested-frame:[a-zA-Z_][a-zA-Z0-9_-]{0,100}\|/;
+
+export function isNestedPreviewCommentId(elementId: string | undefined): boolean {
+  return Boolean(elementId && NESTED_PREVIEW_COMMENT_PREFIX.test(elementId));
+}
+
+export function isFreePreviewCommentId(elementId: string): boolean {
+  return elementId.replace(NESTED_PREVIEW_COMMENT_PREFIX, '').startsWith('pin-');
+}
+
 export function previewCommentAuthorId(
   context: WorkspaceCollabContext | null | undefined,
   fallbackMemberId?: string | null,
@@ -307,7 +317,7 @@ export function liveSnapshotForComment(
   if (snapshot && snapshot.filePath === comment.filePath && (!comment.position.pageId || snapshot.position.pageId === comment.position.pageId) && isValidCommentOverlayPosition(snapshot.position)) {
     return withSavedCommentHoverPoint(snapshot, comment);
   }
-  if ((comment.position.contentPoint || (!comment.position.pageId && comment.elementId.startsWith('pin-')))
+  if ((comment.position.contentPoint || (!comment.position.pageId && isFreePreviewCommentId(comment.elementId)))
     && isValidCommentOverlayPosition(comment.position)) {
     return ghostSnapshotFromComment(comment);
   }
@@ -346,7 +356,7 @@ export function resolveCommentAnchor(
       snapshot: withSavedCommentHoverPoint(exact, comment),
     };
   }
-  if (!comment.position.pageId && comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
+  if (!comment.position.pageId && isFreePreviewCommentId(comment.elementId) && isValidCommentOverlayPosition(comment.position)) {
     return { state: anchoredOrReanchored(comment, currentVersion), snapshot: ghostSnapshotFromComment(comment) };
   }
   if (comment.position.pageId) return {
@@ -417,10 +427,12 @@ function fuzzyFindSnapshot(
   const wantHint = trimHtmlHint(comment.htmlHint || '');
   const wantText = trimContextText(comment.text || '');
   const wantPos = validPosition(comment.lastGoodPosition) ?? validPosition(comment.position);
+  const frameScope = NESTED_PREVIEW_COMMENT_PREFIX.exec(comment.elementId)?.[0];
   let best: PreviewCommentSnapshot | null = null;
   let bestScore = 0;
   for (const snap of snapshots.values()) {
     if (snap.filePath !== comment.filePath) continue;
+    if (NESTED_PREVIEW_COMMENT_PREFIX.exec(snap.elementId)?.[0] !== frameScope) continue;
     if ((snap.slideIndex ?? -1) !== (comment.slideIndex ?? -1)) continue;
     if (!isValidCommentOverlayPosition(snap.position)) continue;
     let score = 0;

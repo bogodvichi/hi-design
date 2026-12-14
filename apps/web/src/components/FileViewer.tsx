@@ -211,6 +211,8 @@ import {
   commentVisibleOnDeckSlide,
   commentsToAttachments,
   countUnresolvedPreviewCommentThreads,
+  isFreePreviewCommentId,
+  isNestedPreviewCommentId,
   isValidCommentOverlayPosition,
   liveCommentTargetMapsEqual,
   liveSnapshotForComment,
@@ -4326,7 +4328,7 @@ function commentAuthorRoleLabel(role: CollabMemberRole): string {
 }
 
 function commentDisplayLabel(comment: PreviewComment, t: TranslateFn): string {
-  if (comment.elementId.startsWith('pin-')) return t('chat.comments.pin');
+  if (isFreePreviewCommentId(comment.elementId)) return t('chat.comments.pin');
   const label = String(comment.label || '').trim().toLowerCase();
   const htmlHint = String(comment.htmlHint || '').trim().toLowerCase();
   const elementId = String(comment.elementId || '').trim().toLowerCase();
@@ -6087,6 +6089,7 @@ function canRenderPinInPreview(
   origins: readonly CommentContentOrigin[],
 ): boolean {
   if (snapshot.selectionKind === 'pod') return false;
+  if (isNestedPreviewCommentId(snapshot.elementId)) return true;
   const layer = position.interactionSteps?.filter(({ kind }) => kind === 'dialog' || kind === 'popover').at(-1);
   return !layer || (layer.selector === position.contentPoint?.containerSelector
     && origins.some(({ selector, pinLayer }) => selector === layer.selector && (pinLayer === 'absolute' || pinLayer === 'flow')));
@@ -6255,7 +6258,7 @@ function CommentPreviewOverlays({
           } : {}),
           pagePoint: position.pagePoint,
           elementPoint: legacyCommentElementPoint(comment),
-          selector: !snapshot.elementId.startsWith('pin-') && anchorState !== 'lost' ? snapshot.selector : undefined,
+          selector: !isFreePreviewCommentId(snapshot.elementId) && anchorState !== 'lost' ? snapshot.selector : undefined,
           x: fallback.x + (position.mx ?? 0),
           y: fallback.y + (position.my ?? 0),
           mx: position.mx ?? 0,
@@ -6271,6 +6274,7 @@ function CommentPreviewOverlays({
       }),
     ...(showActivePin && !activeExistingCommentId && embeddedDraft && activeTarget ? [{
       id: '__draft__',
+      elementId: activeTarget.elementId,
       testId: 'comment-active-pin',
       draft: true,
       pageId: activeTarget.position.pageId,
@@ -6287,6 +6291,13 @@ function CommentPreviewOverlays({
         comment.id === event.data.id && canRenderPinInPreview(snapshot, comment.position, contentOriginsRef.current));
       if (!pin) return;
       if (event.data.action === 'click') {
+        if (isNestedPreviewCommentId(pin.snapshot.elementId)) {
+          const point = event.data.viewportPoint;
+          if (Number.isFinite(point?.x) && Number.isFinite(point?.y)) {
+            onToggleCommentRef.current(pin.comment, { ...pin.snapshot, hoverPoint: { x: point.x, y: point.y } });
+          }
+          return;
+        }
         const contentPoint = normalizePreviewCommentContentPoint(event.data.point);
         onToggleCommentRef.current(pin.comment, contentPoint
           ? { ...pin.snapshot, position: { ...pin.snapshot.position, contentPoint } }
@@ -6330,6 +6341,7 @@ function CommentPreviewOverlays({
   const savedMarkers = useMemo(
     () =>
       visibleComments.map(({ comment, markerNumber, snapshot, anchorState }) => {
+        if (isNestedPreviewCommentId(snapshot.elementId)) return null;
         if (pinBridge && canRenderPinInPreview(snapshot, comment.position, contentOrigins)) return null;
         const contentPoint = normalizePreviewCommentContentPoint(snapshot.position.contentPoint ?? comment.position.contentPoint);
         const point = contentPoint ? projectCommentContentPoint(contentPoint, contentOrigins) : null;
@@ -6609,7 +6621,7 @@ function buildPodSnapshot(input: {
   if (input.strokePoints.length < 2) return null;
   const closedLoop = isClosedLoop(input.strokePoints);
   const intersected = Array.from(input.liveTargets.values()).filter((snapshot) =>
-    snapshot.selectionKind !== 'pod' && !snapshot.elementId.startsWith('pin-') && selectionHitsSnapshot({
+    snapshot.selectionKind !== 'pod' && !isFreePreviewCommentId(snapshot.elementId) && selectionHitsSnapshot({
       points: input.strokePoints,
       snapshot,
       closedLoop,
@@ -10233,7 +10245,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const savedLayoutPoint = activePreviewCommentId
     && previewComments.find((comment) => comment.id === activePreviewCommentId)?.position.contentPoint;
   const coordinateComment = Boolean(activeCommentTarget && !savedLayoutPoint && (
-    activeCommentTarget.elementId.startsWith('pin-')
+    isFreePreviewCommentId(activeCommentTarget.elementId)
     || (activeCommentTarget.position.contentPoint && isHtmlCommentLayoutElement(activeCommentTarget.label))
   ));
   const holdCommentViewport = workspaceActive && mode === 'preview' && desktopCommentCanvasSize !== null
@@ -13257,19 +13269,20 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         });
         setActiveCommentTarget((current) => {
           if (!current) return null;
-          if (current.position.pageId && current.position.pageId !== pageId) return current;
+          const nested = isNestedPreviewCommentId(current.elementId);
+          if (!nested && current.position.pageId && current.position.pageId !== pageId) return current;
           const activeId = activePreviewCommentIdRef.current;
           const verifiedUpdate = activeId ? verified.get(activeId) : undefined;
           if (current.position.collectionAnchor && !verifiedUpdate) return current;
           const updated = verifiedUpdate && current.position.contentPoint
             ? { ...verifiedUpdate, elementId: current.elementId }
             : verifiedUpdate ?? next.get(current.elementId);
-          if (current.selectionKind === 'pod' || current.elementId.startsWith('pin-')) {
+          if (current.selectionKind === 'pod' || isFreePreviewCommentId(current.elementId)) {
             return updated ? retainCommentHoverPoint(current, updated) : current;
           }
           if (!updated && sameCommentDraftTarget(resumedCommentDraftRef.current?.target, current)) return current;
           if (!updated || !isValidCommentOverlayPosition(updated.position)) {
-            return commentFocusRef.current || (activeId && current.position.contentPoint) ? current : null;
+            return nested || commentFocusRef.current || (activeId && current.position.contentPoint) ? current : null;
           }
           const retained = retainCommentHoverPoint(current, updated);
           return commentSnapshotEqual(current, retained) ? current : retained;
@@ -15153,13 +15166,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     setMode('preview');
     const hasState = Boolean(comment.position.interactionSteps?.length);
+    const nested = isNestedPreviewCommentId(comment.elementId);
     const shouldFocus = Boolean(comment.position.pageId)
       || Boolean(comment.position.contentPoint)
       || (comment.selectionKind !== 'pod' && !comment.elementId.startsWith('file-comment-')
-        && (!comment.elementId.startsWith('pin-') || hasState || urlLoadDecision.commentPages
+        && (nested || !isFreePreviewCommentId(comment.elementId) || hasState || urlLoadDecision.commentPages
           || hiddenCommentIds?.has(comment.id)));
     const available = !comment.position.collectionAnchor && !hiddenCommentIds?.has(comment.id) && (!hasState || hiddenCommentIds !== null)
-      && (!comment.position.pageId || comment.position.pageId === activeCommentPageId);
+      && (nested || !comment.position.pageId || comment.position.pageId === activeCommentPageId);
     const focus = shouldFocus ? {
       id: `${commentFocusPrefix}-${++commentFocusSerial.current}`,
       comment,
@@ -15442,7 +15456,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   async function savePersistentComment() {
     if (!activeCommentTarget || !onSavePreviewComment) return;
     if (!commentDraft.trim()) return;
-    const isFreePin = activeCommentTarget.elementId.startsWith('pin-');
+    const isFreePin = isFreePreviewCommentId(activeCommentTarget.elementId);
     setSavingComment(true);
     try {
       const target = withDeckSlideIndex(targetFromSnapshot(activeCommentTarget));
@@ -16280,13 +16294,14 @@ async function openReviewListModal() {
     activatePreviewComment(comment);
     setPendingPreviewCommentActivation(null);
   }, [allSideComments, inTabPresent, pendingPreviewCommentActivation, projectResourceReadBlocked, workspaceActive]);
-  const activeCommentTargetOnPage = (!activeCommentTarget?.position.pageId
+  const activeNestedComment = isNestedPreviewCommentId(activeCommentTarget?.elementId);
+  const activeCommentTargetOnPage = (activeNestedComment || !activeCommentTarget?.position.pageId
     || activeCommentTarget.position.pageId === activeCommentPageId)
     && (!activePreviewCommentId || !hiddenCommentIds?.has(activePreviewCommentId));
   const activeComposerComment = activePreviewCommentId
     ? allSideComments.find((comment) => comment.id === activePreviewCommentId) ?? null
     : null;
-  const activeContentPoint = activeCommentTarget?.position.contentPoint;
+  const activeContentPoint = activeNestedComment ? undefined : activeCommentTarget?.position.contentPoint;
   const activeContentOriginKnown = activeContentPoint && commentContentOrigins.some(
     ({ selector }) => selector === (activeContentPoint.containerSelector ?? '')
       || (selector === '' && Boolean(activeContentPoint.documentPoint)),
@@ -16761,7 +16776,7 @@ async function openReviewListModal() {
       comments={commentCreateMode ? visibleCanvasSideComments.filter((comment) =>
         (comment.status === 'open' || comment.id === activePreviewCommentId)
         && !hiddenCommentIds?.has(comment.id)
-        && (!comment.position.pageId || comment.position.pageId === activeCommentPageId)
+        && (isNestedPreviewCommentId(comment.elementId) || !comment.position.pageId || comment.position.pageId === activeCommentPageId)
         && (!(comment.position.collectionAnchor || comment.elementId.startsWith('dom:')) || ((overlayPinBridge || effectiveDeck)
           && verifiedCommentTargets.has(comment.id)))
         && (hiddenCommentIds !== null || (!comment.position.interactionSteps?.length && !urlLoadDecision.commentPages)),
@@ -16790,7 +16805,7 @@ async function openReviewListModal() {
       strokePoints={strokePoints}
       activeSlideIndex={effectiveDeck ? slideState?.active ?? null : null}
       onToggleComment={(comment, snapshot) => {
-        if (comment.id === activeComposerComment?.id) {
+        if (comment.id === activeComposerComment?.id && activeCommentTarget && activeCommentTargetVisible) {
           clearBoardComposer();
           return;
         }

@@ -633,19 +633,83 @@ test('[P1] artifact comments and original editing select an opaque srcdoc conten
     <h1>Navigation</h1><script>
       const frame = document.createElement('iframe');
       frame.id = 'attendance_workbench';
-      frame.srcdoc = '<main><h1>Attendance content</h1></main>';
+      frame.style.cssText = 'display:block;margin:30px 0 0 140px;width:360px;height:190px;border:0';
+      frame.srcdoc = '<main><h1>Attendance content</h1></main><div style="height:900px"></div>';
       document.body.append(frame);
     </script></body></html>`);
   await page.goto(`/projects/${taskId}/files/${file}`);
   const commentButton = page.getByTestId('chrome-comment-panel-toggle');
   await expect(commentButton).toBeVisible();
   await expect(page.getByTestId('page-pilot-mode-toggle')).toHaveCount(0);
-  const content = artifactPreviewFrame(page).frameLocator('#attendance_workbench');
+  const preview = artifactPreviewFrame(page);
+  const iframe = preview.locator('#attendance_workbench');
+  const content = iframe.contentFrame();
   const heading = content.getByRole('heading', { name: 'Attendance content' });
   await commentButton.click();
-  await heading.click();
+  await expect(content.locator('html[data-od-comment-picker]')).toHaveCount(1);
+  const frameBox = await iframe.boundingBox();
+  if (!frameBox) throw new Error('Attendance preview iframe is missing');
+  const frameScale = frameBox.height / 190;
+  const point = { x: frameBox.x + 135 * frameScale, y: frameBox.y + 115 * frameScale };
   const composer = page.getByTestId('comment-popover');
+  async function saveComment(note: string) {
+    await composer.getByTestId('comment-popover-input').fill(note);
+    const saved = page.waitForResponse(response =>
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname.startsWith(`/api/projects/${taskId}/conversations/`)
+      && new URL(response.url()).pathname.endsWith('/comments'));
+    await composer.getByTestId('comment-popover-save').click();
+    const response = await saved;
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).comment;
+  }
+  await page.mouse.click(point.x, point.y);
+  const note = 'Attendance point';
+  const comment = await saveComment(note);
+  expect(comment.elementId).toMatch(/^nested-frame:attendance_workbench\|pin-/);
+  const pinSelector = `button[data-comment-id="${comment.id}"]`;
+  const outerPin = preview.locator(pinSelector);
+  const innerPin = content.locator(pinSelector);
+  await expect.poll(async () => {
+    const box = await outerPin.boundingBox();
+    if (!box) return Number.POSITIVE_INFINITY;
+    return Math.round(Math.hypot(box.x + box.width / 2 - point.x, box.y + box.height / 2 - point.y));
+  }, { message: 'Saved pin stays at the point clicked inside the offset iframe' }).toBeLessThan(2);
+  await expect(innerPin).toHaveCount(0);
+  const childDocument = content.locator('html');
+  await childDocument.evaluate(() => window.scrollTo(0, 113));
+  await expect.poll(async () => {
+    const box = await outerPin.boundingBox();
+    return box ? Math.abs(box.y + box.height / 2 - point.y + 113 * frameScale) : Number.POSITIVE_INFINITY;
+  }).toBeLessThan(2);
+  const edgePin = await outerPin.boundingBox();
+  if (!edgePin) throw new Error('Comment marker near the iframe edge is missing');
+  const upperHalf = { x: edgePin.x + edgePin.width / 2, y: edgePin.y + edgePin.height * 0.25 };
+  expect(upperHalf.y).toBeLessThan(frameBox.y);
+  await page.mouse.click(upperHalf.x, upperHalf.y);
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText(note);
+  const closeComment = () => composer.getByRole('button', { name: 'Close', exact: true }).click();
+  await closeComment();
+  await iframe.evaluate(node => { node.style.display = 'none'; });
+  await expect(outerPin).toBeHidden();
+  await iframe.evaluate(node => { node.style.display = 'block'; });
+  await expect(outerPin).toBeVisible();
+  await childDocument.evaluate(() => window.scrollTo(0, 400));
+  await expect.poll(() => childDocument.evaluate(() => window.scrollY)).toBe(400);
+  await page.getByTestId('comment-side-item').filter({ hasText: note }).click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText(note);
+  await expect.poll(() => childDocument.evaluate(() => window.scrollY)).toBeLessThan(115);
+  await closeComment();
+
+  await heading.click();
   await expect(composer).toContainText('h1');
+  const headingNote = 'Attendance heading';
+  const headingComment = await saveComment(headingNote);
+  expect(headingComment.elementId).toMatch(/^nested-frame:attendance_workbench\|dom:/);
+  const headingPin = preview.locator(`button[data-comment-id="${headingComment.id}"]`);
+  await headingPin.click();
+  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText(headingNote);
+  await closeComment();
   await commentButton.click();
 
   await page.getByTestId('manual-edit-mode-toggle').click();
@@ -657,6 +721,9 @@ test('[P1] artifact comments and original editing select an opaque srcdoc conten
   await expectFileSource(page, taskId, file, ['od-manual-edit-nested-apply', 'iframe#attendance_workbench > body', 'font-size: 24px']);
   await page.reload();
   await expect(heading).toHaveCSS('font-size', '24px');
+  await commentButton.click();
+  await expect(outerPin).toBeVisible();
+  await expect(headingPin).toBeVisible();
 });
 
 test('[P0] manual edit inspector previews and persists page and selected element styles', async ({ page }, testInfo) => {

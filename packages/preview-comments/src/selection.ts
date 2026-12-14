@@ -73,7 +73,10 @@ const COMMENT_PIN_LAYER_FACTORY = `function(readPoint, emit){
       pin.dataset.commentId = marker.id;
       pin.addEventListener('click', function(event){
         event.stopPropagation();
-        emit('click', marker.id, nodes.get(marker.id)?.marker.point);
+        var current = nodes.get(marker.id)?.marker;
+        var rect = current?.nestedPin ? pin.getBoundingClientRect() : null;
+        emit('click', marker.id, current?.point,
+          rect ? { x:rect.x + rect.width / 2, y:rect.y + rect.height / 2 } : undefined);
       });
       pin.addEventListener('pointerenter', function(event){
         if (event.pointerType !== 'touch') emit('enter', marker.id);
@@ -370,6 +373,7 @@ export function buildPreviewSelectionBridge(
     initialCommentMode?: boolean;
     initialInspectMode?: boolean;
     shareReview?: boolean;
+    nestedPreview?: boolean;
   } = {},
 ): { script: string; style: string } {
   const initialComment = options.initialCommentMode ? 'true' : 'false';
@@ -379,6 +383,7 @@ export function buildPreviewSelectionBridge(
   var commentEnabled = ${initialComment};
   var inspectEnabled = ${initialInspect};
   var shareReview = ${Boolean(options.shareReview)};
+  var nestedPreview = ${Boolean(options.nestedPreview)};
   var interactionRecorder = (${PREVIEW_COMMENT_RECORDER})(function(el){
     return annotatedSelectorFor(el) || (el.id && !/^h-id-\\d+-\\d+$/.test(el.id) && '#' + esc(el.id)) || domSelectorFor(el);
   }, prepareObservedDialogClose, function(table){ return commentCollections.recordedPager(table); },
@@ -2705,6 +2710,10 @@ function meaningfulDomFallbackTarget(el) {
         if (freePoint && projectCommentContentPoint(freePoint)) {
           await revealCommentAnchor(document.documentElement, null, request, null, freePoint);
           var freePayload = pageId ? pagePinPayload(data, activeCommentPageForId(pageId)) : null;
+          if (!freePayload && nestedPreview && !pageId) {
+            freePayload = savedCoordinatePayload(data, freePoint, activeCommentPage());
+            if (freePayload) freePayload.selector = data.selector;
+          }
           if (freePayload && freePoint !== data.contentPoint) freePayload.position.contentPoint = freePoint;
           finish(freePayload, true);
           return;
@@ -3052,12 +3061,17 @@ function meaningfulDomFallbackTarget(el) {
   var lastCommentVisibility;
   var lastCommentOrigins;
   var pinSession = String(Date.now()) + ':' + Math.random();
+  var projectedPins = [];
+  var projectionRequest;
+  var projectionFrame;
+  var lastProjectedPins;
   function commentPinTarget(marker, page){
     var saved = watchedCommentsById.get(marker.id);
     if (saved) saved = recordedCommentReplay(saved, saved.interactionSteps).comment;
     return commentFocusTarget(saved || marker, page);
   }
   function commentPinLayout(marker, page){
+    if (marker.nestedPin) return window.__odNestedCommentPinPoint?.(marker) ?? null;
     if (marker.pageId && marker.pageId !== commentPageId(page)) return null;
     var historical = historicalNoticeTarget(watchedCommentsById.get(marker.id), page);
     if (historical) return historical.hoverPoint;
@@ -3085,19 +3099,51 @@ function meaningfulDomFallbackTarget(el) {
       return { x:origin.x + point.x * origin.scaleX, y:origin.y + point.y * origin.scaleY };
     }
     if (marker.pagePoint) return commentPagePoint(page, marker.pagePoint);
+    var fallback = Number.isFinite(marker.x) && Number.isFinite(marker.y)
+      ? { x:marker.x - window.scrollX, y:marker.y - window.scrollY } : null;
     if (marker.selector) {
       var target = commentPinTarget(marker, page);
       var rect = target?.getBoundingClientRect();
       if (target && (!rect?.width || !rect?.height)) return null;
-      if (!rect) return { x:marker.x - window.scrollX, y:marker.y - window.scrollY };
+      if (!rect) return fallback;
       return projectCommentElementPoint(rect, marker.elementPoint) || { x:rect.left + marker.mx, y:rect.top + marker.my };
     }
-    return { x:marker.x - window.scrollX, y:marker.y - window.scrollY };
+    return fallback;
   }
-  var pinLayer = (${COMMENT_PIN_LAYER_FACTORY})(function(marker){
+  function schedulePinProjection(){
+    if (projectionFrame != null) return;
+    projectionFrame = window.requestAnimationFrame(function(){
+      projectionFrame = null;
+      var page = activeCommentPage();
+      var points = [];
+      for (var marker of projectedPins) {
+        var point = commentPinLayout(marker, page);
+        if (!point) continue;
+        var origin = point.origin;
+        var x = origin ? origin.x + point.x * origin.scaleX : point.x;
+        var y = origin ? origin.y + point.y * origin.scaleY : point.y;
+        if (x >= 0 && x < window.innerWidth && y >= 0 && y < window.innerHeight) points.push([marker.id, { x:x, y:y }]);
+      }
+      var signature = JSON.stringify([projectionRequest, points]);
+      if (signature === lastProjectedPins) return;
+      lastProjectedPins = signature;
+      window.parent.postMessage({ type:'od:comment-pin-positions', pinSession:pinSession, projectionRequest:projectionRequest, points:points }, '*');
+    });
+  }
+  // The child reports viewport anchors so the parent can paint the full marker across the iframe edge.
+  var pinLayer = nestedPreview ? {
+    update:function(markers, _scale, request){
+      projectedPins = markers;
+      if (request !== undefined) projectionRequest = request;
+      schedulePinProjection();
+    },
+    position:schedulePinProjection
+  } : (${COMMENT_PIN_LAYER_FACTORY})(function(marker){
     return commentPinLayout(marker, activeCommentPage());
-  }, function(action, id, point){
-    window.parent.postMessage({ type:'od:comment-pin-action', pinSession:pinSession, action:action, id:id, point:point }, '*');
+  }, function(action, id, point, viewportPoint){
+    var message = { type:'od:comment-pin-action', pinSession:pinSession, action:action, id:id, point:point };
+    if (viewportPoint) message.viewportPoint = viewportPoint;
+    window.parent.postMessage(message, '*');
   });
   var lastShareCommentPoints;
   function postShareCommentPoints(){
@@ -3746,9 +3792,11 @@ function meaningfulDomFallbackTarget(el) {
     if (data.type === 'od:comment-pin-layer' && ev.source === window.parent && !shareReview) {
       if (data.pinSession !== pinSession) return;
       var markers = commentEnabled && Array.isArray(data.markers) ? data.markers : [];
+      markers = window.__odRouteNestedCommentPins?.(markers) ?? markers;
       var page = activeCommentPage();
       var nextContainers = new Set();
       pinLayer.update(markers.map(function(marker){
+        if (marker.nestedPin) return marker;
         if (marker.point?.containerSelector) {
           nextContainers.add(marker.point.containerSelector);
           return marker;
@@ -3763,7 +3811,7 @@ function meaningfulDomFallbackTarget(el) {
           marker.documentPoint || { x:marker.x, y:marker.y });
         if (point?.containerSelector) nextContainers.add(point.containerSelector);
         return point === marker.point ? marker : Object.assign({}, marker, { point:point });
-      }), data.scale);
+      }), data.scale, data.projectionRequest);
       if (nextContainers.size !== pinContentContainers.size
         || Array.from(nextContainers).some(function(selector){ return !pinContentContainers.has(selector); })) {
         pinContentContainers = nextContainers;
@@ -4178,6 +4226,8 @@ function meaningfulDomFallbackTarget(el) {
         && record.target.parentElement?.closest('dialog, [role="dialog"], [aria-modal="true"]');
     })) rememberDialogContent();
     if (!active()) return;
+    if (commentEnabled && nestedPreview && projectedPins.length) pinLayer.position();
+    if (commentEnabled) window.__odScheduleNestedPinPositions?.();
     if (records.some(function(record){
       return ['style', 'class', 'id'].includes(record.attributeName) && !record.target.hasAttribute?.('data-od-comment-pin-layer');
     })) scheduleCommentVisibility();
@@ -4226,6 +4276,7 @@ function meaningfulDomFallbackTarget(el) {
   setTimeout(requestPreviewScrollRestore, 80);
   setTimeout(requestPreviewScrollRestore, 240);
   window.__odScheduleCommentTargets = schedulePostTargets;
+  window.__odPositionCommentPins = pinLayer.position;
   function initializeCommentTargets(){
     if (!active()) rememberCommentView();
     postTargets();
