@@ -43,6 +43,8 @@ export interface RegisterPluginMarketplaceRoutesDeps {
   createMarketplaceFetcher: (seedId: string | null, bundled: unknown) => MarketplaceFetcher;
   marketplaceRegistryIdFromUrl: (url: string) => string | null;
   dataDir: string;
+  /** Defaults to the HDW client; injectable so tests can serve archives offline. */
+  downloadCommunityArchive?: (name: string, version: string, dataDir: string) => Promise<Buffer | null>;
   triggerCoverForProjectEntry?: (
     projectId: string,
     projectMeta: { name?: string; metadata?: Record<string, unknown> | null } | null,
@@ -161,17 +163,36 @@ function selectCommunityPreviewFile(
   return candidates[0]?.rel ?? null;
 }
 
-async function resolveCommunityPreviewFile(root: string, files: string[]): Promise<string | null> {
+/** Preview entries declared by the archive manifests, whether or not the cache still has them. */
+async function readDeclaredCommunityEntries(root: string): Promise<string[]> {
+  const declared: string[] = [];
   for (const manifestName of ['open-design.json', 'DESIGN-MANIFEST.json']) {
     try {
       const manifest = JSON.parse(await fs.promises.readFile(path.join(root, manifestName), 'utf8'));
       const entry = manifestName === 'open-design.json' ? manifest.od?.preview?.entry : manifest.entryFile;
       const rel = typeof entry === 'string' ? entry.trim().replace(/^\.\//, '').replace(/\\/g, '/') : '';
-      // Only select files enumerated inside the extracted archive, never a
-      // manifest-supplied absolute path, traversal, or symlink.
-      if (files.includes(rel) && communityPreviewKind(rel)) return rel;
+      if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) continue;
+      declared.push(rel);
     } catch { /* Older archives may have no entry metadata. */ }
   }
+  return declared;
+}
+
+async function readCommunityManifestEntry(root: string, files: string[]): Promise<string | null> {
+  for (const rel of await readDeclaredCommunityEntries(root)) {
+    // Only select files enumerated inside the extracted archive, never a
+    // manifest-supplied absolute path, traversal, or symlink.
+    if (files.includes(rel) && communityPreviewKind(rel)) return rel;
+  }
+  return null;
+}
+
+async function resolveCommunityPreviewFile(root: string, files: string[]): Promise<string | null> {
+  const manifestEntry = await readCommunityManifestEntry(root, files);
+  if (manifestEntry && communityPreviewKind(manifestEntry) === 'html') return manifestEntry;
+  const html = selectCommunityPreviewFile(files, 'html');
+  if (html) return html;
+  if (manifestEntry) return manifestEntry;
   for (const kind of ['html', 'markdown', 'document', 'image', 'text'] as const) {
     const rel = selectCommunityPreviewFile(files, kind);
     if (rel) return rel;
@@ -179,10 +200,105 @@ async function resolveCommunityPreviewFile(root: string, files: string[]): Promi
   return null;
 }
 
+interface CommunityPreviewMarker {
+  extractedAt: number;
+  /** Declared entries the archive itself does not contain. */
+  missingEntries: string[];
+}
+
+async function readCommunityPreviewMarker(markerPath: string): Promise<CommunityPreviewMarker | null> {
+  let raw: string;
+  try {
+    raw = await fs.promises.readFile(markerPath, 'utf8');
+  } catch {
+    return null;
+  }
+  const text = raw.trim();
+  // Legacy markers hold only the extraction timestamp.
+  if (/^\d+$/.test(text)) return { extractedAt: Number(text), missingEntries: [] };
+  try {
+    const parsed = JSON.parse(text) as { extractedAt?: unknown; missingEntries?: unknown };
+    if (parsed && typeof parsed === 'object') {
+      return {
+        extractedAt: typeof parsed.extractedAt === 'number' ? parsed.extractedAt : 0,
+        missingEntries: Array.isArray(parsed.missingEntries)
+          ? parsed.missingEntries.filter((item): item is string => typeof item === 'string')
+          : [],
+      };
+    }
+  } catch { /* Unreadable marker: treat it as present but uninformative. */ }
+  return { extractedAt: 0, missingEntries: [] };
+}
+
+async function missingDeclaredEntries(root: string, files: string[]): Promise<string[]> {
+  const declared = await readDeclaredCommunityEntries(root);
+  return declared.filter((rel) => !files.includes(rel)).sort();
+}
+
+type CommunityPreviewLoad =
+  | { status: 'ready'; rel: string; buffer: Buffer }
+  | { status: 'empty' }
+  | { status: 'unavailable' };
+
+async function loadCommunityPreview(
+  cacheDir: string,
+  download: () => Promise<Buffer | null>,
+): Promise<CommunityPreviewLoad> {
+  const markerPath = path.join(cacheDir, '.extracted');
+  const marker = await readCommunityPreviewMarker(markerPath);
+  let files = await listCommunityPreviewFiles(cacheDir);
+  const missing = await missingDeclaredEntries(cacheDir, files);
+
+  // The marker alone does not prove the cache is whole: an earlier extraction
+  // could have been truncated. Re-extract once when a declared entry is missing
+  // and the marker has not already recorded it as absent from the archive.
+  const truncated = missing.length > 0 && marker?.missingEntries.join('\n') !== missing.join('\n');
+  if (!marker || truncated) {
+    const archive = await download();
+    if (archive) {
+      try {
+        await extractCommunityArchive(archive, cacheDir);
+        files = await listCommunityPreviewFiles(cacheDir);
+        await fs.promises.writeFile(markerPath, JSON.stringify({
+          extractedAt: Date.now(),
+          missingEntries: await missingDeclaredEntries(cacheDir, files),
+        }));
+      } catch (error) {
+        // Keep serving the previous cache; the next request retries.
+        if (!marker) throw error;
+        files = await listCommunityPreviewFiles(cacheDir);
+      }
+    } else if (!marker) {
+      return { status: 'unavailable' };
+    }
+  }
+
+  const rel = await resolveCommunityPreviewFile(cacheDir, files);
+  if (!rel) return { status: 'empty' };
+  return { status: 'ready', rel, buffer: await fs.promises.readFile(path.join(cacheDir, ...rel.split('/'))) };
+}
+
 export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPluginMarketplaceRoutesDeps): void {
  const { db, createMarketplaceFetcher, marketplaceRegistryIdFromUrl } = deps;
  const dataDir = deps.dataDir;
  const projectsDir = path.join(dataDir, 'projects');
+  const previewLocks = new Map<string, Promise<void>>();
+  const downloadCommunityArchive = deps.downloadCommunityArchive ?? (async (name: string, version: string, dir: string) => {
+    const { downloadHdwCommunityArchive } = await import('../../http/hdw.js');
+    return downloadHdwCommunityArchive(name, version, dir);
+  });
+
+  /** Serializes "ensure extracted, then read" per cache directory. */
+  function withCommunityPreviewLock<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const previous = previewLocks.get(key) ?? Promise.resolve();
+    const result = previous.then(() => run());
+    const settled = result.then(() => {}, () => {});
+    previewLocks.set(key, settled);
+    void settled.then(() => {
+      if (previewLocks.get(key) === settled) previewLocks.delete(key);
+    });
+    return result;
+  }
 
   // Only community requests wait for the initial download; login stays usable.
   app.use('/api/marketplaces/hdw-community', async (_req, _res, next) => {
@@ -533,31 +649,19 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
 
      const pluginName = String(entry.name ?? '');
      const pluginVersion = String(entry.version ?? '');
-    const pluginTitle = String(entry.title ?? pluginName);
-    const cacheDir = path.join(dataDir, 'hdw-preview', pluginName, pluginVersion);
-     const markerPath = path.join(cacheDir, '.extracted');
+      const pluginTitle = String(entry.title ?? pluginName);
+      const cacheDir = path.join(dataDir, 'hdw-preview', pluginName, pluginVersion);
 
-     let extracted = false;
-     try {
-       await fs.promises.access(markerPath);
-       extracted = true;
-     } catch {}
-
-     if (!extracted) {
-       const { downloadHdwCommunityArchive } = await import('../../http/hdw.js');
-       const archiveBuffer = await downloadHdwCommunityArchive(pluginName, pluginVersion, dataDir);
-       if (!archiveBuffer) {
-         return res.status(502).json({ error: 'Failed to download archive from HDW' });
-       }
-       await extractCommunityArchive(archiveBuffer, cacheDir);
-       await fs.promises.writeFile(markerPath, String(Date.now()));
-     }
-
-     const previewFiles = await listCommunityPreviewFiles(cacheDir);
-     const previewRel = await resolveCommunityPreviewFile(cacheDir, previewFiles);
-     if (previewRel) {
-       const buffer = await fs.promises.readFile(path.join(cacheDir, ...previewRel.split('/')));
-       const kind = communityPreviewKind(previewRel);
+      const preview = await withCommunityPreviewLock(cacheDir, () => loadCommunityPreview(
+        cacheDir,
+        () => downloadCommunityArchive(pluginName, pluginVersion, dataDir),
+      ));
+      if (preview.status === 'unavailable') {
+        return res.status(502).json({ error: 'Failed to download archive from HDW' });
+      }
+      if (preview.status === 'ready') {
+        const { rel: previewRel, buffer } = preview;
+        const kind = communityPreviewKind(previewRel);
        res.setHeader('X-Content-Type-Options', 'nosniff');
        res.setHeader('X-Open-Design-Preview-File', encodeURIComponent(previewRel));
        if (kind === 'html') {

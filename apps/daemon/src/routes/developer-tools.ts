@@ -20,7 +20,9 @@ import type { DeveloperToolsService } from '../services/developer-tools.js';
 import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
-import { compiledArtifactPath, previousBuildRecipe, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import {
+  compiledArtifactPath, discoverArtifactOutputDirectories, previousBuildRecipe, verifyCompiledArtifact,
+} from '../artifacts/compiled-artifact.js';
 import { developerToolsGitContext, ensureProjectGitRuntimeCheckout } from '../git-workspace.js';
 import type { GitRuntimeSync } from '../git-runtime-sync.js';
 import { frontendCapabilities } from '../services/frontend-capabilities.js';
@@ -372,6 +374,8 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
               status = await ctx.developerTools.beginBuild(key, root, undefined, runtimeRoot ?? undefined);
             }
           }
+          const outputDirectories = body.action === 'prompt-build'
+            ? await discoverArtifactOutputDirectories(root, runtimeRoot ?? undefined) : undefined;
           return res.json({ status, prompt: developerToolsPrompt({
             action: body.action, taskId: project.id, conversationId: conversation.id, cwd: root,
             runtimeRoot: runtimeRoot ?? undefined,
@@ -380,6 +384,8 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             memberId: toolGrant ? toolWorkspace?.workspace?.workspaceMemberId : req.get('x-od-workspace-member-id'),
             workspaceType: toolGrant ? undefined : req.get('x-od-workspace-type'),
             buildId: status.build?.id,
+            outputFile: body.action === 'prompt-build' ? status.build?.outputFile : undefined,
+            outputDirectories,
             previousBuild, lastRecipe, previewConfig, preview: status.preview,
             existingBuildFile: artifactPresent ? previousBuild?.outputFile : undefined,
           }) });
@@ -432,6 +438,11 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           return await finish(await ctx.developerTools.beginBuild(key, root, {
             file: body.file, sourceFile: body.sourceFile, buildId: body.buildId,
           }, runtimeRoot ?? undefined), 'build');
+        case 'set-build-output':
+          if (typeof body.buildId !== 'string' || typeof body.file !== 'string') throw new Error('buildId and file are required');
+          return res.json({ status: await ctx.developerTools.setBuildOutput(
+            key, root, body.buildId, body.file, runtimeRoot ?? undefined,
+          ) });
         case 'use-build': {
           const status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
           if (status.build?.status !== 'ready') throw new Error('No matching ready compiled artifact; verify or compile it first');

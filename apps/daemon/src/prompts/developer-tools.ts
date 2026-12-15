@@ -19,6 +19,10 @@ export function developerToolsPrompt(input: {
   runtimeRoot?: string | undefined;
   daemonUrl: string; workspaceId?: string | undefined; memberId?: string | undefined; workspaceType?: string | undefined;
   buildId?: string | undefined;
+  /** Output location already chosen for the current attempt. */
+  outputFile?: string | undefined;
+  /** Whitelisted output directories detected in the task and runtime roots. */
+  outputDirectories?: string[] | undefined;
   existingBuildFile?: string | undefined;
   previousBuild?: CompiledArtifactBuild | null;
   lastRecipe?: { recipe: BuildRecipe; sourceFile: string; outputFile: string; changed: boolean } | undefined;
@@ -65,6 +69,14 @@ export function developerToolsPrompt(input: {
     '新增 mock 必须便于关闭和后期剥离：集中在独立目录，通过接口边界拦截、可替换适配层、独立入口或单独的启动/导出配置显式启用；不改造原有业务逻辑、不将模拟数据和条件分支散落到业务组件、不覆盖生产配置。优先从外部配置接入。确有最小接入点时保持默认行为不变并记录该接入点。覆盖主要页面、空态和必要交互；不得调用生产写接口或复制真实凭据。',
     '交付时列出复用/新增的模拟能力、独立文件目录、启停开关，以及移除 mock 的具体步骤；停用模拟后应能直接恢复原有真实接口链路。',
   ];
+  const outputRule = '产物目录优先沿用工程已有的编译产出物白名单目录（.output、build、dist、output），目录可位于任意层级（例如 xxx/xxx/dist、xxx/build），不要求在工程根目录；工程中完全不存在这类目录时，才输出到任务目录 preview-dist/index.html。';
+  const declareOutputRule = `一旦确定最终输出目录，立即执行 ${shortCli} set-build-output --build-id ${JSON.stringify(input.buildId ?? '')} --file <实际输出HTML路径>，让「开发工具」面板同步显示实际输出位置。尽量在 begin-build 之前执行；begin-build 捕获输入后输出路径再变化时，必须重新执行 begin-build 捕获版本。`;
+  const outputContext = [
+    outputRule,
+    input.outputDirectories ? `工程中已检测到的白名单目录：${JSON.stringify(input.outputDirectories)}。` : '',
+    input.outputFile ? `本次默认输出位置：${JSON.stringify(input.outputFile)}。` : '',
+    declareOutputRule,
+  ].filter(Boolean);
   if (input.action === 'prompt-preview' && input.preview?.state === 'failed') {
     const preview = input.preview;
     const staticConfig = input.previewConfig;
@@ -83,7 +95,7 @@ export function developerToolsPrompt(input: {
     const prior = input.previousBuild;
     const last = input.lastRecipe;
     const quotePath = (file: string) => "'" + file.replaceAll("'", (input.platform ?? process.platform) === 'win32' ? "''" : "'\\''") + "'";
-    const outputFile = last?.outputFile ?? prior?.outputFile ?? input.existingBuildFile ?? 'preview-dist/index.html';
+    const outputFile = input.outputFile ?? last?.outputFile ?? prior?.outputFile ?? input.existingBuildFile ?? 'preview-dist/index.html';
     const sourceFile = last?.sourceFile ?? prior?.sourceFile ?? 'index.html';
     const fileArgs = `--file ${quotePath(outputFile)} --source-file ${quotePath(sourceFile)}`;
     const recipe = last ? `上次成功配置（使用前核对工作目录和命令用途）：${JSON.stringify(last.recipe)}。`
@@ -97,6 +109,7 @@ export function developerToolsPrompt(input: {
       '重新编译允许覆盖已有输出、清理构建中间产物（如 dist、preview-dist）；保留源码和配置。编译所需文件由守护进程自动同步到任务专属运行目录，包括未提交改动和新增文件；若任务目录是稀疏 Git 工作树，fetch 成功不代表源码已检出。直接在该运行目录中安装依赖和编译；只读参考检出仅用于查看结构，不要在其中安装依赖、启动服务或写入文件，不要因为任务根目录为空而反复拉取，也不要更改 Git 配置。',
       recipe, ...(last?.changed ? ['上次登记的构建配置或依赖清单已变化。先检查受影响的配置和命令，必要时更新。'] : []),
       '以不改业务源码为原则，沿用现有 mock；真实接口不可用或拿不到数据时，用现有或可剥离的 mock 数据兜底，确保页面能通过 file:// 打开并完成验证。产物资源不得保留 /assets/... 或 /hido/assets/... 这类依赖 HTTP 服务上下文的绝对路径；优先保留或改为 ./assets/... 相对路径引用，资源加载失败时先修复路径、base 和导出配置，不要用内联掩盖；只有确认相对引用确实无法修复时才用单文件打包或 data: 内联兜底。确实需要新增能力时，仅新增独立 mock/导出配置（如 Vite 导出配置）并在导出构建中启用。',
+      ...outputContext,
       `准备完成后先执行 begin-build --build-id ${input.buildId} ${fileArgs} 捕获输入，再执行编译命令和验证命令。工作目录或导出位置有变化时使用当前实际路径。`,
       validate, `通过后执行 build-complete --build-id ${input.buildId} ${fileArgs}；失败执行 build-failed --build-id ${input.buildId} --error <失败步骤及原因>。`,
       endAfterRegistration,
@@ -136,7 +149,7 @@ export function developerToolsPrompt(input: {
     runtimeRoot
       ? '目标：在任务专属运行目录中将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，再通过 build-complete 把编译产出物白名单目录同步到任务目录。任务目录只接收编译产出物，不保留工程源码。'
       : '目标：将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，保留源代码。',
-    '产物目录沿用工程已有约定；只有最终成功编译产出的目录不在编译产出物白名单目录（.output、build、dist、output、preview-dist）内时，才改为输出到任务目录 preview-dist/index.html。',
+    ...outputContext,
     '先检查 Skill 或其他流程生成的已有成果物。满足离线交付要求时可复用原有路径，无需改名或重复编译；普通应用构建回执和 dist 目录可用于应用预览，不自动等同于独立 HTML。没有可靠版本信息时应实际验证它与当前源码的兼容性，无法确认则重新构建。',
     '普通 vite build 的 ES module/chunk 目录不足以满足此要求。先用独立导出构建配置保证最终 HTML 可通过 file:// 打开，并优先保留工程已有的资源拆分形态：JS、CSS、字体和图片输出为独立 assets 文件，使用 ./assets/... 相对路径引用。file:// 下的资源加载错误优先按路径、base、CORS 和路由问题修复，不要用内联掩盖；只有确认相对引用确实无法修复，或成果物必须随单个 HTML 携带时，才用单文件打包/data: 内联兜底。脚本使用浏览器可直接执行的 classic script（必要时 IIFE），本地经典脚本可用相对路径引用；不保留 type=module、import()、远程 CDN 或必须通过 HTTP 读取的资源。产物资源不得保留 /assets/... 或 /hido/assets/... 这类依赖 HTTP 服务上下文的绝对路径。多页面导航使用兼容 file:// 的 hash/内存路由，避免依赖 history 服务端回退。',
     '以不改业务源码为原则，先复用工程已有的离线 mock 数据和交互能力；真实接口不可用或拿不到数据时，用已有或可剥离的 mock 数据兜底，确保最终页面能通过 file:// 打开并完成验证。确实缺少必要能力时，可新增独立导出入口/适配层、mock 配置或 Vite 导出配置，并只在导出构建中启用；不改造业务组件或生产逻辑。导出页面不得依赖正在运行的预览或 mock 服务。不要仅保存某一时刻的 DOM 截图或丢失原有交互。',

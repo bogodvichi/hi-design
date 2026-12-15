@@ -27,7 +27,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
   } });
   const [action = 'status'] = positionals;
   if (values.help) {
-    console.log('od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|capture-cover|attach-preview|browser|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]\n'
+    console.log('od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|capture-cover|attach-preview|browser|begin-build|set-build-output|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]\n'
       + 'install-pnpm [--pnpm <executable-or-script>] [--check-only] [--json]   Validate project npm registries and install from the current package directory\n'
       + 'run-logged [--build-id <id>] [--json] -- <executable> [args...]   Run a daemon-owned process inside the current task and retain stdout/stderr; use --build-id for compile commands\n'
       + 'scratch-allocate [--json] | scratch-release --scratch-id <id> [--json]   Manage temporary files for the active Run\n'
@@ -40,6 +40,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
       + 'browser --config-file <path|-> [--screenshot-file <new-png-path>]   Send a JSON operation to the current Run\'s task browser\n'
       + 'prompt-build   Start an offline HTML compilation attempt and return the build instructions\n'
       + 'begin-build --build-id <id> --file <output.html> --source-file <entry>   Capture inputs for the current build attempt\n'
+      + 'set-build-output --build-id <id> --file <output.html>   Declare the final output location of an in-progress build\n'
       + 'use-build   Reuse the verified current build for this Run\n'
       + 'Optional: --workspace <id> --workspace-member <id> --workspace-type <personal|team> --daemon-url <url> --run-id <id> --instance-id <id>');
     return;
@@ -164,6 +165,10 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
     if (!values['build-id']?.trim()) throw new Error('begin-build requires the --build-id from prompt-build.');
     if (!values.file || !values['source-file']) throw new Error('begin-build requires --file and --source-file');
     body = { action, file: values.file, sourceFile: values['source-file'], buildId: values['build-id'] };
+  } else if (action === 'set-build-output') {
+    if (!values['build-id']?.trim()) throw new Error('set-build-output requires the --build-id from prompt-build.');
+    if (!values.file) throw new Error('set-build-output requires --file');
+    body = { action, buildId: values['build-id'], file: values.file };
   } else if (action === 'build-complete') {
     if (!values.file || !values['build-id']) throw new Error('build-complete requires --file and --build-id');
     body = { action, file: values.file, buildId: values['build-id'], ...(values['source-file'] ? { sourceFile: values['source-file'] } : {}),

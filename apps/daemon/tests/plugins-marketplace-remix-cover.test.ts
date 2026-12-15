@@ -187,9 +187,21 @@ describe('HDW marketplace project remix', () => {
 
 
 describe('HDW marketplace project preview', () => {
+  type PreviewHarnessDeps = {
+    downloadCommunityArchive?: (name: string, version: string, dataDir: string) => Promise<Buffer | null>;
+    awaitCommunityCatalog?: () => Promise<void>;
+  };
+
+  async function communityArchive(files: Record<string, string>): Promise<Buffer> {
+    const zip = new JSZip();
+    for (const [name, content] of Object.entries(files)) zip.file(name, content);
+    return zip.generateAsync({ type: 'nodebuffer' });
+  }
+
   async function createPreviewHarness(
     root: string,
     plugin: { name: string; title: string; version: string },
+    deps: PreviewHarnessDeps = {},
   ) {
     const dataDir = path.join(root, 'data');
     const db = openDatabase(root, { dataDir });
@@ -227,10 +239,135 @@ describe('HDW marketplace project preview', () => {
       }),
       marketplaceRegistryIdFromUrl: () => null,
       dataDir,
+      ...deps,
     });
 
     return { cacheDir, server: await listen(app) };
   }
+
+  it('re-extracts a truncated cache whose declared entry is missing', async () => {
+    const root = await makeTempRoot('od-marketplace-preview-truncated-');
+    const plugin = { name: 'truncated-project', title: 'Truncated project', version: '1.0.0' };
+    const downloadCommunityArchive = vi.fn(async () => communityArchive({
+      'source/dist/index.html': '<!doctype html><html><body>Restored</body></html>',
+      'open-design.json': JSON.stringify({ od: { preview: { entry: 'source/dist/index.html' } } }),
+    }));
+    const { cacheDir, server } = await createPreviewHarness(root, plugin, { downloadCommunityArchive });
+    await mkdir(path.join(cacheDir, 'source'), { recursive: true });
+    await writeFile(path.join(cacheDir, 'source', 'vite.offline.config.ts'), 'export default {};', 'utf8');
+    await writeFile(
+      path.join(cacheDir, 'open-design.json'),
+      JSON.stringify({ od: { preview: { entry: 'source/dist/index.html' } } }),
+      'utf8',
+    );
+
+    try {
+      const response = await fetch(`${server.url}/api/marketplaces/hdw-community/plugins/${plugin.name}/preview`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('text/html');
+      expect(decodeURIComponent(response.headers.get('x-open-design-preview-file') ?? ''))
+        .toBe('source/dist/index.html');
+      expect(await response.text()).toContain('Restored');
+      expect(downloadCommunityArchive).toHaveBeenCalledTimes(1);
+    } finally {
+      await close(server.server);
+    }
+  });
+
+  it('downloads once when two preview requests race', async () => {
+    const root = await makeTempRoot('od-marketplace-preview-race-');
+    const plugin = { name: 'race-project', title: 'Race project', version: '1.0.0' };
+    const archive = await communityArchive({
+      'source/dist/index.html': '<!doctype html><html><body>Race</body></html>',
+      'open-design.json': JSON.stringify({ od: { preview: { entry: 'source/dist/index.html' } } }),
+    });
+
+    // Hold the first download until the second request has entered the route, so
+    // both handlers are guaranteed to observe the empty cache.
+    let releaseDownload!: () => void;
+    const secondRequestEntered = new Promise<void>((resolve) => { releaseDownload = resolve; });
+    let catalogCalls = 0;
+    const downloadCommunityArchive = vi.fn(async () => {
+      await secondRequestEntered;
+      return archive;
+    });
+    const awaitCommunityCatalog = vi.fn(async () => {
+      catalogCalls += 1;
+      if (catalogCalls === 2) releaseDownload();
+    });
+
+    const { cacheDir, server } = await createPreviewHarness(root, plugin, {
+      downloadCommunityArchive,
+      awaitCommunityCatalog,
+    });
+    await rm(path.join(cacheDir, '.extracted'));
+
+    try {
+      const responses = await Promise.all([
+        fetch(`${server.url}/api/marketplaces/hdw-community/plugins/${plugin.name}/preview`),
+        fetch(`${server.url}/api/marketplaces/hdw-community/plugins/${plugin.name}/preview`),
+      ]);
+      for (const response of responses) {
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-type')).toContain('text/html');
+        expect(decodeURIComponent(response.headers.get('x-open-design-preview-file') ?? ''))
+          .toBe('source/dist/index.html');
+      }
+      expect(downloadCommunityArchive).toHaveBeenCalledTimes(1);
+    } finally {
+      await close(server.server);
+    }
+  });
+
+  it('keeps serving the stale cache when the re-download fails', async () => {
+    const root = await makeTempRoot('od-marketplace-preview-stale-');
+    const plugin = { name: 'stale-project', title: 'Stale project', version: '1.0.0' };
+    const downloadCommunityArchive = vi.fn(async () => null);
+    const { cacheDir, server } = await createPreviewHarness(root, plugin, { downloadCommunityArchive });
+    await mkdir(path.join(cacheDir, 'source'), { recursive: true });
+    await writeFile(path.join(cacheDir, 'source', 'vite.offline.config.ts'), 'export default {};', 'utf8');
+    await writeFile(
+      path.join(cacheDir, 'open-design.json'),
+      JSON.stringify({ od: { preview: { entry: 'source/dist/index.html' } } }),
+      'utf8',
+    );
+
+    try {
+      const response = await fetch(`${server.url}/api/marketplaces/hdw-community/plugins/${plugin.name}/preview`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('text/plain');
+      expect(decodeURIComponent(response.headers.get('x-open-design-preview-file') ?? ''))
+        .toBe('source/vite.offline.config.ts');
+      expect(downloadCommunityArchive).toHaveBeenCalledTimes(1);
+    } finally {
+      await close(server.server);
+    }
+  });
+
+  it('downloads once when the archive itself lacks the declared entry', async () => {
+    const root = await makeTempRoot('od-marketplace-preview-absent-entry-');
+    const plugin = { name: 'absent-entry-project', title: 'Absent entry project', version: '1.0.0' };
+    const archive = await communityArchive({
+      'index.html': '<!doctype html><html><body>Built output</body></html>',
+      'open-design.json': JSON.stringify({ od: { preview: { entry: 'dist/index.html' } } }),
+    });
+    const downloadCommunityArchive = vi.fn(async () => archive);
+    const { cacheDir, server } = await createPreviewHarness(root, plugin, { downloadCommunityArchive });
+    await rm(path.join(cacheDir, '.extracted'));
+
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const response = await fetch(`${server.url}/api/marketplaces/hdw-community/plugins/${plugin.name}/preview`);
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-type')).toContain('text/html');
+        expect(decodeURIComponent(response.headers.get('x-open-design-preview-file') ?? ''))
+          .toBe('index.html');
+      }
+      expect(downloadCommunityArchive).toHaveBeenCalledTimes(1);
+    } finally {
+      await close(server.server);
+    }
+  });
 
   it('serves project Markdown when the archive has no HTML entry', async () => {
     const root = await makeTempRoot('od-marketplace-preview-md-');
@@ -249,6 +386,52 @@ describe('HDW marketplace project preview', () => {
       expect(decodeURIComponent(response.headers.get('x-open-design-preview-file') ?? ''))
         .toBe('霞浦国庆行程.md');
       expect(await response.text()).toContain('第一天：到达霞浦');
+    } finally {
+      await close(server.server);
+    }
+  });
+
+  it('serves the manifest HTML entry when multiple HTML files exist', async () => {
+    const root = await makeTempRoot('od-marketplace-preview-html-entry-');
+    const plugin = { name: 'html-entry-project', title: 'HTML entry project', version: '1.0.0' };
+    const { cacheDir, server } = await createPreviewHarness(root, plugin);
+    await mkdir(path.join(cacheDir, 'screens'), { recursive: true });
+    await writeFile(path.join(cacheDir, 'index.html'), '<!doctype html><html><body>Root index</body></html>', 'utf8');
+    await writeFile(path.join(cacheDir, 'screens', 'index.html'), '<!doctype html><html><body>Entry screen</body></html>', 'utf8');
+    await writeFile(path.join(cacheDir, 'open-design.json'), JSON.stringify({
+      od: { preview: { entry: './screens/index.html' } },
+    }), 'utf8');
+
+    try {
+      const response = await fetch(`${server.url}/api/marketplaces/hdw-community/plugins/${plugin.name}/preview`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('text/html');
+      expect(decodeURIComponent(response.headers.get('x-open-design-preview-file') ?? ''))
+        .toBe('screens/index.html');
+      expect(await response.text()).toContain('Entry screen');
+    } finally {
+      await close(server.server);
+    }
+  });
+
+  it('serves HTML even when the manifest entry points to TypeScript source', async () => {
+    const root = await makeTempRoot('od-marketplace-preview-html-first-');
+    const plugin = { name: 'html-first-project', title: 'HTML first project', version: '1.0.0' };
+    const { cacheDir, server } = await createPreviewHarness(root, plugin);
+    await mkdir(path.join(cacheDir, 'screens'), { recursive: true });
+    await writeFile(path.join(cacheDir, 'index.html'), '<!doctype html><html><body>Visual preview</body></html>', 'utf8');
+    await writeFile(path.join(cacheDir, 'source.ts'), 'const value = 1;', 'utf8');
+    await writeFile(path.join(cacheDir, 'open-design.json'), JSON.stringify({
+      od: { preview: { entry: 'source.ts' } },
+    }), 'utf8');
+
+    try {
+      const response = await fetch(`${server.url}/api/marketplaces/hdw-community/plugins/${plugin.name}/preview`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('text/html');
+      expect(decodeURIComponent(response.headers.get('x-open-design-preview-file') ?? ''))
+        .toBe('index.html');
+      expect(await response.text()).toContain('Visual preview');
     } finally {
       await close(server.server);
     }

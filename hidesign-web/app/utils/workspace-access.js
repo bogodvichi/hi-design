@@ -445,7 +445,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
           throw denied(403, 'WORKSPACE_ACCESS_DENIED');
         }
         if (action === 'generate' && !['owner', 'admin', 'member'].includes(actor.role)) throw denied(403, 'MEMBER_REQUIRED');
-        if (action === 'revoke' && actor.role !== 'owner') throw denied(403, 'NOT_RESOURCE_OWNER');
+        if (action === 'revoke' && !['owner', 'admin'].includes(actor.role)) throw denied(403, 'NOT_RESOURCE_OWNER');
         return;
       }
       const id = target.project_id;

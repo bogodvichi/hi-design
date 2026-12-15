@@ -66,6 +66,82 @@ export async function compiledArtifactPath(root: string, relative: string) {
   return full;
 }
 
+const FALLBACK_OUTPUT_DIRECTORY = 'preview-dist';
+const FALLBACK_OUTPUT_FILE = `${FALLBACK_OUTPUT_DIRECTORY}/index.html`;
+
+function usesFallbackOutputDirectory(relative: string) {
+  return relative.replaceAll('\\', '/').split('/').slice(0, -1).includes(FALLBACK_OUTPUT_DIRECTORY);
+}
+
+const isFallbackOutputDirectory = (directory: string) => directory.split('/').includes(FALLBACK_OUTPUT_DIRECTORY);
+
+type OutputDirectoryCandidate = { directory: string; entry: string | null; depth: number };
+
+/** The entry page to use inside an existing output directory, by common build conventions. */
+async function preferredOutputEntry(dir: string): Promise<string | null> {
+  let first: string | null = null;
+  for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!item.isFile() || !/\.html?$/i.test(item.name)) continue;
+    if (/^index\.html?$/i.test(item.name)) return item.name;
+    first ??= item.name;
+  }
+  return first;
+}
+
+async function collectOutputDirectories(
+  base: string, candidates: Map<string, OutputDirectoryCandidate>,
+): Promise<void> {
+  let entries = 0;
+  async function walk(dir: string, prefix: string, depth: number) {
+    let items;
+    try { items = await readdir(dir, { withFileTypes: true }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    for (const item of items) {
+      if (++entries > INVENTORY_MAX_ENTRIES || item.isSymbolicLink()) continue;
+      const name = prefix ? `${prefix}/${item.name}` : item.name;
+      if (!item.isDirectory()) continue;
+      // Whitelisted names take precedence over ignore rules (for example .output),
+      // and a whitelisted directory is recorded whole instead of descended into.
+      if (ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name)) {
+        if (!candidates.has(name)) {
+          const entry = await preferredOutputEntry(path.join(dir, item.name)).catch(() => null);
+          candidates.set(name, { directory: name, entry, depth });
+        }
+        continue;
+      }
+      if (item.name === 'node_modules' || item.name === '.git' || item.name === '.file-versions'
+        || isIgnoredProjectDirName(item.name)) continue;
+      await walk(path.join(dir, item.name), name, depth + 1);
+    }
+  }
+  await walk(base, '', 0);
+}
+
+async function discoverOutputDirectoryCandidates(root: string, sourceRoot?: string): Promise<OutputDirectoryCandidate[]> {
+  const candidates = new Map<string, OutputDirectoryCandidate>();
+  for (const base of new Set([sourceRoot, root].filter((item): item is string => Boolean(item)))) {
+    await collectOutputDirectories(base, candidates);
+  }
+  return [...candidates.values()].sort((a, b) =>
+    Number(isFallbackOutputDirectory(a.directory)) - Number(isFallbackOutputDirectory(b.directory))
+    || Number(b.entry !== null) - Number(a.entry !== null)
+    || a.depth - b.depth || a.directory.localeCompare(b.directory));
+}
+
+/** Whitelisted build output directories at any depth, most preferred first. */
+export async function discoverArtifactOutputDirectories(root: string, sourceRoot?: string): Promise<string[]> {
+  return (await discoverOutputDirectoryCandidates(root, sourceRoot)).map(item => item.directory);
+}
+
+/** Preferred task-relative output file for a new build; preview-dist is only the fallback. */
+export async function preferredCompiledOutputFile(root: string, sourceRoot?: string): Promise<string> {
+  const best = (await discoverOutputDirectoryCandidates(root, sourceRoot))[0];
+  return best ? `${best.directory}/${best.entry ?? 'index.html'}` : FALLBACK_OUTPUT_FILE;
+}
+
 async function copyOutputTree(source: string, destination: string) {
   await mkdir(destination, { recursive: true });
   for (const entry of await readdir(source, { withFileTypes: true })) {
@@ -485,12 +561,17 @@ export async function beginCompiledArtifact(
   const captured = input ? await sourceDigest(sourceRoot ?? root, input.file.replaceAll('\\', '/')) : null;
   const runnerRoot = sourceRoot ? await realpath(sourceRoot) : undefined;
   const environment = runnerRoot ? await runnerEnvironment(runnerRoot) : undefined;
-  return mutate(root, receipt => {
+  return mutate(root, async receipt => {
     const prior = receipt.builds[conversationId];
     if (!input && prior?.status === 'building') return prior;
     if (input?.buildId && prior?.id !== input.buildId) throw new Error('Build attempt is no longer current');
+    // An explicit --file always wins. Otherwise a registered non-fallback output
+    // is kept, while an earlier fallback output is superseded by a whitelisted
+    // directory that the project actually has.
+    const discovered = !input && (!prior || usesFallbackOutputDirectory(prior.outputFile))
+      ? await preferredCompiledOutputFile(root, sourceRoot) : undefined;
     const build: CompiledArtifactBuild = { id: input?.buildId ?? randomUUID(), status: 'building', sourceFile: input?.sourceFile ?? prior?.sourceFile ?? 'index.html',
-      outputFile: input?.file ?? prior?.outputFile ?? 'preview-dist/index.html', sourceDigest: captured, outputDigest: null,
+      outputFile: input?.file ?? discovered ?? prior?.outputFile ?? FALLBACK_OUTPUT_FILE, sourceDigest: captured, outputDigest: null,
       ...(input ? { inputCaptured: true } : {}),
       ...(environment ? { environment } : {}),
       startedAt: Date.now(), completedAt: null, error: null };
@@ -498,6 +579,30 @@ export async function beginCompiledArtifact(
     receipt.builds[conversationId] = build; return build;
   });
 }
+
+/**
+ * Record the output location chosen for an in-progress build so the client shows
+ * the real target while the agent is still compiling. Only the receipt changes;
+ * explicit input capture (begin-build --file) stays authoritative.
+ */
+export async function declareCompiledArtifactOutput(root: string, conversationId: string, buildId: string, file: string, sourceRoot?: string) {
+  if (!file || !/\.html?$/i.test(file)) throw new Error('Compiled output must be HTML');
+  if (path.isAbsolute(file) || file.includes('\0')
+    || !pathContains(path.resolve(root), path.resolve(root, file))) {
+    throw new Error('Output must be a task-relative path');
+  }
+  if (sourceRoot && pathContains(path.resolve(sourceRoot), path.resolve(root, file))) {
+    throw new Error('Compiled output must be copied into the task directory');
+  }
+  const relative = path.relative(path.resolve(root), path.resolve(root, file)).split(path.sep).join('/');
+  return mutate(root, receipt => {
+    const build = receipt.builds[conversationId];
+    if (!build || build.id !== buildId || build.status !== 'building') throw new Error('Build attempt is no longer current');
+    build.outputFile = relative;
+    return build;
+  });
+}
+
 export async function completeCompiledArtifact(
   root: string,
   conversationId: string,

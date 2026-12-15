@@ -65,6 +65,10 @@ it('registers a user-started build on the originating Run and invalidates change
     expect((await fetch(url).then(read)).status.build).toBeNull();
     const pending = await requestBuild();
     expect(pending.status.build?.status).toBe('building');
+    expect(pending.prompt).toContain('工程中已检测到的白名单目录：[]');
+    expect((await post({ action: 'set-build-output', buildId: 'different-build', file: 'review.html' })).status).toBe(400);
+    const located = await post({ action: 'set-build-output', buildId: pending.status.build!.id, file: 'review.html' }).then(read);
+    expect(located.status.build?.outputFile).toBe('review.html');
     const buildInput = { action: 'begin-build', file: 'review.html', sourceFile: 'source.html', runId: 'run' };
     expect((await post({ ...buildInput, buildId: 'different-build' })).status).toBe(400);
     const begin = await post({ ...buildInput, buildId: pending.status.build!.id });

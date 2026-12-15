@@ -132,6 +132,7 @@ export type DeveloperToolsAction = (
   | { action: 'stop-build' }
   | { action: 'run-logged'; command: string; args: string[]; cwd: string; scope: TaskCommandLogScope; buildId?: string }
   | { action: 'begin-build'; file: string; sourceFile: string; buildId: string }
+  | { action: 'set-build-output'; buildId: string; file: string }
   | { action: 'use-build' }
   | { action: 'attach-preview'; url: string }
   | { action: 'browser'; command: TaskBrowserCommand }

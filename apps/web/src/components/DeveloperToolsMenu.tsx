@@ -9,6 +9,7 @@ import {
 } from '@open-design/contracts';
 import { localizeDeveloperToolsError } from '../i18n/developerToolsErrors';
 import { useT } from '../i18n';
+import { vueArtifactPresentFromBuild } from '../hooks/useVueShareCompileGate';
 import { requestDeveloperTools } from '../providers/developer-tools';
 import {
   adoptDeveloperToolsStatus,
@@ -149,7 +150,8 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const canStart = assumed || (capabilities?.preview ?? Boolean(status));
   const canBuild = assumed || (capabilities?.build ?? Boolean(status));
   const building = build?.status === 'building';
-  const showBuildRecord = build && (canBuild || building || build.status === 'ready');
+  const artifactPresent = status ? vueArtifactPresentFromBuild(status) : false;
+  const showBuildRecord = build && (canBuild || building || artifactPresent);
   const hasActions = Boolean(active || canStart || preview?.canRestart || canBuild || showBuildRecord);
   useEffect(() => { if (!hasActions) setOpen(false); }, [hasActions]);
   if (!hasActions && !capabilities?.checkoutPending) return null;
@@ -186,7 +188,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   });
   if (showBuildRecord) buildEntries.push({
     id: 'open-build', label: t('developerTools.openBuild'), icon: <Icon name="file-code" size={16} />,
-    disabled: build.status !== 'ready', title: build.status !== 'ready' ? buildLabel : undefined,
+    disabled: !artifactPresent, title: !artifactPresent ? buildLabel : undefined,
     onSelect: () => void Promise.resolve(props.onOpenBuild(build.outputFile))
       .catch(error => props.onError(localizeDeveloperToolsError(String(error), t, 'developerTools.openBuildFailed'))),
   }, {

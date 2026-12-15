@@ -8,6 +8,7 @@ import JSZip from 'jszip';
 import { expect, it } from 'vitest';
 import {
   beginCompiledArtifact, completeCompiledArtifact, failCompiledArtifact,
+  declareCompiledArtifactOutput, discoverArtifactOutputDirectories, preferredCompiledOutputFile,
   readCompiledArtifact, readCompiledArtifactStatus, resolveCompiledArtifactStatus,
   resolveCompiledDelivery, syncCompiledArtifactOutputs,
 } from '../../src/artifacts/compiled-artifact.js';
@@ -303,4 +304,88 @@ it('uses source mtime and ignores output-tree changes for ready builds', async (
     expect((await readCompiledArtifactStatus(root, 'conversation', runner)).build?.status).toBe('ready');
     await rm(path.join(root, 'preview-dist/asset.js'));
   } finally { await rm(parent, { recursive: true, force: true }); }
+});
+
+it('prefers a nested whitelisted output directory over the preview-dist fallback', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-output-dir-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await mkdir(path.join(root, 'apps/web/dist'), { recursive: true });
+    await writeFile(path.join(root, 'apps/web/dist/index.html'), '<!doctype html><title>Old</title>');
+    await mkdir(path.join(root, 'node_modules/pkg/dist'), { recursive: true });
+    await writeFile(path.join(root, 'node_modules/pkg/dist/index.html'), '<!doctype html><title>Ignored</title>');
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    expect(await discoverArtifactOutputDirectories(root)).toEqual(['apps/web/dist', 'preview-dist']);
+    expect(await preferredCompiledOutputFile(root)).toBe('apps/web/dist/index.html');
+    expect((await beginCompiledArtifact(root, 'conversation')).outputFile).toBe('apps/web/dist/index.html');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('discovers whitelisted output directories from both the task and runtime roots', async () => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'compiled-output-runner-'));
+  const runner = path.join(parent, 'runner'), root = path.join(parent, 'task');
+  try {
+    await mkdir(path.join(runner, 'packages/ui/dist'), { recursive: true });
+    await writeFile(path.join(runner, 'packages/ui/dist/index.html'), '<!doctype html><title>UI</title>');
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    expect(await discoverArtifactOutputDirectories(root, runner)).toEqual(['packages/ui/dist', 'preview-dist']);
+    expect(await preferredCompiledOutputFile(root, runner)).toBe('packages/ui/dist/index.html');
+  } finally { await rm(parent, { recursive: true, force: true }); }
+});
+
+it('falls back to preview-dist when the project has no whitelisted output directory', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-output-fallback-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<main>entry</main>');
+    for (const dir of ['node_modules/pkg/dist', '.tmp/dist', '.file-versions/dist']) {
+      await mkdir(path.join(root, dir), { recursive: true });
+      await writeFile(path.join(root, dir, 'index.html'), '<!doctype html><title>Ignored</title>');
+    }
+    expect(await discoverArtifactOutputDirectories(root)).toEqual([]);
+    expect(await preferredCompiledOutputFile(root)).toBe('preview-dist/index.html');
+    expect((await beginCompiledArtifact(root, 'conversation')).outputFile).toBe('preview-dist/index.html');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('supersedes an earlier preview-dist output with a discovered whitelisted directory', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-output-supersede-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<main>entry</main>');
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><title>Old</title>');
+    const first = await beginCompiledArtifact(root, 'conversation');
+    expect(first.outputFile).toBe('preview-dist/index.html');
+    await failCompiledArtifact(root, 'conversation', first.id, 'Compiler reported an error');
+    await mkdir(path.join(root, 'apps/web/build'), { recursive: true });
+    await writeFile(path.join(root, 'apps/web/build/index.html'), '<!doctype html><title>New</title>');
+    expect((await beginCompiledArtifact(root, 'conversation')).outputFile).toBe('apps/web/build/index.html');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('declares the output location of an in-progress build and completes with it', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-output-declare-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<main>entry</main>');
+    const build = await beginCompiledArtifact(root, 'conversation');
+    expect(build.outputFile).toBe('preview-dist/index.html');
+    const declared = await declareCompiledArtifactOutput(root, 'conversation', build.id, 'apps/web/dist/index.html');
+    expect(declared.outputFile).toBe('apps/web/dist/index.html');
+    expect((await readCompiledArtifactStatus(root, 'conversation')).build?.outputFile).toBe('apps/web/dist/index.html');
+    await mkdir(path.join(root, 'apps/web/dist'), { recursive: true });
+    await writeFile(path.join(root, 'apps/web/dist/index.html'), '<!doctype html><button onclick="this.textContent=1">0</button>');
+    expect((await completeCompiledArtifact(root, 'conversation', build.id, 'apps/web/dist/index.html')).status).toBe('ready');
+    expect((await readCompiledArtifactStatus(root, 'conversation')).build)
+      .toMatchObject({ status: 'ready', outputFile: 'apps/web/dist/index.html' });
+
+    const other = await beginCompiledArtifact(root, 'conversation');
+    await expect(declareCompiledArtifactOutput(root, 'conversation', other.id, 'notes.txt'))
+      .rejects.toThrow('Compiled output must be HTML');
+    await expect(declareCompiledArtifactOutput(root, 'conversation', other.id, '../escape.html'))
+      .rejects.toThrow('task-relative');
+    await expect(declareCompiledArtifactOutput(root, 'conversation', 'missing-build', 'dist/index.html'))
+      .rejects.toThrow('no longer current');
+    await failCompiledArtifact(root, 'conversation', other.id, 'Compiler reported an error');
+    await expect(declareCompiledArtifactOutput(root, 'conversation', other.id, 'dist/index.html'))
+      .rejects.toThrow('no longer current');
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

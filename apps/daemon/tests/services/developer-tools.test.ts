@@ -655,10 +655,21 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(buildWithId).toContain('停止编译必须使用界面上的「停止编译操作」');
   expect(buildWithId).not.toContain('没有任务过程存储时使用 2>&1');
   expect(build).toContain('build-complete --build-id');
-  expect(build).toContain('产物目录沿用工程已有约定');
-  expect(build).toContain('只有最终成功编译产出的目录不在编译产出物白名单目录');
+  expect(build).toContain('产物目录优先沿用工程已有的编译产出物白名单目录');
+  expect(build).toContain('任意层级');
+  expect(build).toContain('set-build-output --build-id');
+  expect(build).not.toContain('工程中已检测到的白名单目录');
   expect(build).toContain('--file <实际输出HTML路径> --source-file <实际源码入口>');
   expect(build).not.toContain('--file preview-dist/index.html');
+  const located = developerToolsPrompt({ ...input, action: 'prompt-build', buildId: 'build-123',
+    outputFile: 'apps/web/dist/index.html', outputDirectories: ['apps/web/dist', 'preview-dist'] });
+  expect(located).toContain('工程中已检测到的白名单目录：["apps/web/dist","preview-dist"]');
+  expect(located).toContain('本次默认输出位置："apps/web/dist/index.html"');
+  expect(located).toContain('set-build-output --build-id "build-123" --file <实际输出HTML路径>');
+  const relocated = developerToolsPrompt({ ...input, action: 'prompt-build', buildId: 'build-123',
+    outputFile: 'apps/web/dist/index.html', existingBuildFile: 'preview-dist/index.html' });
+  expect(relocated).toContain('重新编译');
+  expect(relocated).toContain(`begin-build --build-id "build-123" --file 'apps/web/dist/index.html'`);
 });
 
 it('prefers built-in HTML preview and reserves managed services for unmet runtime needs', () => {
@@ -811,8 +822,9 @@ it('routes Git-backed development commands through the task runtime runner', () 
   const build = developerToolsPrompt({ ...input, action: 'prompt-build' });
   expect(build).toContain('任务目录只接收编译产出物');
   expect(build).toContain('--source-file 是任务专属运行目录内的源码入口相对路径');
-  expect(build).toContain('产物目录沿用工程已有约定');
-  expect(build).toContain('只有最终成功编译产出的目录不在编译产出物白名单目录');
+  expect(build).toContain('产物目录优先沿用工程已有的编译产出物白名单目录');
+  expect(build).toContain('任意层级');
+  expect(build).toContain('set-build-output --build-id');
   expect(build).not.toContain('--file preview-dist/index.html');
 });
 

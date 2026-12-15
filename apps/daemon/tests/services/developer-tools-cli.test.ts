@@ -68,6 +68,12 @@ it('continues a client-started build by its ID', async () => {
   expect(request).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
     body: JSON.stringify({ action: 'begin-build', file: 'review.html', sourceFile: 'index.html', buildId: 'build' }),
   }));
+  await expect(runDeveloperToolsCli(['set-build-output', '--file', 'dist/index.html', ...context], resolveBase))
+    .rejects.toThrow('requires the --build-id');
+  await runDeveloperToolsCli(['set-build-output', '--build-id', 'build', '--file', 'dist/index.html', ...context], resolveBase);
+  expect(request).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({
+    body: JSON.stringify({ action: 'set-build-output', buildId: 'build', file: 'dist/index.html' }),
+  }));
 });
 
 it('associates Skill registrations with the current physical Run and exact runtime workspace', async () => {

@@ -16,7 +16,7 @@ import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
 import { closeStaticPreviewServer, startStaticPreviewServer } from './static-preview-server.js';
 import { runTaskCommandWithLogs, type LoggedCommandProcess } from './task-command-logs.js';
 import {
-  abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, readCompiledArtifactStatus,
+  abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, declareCompiledArtifactOutput, readCompiledArtifactStatus,
   failCompiledArtifact, resolveCompiledArtifactStatus, syncCompiledArtifactOutputs
 } from '../artifacts/compiled-artifact.js';
 
@@ -435,6 +435,11 @@ export function createDeveloperToolsService(
       const entry = entryFor(key, root, sourceRoot);
       startedBuilds.delete(key);
       entry.status.build = await beginCompiledArtifact(root, key, input, sourceRoot);
+      return snapshot(entry);
+    },
+    async setBuildOutput(key: string, root: string, buildId: string, file: string, sourceRoot?: string) {
+      const entry = entryFor(key, root, sourceRoot);
+      entry.status.build = await declareCompiledArtifactOutput(root, key, buildId, file, sourceRoot);
       return snapshot(entry);
     },
     async runLogged(
