@@ -66,6 +66,49 @@ import { Button, ConfigurationCard } from '@open-design/components';
 
 实现见 [Button](../packages/components/src/button.tsx) 和 [文字按钮 CSS](../packages/components/src/button.module.css)。
 
+## Toast
+
+本节适用于 HiDesign Web 和桌面端共用的提示组件。操作结果复用全局 Toast 的层级、时长、结构、状态色和动效。
+
+### 使用场景
+
+- 保存、删除、导出等操作完成后，按实际结果显示成功或失败。批量和部分成功需保留成功、失败数量。失败文案使用本地化表达，并说明可执行的下一步。
+- 字段校验、连接状态、自动保存以及需要持续展示的加载失败应放在对应区域。操作未完成时保留忙碌状态和防重复提交机制。
+- 用户打开预览时，当前预览标签的主页面加载失败属于本次打开操作的失败，使用全局错误 Toast。子框架失败、导航中止和后台标签的加载失败不弹出全局提示。
+- 依附面板的临时状态可使用局部 Toast，例如预览面板的地址复制提示。位置随面板配置。需要手动复制的代码或恢复说明保持可读，允许用户主动关闭。
+
+### 位置与生命周期
+
+- 全局 Toast 在窗口顶部水平居中，层级高于弹窗。容器上缘为 `max(56px, env(safe-area-inset-top))`，内边距 `8px`，通常第一条 Toast 距窗口顶部 `64px`。多条纵向排列，间距 `8px`，超出可用高度时容器滚动。容器空白处允许指针穿透。
+- 成功和失败均在 `4s` 后自动关闭，也可单独关闭。提示由全局层持有，关闭来源弹窗或切换页面不会提前清除结果。进入或退出全屏时移动同一个容器，保留已有计时。
+- 同一操作的重试或进度转结果可复用稳定的 `key`。同键提示替换前一条并重新计时，不同操作的提示可同时显示。
+- `default` 和 `loading` 的默认时长为 `4s`，场景可通过 `ttlMs` 指定。持续操作可用 `ttlMs={0}`，在得到操作结果时更新或清除。带可复制代码的提示不自动关闭。展开长内容时暂停计时，收起后重新计时。
+
+### 视觉与内容布局
+
+| 项目 | 规则 |
+| --- | --- |
+| 容器 | 圆角 `20px`，描边 `1px`，内边距 `9px 12px`，最大宽度 `min(640px, calc(100vw - 32px))`。模糊效果使用 `--glass-backdrop`，基础阴影为 `0 4px 12px rgba(0, 0, 0, 0.18)`。 |
+| 正文 | 使用 `--text`，字号 `13px`、字重 `500`、行高 `20px`。保留换行，长链接等连续字符可折行。默认最多显示两行，溢出时提供「更多／收起」。 |
+| 图标与关闭 | 左侧状态图标 `14px`，占高 `20px`，与正文间距 `8px`。右侧关闭按钮使用 `20 × 20px` 点击区和 `14px` 的 × 图标，提供本地化无障碍名称。悬停、按下、键盘聚焦沿用共享关闭样式。 |
+| 操作 | 「查看」「打开文件」「更多／收起」使用[文字按钮](#文字按钮)的 `Button variant="link-text"`。单个操作在正文旁排列。多个操作，或同时需要展开内容和业务操作时，在下方靠右排列，行间距 `4px`、列间距 `12px`，允许换行。 |
+| 代码内容 | 展开后显示等宽正文，字号 `12px`，上下内边距 `8px`、左右 `10px`。高度上限 `240px`，支持滚动、选中与复制。 |
+
+| 状态 | 图标 | 背景与边框 |
+| --- | --- | --- |
+| 成功 `success` | `--success` 勾号 | 背景以 `14%` 的 `--success` 混合 `--bg`，边框以 `42%` 的 `--success` 混合 `--border`。 |
+| 失败 `error` | `--danger` 警告三角 | 背景以 `13%` 的 `--danger` 混合 `--bg`，边框以 `42%` 的 `--danger` 混合 `--border`。 |
+| 普通 `default` | 信息图标 | 使用中性背景与边框。亮色模式为 `#F7F7F7` / `#C9C9C9`，暗色模式为 `--bg-subtle` / `--border`。 |
+| 处理中 `loading` | 旋转加载图标 | 沿用中性背景与边框，图标继承正文颜色。 |
+
+成功和失败的阴影为 `0 4px 14px rgba(0, 0, 0, 0.14)`，外加一圈 `1px`、`12%` 状态色的外描边。正文保留主题文字色。进场从上方 `8px` 淡入，时长 `200ms`。退出向上 `8px` 淡出，动画时长 `140ms`，包含在显示时限内。系统开启减少动态效果时停用进出场动画。失败默认使用 `role="alert"` 和 `aria-live="assertive"`，其他状态使用 `role="status"` 和 `aria-live="polite"`。
+
+### 接入与验证
+
+操作结果使用 `notifyToast({ message, tone, key })` 通知全局 `ToastProvider`。`key` 可省略，重试或需要更新同一条提示时使用稳定值。共享 `Toast` 的普通成功、失败结果也会进入全局层。局部提示使用 `local`，由所属区域管理位置及关闭；选用全局提示时由共享层统一定位和计时。
+
+实现见 [Toast](../apps/web/src/components/Toast.tsx)、[notifyToast](../apps/web/src/components/toast-context.ts)、[ToastProvider](../apps/web/src/components/ToastProvider.tsx)、[全局布局](../apps/web/src/components/ToastProvider.module.css)、[共享外观](../packages/components/src/operation-toast.css)和[动效及关闭样式](../apps/web/src/styles/viewer/routines.css)。验证见 [Toast 组件测试](../apps/web/tests/components/Toast.test.tsx)、[全局提示层测试](../apps/web/tests/components/ToastProvider.test.tsx)及[预览加载失败回归](../apps/web/tests/components/DesignBrowserPanel.webview.test.tsx)。
+
 ## 删除操作入口
 
 工具栏（含批量操作栏）、列表行和菜单中的「删除」沿用同组普通操作的中性文字、图标颜色和交互状态。需要确认时，在确认文案中写明删除对象和影响，样式遵循[对话框规范](dialogs.md)。
