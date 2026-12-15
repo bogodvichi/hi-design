@@ -110,6 +110,28 @@ it('lets the user retry opening a preview after a background status check fails'
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+it('keeps the preview button enabled while opening and coalesces repeated clicks', async () => {
+  const onOpenPreview = vi.fn();
+  const previewOnly = { ...message, developmentResults: message.developmentResults?.filter(result => result.kind === 'preview') ?? [] };
+  render(<DevelopmentResults message={previewOnly} taskId="task" conversationId="conversation" streaming={false}
+    onOpenPreview={onOpenPreview} />);
+  await settle();
+
+  let resolveOpen!: (result: DeveloperToolsResponse) => void;
+  vi.mocked(requestDeveloperTools).mockReturnValueOnce(new Promise(resolve => { resolveOpen = resolve; }));
+  const button = screen.getByRole('button', { name: 'http://127.0.0.1:5173/' });
+  fireEvent.click(button);
+  expect(button).toBeEnabled();
+  expect(button).toHaveAccessibleDescription('Checking');
+  fireEvent.click(button);
+  expect(requestDeveloperTools).toHaveBeenCalledTimes(2);
+  expect(onOpenPreview).not.toHaveBeenCalled();
+
+  await act(async () => { resolveOpen({ status }); });
+  expect(onOpenPreview).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:5173/');
+  expect(button).toHaveAccessibleDescription('Local preview');
+});
+
 it.each(['stopped', 'running'] as const)('opens the restarted preview from a historical card previously marked %s', async previousState => {
   const taskId = `preview-restart-${previousState}`, conversationId = 'conversation';
   const onOpenPreview = vi.fn();

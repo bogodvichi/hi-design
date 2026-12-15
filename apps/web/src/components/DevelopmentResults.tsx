@@ -37,14 +37,15 @@ export function DevelopmentResults({
   const conversationPreview = preview && conversationStatus?.preview;
   const outputMtime = projectFile ? projectFile.mtime : undefined;
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [opening, setOpening] = useState<'preview' | 'build' | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
+  const openingRequest = useRef<AbortController | null>(null);
   const openCheckId = useRef(0);
   // Reset the last confirmed status and cancel opens only when the result scope changes.
   useEffect(() => {
     const controller = new AbortController();
     lifecycle.current = controller;
-    setStatus(null); setError(null); setBusy(false);
+    setStatus(null); setError(null); setOpening(null);
     return () => controller.abort();
   }, [taskId, conversationId, message.runId, workspaceContext]);
 
@@ -94,9 +95,10 @@ export function DevelopmentResults({
   const buildAvailable = canOpenBuild(status, outputFile);
   const open = async (kind: 'preview' | 'build') => {
     const controller = lifecycle.current;
-    if (!controller || controller.signal.aborted) return;
+    if (!controller || controller.signal.aborted || openingRequest.current === controller) return;
+    openingRequest.current = controller;
     openCheckId.current += 1;
-    setBusy(true);
+    setOpening(kind);
     try {
       const { status: current } = await requestDeveloperTools(taskId, conversationId, workspaceContext, undefined, controller.signal, message.runId);
       if (controller.signal.aborted) return;
@@ -104,7 +106,10 @@ export function DevelopmentResults({
       if (kind === 'build' && outputFile && canOpenBuild(current, outputFile)) await onOpenFile?.(outputFile);
       if (kind === 'preview' && current.preview.state === 'running' && current.preview.url) onOpenPreview?.(current.preview.url);
     } catch (error) { if (!controller.signal.aborted) setError(String(error)); }
-    finally { if (!controller.signal.aborted) setBusy(false); }
+    finally {
+      if (openingRequest.current === controller) openingRequest.current = null;
+      if (!controller.signal.aborted) setOpening(null);
+    }
   };
   const single = Boolean(previewUrl) !== Boolean(outputFile);
   const singleTitle = single ? t(outputFile ? 'developerTools.build.ready' : 'developerTools.localPreview') : undefined;
@@ -116,8 +121,9 @@ export function DevelopmentResults({
           name={previewUrl}
           icon="globe"
           heading={singleTitle}
+          statusText={opening === 'preview' ? t('developerTools.checking') : undefined}
           openFile={() => void open('preview')}
-          openDisabled={busy || !canCheckPreview || !onOpenPreview}
+          openDisabled={opening === 'build' || !canCheckPreview || !onOpenPreview}
         />
       ) : null}
       {outputFile ? (
@@ -128,7 +134,7 @@ export function DevelopmentResults({
           size={buildAvailable && projectFile ? projectFile.size : undefined}
           statusText={buildStatus}
           openFile={() => void open('build')}
-          openDisabled={busy || !buildAvailable || !onOpenFile}
+          openDisabled={opening !== null || !buildAvailable || !onOpenFile}
           downloadUrl={buildAvailable && (fileStatus || projectFile)
             ? projectFileUrl(taskId, outputFile, workspaceContext) : undefined}
         />
