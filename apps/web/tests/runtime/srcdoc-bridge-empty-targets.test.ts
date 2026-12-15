@@ -1818,6 +1818,68 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     expect(targets[1]).not.toHaveProperty('freePin');
   });
 
+  it('restores a saved blank-area pin only in the view where it was clicked', async () => {
+    const body = '<button>Details</button><div id="blank" data-od-id="path-0"></div>';
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['button', '#blank'], body);
+    try {
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      clickAsUser(win.document.querySelector('button')!);
+      win.location.hash = '#details';
+      win.document.getElementById('blank')!.dispatchEvent(new win.MouseEvent('click', {
+        bubbles: true, clientX: 52, clientY: 36,
+      }));
+      const target = postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
+      expect(target.freePin).toBe(true);
+      const position = target.position as PreviewCommentPosition;
+      const comment = {
+        id: 'blank-pin', elementId: target.elementId, selector: target.selector,
+        position: { ...normalizePreviewCommentMarker(position), contentPoint: position.contentPoint },
+      };
+      send({ type: 'od:comment-watch-anchors', comments: [comment] });
+      send({ type: 'od:comment-focus', requestId: 'saved', ...comment });
+      const point = { x: 52, y: 36 };
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ outcome: 'located', locationKind: 'exact', hoverPoint: point });
+      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)?.targets)
+        .toContainEqual(expect.objectContaining({ commentId: comment.id, locationKind: 'exact', hoverPoint: point })));
+
+      win.location.hash = '#other';
+      send({ type: 'od:comment-focus', requestId: 'other', ...comment });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(-1))
+        .toMatchObject({ requestId: 'other', hidden: true });
+      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)?.hiddenCommentIds)
+        .toContain(comment.id));
+      send({ type: 'od:comment-focus', requestId: 'retry', homeOnly: true, ...comment });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 3)).at(-1))
+        .toMatchObject({ requestId: 'retry', hidden: true });
+    } finally { win.close(); }
+  });
+
+  it('reveals a saved blank-area pin inside its scroller and rejects a missing scroller as an exact match', async () => {
+    const { win, parentPostMessage } = setupBridgeDom('<div id="pane"></div>', 'comment', ['#pane']);
+    try {
+      const pane = win.document.getElementById('pane')!;
+      Object.defineProperties(pane, {
+        clientWidth: { value: 120 }, clientHeight: { value: 48 }, offsetWidth: { value: 120 }, offsetHeight: { value: 48 },
+      });
+      pane.scrollTo = vi.fn((options: ScrollToOptions) => { pane.scrollTop = options.top!; }) as typeof pane.scrollTo;
+      const focus = (requestId: string) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId, elementId: 'pin-scrolled', position: {
+          contentPoint: { x: 24, y: 152, containerSelector: '#pane', documentPoint: { x: 34, y: 44 } },
+          homePoint: { x: 34, y: 44, view: { hash: '' } },
+        },
+      } }));
+      focus('reveal');
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ locationKind: 'exact', hoverPoint: { x: 34, y: 44 } });
+      expect(pane.scrollTop).toBe(128);
+      pane.remove();
+      focus('missing');
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(-1))
+        .toMatchObject({ requestId: 'missing', locationKind: 'reference' });
+    } finally { win.close(); }
+  });
+
   it('refreshes the active comment target when its text node mutates after picking it', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
       '<main data-od-id="hero">Draft copy</main>',

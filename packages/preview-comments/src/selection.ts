@@ -988,9 +988,9 @@ function meaningfulDomFallbackTarget(el) {
     if (point.documentPoint) return { x:point.documentPoint.x - window.scrollX, y:point.documentPoint.y - window.scrollY };
     return null;
   }
-  function captureCommentHomePoint(click){
+  function captureCommentHomePoint(click, view = commentHomeView || readDisplayView()){
     return { x:Math.max(0, click.x + window.scrollX), y:Math.max(0, click.y + window.scrollY),
-      view:commentHomeView || readDisplayView() };
+      view:view };
   }
   function pageContentGeometry(page){
     var rect = page.getBoundingClientRect();
@@ -2448,7 +2448,7 @@ function meaningfulDomFallbackTarget(el) {
       var homeRequired = false;
       if (!payload && position.homePoint && reason !== 'blockedByOverlay') {
         var homeView = position.homePoint.view || commentHomeView;
-        if (!activeCommentModal() && (data.homeOnly || homeView && displayViewMatches(homeView))) {
+        if (!activeCommentModal() && (data.homeOnly && !freePin || homeView && displayViewMatches(homeView))) {
           var point = position.homePoint;
           if (point.x < window.scrollX || point.x >= window.scrollX + window.innerWidth
             || point.y < window.scrollY || point.y >= window.scrollY + window.innerHeight) {
@@ -2476,15 +2476,8 @@ function meaningfulDomFallbackTarget(el) {
       scheduleCommentVisibility();
       schedulePostTargets(Boolean(payload));
     }
-    if (nestedPreview && data.elementId?.startsWith('pin-') && position.contentPoint && !pageId) {
-      var point = projectCommentContentPoint(position.contentPoint);
-      if (point && (point.x < 0 || point.x >= window.innerWidth || point.y < 0 || point.y >= window.innerHeight)) {
-        window.scrollBy({ left:point.x - window.innerWidth / 2, top:point.y - window.innerHeight / 2, behavior:'instant' });
-      }
-      post(liveMarkedPayload(data, activeCommentPage()));
-      return;
-    }
-    if (!anchorId && !position.reference && !legacyApplicationPage) { post(null); return; }
+    var freePin = isCoordinatePin(data);
+    if (!anchorId && !position.reference && !legacyApplicationPage && !freePin) { post(null); return; }
     if (!released) { post(null, 'blockedByOverlay'); return; }
     // Older application comments carry a declared page ID instead of display evidence.
     if (legacyApplicationPage && commentPageId(activeCommentPage()) !== pageId) {
@@ -2499,6 +2492,17 @@ function meaningfulDomFallbackTarget(el) {
         await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
       }
       if (signal.aborted || request !== commentFocusRequest) return;
+    }
+    if (freePin) {
+      if (activeCommentModal()) { post(null, 'blockedByOverlay'); return; }
+      var pin = coordinatePinPayload(data, activeCommentPage(), true);
+      var point = pin?.hoverPoint;
+      if (point && (point.x < 0 || point.x >= window.innerWidth || point.y < 0 || point.y >= window.innerHeight)) {
+        window.scrollBy({ left:point.x - window.innerWidth / 2, top:point.y - window.innerHeight / 2, behavior:'instant' });
+        pin = coordinatePinPayload(data, activeCommentPage());
+      }
+      post(pin);
+      return;
     }
     projectStablePreviewCommentMarkers(document);
     if (artifactProjectionDirty) projectArtifactAnchors();
@@ -2976,21 +2980,38 @@ function meaningfulDomFallbackTarget(el) {
     if (!(position?.width > 0 && position?.height > 0)) return null;
     return projectCommentElementPoint(element.getBoundingClientRect(), { x:position.mx / position.width, y:position.my / position.height });
   }
+  function isCoordinatePin(comment){
+    return comment.elementId?.startsWith('pin-') && comment.position?.contentPoint
+      && !comment.position.anchorId && !comment.position.reference;
+  }
+  function coordinatePinPayload(comment, page, reveal){
+    var view = comment.position.homePoint?.view;
+    if ((comment.position.pageId || null) !== commentPageId(page) || activeCommentModal()
+      || (view ? !displayViewMatches(view) : !nestedPreview)) return null;
+    var content = comment.position.contentPoint;
+    var scroller = queryCommentElement(content.containerSelector);
+    if (content.containerSelector && (!scroller || !scroller.clientWidth || !scroller.clientHeight)) return null;
+    if (scroller && reveal) {
+      var left = scroller.scrollLeft, top = scroller.scrollTop;
+      if (content.x < left || content.x >= left + scroller.clientWidth) left = content.x - scroller.clientWidth / 2;
+      if (content.y < top || content.y >= top + scroller.clientHeight) top = content.y - scroller.clientHeight / 2;
+      if (left !== scroller.scrollLeft || top !== scroller.scrollTop) scroller.scrollTo({ left:left, top:top, behavior:'instant' });
+    }
+    var point = projectCommentContentPoint(content);
+    if (!point) return null;
+    var pin = referencePayload(comment, page, point);
+    pin.selector = comment.selector;
+    pin.locationKind = 'exact';
+    pin.position.contentPoint = content;
+    return pin;
+  }
   function liveMarkedPayload(comment, page){
     if (!comment?.position) return null;
-    if (nestedPreview && comment.elementId?.startsWith('pin-') && !comment.position.pageId) {
-      var point = projectCommentContentPoint(comment.position.contentPoint);
-      if (!point) return null;
-      var pin = referencePayload(comment, page, point);
-      pin.selector = comment.selector;
-      pin.locationKind = 'exact';
-      pin.position.contentPoint = comment.position.contentPoint;
-      return pin;
-    }
     var activeReference = activeReferenceComment && activeReferenceComment.id === (comment.id || comment.commentId);
     if (activeReference && activeReferenceComment.home && displayViewMatches(activeReferenceComment.view)) {
       return homeCommentTarget(activeReferenceComment.data, page);
     }
+    if (isCoordinatePin(comment)) return coordinatePinPayload(comment, page);
     var historical = historicalNoticeTarget(comment, page);
     if (historical) return historical;
     var marker = comment.position.anchorId ? declaredCommentTarget(comment.position) : {
@@ -3855,7 +3876,7 @@ function meaningfulDomFallbackTarget(el) {
       pinPayload.position.pagePoint = pagePoint;
     }
     pinPayload.position.contentPoint = commentContentPointFromClick(ev.target, pinPayload.hoverPoint);
-    pinPayload.position.homePoint = captureCommentHomePoint(pinPayload.hoverPoint);
+    pinPayload.position.homePoint = captureCommentHomePoint(pinPayload.hoverPoint, readDisplayView());
     pinPayload.elementId = pinId;
     if (typeof pinSlideIndex === 'number') pinPayload.slideIndex = pinSlideIndex;
     window.parent.postMessage(pinPayload, '*');

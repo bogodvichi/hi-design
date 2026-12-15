@@ -6173,8 +6173,10 @@ function CommentPreviewOverlays({
               title={label + ': ' + comment.note}
               aria-label={`Open comment for ${label}`}
             >
-              <span aria-hidden="true">{commentAuthorInitials(authorName)}</span>
-              <CommentAuthorAvatarImage src={avatarUrl} />
+              <CommentAuthorAvatarImage
+                src={avatarUrl}
+                fallback={<span className="comment-saved-pin-fallback" aria-hidden="true">{commentAuthorInitials(authorName)}</span>}
+              />
             </button>
           </div>
         );
