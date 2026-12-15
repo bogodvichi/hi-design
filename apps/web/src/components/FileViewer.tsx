@@ -646,8 +646,6 @@ function cacheSrcDocTransport(key: string, entry: SrcDocTransportCacheEntry) {
 function persistentPreviewBootstrapUrl(html: string): string | null {
   if (
     !html
-    || typeof navigator === 'undefined'
-    || !/\bElectron\//.test(navigator.userAgent)
     || typeof URL === 'undefined'
     || typeof URL.createObjectURL !== 'function'
     || typeof Blob === 'undefined'
@@ -11487,11 +11485,18 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // window leaves those bindings behind and can prevent the next render's
   // authored script from attaching any handlers.
   const commentNavigationNeedsFreshDocument = urlLoadDecision.commentPages || urlLoadDecision.commentDialogs;
+  const electronBootstrap = !commentNavigationNeedsFreshDocument
+    && typeof navigator !== 'undefined' && /\bElectron\//.test(navigator.userAgent);
+  // A sandboxed Blob can scroll without updating location.hash. Keep the
+  // stable Electron shell, but load it via srcdoc so replay sees the fragment.
+  const inlineBootstrap = useMemo(() => electronBootstrap
+    && /\b(?:on)?hashchange\b|\blocation\s*\.\s*hash\b|<a\b[^>]*\shref\s*=\s*["']?#[^\s"'<>]/i.test(routingHtmlSource ?? ''),
+    [electronBootstrap, routingHtmlSource]);
   const persistentSrcDocTransportUrl = useMemo(
-    () => commentNavigationNeedsFreshDocument ? null : persistentPreviewBootstrapUrl(lazySrcDocTransport),
-    [commentNavigationNeedsFreshDocument, lazySrcDocTransport],
+    () => electronBootstrap && !inlineBootstrap ? persistentPreviewBootstrapUrl(lazySrcDocTransport) : null,
+    [electronBootstrap, inlineBootstrap, lazySrcDocTransport],
   );
-  const usesPersistentSrcDocTransport = applicationPreview !== null || persistentSrcDocTransportUrl !== null;
+  const usesPersistentSrcDocTransport = applicationPreview !== null || inlineBootstrap || persistentSrcDocTransportUrl !== null;
   const [srcDocTransportResetKey, setSrcDocTransportResetKey] = useState(0);
   const [srcDocShellReady, setSrcDocShellReady] = useState(false);
   const [srcDocRecoveryGeneration, setSrcDocRecoveryGeneration] = useState<string | null>(null);

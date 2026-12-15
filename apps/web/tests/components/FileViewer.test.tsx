@@ -2390,6 +2390,35 @@ describe('FileViewer SVG artifacts', () => {
     expect(screen.queryByTestId('artifact-preview-first-load')).not.toBeInTheDocument();
   });
 
+  it.each([
+    '<script>window.addEventListener("hashchange", () => render(location.hash))</script>',
+    '<a href="#styles">Styles</a>',
+  ])('keeps fragment navigation available to the Electron comment bridge for %s', (navigation) => {
+    vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('HiDesign/0.20 Electron/41.3.0');
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL() { return 'blob:od://app/preview'; }
+    });
+    render(<FileViewer
+      projectId="fragment-preview"
+      projectKind="prototype"
+      file={baseFile({ name: 'index.html', path: 'index.html', mime: 'text/html', kind: 'html' })}
+      onManualEditExitHandlerChange={vi.fn()}
+      liveHtml={`<html><body>${navigation}<section id="styles">Gallery</section></body></html>`}
+    />);
+    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    expect(frame.src).not.toMatch(/^blob:/);
+    const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.load(frame);
+    const activated = srcDocActivationMessages(postMessage.mock.calls);
+    expect(activated[0]?.html).toContain('od:comment-focus');
+    expect(activated[0]?.html).toContain('id="styles"');
+    fireEvent(window, new MessageEvent('message', {
+      source: frame.contentWindow,
+      data: { type: 'od:srcdoc-transport-ready' },
+    }));
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
+  });
+
   it('keeps one Electron bootstrap URL while enhanced content generations update in place', async () => {
     const originalCreateObjectURL = URL.createObjectURL;
     const originalRevokeObjectURL = URL.revokeObjectURL;
