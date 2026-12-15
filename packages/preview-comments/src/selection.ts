@@ -1317,8 +1317,10 @@ function meaningfulDomFallbackTarget(el) {
       && (!el.matches('[popover]') || commentStateVisible(el, 'popover'))
       && (!el.matches('details') || el.open);
   }
-  function visibleDisplayPopups(){
+  function visibleDisplayPopups({ forgetClosed = false } = {}){
     return Array.from(document.querySelectorAll(displayPopupSelector)).filter(function(el){
+      // A dialog node can be reopened by a different trigger after either a user or replay closes it.
+      if (forgetClosed && displayOpenings.has(el) && !artifactOverlayRendered(el)) displayOpenings.delete(el);
       return owningDisplayPopup(el) === el && displayPopupVisible(el);
     });
   }
@@ -1640,16 +1642,17 @@ function meaningfulDomFallbackTarget(el) {
     var candidates = identity.key || owner || scope ? Array.from(root.querySelectorAll(displayTriggerSelector))
       : [queryCommentElement(identity.selector)];
     if (owner && root.matches(displayTriggerSelector)) candidates.unshift(root);
+    var key = identity.key;
     var matches = candidates.filter(function(control){
-      if (control?.localName !== identity.tag || !validDisplayTrigger(control) || commentElementHidden(control)) return false;
+      if (control?.localName !== identity.tag || key && control.getAttribute(key.attribute) !== key.value) return false;
+      if (!validDisplayTrigger(control) || commentElementHidden(control)) return false;
       if (scope) {
         // The verified popup can move under body. Match its own controls in the current DOM.
         var popup = owningDisplayPopup(control.parentElement);
         if (popup && popup !== scope && popup === linkedDisplayPopup(control)) popup = owningDisplayPopup(popup.parentElement);
         if (popup !== scope) return false;
       }
-      var key = identity.key;
-      return key ? control.getAttribute(key.attribute) === key.value : matchesDisplayTriggerCaption(control, identity, container);
+      return Boolean(key) || matchesDisplayTriggerCaption(control, identity, container);
     });
     return matches.length === 1 ? matches[0] : null;
   }
@@ -1791,7 +1794,7 @@ function meaningfulDomFallbackTarget(el) {
     return Array.from(document.querySelectorAll('.v-modal')).filter(artifactOverlayRendered);
   }
   async function openArtifactPopup(step, control, scope){
-    var before = new Set(visibleDisplayPopups());
+    var before = new Set(visibleDisplayPopups({ forgetClosed:true }));
     var backdrops = step.kind === 'dialog' ? visibleArtifactBackdrops() : [];
     var path = displayPopupPath(scope).concat(step);
     activateDisplayControl(control, step.action, true);

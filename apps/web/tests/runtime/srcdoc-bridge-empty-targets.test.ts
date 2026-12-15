@@ -705,6 +705,49 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it('switches image comments in a reused dialog without retrying in a fresh preview', async () => {
+    const body = '<button id="dusk">Dusk</button><button id="blue">Blue</button><dialog><h2></h2><img></dialog>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['#dusk', '#blue', 'dialog', 'img'], body);
+    try {
+      const dialog = win.document.querySelector('dialog')!;
+      const image = dialog.querySelector('img')!;
+      Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.open ? [dialog.getBoundingClientRect()] : [] });
+      dialog.close = () => { dialog.open = false; };
+      const comments = Array.from(win.document.querySelectorAll('button'), (button, index) => {
+        button.onclick = () => {
+          dialog.querySelector('h2')!.textContent = button.textContent;
+          image.src = button.id + '.jpg';
+          dialog.open = true;
+        };
+        const view = { hash: '', tabs: [] };
+        return { id: button.id, elementId: 'dom:img', position: {
+          anchorId: index ? 'auto_2222222222222222' : 'auto_1111111111111111',
+          homePoint: { x: 30, y: 32, view },
+          artifactAnchor: {
+            sourceRevision: previewCommentSourceRevision(body), view,
+            target: { selector: 'dialog > img', tag: 'img', text: 'img' },
+            display: { view, steps: [{
+              kind: 'dialog', action: 'click',
+              trigger: { selector: '#' + button.id, tag: 'button', key: { attribute: 'id', value: button.id } },
+              container: { selector: 'dialog', tag: 'dialog', text: button.textContent },
+            }] },
+          },
+        } };
+      });
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-watch-anchors', comments });
+      for (const [index, comment] of [comments[0]!, comments[1]!, comments[0]!].entries()) {
+        const requestId = 'image-' + index;
+        send({ ...comment, type: 'od:comment-focus', requestId });
+        const results = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', index + 1);
+        expect(image.getAttribute('src')).toBe(comment.id + '.jpg');
+        expect(results.at(-1)).toMatchObject({ requestId, outcome: 'located', homeRequired: false });
+        expect(image.getAttribute('data-comment-anchor')).toBe(comment.position.anchorId);
+        if (index === 1) dialog.close();
+      }
+    } finally { win.close(); }
+  });
+
   it('keeps the row opener and field distinct when a shared dialog moves and changes records', async () => {
     const body = '<table><tbody><tr data-row-key="one" aria-controls="detail"><td>One</td></tr>'
       + '<tr data-row-key="two" aria-controls="detail"><td>Two</td></tr></tbody></table>'
