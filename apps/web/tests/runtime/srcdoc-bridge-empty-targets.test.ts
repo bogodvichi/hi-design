@@ -536,6 +536,34 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         expect(toggle).toHaveBeenCalledOnce();
         expect(popup.hidden).toBe(false);
       }
+      if (kind === 'saved') {
+        // A non-modal filter can still be leaving when the independent dialog opens.
+        toggle.mockImplementationOnce(() => {});
+        doc.body.insertAdjacentHTML('beforeend', '<button aria-controls="details">Details</button>'
+          + '<aside id="details" role="dialog" hidden><p>Current record</p></aside>');
+        const dialog = doc.getElementById('details')!;
+        markVisible(win, '#details');
+        markVisible(win, '#details > p');
+        Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.hidden ? [] : [dialog.getBoundingClientRect()] });
+        const open = vi.fn(() => { dialog.hidden = false; });
+        doc.querySelector('[aria-controls="details"]')!.addEventListener('click', open);
+        const view = { hash: '' };
+        send({ type: 'od:comment-focus', requestId: 'record', position: {
+          anchorId: 'auto_0123456789abcdef', artifactAnchor: {
+            sourceRevision: previewCommentSourceRevision(html), view,
+            target: { selector: '#details > p', tag: 'p', text: 'Current record' },
+            display: { view, steps: [{ kind: 'dialog', action: 'click',
+              trigger: { selector: 'button', tag: 'button', text: 'Details' },
+              container: { selector: '#details', tag: 'aside', key: { attribute: 'id', value: 'details' } },
+            }] },
+          },
+        } });
+        await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+        expect(toggle).toHaveBeenCalledTimes(2);
+        popup.hidden = true;
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(-1))
+          .toMatchObject({ requestId: 'record', locationKind: 'exact', text: 'Current record' });
+      }
     } finally { win.close(); }
   });
 
@@ -1069,6 +1097,27 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       send({ type: 'od:comment-mode', enabled: false });
       send({ type: 'od:comment-mode', enabled: true });
       expect(layer()).toBeNull();
+    } finally { win.close(); }
+  });
+
+  it('publishes only watched pins for the picker and restores all targets for pod selection', async () => {
+    const html = '<h2 data-od-id="name" data-comment-anchor="device">Device</h2>'
+      + '<p data-od-id="unrelated">Other row</p>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['h2', 'p'], html);
+    try {
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-watch-anchors', targetScope: 'watched',
+        comments: [{ id: 'saved', elementId: 'name', position: { anchorId: 'device' } }] });
+      const latest = () => postedMessages(parentPostMessage, 'od:comment-targets').at(-1)?.targets;
+      await vi.waitFor(() => expect(latest()).toEqual([expect.objectContaining({ commentId: 'saved' })]));
+      send({ type: 'od:comment-active-target', elementId: 'unrelated', selector: 'p' });
+      send({ type: 'od:comment-mode', enabled: true, mode: 'picker' });
+      await vi.waitFor(() => expect(latest()).toContainEqual(expect.objectContaining({ elementId: 'unrelated' })));
+      send({ type: 'od:comment-active-target', elementId: null });
+      send({ type: 'od:comment-mode', enabled: true, mode: 'pod' });
+      await vi.waitFor(() => expect(latest()).toContainEqual(expect.objectContaining({ elementId: 'unrelated' })));
+      send({ type: 'od:comment-mode', enabled: true, mode: 'picker' });
+      await vi.waitFor(() => expect(latest()).toEqual([expect.objectContaining({ commentId: 'saved' })]));
     } finally { win.close(); }
   });
 
@@ -2459,11 +2508,18 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       }));
       focus('pending', 'pending-layer');
       await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-watch-anchors', targetScope: 'watched',
+        comments: [{ id: 'saved', position: { anchorId: 'visible' } }],
+      } }));
+      await Promise.resolve();
+      expect(postedMessages(parentPostMessage, 'od:comment-visibility')).toHaveLength(0);
       focus('visible');
       await vi.waitFor(() => expect(stopped).toHaveBeenCalledOnce());
       resolveOld();
       const messages = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
       expect(messages).toEqual([expect.objectContaining({ requestId: 'visible', locationKind: 'exact', hidden: false })]);
+      expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)).toMatchObject({ hiddenCommentIds: [] });
       expect(layer.hidden).toBe(true);
     } finally {
       win.close();
@@ -2679,7 +2735,10 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       } }));
       focus('reveal');
       expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ locationKind: 'exact', hoverPoint: { x: 34, y: 44 } });
+        .toMatchObject({
+          locationKind: 'exact', hoverPoint: { x: 34, y: 44 },
+          origins: expect.arrayContaining([expect.objectContaining({ selector: '#pane', x: 10, y: -108 })]),
+        });
       expect(pane.scrollTop).toBe(128);
       pane.remove();
       focus('missing');

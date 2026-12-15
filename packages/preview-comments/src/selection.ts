@@ -2059,7 +2059,8 @@ function meaningfulDomFallbackTarget(el) {
   async function releaseArtifactDisplays(id, signal){
     if (pendingArtifactOpening) await waitForDeclaredOperation(pendingArtifactOpening, signal);
     if (signal.aborted) return;
-    var steps = artifactAnchors.get(id)?.display?.steps || [];
+    var destination = artifactAnchors.get(id);
+    var steps = destination?.display?.steps || [];
     for (var entry of artifactOpenedDisplays.slice().reverse()) {
       if (entry.closing) continue;
       if (displayOpenings.get(entry.popup) !== entry.opening || !displayPopupVisible(entry.popup)) {
@@ -2074,11 +2075,26 @@ function meaningfulDomFallbackTarget(el) {
         if (!entry.closing) artifactOpenedDisplays.splice(artifactOpenedDisplays.indexOf(entry), 1);
       }
     }
+    // A teleported HUI filter closes with a delay. An independent dialog or
+    // table can start restoring meanwhile. Keep the closing entry so switching
+    // back to that filter still waits for its previous close to finish.
+    var next = steps[0], independentTarget;
+    if (artifactOpenedDisplays.some(function(entry){ return entry.closing && entry.popup.matches('.h-popover'); })) {
+      if (next?.kind === 'dialog') {
+        independentTarget = resolveDisplayTrigger(next.trigger, null, next.owner, next.ownerRegion, next.container);
+      } else if (!next && destination?.row) independentTarget = huiArtifactTable(destination)?.host;
+    }
     function anyDisplayClosing(){
       artifactOpenedDisplays = artifactOpenedDisplays.filter(function(entry){
-        return !entry.closing || artifactOverlayRendered(entry.popup) || artifactOverlayRendered(entry.backdrop);
+        return !entry.closing || artifactOverlayRendered(entry.backdrop)
+          || displayOpenings.get(entry.popup) === entry.opening && artifactOverlayRendered(entry.popup);
       });
-      return artifactOpenedDisplays.some(function(entry){ return entry.closing; });
+      return artifactOpenedDisplays.some(function(entry){
+        if (!entry.closing) return false;
+        return !independentTarget?.isConnected || entry.backdrop || entry.step.kind !== 'popover'
+          || !entry.popup.matches('.h-popover:not([aria-modal="true"])')
+          || entry.control === independentTarget || entry.popup.contains(independentTarget);
+      });
     }
     while (!signal.aborted && anyDisplayClosing()) {
       await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
@@ -2769,8 +2785,12 @@ function meaningfulDomFallbackTarget(el) {
       completedCommentFocusId = data.requestId;
       var outcome = { exact:'located', historical:'historicalEcho', reference:'referenceArea', text:'textOnly' };
       var locationKind = kind || (payload ? 'exact' : 'text');
+      // A dialog's last animation frame may have moved its scroller since
+      // the previous origins broadcast. Publish the point and transform together.
+      var contentPoint = payload?.position?.contentPoint;
+      var origins = contentPoint && !nestedPreview ? readCommentContentOrigins(contentPoint.containerSelector) : undefined;
       window.parent.postMessage(Object.assign({}, payload, {
-        type:'od:comment-focus-result', requestId:data.requestId, pageId:commentPageId(page),
+        origins:origins, type:'od:comment-focus-result', requestId:data.requestId, pageId:commentPageId(page),
         locationKind:locationKind, outcome:outcome[locationKind], locationReason:reason,
         hidden:!payload, anchorUnavailable:Boolean(anchorId && !payload), homeRequired:homeRequired,
       }), '*');
@@ -3108,6 +3128,7 @@ function meaningfulDomFallbackTarget(el) {
       if (request === commentFocusRequest) await focusDeclaredComment(data, request, controller.signal, released);
     } finally {
       window.clearTimeout(timeout);
+      if (controller.signal.aborted && watchedTargetsOnly) schedulePostTargets(true);
     }
   }
   function pickedCommentMarker(target, selector){
@@ -3331,8 +3352,14 @@ function meaningfulDomFallbackTarget(el) {
     return el;
   }
   var activeSavedCommentId = null;
+  // Keep observing the DOM during replay, but publish one consistent snapshot
+  // after focus completes or is cancelled, not each intermediate page or transform.
+  function deferCommentSnapshot(){
+    return watchedTargetsOnly && !inspectEnabled && mode === 'picker'
+      && declaredFocus && !declaredFocus.signal.aborted && latestCommentFocusId !== completedCommentFocusId;
+  }
   function postActiveCommentTarget(){
-    if (!active() || !activeCommentElementId) return;
+    if (!active() || !activeCommentElementId || deferCommentSnapshot()) return;
     var saved = watchedCommentsById.get(activeSavedCommentId);
     var page = activeCommentPage();
     var payload = activeSavedCommentId ? liveMarkedPayload(saved, page)
@@ -3407,6 +3434,7 @@ function meaningfulDomFallbackTarget(el) {
     });
   }
   var watchedComments = null;
+  var watchedTargetsOnly = false;
   var activeReferenceComment = null;
   var watchedCommentsById = new Map();
   var sizedCommentTargets = new Set();
@@ -3514,8 +3542,15 @@ function meaningfulDomFallbackTarget(el) {
     window.parent.postMessage({ type:'od:share-comment-points', points:points }, '*');
   }
   function postCommentContentOrigins(){
-    if (!commentEnabled) return;
+    if (!commentEnabled || deferCommentSnapshot()) return;
     postShareCommentPoints();
+    var origins = readCommentContentOrigins();
+    var serialized = JSON.stringify(origins);
+    if (serialized === lastCommentOrigins) return;
+    lastCommentOrigins = serialized;
+    window.parent.postMessage({ type:'od:comment-content-origins', origins:origins, pinSession:pinSession }, '*');
+  }
+  function readCommentContentOrigins(focusedContainer){
     var selectors = new Set(['']);
     if (historicalCommentNotice?.notice.isConnected) {
       var notice = historicalCommentNotice.notice;
@@ -3528,15 +3563,13 @@ function meaningfulDomFallbackTarget(el) {
       if (selector) selectors.add(selector);
     }
     if (draftContentContainer) selectors.add(draftContentContainer);
+    if (focusedContainer) selectors.add(focusedContainer);
     var origins = [];
     selectors.forEach(function(selector){
       var origin = commentContentOrigin(selector);
       if (origin) origins.push(Object.assign({ selector:selector }, origin));
     });
-    var serialized = JSON.stringify(origins);
-    if (serialized === lastCommentOrigins) return;
-    lastCommentOrigins = serialized;
-    window.parent.postMessage({ type:'od:comment-content-origins', origins:origins, pinSession:pinSession }, '*');
+    return origins;
   }
   var commentAnimations = new Set();
   var commentMotionFrame = null;
@@ -3577,7 +3610,7 @@ function meaningfulDomFallbackTarget(el) {
     }).map(function(comment){ return comment.id; });
   }
   function syncCommentVisibility(publishingTargets){
-    if (!commentEnabled || !watchedComments) return;
+    if (!commentEnabled || !watchedComments || deferCommentSnapshot()) return;
     var page = activeCommentPage();
     var pageId = commentPageId(page);
     var closedDisplayCommentId;
@@ -3617,12 +3650,19 @@ function meaningfulDomFallbackTarget(el) {
     });
   }
   function postTargets(){
-    if (!active()) return;
+    if (!active() || deferCommentSnapshot()) return;
     if (commentEnabled) pinLayer.position();
     postCommentContentOrigins();
     var page = activeCommentPage();
     var hidden = syncCommentVisibility(true);
-    var targets = shareReview ? [] : allTargets(page);
+    // Picking resolves the clicked element directly. Only inspection and
+    // area selection need snapshots of every candidate in the document.
+    var enumerate = !watchedTargetsOnly || inspectEnabled || mode === 'pod';
+    var targets = !shareReview && enumerate ? allTargets(page) : [];
+    if (!shareReview && !enumerate && activeCommentElementId && !activeSavedCommentId) {
+      var draft = targetFromDraft(activeCommentElementId, activeCommentSelector, page);
+      if (draft) targets.push(draft);
+    }
     if (!shareReview) for (var comment of watchedComments || []) {
       var payload = liveMarkedPayload(comment, page);
       if (payload) targets.push(Object.assign(payload, { commentId:comment.id }));
@@ -3900,6 +3940,7 @@ function meaningfulDomFallbackTarget(el) {
       return;
     }
     if (data.type === 'od:comment-watch-anchors' && ev.source === window.parent) {
+      watchedTargetsOnly = data.targetScope === 'watched';
       var previouslyWatched = watchedComments || [];
       watchedComments = Array.isArray(data.comments) ? data.comments : [];
       if (window.__odNestedCommentTargets) watchedComments = watchedComments.filter(comment => !comment.elementId?.startsWith('nested-frame:'));

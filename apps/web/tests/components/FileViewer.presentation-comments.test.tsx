@@ -339,6 +339,45 @@ describe('FileViewer presentation comments', () => {
     expect(screen.getByTestId('comment-popover-reply-bar').querySelector('img')).toHaveAttribute('src', accountAvatar);
   });
 
+  it('places the discussion using the final dialog geometry on the first frame', async () => {
+    const projectId = 'project-comment-dialog-animation';
+    installFetchMock(projectId);
+    const comment = savedComment();
+    render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          liveHtml={PAGE_HTML} previewComments={[comment]} />
+      </Wrap>,
+    );
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const card = await screen.findByTestId('comment-side-item');
+    const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow!;
+    const post = vi.spyOn(source, 'postMessage');
+    fireEvent.click(card);
+    const requestId = await waitFor(() => {
+      const focus = post.mock.calls.find(([message]) => message?.type === 'od:comment-focus')?.[0];
+      expect(focus?.requestId).toBeTypeOf('string');
+      return focus.requestId;
+    });
+    const send = (data: object) => fireEvent(window, new MessageEvent('message', { source, data }));
+    const origin = { selector: '#dialog', x: 20, y: 10, scaleX: 1, scaleY: 1 };
+    send({ type: 'od:comment-content-origins', origins: [
+      { ...origin, scaleX: 0.4, scaleY: 0.4, clip: { x: 0, y: 0, width: 10, height: 10 } },
+    ] });
+    const target = commentTarget(comment.elementId);
+    send({ ...target, type: 'od:comment-focus-result', requestId, locationKind: 'exact', origins: [origin],
+      position: { ...target.position, contentPoint: { containerSelector: '#dialog', x: 40, y: 40 } },
+    });
+    const placement = () => {
+      const panel = screen.getByTestId('comment-popover');
+      expect(panel).toBeVisible();
+      return [panel.style.left, panel.style.top];
+    };
+    const initial = placement();
+    send({ type: 'od:comment-content-origins', origins: [origin] });
+    expect(placement()).toEqual(initial);
+  });
+
   it('closes the discussion and keeps its sidebar card when the preview closes a replay', async () => {
     const projectId = 'project-replay-comment-visibility';
     installFetchMock(projectId);
@@ -450,7 +489,7 @@ describe('FileViewer presentation comments', () => {
         type: 'od:comment-focus', commentId: comment.id, position,
       }), '*');
       expect(post).toHaveBeenCalledWith(expect.objectContaining({
-        type: 'od:comment-watch-anchors', comments: [expect.objectContaining({ id: comment.id, position })],
+        type: 'od:comment-watch-anchors', targetScope: 'watched', comments: [expect.objectContaining({ id: comment.id, position })],
       }), '*');
     });
   });

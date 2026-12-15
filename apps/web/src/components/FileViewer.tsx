@@ -12653,20 +12653,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     win.postMessage({ type: 'od:inspect-mode', enabled: inspectMode }, '*');
   }, [inspectMode, srcDoc, useUrlLoadPreview, workspaceActive]);
 
-  // Mirror the bridge's `od:comment-targets` broadcast into
-  // `liveCommentTargets` whenever EITHER Inspect or Comments mode is
-  // active. The boardMode-only useEffect below still handles its
-  // own comment-specific events (hover / click target / pod), but
-  // the targets list itself is mode-agnostic — it's just "which
-  // elements on the page carry data-od-id / data-screen-label".
-  // Without this listener Inspect mode never learns the artifact's
-  // annotation count, and the empty-state hint added for #890 would
-  // misfire (always firing in Inspect mode, even on annotated
-  // artifacts) because the comment-mode listener short-circuits on
-  // `!boardMode`. Issue #890.
+  // The board listener handles its own targets, including pod selection.
+  // Inspect alone needs the annotation count for its empty-state hint.
   useEffect(() => {
-    if (!workspaceActive) return;
-    if (!inspectMode && !boardMode) {
+    if (!workspaceActive || boardMode) return;
+    if (!inspectMode) {
       setLiveCommentTargets((current) => (current.size > 0 ? new Map() : current));
       return;
     }
@@ -12812,6 +12803,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [commentArtifactSource, file.name, previewComments, previewStateKey, recoveredCommentAnchors]);
   const watchedCommentAnchors = useMemo(() => ({
     type: 'od:comment-watch-anchors',
+    targetScope: 'watched',
     draftContentContainer,
     comments: previewComments
       .filter((comment) => comment.filePath === file.name && !comment.parentId)
@@ -13000,6 +12992,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         }
         return;
       }
+      function updateContentOrigins(values: CommentContentOrigin[]) {
+        const origins = values.filter((origin) => origin && typeof origin.selector === 'string'
+          && [origin.x, origin.y, origin.scaleX, origin.scaleY].every(Number.isFinite)
+          && origin.scaleX > 0 && origin.scaleY > 0
+          && (!origin.clip || [origin.clip.x, origin.clip.y, origin.clip.width, origin.clip.height].every(Number.isFinite)));
+        setCommentContentOrigins((current) =>
+          JSON.stringify(current) === JSON.stringify(origins) ? current : origins);
+      }
       if (data.type === 'od:comment-content-origins') {
         if (ev.source !== frame?.contentWindow || !Array.isArray(data.origins)) return;
         const pinSession = data.pinSession;
@@ -13007,12 +13007,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           setCommentPinBridge((current) => current?.frame === frame && current.session === pinSession
             ? current : { frame, session: pinSession });
         }
-        const origins = data.origins.filter((origin) => origin && typeof origin.selector === 'string'
-          && [origin.x, origin.y, origin.scaleX, origin.scaleY].every(Number.isFinite)
-          && origin.scaleX > 0 && origin.scaleY > 0
-          && (!origin.clip || [origin.clip.x, origin.clip.y, origin.clip.width, origin.clip.height].every(Number.isFinite)));
-        setCommentContentOrigins((current) =>
-          JSON.stringify(current) === JSON.stringify(origins) ? current : origins);
+        updateContentOrigins(data.origins);
         return;
       }
       if ((data.type === 'od:comment-targets' || data.type === 'od:comment-visibility' || data.type === 'od:comment-focus-result')
@@ -13052,6 +13047,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           setUnlocatedCommentId(focus.comment.id);
           return;
         }
+        if (Array.isArray(data.origins)) updateContentOrigins(data.origins);
         // The focus result can arrive before the visibility update for the revealed target.
         setActiveCommentPageId(normalizePreviewCommentPageId(data.pageId));
         setHiddenCommentIds((current) => current?.has(focus.comment.id)

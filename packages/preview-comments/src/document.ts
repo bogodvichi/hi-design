@@ -1261,7 +1261,7 @@ export function buildPreviewCommentDocument(
       }
     }
     function watchCommentAnchors() {
-      sendFrame("od:comment-watch-anchors", { draftContentContainer:currentTarget?.position.contentPoint?.containerSelector, comments:comments.filter(function(comment) {
+      sendFrame("od:comment-watch-anchors", { targetScope:"watched", draftContentContainer:currentTarget?.position.contentPoint?.containerSelector, comments:comments.filter(function(comment) {
         return !comment.parentId && comment.filePath === CONFIG.filePath;
       }).map(function(comment) {
         return { id:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint,
@@ -2394,6 +2394,12 @@ export function buildPreviewCommentDocument(
     function refreshPopoverPosition() {
       if (!dragState) positionPopover();
     }
+    function updateContentOrigins(origins) {
+      contentOrigins = new Map(origins.filter(function(origin) {
+        return origin && typeof origin.selector === "string"
+          && [origin.x, origin.y, origin.scaleX, origin.scaleY].every(finite);
+      }).map(function(origin) { return [origin.selector, origin]; }));
+    }
     function handleFrameMessage(event) {
       if (event.source !== frame.contentWindow) return;
       if (CONFIG.sharePreview && (!shareAnchorBridge || event.origin !== "null")) return;
@@ -2414,10 +2420,7 @@ export function buildPreviewCommentDocument(
           pinSession = data.pinSession;
           lastPinPayload = null;
         }
-        contentOrigins = new Map(data.origins.filter(function(origin) {
-          return origin && typeof origin.selector === "string"
-            && [origin.x, origin.y, origin.scaleX, origin.scaleY].every(finite);
-        }).map(function(origin) { return [origin.selector, origin]; }));
+        updateContentOrigins(data.origins);
         renderPins();
         refreshPopoverPosition();
         return;
@@ -2484,6 +2487,7 @@ export function buildPreviewCommentDocument(
           : label && (CONFIG.labels[label] || CONFIG.labels.anchorUnavailable);
         if (anchorMessage) setStatus(anchorMessage, Boolean(data.anchorUnavailable));
         if (focused) {
+          if (Array.isArray(data.origins)) updateContentOrigins(data.origins);
           liveTargets[focused.elementId] = focused;
           verifiedCommentTargets[activeComment.id] = focused;
           // The bridge may deliver its next pin projection after the focus result.
