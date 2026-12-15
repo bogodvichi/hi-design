@@ -107,19 +107,8 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: #1A74FF;
-  text-decoration: none;
 }
 
 .linkText:hover:not(:disabled) {
   background: transparent;
-}
-
-.linkTextUnderlined {
-  display: inline;
-}
-
-.linkTextUnderlined:hover:not(:disabled) {
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }

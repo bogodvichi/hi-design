@@ -1,0 +1,20 @@
+.link-text,
+.link-text-content a:any-link {
+  color: #1A74FF;
+  text-decoration: none;
+}
+
+.link-text.link-text-underlined {
+  display: inline;
+}
+
+.link-text.link-text-underlined:hover:not(:disabled),
+.link-text-content a:any-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link-text-content a:any-link:focus-visible {
+  outline: var(--stroke-thin, 1px) solid var(--border-strong);
+  outline-offset: 2px;
+}

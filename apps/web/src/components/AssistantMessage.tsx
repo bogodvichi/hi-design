@@ -2267,7 +2267,7 @@ function ProseBlock({
   });
   if (renderable.length === 0 && !live) return null;
   return (
-    <div className="prose-block" data-stream-cursor={showStreamCursor && !live ? "true" : undefined}>
+    <div className="prose-block link-text-content" data-stream-cursor={showStreamCursor && !live ? "true" : undefined}>
       {renderable.map((seg) => {
         if (seg.kind === "reminder") {
           return <SystemReminderBlock key={seg.key} text={seg.text} variant="injection" />;
@@ -2959,7 +2959,7 @@ function ThinkingBlock({
       title={streaming ? <span className="shimmer-text">{label}</span> : label}
       className="thinking-block"
       toggleClassName="thinking-toggle"
-      detailsClassName={styles.thinkingBody}
+      detailsClassName={`${styles.thinkingBody} link-text-content`}
       renderDetails={() => renderMarkdown(text, { onLinkClick })}
     />
   );
@@ -3037,7 +3037,7 @@ function ContextCompactionRow({
       renderDetails={summary.trim() ? () => (
         <div className={styles.compactionSummary} aria-label={t("chat.compact.summary")} role="group">
           <div className={styles.compactionMeta}>{t("chat.compact.summary")}</div>
-          <div className="prose-block">{renderMarkdown(summary, { onLinkClick })}</div>
+          <div className="prose-block link-text-content">{renderMarkdown(summary, { onLinkClick })}</div>
         </div>
       ) : undefined}
     />

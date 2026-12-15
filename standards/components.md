@@ -64,7 +64,9 @@ import { Button, ConfigurationCard } from '@open-design/components';
 
 使用 `Tab` 把焦点移到文字按钮时，两种样式都显示同一套中性描边。焦点移开后，描边消失。键盘焦点本身不会触发下划线。
 
-实现见 [Button](../packages/components/src/button.tsx) 和 [文字按钮 CSS](../packages/components/src/button.module.css)。
+会话 Markdown 正文里的链接和自动识别的网址也使用带下划线文本样式。它们保留原生链接语义，通过 `link-text-content` 复用文字按钮的颜色和悬停样式。
+
+实现见 [Button](../packages/components/src/button.tsx) 和 [文字链接样式](../packages/components/src/link-text.css)。
 
 ## Toast
 
