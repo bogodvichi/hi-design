@@ -400,6 +400,8 @@ export interface PreviewCommentReference {
   /** The authored active page and URL fragment at creation. */
   view: { pageId?: string; hash: string; tabs?: string[] };
   fingerprint?: PreviewCommentFingerprint;
+  /** The view can be restored even when its controls have no distinct identity. */
+  unresolved?: { sourceRevision: string; display?: PreviewCommentArtifactAnchor['display'] };
   ancestorChain: Array<{ identity: PreviewCommentFingerprint; anchorOffset: { x: number; y: number } }>;
   viewportOffset: { x: number; y: number };
 }
@@ -588,6 +590,8 @@ export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewComme
   const viewportOffset = referenceOffset(reference?.viewportOffset);
   const view = reference?.view;
   const fingerprint = normalizeCommentFingerprint(reference?.fingerprint);
+  const unresolved = !anchorId && reference?.unresolved;
+  const display = unresolved && normalizeCommentDisplay(unresolved.display);
   const homeView = normalizeCommentDisplayView(homePoint?.view);
   return {
     ...(homePoint && [homePoint.x, homePoint.y].every(value => Number.isFinite(value) && value >= 0 && value <= 10_000_000)
@@ -611,6 +615,8 @@ export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewComme
       view: { hash: view.hash, ...(validMarkerKey(view.pageId) ? { pageId: view.pageId } : {}),
         ...(Array.isArray(view.tabs) && view.tabs.length <= 24 && view.tabs.every(validMarkerKey) ? { tabs: [...view.tabs] } : {}) },
       ...(fingerprint ? { fingerprint } : {}),
+      ...(unresolved && typeof unresolved.sourceRevision === 'string' && /^\d{1,12}:[0-9a-f]{1,8}$/.test(unresolved.sourceRevision)
+        ? { unresolved: { sourceRevision: unresolved.sourceRevision, ...(display ? { display } : {}) } } : {}),
       viewportOffset,
       ancestorChain: Array.isArray(reference?.ancestorChain) ? reference.ancestorChain.slice(0, 24).flatMap(item => {
         const identity = normalizeCommentFingerprint(item?.identity);

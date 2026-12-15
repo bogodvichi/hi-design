@@ -1,5 +1,6 @@
 // These pure functions also run inside the standalone document. Keep them closure-free.
-type Position = { homePoint?: unknown; artifactAnchor?: { display?: { steps: unknown[] } } };
+type WithDisplay = { display?: { steps: unknown[] } };
+type Position = { homePoint?: unknown; artifactAnchor?: WithDisplay; reference?: { unresolved?: WithDisplay } };
 type FocusResult = {
   locationReason?: string;
   locationKind?: string;
@@ -15,7 +16,8 @@ export function commentReplayAction(position: Position, result: FocusResult, cle
 }
 
 export function commentFocusTimeout(position: Position) {
-  return (position.homePoint ? 7200 : 4400) + 2400 * (position.artifactAnchor?.display?.steps.length ?? 0);
+  const display = position.artifactAnchor?.display ?? position.reference?.unresolved?.display;
+  return (position.homePoint ? 7200 : 4400) + 2400 * (display?.steps.length ?? 0);
 }
 
 export function commentFocusLabel(result: FocusResult) {

@@ -1216,7 +1216,7 @@ function meaningfulDomFallbackTarget(el) {
   function commentFingerprint(element){
     var text = commentTargetText(element);
     var key = fingerprintKeyAttributes.flatMap(function(attribute){
-      if (text && attribute === 'aria-label') return [];
+      if (text && attribute === 'aria-label' && !element.matches('button, [role="button"]')) return [];
       var value = element.getAttribute(attribute);
       return value && value.length <= 180 ? [{ attribute:attribute, value:value }] : [];
     })[0];
@@ -1235,6 +1235,22 @@ function meaningfulDomFallbackTarget(el) {
       if (key && node.getAttribute(key.attribute) === key.value) return node;
       return identity.text && commentTargetText(node) === identity.text ? node : null;
     } catch (_) { return null; }
+  }
+  function uniqueScopeTarget(root, identity){
+    var matches = Array.from(root.getElementsByTagName(identity.tag)).filter(function(node){
+      var same = identity.key ? node.getAttribute(identity.key.attribute) === identity.key.value
+        : identity.text && commentTargetText(node) === identity.text;
+      return same && !commentElementHidden(node);
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function distinctCommentGroup(el, target, root = document){
+    for (var parent = el.parentElement; parent && parent !== document.body && parent !== root; parent = parent.parentElement) {
+      var group = commentFingerprint(parent);
+      if (!group || !group.key && (group.text === target.text || group.text.length === 160)) continue;
+      if (uniqueScopeTarget(root, group) === parent && uniqueScopeTarget(parent, target) === el) return group;
+    }
+    return null;
   }
   function captureCommentReference(element, point, page){
     function offsets(x, y, width, height){
@@ -1387,7 +1403,7 @@ function meaningfulDomFallbackTarget(el) {
     if (parent === popup) parent = owningDisplayPopup(popup.parentElement);
     var outer = displayPopupPath(parent, visited);
     if (parent && !outer.length) return [];
-    return outer.concat(Object.assign({ kind:displayPopupKind(popup), action:'click', trigger:trigger, container:container }, displayTriggerOwner(control)));
+    return outer.concat(Object.assign({ kind:displayPopupKind(popup), action:'click', trigger:trigger, container:container }, displayTriggerOwner(control, trigger)));
   }
   function displayRowRegion(row){
     var fixed = row.closest('.el-table__fixed-right, .el-table__fixed');
@@ -1402,11 +1418,14 @@ function meaningfulDomFallbackTarget(el) {
     var mirrors = Array.from(fixed.querySelectorAll('.el-table__fixed-body-wrapper tbody > tr'));
     return primary.length === mirrors.length ? primary[mirrors.indexOf(row)] : null;
   }
-  function displayTriggerOwner(control){
+  function displayTriggerOwner(control, trigger){
     var row = control.closest('tr, [role="row"]');
     var primary = row && displayPrimaryRow(row);
     var owner = primary && commentFingerprint(primary);
-    return owner ? { owner:owner, ownerRegion:displayRowRegion(row) } : {};
+    if (owner) return { owner:owner, ownerRegion:displayRowRegion(row) };
+    if (uniqueScopeTarget(document, trigger) === control) return {};
+    var group = distinctCommentGroup(control, trigger);
+    return group ? { owner:group } : {};
   }
   function validDisplayTrigger(control){
     if (!control?.isConnected || !control.matches(displayTriggerSelector)
@@ -1470,9 +1489,9 @@ function meaningfulDomFallbackTarget(el) {
     var view = readDisplayView();
     var key = JSON.stringify(view);
     if (key !== gesture.viewKey) {
-      var path = compactDisplayTabSteps(gesture.viewPath.concat(gesture.parentPath, {
+      var path = compactDisplayTabSteps(gesture.viewPath.concat(gesture.parentPath, Object.assign({
         kind:'view', action:gesture.action, trigger:gesture.trigger, view:view,
-      }));
+      }, gesture.owner)));
       rememberDisplayPath(view, path);
       displayGesture = null;
       return;
@@ -1496,7 +1515,7 @@ function meaningfulDomFallbackTarget(el) {
     var container = displayIdentity(popup);
     if (container && (!gesture.parent || gesture.parentPath.length)) {
       var step = Object.assign({ kind:displayPopupKind(popup), action:gesture.action, trigger:gesture.trigger, container:container },
-        displayTriggerOwner(gesture.control));
+        gesture.owner);
       var opening = rememberDisplayOpening(popup, gesture.control, gesture.parentPath.concat(step), gesture.parent);
       if (opening && step.kind === 'dialog') recoverObservedDialog(popup);
     }
@@ -1529,7 +1548,7 @@ function meaningfulDomFallbackTarget(el) {
       var record = action === 'click' && displayPopupKind(popup) === 'dialog' && !popup.contains(control);
       return [popup, record ? commentTargetText(popup) : undefined];
     }));
-    displayGesture = { control:control, trigger:trigger, action:action, viewKey:viewKey, viewPath:viewPath, parent:parent,
+    displayGesture = { control:control, trigger:trigger, owner:displayTriggerOwner(control, trigger), action:action, viewKey:viewKey, viewPath:viewPath, parent:parent,
       parentPath:displayPopupPath(parent), before:before, deadline:Date.now() + 1400 };
     if (action === 'hover' || action === 'focus') window.requestAnimationFrame(rememberDisplayGesture);
   }
@@ -1572,6 +1591,59 @@ function meaningfulDomFallbackTarget(el) {
     var view = readDisplayView();
     var steps = (displayViewPaths.get(JSON.stringify(view)) || displayEntryForActiveView(view)).concat(popups);
     return steps.length && steps.length <= 16 ? { steps:steps, view:view, optionValue:displayOptionValue(el) } : null;
+  }
+  function legacyDetailSection(position){
+    var reference = position?.reference, target = reference?.fingerprint;
+    if (!position?.homePoint || position.anchorId || !reference?.view?.hash || target?.tag !== 'button' || target.key) return;
+    return reference.ancestorChain?.find(function(entry){
+      var section = entry.identity;
+      return section?.tag === 'section' && section.text && target.selector.startsWith(section.selector + ' > ');
+    })?.identity;
+  }
+  function referenceTarget(position, page){
+    var reference = position.reference;
+    if (reference?.unresolved || !commentViewMatches(reference, page)) return null;
+    var identity = reference.fingerprint;
+    var target = resolveCommentFingerprint(identity);
+    if (!position.homePoint || !['button', 'input', 'select', 'textarea'].includes(identity?.tag)) return target;
+    var section = legacyDetailSection(position);
+    var root = section ? uniqueScopeTarget(document, section) : document;
+    if (!root) return null;
+    // Older records have no marker. A positional selector can now point at
+    // another record with the same label after the list has been reordered.
+    for (var entry of reference.ancestorChain || []) {
+      var group = entry.identity;
+      if (!group.key && (!group.text || group.text === identity.text || group.text.length === 160)) continue;
+      var owner = uniqueScopeTarget(document, group);
+      if (owner && root.contains(owner)) return uniqueScopeTarget(owner, identity);
+      if (group.key) return null;
+    }
+    return target && uniqueScopeTarget(root, identity) === target ? target : null;
+  }
+  function legacyDetailDisplay(position){
+    // A client-side detail view can keep the list's fragment. Only follow a
+    // unique local detail link whose accessible name and title agree with the saved section.
+    var section = legacyDetailSection(position);
+    if (!section || !artifactSourceRevision || position.presentation) return;
+    var view = position.reference.view, id = view.hash.slice(1);
+    var roots = declaredNodes('id', id);
+    if (!id || roots.length !== 1 || !roots[0].matches('section')) return;
+    var candidates = [];
+    for (var link of roots[0].querySelectorAll('a[href][aria-label]')) {
+      var href = link.getAttribute('href');
+      if (!href.startsWith('#/' + id + '/') || /[?#]/.test(href.slice(1)) || link.target
+        || !validDisplayTrigger(link) || commentElementHidden(link)) continue;
+      var titles = Array.from(link.querySelectorAll('span, h2, h3, h4, strong')).map(commentTargetText)
+        .filter(function(title){ return title && link.getAttribute('aria-label').includes(title) && section.text.includes(title); });
+      if (titles.length === 1) candidates.push({ link:link, title:titles[0] });
+    }
+    if (candidates.length !== 1) return;
+    var entry = candidates[0], trigger = displayIdentity(entry.link);
+    if (!trigger || resolveDisplayTrigger(trigger) !== entry.link) return;
+    var steps = displayEntryForActiveView(view);
+    if (!commentViewMatches(position.reference, activeCommentPage()) && !steps.length) return;
+    var destination = Object.assign({}, view, { landmark:entry.title });
+    return { view:destination, steps:steps.concat({ kind:'view', action:'click', trigger:trigger, view:destination }) };
   }
   function legacyImagePreview(data){
     var position = data.position, reference = position?.reference;
@@ -1698,7 +1770,10 @@ function meaningfulDomFallbackTarget(el) {
   }
   function resolveDisplayTrigger(identity, scope, owner, ownerRegion, container){
     var root = scope || document;
-    if (owner) {
+    if (owner && !ownerRegion && owner.tag !== 'tr') {
+      root = uniqueScopeTarget(root, owner);
+      if (!root) return null;
+    } else if (owner) {
       var rows = Array.from(root.querySelectorAll('tr, [role="row"]')).filter(function(row){
         if (commentElementHidden(row) || ownerRegion && displayRowRegion(row) !== ownerRegion) return false;
         var primary = displayPrimaryRow(row);
@@ -1708,22 +1783,28 @@ function meaningfulDomFallbackTarget(el) {
       if (rows.length !== 1) return null;
       root = rows[0];
     }
-    var candidates = identity.key || owner || scope ? Array.from(root.querySelectorAll(displayTriggerSelector))
-      : [queryCommentElement(identity.selector)];
+    var candidates = Array.from(root.getElementsByTagName(identity.tag));
     if (owner && root.matches(displayTriggerSelector)) candidates.unshift(root);
     var key = identity.key;
     var matches = candidates.filter(function(control){
       if (control?.localName !== identity.tag || key && control.getAttribute(key.attribute) !== key.value) return false;
+      if (!key && !matchesDisplayTriggerCaption(control, identity, container)) return false;
       if (!validDisplayTrigger(control) || commentElementHidden(control)) return false;
+      var linked = container?.key && linkedDisplayPopup(control);
+      if (linked && linked.getAttribute(container.key.attribute) !== container.key.value) return false;
       if (scope) {
         // The verified popup can move under body. Match its own controls in the current DOM.
         var popup = owningDisplayPopup(control.parentElement);
         if (popup && popup !== scope && popup === linkedDisplayPopup(control)) popup = owningDisplayPopup(popup.parentElement);
         if (popup !== scope) return false;
       }
-      return Boolean(key) || matchesDisplayTriggerCaption(control, identity, container);
+      return true;
     });
-    return matches.length === 1 ? matches[0] : null;
+    if (matches.length !== 1) return null;
+    var match = matches[0];
+    if (!key && !owner && !scope && match !== queryCommentElement(identity.selector)
+      && !(container?.key && linkedDisplayPopup(match))) return null;
+    return match;
   }
   function matchingDisplayPopup(step, control, before){
     var component = displayComponent(control);
@@ -1751,13 +1832,26 @@ function meaningfulDomFallbackTarget(el) {
     var lastView = display.steps.map(function(step){ return step.kind; }).lastIndexOf('view');
     return displayViewMatches(display.view) ? display.steps.slice(lastView + 1) : display.steps;
   }
-  async function waitForDisplayView(view, signal, destination){
+  async function activateDisplayView(control, action, view, signal, destination){
     var deadline = Date.now() + commentRenderWait;
-    while (!signal.aborted && Date.now() < deadline) {
-      await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
-      if (!signal.aborted && (displayViewMatches(view) || destination && displayViewMatches(destination))) return true;
+    // Fragment navigation updates location before a router's hashchange handler
+    // can finish rendering the list. That handler would undo the next detail click.
+    var previous = location.hash, pendingHash = false;
+    function onPopState(){ pendingHash = location.hash !== previous; }
+    function onHashChange(){ pendingHash = false; }
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('hashchange', onHashChange);
+    try {
+      activateDisplayControl(control, action, true);
+      while (!signal.aborted && Date.now() < deadline) {
+        await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
+        if (!signal.aborted && !pendingHash && (displayViewMatches(view) || destination && displayViewMatches(destination))) return true;
+      }
+      return false;
+    } finally {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('hashchange', onHashChange);
     }
-    return false;
   }
   async function restoreHistoricalNoticeTab(reference, signal){
     var view = reference?.view;
@@ -1775,8 +1869,7 @@ function meaningfulDomFallbackTarget(el) {
     if (selected.length !== 1 || !displayTabPanel(selected[0])
       || JSON.stringify(active.filter(function(id){ return id !== selected[0].id; }).concat(tab.id).sort())
         !== JSON.stringify(view.tabs) || signal.aborted) return false;
-    activateDisplayControl(tab, 'click', true);
-    return waitForDisplayView(view, signal);
+    return activateDisplayView(tab, 'click', view, signal);
   }
   function calendarReplayMonth(control, popup, value){
     if (!popup?.matches('.el-date-picker.el-picker-panel') || typeof value !== 'string') return null;
@@ -1821,7 +1914,17 @@ function meaningfulDomFallbackTarget(el) {
   function popupImageMatches(image, evidence){
     var revision = evidence.imageRevision || recoveredPopupImages.get(evidence);
     if (revision) {
-      return image.complete && image.naturalWidth > 0 && popupImageRevision(image) === revision;
+      if (!image.complete || !image.naturalWidth) return false;
+      var current = popupImageRevision(image);
+      if (current === revision) return true;
+      // Canvas encoders can produce different bytes in the client and browser.
+      // Require the same document, saved dialog title and current opener's image.
+      var step = evidence.display.steps.at(-1);
+      if (!current || evidence.sourceRevision !== artifactSourceRevision || step?.kind !== 'dialog'
+        || !image.src.startsWith('data:image/') || !image.alt || image.alt !== step.container?.text) return false;
+      var control = displayOpenings.get(owningDisplayPopup(image))?.control;
+      var thumbnails = control?.querySelectorAll('img');
+      return thumbnails?.length === 1 && popupImageRevision(thumbnails[0]) === current;
     }
     // A reused image can still show the previous opener's pixels before the next request starts.
     var previous = lastFocusedImages.get(image);
@@ -1837,7 +1940,10 @@ function meaningfulDomFallbackTarget(el) {
     var value = evidence.display.optionValue;
     var container = evidence.display.steps.at(-1).container;
     var rootTarget = value === undefined && evidence.target.selector === container.selector;
-    var candidates = (rootTarget ? [scope] : Array.from(scope.querySelectorAll(value !== undefined ? displayOptionSelector : evidence.target.tag)))
+    var group = value === undefined && evidence.scope?.selector.startsWith(container.selector + ' > ')
+      ? uniqueScopeTarget(scope, evidence.scope) : scope;
+    if (!group) return null;
+    var candidates = (rootTarget ? [scope] : Array.from(group.querySelectorAll(value !== undefined ? displayOptionSelector : evidence.target.tag)))
       .filter(function(el){
         if (commentElementHidden(el) || owningDisplayPopup(el) !== scope) return false;
         if (value !== undefined) return displayOptionValue(el) === value;
@@ -1847,7 +1953,8 @@ function meaningfulDomFallbackTarget(el) {
           : commentTargetText(el) === evidence.target.text || displayCaption(el) === evidence.target.text;
       });
     if (candidates.length === 1) return candidates[0];
-    if (candidates.length < 2 || key || value !== undefined) return null;
+    if (candidates.length < 2 || key || value !== undefined
+      || !candidates.every(function(node){ return node.contains(candidates.at(-1)); })) return null;
     // The verified popup can move under body. Use the path inside it to
     // distinguish nested wrappers whose tag and text are identical.
     var prefix = container.selector + ' > ';
@@ -1973,6 +2080,9 @@ function meaningfulDomFallbackTarget(el) {
     display ||= recoverArtifactSelectDisplay(evidence);
     if (!display) return true;
     if (!evidence.display) artifactAnchors.set(id, Object.assign({}, evidence, { display:display }));
+    return restoreDisplaySteps(display, signal);
+  }
+  async function restoreDisplaySteps(display, signal){
     var scope = null, resolved = [], steps = activeDisplayChain(display), control;
     while (steps.length) {
       if (signal.aborted) return false;
@@ -1991,8 +2101,7 @@ function meaningfulDomFallbackTarget(el) {
       if (!popup) {
         if (blockingCommentModal(control, new Set(resolved))) return false;
         if (step.kind === 'view') {
-          activateDisplayControl(control, step.action, true);
-          if (!await waitForDisplayView(step.view, signal, display.view)) return false;
+          if (!await activateDisplayView(control, step.action, step.view, signal, display.view)) return false;
           // A mounted page can already remember the destination tab.
           if (displayViewMatches(display.view)) steps = activeDisplayChain(display);
           scope = null;
@@ -2161,42 +2270,43 @@ function meaningfulDomFallbackTarget(el) {
     if (pager.internalCurrentPage !== initial) await go(initial);
     return true;
   }
+  function tableTargetByCells(evidence, popup, host){
+    var saved = evidence.row, key = saved.key;
+    if (saved.columnKey || saved.tableKey || key && !['data-row-key', 'data-comment-row-key', 'data-device-id'].includes(key.property)) return null;
+    var root = host || (popup ? readArtifactDisplays(evidence.display)?.scope
+      : evidence.scope ? uniqueScopeTarget(document, evidence.scope) : document);
+    if (!root) return null;
+    var expected = JSON.stringify(saved.cells);
+    var rows = Array.from(root.querySelectorAll('tr, [role="row"]')).filter(function(row){
+      if (!row.closest('table, [role="table"], [role="grid"]')) return false;
+      if (key && row.getAttribute(key.property) !== key.value) return false;
+      return JSON.stringify(artifactRowCells(row)) === expected && !commentElementHidden(row);
+    });
+    if (rows.length !== 1) return null;
+    var cell = rows[0].children[saved.column];
+    if (!cell?.matches('td, th, [role="cell"], [role="gridcell"]') || commentElementHidden(cell)) return null;
+    if (cell.localName !== evidence.target.tag) return uniqueScopeTarget(cell, evidence.target);
+    var field = evidence.target.key;
+    return !field || cell.getAttribute(field.attribute) === field.value ? cell : null;
+  }
   function findArtifactAnchor(evidence, page){
-    if (!commentViewMatches(evidence, page)) return null;
+    if (!commentViewMatches(evidence, page) || evidence.display && !displayViewMatches(evidence.display.view)) return null;
     var popup = evidence.display?.steps.some(function(step){ return step.kind !== 'view'; });
-    if (!evidence.row && popup) return findDisplayedArtifactTarget(evidence);
     if (evidence.row) {
       var context = huiArtifactTable(evidence);
       var binding = context && huiArtifactRowBinding(evidence, context);
       if (binding) return huiArtifactTarget(context, binding, evidence.target);
-      if (evidence.row.key || evidence.row.columnKey || evidence.row.tableKey) return null;
+      if (context && evidence.row.key) return null;
+      return tableTargetByCells(evidence, popup, context?.host);
     }
-    var el = popup ? findDisplayedArtifactTarget(evidence) : resolveCommentFingerprint(evidence.target);
-    if (!el || commentElementHidden(el)) return null;
-    var owner = document;
+    if (popup) return findDisplayedArtifactTarget(evidence);
     if (evidence.scope) {
-      owner = resolveCommentFingerprint(evidence.scope);
-      if (!owner || !owner.contains(el)) return null;
+      var group = uniqueScopeTarget(document, evidence.scope);
+      return group && uniqueScopeTarget(group, evidence.target);
     }
-    if (evidence.row) {
-      var row = el.closest('tr, [role="row"]');
-      var cell = el.closest('td, th, [role="cell"], [role="gridcell"]');
-      var table = row?.closest('table, [role="table"], [role="grid"]');
-      var cells = row && artifactRowCells(row);
-      var expected = JSON.stringify(evidence.row.cells);
-      if (!table || !cell || JSON.stringify(cells) !== expected
-        || Array.from(row.children).indexOf(cell) !== evidence.row.column) return null;
-      var matches = Array.from(table.querySelectorAll('tr, [role="row"]')).filter(function(candidate){
-        return candidate.closest('table, [role="table"], [role="grid"]') === table
-          && JSON.stringify(artifactRowCells(candidate)) === expected;
-      });
-      if (matches.length !== 1) return null;
-    } else if (!evidence.target.key) {
-      var matches = Array.from(owner.getElementsByTagName(evidence.target.tag)).filter(function(candidate){
-        return !commentElementHidden(candidate) && commentTargetText(candidate) === evidence.target.text;
-      });
-      if (matches.length !== 1 || matches[0] !== el) return null;
-    }
+    var el = resolveCommentFingerprint(evidence.target);
+    if (!el || commentElementHidden(el)) return null;
+    if (!evidence.target.key && uniqueScopeTarget(document, evidence.target) !== el) return null;
     return el;
   }
   function projectArtifactAnchors(){
@@ -2245,6 +2355,13 @@ function meaningfulDomFallbackTarget(el) {
     if (scope) evidence.scope = scope;
     if (rowEvidence) evidence.row = rowEvidence;
     var table = row?.closest('.el-table');
+    if (row && !table) {
+      var attribute = ['data-row-key', 'data-comment-row-key', 'data-device-id'].find(function(name){
+        var value = row.getAttribute(name);
+        return value && value.length <= 160;
+      });
+      if (attribute) rowEvidence.key = { property:attribute, value:row.getAttribute(attribute) };
+    }
     var tableKey = table?.__vue__?.$el === table && table?.getAttribute('data-comment-table-key');
     if (tableKey && declaredMarkerKey.test(tableKey)) rowEvidence.tableKey = tableKey;
     var context = rowEvidence && huiArtifactTable(evidence);
@@ -2261,11 +2378,21 @@ function meaningfulDomFallbackTarget(el) {
       if (pager) rowEvidence.page = pager.internalCurrentPage;
     }
     var resolved = findArtifactAnchor(evidence, activeCommentPage());
+    // A detail header and its filters can expose the same control. Narrow
+    // the search to a verified group before discarding the captured view path.
+    var group;
+    if (!resolved && !row && (!owner || display)) {
+      group = distinctCommentGroup(el, target, owningDisplayPopup(el) || document);
+      if (group) {
+        scope = evidence.scope = group;
+        resolved = findArtifactAnchor(evidence, activeCommentPage());
+      }
+    }
     if (resolved !== el && !(rowEvidence?.key && resolved === cell) && !(display && resolved?.contains(el))) return null;
     function identity(fingerprint){
       return fingerprint?.key ? [fingerprint.tag, fingerprint.key] : fingerprint || null;
     }
-    var key = [view, identity(target), identity(scope), rowEvidence];
+    var key = [display?.view || view, identity(target), identity(scope), rowEvidence];
     if (rowEvidence?.key) {
       key = [view, identity(scope), rowEvidence.key, rowEvidence.columnKey || rowEvidence.column];
       if (rowEvidence.tableKey) key.push(rowEvidence.tableKey);
@@ -2274,6 +2401,7 @@ function meaningfulDomFallbackTarget(el) {
     if (display?.steps.some(function(step){ return step.kind !== 'view'; })) {
       key = [display.view, display.steps.map(function(step){ return [step.kind, identity(step.trigger), identity(step.owner)]; }),
         rowEvidence ? key : display.optionValue ?? identity(target)];
+      if (group) key.push(identity(group));
     }
     var id = semanticAnchorIdForProjection({ fieldKey:JSON.stringify(key) }).replace(/^anc_/, 'auto_');
     if (declaredNodes('data-comment-anchor', id).some(function(other){ return other !== el; })) return null;
@@ -2281,7 +2409,12 @@ function meaningfulDomFallbackTarget(el) {
   }
   function captureArtifactAnchor(el, reference){
     var anchor = verifiedArtifactAnchor(el, reference);
-    if (!anchor) return null;
+    if (!anchor) {
+      if (artifactSourceRevision && reference.fingerprint && !uniqueScopeTarget(document, reference.fingerprint)) {
+        reference.unresolved = { sourceRevision:artifactSourceRevision, display:capturedArtifactDisplay(el) || undefined };
+      }
+      return null;
+    }
     el.setAttribute('data-comment-anchor', anchor.id);
     draftArtifactAnchor = anchor;
     return draftArtifactAnchor;
@@ -2321,6 +2454,7 @@ function meaningfulDomFallbackTarget(el) {
   function referenceCommentTarget(data, page){
     var reference = data.position?.reference;
     if (!commentViewMatches(reference, page)) return null;
+    if (reference.unresolved?.display && !readArtifactDisplays(reference.unresolved.display)) return null;
     var presentation = data.position?.presentation;
     var route = registeredCommentEntry(presentation);
     var validView = !route || !Array.isArray(presentation.dependencies) || presentation.dependencies.every(function(step){
@@ -2608,6 +2742,16 @@ function meaningfulDomFallbackTarget(el) {
       post(pin);
       return;
     }
+    var unresolved = !anchorId && position.reference?.unresolved;
+    if (unresolved && !position.presentation) {
+      var ready = unresolved.sourceRevision === artifactSourceRevision && (!unresolved.display
+        || await restoreDisplaySteps(unresolved.display, signal));
+      if (signal.aborted || request !== commentFocusRequest) return;
+      var area = ready && referenceCommentTarget(data, activeCommentPage());
+      if (area) activeReferenceComment = { data:data, id:data.commentId || data.id };
+      post(area || null, 'markerConflict', area ? 'reference' : undefined);
+      return;
+    }
     var preview = legacyImagePreview(data);
     if (preview && !signal.aborted && !blockingCommentModal(preview.control, new Set())) {
       var popup = await beginArtifactOpening(preview.step, preview.control, null, signal, preview.revision);
@@ -2644,7 +2788,7 @@ function meaningfulDomFallbackTarget(el) {
         var target = commentPageId(page) === pageId && findDraftTarget(data.elementId, data.selector, page);
         return { el:target && page.contains(target) ? target : null };
       }
-      return { el:commentViewMatches(position.reference, page) ? resolveCommentFingerprint(position.reference.fingerprint) : null };
+      return { el:referenceTarget(position, page) };
     }
     async function echoNotice(allowMissingContainer){
       var page = activeCommentPage();
@@ -2756,6 +2900,14 @@ function meaningfulDomFallbackTarget(el) {
       if (signal.aborted || request !== commentFocusRequest) return;
       if (!found.el) { post(null, found.reason || 'notVisible'); return; }
     }
+    if (!found.el && !anchorId) {
+      var detail = legacyDetailDisplay(position);
+      if (detail && await restoreDisplaySteps(detail, signal)) {
+        if (signal.aborted || request !== commentFocusRequest) return;
+        found = findTarget();
+        if (found.el) rememberDisplayPath(readDisplayView(), detail.steps);
+      }
+    }
     if (data.homeOnly && !found.el) { post(null, found.reason || 'notVisible'); return; }
     var requestedPresentation = false;
     if (found.reason && (!position.presentation || commentViewMatches(position.reference, activeCommentPage()))) {
@@ -2857,7 +3009,8 @@ function meaningfulDomFallbackTarget(el) {
     var controller = new AbortController();
     declaredFocus = controller;
     rememberSavedArtifactAnchor(data.position?.anchorId, data.position?.artifactAnchor, true);
-    var displaySteps = artifactAnchors.get(data.position?.anchorId)?.display?.steps.length || 0;
+    var displaySteps = artifactAnchors.get(data.position?.anchorId)?.display?.steps.length
+      || data.position?.reference?.unresolved?.display?.steps.length || 0;
     var timeout = window.setTimeout(function(){ controller.abort(); }, data.position?.homePoint
       ? 5400 + 2400 * displaySteps : 2600 + 1800 * displaySteps);
     try {
@@ -2885,6 +3038,8 @@ function meaningfulDomFallbackTarget(el) {
     var notice = clickPoint && commentEnabled && !inspectEnabled && el.closest(transientNotice);
     if (notice) el = notice;
     if (clickPoint && commentEnabled && !inspectEnabled && !notice) {
+      // A framework can reuse the marked node before the mutation observer's next frame.
+      if (artifactAnchors.size && el.closest('[data-comment-anchor]')) projectArtifactAnchors();
       var marked = pickedCommentMarker(clickedEl, '[data-comment-anchor], [data-comment-project-anchor]');
       if (marked && declaredNodes('data-comment-anchor', marked.getAttribute('data-comment-anchor')).length === 1) el = marked;
     }
@@ -3145,7 +3300,7 @@ function meaningfulDomFallbackTarget(el) {
     var historical = historicalNoticeTarget(comment, page);
     if (historical) return historical;
     var marker = comment.position.anchorId ? declaredCommentTarget(comment.position) : {
-      el:commentViewMatches(comment.position.reference, page) && resolveCommentFingerprint(comment.position.reference.fingerprint)
+      el:referenceTarget(comment.position, page)
     };
     var point = marker.el && declaredViewportPoint(marker.el, markerPreferredPoint(marker.el, comment.position));
     var payload = point && targetFrom(marker.el, true, null, null, page);
