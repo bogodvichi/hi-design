@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
+import type { PreviewCommentPosition } from '@open-design/contracts';
+import { JSDOM } from 'jsdom';
 import { buildApplicationBridgeSrcdoc } from '../../src/runtime/srcdoc';
 
 afterEach(() => {
@@ -81,4 +83,76 @@ it('restores a comment to a dynamically mounted application view after starting 
   expect(messages('od:comment-targets').at(-1)).toMatchObject({
     pageId: 'detail-b', hiddenCommentIds: ['comment-a'],
   });
+});
+
+it('captures an application comment and restores it across a new preview lease and Tab', async () => {
+  const source = '<!doctype html><html><body><div id="app"></div></body></html>';
+  const messages: Array<{ type: string; [key: string]: unknown }> = [];
+  const apps: JSDOM[] = [];
+
+  function mount(savedSource: string, lease: string, cameraActive: boolean) {
+    const dom = new JSDOM(source, {
+      url: `http://preview.localhost/_od/${lease}/index.html?odApplicationGeneration=${lease}`,
+      pretendToBeVisual: true,
+    });
+    apps.push(dom);
+    const app = dom.window;
+    const doc = app.document;
+    vi.spyOn(app, 'postMessage').mockImplementation(data => { messages.push(data); });
+    doc.querySelector('body')!.innerHTML = `
+      <div role="tablist">
+        <button id="pile" role="tab" aria-selected="${!cameraActive}" aria-controls="piles">Piles</button>
+        <button id="camera" role="tab" aria-selected="${cameraActive}" aria-controls="cameras">Cameras</button>
+      </div>
+      <section id="piles" role="tabpanel" aria-labelledby="pile" ${cameraActive ? 'hidden' : ''}>Pile list</section>
+      <section id="cameras" role="tabpanel" aria-labelledby="camera" ${cameraActive ? '' : 'hidden'}>
+        <p id="device">CAM-RD-02</p>
+      </section>`;
+    const target = doc.querySelector<HTMLElement>('#device')!;
+    const rect = new DOMRect(20, 20, 120, 30);
+    for (const el of doc.body.querySelectorAll<HTMLElement>('*')) {
+      el.getBoundingClientRect = () => rect;
+      el.getClientRects = () => Object.assign([rect], { item: () => rect });
+    }
+    doc.querySelector('#camera')!.addEventListener('click', () => {
+      doc.querySelector('#pile')!.setAttribute('aria-selected', 'false');
+      doc.querySelector('#camera')!.setAttribute('aria-selected', 'true');
+      doc.querySelector('#piles')!.setAttribute('hidden', '');
+      doc.querySelector('#cameras')!.removeAttribute('hidden');
+    });
+    const bridge = buildApplicationBridgeSrcdoc(savedSource, { commentArtifactSource: savedSource });
+    const parsed = new DOMParser().parseFromString(bridge, 'text/html');
+    new Function('parent', parsed.querySelector('script')!.textContent!)({
+      document: { querySelector: () => ({ contentWindow: app }) },
+    });
+    const fromHost = (data: object) => app.dispatchEvent(new app.MessageEvent('message', {
+      data, source: app as unknown as Window,
+    }));
+    fromHost({ type: 'od:comment-mode', enabled: true });
+    return { target, doc, fromHost };
+  }
+
+  try {
+    const first = mount(source, 'first-scope', true);
+    first.target.dispatchEvent(new first.doc.defaultView!.MouseEvent('click', {
+      bubbles: true, altKey: true, clientX: 30, clientY: 30,
+    }));
+    const draft = messages.find(message => message.type === 'od:comment-target')!;
+    const position = draft.position as PreviewCommentPosition;
+    expect(position).toMatchObject({
+      anchorId: expect.stringMatching(/^auto_/),
+      artifactAnchor: { display: { steps: [expect.objectContaining({ kind: 'view' })] } },
+    });
+    expect(first.target.getAttribute('data-comment-anchor')).toBe(position.anchorId);
+
+    const second = mount(source, 'second-scope', false);
+    second.fromHost({ ...draft, type: 'od:comment-focus', requestId: 'saved-application-comment' });
+    await vi.waitFor(() => expect(messages.find(message => message.type === 'od:comment-focus-result')).toMatchObject({
+      outcome: 'located', text: 'CAM-RD-02',
+    }));
+    expect(second.doc.querySelector('#camera')!.getAttribute('aria-selected')).toBe('true');
+    expect(second.target.getAttribute('data-comment-anchor')).toBe(position.anchorId);
+  } finally {
+    apps.forEach(dom => dom.window.close());
+  }
 });

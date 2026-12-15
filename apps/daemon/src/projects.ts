@@ -1265,7 +1265,7 @@ export async function writeProjectFile(
   projectId,
   name,
   body,
-  { overwrite = true, artifactManifest = null } = {},
+  { overwrite = true, artifactManifest = null, preserveArtifactSource = false } = {},
   metadata?,
 ) {
   assertDependencyWritable(name, metadata?.runtimeDependencies);
@@ -1274,7 +1274,7 @@ export async function writeProjectFile(
   const safeName = sanitizePath(name);
   const target = await resolveSafeReal(dir, safeName);
   await assertResolvedDependencyWritable(dir, target, metadata);
-  body = normalizeArtifactRuntimeImports(safeName, body);
+  if (!preserveArtifactSource) body = normalizeArtifactRuntimeImports(safeName, body);
   if (!overwrite) {
     try {
       await stat(target);
@@ -1340,7 +1340,19 @@ export async function writeProjectFile(
       }
     }
   }
-  await writeFile(target, body);
+  if (preserveArtifactSource) {
+    const mode = (await stat(target)).mode & 0o777;
+    const stagingDir = await mkdtemp(path.join(path.dirname(target), '.od-comment-write-'));
+    try {
+      const staged = path.join(stagingDir, 'artifact');
+      await writeFile(staged, body, { mode });
+      await rename(staged, target);
+    } finally {
+      await rm(stagingDir, { recursive: true, force: true });
+    }
+  } else {
+    await writeFile(target, body);
+  }
   await projectFileWriteTestHooks.afterCommit?.({ safeName, target, body });
   if (validatedManifest) {
     const manifestFileName = artifactManifestNameFor(safeName);

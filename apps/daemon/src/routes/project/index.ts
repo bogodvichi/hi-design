@@ -9123,7 +9123,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         }
         const application = legacyTransport ? null : ctx.applicationPreviews.prepare(
           project.id, scope, built?.root ?? '.', built?.entry ?? meta.name,
-          previewHtmlNeedsDocumentUrl(originalHtml) || built?.requiresDocumentUrl === true,
+          previewHtmlNeedsDocumentUrl(originalHtml, { vueCommentSrcdoc: !built }) || built?.requiresDocumentUrl === true,
         );
         if (application) {
           Object.assign(body, { application });

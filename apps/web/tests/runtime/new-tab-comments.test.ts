@@ -395,7 +395,7 @@ describe('new-tab comment protocol', () => {
       requestId: 'save-1',
       target: makeTarget({
         filePath: OTHER_FILE_PATH,
-        position: { ...makeTarget().position, contentPoint: { x: 120, y: 240 } },
+        position: { ...makeTarget().position, anchorId: 'device:field', containerId: 'details:device', containerPath: ['workspace', 'details:device'], contentPoint: { x: 120, y: 240 } },
       }),
       note: 'Please tighten this',
     }));
@@ -404,7 +404,7 @@ describe('new-tab comment protocol', () => {
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
         filePath: FILE_PATH,
-        position: expect.objectContaining({ contentPoint: { x: 120, y: 240 } }),
+        position: expect.objectContaining({ anchorId: 'device:field', containerId: 'details:device', containerPath: ['workspace', 'details:device'], contentPoint: { x: 120, y: 240 } }),
       }),
       'Please tighten this',
     );
@@ -606,6 +606,41 @@ describe('new-tab comment protocol', () => {
 });
 
 describe('new-tab comments wrapper', () => {
+  it('opens each comment on a shared anchor with only its own replies', () => {
+    const token = 'shared-anchor';
+    const channelName = `${NEW_TAB_COMMENT_CHANNEL_PREFIX}${token}`;
+    const channel = new FakeBroadcastChannel(channelName);
+    const html = buildNewTabCommentsPreviewDocumentV2('<main>Artifact</main>', 'Review', {
+      token, channelName, filePath: FILE_PATH, labels: LABELS,
+    });
+    const { window } = new JSDOM(html, { url: ORIGIN, runScripts: 'outside-only', pretendToBeVisual: true });
+    try {
+      Object.defineProperty(window, 'BroadcastChannel', { value: class {
+        constructor() { return channel; }
+      } });
+      const { document } = window;
+      window.eval(document.querySelector('script[data-od-new-tab-comments]')!.textContent!);
+      const position = { ...makeTarget().position, anchorId: 'shared-target' };
+      channel.emit({
+        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
+        comments: [makeComment('first', { position }), makeComment('second', { position }),
+          makeComment('reply-to-first', { parentId: 'first' })],
+      });
+      document.querySelector<HTMLButtonElement>('#comments-toggle')!.click();
+      const popover = document.querySelector('#comment-popover')!;
+      document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="first"]')!.click();
+      expect(popover.textContent).toContain('Note first');
+      expect(popover.textContent).toContain('Note reply-to-first');
+      expect(popover.textContent).not.toContain('Note second');
+      document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="second"]')!.click();
+      expect(popover.textContent).toContain('Note second');
+      expect(popover.textContent).not.toContain('Note first');
+      expect(popover.textContent).not.toContain('Note reply-to-first');
+    } finally {
+      window.close();
+    }
+  });
+
   it('confirms main-comment deletion and deletes replies immediately', () => {
     const token = 'delete-test';
     const channelName = `${NEW_TAB_COMMENT_CHANNEL_PREFIX}${token}`;
@@ -648,7 +683,8 @@ describe('new-tab comments wrapper', () => {
       expect(dialog.open).toBe(false);
       expect(requests()).toHaveLength(0);
 
-      document.querySelector<HTMLButtonElement>('.comment-saved-pin')!.click();
+      expect(document.querySelector('.comment-saved-pin')).toBeNull();
+      document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="thread"]')!.click();
       document.querySelector<HTMLButtonElement>('#comment-popover button[aria-label="Delete reply"]')!.click();
       expect(document.querySelector('dialog[open]')).toBeNull();
       expect(requests()).toEqual([expect.objectContaining({ commentId: 'reply' })]);
@@ -741,78 +777,13 @@ describe('new-tab comments wrapper', () => {
       [...document.querySelectorAll<HTMLButtonElement>('#sort-menu [role="menuitemcheckbox"]')]
         .find((option) => option.textContent === LABELS.filterResolved)?.click();
       expect(sortToggle.getAttribute('aria-expanded')).toBe('false');
-      const pin = document.querySelector<HTMLButtonElement>('.comment-saved-pin')!;
-      const avatar = pin.querySelector('img')!;
-      expect(pin.style.left).toBe('180px');
-      expect(pin.style.top).toBe('96px');
-      expect(pin.title).toBe('#7 · Comment: Mei');
-      expect(avatar.src).toBe('https://open-design.test/avatars/mei.png');
-      avatar.dispatchEvent(new window.Event('load'));
-      expect(avatar.hidden).toBe(false);
-      avatar.dispatchEvent(new window.Event('error'));
-      expect(avatar.hidden).toBe(true);
-      expect(pin.textContent).toBe('M');
-
-      const card = document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="thread"]')!;
-      card.dispatchEvent(new window.Event('pointerenter'));
-      expect(pin.hasAttribute('data-comment-hovered')).toBe(true);
-      card.dispatchEvent(new window.Event('pointerleave'));
-      expect(pin.hasAttribute('data-comment-hovered')).toBe(false);
-      pin.dispatchEvent(new window.Event('pointerenter'));
-      expect(card.hasAttribute('data-comment-hovered')).toBe(true);
-      pin.dispatchEvent(new window.Event('pointerleave'));
-      expect(card.hasAttribute('data-comment-hovered')).toBe(false);
-
       const popover = document.querySelector<HTMLElement>('#comment-popover')!;
-      expect(popover.hidden).toBe(true);
-      pin.focus();
-      pin.click();
+      const card = document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="thread"]')!;
+      expect(document.querySelector('.comment-saved-pin')).toBeNull();
+      card.click();
       expect(popover.hidden).toBe(false);
-      const activePin = document.querySelector<HTMLButtonElement>('.comment-saved-pin')!;
-      expect(activePin.getAttribute('aria-expanded')).toBe('true');
-      expect(document.activeElement).toBe(activePin);
       expect(document.querySelector('[data-comment-card][aria-current="true"]')?.getAttribute('data-comment-id')).toBe('thread');
-      activePin.click();
-      expect(popover.hidden).toBe(true);
-      expect(panel.hidden).toBe(false);
-      const closedPin = document.querySelector<HTMLButtonElement>('.comment-saved-pin')!;
-      expect(closedPin.getAttribute('aria-expanded')).toBe('false');
-      expect(document.activeElement).toBe(closedPin);
-
-      const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
-      window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Alt', altKey: true }));
-      window.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Alt' }));
-      expect(postMessage).toHaveBeenCalledWith({ type: 'od:comment-modifiers', altKey: true }, '*');
-      expect(postMessage).toHaveBeenCalledWith({ type: 'od:comment-modifiers', altKey: false }, '*');
-      document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="thread"]')!.click();
-      expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
-        type: 'od:comment-focus',
-        anchorOffset: { x: 110, y: 30 },
-      }), '*');
-      expect(popover.hidden).toBe(true);
-      const focus = postMessage.mock.calls.find(([message]) => message?.type === 'od:comment-focus')?.[0];
-      window.dispatchEvent(new window.MessageEvent('message', {
-        source: frame.contentWindow,
-        data: { ...makeTarget(), type: 'od:comment-focus-result', requestId: focus.requestId },
-      }));
-      window.dispatchEvent(new window.MessageEvent('message', {
-        source: frame.contentWindow,
-        data: { type: 'od:comment-content-origins', origins: [{ selector: '', x: -10, y: -30, scaleX: 1, scaleY: 1 }] },
-      }));
-      const focusedPin = document.querySelector<HTMLButtonElement>('.comment-saved-pin')!;
-      expect(focusedPin.style.left).toBe('170px');
-      expect(focusedPin.style.top).toBe('66px');
-      popover.click();
-      expect(popover.hidden).toBe(false);
       document.querySelector<HTMLElement>('#stage')!.click();
-      expect(popover.hidden).toBe(true);
-      expect(panel.hidden).toBe(false);
-
-      document.querySelector<HTMLButtonElement>('.comment-saved-pin')!.click();
-      window.dispatchEvent(new window.MessageEvent('message', {
-        source: frame.contentWindow,
-        data: { type: 'od:comment-target', ...makeTarget(), freePin: true },
-      }));
       expect(popover.hidden).toBe(true);
       expect(panel.hidden).toBe(false);
 
@@ -839,87 +810,6 @@ describe('new-tab comments wrapper', () => {
       button.click();
       expect(document.querySelector<HTMLTextAreaElement>('#new-comment-input')?.value).toBe('Continue this draft');
 
-      const pagePoint = { x: 0.4, y: 0.5 };
-      const loopbackAvatar = ORIGIN + '/api/hdw/api/community/avatar/' + 'a'.repeat(64);
-      const detail = {
-        ...makeComment('detail-pin', {
-          elementId: 'pin-detail',
-          authorAvatarUrl: loopbackAvatar,
-          position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint },
-        }),
-        pinAvatarDataUrl: '',
-      };
-      channel.emit({
-        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
-        capabilities: { canCreate: true }, comments: [detail],
-      });
-      const fromFrame = (data: Record<string, unknown>) => window.dispatchEvent(
-        new window.MessageEvent('message', { source: frame.contentWindow, data }),
-      );
-      fromFrame({ type: 'od:comment-targets', pageId: 'home', hiddenCommentIds: [detail.id], targets: [] });
-      expect(document.querySelector('.comment-saved-pin')).toBeNull();
-      document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="detail-pin"]')!.click();
-      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
-        type: 'od:comment-focus', elementId: 'pin-detail', pageId: 'detail', pagePoint,
-      }), '*');
-      fromFrame({ type: 'od:comment-targets', pageId: 'detail', hiddenCommentIds: [], targets: [detail] });
-      expect(document.querySelector('.comment-saved-pin')?.getAttribute('data-comment-id')).toBe('detail-pin');
-
-      const origins = [{ selector: '', x: 0, y: 0, scaleX: 1, scaleY: 1 }];
-      fromFrame({ type: 'od:comment-content-origins', pinSession: 'preview-session', origins });
-      expect(document.querySelector('.comment-saved-pin')).toBeNull();
-      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
-        type: 'od:comment-pin-layer', pinSession: 'preview-session',
-        markers: [expect.objectContaining({ id: detail.id, pagePoint, avatar: '' })],
-      }), '*');
-      channel.emit({
-        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
-        capabilities: { canCreate: true }, comments: [{ ...detail, pinAvatarDataUrl: PIN_AVATAR }],
-      });
-      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
-        type: 'od:comment-pin-layer', pinSession: 'preview-session',
-        markers: [expect.objectContaining({ id: detail.id, avatar: PIN_AVATAR })],
-      }), '*');
-      expect(JSON.stringify(postMessage.mock.calls)).not.toContain(loopbackAvatar);
-      postMessage.mockClear();
-      fromFrame({ type: 'od:comment-content-origins', pinSession: 'preview-session', origins: [{ ...origins[0], y: -30 }] });
-      expect(postMessage).not.toHaveBeenCalled();
-      fromFrame({ type: 'od:comment-pin-action', pinSession: 'preview-session', id: detail.id, action: 'enter' });
-      expect(document.querySelector('[data-comment-card][data-comment-id="detail-pin"]')?.hasAttribute('data-comment-hovered')).toBe(true);
-
-      const dialog = makeComment('dialog-pin', {
-        position: { ...makeTarget().position, interactionSteps: [{ kind: 'dialog', selector: '#dialog' }] },
-      });
-      channel.emit({
-        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
-        capabilities: { canCreate: true }, comments: [detail, dialog],
-      });
-      expect(document.querySelector('.comment-saved-pin')?.getAttribute('data-comment-id')).toBe('dialog-pin');
-
-      const moved = makeComment('moved-pin', {
-        elementId: 'dom:main > section',
-        selector: 'main > section',
-        label: 'section.hero',
-        htmlHint: '<section data-id="prism">',
-        position: { ...makeTarget().position, mx: 150, my: 20 },
-      });
-      channel.emit({
-        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
-        capabilities: { canCreate: true }, comments: [moved],
-      });
-      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
-        type: 'od:comment-pin-layer', markers: [],
-      }), '*');
-      fromFrame({ type: 'od:comment-targets', hiddenCommentIds: [], targets: [{
-        ...makeTarget(), commentId: moved.id, elementId: 'dom:main > div > section',
-        selector: 'main > div > section',
-      }] });
-      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
-        type: 'od:comment-pin-layer',
-        markers: [expect.objectContaining({
-          id: moved.id, selector: 'main > div > section', elementPoint: { x: 0.75, y: 0.25 },
-        })],
-      }), '*');
     } finally {
       window.close();
     }
@@ -1037,14 +927,14 @@ describe('new-tab comments wrapper', () => {
 
     const popoverRenderer = wrapper.slice(
       wrapper.indexOf('function renderPopover()'),
-      wrapper.indexOf('function savedCommentHoverPoint('),
+      wrapper.indexOf('function visibleShareMarkerPoint('),
     );
     expect(popoverRenderer).toContain('positionPopover();');
     expect(popoverRenderer).not.toContain('requestAnimationFrame(positionPopover)');
 
     const listRenderer = wrapper.slice(
       wrapper.indexOf('function renderList()'),
-      wrapper.indexOf('function savedCommentHoverPoint('),
+      wrapper.indexOf('function visibleShareMarkerPoint('),
     );
     expect(listRenderer).toContain('var visible = visibleComments();');
 
@@ -1052,7 +942,7 @@ describe('new-tab comments wrapper', () => {
       wrapper.indexOf('function renderPins()'),
       wrapper.indexOf('function renderLabels()'),
     );
-    expect(pinRenderer).toContain('var visible = visibleComments();');
+    expect(pinRenderer).toContain('var visible = visiblePinComments();');
     expect(pinRenderer).not.toContain('pinSeq');
     expect(pinRenderer).not.toContain('markerNumber');
   });

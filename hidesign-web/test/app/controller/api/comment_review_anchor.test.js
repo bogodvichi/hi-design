@@ -23,20 +23,18 @@ describe('share review comment anchors', () => {
     return controller;
   }
 
-  it('preserves the captured scroller, layout reference and interaction for a linked element', async () => {
+  it('preserves the semantic marker, display entry and ancestor reference when saving', async () => {
     const position = {
       x: 32, y: -40, width: 720, height: 600, mx: 300, my: 210,
+      anchorId: 'record-0123-name',
+      containerId: 'record-0123',
+      containerPath: ['library', 'record-0123'],
+      semantics: { rowKey: '0123', fieldKey: 'name' },
+      presentation: { entry: 'records', pageKey: 'library', dependencies: [{ key: 'pageIndex', value: 2 }] },
+      reference: { view: { hash: '#/library', tabs: ['records'] }, ancestorChain: [], viewportOffset: { x: 0.3, y: 0.5 } },
       contentPoint: {
         x: 300, y: 470, containerSelector: '#content', documentPoint: { x: 332, y: 170 },
         viewportWidth: 1000, viewportHeight: 600, flowAnchor: { selector: '#banner', y: 150, height: 280 },
-      },
-      interactionSteps: [
-        { kind: 'view', selector: '#library', contentKey: 'abc', routeHash: '#/library' },
-        { kind: 'tab', selector: '#details', trigger: '#details-tab' },
-      ],
-      collectionAnchor: {
-        selector: '#items', scopeKey: '0123456789abcdef', itemKey: '0123456789fedcba',
-        itemPath: ' > td:nth-of-type(2)', pager: { selector: '#pager', page: 2 },
       },
       noticePresentation: { markup: '<div class="message">Saved</div>', top: 30 },
     };

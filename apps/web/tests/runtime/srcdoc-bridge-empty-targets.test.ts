@@ -2,11 +2,8 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
-import {
-  mergeObservedCommentRecovery, mergeSavedCommentRecovery, normalizePreviewCommentInteractionSteps,
-  type PreviewCommentPosition,
-} from '@open-design/contracts';
-import { annotatePreviewCommentElements, COMMENT_ELEMENT_ANNOTATOR, PREVIEW_COMMENT_RECORDER } from '@open-design/preview-comments/selection';
+import { PREVIEW_COMMENT_EVIDENCE_ATTRIBUTE, previewCommentSourceRevision, type PreviewCommentArtifactAnchor, type PreviewCommentPosition } from '@open-design/contracts';
+import { annotatePreviewCommentElements, COMMENT_ELEMENT_ANNOTATOR, semanticAnchorId } from '@open-design/preview-comments/selection';
 import { buildSrcdoc } from '../../src/runtime/srcdoc';
 
 // Behavioral coverage for nexu-io/open-design#890. The Examples / Tweaks
@@ -68,6 +65,10 @@ function extractSelectionBridgeStyle(srcdoc: string): string {
   return match?.[0] ?? '';
 }
 
+function appendPreviewCommentEvidence(source: string, anchors: Record<string, PreviewCommentArtifactAnchor>): string {
+  return `${source}\n<script type="application/json" ${PREVIEW_COMMENT_EVIDENCE_ATTRIBUTE}>${JSON.stringify({ version: 1, anchors })}</script>\n`;
+}
+
 function markVisible(win: { document: Document }, selector: string): void {
   const el = win.document.querySelector(selector);
   if (!el) throw new Error(`selector not found: ${selector}`);
@@ -125,29 +126,14 @@ function setupBridgeDom(
   bodyHtml: string,
   mode: 'inspect' | 'comment',
   visibleSelectors: string[] = [],
+  artifactSource?: string,
 ) {
-  const srcdoc = buildSrcdoc(`<!doctype html><html><body>${bodyHtml}</body></html>`, {
+  const srcdoc = buildSrcdoc('<!doctype html><html><body>' + bodyHtml + '</body></html>', {
     inspectBridge: mode === 'inspect',
     commentBridge: mode === 'comment',
+    commentArtifactSource: artifactSource,
   });
-  // JSDOM cannot produce trusted clicks. Expose the real capture handlers so
-  // fixtures can send the trusted event shape before applying their DOM change.
-  const script = extractBridgeScript(srcdoc).replace('  var commentAltHint =', `  window.observeFixtureClick = function(target, onDocumentCapture){
-    var event = { type:'click', target:target, button:0, isTrusted:true };
-    if (onDocumentCapture) {
-      observeNavigationClick(event);
-      onDocumentCapture();
-    }
-    commentCollections.observeClick(event);
-    interactionRecorder?.observe(event);
-  };
-  window.observeFixtureFocus = function(target){
-    interactionRecorder.observe({ type:'focus', target:target, isTrusted:true });
-  };
-  window.observeFixtureInput = function(target, input){
-    interactionRecorder.observe({ ...input, target:target, isTrusted:true });
-  };
-  var commentAltHint =`);
+  const script = extractBridgeScript(srcdoc);
   const bridgeStyle = extractSelectionBridgeStyle(srcdoc);
 
   // Build a fresh JSDOM that mirrors the iframe runtime: `window.parent`
@@ -175,2804 +161,1226 @@ function setupBridgeDom(
   // `window` refer to our DOM. We don't use `runScripts: 'dangerously'`
   // — the IIFE is our trusted source, evaluated by `Function` in the
   // jsdom realm.
+  const listeners = vi.spyOn(win.document, 'addEventListener');
   const evaluate = new win.Function(script);
   evaluate.call(win);
+  const clickCaptures = listeners.mock.calls.filter(([type, , capture]) => type === 'click' && capture === true);
+  listeners.mockRestore();
 
-  const observeClick = (win as unknown as {
-    observeFixtureClick(target: Element, onDocumentCapture?: () => void): void;
-  }).observeFixtureClick;
-  const observeFocus = (win as unknown as { observeFixtureFocus(target: Element): void }).observeFixtureFocus;
-  const observeInput = (win as unknown as { observeFixtureInput(target: Element, input: object): void }).observeFixtureInput;
-  return { dom, win, parentPostMessage, observeClick, observeFocus, observeInput };
+  function clickAsUser(target: HTMLElement) {
+    // jsdom cannot dispatch trusted input. Run document capture before the authored handler.
+    const event = { type: 'click', target, button: 0, isTrusted: true } as unknown as Event;
+    for (const [, listener] of clickCaptures) {
+      if (typeof listener === 'function') listener.call(win.document, event);
+    }
+    target.click();
+  }
+
+  return { dom, win, parentPostMessage, clickAsUser };
 }
 
 describe('selection bridge — empty annotation surface (#890)', () => {
-  it.each(['#details', '#-details', ''])('recovers a table comment through an observed view switch (%s)', async hash => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<nav><a id="details" href="#details">Details</a><a id="jump" href="#section">Jump</a></nav>'
-      + '<main id="view"><h1>Overview</h1><table id="records"><tbody>'
-      + '<tr data-row-key="docs"><td data-od-id="target">Document center</td></tr></tbody></table></main>',
-      'comment', ['#details', '#jump', '#view', 'h1', '#records', 'tr', 'td'],
-    );
+  it('opens a HUI page and locates the marked column of the correct device', async () => {
+    const html = '<div class="el-table"><div class="el-table__body-wrapper"><table><tbody>'
+      + '<tr><td class="code">CP-001</td><td class="type">Fast charge</td></tr>'
+      + '</tbody></table></div></div><div class="el-pagination"><ul class="el-pager">'
+      + '<li class="number active">1</li><li class="number">2</li></ul></div>';
+    const anchorId = 'auto_0123456789abcdef';
+    const evidence = {
+      sourceRevision: previewCommentSourceRevision(html),
+      target: { selector: 'body > div > div > table > tbody > tr > td:nth-of-type(2)', tag: 'td', text: 'Fast charge' },
+      row: { column: 1, cells: ['CP-011', 'Fast charge'] },
+      view: { hash: '', tabs: [] },
+    };
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['td.type'], appendPreviewCommentEvidence(html, { [anchorId]: evidence }));
     try {
-      const doc = win.document;
-      const details = doc.querySelector('#details')!;
-      const heading = doc.querySelector('h1')!;
-      const target = doc.querySelector('td')!;
-      for (const el of doc.querySelectorAll('nav a, main, h1, table, tr, td')) {
-        Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      }
-      const showDetails = () => { heading.textContent = 'Details'; win.location.hash = hash; };
-      const showOverview = () => { heading.textContent = 'Overview'; win.location.hash = ''; };
-      const replay = vi.fn((event: Event) => { event.preventDefault(); showDetails(); });
-      details.setAttribute('href', hash || '#details');
-      details.addEventListener('click', replay);
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      const findTarget = () => {
-        target.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 25 }));
-        return postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
-      };
-      observeClick(doc.querySelector('#jump')!);
-      win.location.hash = '#section';
-      const jump = findTarget().position as PreviewCommentPosition;
-      expect(jump.interactionSteps?.[0]?.trigger).toBeUndefined();
-      observeClick(doc.body);
-      showOverview();
-      showDetails();
-      const picked = findTarget();
-      const position = picked.position as PreviewCommentPosition;
-      expect(position.collectionAnchor).toBeDefined();
-      const savedView = position.interactionSteps![0]!;
-      expect(savedView.trigger).toBeUndefined();
-      const legacy = { ...picked, id: 'legacy-table', interactionSteps: position.interactionSteps };
-      showOverview();
-      fromHost({ type: 'od:comment-watch-anchors', comments: [legacy] });
-      fromHost({ ...legacy, type: 'od:comment-focus', requestId: 'before-observation' });
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ anchorUnavailable: true });
-      expect(replay).not.toHaveBeenCalled();
-
-      observeClick(details, showDetails);
-      const entry = { ...savedView, trigger: '#details', triggerLabel: 'Details', ...(hash ? { routeHash: hash } : {}) };
-      const recovered = { ...position, interactionSteps: [entry] };
-      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-targets')
-        .flatMap(message => (message.observedRecoveries ?? []) as object[]))
-        .toContainEqual({ commentId: legacy.id, position: recovered }), { timeout: 500 });
-      const updated = mergeObservedCommentRecovery(position, recovered);
-      expect(updated.interactionSteps).toEqual([entry]);
-      expect(mergeSavedCommentRecovery(position, JSON.parse(JSON.stringify(updated))).interactionSteps).toEqual([entry]);
-      showOverview();
-      fromHost({ ...legacy, type: 'od:comment-focus', requestId: 'after-observation',
-        position: updated, interactionSteps: updated.interactionSteps });
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2))[1])
-        .toMatchObject({ requestId: 'after-observation', text: 'Document center', anchorUnavailable: false });
-      expect(replay).toHaveBeenCalledTimes(1);
-    } finally {
-      await new Promise<void>(resolve => win.requestAnimationFrame(() => setImmediate(resolve)));
-      win.close();
-    }
-  });
-
-  it('saves the default route after observing a button navigate back to it', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<nav><button type="button" id="home">Home</button></nav>'
-      + '<main id="view"><h1 data-od-id="title">Library</h1></main>',
-      'comment', ['nav', '#home', '#view', 'h1'],
-    );
-    try {
-      const button = win.document.getElementById('home')!;
-      const heading = win.document.querySelector('h1')!;
-      for (const element of [button.parentElement!, button, heading, win.document.querySelector('main')!]) {
-        Object.defineProperty(element, 'getClientRects', { value: () => [element.getBoundingClientRect()] });
-      }
-      const pick = () => {
-        heading.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 25 }));
-        return postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
-      };
-      const unobserved = pick();
-      expect((unobserved.position as PreviewCommentPosition).interactionSteps).toEqual([
-        expect.objectContaining({ kind: 'view', contentKey: expect.any(String) }),
-      ]);
-      expect((unobserved.position as PreviewCommentPosition).interactionSteps?.[0]?.routeHash).toBeUndefined();
-
-      win.location.hash = '#/detail';
-      heading.textContent = 'Detail';
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...unobserved, type: 'od:comment-focus', requestId: 'unobserved-default',
-        interactionSteps: (unobserved.position as PreviewCommentPosition).interactionSteps,
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ anchorUnavailable: true });
-      expect(heading.textContent).toBe('Detail');
-
-      observeClick(button);
-      win.location.hash = '';
-      heading.textContent = 'Library';
-      const observed = pick();
-      expect((observed.position as PreviewCommentPosition).interactionSteps).toEqual([
-        expect.objectContaining({ kind: 'view', routeHash: '', trigger: '#home', triggerLabel: 'Home' }),
-      ]);
-    } finally {
-      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('saves and restores a plain hash-router shell from another rendered view', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<div class="app-shell"><div class="dashboard">Overview</div></div>',
-      'comment', ['.app-shell'],
-    );
-    try {
-      const shell = win.document.querySelector('.app-shell')!;
-      Object.defineProperty(shell, 'getClientRects', { value: () => [shell.getBoundingClientRect()] });
-      win.location.hash = '#/overview';
-      shell.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 22 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const position = picked?.position as PreviewCommentPosition;
-      expect(position.interactionSteps).toMatchObject([
-        { kind: 'view', routeHash: '#/overview', routePageKey: expect.any(String) },
-      ]);
-
-      win.location.hash = '#/records';
-      shell.innerHTML = '<div class="records">Other records</div>';
-      const { interactionSteps: _steps, ...legacyPosition } = position;
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-watch-anchors',
-        comments: [{ ...picked, id: 'legacy-shell', position: legacyPosition }],
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-visibility')).at(-1))
-        .toMatchObject({ hiddenCommentIds: ['legacy-shell'] });
-      win.addEventListener('hashchange', () => {
-        if (win.location.hash === '#/overview') shell.innerHTML = '<div class="dashboard">Updated overview</div>';
+      const table = win.document.querySelector('.el-table')!;
+      const pager = win.document.querySelector('.el-pagination')!;
+      const parent = {};
+      Object.defineProperty(table, '__vue__', { value: {
+        $el: table, $options: { name: 'ElTable' }, $parent: parent,
+        store: { states: { columns: [
+          { id: 'code', property: 'code', label: '设备编号' },
+          { id: 'type', property: 'type', label: '终端类型' },
+        ] } },
+      } });
+      const pagination = { $el: pager, $options: { name: 'ElPagination' }, $parent: parent,
+        internalCurrentPage: 1, $nextTick: (callback: () => void) => queueMicrotask(callback) };
+      Object.defineProperty(pager, '__vue__', { value: pagination });
+      const next = pager.querySelector('li:last-child')!;
+      next.addEventListener('click', () => {
+        pagination.internalCurrentPage = 2;
+        table.querySelector('td.code')!.textContent = 'CP-011';
       });
+      expect(table.querySelector('[data-comment-anchor]')).toBeNull();
       win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'plain-shell',
-        interactionSteps: normalizePreviewCommentInteractionSteps(position.interactionSteps),
+        type: 'od:comment-focus', requestId: 'device-page', position: { anchorId, width: 120, height: 48, mx: 20, my: 12 },
       } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ hidden: false, text: 'Updated overview' });
-      expect(win.location.hash).toBe('#/overview');
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
+      await vi.waitFor(() => expect(pagination.internalCurrentPage).toBe(2));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'device-page', outcome: 'located' });
+      expect(table.querySelector('[data-comment-anchor="' + anchorId + '"]')?.previousElementSibling?.textContent).toBe('CP-011');
+    } finally { win.close(); }
   });
 
-  it('preserves a complete chain through capture, persistence validation and replay', async () => {
-    const details = Array.from({ length: 9 }, (_, index) => `<details id="d${index}" open><summary>Section ${index}</summary>`).join('');
-    const { win, parentPostMessage } = setupBridgeDom(
-      `<main>${details}<p id="note">Nested note</p>${'</details>'.repeat(9)}</main>`,
-      'comment', ['#note'],
-    );
+  it('writes a draft marker and restores saved evidence only on the same table row', async () => {
+    const body = '<table><tbody><tr><td>D-001</td><td><span>Fast charge</span></td></tr></tbody></table>';
+    const html = '<!doctype html><html><body>' + body + '</body></html>';
+    const initial = setupBridgeDom(body, 'comment', ['span'], html);
+    let position: PreviewCommentPosition;
     try {
-      const note = win.document.getElementById('note')!;
-      note.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 22 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const steps = normalizePreviewCommentInteractionSteps((picked?.position as PreviewCommentPosition).interactionSteps);
-      expect(steps?.map(step => step.selector)).toEqual(Array.from({ length: 9 }, (_, index) => `#d${index}`));
-
-      const panels = [...win.document.querySelectorAll('details')];
-      panels.forEach(panel => { panel.open = false; });
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'deep-chain', interactionSteps: steps,
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ hidden: false, text: 'Nested note' });
-      expect(panels.every(panel => panel.open)).toBe(true);
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('returns to the observed origin of a control that opens a dialog on another hash view', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<div id="app"><section id="workbench"><h1>Workbench</h1><button id="arrange" type="button">Arrange</button></section></div>',
-      'comment', ['#workbench', '#arrange'],
-    );
-    try {
-      const doc = win.document;
-      const app = doc.getElementById('app')!;
-      const open = vi.fn(() => {
-        win.location.hash = '#/records?show=1';
-        doc.body.insertAdjacentHTML('beforeend', '<div id="modal" role="dialog"><p data-od-id="date">Check-in date</p></div>');
-        for (const selector of ['#modal', '[data-od-id="date"]']) visible(selector);
-      });
-      function visible(selector: string) {
-        markVisible(win, selector);
-        Object.defineProperty(doc.querySelector(selector)!, 'getClientRects', { value: () => [doc.querySelector(selector)!.getBoundingClientRect()] });
-      }
-      function render() {
-        if (win.location.hash === '#/workbench' && !doc.getElementById('arrange')) {
-          app.innerHTML = '<section id="workbench"><h1>Workbench</h1><button id="arrange" type="button">Arrange</button></section>';
-          visible('#workbench');
-          visible('#arrange');
-          doc.getElementById('arrange')!.addEventListener('click', open);
-        }
-      }
-      win.location.hash = '#/workbench';
-      visible('#workbench');
-      visible('#arrange');
-      doc.getElementById('arrange')!.addEventListener('click', open);
-      observeClick(doc.getElementById('arrange')!);
-      doc.getElementById('arrange')!.click();
-      app.innerHTML = '<section id="records"><h1>Records</h1></section>';
-      visible('#records');
-      doc.querySelector('[data-od-id="date"]')!.dispatchEvent(new win.MouseEvent('click', {
-        bubbles: true, altKey: true, clientX: 12, clientY: 22,
+      const cell = initial.win.document.querySelector('span')!;
+      cell.dispatchEvent(new initial.win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const click = postedMessages(initial.parentPostMessage, 'od:comment-target').at(-1);
+      position = click?.position as PreviewCommentPosition;
+      expect(position?.anchorId).toMatch(/^auto_/);
+      expect(cell.getAttribute('data-comment-anchor')).toBe(position.anchorId);
+      expect(position.artifactAnchor?.row?.cells).toEqual(['D-001', 'Fast charge']);
+      initial.win.dispatchEvent(new initial.win.MessageEvent('message', {
+        source: initial.win.parent, data: { type: 'od:comment-active-target', elementId: null },
       }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const steps = normalizePreviewCommentInteractionSteps((picked?.position as PreviewCommentPosition).interactionSteps);
-      expect(steps).toMatchObject([
-        { kind: 'view', selector: '#workbench', routeHash: '#/workbench', routePageKey: expect.any(String) },
-        { kind: 'dialog', trigger: '#arrange', triggerLabel: 'Arrange' },
-      ]);
-      doc.getElementById('modal')!.remove();
-      win.location.hash = '#/records';
-      win.addEventListener('hashchange', render);
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-watch-anchors', comments: [{ ...picked, id: 'date-comment', interactionSteps: steps }],
-      } }));
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'observed-hash-route', interactionSteps: steps,
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ hidden: false, text: 'Check-in date' });
-      expect(open).toHaveBeenCalledTimes(2);
-      expect(win.location.hash).toBe('#/records?show=1');
-      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)?.hiddenCommentIds).toEqual([]));
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
+      expect(cell.hasAttribute('data-comment-anchor')).toBe(false);
+    } finally { initial.win.close(); }
+
+    const saved = appendPreviewCommentEvidence(html, { [position.anchorId!]: position.artifactAnchor! });
+    const reopened = setupBridgeDom(body, 'comment', ['span'], saved);
+    try {
+      const doc = reopened.win.document;
+      await vi.waitFor(() => expect(doc.querySelector('span')?.getAttribute('data-comment-anchor')).toBe(position.anchorId));
+      doc.querySelector('td')!.textContent = 'D-002';
+      await vi.waitFor(() => expect(doc.querySelector('span')?.hasAttribute('data-comment-anchor')).toBe(false));
+      doc.querySelector('tr')!.outerHTML = '<tr><td>D-001</td><td><span>Fast charge</span></td></tr>';
+      markVisible(reopened.win, 'span');
+      await vi.waitFor(() => expect(doc.querySelector('span')?.getAttribute('data-comment-anchor')).toBe(position.anchorId));
+    } finally { reopened.win.close(); }
   });
 
-  it('captures the notification when its message is selected', async () => {
+  it('projects a unique stable key and restores the same anchor on a replacement node', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
-      '<div class="el-message"><svg><title>Decorative glyph</title></svg><div class="el-message__group"><div><p>Saved</p></div></div></div>',
-      'comment', ['.el-message', '.el-message p'],
+      '<p data-comment-project-anchor data-comment-field-key="heading">Before</p>', 'comment', ['p'],
     );
     try {
-      win.document.querySelector('p')!.dispatchEvent(new win.MouseEvent('click', {
-        bubbles: true, altKey: true, clientX: 12, clientY: 22,
+      await vi.waitFor(() => expect(win.document.querySelector('p')?.getAttribute('data-comment-anchor')).toMatch(/^anc_/));
+      const before = win.document.querySelector('p')!;
+      before.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const created = postedMessages(parentPostMessage, 'od:comment-target').at(-1);
+      expect(created?.position).toMatchObject({ semantics: { fieldKey: 'heading' }, anchorId: before.getAttribute('data-comment-anchor') });
+      before.outerHTML = '<section data-comment-project-anchor data-comment-field-key="heading">After</section>';
+      markVisible(win, 'section');
+      await vi.waitFor(() => expect(win.document.querySelector('section')?.getAttribute('data-comment-anchor')).toBe(before.getAttribute('data-comment-anchor')));
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        ...created, type: 'od:comment-focus', requestId: 'replaced',
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'replaced', locationKind: 'exact', text: 'After' });
+    } finally { win.close(); }
+  });
+
+  it('returns text-only for an old anchor even when its original element and opener are available', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<button id="open">Open</button><p id="old-target">Original target</p>', 'comment', ['p', 'button'],
+    );
+    try {
+      const opener = vi.fn();
+      win.document.querySelector('button')!.addEventListener('click', opener);
+      win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent, data: { type: 'od:comment-focus', requestId: 'old-id', selector: '#old-target',
+          position: { x: 10, y: 30, width: 120, height: 18, interactionSteps: [{ kind: 'dialog', trigger: '#open' }] } },
       }));
-      const [target] = postedMessages(parentPostMessage, 'od:comment-target');
-      expect(target).toMatchObject({ label: 'div.el-message', text: 'Saved', htmlHint: '<div class="el-message">' });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(0))
+        .toMatchObject({ requestId: 'old-id', locationKind: 'text', hidden: true, anchorUnavailable: false });
+      expect(opener).not.toHaveBeenCalled();
     } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
       win.close();
     }
   });
 
-  it.each([
-    { root: 'el-message', content: 'el-message__group', icon: 'h-icon-color-error', message: 'Transfer failed' },
-    { root: 'h-message h-message--warning', content: 'h-message__content', icon: 'h-message-icon--warning', message: 'Check the input' },
-    { root: 'h-message h-message--info', content: 'h-message__content', icon: 'h-message-icon--info', message: 'Pending' },
-    { root: 'el-message', content: 'el-message__group', icon: 'h-icon-color-success', message: 'Transfer complete' },
-  ])('replays the observed presentation of $message after it disappears', async ({ root, content, icon, message }) => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      `<div class="${root} toast-enter-active" style="top: 20px" onclick="void 0" id="live-notice">
-        <i><svg class="${icon}" viewBox="0 0 24 24"><path d="M0 0 L1 1"></path></svg></i>
-        <p class="${content}">${message}</p>
-      </div><form><button id="submit">Submit</button></form>`, 'comment', ['#live-notice'],
-    );
+  it('waits for the target-specific page and row before opening a confirmation, with no submit action', async () => {
+    const { win, parentPostMessage } = setupBridgeDom('<button id="submit">Confirm deletion</button>', 'comment', ['button']);
     try {
       const submit = vi.fn();
-      win.document.querySelector('form')!.addEventListener('submit', submit);
-      const click = vi.fn();
-      win.document.getElementById('submit')!.addEventListener('click', click);
-      const measure = win.Element.prototype.getBoundingClientRect;
-      win.Element.prototype.getBoundingClientRect = function () {
-        return this.hasAttribute('data-od-comment-history')
-          ? { x: 40, y: 20, left: 40, top: 20, width: 180, height: 48 } as DOMRect : measure.call(this);
-      };
-      const live = win.document.getElementById('live-notice')!;
-      live.querySelector('p')!.dispatchEvent(new win.MouseEvent('click', {
-        bubbles: true, altKey: true, clientX: 12, clientY: 22,
-      }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const position = (picked?.position as PreviewCommentPosition);
-      expect(position.noticePresentation).toMatchObject({ top: 20, markup: expect.stringContaining(icon) });
-      expect(position.noticePresentation?.markup).not.toMatch(/onclick|toast-enter-active|id="live-notice"/);
-      live.remove();
-
-      const messagePosition = JSON.parse(JSON.stringify(position));
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, position: messagePosition, type: 'od:comment-focus', requestId: 'history', commentId: 'history',
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ hidden: false, anchorUnavailable: false, selector: '[data-od-comment-history]' });
-      const notice = win.document.querySelector('[data-od-comment-history]');
-      expect(notice?.className).toBe(root);
-      expect(notice?.querySelector(`.${content}`)?.textContent).toBe(message);
-      expect(notice?.querySelector(`svg.${icon} path`)?.getAttribute('d')).toBe('M0 0 L1 1');
-      expect(click).not.toHaveBeenCalled();
-      expect(submit).not.toHaveBeenCalled();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('waits for a dialog to finish entering before restoring a focused popup', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<div id="dialog" role="dialog"><input id="date" type="text" placeholder="Choose date"></div>'
-      + '<div id="calendar" data-popper-placement="bottom" style="position:absolute" hidden><p data-od-id="days">Calendar days</p></div>',
-      'comment', ['#dialog', '#date', '#calendar', '#calendar p'],
-    );
-    try {
-      const doc = win.document;
-      const dialog = doc.getElementById('dialog')!;
-      const date = doc.getElementById('date')!;
-      const calendar = doc.getElementById('calendar')!;
-      for (const el of [dialog, date, calendar]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.hasAttribute('hidden') ? [] : [el.getBoundingClientRect()] });
-      }
-      let entering = true;
-      Object.defineProperty(dialog, 'getAnimations', { value: () => entering ? [{
-        playState: 'running', effect: { target: dialog, getComputedTiming: () => ({ endTime: 200 }),
-          getKeyframes: () => [{ opacity: '0' }, { opacity: '1' }] },
-      }] : [] });
-      const open = vi.fn(() => { calendar.hidden = false; });
-      date.addEventListener('focus', open);
-      const nativeFocus = vi.fn();
-      Object.defineProperty(date, 'focus', { value: nativeFocus });
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'focus-after-entering', elementId: 'days',
-        selector: '[data-od-id="days"]', text: 'Calendar days',
-        interactionSteps: [
-          { kind: 'dialog', selector: '#dialog', trigger: '#open', triggerLabel: 'Open', triggerAction: 'click' },
-          { kind: 'popover', selector: '#calendar', trigger: '#date', triggerLabel: 'Choose date', triggerAction: 'focus' },
-        ],
-      } }));
-      expect(open).not.toHaveBeenCalled();
-      expect(nativeFocus).not.toHaveBeenCalled();
-      entering = false;
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ hidden: false, text: 'Calendar days' });
-      expect(open).toHaveBeenCalledOnce();
-      expect(nativeFocus).toHaveBeenCalledOnce();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it.each(['click', 'focus'] as const)('restores an option opened by %s on the current page and from another page', async action => {
-    const control = action === 'click'
-      ? '<button type="button" id="status">Status</button>'
-      : '<input id="status" aria-label="Status">';
-    const view = `<section id="records"><h1>Records</h1>${control}</section>`;
-    const { win, parentPostMessage, observeClick, observeFocus } = setupBridgeDom(
-      `<div id="app">${view}</div><div id="options" data-popper-placement="bottom" style="position:absolute" hidden>
-        <ul><li data-od-id="pending">Pending</li></ul></div>`, 'comment',
-      ['#records', '#status', '#options', '[data-od-id="pending"]'],
-    );
-    try {
-      const doc = win.document;
-      const app = doc.getElementById('app')!;
-      const options = doc.getElementById('options')!;
-      const option = options.querySelector('li')!;
-      const open = vi.fn(() => { options.hidden = false; });
-      const choose = vi.fn();
-      const unrelated = vi.fn();
-      option.addEventListener('click', choose);
-      Object.defineProperty(options, 'getClientRects', {
-        value: () => options.hidden ? [] : [options.getBoundingClientRect()],
-      });
-      function bindControl() {
-        const field = doc.getElementById('status')!;
-        for (const el of [doc.getElementById('records')!, field]) {
-          markVisible(win, '#' + el.id);
-          Object.defineProperty(el, 'getClientRects', { configurable: true, value: () => [el.getBoundingClientRect()] });
-        }
-        field.addEventListener(action, open);
-        // Iframes may suppress native focus while the comment sidebar owns it.
-        Object.defineProperty(field, 'focus', { value: vi.fn() });
-        return field;
-      }
-      win.location.hash = '#/records';
-      const field = bindControl();
-      if (action === 'focus') {
-        observeFocus(field);
-        field.dispatchEvent(new win.FocusEvent('focus'));
-      } else {
-        observeClick(field);
-        field.click();
-      }
-      option.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 22 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const position = picked?.position as PreviewCommentPosition;
-      const steps = normalizePreviewCommentInteractionSteps(position.interactionSteps);
-      expect(steps).toMatchObject([
-        { kind: 'view', routeHash: '#/records', selector: '#records', routePageKey: expect.any(String) },
-        { kind: 'popover', selector: '#options', trigger: '#status', triggerLabel: 'Status', triggerAction: action },
-      ]);
-
-      function sendFocus(requestId: string, saved = steps) {
-        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-          ...picked, type: 'od:comment-focus', requestId, interactionSteps: saved,
-        } }));
-      }
-      options.hidden = true;
-      sendFocus('current-page');
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 1))[0])
-        .toMatchObject({ requestId: 'current-page', hidden: false, text: 'Pending' });
-
-      options.hidden = true;
-      win.location.hash = '#/other';
-      app.innerHTML = `<section id="other"><h1>Other page</h1>${control}</section>`;
-      const wrongControl = doc.getElementById('status')!;
-      markVisible(win, '#status');
-      Object.defineProperty(wrongControl, 'getClientRects', { value: () => [wrongControl.getBoundingClientRect()] });
-      wrongControl.addEventListener(action, unrelated);
-      win.addEventListener('hashchange', () => {
-        if (win.location.hash !== '#/records' || doc.getElementById('records')) return;
-        app.innerHTML = view;
-        bindControl();
-      });
-      sendFocus('cross-page');
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2))[1])
-        .toMatchObject({ requestId: 'cross-page', hidden: false, text: 'Pending' });
-      expect(win.location.hash).toBe('#/records');
-      sendFocus('already-open');
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 3))[2])
-        .toMatchObject({ requestId: 'already-open', hidden: false, text: 'Pending' });
-      expect(open).toHaveBeenCalledTimes(3);
-      expect(unrelated).not.toHaveBeenCalled();
-      expect(choose).not.toHaveBeenCalled();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('records and reopens an aria-controls menu without selecting an option', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<button id="period" type="button" aria-controls="period-menu" aria-expanded="false">Week</button>'
-      + '<div id="period-menu" style="position:absolute" hidden><button type="button" data-od-id="fortnight">Fortnight</button></div>'
-      + '<p data-od-id="summary">Summary</p>',
-      'comment', ['#period', '#period-menu', '[data-od-id="fortnight"]', '[data-od-id="summary"]'],
-    );
-    try {
-      const trigger = win.document.getElementById('period')!;
-      const menu = win.document.getElementById('period-menu')!;
-      const option = menu.querySelector('button')!;
-      const toggle = vi.fn(() => {
-        menu.hidden = !menu.hidden;
-        trigger.setAttribute('aria-expanded', String(!menu.hidden));
-      });
-      const choose = vi.fn();
-      trigger.addEventListener('click', toggle);
-      trigger.addEventListener('keydown', event => {
-        if (event.key !== 'Escape') return;
-        menu.hidden = true;
-        trigger.setAttribute('aria-expanded', 'false');
-      });
-      option.addEventListener('click', choose);
-      for (const el of [trigger, menu, option]) {
-        Object.defineProperty(el, 'getClientRects', {
-          value: () => el.closest('[hidden]') ? [] : [el.getBoundingClientRect()],
-        });
-      }
-
-      observeClick(trigger);
-      trigger.click();
-      option.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 22 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const position = picked?.position as PreviewCommentPosition;
-      const steps = normalizePreviewCommentInteractionSteps(position.interactionSteps);
-      expect(steps).toMatchObject([
-        { kind: 'popover', selector: '#period-menu', trigger: '#period', triggerAction: 'click' },
-      ]);
-
-      trigger.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape' }));
-      trigger.textContent = 'Month';
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'saved-menu', interactionSteps: steps,
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ hidden: false, text: 'Fortnight' });
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
-
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'leave-menu', elementId: 'summary', selector: '[data-od-id="summary"]', text: 'Summary',
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2))[1])
-        .toMatchObject({ hidden: false, text: 'Summary' });
-      expect(trigger.getAttribute('aria-expanded')).toBe('false');
-
-      const { interactionSteps: _steps, ...legacyPosition } = position;
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, position: legacyPosition, type: 'od:comment-focus', requestId: 'old-menu',
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 3))[2])
-        .toMatchObject({ hidden: false, text: 'Fortnight' });
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
-      expect(toggle).toHaveBeenCalledTimes(3);
-      expect(choose).not.toHaveBeenCalled();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('does not open or visually force a legacy menu when two controls claim its options', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<button id="one" type="button" aria-controls="options" aria-expanded="false">First</button>'
-      + '<button id="two" type="button" aria-controls="options" aria-expanded="false">Second</button>'
-      + '<div id="options" style="position:absolute" hidden><button type="button" data-od-id="option">Option</button></div>',
-      'comment', ['#one', '#two'],
-    );
-    try {
-      const opened = vi.fn();
-      for (const id of ['one', 'two']) {
-        const control = win.document.getElementById(id)!;
-        Object.defineProperty(control, 'getClientRects', { value: () => [control.getBoundingClientRect()] });
-        control.addEventListener('click', opened);
-      }
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'ambiguous-menu', elementId: 'option', selector: '[data-od-id="option"]', text: 'Option',
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ hidden: true, anchorUnavailable: true });
-      expect(win.document.getElementById('options')!.hidden).toBe(true);
-      expect(opened).not.toHaveBeenCalled();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it.each([
-    { type: 'pointerover', action: 'pointerover' },
-    { type: 'pointerenter', action: 'pointerenter' },
-    { type: 'contextmenu', action: 'contextmenu' },
-    { type: 'keydown', action: 'keydown', key: 'ArrowDown' },
-    { type: 'pointerdown', action: 'pointerdown' },
-  ])('records and replays a transient panel opened by $type', async ({ type, action, key }) => {
-    const { win, parentPostMessage, observeInput } = setupBridgeDom(
-      '<button id="point" type="button" aria-label="Second point">Second point</button>'
-      + '<div id="readout" style="position:absolute" aria-hidden="true" hidden><p data-od-id="value">42 calls</p></div>',
-      'comment', ['#point', '#readout', '[data-od-id="value"]'],
-    );
-    try {
-      const point = win.document.getElementById('point')!;
-      const panel = win.document.getElementById('readout')!;
-      const readout = panel.querySelector('p')!;
-      const open = vi.fn(() => { panel.hidden = false; });
-      const click = vi.fn();
-      point.addEventListener(type, open);
-      point.addEventListener('click', click);
-      for (const el of [point, panel, readout]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => panel.contains(el) && panel.hidden ? [] : [el.getBoundingClientRect()] });
-      }
-      observeInput(point, { type, key, button: 0, clientX: 35, clientY: 24 });
-      const event = key ? new win.KeyboardEvent(type, { key }) : new win.MouseEvent(type, { clientX: 35, clientY: 24 });
-      point.dispatchEvent(event);
-      readout.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 22 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const position = picked?.position as PreviewCommentPosition;
-      const steps = normalizePreviewCommentInteractionSteps(position.interactionSteps);
-      expect(steps).toMatchObject([{
-        kind: 'popover', selector: '#readout', trigger: '#point', triggerAction: action,
-        ...(key ? { triggerKey: key } : {}),
-      }]);
-
-      panel.hidden = true;
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'readout', interactionSteps: steps,
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ hidden: false, text: '42 calls' });
-      expect(panel.hidden).toBe(false);
-      expect(open).toHaveBeenCalledTimes(2);
-      expect(click).not.toHaveBeenCalled();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('keeps the CSS tooltip opener when the pointer moves onto the tooltip to annotate it', async () => {
-    const selector = '.group:hover [role="tooltip"]';
-    const { win, parentPostMessage, observeInput } = setupBridgeDom(
-      `<style>${selector} { display:flex }</style>`
-      + '<div class="group"><button id="help" type="button">Help</button>'
-      + '<span data-od-id="tip" id="tip" role="tooltip" style="display:none">Help text</span></div>',
-      'comment', ['#help', '#tip'],
-    );
-    try {
-      const trigger = win.document.getElementById('help')!;
-      const tip = win.document.getElementById('tip')!;
-      for (const el of [trigger, tip]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      }
-      const triggerMatches = trigger.matches.bind(trigger);
-      const tipMatches = tip.matches.bind(tip);
-      // Model the browser's applied pseudo-class and computed display.
-      trigger.matches = (rule) => rule === ':hover' || triggerMatches(rule);
-      tip.matches = (rule) => rule === selector || rule === ':hover' || tipMatches(rule);
-      tip.style.display = 'flex';
-      observeInput(trigger, { type: 'pointerover' });
-      observeInput(tip, { type: 'pointerover', relatedTarget: trigger });
-      tip.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 30, clientY: 35 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const steps = normalizePreviewCommentInteractionSteps((picked?.position as PreviewCommentPosition).interactionSteps);
-      expect(steps).toMatchObject([{ trigger: '#help', triggerAction: 'pointerover', hoverDisplay: 'flex' }]);
-      tip.style.display = 'none';
-      const fromHost = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      fromHost({ ...picked, type: 'od:comment-focus', requestId: 'css-hover', commentId: 'tip-comment', interactionSteps: steps });
-      fromHost({ type: 'od:comment-active-target', commentId: 'tip-comment', elementId: null });
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ hidden: false, text: 'Help text' });
-      expect(tip.style.display).toBe('flex');
-      fromHost({ type: 'od:comment-active-target', commentId: 'other', elementId: null });
-      expect(tip.style.display).toBe('none');
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => setImmediate(resolve)));
-      win.close();
-    }
-  });
-
-  it('observes an inline disclosure with an expanded button and an unmarked panel', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<section><button id="open" type="button" aria-expanded="false">Toggle</button>'
-      + '<div id="info" style="display:none"><p data-od-id="info-text">More information</p></div></section>',
-      'comment', ['#open', '#info', '[data-od-id="info-text"]'],
-    );
-    try {
-      const trigger = win.document.getElementById('open')!;
-      const info = win.document.getElementById('info')!;
-      const reveal = vi.fn(() => {
-        info.style.display = 'block';
-        trigger.setAttribute('aria-expanded', 'true');
-      });
-      trigger.addEventListener('click', reveal);
-      for (const el of [trigger, info, info.firstElementChild!]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      }
-      observeClick(trigger);
-      trigger.click();
-      info.firstElementChild!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 22 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const steps = normalizePreviewCommentInteractionSteps((picked?.position as PreviewCommentPosition).interactionSteps);
-      expect(steps).toMatchObject([
-        { kind: 'popover', selector: '#info', trigger: '#open', triggerAction: 'click', observedSurface: true },
-      ]);
-      info.style.display = 'none';
-      trigger.setAttribute('aria-expanded', 'false');
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'observed-disclosure', interactionSteps: steps,
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ hidden: false, text: 'More information' });
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
-      expect(reveal).toHaveBeenCalledTimes(2);
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => setImmediate(resolve)));
-      win.close();
-    }
-  });
-
-  it('reopens the observed HUI row before looking for the comment inside it', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<main><table id="records" class="h-table__body"><tbody><tr data-row-key="alpha"><td><div id="expand" class="h-table__expand-icon"></div></td>'
-      + '<td>Alpha</td><td><button id="shortcut" type="button">Show dictionary</button></td></tr></tbody></table></main>',
-      'comment', ['#expand', '#shortcut', '#records', 'tr'],
-    );
-    try {
-      const doc = win.document;
-      const owner = doc.querySelector('tr')!;
-      const expand = doc.getElementById('expand')!;
-      const shortcut = doc.getElementById('shortcut')!;
-      for (const el of [expand, shortcut, owner]) Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      const open = () => {
-        expand.classList.add('h-table__expand-icon--expanded');
-        owner.insertAdjacentHTML('afterend', '<tr><td class="h-table__expanded-cell"><p data-od-id="definition">Definitions</p>'
-          + '<table><thead><tr><th>Dictionary key</th></tr></thead></table></td></tr>');
-        for (const selector of ['tr:has(> .h-table__expanded-cell)', '.h-table__expanded-cell', '[data-od-id="definition"]']) markVisible(win, selector);
-        const cell = doc.querySelector('.h-table__expanded-cell')!;
-        Object.defineProperty(cell, 'getClientRects', { value: () => [cell.getBoundingClientRect()] });
-      };
-      const replay = vi.fn(open);
-      const unrelated = vi.fn();
-      expand.addEventListener('click', unrelated);
-      shortcut.addEventListener('click', replay);
-      observeClick(shortcut);
-      shortcut.click();
-      doc.querySelector('[data-od-id="definition"]')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 22 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const position = picked?.position as PreviewCommentPosition;
-      const steps = normalizePreviewCommentInteractionSteps(position.interactionSteps);
-      expect(steps).toMatchObject([{ kind: 'details', selector: '#records', trigger: '#shortcut' }]);
-      expect(position.collectionAnchor?.scopeKey).toBe('d7f301c46d7a695e');
-      replay.mockClear();
-      owner.nextElementSibling!.remove();
-      expand.classList.remove('h-table__expand-icon--expanded');
-      // The saved selector now resolves to a control outside the witnessed row.
-      shortcut.removeAttribute('id');
-      const otherRow = owner.cloneNode(true) as HTMLTableRowElement;
-      otherRow.setAttribute('data-row-key', 'beta');
-      const otherShortcut = otherRow.querySelector('button')!;
-      otherShortcut.id = 'shortcut';
-      otherShortcut.addEventListener('click', unrelated);
-      owner.before(otherRow);
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'observed-row-expand', interactionSteps: steps,
-        position: { ...position, collectionAnchor: { ...position.collectionAnchor!, scopeKey: 'eb92199992676471' } },
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0]).toMatchObject({ hidden: false, text: 'Definitions' });
-      expect(replay).toHaveBeenCalledOnce();
-      expect(unrelated).not.toHaveBeenCalled();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('records and replays the dependencies of a dialog inside a tab in an expanded row', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<main><table id="records" class="h-table__body"><tbody><tr data-row-key="alpha">'
-      + '<td><div id="expand" class="h-table__expand-icon"></div></td><td>Alpha</td></tr></tbody></table></main>',
-      'comment', ['#expand', '#records', 'tr'],
-    );
-    try {
-      const doc = win.document;
-      const expand = doc.getElementById('expand')!;
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      function visible(el: Element) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.closest('[hidden]') ? [] : [el.getBoundingClientRect()] });
-      }
-      visible(expand);
-      const openDialog = vi.fn(() => {
-        doc.body.insertAdjacentHTML('beforeend', '<div id="modal" role="dialog"><p data-od-id="rule">Saved rule</p></div>');
-        for (const selector of ['#modal', '[data-od-id="rule"]']) {
-          markVisible(win, selector);
-          visible(doc.querySelector(selector)!);
-        }
-      });
-      const openTab = vi.fn(() => doc.getElementById('details')!.removeAttribute('hidden'));
-      const openRow = vi.fn(() => {
-        expand.classList.add('h-table__expand-icon--expanded');
-        expand.closest('tr')!.insertAdjacentHTML('afterend',
-          '<tr id="expanded"><td class="h-table__expanded-cell"><div role="tablist"><button type="button" role="tab" id="tab" aria-controls="details">Details</button></div>'
-          + '<div role="tabpanel" id="details" hidden><button type="button" id="open">Show rule</button></div></td></tr>');
-        for (const selector of ['.h-table__expanded-cell', '#tab', '#details', '#open']) {
-          markVisible(win, selector);
-          visible(doc.querySelector(selector)!);
-        }
-        doc.getElementById('tab')!.addEventListener('click', openTab);
-        doc.getElementById('open')!.addEventListener('click', openDialog);
-      });
-      expand.addEventListener('click', openRow);
-      for (const id of ['expand', 'tab', 'open']) {
-        const control = doc.getElementById(id)!;
-        observeClick(control);
-        control.click();
-      }
-      doc.querySelector('[data-od-id="rule"]')!.dispatchEvent(new win.MouseEvent('click', {
-        bubbles: true, altKey: true, clientX: 12, clientY: 22,
-      }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      expect((picked?.position as PreviewCommentPosition).interactionSteps?.map(step => step.kind))
-        .toEqual(['details', 'tab', 'dialog']);
-
-      for (const id of ['expanded', 'modal']) doc.getElementById(id)!.remove();
-      expand.classList.remove('h-table__expand-icon--expanded');
-      const unrelated = vi.fn();
-      doc.body.insertAdjacentHTML('beforeend', '<button id="outside" type="button">Show rule</button>');
-      doc.getElementById('outside')!.addEventListener('click', unrelated);
-      const steps = (picked?.position as PreviewCommentPosition).interactionSteps!;
-      const [row, tab, dialog] = steps;
-      fromHost({
-        ...picked, type: 'od:comment-focus', requestId: 'nested-state',
-        interactionSteps: [row, { ...tab, trigger: '#old-tab', selector: '#old-details' }, { ...dialog, trigger: '#outside' }],
-      });
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ hidden: false, text: 'Saved rule' });
-      expect(openRow).toHaveBeenCalledTimes(2);
-      expect(openTab).toHaveBeenCalledTimes(2);
-      expect(openDialog).toHaveBeenCalledTimes(2);
-      expect(unrelated).not.toHaveBeenCalled();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('shows the recorded text of a dismissed notification without invoking its saved form', async () => {
-    const { win, parentPostMessage } = setupBridgeDom('<main><h1>Records</h1><form><button id="save">Save</button></form></main>', 'comment', ['h1']);
-    try {
-      const submit = vi.fn();
-      win.document.querySelector('form')!.addEventListener('submit', submit);
-      const click = vi.fn();
-      win.document.getElementById('save')!.addEventListener('click', click);
-      const measure = win.Element.prototype.getBoundingClientRect;
-      win.Element.prototype.getBoundingClientRect = function () {
-        return this.localName === 'od-comment-history-notice'
-          ? { x: 40, y: 16, left: 40, top: 16, width: 180, height: 48 } as DOMRect : measure.call(this);
-      };
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      const anchor = {
-        elementId: 'dom:#notice', selector: '#notice',
-        historicalNoticeLabel: 'Historical notification', text: 'Saved <strong>literally</strong>',
-        htmlHint: '<div class="h-message h-message--success" role="alert">',
-        contentPoint: { x: 48, y: 30, documentPoint: { x: 48, y: 30 } },
-        position: { x: 0, y: 0, width: 240, height: 48, mx: 180, my: 12 },
-        interactionSteps: [{ kind: 'dialog', selector: '#form', trigger: '#save' }],
-      };
-      fromHost({ type: 'od:comment-watch-anchors', comments: [{ ...anchor, id: 'notice-comment' }, { ...anchor, id: 'other-comment' }] });
-      fromHost({ ...anchor, type: 'od:comment-focus', requestId: 'dismissed-notice', commentId: 'notice-comment' });
-      const history = win.document.querySelector('od-comment-history-notice');
-      expect(history?.textContent).toBe('Historical notificationSaved <strong>literally</strong>');
-      expect(history?.querySelectorAll('strong')).toHaveLength(1);
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0]).toMatchObject({
-        hidden: false, anchorUnavailable: false, hoverPoint: { x: 175, y: 28 },
-      });
-      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)).toMatchObject({
-        hiddenCommentIds: ['other-comment'],
-        targets: expect.arrayContaining([expect.objectContaining({
-          commentId: 'notice-comment', selector: 'od-comment-history-notice', hoverPoint: { x: 175, y: 28 },
-        })]),
-      }));
-      expect(click).not.toHaveBeenCalled();
-      expect(submit).not.toHaveBeenCalled();
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: { type: 'od:comment-mode', enabled: false } }));
-      expect(win.document.querySelector('od-comment-history-notice')).toBeNull();
-
-      const styles = win.document.createElement('style');
-      styles.textContent = '.h-message { --h-message-icon-size: 24px; }';
-      win.document.head.append(styles);
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'native-dismissed-notice', elementId: 'dom:#notice', selector: '#notice',
-        historicalNoticeLabel: 'Historical notification', text: 'Saved', htmlHint: '<div class="h-message h-message--success" role="alert">',
-      } }));
-      const native = win.document.querySelector('od-comment-history-notice.h-message--success');
-      expect(native?.querySelector('.h-message__content')?.textContent).toBe('Saved');
-      expect(native?.querySelector('.h-message-icon--success svg')).toBeTruthy();
-      expect(native?.getAttribute('aria-label')).toBe('Historical notification · Saved');
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2))[1]).toMatchObject({ hidden: false });
-      expect(click).not.toHaveBeenCalled();
-      expect(submit).not.toHaveBeenCalled();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('uses a unique saved expansion context for an older comment in its dialog', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<nav><a id="route" href="#/records" aria-current="page">Records</a></nav>'
-      + '<main id="view" data-od-route-key="#/records"><p data-od-id="background">Records overview</p>'
-      + '<section><table id="records" class="h-table__body"><tbody></tbody></table>'
-      + '<ul id="pager"><li aria-current="page">1</li><li>2</li><li>3</li></ul></section></main>',
-      'comment', ['#route', '#view', '#view p', '#records', '#pager li:first-child', '#pager li:nth-child(2)', '#pager li:last-child'],
-    );
-    try {
-      const doc = win.document;
-      const visible = (el: Element) => Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      for (const el of doc.querySelectorAll('#route, #view, #pager li')) visible(el);
-      const dismiss = vi.fn(() => doc.getElementById('dialog')!.remove());
-      const [one, two, three] = Array.from(doc.querySelectorAll('#pager li'));
-      const page = vi.fn(() => {
-        one!.removeAttribute('aria-current');
-        two!.setAttribute('aria-current', 'page');
-        doc.querySelector('tbody')!.innerHTML = '<tr data-row-key="needle"><td><div id="expand" class="h-table__expand-icon"></div></td></tr>'
-          + '<tr data-row-key="another"><td><div id="expand-other" class="h-table__expand-icon"></div></td></tr>';
-        const other = doc.getElementById('expand-other')!;
-        markVisible(win, '#expand-other');
-        visible(other);
-        other.addEventListener('click', () => {
-          other.classList.add('h-table__expand-icon--expanded');
-          other.closest('tr')!.insertAdjacentHTML('afterend',
-            '<tr><td class="h-table__expanded-cell"><p data-od-id="another-rule">Another rule</p></td></tr>');
-          for (const selector of ['tr:last-child > .h-table__expanded-cell', '[data-od-id="another-rule"]']) {
-            markVisible(win, selector);
-            visible(doc.querySelector(selector)!);
+      win.document.querySelector('button')!.addEventListener('click', submit);
+      const calls: string[] = [];
+      const state = new Map<string, unknown>([['route', 'devices']]);
+      const entries = Object.fromEntries(['route', 'pageIndex', 'row', 'overlay:confirm'].map(key => [key, {
+        sideEffect: key === 'pageIndex' ? 'query' : 'display',
+        read: () => state.get(key),
+        verify: (value: unknown) => state.get(key) === value,
+        async set(value: unknown) {
+          calls.push(key);
+          if (key === 'row') expect(state.get('pageIndex')).toBe(2);
+          if (key === 'overlay:confirm') {
+            expect(state.get('row')).toBe('D-123');
+            win.document.body.insertAdjacentHTML('beforeend', '<div data-comment-container="confirm"><p data-comment-anchor="device-confirm">Confirm?</p></div>');
+            markVisible(win, 'p');
           }
-        });
-        markVisible(win, '#expand');
-        visible(doc.getElementById('expand')!);
-        doc.getElementById('expand')!.addEventListener('click', () => {
-          doc.getElementById('expand')!.classList.add('h-table__expand-icon--expanded');
-          doc.getElementById('expand')!.closest('tr')!.insertAdjacentHTML('afterend',
-            '<tr><td class="h-table__expanded-cell"><button type="button" id="add">Add</button></td></tr>');
-          for (const selector of ['.h-table__expanded-cell', '#add']) {
-            markVisible(win, selector);
-            visible(doc.querySelector(selector)!);
-          }
-          doc.getElementById('add')!.addEventListener('click', () => {
-            doc.body.insertAdjacentHTML('beforeend', '<div id="dialog" class="h-overlay" style="position:fixed">'
-              + '<div class="h-overlay-dialog" role="dialog"><button type="button" class="h-dialog__headerbtn"></button>'
-              + '<form><p data-od-id="rule">Key format</p></form></div></div>');
-            doc.querySelector('.h-dialog__headerbtn')!.addEventListener('click', dismiss);
-            for (const selector of ['#dialog', '.h-overlay-dialog', '.h-dialog__headerbtn', '[data-od-id="rule"]']) {
-              markVisible(win, selector);
-              visible(doc.querySelector(selector)!);
-            }
-          });
-        });
-      });
-      two!.addEventListener('click', page);
-      const wrongPage = vi.fn();
-      three!.addEventListener('click', wrongPage);
-      const route = { kind: 'view', selector: '#view', trigger: '#route', triggerLabel: 'Records', routeHash: '#/records', routePageKey: 'h6ex96' };
-      const expansion = { kind: 'details', selector: '#records', trigger: '#expand', triggerLabel: 'hui-row-expand', contentKey: 'va4p3e' };
-      const context = { id: 'saved-expansion', elementId: 'another', interactionSteps: [route, { ...expansion, pager: { selector: '#pager', page: 2 } }] };
-      const destination = { type: 'od:comment-focus', commentId: 'old-dialog', elementId: 'rule', selector: '[data-od-id="rule"]', text: 'Key format',
-        interactionSteps: [expansion, { kind: 'dialog', selector: '#dialog', trigger: '#add', triggerLabel: 'Add', triggerAction: 'click' }],
-      };
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: { type: 'od:comment-watch-anchors', comments: [context] } }));
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: { ...destination, requestId: 'legacy-expansion-context' } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0]).toMatchObject({ hidden: false, text: 'Key format' });
-      expect(page).toHaveBeenCalledOnce();
-      expect(wrongPage).not.toHaveBeenCalled();
-
-      fromHost({ type: 'od:comment-focus', requestId: 'legacy-expansion-background', elementId: 'background', selector: '[data-od-id="background"]' });
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2))[1])
-        .toMatchObject({ hidden: false, text: 'Records overview' });
-      expect(dismiss).toHaveBeenCalledOnce();
-      const other = doc.getElementById('expand-other')!;
-      observeClick(other);
-      other.click();
-      doc.querySelector('[data-od-id="another-rule"]')!.dispatchEvent(new win.MouseEvent('click', {
-        bubbles: true, altKey: true, clientX: 12, clientY: 22,
-      }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      expect(picked?.position).toMatchObject({ interactionSteps: [
-        { kind: 'view', routeHash: '#/records' },
-        { kind: 'details', trigger: '#expand-other', pager: { selector: '#pager', page: 2 } },
-      ] });
-      doc.querySelector('tbody')!.replaceChildren();
-      two!.removeAttribute('aria-current');
-      one!.setAttribute('aria-current', 'page');
-      const conflicting = { ...context, id: 'other-expansion', interactionSteps: [route, { ...expansion, pager: { selector: '#pager', page: 3 } }] };
+          state.set(key, value);
+          return true;
+        },
+      }]));
+      Object.assign(win, { odCommentPresentation: { entries: { devices: entries } } });
       win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-watch-anchors', comments: [context, conflicting],
+        type: 'od:comment-focus', requestId: 'confirm', position: {
+          anchorId: 'device-confirm', containerId: 'confirm', presentation: { entry: 'devices', dependencies: [
+            { key: 'route', value: 'devices' }, { key: 'pageIndex', value: 2 }, { key: 'row', value: 'D-123' }, { key: 'overlay:confirm', value: true },
+          ] },
+        },
       } }));
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: { ...destination, requestId: 'ambiguous-expansion-context' } }));
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      expect(page).toHaveBeenCalledOnce();
-      expect(wrongPage).not.toHaveBeenCalled();
-
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-watch-anchors', comments: [context, { ...conflicting, interactionSteps: [{ ...route, routeHash: '#/archive' }, expansion] }],
-      } }));
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: { ...destination, requestId: 'conflicting-expansion-route' } }));
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      expect(page).toHaveBeenCalledOnce();
-      expect(wrongPage).not.toHaveBeenCalled();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-  it('restores a paged row by identity even when another row has the same cell text', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<section><table id="records"><tbody><tr data-row-key="a"><td>First</td><td>Ready</td></tr></tbody></table>'
-      + '<ul id="pager"><li aria-current="page" aria-disabled="true">1</li><li>2</li></ul></section>',
-      'comment', ['#records', 'tr', 'td:first-child', 'td:last-child', '#pager', 'li:first-child', 'li:last-child'],
-    );
-    try {
-      const [first, second] = Array.from(win.document.querySelectorAll('#pager li'));
-      const row = win.document.querySelector('tr')!;
-      function showPage(page: Element, key: string) {
-        row.parentElement!.querySelector('#expanded')?.remove();
-        for (const control of [first!, second!]) {
-          control.setAttribute('aria-current', control === page ? 'page' : 'false');
-          control.setAttribute('aria-disabled', control === page ? 'true' : 'false');
-        }
-        row.setAttribute('data-row-key', key);
-      }
-      first!.addEventListener('click', () => win.setTimeout(() => showPage(first!, 'a'), 35));
-      showPage(second!, 'b');
-      observeClick(first!);
-      showPage(first!, 'a');
-      row.lastElementChild!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 15, clientY: 25 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      expect(picked?.position).toMatchObject({ collectionAnchor: { selector: '#records', pager: { page: 1 } } });
-
-      showPage(second!, 'b');
-      row.insertAdjacentHTML('afterend', '<tr id="expanded"><td colspan="2"><table><thead><tr><th>Dictionary key</th></tr></thead></table></td></tr>');
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'paged-row',
-      } }));
-      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(focused).toMatchObject({ requestId: 'paged-row', text: 'Ready', hidden: false });
-      expect(row.getAttribute('data-row-key')).toBe('a');
-
-      row.after(row.cloneNode(true));
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'duplicate-row',
-      } }));
-      const [, duplicate] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2);
-      expect(duplicate).toMatchObject({ requestId: 'duplicate-row', hidden: true, anchorUnavailable: true });
-      expect(duplicate?.selector).toBeUndefined();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'confirm', locationKind: 'exact' });
+      expect(calls).toEqual(['pageIndex', 'row', 'overlay:confirm']);
+      expect(submit).not.toHaveBeenCalled();
+    } finally { win.close(); }
   });
 
-  it('restores page two when a fixed-column table mirrors part of the data table', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<section><div><table id="records"><tbody><tr data-row-key="b"><td>Second</td><td>Ready</td></tr></tbody></table>'
-      + '<div style="position:absolute"><table id="fixed"><tbody><tr><td>Ready</td></tr></tbody></table></div></div>'
-      + '<ul id="pager"><li>1</li><li aria-current="page">2</li></ul></section>',
-      'comment', ['#records', '#records tr', '#records td:last-child', '#pager li:first-child', '#pager li:last-child'],
-    );
+  it('returns a labeled body reference for conflicting anchors on the correct view only', async () => {
+    const { win, parentPostMessage } = setupBridgeDom('<p data-comment-anchor="duplicate">First</p><p data-comment-anchor="duplicate">Second</p>', 'comment', ['p']);
     try {
-      const [first, second] = Array.from(win.document.querySelectorAll('#pager li'));
-      const row = win.document.querySelector('#records tr')!;
-      function showPage(page: Element, key: string) {
-        first!.setAttribute('aria-current', page === first ? 'page' : 'false');
-        second!.setAttribute('aria-current', page === second ? 'page' : 'false');
-        row.setAttribute('data-row-key', key);
-      }
-      second!.addEventListener('click', () => showPage(second!, 'b'));
-      showPage(first!, 'a');
-      observeClick(second!);
-      showPage(second!, 'b');
-      row.lastElementChild!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 15, clientY: 25 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const position = picked?.position as { collectionAnchor?: { pager?: { page: number } } };
-      expect(position.collectionAnchor?.pager?.page).toBe(2);
-
-      // A stored page can be reopened. When no page was saved, only an
-      // already visible row can be resolved.
-      const { pager: _pager, ...oldAnchor } = position.collectionAnchor!;
-      for (const [index, saved] of [
-        position, { ...position, collectionAnchor: oldAnchor },
-      ].entries()) {
-        if (index === 0) showPage(first!, 'a');
-        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-          ...picked, position: saved, type: 'od:comment-focus', requestId: `fixed-column-${index}`,
-        } }));
-        const results = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', index + 1);
-        expect(results[index]).toMatchObject({ requestId: `fixed-column-${index}`, text: 'Ready', hidden: false });
-        expect(row.getAttribute('data-row-key')).toBe('b');
-      }
-
-      // During view transitions the right record can exist before it is visible.
-      const section = win.document.querySelector('section')!;
-      first!.addEventListener('click', () => showPage(first!, 'a'));
-      section.style.opacity = '0';
-      win.setTimeout(() => { section.style.opacity = '1'; }, 90);
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'fixed-column-transition',
-      } }));
-      const results = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 3);
-      expect(results[2]).toMatchObject({ requestId: 'fixed-column-transition', hidden: false });
-      expect(second!.getAttribute('aria-current')).toBe('page');
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('locates a paged table comment saved with an unrelated portalled dropdown', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<main><input id="status" placeholder="Status"><section><table><tbody>'
-      + '<tr data-row-key="b"><td>September 1</td></tr></tbody></table>'
-      + '<ul id="pager"><li>1</li><li aria-current="page">2</li></ul></section></main>'
-      + '<div id="options" data-popper-placement="bottom" style="position:absolute" hidden><ul><li>Pending</li></ul></div>',
-      'comment', ['#status', '#options', 'tr', 'td', '#pager li:first-child', '#pager li:last-child'],
-    );
-    try {
-      const doc = win.document;
-      const input = doc.querySelector<HTMLInputElement>('#status')!;
-      const popup = doc.querySelector<HTMLElement>('#options')!;
-      for (const el of [input, popup]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.hidden ? [] : [el.getBoundingClientRect()] });
-      }
-      const open = vi.fn(() => { popup.hidden = false; });
-      input.addEventListener('focus', open);
-      const [first, second] = Array.from(doc.querySelectorAll('#pager li'));
-      const row = doc.querySelector('tr')!;
-      const showSecond = () => {
-        first!.setAttribute('aria-current', 'false');
-        second!.setAttribute('aria-current', 'page');
-        row.setAttribute('data-row-key', 'b');
-      };
-      second!.addEventListener('click', showSecond);
-      second!.setAttribute('aria-current', 'false');
-      first!.setAttribute('aria-current', 'page');
-      observeClick(second!);
-      showSecond();
-      row.firstElementChild!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 15, clientY: 25 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      expect(picked?.position).toMatchObject({ collectionAnchor: { pager: { page: 2 } } });
-      const steps = [{
-        kind: 'popover', selector: 'body > div:nth-of-type(1)', trigger: '#status',
-        triggerLabel: 'Status', triggerAction: 'focus',
-      }];
-      first!.setAttribute('aria-current', 'page');
-      second!.setAttribute('aria-current', 'false');
-      row.setAttribute('data-row-key', 'a');
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      fromHost({ type: 'od:comment-watch-anchors', comments: [{ ...picked, id: 'row-comment', interactionSteps: steps }] });
-      fromHost({ ...picked, type: 'od:comment-focus', requestId: 'row-with-dropdown', interactionSteps: steps });
-
-      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(focused).toMatchObject({ requestId: 'row-with-dropdown', text: 'September 1', hidden: false });
-      expect(second!.getAttribute('aria-current')).toBe('page');
-      expect(open).not.toHaveBeenCalled();
-      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)?.hiddenCommentIds).toEqual([]));
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('does not try unrelated navigation controls for an ambiguous legacy view', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<nav><ul><li id="dashboard" aria-current="page">Home</li><li id="reports">Inventory management</li><li id="inventory">Stock</li></ul></nav>'
-      + '<main id="view"><h1>Dashboard</h1><section data-region="home"><table id="records"><tbody>'
-      + '<tr data-row-key="a"><td>Ready</td></tr></tbody></table><ul id="pager"><li aria-current="page">1</li><li>2</li></ul></section></main>',
-      'comment', ['#dashboard', '#reports', '#inventory', 'h1', '#records tr', '#records td', '#pager li:first-child', '#pager li:last-child'],
-    );
-    try {
-      const doc = win.document;
-      const controls = Array.from(doc.querySelectorAll('nav li'));
-      for (const control of controls) {
-        Object.defineProperty(control, 'getClientRects', { value: () => [control.getBoundingClientRect()] });
-        control.addEventListener('click', () => {
-          controls.forEach((item) => item.setAttribute('aria-current', item === control ? 'page' : 'false'));
-          doc.querySelector('h1')!.textContent = control.id === 'dashboard' ? 'Dashboard' : 'Inventory management';
-          doc.querySelector('section')!.setAttribute('data-region', control.id === 'inventory' ? 'stock' : control.id);
-        });
-      }
-      const [first, second] = Array.from(doc.querySelectorAll('#pager li'));
-      second!.addEventListener('click', () => {
-        first!.setAttribute('aria-current', 'false');
-        second!.setAttribute('aria-current', 'page');
-        doc.querySelector('#records tr')!.setAttribute('data-row-key', 'b');
-      });
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'cold-legacy-row',
-        elementId: 'dom:#records td', selector: '#records td', text: 'Ready', htmlHint: '<td>',
-        interactionSteps: [{ kind: 'view', selector: '#view', contentKey: 'xfmopz' }],
-        position: { x: 10, y: 20, width: 120, height: 48, collectionAnchor: {
-          selector: '#records', scopeKey: '8987a52f2f9fcd85', itemKey: '060c02865bbe7110', itemPath: ' > td:nth-of-type(1)',
+      const focus = (requestId: string, hash: string) => win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent, data: { type: 'od:comment-focus', requestId, elementId: 'marker:duplicate', position: {
+          anchorId: 'duplicate', reference: { view: { hash }, ancestorChain: [], viewportOffset: { x: 0.5, y: 0.5 } },
         } },
-      } }));
-
-      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(focused).toMatchObject({ requestId: 'cold-legacy-row', hidden: true, anchorUnavailable: true });
-      expect(doc.querySelector('nav [aria-current="page"]')?.id).toBe('dashboard');
-      expect(first!.getAttribute('aria-current')).toBe('page');
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('learns the observed navigation for an exact legacy main anchor without a route or saved steps', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<nav><ul><li id="home">Overview</li><li id="records">Records</li></ul></nav>'
-      + '<main id="view"><h1>Records</h1>Current records</main>',
-      'comment', ['#home', '#records', '#view', 'h1'],
-    );
-    try {
-      const doc = win.document;
-      const home = doc.querySelector('#home')!;
-      const main = doc.querySelector('main')!;
-      for (const el of doc.querySelectorAll('nav li, main, h1')) {
-        Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      }
-      const comment = {
-        id: 'legacy-view', elementId: 'dom:#view', selector: '#view', text: 'Dashboard Registered users',
-        htmlHint: '<main id="view">', position: { x: 10, y: 20, width: 120, height: 48, mx: 30, my: 20 },
-      };
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      const observations = () => postedMessages(parentPostMessage, 'od:comment-targets')
-        .flatMap(message => (message.observedRecoveries ?? []) as { commentId: string }[]);
-      fromHost({ type: 'od:comment-watch-anchors', comments: [comment, { ...comment, id: 'different-view', text: 'Dashboard Different users' }] });
-      await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets');
-      expect(observations()).toEqual([]);
-      observeClick(home);
-      main.querySelector('h1')!.textContent = 'Dashboard';
-      main.lastChild!.textContent = ' Registered users';
-      await vi.waitFor(() => expect(observations()).toContainEqual({
-        commentId: comment.id, position: { ...comment.position, interactionSteps: [
-          { kind: 'view', selector: '#view', trigger: '#home', triggerLabel: 'Overview', contentKey: 'ft8p6c' },
-        ] },
-      }), { timeout: 500 });
-      expect(observations().some(item => item.commentId === 'different-view')).toBe(false);
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => setImmediate(resolve)));
-      win.close();
-    }
-  });
-
-  it.each([false, true])('restores an exact legacy view only when saved observations agree (conflict=%s)', async conflict => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<nav><ul><li id="home">Overview</li><li id="archive">Archive</li></ul></nav>'
-      + '<main id="view"><h1>Records</h1></main>',
-      'comment', ['#home', '#archive', '#view', 'h1'],
-    );
-    try {
-      const doc = win.document;
-      const heading = doc.querySelector('h1')!;
-      const home = doc.querySelector('#home')!;
-      const open = vi.fn(() => { heading.textContent = 'Dashboard'; });
-      const openArchive = vi.fn();
-      home.addEventListener('click', open);
-      doc.querySelector('#archive')!.addEventListener('click', openArchive);
-      for (const element of doc.querySelectorAll('nav li, main, h1')) {
-        Object.defineProperty(element, 'getClientRects', { value: () => [element.getBoundingClientRect()] });
-      }
-      const view = { kind: 'view', selector: '#view', contentKey: 'ft8p6c' };
-      const observed = { ...view, trigger: '#home', triggerLabel: 'Overview' };
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      fromHost({ type: 'od:comment-watch-anchors', comments: [
-        { id: 'observed', elementId: 'dom:h1', interactionSteps: [observed] },
-        ...(conflict ? [{ id: 'conflict', elementId: 'dom:h1',
-          interactionSteps: [{ ...view, trigger: '#archive', triggerLabel: 'Archive' }] }] : []),
-      ] });
-      fromHost({
-        type: 'od:comment-focus', requestId: 'legacy-view-cold', elementId: 'dom:h1', selector: 'h1',
-        htmlHint: '<h1>', text: 'Dashboard', interactionSteps: [view],
-        position: { x: 10, y: 20, width: 120, height: 48, mx: 30, my: 20 },
-      });
-      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(open).toHaveBeenCalledTimes(conflict ? 0 : 1);
-      expect(openArchive).not.toHaveBeenCalled();
-      expect(focused).toMatchObject(conflict
-        ? { requestId: 'legacy-view-cold', hidden: true, anchorUnavailable: true }
-        : { requestId: 'legacy-view-cold', text: 'Dashboard' });
-      if (!conflict) expect(doc.querySelector(focused.selector as string)).toBe(heading);
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => setImmediate(resolve)));
-      win.close();
-    }
-  });
-
-  it('learns recovery only from the observed menu, page and uniquely matching legacy row', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<nav><ul><li id="home" aria-current="page">Home</li><li id="inventory">Stock</li></ul></nav>'
-      + '<main id="view"><h1>Dashboard</h1><section data-region="home"><table id="records"><tbody>'
-      + '<tr data-row-key="a"><td>Ready</td></tr></tbody></table>'
-      + '<ul id="pager"><li id="one" aria-current="page">1</li><li id="two">2</li></ul></section></main>',
-      'comment', ['#home', '#inventory', 'h1', '#records tr', '#records td', '#one', '#two'],
-    );
-    try {
-      const doc = win.document;
-      for (const el of doc.querySelectorAll('nav li, h1')) {
-        Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      }
-      const oldPosition = {
-        x: 10, y: 20, width: 120, height: 48,
-        interactionSteps: [{ kind: 'view', selector: '#view', contentKey: 'xfmopz' }],
-        collectionAnchor: {
-          selector: '#records', scopeKey: '8987a52f2f9fcd85', itemKey: '060c02865bbe7110', itemPath: ' > td:nth-of-type(1)',
-        },
-      };
-      const comment = {
-        id: 'legacy', elementId: 'dom:#records td', selector: '#records td', text: 'Ready', htmlHint: '<td>',
-        position: oldPosition, interactionSteps: oldPosition.interactionSteps,
-      };
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      const observations = () => postedMessages(parentPostMessage, 'od:comment-targets')
-        .flatMap(message => message.observedRecoveries ?? []);
-      const showSecond = () => {
-        doc.querySelector('#one')!.removeAttribute('aria-current');
-        doc.querySelector('#two')!.setAttribute('aria-current', 'page');
-        doc.querySelector('tr')!.setAttribute('data-row-key', 'b');
-      };
-      const showStock = () => {
-        doc.querySelector('h1')!.textContent = 'Inventory management';
-        doc.querySelector('section')!.setAttribute('data-region', 'stock');
-      };
-      fromHost({ type: 'od:comment-watch-anchors', comments: [comment] });
-      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-targets').length).toBeGreaterThan(0));
-      expect(observations()).toEqual([]);
-
-      observeClick(doc.getElementById('inventory')!);
-      showStock();
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      expect(observations()).toEqual([]);
-
-      observeClick(doc.getElementById('two')!);
-      showSecond();
-      const recovered = {
-        ...oldPosition,
-        interactionSteps: [{
-          ...oldPosition.interactionSteps[0], trigger: '#inventory', triggerLabel: 'Stock',
-        }],
-        collectionAnchor: { ...oldPosition.collectionAnchor, pager: { selector: '#pager', page: 2 } },
-      };
-      await vi.waitFor(() => expect(observations()).toContainEqual({ commentId: 'legacy', position: recovered }));
-
-      doc.querySelector('h1')!.textContent = 'Dashboard';
-      doc.querySelector('section')!.setAttribute('data-region', 'home');
-      doc.querySelector('tr')!.setAttribute('data-row-key', 'a');
-      doc.querySelector('#one')!.setAttribute('aria-current', 'page');
-      doc.querySelector('#two')!.removeAttribute('aria-current');
-      const clicks: string[] = [];
-      doc.getElementById('home')!.addEventListener('click', () => clicks.push('home'));
-      doc.getElementById('one')!.addEventListener('click', () => clicks.push('1'));
-      doc.getElementById('inventory')!.addEventListener('click', () => { clicks.push('inventory'); showStock(); });
-      doc.getElementById('two')!.addEventListener('click', () => { clicks.push('2'); showSecond(); });
-      fromHost({
-        ...comment, type: 'od:comment-focus', requestId: 'recovered-legacy',
-        position: recovered, interactionSteps: recovered.interactionSteps,
-      });
-      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(result).toMatchObject({ requestId: 'recovered-legacy', text: 'Ready', hidden: false });
-      expect(clicks).toEqual(['inventory', '2']);
-    } finally {
-      win.close();
-    }
-  });
-
-  it('shows the saved pin initial only if the avatar is missing or fails', async () => {
-    const { win, parentPostMessage } = setupBridgeDom('<main>Preview</main>', 'comment');
-    try {
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      const [origins] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-content-origins');
-      const setAvatar = (avatar: string, avatarPending = false) => fromHost({
-        type: 'od:comment-pin-layer', pinSession: origins!.pinSession, scale: 1,
-        markers: [{ id: 'pin', testId: 'avatar-pin', label: 'Open comment', point: { x: 18, y: 30 }, initial: 'A', avatar, avatarPending }],
-      });
-      setAvatar('', true);
-      const pin = win.document.querySelector('[data-od-comment-pin-layer]')!.shadowRoot!.querySelector('[data-testid="avatar-pin"]')!;
-      const initial = pin.querySelector('span')!;
-      const image = pin.querySelector('img')!;
-      expect(initial.hidden).toBe(true);
-      expect(image.hidden).toBe(true);
-
-      setAvatar('https://example.test/avatar.png');
-      expect(initial.hidden).toBe(true);
-      expect(image.hidden).toBe(true);
-      image.dispatchEvent(new win.Event('load'));
-      expect(image.hidden).toBe(false);
-      setAvatar('https://example.test/avatar.png');
-      expect(image.hidden).toBe(false);
-      expect(initial.hidden).toBe(true);
-
-      setAvatar('https://example.test/missing.png');
-      image.dispatchEvent(new win.Event('error'));
-      expect(initial.hidden).toBe(false);
-      expect(image.hidden).toBe(true);
-      setAvatar('');
-      expect(initial.hidden).toBe(false);
-    } finally {
-      win.close();
-    }
-  });
-
-  it('hides and restores the same comment when navigation reuses the main element', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<aside aria-label="Navigation"><button aria-current="page">Library</button><button id="favorites">Favorites</button></aside>'
-      + '<main id="view"><h1>Library</h1><article id="card">Artwork</article></main>',
-      'comment', ['#view', 'h1', '#card'],
-    );
-    try {
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { data, source: win.parent }));
-      win.document.querySelector('#card')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: 35, clientY: 35 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const position = picked?.position as { interactionSteps?: unknown[]; contentPoint: unknown };
-      expect(position.interactionSteps).toEqual([expect.objectContaining({ kind: 'view', selector: '#view' })]);
-      const anchor = { id: 'pin', elementId: picked!.elementId, selector: picked!.selector, interactionSteps: position.interactionSteps };
-      const legacy = { id: 'legacy', elementId: 'dom:#view', selector: '#view', htmlHint: '<main id="view">', text: 'Library Artwork' };
-      fromHost({ type: 'od:comment-watch-anchors', comments: [anchor, legacy] });
-      const [origins] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-content-origins');
-      fromHost({ type: 'od:comment-pin-layer', pinSession: origins!.pinSession, markers: [
-        { ...anchor, point: position.contentPoint, label: 'Comment', testId: 'chosen-pin' },
-      ] });
-      const marker = win.document.querySelector('[data-od-comment-pin-layer]')!.shadowRoot!.querySelector('[data-testid="chosen-pin"]')!;
-      const frame = () => new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
-      expect(marker.hasAttribute('hidden')).toBe(false);
-      const originalView = win.document.querySelector('[aria-current="page"]')!;
-      const favorites = win.document.querySelector('#favorites')!;
-      originalView.removeAttribute('aria-current');
-      favorites.classList.add('active');
-      win.document.querySelector('h1')!.textContent = 'Favorites';
-      await frame();
-      expect(marker.hasAttribute('hidden')).toBe(true);
-      expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)?.hiddenCommentIds).toEqual(['pin', 'legacy']);
-      favorites.classList.remove('active');
-      originalView.setAttribute('aria-current', 'page');
-      win.document.querySelector('h1')!.textContent = 'Library';
-      await frame();
-      expect(marker.hasAttribute('hidden')).toBe(false);
-      expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)?.hiddenCommentIds).toEqual([]);
-    } finally {
-      win.close();
-    }
-  });
-
-  it('opens the original card for an old dialog image comment with a unique saved alt', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<article><img alt="Lakeside walk"><button type="button">查看详情</button></article>'
-      + '<article><img alt="Art gallery"><button type="button">查看详情</button></article>'
-      + '<dialog aria-labelledby="detail-title"><h2 id="detail-title"></h2><img data-od-id="detail-image" alt=""></dialog>',
-      'comment', ['dialog', 'dialog img'],
-    );
-    try {
-      const dialog = win.document.querySelector('dialog')!;
-      Object.defineProperty(dialog, 'getClientRects', {
-        value: () => dialog.open ? [dialog.getBoundingClientRect()] : [],
-      });
-      const [walk, art] = win.document.querySelectorAll('article button');
-      const target = dialog.querySelector('img')!;
-      const openWalk = vi.fn(() => {
-        dialog.querySelector('h2')!.textContent = 'Walk';
-        target.alt = 'Lakeside walk';
-        dialog.open = true;
-      });
-      const openArt = vi.fn();
-      walk!.addEventListener('click', openWalk);
-      art!.addEventListener('click', openArt);
-      win.dispatchEvent(new win.MessageEvent('message', {
-        source: win.parent,
-        data: {
-          type: 'od:comment-focus', requestId: 'saved-walk', elementId: 'detail-image',
-          selector: '[data-od-id="detail-image"]', htmlHint: '<img alt="Lakeside walk">',
-        },
       }));
-      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(openWalk).toHaveBeenCalledOnce();
-      expect(openArt).not.toHaveBeenCalled();
-      expect(result).toMatchObject({ requestId: 'saved-walk', elementId: 'detail-image', hidden: false });
-      await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets');
-    } finally {
-      win.close();
-    }
+      focus('same-view', '');
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(0))
+        .toMatchObject({ locationKind: 'reference', locationReason: 'markerConflict', hidden: false });
+      focus('wrong-view', '#other');
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(1))
+        .toMatchObject({ locationKind: 'text', locationReason: 'markerConflict', hidden: true });
+    } finally { win.close(); }
   });
 
-  it('keeps an unpopulated detail dialog closed when opening an old comment', async () => {
+  it('returns a reference inside the reopened dialog when the original fingerprint times out', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
-      '<dialog aria-labelledby="detail-title"><h2 id="detail-title"></h2>'
-      + '<img data-od-id="detail-image" alt=""><div></div></dialog>',
-      'comment',
-      ['dialog', 'img'],
+      '<div class="el-dialog__wrapper" data-comment-container="add-record" style="display:none"><p>Empty form</p></div>',
+      'comment', ['.el-dialog__wrapper', 'p'],
     );
+    const dialog = win.document.querySelector<HTMLElement>('.el-dialog__wrapper')!;
+    const nativeSetTimeout = win.setTimeout.bind(win);
+    let expireFocus: (() => void) | undefined;
+    const timeout = vi.spyOn(win, 'setTimeout').mockImplementation((handler, delay, ...args) => {
+      if (delay === 2600 && typeof handler === 'function') {
+        expireFocus = () => handler(...args);
+        return nativeSetTimeout(handler, 10_000, ...args);
+      }
+      return nativeSetTimeout(handler, delay, ...args);
+    });
     try {
-      const dialog = win.document.querySelector('dialog')!;
-      const showModal = vi.fn(() => { dialog.open = true; });
-      Object.defineProperty(dialog, 'showModal', { value: showModal });
-      Object.defineProperty(dialog, 'getClientRects', {
-        value: () => dialog.open ? [dialog.getBoundingClientRect()] : [],
-      });
-      win.dispatchEvent(new win.MessageEvent('message', {
-        source: win.parent,
-        data: {
-          type: 'od:comment-focus',
-          requestId: 'old-detail',
-          elementId: 'detail-image',
-          selector: '[data-od-id="detail-image"]',
+      const open = vi.fn(() => { dialog.style.display = ''; });
+      Object.assign(win, { odCommentPresentation: { entries: { records: {
+        add: { sideEffect: 'display', read: () => dialog.style.display, set: open, verify: () => dialog.style.display !== 'none' },
+      } } } });
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'reopen-form', elementId: 'dom:p', position: {
+          containerId: 'add-record',
+          presentation: { entry: 'records', expectedOverlay: 'add-record', dependencies: [{ key: 'add', value: true }] },
+          reference: { view: { hash: '' }, fingerprint: { selector: 'p', tag: 'p', text: 'Required field' },
+            ancestorChain: [], viewportOffset: { x: 0.03, y: 0.05 } },
         },
-      }));
-      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(showModal).not.toHaveBeenCalled();
-      expect(result).toMatchObject({ requestId: 'old-detail', hidden: true, anchorUnavailable: true });
-      await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets');
+      } }));
+      await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+      expireFocus!();
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'reopen-form', outcome: 'referenceArea', hidden: false });
     } finally {
+      timeout.mockRestore();
       win.close();
     }
   });
 
-  it('restores a recorded form anchor after its transient picker closes', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<dialog id="edit-dialog" open style="opacity:1">'
-      + '<form id="edit-form" class="edit-form" style="opacity:1"><div><label>Move-in date</label><input></div></form></dialog>',
-      'comment',
-      ['#edit-dialog', '#edit-form'],
-    );
+  it('captures a body-mounted dropdown option and reopens its menu without selecting it', async () => {
+    const { win, parentPostMessage } = setupBridgeDom('<input value="current">', 'comment', ['input']);
     try {
-      const dialog = win.document.querySelector('#edit-dialog')!;
-      Object.defineProperty(dialog, 'getClientRects', { value: () => [dialog.getBoundingClientRect()] });
-      win.dispatchEvent(new win.MessageEvent('message', {
-        source: win.parent,
-        data: {
-          type: 'od:comment-focus',
-          requestId: 'recorded-form',
-          elementId: 'dom:#edit-form',
-          selector: '#edit-form',
-          htmlHint: '<form id="edit-form" class="edit-form">',
-          text: 'Move-in date December 1 2 3',
-          interactionSteps: [{ kind: 'dialog', selector: '#edit-dialog', trigger: '#open-form', triggerLabel: 'Open form' }],
-        },
-      }));
-      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(result).toMatchObject({
-        requestId: 'recorded-form', label: 'form.edit-form', text: 'Move-in date', hidden: false,
-      });
-    } finally {
-      win.close();
-    }
-  });
-
-  it('switches between comments after a portal moves its dialog to another body position', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<nav><ul><li id="home" class="is-active">Overview</li><li>Records</li></ul></nav>'
-      + '<main id="view" role="main"><h1>Dashboard</h1><button id="open" type="button">Open record</button></main>'
-      + '<div id="layer" style="position:fixed;opacity:1"><span>Record details</span>'
-      + '<button type="button" aria-label="Close"></button><form class="record-form">Record fields</form></div>'
-      + '<div></div><div></div>', 'comment', ['#home', '#view', 'h1', '#open', '#layer', '#layer span', 'form', '[aria-label="Close"]'],
-    );
-    try {
-      const doc = win.document;
-      const layer = doc.querySelector<HTMLElement>('#layer')!;
-      Object.defineProperty(doc.querySelector('#home'), 'getClientRects', { value: () => [layer.getBoundingClientRect()] });
-      Object.defineProperty(layer, 'getClientRects', {
-        value: () => layer.style.display === 'none' ? [] : [layer.getBoundingClientRect()],
-      });
-      Object.defineProperty(doc.querySelector('[aria-label="Close"]'), 'getClientRects', {
-        value: () => [layer.getBoundingClientRect()],
-      });
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { data, source: win.parent }));
-      const find = async (requestId: string, selector: string, text: string, htmlHint: string, interactionSteps?: object[]) => {
-        const count = postedMessages(parentPostMessage, 'od:comment-focus-result').length;
-        fromHost({ type: 'od:comment-focus', requestId, selector, elementId: `dom:${selector}`, text, htmlHint, interactionSteps });
-        const results = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', count + 1);
-        return results.at(count);
+      const semantics = { tabGroupKey: 'devices', tabKey: 'cameras', fieldKey: 'filter-station:research' };
+      const anchorId = semanticAnchorId(semantics);
+      const containerId = 'filter:cameras:station';
+      const presentation = { entry: 'filters', expectedOverlay: containerId,
+        dependencies: [{ key: 'dropdown', value: 'station' }] };
+      const select = vi.fn();
+      const mountMenu = () => {
+        win.document.body.insertAdjacentHTML('beforeend',
+          `<div data-comment-container="${containerId}" data-comment-tab-group-key="devices" data-comment-tab-key="cameras">
+            <ul><li data-comment-anchor="${anchorId}" data-comment-field-key="${semantics.fieldKey}">Research</li></ul>
+          </div>`);
+        markVisible(win, 'li');
+        const option = win.document.querySelector('li')!;
+        option.addEventListener('click', select);
+        return option;
       };
-      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
-      doc.querySelector('#home')!.addEventListener('click', () => { doc.querySelector('h1')!.textContent = 'Dashboard'; });
-      doc.querySelector('[aria-label="Close"]')!.addEventListener('click', () => { layer.style.display = 'none'; });
-      doc.querySelector('#open')!.addEventListener('click', () => { layer.style.display = ''; });
-      doc.querySelector('h1')!.textContent = 'Records';
-      doc.querySelector('#home')!.classList.remove('is-active');
-      const savedLayer = 'body > div:nth-of-type(1)';
-      const steps = [{ kind: 'dialog', selector: savedLayer, trigger: '#open', triggerLabel: 'Open record' }];
-      expect(await find('title', `${savedLayer} > span:nth-of-type(1)`, 'Record details', '<span>', steps))
-        .toMatchObject({ label: 'span', text: 'Record details', hidden: false });
-      doc.body.append(layer);
-      expect(await find('form', `${savedLayer} > form:nth-of-type(1)`, 'Record fields', '<form class="record-form">', steps))
-        .toMatchObject({ label: 'form.record-form', hidden: false });
-      const dashboard = await find('dashboard', '#view', 'Dashboard Open record', '<main id="view">', [
-        { kind: 'view', selector: '#view', contentKey: 'ft8p6c', trigger: '#home', triggerLabel: 'Overview' },
-      ]);
-      expect(doc.querySelector('h1')!.textContent).toBe('Dashboard');
-      expect(layer.style.display).toBe('none');
-      expect(dashboard).toMatchObject({ label: 'main', hidden: false });
-    } finally {
-      win.close();
-    }
-  });
-
-  it('replays a picker when Chromium sets focus without firing a focus event', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<main><input id="picker-input" placeholder="Pick a date"></main>'
-      + '<div id="picker" data-popper-placement="bottom" hidden style="position:absolute;opacity:1">'
-      + '<span id="day" style="opacity:1">Tuesday</span></div>',
-      'comment',
-      ['#picker-input', '#picker', '#day'],
-    );
-    try {
-      const input = win.document.querySelector<HTMLInputElement>('#picker-input')!;
-      const picker = win.document.querySelector<HTMLElement>('#picker')!;
-      for (const el of [input, picker]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.hidden ? [] : [el.getBoundingClientRect()] });
-      }
-      const showPicker = vi.fn(() => { picker.hidden = false; });
-      input.addEventListener('focus', showPicker);
-      vi.spyOn(input, 'focus').mockImplementation(() => {
-        Object.defineProperty(win.document, 'activeElement', { configurable: true, value: input });
-      });
-
-      win.dispatchEvent(new win.MessageEvent('message', {
-        source: win.parent,
-        data: {
-          type: 'od:comment-focus',
-          requestId: 'picker-without-focus-event',
-          elementId: 'dom:#day',
-          selector: '#day',
-          htmlHint: '<span id="day">',
-          text: 'Tuesday',
-          interactionSteps: [{ kind: 'popover', selector: '#picker', trigger: '#picker-input', triggerLabel: 'Pick a date', triggerAction: 'focus' }],
-        },
-      }));
-
-      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(showPicker).toHaveBeenCalledOnce();
-      expect(result).toMatchObject({ requestId: 'picker-without-focus-event', text: 'Tuesday', hidden: false });
-    } finally {
-      win.close();
-    }
-  });
-
-  it('records and restores a focus-opened popup with an inline submenu after closing both layers', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<main><input id="filters" aria-label="Filters"></main>'
-      + '<div id="options" data-popper-placement="bottom" style="position:absolute" hidden>'
-      + '<button id="more" type="button" aria-haspopup="menu" aria-controls="regions">Regions</button>'
-      + '<ul id="regions" role="menu" hidden><li id="north">North</li></ul></div>',
-      'comment', ['#filters', '#options', '#more', '#regions', '#north'],
-    );
-    try {
-      const doc = win.document;
-      const filters = doc.querySelector<HTMLInputElement>('#filters')!;
-      const options = doc.querySelector<HTMLElement>('#options')!;
-      const more = doc.querySelector<HTMLButtonElement>('#more')!;
-      const regions = doc.querySelector<HTMLElement>('#regions')!;
-      const north = doc.querySelector<HTMLElement>('#north')!;
-      for (const el of [filters, options, more, regions]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.closest('[hidden]') ? [] : [el.getBoundingClientRect()] });
-      }
-      Object.defineProperty(options, 'innerText', { get: () => regions.hidden ? 'Regions' : 'Regions North' });
-      const recorder = new win.Function(`return (${PREVIEW_COMMENT_RECORDER})(el => '#' + el.id);`)();
-      recorder.observe({ type: 'focus', target: filters, isTrusted: true });
-      options.hidden = false;
-      recorder.stepsFor(more);
-      recorder.observe({ type: 'click', target: more, isTrusted: true });
-      regions.hidden = false;
-
-      const steps = normalizePreviewCommentInteractionSteps(recorder.stepsFor(north));
-      expect(steps).toEqual([
-        expect.objectContaining({ selector: '#options', trigger: '#filters', triggerAction: 'focus', nestedContentKey: expect.any(String) }),
-        expect.objectContaining({ selector: '#regions', trigger: '#more', triggerAction: 'click', contentKey: expect.any(String) }),
-      ]);
-
-      regions.hidden = options.hidden = true;
-      const openOptions = vi.fn(() => { options.hidden = false; });
-      const openRegions = vi.fn(() => { expect(options.hidden).toBe(false); regions.hidden = false; });
-      filters.addEventListener('focus', openOptions);
-      more.addEventListener('click', openRegions);
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'nested-regions', elementId: 'dom:#north', selector: '#north',
-        text: 'North', interactionSteps: steps,
-      } }));
-      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(result).toMatchObject({ requestId: 'nested-regions', text: 'North', hidden: false });
-      expect(openOptions).toHaveBeenCalledOnce();
-      expect(openRegions).toHaveBeenCalledOnce();
-    } finally {
-      win.close();
-    }
-  });
-
-  it.each(['manual', 'comment'])('publishes a saved dropdown point once visible after a %s open', async (openMode) => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<input id="status" aria-label="Status"><div></div><div id="options" data-popper-placement="bottom" hidden style="position:absolute">'
-      + '<div id="pending">Pending</div></div>', 'comment', ['#status', '#options', '#pending'],
-    );
-    try {
-      const popup = win.document.querySelector<HTMLElement>('#options')!;
-      const target = win.document.querySelector('#pending')!;
-      const control = win.document.querySelector<HTMLInputElement>('#status')!;
-      const rect = target.getBoundingClientRect();
-      let targetHeight = 0;
-      Object.defineProperty(target, 'getBoundingClientRect', { value: () => ({ ...rect, height: targetHeight }) });
-      Object.defineProperty(popup, 'getClientRects', { value: () => popup.hidden ? [] : [popup.getBoundingClientRect()] });
-      Object.defineProperty(control, 'getClientRects', { value: () => [control.getBoundingClientRect()] });
-      Object.defineProperty(popup, 'getAnimations', { value: () => [{
-        playState: 'running', effect: { target: popup, getComputedTiming: () => ({ endTime: 300 }),
-          getKeyframes: () => [{ opacity: '0' }, { opacity: '1' }] },
-      }] });
-      const selector = 'body > div:nth-of-type(1) > div:nth-of-type(1)';
-      const key = (Array.from('Pending').reduce((hash, letter) => Math.imul(hash, 31) + letter.charCodeAt(0), 0) >>> 0).toString(36);
-      const anchor = { id: 'pending', selector, elementId: `dom:${selector}`, text: 'Pending', htmlHint: '<div>',
-        interactionSteps: [{ kind: 'popover', selector: 'body > div:nth-of-type(1)', trigger: '#status',
-          triggerLabel: 'Status', triggerAction: 'focus', contentKey: key }] };
-      const schedule = win.setTimeout.bind(win);
-      vi.spyOn(win, 'setTimeout').mockImplementation((callback, delay, ...args) => schedule(callback, delay === 120 || delay === 50 ? 60_000 : delay, ...args));
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      fromHost({ type: 'od:comment-watch-anchors', comments: [anchor] });
-      const [initial] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets');
-      expect(initial?.hiddenCommentIds).toEqual(['pending']);
-
-      const open = () => {
-        popup.hidden = false;
-        popup.dispatchEvent(new win.Event('transitionrun', { bubbles: true }));
-      };
-      if (openMode === 'comment') {
-        control.addEventListener('focus', open);
-        fromHost({ ...anchor, type: 'od:comment-focus', requestId: 'focus-pending', commentId: 'pending' });
-      } else open();
-      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
-      targetHeight = rect.height;
-
-      const firstReady = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets', 2))[1];
-      expect(firstReady?.hiddenCommentIds).toEqual([]);
-      expect(firstReady?.targets).toEqual(expect.arrayContaining([expect.objectContaining({ commentId: 'pending', text: 'Pending' })]));
-      if (openMode === 'comment') {
-        const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-        expect(focused).toMatchObject({ requestId: 'focus-pending', text: 'Pending' });
-      }
-    } finally {
-      win.close();
-    }
-  });
-
-  it.each(['Overview', 'Records'])('locates the saved dropdown option on its first open from %s', async (currentView) => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<nav><ul><li id="records">Records</li></ul></nav>'
-      + `<main><h1>${currentView}</h1><label for="status">Status <input id="status" readonly>`
-      + '<div id="options" data-popper-placement="bottom" style="position:absolute" hidden>'
-      + '<ul><li>Occupied</li> <li id="pending">Pending</li></ul></div></label></main>',
-      'comment', ['main h1', '#records', '#status', '#options', '#pending'],
-    );
-    try {
-      const doc = win.document;
-      const nav = doc.querySelector('#records')!;
-      const input = doc.querySelector<HTMLInputElement>('#status')!;
-      const popup = doc.querySelector<HTMLElement>('#options')!;
-      const label = doc.querySelector('label')!;
-      Object.defineProperty(label, 'innerText', { get: () => 'Status' });
-      for (const el of [nav, input, popup]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.hasAttribute('hidden') ? [] : [el.getBoundingClientRect()] });
-      }
-      const navigate = vi.fn(() => { doc.querySelector('h1')!.textContent = 'Records'; });
-      nav.addEventListener('click', navigate);
-      const open = vi.fn(() => { doc.body.append(popup); popup.hidden = false; });
-      input.addEventListener('focus', open);
-      const key = (value: string) => (Array.from(value).reduce((hash, letter) => Math.imul(hash, 31) + letter.charCodeAt(0), 0) >>> 0).toString(36);
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'status', elementId: 'dom:#pending', selector: '#pending', text: 'Pending',
-        interactionSteps: [
-          { kind: 'view', selector: 'main', contentKey: key('Records'), trigger: '#records', triggerLabel: 'Records' },
-          { kind: 'popover', selector: '#options', trigger: '#status', triggerLabel: 'Status',
-            triggerAction: 'focus', contentKey: key(popup.textContent!.trim()) },
-        ],
-      } }));
-      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(result).toMatchObject({ requestId: 'status', text: 'Pending', hidden: false });
-      expect(navigate).toHaveBeenCalledTimes(currentView === 'Records' ? 0 : 1);
-      expect(open).toHaveBeenCalledOnce();
-      expect(input.value).toBe('');
-    } finally {
-      win.close();
-    }
-  });
-
-  it('locates an unchanged popup label after the open picker changes month and position', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<div id="editor" role="dialog" aria-label="Edit record"><form><input id="date" placeholder="Pick a date"></form></div>'
-      + '<div id="calendar" data-popper-placement="bottom" style="position:absolute">'
-      + '<span id="month">September</span><div><div class="weekday">Monday</div><div class="weekday">Tuesday</div></div>'
-      + '<table><tbody><tr><td>18</td></tr></tbody></table></div><div></div>',
-      'comment', ['#editor', '#date', '#calendar', '.weekday:nth-child(2)', 'td'],
-    );
-    try {
-      const doc = win.document;
-      const calendar = doc.querySelector('#calendar')!;
-      for (const el of [doc.querySelector('#editor')!, doc.querySelector('#date')!, calendar]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      }
-      const text = calendar.textContent!.trim();
-      const contentKey = (Array.from(text).reduce((hash, letter) => Math.imul(hash, 31) + letter.charCodeAt(0), 0) >>> 0).toString(36);
-      const popupPath = 'body > div:nth-of-type(2)';
-      const steps = [
-        { kind: 'dialog', selector: '#editor' },
-        { kind: 'popover', selector: popupPath, trigger: '#date', triggerLabel: 'Pick a date', triggerAction: 'focus', contentKey },
-      ];
-      const weekday = { id: 'weekday', selector: `${popupPath} > div:nth-of-type(1) > div:nth-of-type(2)`,
-        text: 'Tuesday', htmlHint: '<div class="weekday">', interactionSteps: steps };
-      const date = { id: 'day', selector: `${popupPath} > table > tbody > tr > td`, text: '18', htmlHint: '<td>', interactionSteps: steps };
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      const focus = (requestId: string) => fromHost({ type: 'od:comment-focus', requestId, ...weekday, elementId: `dom:${weekday.selector}` });
-      fromHost({ type: 'od:comment-watch-anchors', comments: [weekday, date].map(anchor => ({ ...anchor, elementId: `dom:${anchor.selector}` })) });
-      focus('september');
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0]).toMatchObject({ text: 'Tuesday' });
-      expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)?.hiddenCommentIds).toEqual([]);
-
-      doc.querySelector('#month')!.textContent = 'December';
-      focus('changed-month');
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2))[1])
-        .toMatchObject({ requestId: 'changed-month', text: 'Tuesday', hidden: false });
-      expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)?.hiddenCommentIds).toEqual(['day']);
-      doc.body.append(calendar);
-      focus('december');
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 3))[2])
-        .toMatchObject({ requestId: 'december', text: 'Tuesday', hidden: false });
-      expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)?.hiddenCommentIds).toContain('day');
-      expect(doc.querySelector('#month')!.textContent).toBe('December');
-    } finally {
-      win.close();
-    }
-  });
-
-  it('reopens the same picker comment after a manual exit transition', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<main><input id="date" placeholder="Pick a date"></main>'
-      + '<div id="picker" data-popper-placement="bottom" style="position:absolute;opacity:1">'
-      + '<span id="day">Tuesday</span></div>', 'comment', ['#date', '#picker', '#day'],
-    );
-    try {
-      const picker = win.document.querySelector<HTMLElement>('#picker')!;
-      const input = win.document.querySelector<HTMLInputElement>('#date')!;
-      for (const el of [input, picker]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.hidden ? [] : [el.getBoundingClientRect()] });
-      }
-      let leaving = false;
-      Object.defineProperty(picker, 'getAnimations', { value: () => leaving ? [{
-        playState: 'running', effect: { target: picker, getComputedTiming: () => ({ endTime: 300 }),
-          getKeyframes: () => [{ opacity: '1' }, { opacity: '0' }] },
-      }] : [] });
-      const open = vi.fn(() => { picker.hidden = false; });
-      input.addEventListener('focus', open);
-      const focus = (requestId: string) => win.dispatchEvent(new win.MessageEvent('message', {
-        source: win.parent, data: {
-          type: 'od:comment-focus', requestId, elementId: 'dom:#day', selector: '#day', text: 'Tuesday',
-          interactionSteps: [{ kind: 'popover', selector: '#picker', trigger: '#date', triggerLabel: 'Pick a date', triggerAction: 'focus' }],
-        },
-      }));
-      focus('first');
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0]).toMatchObject({ requestId: 'first', text: 'Tuesday' });
-      leaving = true;
-      focus('second');
-      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
-      expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(1);
-      expect(open).not.toHaveBeenCalled();
-
-      leaving = false;
-      picker.hidden = true;
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2))[1]).toMatchObject({ requestId: 'second', text: 'Tuesday' });
-      expect(open).toHaveBeenCalledOnce();
-      expect(picker.hidden).toBe(false);
-    } finally {
-      win.close();
-    }
-  });
-
-  it('locates the next dialog comment during a picker exit if its point is clear', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<dialog open style="opacity:1"><h2 id="title">Edit record</h2><input id="date" placeholder="Pick a date"></dialog>'
-      + '<div id="picker" data-popper-placement="bottom" style="position:absolute;opacity:1">'
-      + '<span id="day">Tuesday</span></div>', 'comment', ['dialog', '#title', '#date', '#picker', '#day'],
-    );
-    try {
-      const doc = win.document;
-      const picker = doc.querySelector<HTMLElement>('#picker')!;
-      for (const el of [doc.querySelector('#date')!, doc.querySelector('dialog')!, picker]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.hasAttribute('hidden') ? [] : [el.getBoundingClientRect()] });
-      }
-      const closePicker = vi.fn();
-      doc.querySelector('#date')!.addEventListener('keydown', closePicker);
-      doc.querySelector('#date')!.addEventListener('focus', () => { picker.hidden = false; });
-      const hit = vi.fn(() => doc.querySelector('#title'));
-      Object.defineProperty(doc, 'elementFromPoint', { value: hit });
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      const focus = (requestId: string, selector: string, text: string, interactionSteps: object[]) => {
-        fromHost({
-          type: 'od:comment-focus', requestId, selector, text, elementId: `dom:${selector}`, interactionSteps,
-        });
-      };
-      const dialog = { kind: 'dialog', selector: 'dialog' };
-      const layers = [dialog, { kind: 'popover', selector: '#picker', trigger: '#date', triggerLabel: 'Pick a date', triggerAction: 'focus' }];
-      const comments = [
-        { id: 'date-pin', elementId: 'dom:#day', selector: '#day', text: 'Tuesday', interactionSteps: layers },
-        { id: 'title-pin', elementId: 'dom:#title', selector: '#title', text: 'Edit record', interactionSteps: [dialog] },
-      ];
-      fromHost({ type: 'od:comment-watch-anchors', comments });
-      const [origins] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-content-origins');
-      fromHost({ type: 'od:comment-pin-layer', pinSession: origins!.pinSession, scale: 1, markers: comments.map(comment => ({
-        ...comment, label: comment.text, testId: comment.id, point: { x: 18, y: 30 },
-      })) });
-      const pins = doc.querySelector('[data-od-comment-pin-layer]')!.shadowRoot!;
-      const datePin = pins.querySelector('[data-testid="date-pin"]')!;
-      const titlePin = pins.querySelector('[data-testid="title-pin"]')!;
-      focus('picker', '#day', 'Tuesday', layers);
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ requestId: 'picker', text: 'Tuesday' });
-      expect(datePin.hasAttribute('hidden')).toBe(false);
-
-      focus('clear', '#title', 'Edit record', [dialog]);
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2))[1])
-        .toMatchObject({ requestId: 'clear', text: 'Edit record' });
-      expect(closePicker).toHaveBeenCalledOnce();
-      expect(picker.hidden).toBe(false);
-      expect(datePin.hasAttribute('hidden')).toBe(true);
-      expect(titlePin.hasAttribute('hidden')).toBe(false);
-      expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)?.hiddenCommentIds).toEqual(['date-pin']);
-
-      focus('reopen', '#day', 'Tuesday', layers);
-      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
-      expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(2);
-      picker.hidden = true;
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 3))[2])
-        .toMatchObject({ requestId: 'reopen', text: 'Tuesday' });
-      expect(picker.hidden).toBe(false);
-      expect(datePin.hasAttribute('hidden')).toBe(false);
-
-      hit.mockReturnValue(doc.querySelector('#day'));
-      focus('covered', '#title', 'Edit record', [dialog]);
-      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
-      expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(3);
-      picker.hidden = true;
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 4))[3])
-        .toMatchObject({ requestId: 'covered', text: 'Edit record' });
-    } finally {
-      win.close();
-    }
-  });
-
-  it('keeps the observed outer route before an inner ability switch in an opaque preview', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<nav><a id="resources" href="#/resources" aria-current="page">Resources</a><a id="events" href="#/events">Events</a></nav>'
-      + '<aside><button type="button" id="access" data-od-view-key="events_access">Access</button></aside>'
-      + '<main id="view"><h2>Resources</h2><p data-od-id="target">Resource row</p></main>',
-      'comment', ['#resources', '#events', '#access', '#view', 'h2', 'p'],
-    );
-    try {
-      const doc = win.document;
-      const main = doc.querySelector('main')!;
-      const route = doc.getElementById('events')!;
-      const resources = doc.getElementById('resources')!;
-      const access = doc.getElementById('access')!;
-      const row = doc.querySelector('main p')!;
-      const clicks: string[] = [];
-      let delayDestination = false;
-      for (const el of [route, resources, access, main]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      }
-      const show = (events: boolean) => {
-        route.toggleAttribute('aria-current', events);
-        if (events) route.setAttribute('aria-current', 'page');
-        resources.toggleAttribute('aria-current', !events);
-        if (!events) resources.setAttribute('aria-current', 'page');
-        main.setAttribute('data-od-route-key', events ? '#/events' : '#/resources');
-        main.setAttribute('data-od-view-key', events ? 'events_default' : 'resources_default');
-        main.querySelector('h2')!.textContent = events ? 'Events' : 'Resources';
-        row.textContent = events ? 'Default row' : 'Resource row';
-      };
-      route.addEventListener('click', (event) => {
-        event.preventDefault();
-        clicks.push('route');
-        if (!delayDestination) { show(true); return; }
-        resources.removeAttribute('aria-current');
-        route.setAttribute('aria-current', 'page');
-        main.querySelector('h2')!.textContent = 'Loading';
-        win.setTimeout(() => {
-          show(true);
-          clicks.push('destination');
-        }, 100);
-      });
-      access.addEventListener('click', () => {
-        clicks.push('access');
-        if (main.getAttribute('data-od-route-key') !== '#/events') return;
-        main.setAttribute('data-od-view-key', 'events_access');
-        row.textContent = 'Access row';
-      });
-      show(false);
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      row.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 22 }));
-      const initial = postedMessages(parentPostMessage, 'od:comment-target').find(message => message.text === 'Resource row');
-      expect(initial?.position).toMatchObject({ interactionSteps: [
-        { kind: 'view', trigger: '#resources', routeHash: '#/resources', routePageKey: expect.any(String) },
-        { kind: 'view', selector: '#view', contentKey: expect.any(String) },
-      ] });
-      observeClick(route);
-      route.click();
-      observeClick(access);
-      access.click();
-      row.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 22 }));
-      const picked = postedMessages(parentPostMessage, 'od:comment-target').find(message => message.text === 'Access row');
-      expect(picked?.position).toMatchObject({ interactionSteps: [
-        { kind: 'view', trigger: '#events', routeHash: '#/events', routePageKey: expect.any(String) },
-        { kind: 'view', trigger: '#access', triggerLabel: 'ability:events_access' },
-      ] });
-      expect(win.location.hash).toBe('');
-      const steps = normalizePreviewCommentInteractionSteps((picked?.position as PreviewCommentPosition).interactionSteps);
-      show(false);
-      clicks.length = 0;
-      delayDestination = true;
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'nested-route', interactionSteps: steps,
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ requestId: 'nested-route', text: 'Access row', hidden: false });
-      expect(clicks).toEqual(['route', 'destination', 'access']);
-
-      show(true);
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'missing-inner', interactionSteps: [
-          steps![0], { ...steps![1], trigger: '#missing-access', routeHash: '#/events' },
-        ],
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2))[1])
-        .toMatchObject({ requestId: 'missing-inner', anchorUnavailable: true });
-      expect(win.location.hash).toBe('');
-      expect(clicks).toEqual(['route', 'destination', 'access']);
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('waits for the destination page when a route redraws its link and changes outgoing status text', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<nav><a id="from" href="#/from" aria-current="page">From</a><a id="to" href="#/to">To</a></nav>'
-      + '<main id="view" data-od-route-key="#/from"><article data-od-id="row">Outgoing row</article><span>Idle</span></main>',
-      'comment', ['#from', '#to', '#view', 'article'],
-    );
-    try {
-      const doc = win.document;
-      const main = doc.querySelector('main')!;
-      const row = doc.querySelector('article')!;
-      const oldLink = doc.getElementById('from')!;
-      const ready = vi.fn();
-      const showLink = (link: HTMLElement) => {
-        Object.defineProperty(link, 'getClientRects', { value: () => [main.getBoundingClientRect()] });
-        link.addEventListener('click', (event) => {
-          event.preventDefault();
-          ready();
-          const replacement = link.cloneNode(true) as HTMLElement;
-          replacement.id = 'remounted-to';
-          showLink(replacement);
-          link.replaceWith(replacement);
-          main.querySelector('span')!.textContent = 'Loading';
-          win.setTimeout(() => {
-            oldLink.removeAttribute('aria-current');
-            replacement.setAttribute('aria-current', 'page');
-          }, 90);
-          win.setTimeout(() => {
-            main.setAttribute('data-od-route-key', '#/to');
-            row.textContent = 'Destination row';
-          }, 180);
-        });
-      };
-      for (const el of [main, oldLink]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      }
-      showLink(doc.getElementById('to')!);
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'delayed-route', elementId: 'row', selector: '[data-od-id="row"]',
-        text: 'Destination row', interactionSteps: [{ kind: 'view', selector: '#view', trigger: '#to', triggerLabel: 'To', routeHash: '#/to' }],
-      } }));
-      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(result).toMatchObject({ requestId: 'delayed-route', text: 'Destination row', hidden: false });
-      expect(ready).toHaveBeenCalledOnce();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('does not infer a legacy row route from the same row on another page', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<nav><a id="from" href="#/from" aria-current="page">From</a><a id="to" href="#/to">To</a></nav>'
-      + '<main id="view" data-od-route-key="#/from"><h1>From</h1><table id="records"><tbody><tr data-row-key="42"><td>Same row</td></tr></tbody></table></main>',
-      'comment', ['#from', '#to', '#view', 'h1', '#records', 'tr', 'td'],
-    );
-    try {
-      const doc = win.document;
-      const main = doc.querySelector('main')!;
-      const from = doc.getElementById('from')!;
-      const to = doc.getElementById('to')!;
-      for (const el of [main, from, to, doc.querySelector('h1')!]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      }
-      doc.querySelector('td')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 22 }));
-      const picked = postedMessages(parentPostMessage, 'od:comment-target')[0]!;
-      const { interactionSteps: _steps, ...position } = picked.position as PreviewCommentPosition;
-      expect(position.collectionAnchor).toBeDefined();
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-watch-anchors', comments: [{ ...picked, id: 'legacy-row', position, interactionSteps: [] }],
-      } }));
-      observeClick(to);
-      from.removeAttribute('aria-current');
-      to.setAttribute('aria-current', 'page');
-      main.setAttribute('data-od-route-key', '#/to');
-      main.querySelector('h1')!.textContent = 'To';
-      await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets', 2);
-      expect(postedMessages(parentPostMessage, 'od:comment-targets').flatMap(message => message.observedRecoveries ?? [])).toEqual([]);
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('does not locate a legacy view by the first route that shared its heading', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<nav><a id="a" href="#/a" aria-current="page">A</a><a id="b" href="#/b">B</a></nav>'
-      + '<main id="view"><h1>Shared</h1><p data-od-id="same">Same row</p></main>',
-      'comment', ['#a', '#b', '#view', 'h1', 'p'],
-    );
-    try {
-      win.location.hash = '#/a';
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.document.getElementById('a')!.removeAttribute('aria-current');
-      win.document.getElementById('b')!.setAttribute('aria-current', 'page');
-      win.location.hash = '#/b';
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'unbound-route', elementId: 'same', selector: '[data-od-id="same"]', text: 'Same row',
-        interactionSteps: [{ kind: 'view', selector: '#view', contentKey: '14xpl6t' }],
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0]).toMatchObject({ hidden: true, anchorUnavailable: true });
-      expect(win.location.hash).toBe('#/b');
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('waits for a ready page even when a loading view already exposes the saved inner opener', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<nav><a id="from" href="#/from" aria-current="page">From</a><a id="to" href="#/to">To</a></nav>'
-      + '<aside><button id="open" type="button" data-od-view-key="ready_view" hidden>Open</button></aside>'
-      + '<main id="main"><article>Outgoing</article></main>', 'comment', ['#from', '#to', '#main', '#open'],
-    );
-    try {
-      const doc = win.document;
-      const main = doc.querySelector('main')!;
-      const from = doc.getElementById('from')!;
-      const to = doc.getElementById('to')!;
-      const open = doc.getElementById('open')!;
-      for (const el of [main, from, to, open]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.hidden ? [] : [el.getBoundingClientRect()] });
-      }
-      const order: string[] = [];
-      to.addEventListener('click', (event) => {
-        event.preventDefault();
-        from.removeAttribute('aria-current');
-        to.setAttribute('aria-current', 'page');
-        open.hidden = false;
-        main.innerHTML = '<section>Loading</section>';
-        win.setTimeout(() => {
-          main.setAttribute('data-od-route-key', '#/to');
-          main.innerHTML = '<section><h1>Destination</h1></section>';
-          order.push('ready');
-        }, 140);
-      });
-      open.addEventListener('click', () => {
-        order.push('open');
-        main.setAttribute('data-od-view-key', 'ready_view');
-        main.innerHTML = '<div data-od-id="target">Destination</div>';
-        markVisible(win, '[data-od-id="target"]');
-      });
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'loading-route', selector: '[data-od-id="target"]', elementId: 'target', text: 'Destination',
-        interactionSteps: [
-          { kind: 'view', selector: '#main', trigger: '#to', triggerLabel: 'To', routeHash: '#/to' },
-          { kind: 'view', selector: '#main', trigger: '#open', triggerLabel: 'ability:ready_view', contentKey: 'gy9e9' },
-        ],
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0]).toMatchObject({ hidden: false, text: 'Destination' });
-      expect(order).toEqual(['ready', 'open']);
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('keeps a previously observed route and ability across a return and an inner redraw', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<nav><a id="a" href="#/a" aria-current="page">Start</a><a id="b" href="#/b">Records</a><a id="c" href="#/c">Settings</a></nav>'
-      + '<aside><button id="access" type="button" data-od-view-key="ready_view">Access</button></aside>'
-      + '<main id="main"><article><h1>Start</h1></article></main>', 'comment', ['#a', '#b', '#c', '#main', '#access'],
-    );
-    try {
-      const doc = win.document;
-      const main = doc.querySelector('main')!;
-      const records = doc.getElementById('b')!;
-      const settings = doc.getElementById('c')!;
-      const access = doc.getElementById('access')!;
-      const order: string[] = [];
-      for (const el of [main, ...doc.querySelectorAll('nav a'), access]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => [el.getBoundingClientRect()] });
-      }
-      const show = (link: HTMLElement, html: string) => {
-        doc.querySelector('nav a[aria-current]')!.removeAttribute('aria-current');
-        link.setAttribute('aria-current', 'page');
-        main.removeAttribute('data-od-view-key');
-        main.innerHTML = html;
-      };
-      records.addEventListener('click', (event) => {
-        event.preventDefault();
-        order.push('route');
-        show(records, '<section><h1>Records</h1><table><tbody><tr><td>Summary</td></tr></tbody></table></section>');
-        main.setAttribute('data-od-view-key', 'landing_view');
-      });
-      settings.addEventListener('click', (event) => {
-        event.preventDefault();
-        show(settings, '<aside><h1>Settings</h1><form><input aria-label="Language"></form></aside>');
-      });
-      const switchAbility = () => {
-        order.push('ability');
-        main.setAttribute('data-od-view-key', 'ready_view');
-        main.innerHTML = '<div data-od-id="record">Record</div>';
-        markVisible(win, '[data-od-id="record"]');
-      };
-      access.addEventListener('click', () => { win.setTimeout(switchAbility, 40); });
-      observeClick(records);
-      records.click();
-      observeClick(access);
-      switchAbility();
-      const pick = () => doc.querySelector('[data-od-id="record"]')!.dispatchEvent(
-        new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 12, clientY: 22 }),
-      );
-      pick();
-      const [original] = postedMessages(parentPostMessage, 'od:comment-target');
-      const steps = (original?.position as PreviewCommentPosition)?.interactionSteps;
-      expect(steps).toMatchObject([{ routeHash: '#/b', routePageKey: expect.any(String) }, { trigger: '#access' }]);
-      observeClick(settings);
-      settings.click();
-      order.length = 0;
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...original, type: 'od:comment-focus', requestId: 'return-records', interactionSteps: steps,
-      } }));
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0]).toMatchObject({ hidden: false, text: 'Record' });
-      expect(order).toEqual(['route', 'ability']);
-      pick();
-      expect((postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position as PreviewCommentPosition).interactionSteps).toEqual(steps);
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
-  });
-
-  it('replays an observed HUI ability switch and page-size opener without selecting an option', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<div><aside><button type="button" id="access" data-od-view-key="orders_queued">Queued orders</button></aside>'
-      + '<main id="events" data-od-view-key="orders_active"><h2>Orders</h2>'
-      + '<div class="h-pagination__sizes"><div id="sizes" class="h-select__wrapper"><input role="combobox" readonly></div></div></main></div>'
-      + '<div id="options" class="h-select__popper" data-popper-placement="bottom" style="position:absolute" hidden>'
-      + '<ul><li id="h-id-9-3" class="h-select-dropdown__item" role="option">50 条/页</li></ul></div>',
-      'comment', ['#access', '#events', '#sizes', '#options', 'li'],
-    );
-    try {
-      const doc = win.document;
-      const access = doc.getElementById('access')!;
-      const sizes = doc.getElementById('sizes')!;
-      const options = doc.getElementById('options')!;
-      const ability = doc.querySelector('main')!;
-      const option = doc.querySelector('li')!;
-      for (const el of [access, sizes, options, option]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.closest('[hidden]') ? [] : [el.getBoundingClientRect()] });
-      }
-      const selectAbility = vi.fn(() => { ability.setAttribute('data-od-view-key', 'orders_queued'); });
-      const openSizes = vi.fn(() => { options.hidden = false; });
-      const selectSize = vi.fn();
-      access.addEventListener('click', selectAbility);
-      sizes.addEventListener('click', openSizes);
-      option.addEventListener('click', selectSize);
-      const recorder = new win.Function(`return (${PREVIEW_COMMENT_RECORDER})(el => '#' + el.id);`)();
-      recorder.observe({ type: 'click', target: access, isTrusted: true });
-      access.click();
-      recorder.stepsFor(sizes);
-      recorder.observe({ type: 'click', target: sizes.firstElementChild, isTrusted: true });
-      sizes.click();
-      const steps = normalizePreviewCommentInteractionSteps(recorder.stepsFor(option));
-      expect(steps).toEqual([
-        expect.objectContaining({ kind: 'view', trigger: '#access', triggerLabel: 'ability:orders_queued' }),
-        expect.objectContaining({ kind: 'popover', trigger: '#sizes', triggerLabel: '每页条数', triggerAction: 'click' }),
-      ]);
-      expect(selectSize).not.toHaveBeenCalled();
-
-      ability.setAttribute('data-od-view-key', 'orders_active');
-      options.hidden = true;
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'hui-size',
-        elementId: 'dom:body > div:nth-of-type(2) > ul:nth-of-type(1) > li:nth-of-type(1)',
-        selector: 'body > div:nth-of-type(2) > ul:nth-of-type(1) > li:nth-of-type(1)',
-        text: '50 条/页', htmlHint: '<li id="h-id-3-3" class="h-select-dropdown__item" role="option">',
-        interactionSteps: steps,
-      } }));
-      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(result).toMatchObject({ requestId: 'hui-size', text: '50 条/页', hidden: false });
-      expect(selectAbility).toHaveBeenCalledTimes(2);
-      expect(openSizes).toHaveBeenCalledTimes(2);
-      expect(selectSize).not.toHaveBeenCalled();
-    } finally {
-      win.close();
-    }
-  });
-
-  it('locates a HUI dialog with a regenerated body id and closes it before locating a background comment', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<main><button type="button" id="import">Import</button><p data-od-id="row">Event row</p></main>'
-      + '<div class="h-overlay" style="position:fixed" hidden><div class="h-overlay-dialog" role="dialog" aria-labelledby="h-id-9-1">'
-      + '<h2 id="h-id-9-1">Import</h2><button type="button" class="h-dialog__headerbtn"></button>'
-      + '<form><div class="h-dialog__body" id="h-id-9-2">ZIP instructions</div></form><button type="button" id="cancel">Cancel</button></div></div>',
-      'comment', ['#import', 'main p', '.h-overlay-dialog', '.h-dialog__headerbtn', '.h-dialog__body', '#cancel'],
-    );
-    try {
-      const doc = win.document;
-      const overlay = doc.querySelector<HTMLElement>('.h-overlay')!;
-      const dialog = doc.querySelector('.h-overlay-dialog')!;
-      const body = doc.querySelector('.h-dialog__body')!;
-      const close = doc.querySelector('.h-dialog__headerbtn')!;
-      const opener = doc.getElementById('import')!;
-      const cancel = doc.getElementById('cancel')!;
-      for (const el of [opener, overlay, dialog, close, cancel]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el !== opener && overlay.hidden ? [] : [el.getBoundingClientRect()] });
-      }
-      let entering = false;
-      Object.defineProperty(body, 'getAnimations', { value: () => entering ? [{
-        playState: 'running', effect: { target: body, getComputedTiming: () => ({ endTime: 100 }),
-          getKeyframes: () => [{ transform: 'scale(0.2)' }, { transform: 'none' }] },
-      }] : [] });
+      let expanded = false;
       const open = vi.fn(() => {
-        overlay.hidden = false;
-        entering = true;
-        win.setTimeout(() => { entering = false; }, 120);
+        if (!win.document.querySelector('[data-comment-container]')) mountMenu();
+        expanded = true;
       });
-      const dismiss = vi.fn(() => { overlay.hidden = true; });
-      const cancelImport = vi.fn(() => { overlay.hidden = true; });
-      opener.addEventListener('click', open);
-      close.addEventListener('click', dismiss);
-      cancel.addEventListener('click', cancelImport);
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      const comment = {
-        type: 'od:comment-focus', requestId: 'hui-import',
-        elementId: 'dom:body > div:nth-of-type(1) > div:nth-of-type(1) > form:nth-of-type(1) > div:nth-of-type(1)',
-        selector: 'body > div:nth-of-type(1) > div:nth-of-type(1) > form:nth-of-type(1) > div:nth-of-type(1)',
-        htmlHint: '<div id="h-id-3-2" class="h-dialog__body">', text: 'ZIP instructions',
-        interactionSteps: [{ kind: 'dialog', selector: 'body > div:nth-of-type(1) > div:nth-of-type(1)',
-          trigger: '#import', triggerLabel: 'Import', triggerAction: 'click' }],
-        position: { x: 10, y: 20, width: 120, height: 48, mx: 15, my: 15 },
-      };
-      const original = { ...comment.position, interactionSteps: comment.interactionSteps };
-      fromHost({ type: 'od:comment-watch-anchors', comments: [{ ...comment, id: 'import-comment', position: original }] });
-      fromHost(comment);
-      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(result).toMatchObject({ hidden: false, text: 'ZIP instructions' });
-      expect(entering).toBe(false);
+      Object.assign(win, { odCommentPresentation: {
+        describe: () => presentation,
+        entries: { filters: { dropdown: {
+          sideEffect: 'display',
+          read: () => expanded,
+          verify: (_value: unknown, _context: unknown, opened: boolean) => opened,
+          set: open,
+        } } },
+      } });
+      const original = mountMenu();
+      original.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const captured = postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
+      expect(captured.position).toMatchObject({ anchorId, containerId, semantics, presentation });
+      original.closest('[data-comment-container]')!.remove();
+
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        ...captured, type: 'od:comment-focus', requestId: 'saved-dropdown',
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ outcome: 'located', elementId: captured.elementId, text: 'Research' });
       expect(open).toHaveBeenCalledOnce();
-      fromHost({ type: 'od:comment-focus', requestId: 'hui-row', elementId: 'row', selector: '[data-od-id="row"]' });
-      const [, row] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2);
-      expect(row).toMatchObject({ hidden: false, text: 'Event row' });
-      expect(dismiss).toHaveBeenCalledOnce();
 
-      overlay.hidden = false;
-      observeClick(cancel);
-      cancel.click();
-      const evidence = () => postedMessages(parentPostMessage, 'od:comment-targets')
-        .flatMap(message => (message.observedRecoveries ?? []) as Array<{ commentId: string; position: PreviewCommentPosition }>)
-        .find((item) => item.commentId === 'import-comment');
-      await vi.waitFor(() => expect(evidence()?.position.interactionSteps?.[0]).toMatchObject({
-        dismiss: { selector: '#cancel', label: 'Cancel', contentKey: expect.any(String) },
-      }));
-      fromHost({ ...comment, requestId: 'hui-import-observed' });
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 3))[2])
-        .toMatchObject({ hidden: false, text: 'ZIP instructions' });
-      fromHost({ type: 'od:comment-focus', requestId: 'hui-row-observed', elementId: 'row', selector: '[data-od-id="row"]' });
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 4))[3])
-        .toMatchObject({ hidden: false, text: 'Event row' });
-      expect(dismiss).toHaveBeenCalledOnce();
-      expect(cancelImport).toHaveBeenCalledTimes(2);
-
-      observeClick(opener);
-      opener.click();
-      body.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 15, clientY: 25 }));
-      const captured = postedMessages(parentPostMessage, 'od:comment-target').at(-1);
-      expect(captured?.position).toMatchObject({ interactionSteps: [
-        { kind: 'dialog', selector: 'body > div:nth-of-type(1) > div:nth-of-type(1)', trigger: '#import', triggerAction: 'click' },
-      ] });
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
+      // Vue keeps the menu in the DOM during its leave transition.
+      expanded = false;
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        ...captured, type: 'od:comment-focus', requestId: 'closing-dropdown',
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(-1))
+        .toMatchObject({ requestId: 'closing-dropdown', outcome: 'located' });
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(select).not.toHaveBeenCalled();
+      expect(win.document.querySelector('input')!.value).toBe('current');
+    } finally { win.close(); }
   });
 
-  it('replays the saved close control in a fresh HUI dialog without a header close button', async () => {
+  it('draws the confirmed comment avatar when the pin batch arrives before comment mode is enabled', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
-      '<main><button type="button" id="open">Settings</button><p data-od-id="row">Dashboard</p></main>'
-      + '<div id="modal" class="h-overlay-dialog" role="dialog" style="opacity:1" hidden>'
-      + '<div class="h-dialog__body" id="h-id-9-2">Settings</div><button type="button" id="cancel">Cancel</button></div>',
-      'comment', ['#open', '#modal', '.h-dialog__body', '#cancel', 'main p'],
+      '<section data-comment-container="confirm"><p data-comment-anchor="message">Confirm removal?</p></section>',
+      'comment', ['p'],
     );
     try {
-      const doc = win.document;
-      const modal = doc.querySelector<HTMLElement>('#modal')!;
-      const open = doc.getElementById('open')!;
-      const cancel = doc.getElementById('cancel')!;
-      for (const el of [open, modal, cancel]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.closest('[hidden]') ? [] : [el.getBoundingClientRect()] });
-      }
-      open.addEventListener('click', () => { modal.hidden = false; });
-      const close = vi.fn(() => { modal.hidden = true; });
-      cancel.addEventListener('click', close);
-      const key = (Array.from('SettingsCancel').reduce((hash, letter) => Math.imul(hash, 31) + letter.charCodeAt(0), 0) >>> 0).toString(36);
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
-      fromHost({
-        type: 'od:comment-focus', requestId: 'saved-dialog', elementId: 'dom:#modal > div:nth-of-type(1)',
-        selector: '#modal > div:nth-of-type(1)', text: 'Settings', htmlHint: '<div class="h-dialog__body" id="h-id-3-2">',
-        interactionSteps: [{ kind: 'dialog', selector: '#modal', trigger: '#open', triggerLabel: 'Settings',
-          triggerAction: 'click', contentKey: key, dismiss: { selector: '#cancel', label: 'Cancel', contentKey: key } }],
-      });
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      const { pinSession } = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-content-origins'))[0]!;
+      const comment = { id: 'saved', position: { anchorId: 'message', containerId: 'confirm' } };
+      send({ type: 'od:comment-mode', enabled: false });
+      send({ type: 'od:comment-watch-anchors', comments: [comment] });
+      send({ type: 'od:comment-focus', requestId: 'confirm-avatar', ...comment });
       expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ text: 'Settings', hidden: false });
-      fromHost({ type: 'od:comment-focus', requestId: 'saved-row', elementId: 'row', selector: '[data-od-id="row"]' });
-      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2))[1])
-        .toMatchObject({ text: 'Dashboard', hidden: false });
-      expect(close).toHaveBeenCalledOnce();
-    } finally {
-      await new Promise<void>((resolve) => win.requestAnimationFrame(() => resolve()));
-      win.close();
-    }
+        .toMatchObject({ outcome: 'located' });
+
+      const avatar = 'data:image/png;base64,iVBORw0KGgo=';
+      send({ type: 'od:comment-pin-layer', pinSession, markers: [
+        { id: comment.id, label: 'Open comment', initial: 'A', avatar },
+      ] });
+      const layer = () => win.document.querySelector('od-comment-pins');
+      expect(layer()).toBeNull();
+      send({ type: 'od:comment-mode', enabled: true });
+      expect(layer()?.shadowRoot?.querySelector('img')?.getAttribute('src')).toBe(avatar);
+
+      send({ type: 'od:comment-mode', enabled: false });
+      send({ type: 'od:comment-mode', enabled: true });
+      expect(layer()).toBeNull();
+    } finally { win.close(); }
   });
 
-  it('does not save a popup opened by asynchronous focus from replay', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<main><button type="button" id="open">Open</button></main>'
-      + '<div id="dialog" role="dialog" style="opacity:1" hidden><input id="picker" aria-label="Pick day"><p id="body">Instructions</p></div>'
-      + '<div id="pop" data-popper-placement="bottom" style="position:absolute" hidden><span id="day">Tuesday</span></div>',
-      'comment', ['#open', '#dialog', '#picker', '#body', '#pop', '#day'],
-    );
+  it('keeps a projected comment visible while reconciling unrelated DOM mutations', async () => {
+    const body = '<h2>Device name</h2><aside>Other content</aside>';
+    const html = '<!doctype html><html><body>' + body + '</body></html>';
+    const anchorId = 'auto_0123456789abcdef';
+    const saved = appendPreviewCommentEvidence(html, { [anchorId]: {
+      sourceRevision: previewCommentSourceRevision(html),
+      target: { selector: 'body > h2:nth-of-type(1)', tag: 'h2', text: 'Device name' },
+      view: { hash: '' },
+    } });
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['h2'], saved);
     try {
-      const doc = win.document;
-      const dialog = doc.querySelector<HTMLElement>('#dialog')!;
-      const popup = doc.querySelector<HTMLElement>('#pop')!;
-      const field = doc.querySelector<HTMLInputElement>('#picker')!;
-      const open = doc.getElementById('open')!;
-      for (const el of [dialog, popup, field, open]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.closest('[hidden]') ? [] : [el.getBoundingClientRect()] });
-      }
-      const autoFocus = vi.fn(() => { popup.hidden = false; });
-      field.addEventListener('focus', autoFocus);
-      open.addEventListener('click', () => { dialog.hidden = false; win.setTimeout(() => field.focus(), 25); });
       win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'open-dialog', elementId: 'dom:#body', selector: '#body', text: 'Instructions',
-        interactionSteps: [{ kind: 'dialog', selector: '#dialog', trigger: '#open', triggerLabel: 'Open', triggerAction: 'click' }],
+        type: 'od:comment-watch-anchors', comments: [{ id: 'device', position: { anchorId } }],
       } }));
-      await vi.waitFor(() => expect(autoFocus).toHaveBeenCalledOnce());
-      doc.getElementById('day')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 15, clientY: 25 }));
-      const picked = postedMessages(parentPostMessage, 'od:comment-target').find(message => message.text === 'Tuesday');
-      expect(picked?.position).toMatchObject({ interactionSteps: [{ kind: 'popover', selector: '#pop' }] });
-      expect((picked?.position as { interactionSteps: object[] }).interactionSteps[0]).not.toHaveProperty('trigger');
-    } finally {
-      win.close();
-    }
-  });
-
-  it('keeps background and reused-dialog detail comments on their own content', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<main><h1 data-od-id="home">Cards</h1></main>'
-      + '<dialog id="detail" open aria-modal="true" aria-labelledby="detail-title">'
-      + '<h2 id="detail-title">Walk</h2><img data-od-id="detail-image">'
-      + '<form method="dialog"><button>Close</button></form></dialog>',
-      'comment',
-      ['dialog', 'img', 'main h1'],
-    );
-    try {
-      const dialog = win.document.querySelector('dialog')!;
-      Object.defineProperty(dialog, 'getClientRects', { value: () => [dialog.getBoundingClientRect()] });
-      const title = win.document.querySelector('#detail-title')!;
-      win.document.querySelector('img')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const steps = (picked?.position as { interactionSteps?: unknown[] } | undefined)?.interactionSteps;
-      expect(steps).toEqual([expect.objectContaining({ kind: 'dialog', contentKey: expect.any(String) })]);
-      win.dispatchEvent(new win.MessageEvent('message', {
-        source: win.parent,
-        data: { type: 'od:comment-watch-anchors', comments: [
-          { id: 'home-comment', elementId: 'home', selector: '[data-od-id="home"]' },
-          { id: 'walk-comment', elementId: picked!.elementId, selector: picked!.selector, interactionSteps: steps },
-          { id: 'old-detail-comment', elementId: picked!.elementId, selector: picked!.selector },
-        ] },
-      }));
-      function hiddenIds() {
-        win.document.dispatchEvent(new win.Event('od:preview-page-change'));
-        return postedMessages(parentPostMessage, 'od:comment-targets').at(-1)?.hiddenCommentIds;
-      }
-      expect(hiddenIds()).toEqual(['home-comment']);
-      title.textContent = 'Art';
-      expect(hiddenIds()).toEqual(['home-comment', 'walk-comment', 'old-detail-comment']);
-      Object.defineProperty(dialog, 'close', { value: () => dialog.removeAttribute('open') });
-      dialog.querySelector('button')!.click();
-      expect(dialog.open).toBe(false);
-      expect(hiddenIds()).toEqual(['walk-comment', 'old-detail-comment']);
-      await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets',
-        postedMessages(parentPostMessage, 'od:comment-targets').length + 1);
-    } finally {
-      win.close();
-    }
-  });
-
-  it('captures and projects a free pin relative to its own page content', () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<div data-od-page-id="detail" data-od-page-active><div id="empty"></div></div>',
-      'comment',
-      ['[data-od-page-id]'],
-    );
-    try {
-      const page = win.document.querySelector<HTMLElement>('[data-od-page-id]')!;
-      Object.defineProperties(page, {
-        scrollWidth: { value: 120 },
-        scrollHeight: { value: 96 },
-      });
-      page.scrollTop = 12;
-      win.document.querySelector('#empty')!.dispatchEvent(new win.MouseEvent('click', {
-        bubbles: true, clientX: 70, clientY: 32,
-      }));
-      const [pin] = postedMessages(parentPostMessage, 'od:comment-target');
-      expect(pin).toMatchObject({
-        freePin: true,
-        position: { pageId: 'detail', pagePoint: { x: 0.5, y: 0.25 } },
-      });
-      win.dispatchEvent(new win.MessageEvent('message', {
-        source: win.parent,
-        data: {
-          type: 'od:comment-watch-anchors',
-          comments: [{ id: 'detail-pin', elementId: pin!.elementId, selector: pin!.selector,
-            pageId: 'detail', pagePoint: { x: 0.5, y: 0.25 } }],
-        },
-      }));
-      page.scrollTop = 24;
-      win.document.dispatchEvent(new win.Event('od:preview-page-change'));
-      expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)).toMatchObject({
-        hiddenCommentIds: [],
-        targets: expect.arrayContaining([expect.objectContaining({ hoverPoint: { x: 70, y: 20 } })]),
-      });
-    } finally {
-      win.close();
-    }
-  });
-
-  it('keeps a shared comment on its own prototype page and retains its canvas marker', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<main data-od-page-id="home" data-od-page-active><h1 data-od-id="hero">Home</h1></main>'
-      + '<main data-od-page-id="detail"><h1 data-od-id="hero">Detail</h1></main>',
-      'comment',
-      ['[data-od-page-id="home"] h1', '[data-od-page-id="detail"] h1'],
-    );
-    try {
-      const [home, detail] = win.document.querySelectorAll('main');
-      let completeNavigation!: (value: boolean) => void;
-      const navigate = vi.fn((pageId: string) => new Promise<boolean>((resolve) => {
-        completeNavigation = (value) => {
-          if (pageId === 'detail' && value) {
-            home!.removeAttribute('data-od-page-active');
-            detail!.setAttribute('data-od-page-active', '');
-            win.document.dispatchEvent(new win.Event('od:preview-page-change'));
-          }
-          resolve(value);
-        };
-      }));
-      Object.defineProperty(win, 'odShowPage', { value: navigate });
-      const fromHost = (data: Record<string, unknown>) => win.dispatchEvent(
-        new win.MessageEvent('message', { data, source: win.parent }),
-      );
-      const detailAnchor = { id: 'detail-comment', elementId: 'hero', selector: '[data-od-id="hero"]', pageId: 'detail' };
-      const shareAnchor = { ...detailAnchor, id: 'share-comment', elementId: 'share-11111111-1111-4111-8111-111111111111' };
-      const homeAnchor = { ...detailAnchor, id: 'home-comment', pageId: 'home' };
-      const legacy = { id: 'legacy-comment', elementId: 'pin-legacy', selector: '[data-od-pin="pin-legacy"]' };
-      fromHost({ type: 'od:comment-watch-anchors', comments: [homeAnchor, detailAnchor, shareAnchor, legacy] });
-      win.document.dispatchEvent(new win.Event('od:preview-page-change'));
-      expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)).toMatchObject({
-        pageId: 'home', hiddenCommentIds: ['detail-comment', 'share-comment', 'legacy-comment'],
-      });
-      fromHost({ type: 'od:comment-focus', requestId: 'focus-detail', ...shareAnchor });
-      await Promise.resolve();
-      expect(navigate).toHaveBeenCalledWith('detail');
-      expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(0);
-      completeNavigation(true);
-      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(focused).toMatchObject({
-        requestId: 'focus-detail', elementId: shareAnchor.elementId, text: 'Detail', position: { pageId: 'detail' },
-      });
-      expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)).toMatchObject({
-        pageId: 'detail', hiddenCommentIds: ['home-comment', 'legacy-comment'],
-        targets: expect.arrayContaining([
-          expect.objectContaining({ elementId: detailAnchor.elementId, position: expect.objectContaining({ pageId: 'detail' }) }),
-          expect.objectContaining({ elementId: shareAnchor.elementId, position: expect.objectContaining({ pageId: 'detail' }) }),
-        ]),
-      });
-    } finally {
-      win.close();
-    }
-  });
-
-  it('hides comments in an unmounted tab panel and restores that panel from its tab', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<main data-od-page-id="detail" data-od-page-active><div role="tablist">'
-      + '<button type="button" role="tab" id="guide-tab" aria-controls="guide-panel">Guide</button>'
-      + '<button type="button" role="tab" id="api-tab" aria-controls="api-panel">API</button>'
-      + '</div></main>',
-      'comment', ['#guide-tab', '#api-tab'],
-    );
-    try {
-      const page = win.document.querySelector('main')!;
-      const bridgeMessages = (type: string) => postedMessages(parentPostMessage, type);
-      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { data, source: win.parent }));
-      function renderPanel(id: string, heading: string) {
-        page.querySelector('[role="tabpanel"]')?.remove();
-        const panel = win.document.createElement('section');
-        panel.id = id;
-        panel.setAttribute('role', 'tabpanel');
-        panel.innerHTML = '<h2 data-od-id="section-heading"></h2>';
-        const title = panel.querySelector('h2')!;
-        title.textContent = heading;
-        page.append(panel);
-        markVisible(win, '#' + id + ' h2');
-        panel.getClientRects = () => title.getClientRects();
-        title.getClientRects = () => Object.assign([title.getBoundingClientRect()], { item: (index: number) => index === 0 ? title.getBoundingClientRect() : null });
-      }
-      const guide = win.document.querySelector<HTMLButtonElement>('#guide-tab')!;
-      const api = win.document.querySelector<HTMLButtonElement>('#api-tab')!;
-      guide.addEventListener('click', () => renderPanel('guide-panel', 'Guide content'));
-      const openApi = vi.fn(() => win.queueMicrotask(() => renderPanel('api-panel', 'API content')));
-      api.addEventListener('click', openApi);
-      renderPanel('api-panel', 'API content');
-      win.document.querySelector('h2')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
-      const [picked] = bridgeMessages('od:comment-target');
-      const steps = (picked?.position as { interactionSteps?: unknown[] } | undefined)?.interactionSteps;
-      expect(steps).toEqual([{ kind: 'tab', selector: '#api-panel', trigger: '#api-tab' }]);
-      const comment = {
-        id: 'api-comment', pageId: 'detail', elementId: picked!.elementId,
-        selector: picked!.selector, interactionSteps: steps,
-      };
-      fromHost({ type: 'od:comment-watch-anchors', comments: [comment] });
-
-      guide.click();
-      await vi.waitFor(() => expect(bridgeMessages('od:comment-targets').at(-1)).toMatchObject({
-        pageId: 'detail', hiddenCommentIds: ['api-comment'],
-      }));
-      expect(win.document.getElementById('api-panel')).toBeNull();
-
-      fromHost({ type: 'od:comment-focus', requestId: 'restore-api', ...comment });
-      await vi.waitFor(() => expect(bridgeMessages('od:comment-focus-result').at(-1)).toMatchObject({
-        requestId: 'restore-api', hidden: false, text: 'API content', position: { pageId: 'detail' },
-      }));
-      expect(openApi).toHaveBeenCalledOnce();
-      await vi.waitFor(() => expect(bridgeMessages('od:comment-targets').at(-1)).toMatchObject({
-        pageId: 'detail', hiddenCommentIds: [],
-      }));
-    } finally {
-      win.close();
-    }
-  });
-
-  it('replays an existing HUI tab comment with only a saved panel id', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<main><div class="h-tabs"><div role="tablist">'
-      + '<div role="tab" class="h-tabs__item" id="tab-resource">Resource</div>'
-      + '<div role="tab" class="h-tabs__item" id="tab-event">Event</div></div>'
-      + '<section role="tabpanel" class="h-tab-pane" id="pane-resource"><p>Resource item</p></section>'
-      + '<section role="tabpanel" class="h-tab-pane" id="pane-event" hidden><p data-od-id="event">Event item</p></section>'
-      + '</div></main>',
-      'comment', ['#tab-event', '#pane-event', '#pane-event p'],
-    );
-    try {
-      const panel = win.document.getElementById('pane-event')!;
-      Object.defineProperty(panel, 'getClientRects', { value: () => panel.hidden ? [] : [panel.getBoundingClientRect()] });
-      const open = vi.fn(() => { panel.hidden = false; });
-      win.document.getElementById('tab-event')!.addEventListener('click', open);
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'hui-tab', elementId: 'event',
-        selector: '[data-od-id="event"]', text: 'Event item',
-        interactionSteps: [{ kind: 'tab', selector: '#pane-event' }],
-      } }));
-      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(open).toHaveBeenCalledOnce();
-      expect(focused).toMatchObject({ requestId: 'hui-tab', hidden: false, text: 'Event item' });
-    } finally {
-      win.close();
-    }
-  });
-
-  it('saves observed navigation and Tab interactions together and replays them in order', async () => {
-    const { win, parentPostMessage, observeClick } = setupBridgeDom(
-      '<nav><button type="button" id="inventory">Open stock</button></nav>'
-      + '<main id="view"><h1>Dashboard</h1><div class="h-tabs"><div role="tablist">'
-      + '<div role="tab" id="tab-stock">Stock</div></div>'
-      + '<section role="tabpanel" id="pane-stock" hidden><p data-od-id="stock">Stock item</p></section>'
-      + '</div></main>',
-      'comment', ['#inventory', '#tab-stock', 'h1', '#pane-stock', '#pane-stock p'],
-    );
-    try {
-      const doc = win.document;
-      const nav = doc.getElementById('inventory')!;
-      const tab = doc.getElementById('tab-stock')!;
-      const panel = doc.getElementById('pane-stock')!;
-      const target = panel.querySelector('p')!;
-      const heading = doc.querySelector('h1')!;
-      for (const el of [nav, tab, panel, heading]) {
-        Object.defineProperty(el, 'getClientRects', { value: () => el.hidden ? [] : [el.getBoundingClientRect()] });
-      }
-      const actions: string[] = [];
-      nav.addEventListener('click', () => { actions.push('view'); heading.textContent = 'Inventory details'; });
-      tab.addEventListener('click', () => { actions.push('tab'); panel.hidden = false; });
-
-      observeClick(nav);
-      heading.textContent = 'Inventory details';
-      observeClick(tab);
-      panel.hidden = false;
-      target.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: 15, clientY: 25 }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const steps = normalizePreviewCommentInteractionSteps((picked?.position as { interactionSteps?: unknown })?.interactionSteps);
-      expect(steps).toMatchObject([
-        { kind: 'view', selector: '#view', trigger: '#inventory', triggerLabel: 'Open stock' },
-        { kind: 'tab', selector: '#pane-stock', trigger: '#tab-stock', triggerLabel: 'Stock', triggerAction: 'click' },
-      ]);
-
-      heading.textContent = 'Dashboard';
-      panel.hidden = true;
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'observed-view-tab', interactionSteps: steps,
-      } }));
-      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(actions).toEqual(['view', 'tab']);
-      expect(focused).toMatchObject({ hidden: false, text: 'Stock item' });
-    } finally {
-      win.close();
-    }
-  });
-
-  it('keeps the original field after table columns move', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<section><table id="records"><thead><tr><th>Name</th><th>Status</th></tr></thead>'
-      + '<tbody><tr data-row-key="r1"><td>Item alpha</td><td>Ready</td></tr></tbody></table></section>',
-      'comment', ['tbody tr', 'tbody td:first-child', 'tbody td:last-child'],
-    );
-    try {
-      const doc = win.document;
-      doc.querySelector('tbody td')!.dispatchEvent(new win.MouseEvent('click', {
-        bubbles: true, altKey: true, clientX: 15, clientY: 25,
-      }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      expect(picked?.position).toMatchObject({ collectionAnchor: { columnKey: expect.any(String) } });
-      for (const row of doc.querySelectorAll('tr')) row.append(row.firstElementChild!);
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'changed-column',
-      } }));
-      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(focused).toMatchObject({ hidden: false, text: 'Item alpha' });
-    } finally {
-      win.close();
-    }
-  });
-
-  it('leaves filters and pagination alone when no interaction was observed', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<section><input id="search" type="search" value="initial"><table id="records"><tbody>'
-      + '<tr data-row-key="a"><td>First</td></tr></tbody></table>'
-      + '<ul id="pager"><li aria-current="page">1</li><li>2</li></ul></section>',
-      'comment', ['#search', 'tr', 'td', '#pager li:first-child', '#pager li:last-child'],
-    );
-    try {
-      const doc = win.document;
-      const input = doc.querySelector<HTMLInputElement>('#search')!;
-      const onFilter = vi.fn();
-      const onPage = vi.fn();
-      input.addEventListener('input', onFilter);
-      for (const page of doc.querySelectorAll('#pager li')) page.addEventListener('click', onPage);
-      doc.querySelector('td')!.dispatchEvent(new win.MouseEvent('click', {
-        bubbles: true, altKey: true, clientX: 15, clientY: 25,
-      }));
-      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
-      const anchor = (picked?.position as { collectionAnchor: Record<string, unknown> }).collectionAnchor;
-      expect(anchor).not.toHaveProperty('pager');
-      expect(anchor).not.toHaveProperty('filters');
-      input.value = 'current';
-      doc.querySelector('tr')!.setAttribute('data-row-key', 'b');
-      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        ...picked, type: 'od:comment-focus', requestId: 'unobserved-controls',
-      } }));
-      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(focused).toMatchObject({ hidden: true, anchorUnavailable: true });
-      expect(input.value).toBe('current');
-      expect(onFilter).not.toHaveBeenCalled();
-      expect(onPage).not.toHaveBeenCalled();
-    } finally {
-      win.close();
-    }
-  });
-
-  it('reopens a prototype screen through its page link when there is no navigation hook', async () => {
-    const { win, parentPostMessage } = setupBridgeDom(
-      '<button type="button" data-od-page-link data-page="detail">Detail</button>'
-      + '<main data-od-page-id="home" data-od-page-active><h1 data-od-id="hero">Home</h1></main>'
-      + '<main data-od-page-id="detail" hidden><h1 data-od-id="hero">Detail</h1></main>',
-      'comment', ['[data-od-page-id="detail"] h1'],
-    );
-    try {
-      const [home, detail] = win.document.querySelectorAll('main');
-      win.document.querySelector('button')!.addEventListener('click', () => {
-        home!.hidden = true;
-        home!.removeAttribute('data-od-page-active');
-        detail!.hidden = false;
-        detail!.setAttribute('data-od-page-active', '');
-        win.document.dispatchEvent(new win.Event('od:preview-page-change'));
-      });
-      win.dispatchEvent(new win.MessageEvent('message', {
-        source: win.parent,
-        data: {
-          type: 'od:comment-focus', requestId: 'focus-link', pageId: 'detail',
-          elementId: 'hero', selector: '[data-od-id="hero"]',
-        },
-      }));
-      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(focused).toMatchObject({ requestId: 'focus-link', text: 'Detail', position: { pageId: 'detail' } });
+      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1))
+        .toMatchObject({ hiddenCommentIds: [] }));
       await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets');
+      parentPostMessage.mockClear();
+      win.document.querySelector('aside')!.className = 'updated';
+      await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets', 1);
+      expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)?.targets)
+        .toContainEqual(expect.objectContaining({ commentId: 'device' }));
+      expect(postedMessages(parentPostMessage, 'od:comment-visibility')).toHaveLength(0);
+    } finally { win.close(); }
+  });
+
+  it.each([
+    { scenario: 'the target is already visible', replaceTarget: false, throttleFrames: false },
+    { scenario: 'rendering replaces the target', replaceTarget: true, throttleFrames: false },
+    { scenario: 'the staged iframe has no animation frames', replaceTarget: false, throttleFrames: true },
+  ])('locates the saved homepage anchor when $scenario', async ({ replaceTarget, throttleFrames }) => {
+    const body = '<main><h1>Home overview</h1><p id="overview">Library overview</p></main>';
+    const html = '<!doctype html><html><body>' + body + '</body></html>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['h1', 'p'], html);
+    const original = win.document.querySelector('#overview')!;
+    try {
+      if (throttleFrames) vi.spyOn(win, 'requestAnimationFrame').mockImplementation(() => 1);
+      // Model a render between the first hit test and the next animation frame.
+      Object.defineProperty(win.document, 'elementFromPoint', { value: () => {
+        const target = win.document.querySelector('#overview')!;
+        if (replaceTarget && target === original && target.hasAttribute('data-comment-anchor')) {
+          target.outerHTML = '<p id="overview">Library overview</p>';
+          markVisible(win, '#overview');
+        }
+        return target;
+      } });
+      const position: Partial<PreviewCommentPosition> = {
+        anchorId: 'auto_0123456789abcdef',
+        artifactAnchor: {
+          sourceRevision: previewCommentSourceRevision(html),
+          target: { selector: '#overview', tag: 'p', key: { attribute: 'id', value: 'overview' } },
+          view: { hash: '', tabs: [] },
+        },
+        homePoint: { x: 20, y: 30, view: { hash: '', tabs: [], landmark: 'Home overview' } },
+      };
+      const focus = (requestId: string) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId, homeOnly: true, position,
+      } }));
+      focus('homepage-target');
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'homepage-target', outcome: 'located', text: 'Library overview' });
+      expect(original.isConnected).toBe(!replaceTarget);
+    } finally { win.close(); }
+  });
+
+  it('requests the homepage promptly for a verified target after a category change', async () => {
+    const body = '<main><h1>Home overview</h1><p id="overview">Library overview</p></main>';
+    const html = '<!doctype html><html><body>' + body + '</body></html>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['h1', 'p'], html);
+    try {
+      const position: Partial<PreviewCommentPosition> = {
+        anchorId: 'auto_0123456789abcdef',
+        artifactAnchor: {
+          sourceRevision: previewCommentSourceRevision(html),
+          target: { selector: '#overview', tag: 'p', key: { attribute: 'id', value: 'overview' } },
+          view: { hash: '', tabs: [] },
+        },
+        homePoint: { x: 20, y: 30, view: { hash: '', tabs: [], landmark: 'Home overview' } },
+      };
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-watch-anchors', comments: [{ id: 'overview', position }] });
+      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)?.targets)
+        .toContainEqual(expect.objectContaining({ commentId: 'overview', locationKind: 'exact' })));
+
+      win.document.querySelector('main')!.innerHTML = '<h1>Category view</h1>';
+      markVisible(win, 'h1');
+      send({ type: 'od:comment-focus', requestId: 'overview-from-category', commentId: 'overview', position });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'overview-from-category', homeRequired: true });
+    } finally { win.close(); }
+  });
+
+  it.each(['new', 'existing'] as const)('replays a replaced dialog opener for the %s comment', async kind => {
+    const opener = '<button type="button">Open settings</button>';
+    const homeHeading = 'Home overview';
+    const body = '<main><h1>' + homeHeading + '</h1>' + opener + '</main>';
+    const html = '<!doctype html><html><body>' + body + '</body></html>';
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['button', 'h1'], html);
+    try {
+      const app = win.document.querySelector('main')!;
+      const render = (opened: boolean, heading = homeHeading) => {
+        app.innerHTML = '<h1>' + heading + '</h1>' + opener + (opened
+          ? '<div role="dialog" aria-modal="true"><h2>Settings</h2><input id="setting"></div>' : '');
+        markVisible(win, 'button');
+        markVisible(win, 'h1');
+        if (opened) {
+          markVisible(win, '[role="dialog"]');
+          markVisible(win, '#setting');
+          const dialog = app.querySelector('[role="dialog"]')!;
+          Object.defineProperty(dialog, 'getClientRects', { value: () => [dialog.getBoundingClientRect()] });
+        }
+      };
+      app.addEventListener('click', event => {
+        if ((event.target as Element).matches('button')) render(true);
+      });
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      const existing = { id: 'saved', position: {
+        anchorId: 'auto_0123456789abcdef',
+        artifactAnchor: {
+          sourceRevision: previewCommentSourceRevision(html),
+          target: { selector: '#setting', tag: 'input', key: { attribute: 'id', value: 'setting' } },
+          scope: { selector: '[role="dialog"]', tag: 'div', text: 'Settings' },
+          view: { hash: '', tabs: [] },
+        },
+        homePoint: { x: 20, y: 30, view: { hash: '', tabs: [], landmark: homeHeading } },
+      } };
+      let saved: PostedMessage;
+      if (kind === 'existing') send({ type: 'od:comment-watch-anchors', comments: [existing] });
+      clickAsUser(app.querySelector('button')!);
+      const display = { steps: [{ kind: 'dialog', trigger: { text: 'Open settings' } }] };
+      if (kind === 'existing') {
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-display-recovered')).at(-1))
+          .toMatchObject({ anchorId: existing.position.anchorId, display });
+        saved = existing;
+        render(false, 'Category view');
+        send({ ...saved, type: 'od:comment-focus', requestId: 'dialog-from-category' });
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+          .toMatchObject({ requestId: 'dialog-from-category', homeRequired: true });
+        expect(app.querySelector('[role="dialog"]')).toBeNull();
+        parentPostMessage.mockClear();
+      } else {
+        app.querySelector('#setting')!.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+        saved = postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
+        expect(saved.position).toMatchObject({ artifactAnchor: { display } });
+      }
+      render(false);
+      send({ ...saved, type: 'od:comment-focus', requestId: 'replaced-opener', homeOnly: kind === 'existing' });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'replaced-opener', outcome: 'located' });
+      expect(app.querySelector('#setting')?.getAttribute('data-comment-anchor'))
+        .toBe((saved.position as PreviewCommentPosition).anchorId);
+    } finally { win.close(); }
+  });
+
+  it('locates a late-mounted target and clears its marker after the last comment is deleted', async () => {
+    const body = '<main></main>';
+    const html = '<!doctype html><html><body>' + body + '</body></html>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', [], html);
+    try {
+      const anchorId = 'auto_0123456789abcdef';
+      const artifactAnchor: PreviewCommentArtifactAnchor = {
+        sourceRevision: previewCommentSourceRevision(html),
+        target: { selector: '#device', tag: 'h2', text: 'Device name', key: { attribute: 'id', value: 'device' } },
+        view: { hash: '' },
+      };
+      const position = { anchorId, artifactAnchor, homePoint: { x: 20, y: 30 } };
+      const comments = [{ id: 'one', position }, { id: 'two', position }];
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-watch-anchors', comments });
+      send({ type: 'od:comment-focus', requestId: 'late-target', commentId: 'one', position });
+      win.setTimeout(() => {
+        win.document.querySelector('main')!.innerHTML = '<h2 id="device">Device name</h2>';
+        markVisible(win, '#device');
+      }, 80);
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'late-target', outcome: 'located' });
+      const element = win.document.querySelector('#device')!;
+      expect(element.getAttribute('data-comment-anchor')).toBe(anchorId);
+      send({ type: 'od:comment-watch-anchors', comments: comments.slice(1) });
+      expect(element.getAttribute('data-comment-anchor')).toBe(anchorId);
+      send({ type: 'od:comment-watch-anchors', comments: [] });
+      expect(element.hasAttribute('data-comment-anchor')).toBe(false);
+    } finally { win.close(); }
+  });
+
+  it('reopens a legacy HUI select using its original tab and uniquely owned option', async () => {
+    const body = '<button role="tab" id="station-tab" aria-controls="station-panel" aria-selected="true">Stations</button>'
+      + '<section role="tabpanel" id="station-panel" aria-labelledby="station-tab">'
+      + '<div class="el-select" aria-label="Select station"></div></section>'
+      + '<div class="el-select-dropdown" hidden><ul><li class="el-select-dropdown__item">Research</li></ul></div>';
+    const html = '<!doctype html><html><body>' + body + '</body></html>';
+    const anchorId = 'auto_0123456789abcdef';
+    const saved = appendPreviewCommentEvidence(html, { [anchorId]: {
+      sourceRevision: previewCommentSourceRevision(html),
+      target: { selector: 'body > div:nth-of-type(3) > ul:nth-of-type(1) > li:nth-of-type(1)', tag: 'li', text: 'Research' },
+      scope: { selector: 'body > div:nth-of-type(3)', tag: 'div', text: 'Research' },
+      view: { hash: '', tabs: ['station-tab'] },
+    } });
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['li'], saved);
+    try {
+      const tab = win.document.querySelector('button')!;
+      const panel = win.document.querySelector<HTMLElement>('section')!;
+      const control = win.document.querySelector('.el-select')!;
+      const popup = win.document.querySelector<HTMLElement>('.el-select-dropdown')!;
+      const option = win.document.querySelector('li')!;
+      Object.defineProperty(panel, 'getClientRects', { value: () => panel.hidden ? [] : [panel.getBoundingClientRect()] });
+      Object.defineProperty(popup, 'getClientRects', { value: () => popup.hidden ? [] : [popup.getBoundingClientRect()] });
+      tab.addEventListener('click', () => {
+        tab.setAttribute('aria-selected', 'true');
+        panel.hidden = false;
+      });
+      const component = {
+        $el: control, $options: { name: 'ElSelect' }, $refs: { popper: { $el: popup } }, visible: false,
+        toggleMenu() { popup.hidden = false; this.visible = true; },
+      };
+      Object.defineProperty(control, '__vue__', { value: component });
+      Object.defineProperty(option, '__vue__', { value: { $options: { name: 'ElOption' }, value: 'research' } });
+      async function focus(requestId: string, count: number) {
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+          type: 'od:comment-focus', requestId, position: { anchorId },
+        } }));
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', count)).at(-1))
+          .toMatchObject({ requestId, outcome: 'located', text: 'Research' });
+      }
+      await focus('first', 1);
+      popup.hidden = true;
+      component.visible = false;
+      panel.hidden = true;
+      tab.setAttribute('aria-selected', 'false');
+      await focus('after-switch', 2);
+      expect(option.getAttribute('data-comment-anchor')).toBe(anchorId);
+      expect(popup.hidden).toBe(false);
+
+      // HUI keeps rendering the popup during the close transition after visible becomes false.
+      component.visible = false;
+      await focus('during-menu-close', 3);
+      expect(component.visible).toBe(true);
+    } finally { win.close(); }
+  });
+
+  it('captures a declared page root by its page ID', () => {
+    const body = '<main data-od-page-id="checkin" data-od-page-active><p>Current table rows</p></main>';
+    const html = `<!doctype html><html><body>${body}</body></html>`;
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['main'], html);
+    try {
+      win.document.querySelector('main')!.dispatchEvent(new win.MouseEvent('click', {
+        bubbles: true, altKey: true, clientX: 30, clientY: 32,
+      }));
+      expect(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position).toMatchObject({
+        anchorId: expect.stringMatching(/^auto_/),
+        artifactAnchor: { target: { key: { attribute: 'data-od-page-id', value: 'checkin' } } },
+      });
+    } finally { win.close(); }
+  });
+
+  it.each([false, true])('restores the recorded HUI calendar month in a moved dialog (ambiguous field: %s)', async (ambiguousField) => {
+    const body = '<button id="open" aria-controls="dialog">Register asset</button>'
+      + '<div id="dialog" class="el-dialog__wrapper"><h2>Register asset</h2>'
+      + '<div class="el-form-item"><label>Purchase date</label><div class="el-date-editor"><input value="2025-09-18"></div></div></div>'
+      + '<div class="el-date-picker el-picker-panel"><div class="calendar"><table class="el-date-table__calendar"><tbody>'
+      + '<tr><td class="normal">4</td><td class="next-month">4</td></tr></tbody></table></div></div>';
+    const html = `<!doctype html><html><body>${body}</body></html>`;
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['td.normal', 'td.next-month', '.el-date-picker', '#dialog'], html);
+    try {
+      const { document } = win;
+      const dialog = document.querySelector<HTMLElement>('#dialog')!;
+      const editor = dialog.querySelector('.el-date-editor')!;
+      const picker = document.querySelector<HTMLElement>('.el-date-picker')!;
+      const calendar = document.querySelector('.calendar')!;
+      const originalDate = new win.Date(2025, 8, 18);
+      const panel = { $el: picker, date: new win.Date(2026, 11, 4), value: originalDate };
+      Object.defineProperty(calendar, '__vue__', { value: {
+        $el: calendar,
+        getDateOfCell: (_row: number, column: number) => new win.Date(panel.date.getFullYear(), panel.date.getMonth() + column, 4),
+      } });
+      const datePicker = { $el: editor, $options: { name: 'ElDatePicker' }, type: 'date', picker: panel,
+        get pickerVisible() { return !picker.hidden; }, set pickerVisible(visible: boolean) { picker.hidden = !visible; },
+      };
+      Object.defineProperty(editor, '__vue__', { value: { $el: editor, $options: { name: 'ElInput' }, $parent: datePicker } });
+      for (const layer of [picker, dialog]) {
+        Object.defineProperty(layer, 'getClientRects', { value: () => layer.hidden ? [] : [layer.getBoundingClientRect()] });
+      }
+      const cell = calendar.querySelector('td.normal')!;
+      cell.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 30, clientY: 32 }));
+      const captured = postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
+      expect(captured.position).toMatchObject({
+        anchorId: expect.stringMatching(/^auto_/),
+        artifactAnchor: { display: {
+          optionValue: '2026-12-04',
+          steps: [expect.objectContaining({ kind: 'dialog' }), expect.objectContaining({ kind: 'menu' })],
+        } },
+      });
+
+      const saved = captured.position as PreviewCommentPosition;
+      dialog.hidden = true;
+      picker.hidden = true;
+      panel.date = originalDate;
+      const field = dialog.querySelector('.el-form-item')!;
+      const otherDialog = document.createElement('div');
+      otherDialog.innerHTML = `<h2>Other form</h2>${field.outerHTML}`;
+      dialog.before(otherDialog);
+      const wrongEditor = otherDialog.querySelector('.el-date-editor')!;
+      const wrongClick = vi.fn();
+      wrongEditor.addEventListener('click', wrongClick);
+      if (ambiguousField) {
+        const duplicate = field.cloneNode(true) as HTMLElement;
+        duplicate.querySelector('.el-date-editor')!.addEventListener('click', wrongClick);
+        field.after(duplicate);
+      }
+      expect(document.querySelector(saved.artifactAnchor!.display!.steps[1]!.trigger.selector)).toBe(wrongEditor);
+      document.querySelector('#open')!.addEventListener('click', () => { dialog.hidden = false; });
+      function focus(requestId: string) {
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+          ...captured, type: 'od:comment-focus', requestId,
+        } }));
+      }
+      focus('calendar-after-remount');
+
+      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-focus-result').at(-1))
+        .toMatchObject({ requestId: 'calendar-after-remount', outcome: ambiguousField ? 'textOnly' : 'located' }), { timeout: 2600 });
+      expect(picker.hidden).toBe(ambiguousField);
+      expect(wrongClick).not.toHaveBeenCalled();
+      if (!ambiguousField) {
+        expect(cell.getAttribute('data-comment-anchor')).toBe(saved.anchorId);
+        expect([panel.date.getFullYear(), panel.date.getMonth()]).toEqual([2026, 11]);
+        // The target day is also rendered as an adjacent-month cell in this view.
+        panel.date = new win.Date(2026, 10, 4);
+        focus('calendar-already-open');
+        await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-focus-result').at(-1))
+          .toMatchObject({ requestId: 'calendar-already-open', outcome: 'located' }));
+        expect(panel.date.getMonth()).toBe(11);
+        expect(cell.getAttribute('data-comment-anchor')).toBe(saved.anchorId);
+      }
+      expect(panel.value).toBe(originalDate);
+      expect(editor.querySelector('input')?.value).toBe('2025-09-18');
+    } finally { win.close(); }
+  });
+
+  it.each(['div', 'Available Pending'])('locates a HUI option after its popup moves out of the trigger (%s)', async (triggerText) => {
+    const body = '<label>Status<div class="el-select"><div class="el-select-dropdown" hidden>'
+      + '<ul><li>Available</li> <li class="el-select-dropdown__item" data-value="pending">Pending</li></ul>'
+      + '</div></div></label>';
+    const html = `<!doctype html><html><body>${body}</body></html>`;
+    const anchorId = 'auto_0123456789abcdef';
+    const view = { hash: '' };
+    const artifactAnchor: PreviewCommentArtifactAnchor = {
+      sourceRevision: previewCommentSourceRevision(html), view,
+      target: { selector: '.el-select-dropdown__item', tag: 'li', text: 'Pending' },
+      display: { view, optionValue: 'pending', steps: [{
+        kind: 'menu', action: 'focus', trigger: { selector: '.el-select', tag: 'div', text: triggerText },
+        container: { selector: '.el-select-dropdown', tag: 'div', text: 'Available Pending' },
+      }] },
+    };
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['.el-select-dropdown__item'], html);
+    try {
+      const popup = win.document.querySelector<HTMLElement>('.el-select-dropdown')!;
+      const control = popup.parentElement!;
+      Object.defineProperty(popup, 'getClientRects', { value: () => popup.hidden ? [] : [popup.getBoundingClientRect()] });
+      Object.defineProperty(control, '__vue__', { value: {
+        $el: control, $options: { name: 'ElSelect' }, $refs: { popper: { $el: popup } }, visible: false,
+        toggleMenu() { win.document.body.appendChild(popup); popup.hidden = false; this.visible = true; },
+      } });
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'pending', position: { anchorId, artifactAnchor, homePoint: { x: 10, y: 20 } },
+      } }));
+      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-focus-result').at(-1))
+        .toMatchObject({ requestId: 'pending', outcome: 'located', text: 'Pending' }), { timeout: 2600 });
+      expect(popup.parentElement).toBe(win.document.body);
+      expect(popup.querySelector('[data-value="pending"]')?.getAttribute('data-comment-anchor')).toBe(anchorId);
+    } finally { win.close(); }
+  });
+
+  it('locates a dialog from a different page when the recorded shortcut is only on the home page', async () => {
+    const body = '<main data-od-page-id="home" hidden><button id="shortcut">Review attendance</button></main>'
+      + '<main data-od-page-id="checkin" data-od-page-active><p data-comment-anchor="room">Room</p></main>'
+      + '<main data-od-page-id="attendance" hidden><button id="open-record">Review record</button></main>'
+      + '<div class="el-dialog__wrapper" hidden><h2>Attendance record</h2><p id="record">Status</p></div>';
+    const html = `<!doctype html><html><body>${body}</body></html>`;
+    const anchorId = 'auto_0123456789abcdef';
+    const view = { hash: '', pageId: 'attendance' };
+    const artifactAnchor: PreviewCommentArtifactAnchor = {
+      sourceRevision: previewCommentSourceRevision(html), view,
+      target: { selector: '#record', tag: 'p', text: 'Status' },
+      display: { view, steps: [
+        { kind: 'view', action: 'click', trigger: { selector: '#shortcut', tag: 'button', text: 'Review attendance' }, view },
+        { kind: 'dialog', action: 'click', trigger: { selector: '#open-record', tag: 'button', text: 'Review record' },
+          container: { selector: '.el-dialog__wrapper', tag: 'div', text: 'Attendance record' } },
+      ] },
+    };
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['p', '#record'], html);
+    try {
+      const { document } = win;
+      const activePage = () => document.querySelector('[data-od-page-active]')?.getAttribute('data-od-page-id');
+      const showPage = vi.fn((id: string) => {
+        for (const main of document.querySelectorAll('main')) {
+          const active = main.getAttribute('data-od-page-id') === id;
+          main.toggleAttribute('data-od-page-active', active);
+          main.hidden = !active;
+        }
+      });
+      Object.assign(win, { odCommentPresentation: { entries: { school: { page: {
+        sideEffect: 'display', read: activePage,
+        verify: (id: string, _context: unknown, current: string) => id === current, set: showPage,
+      } } } } });
+      const shortcut = vi.fn(() => showPage('attendance'));
+      document.querySelector('#shortcut')!.addEventListener('click', shortcut);
+      const dialog = document.querySelector<HTMLElement>('.el-dialog__wrapper')!;
+      Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.hidden ? [] : [dialog.getBoundingClientRect()] });
+      document.querySelector('#open-record')!.addEventListener('click', () => { dialog.hidden = false; });
+      const focus = (requestId: string, position: Partial<PreviewCommentPosition>) => win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent, data: { type: 'od:comment-focus', requestId, position },
+      }));
+      focus('room', { anchorId: 'room' });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'room', outcome: 'located' });
+      focus('record', { anchorId, artifactAnchor, homePoint: { x: 10, y: 20 },
+        presentation: { entry: 'school', pageKey: 'attendance', dependencies: [{ key: 'page', value: 'attendance' }] } });
+      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-focus-result').at(-1))
+        .toMatchObject({ requestId: 'record', outcome: 'located', pageId: 'attendance', text: 'Status' }), { timeout: 2600 });
+      expect(showPage).toHaveBeenCalledOnce();
+      expect(shortcut).not.toHaveBeenCalled();
+      expect(dialog.hidden).toBe(false);
+    } finally { win.close(); }
+  });
+
+  it.each([
+    { destination: 'faces', secondGroup: false },
+    { destination: 'piles', secondGroup: true },
+  ])('closes the previous comment dialog and switches directly to the recorded tab ($destination)', async ({ destination, secondGroup }) => {
+    const tabs = ['piles', 'cameras', 'faces'];
+    const secondTablist = secondGroup ? '<div role="tablist">'
+      + '<button role="tab" id="tab-grid" aria-controls="pane-grid" aria-selected="true">Grid</button>'
+      + '<button role="tab" id="tab-list" aria-controls="pane-list" aria-selected="false">List</button></div>'
+      + '<section id="pane-grid" role="tabpanel" aria-labelledby="tab-grid"></section>'
+      + '<section id="pane-list" role="tabpanel" aria-labelledby="tab-list" hidden></section>' : '';
+    const body = '<div role="tablist">' + tabs.map(tab =>
+      `<button role="tab" id="tab-${tab}" aria-controls="pane-${tab}" aria-selected="${tab === 'cameras'}">${tab}</button>`).join('') + '</div>'
+      + tabs.map(tab => `<section id="pane-${tab}" role="tabpanel" aria-labelledby="tab-${tab}"${tab === 'cameras' ? '' : ' hidden'}>`
+        + (tab === 'cameras' ? '<button id="add">Add camera</button>' : tab === destination ? '<p id="row">Fast charge</p>' : '')
+        + '</section>').join('')
+      + '<div class="el-dialog__wrapper" hidden><h2>Add camera</h2><label>Camera name</label></div>' + secondTablist;
+    const html = '<!doctype html><html><body>' + body + '</body></html>';
+    const sourceRevision = previewCommentSourceRevision(html);
+    const camera = 'auto_1111111111111111';
+    const face = 'auto_2222222222222222';
+    const view = (tab: string, layout = 'grid') => ({
+      hash: '', tabs: [`tab-${tab}`, ...(secondGroup ? [`tab-${layout}`] : [])].sort(),
+    });
+    const byId = (id: string, tag: string) => ({ selector: `#${id}`, tag, key: { attribute: 'id' as const, value: id } });
+    const cameraEvidence: PreviewCommentArtifactAnchor = {
+      sourceRevision, view: view('cameras'), target: { selector: 'body > div:nth-of-type(2) > label:nth-of-type(1)', tag: 'label', text: 'Camera name' },
+      display: { view: view('cameras'), steps: [{
+        kind: 'dialog', action: 'click', trigger: byId('add', 'button'),
+        container: { selector: 'body > div:nth-of-type(2)', tag: 'div', text: 'Add camera' },
+      }] },
+    };
+    const destinationView = view(destination, 'list');
+    const destinationEvidence: PreviewCommentArtifactAnchor = {
+      sourceRevision, view: destinationView, target: byId('row', 'p'),
+      display: { view: destinationView, steps: [
+        ...['piles', 'cameras', 'faces', 'cameras'].map(tab => ({
+          kind: 'view' as const, action: 'click' as const, trigger: byId(`tab-${tab}`, 'button'), view: view(tab),
+        })),
+        ...(secondGroup ? [{
+          kind: 'view' as const, action: 'click' as const, trigger: byId('tab-list', 'button'), view: view('cameras', 'list'),
+        }] : []),
+        { kind: 'view', action: 'click', trigger: byId(`tab-${destination}`, 'button'), view: destinationView },
+      ] },
+    };
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['label', '#row'], appendPreviewCommentEvidence(html, {
+      [camera]: cameraEvidence, [face]: destinationEvidence,
+    }));
+    try {
+      const { document } = win;
+      const dialog = document.querySelector<HTMLElement>('.el-dialog__wrapper')!;
+      const transitions: string[] = [];
+      for (const element of [dialog, ...document.querySelectorAll<HTMLElement>('section')]) {
+        Object.defineProperty(element, 'getClientRects', { value: () => element.hidden ? [] : [element.getBoundingClientRect()] });
+      }
+      Object.defineProperty(dialog, '__vue__', { value: {
+        $el: dialog, $options: { name: 'ElDialog' },
+        $emit() { dialog.hidden = true; transitions.push('close camera dialog'); },
+      } });
+      document.querySelector('#add')!.addEventListener('click', () => { dialog.hidden = false; });
+      for (const name of tabs) {
+        document.querySelector(`#tab-${name}`)!.addEventListener('click', () => {
+          transitions.push(name);
+          for (const tab of tabs) {
+            document.querySelector(`#tab-${tab}`)!.setAttribute('aria-selected', String(tab === name));
+            document.querySelector<HTMLElement>(`#pane-${tab}`)!.hidden = tab !== name;
+          }
+        });
+      }
+      if (secondGroup) {
+        document.querySelector('#tab-list')!.addEventListener('click', () => {
+          transitions.push('list');
+          document.querySelector('#tab-grid')!.setAttribute('aria-selected', 'false');
+          document.querySelector('#tab-list')!.setAttribute('aria-selected', 'true');
+          document.querySelector<HTMLElement>('#pane-grid')!.hidden = true;
+          document.querySelector<HTMLElement>('#pane-list')!.hidden = false;
+        });
+      }
+      async function focus(anchorId: string, count: number) {
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+          type: 'od:comment-focus', requestId: anchorId, position: { anchorId },
+        } }));
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', count)).at(-1))
+          .toMatchObject({ requestId: anchorId, outcome: 'located' });
+      }
+      await focus(camera, 1);
+      expect(dialog.hidden).toBe(false);
+      await focus(face, 2);
+      expect(transitions).toEqual(['close camera dialog', ...(secondGroup ? ['list'] : []), destination]);
+    } finally { win.close(); }
+  });
+
+  it('dismisses a dialog opened by a focus that was replaced before the next frame', async () => {
+    const body = '<button id="open">Add device</button><p id="row" data-comment-anchor="device-row">Device row</p>'
+      + '<div class="el-dialog__wrapper" hidden><h2>Add device</h2><label>Device name <input></label></div>'
+      + '<div class="v-modal" hidden></div>';
+    const html = '<!doctype html><html><body>' + body + '</body></html>';
+    const anchorId = 'auto_3333333333333333';
+    const view = { hash: '' };
+    const saved = appendPreviewCommentEvidence(html, { [anchorId]: {
+      sourceRevision: previewCommentSourceRevision(html), view,
+      target: { selector: 'body > div:nth-of-type(1) > label:nth-of-type(1)', tag: 'label', text: 'Device name' },
+      display: { view, steps: [{
+        kind: 'dialog', action: 'click',
+        trigger: { selector: '#open', tag: 'button', key: { attribute: 'id', value: 'open' } },
+        container: { selector: 'body > div:nth-of-type(1)', tag: 'div', text: 'Add device' },
+      }] },
+    } });
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['label', '#row'], saved);
+    try {
+      const popup = win.document.querySelector<HTMLElement>('.el-dialog__wrapper')!;
+      const backdrop = win.document.querySelector<HTMLElement>('.v-modal')!;
+      for (const layer of [popup, backdrop]) {
+        Object.defineProperty(layer, 'getClientRects', { value: () => layer.hidden ? [] : [layer.getBoundingClientRect()] });
+      }
+      const close = vi.fn(() => {
+        popup.hidden = true;
+        queueMicrotask(() => focus('after-close-started', 'device-row'));
+      });
+      Object.defineProperty(popup, '__vue__', { value: {
+        $el: popup, $options: { name: 'ElDialog' }, $emit: close,
+      } });
+      const focus = (requestId: string, id: string) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId, position: { anchorId: id },
+      } }));
+      win.document.querySelector('#open')!.addEventListener('click', () => {
+        popup.hidden = false;
+        backdrop.hidden = false;
+        queueMicrotask(() => focus('latest', 'device-row'));
+      });
+
+      focus('interrupted', anchorId);
+      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
+      expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(0);
+      backdrop.hidden = true;
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'after-close-started', outcome: 'located', text: 'Device row' });
+      expect(close).toHaveBeenCalledOnce();
+      expect(popup.hidden).toBe(true);
+    } finally { win.close(); }
+  });
+
+  it('reveals declared static tabs and pages without clicking the artifact controls', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<div data-comment-tablist><button role="tab" aria-controls="home" aria-selected="true">Home</button>'
+      + '<button role="tab" aria-controls="table" aria-selected="false">Table</button></div>'
+      + '<section role="tabpanel" id="home">Home</section><section role="tabpanel" id="table" hidden>'
+      + '<div data-comment-paginated><div data-comment-page-index="1">Page 1</div>'
+      + '<div data-comment-page-index="2" hidden><p data-comment-anchor="row">Row on page 2</p></div></div></section>',
+      'comment', ['p'],
+    );
+    try {
+      const click = vi.fn();
+      const panel = win.document.getElementById('table')!;
+      Object.defineProperty(panel, 'getClientRects', { value: () => panel.hidden ? [] : [panel.getBoundingClientRect()] });
+      const tab = win.document.querySelector('[aria-controls="table"]')!;
+      tab.addEventListener('click', click);
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'static-page', position: { anchorId: 'row' },
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'static-page', outcome: 'located', text: 'Row on page 2' });
+      expect(tab.getAttribute('aria-selected')).toBe('true');
+      expect(click).not.toHaveBeenCalled();
+    } finally { win.close(); }
+  });
+
+  it.each([false, true])('replays a dismissed notice and closes its discussion when leaving the tab (switched tab: %s)', async (switchTab) => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<div role="tablist"><button id="items" role="tab" aria-selected="true" aria-controls="items-panel">Items</button>'
+      + '<button id="details" role="tab" aria-selected="false" aria-controls="details-panel">Details</button></div>'
+      + '<section id="items-panel" role="tabpanel" aria-labelledby="items"><button id="delete">Delete item</button></section>'
+      + '<section id="details-panel" role="tabpanel" aria-labelledby="details" hidden></section>'
+      + '<div class="el-message"><p class="el-message__content">Item deleted</p></div>',
+      'comment', ['button', '.el-message', 'p'],
+    );
+    try {
+      const deleteItem = vi.fn();
+      win.document.querySelector('#delete')!.addEventListener('click', deleteItem);
+      const items = win.document.querySelector<HTMLElement>('#items')!;
+      const details = win.document.querySelector<HTMLElement>('#details')!;
+      const itemsPanel = win.document.querySelector<HTMLElement>('#items-panel')!;
+      const detailsPanel = win.document.querySelector<HTMLElement>('#details-panel')!;
+      const selectItems = vi.fn(() => {
+        items.setAttribute('aria-selected', 'true');
+        details.setAttribute('aria-selected', 'false');
+        itemsPanel.hidden = false;
+        detailsPanel.hidden = true;
+      });
+      items.addEventListener('click', selectItems);
+      details.addEventListener('click', () => {
+        items.setAttribute('aria-selected', 'false');
+        details.setAttribute('aria-selected', 'true');
+        itemsPanel.hidden = true;
+        detailsPanel.hidden = false;
+      });
+      const notice = win.document.querySelector('.el-message')!;
+      notice.querySelector('p')!.dispatchEvent(new win.MouseEvent('click', {
+        altKey: true, bubbles: true, cancelable: true, clientX: 31, clientY: 29,
+      }));
+      const captured = postedMessages(parentPostMessage, 'od:comment-target').at(-1);
+      expect(captured?.position).toMatchObject({ anchorId: expect.stringMatching(/^notice-/), noticePresentation: expect.any(Object) });
+      notice.remove();
+      if (switchTab) details.click();
+      const body = win.document.body;
+      const append = body.appendChild.bind(body);
+      vi.spyOn(body, 'appendChild').mockImplementation(node => {
+        const child = append(node);
+        if (node instanceof win.Element && node.matches('[data-od-comment-history]')) markVisible(win, '[data-od-comment-history]');
+        return child;
+      });
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-watch-anchors', comments: [{ ...captured, id: 'notice-id' }],
+      } }));
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        ...captured, type: 'od:comment-focus', requestId: 'notice', commentId: 'notice-id',
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(0))
+        .toMatchObject({ requestId: 'notice', outcome: 'historicalEcho', hidden: false, text: 'Item deleted' });
+      const replayed = win.document.querySelector('[data-od-comment-history]');
+      expect(replayed?.textContent).toBe('Item deleted');
+      expect(replayed?.querySelector('strong')).toBeNull();
+      expect(selectItems).toHaveBeenCalledTimes(switchTab ? 1 : 0);
+      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1))
+        .toMatchObject({ hiddenCommentIds: [] }));
+
+      details.click();
+      await vi.waitFor(() => expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1))
+        .toMatchObject({ hiddenCommentIds: ['notice-id'], closedDisplayCommentId: 'notice-id' }));
+      expect(replayed?.isConnected).toBe(false);
+      expect(deleteItem).not.toHaveBeenCalled();
+    } finally {
+      win.close();
+    }
+  });
+
+  it('opens the labeled HUI select after replaying a notice from another tab', async () => {
+    const body = `<div role="tablist">
+      <button id="piles" role="tab" aria-selected="false" aria-controls="pile-panel">Piles</button>
+      <button id="cameras" role="tab" aria-selected="true" aria-controls="camera-panel">Cameras</button>
+      <button id="faces" role="tab" aria-selected="false" aria-controls="face-panel">Faces</button>
+    </div>
+    <section id="pile-panel" role="tabpanel" aria-labelledby="piles" hidden></section>
+    <section id="camera-panel" role="tabpanel" aria-labelledby="cameras"></section>
+    <section id="face-panel" role="tabpanel" aria-labelledby="faces" hidden>
+      <div class="h-page-search-item"><label>*Device protocol*</label>
+        <div class="el-select"><div class="el-select-dropdown" hidden>
+          <ul><li class="el-select-dropdown__item" data-value="otap">OTAP</li><li>Other</li></ul>
+        </div></div>
+      </div>
+    </section>`;
+    const html = '<!doctype html><html><body>' + body + '</body></html>';
+    const anchorId = 'auto_0123456789abcdef';
+    const view = { hash: '', tabs: ['faces'] };
+    const artifactAnchor: PreviewCommentArtifactAnchor = {
+      sourceRevision: previewCommentSourceRevision(html), view,
+      target: { selector: '.el-select-dropdown__item', tag: 'li', text: 'OTAP' },
+      display: { view, optionValue: 'otap', steps: [
+        { kind: 'view', action: 'click', view, trigger: { selector: '#faces', tag: 'button', key: { attribute: 'id', value: 'faces' } } },
+        { kind: 'menu', action: 'focus', trigger: { selector: '.el-select', tag: 'div', text: '*Device protocol*' },
+          container: { selector: '.el-select-dropdown', tag: 'div', text: 'OTAPOther' } },
+      ] },
+    };
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['.el-select-dropdown__item'], html);
+    try {
+      const { document } = win;
+      const popup = document.querySelector<HTMLElement>('.el-select-dropdown')!;
+      const control = popup.parentElement!;
+      for (const layer of [popup, ...document.querySelectorAll<HTMLElement>('[role="tabpanel"]')]) {
+        Object.defineProperty(layer, 'getClientRects', { value: () => layer.hidden ? [] : [layer.getBoundingClientRect()] });
+      }
+      Object.defineProperty(control, '__vue__', { value: {
+        $el: control, $options: { name: 'ElSelect' }, $refs: { popper: { $el: popup } }, visible: false,
+        toggleMenu() { document.body.appendChild(popup); popup.hidden = false; this.visible = true; },
+      } });
+      for (const tab of document.querySelectorAll('[role="tab"]')) {
+        tab.addEventListener('click', () => {
+          for (const peer of document.querySelectorAll('[role="tab"]')) {
+            peer.setAttribute('aria-selected', String(peer === tab));
+            document.querySelector<HTMLElement>(`#${peer.getAttribute('aria-controls')}`)!.hidden = peer !== tab;
+          }
+        });
+      }
+      const append = document.body.appendChild.bind(document.body);
+      vi.spyOn(document.body, 'appendChild').mockImplementation(node => {
+        const child = append(node);
+        if (node instanceof win.Element && node.matches('[data-od-comment-history]')) markVisible(win, '[data-od-comment-history]');
+        return child;
+      });
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-focus', requestId: 'notice', commentId: 'notice', elementId: 'notice', text: 'Item deleted', position: {
+        anchorId: 'notice-success', homePoint: { x: 10, y: 20 }, reference: { view: { hash: '', tabs: ['piles'] } },
+        noticePresentation: { markup: '<div class="el-message">Item deleted</div>' },
+      } });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'notice', outcome: 'historicalEcho' });
+      send({ type: 'od:comment-focus', requestId: 'protocol', commentId: 'protocol', position: {
+        anchorId, artifactAnchor, homePoint: { x: 10, y: 20 },
+      } });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(-1))
+        .toMatchObject({ requestId: 'protocol', outcome: 'located', text: 'OTAP' });
+      expect(document.querySelector('[data-od-comment-history]')).toBeNull();
+      expect(document.querySelector('.el-select-dropdown__item')?.getAttribute('data-comment-anchor')).toBe(anchorId);
+    } finally { win.close(); }
+  });
+
+  it('waits for the old backdrop even when a newer comment interrupts a close', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<aside data-comment-container="a"><p data-comment-anchor="mark-a">A</p></aside>'
+      + '<aside data-comment-container="b" hidden><p data-comment-anchor="mark-b">B</p></aside>'
+      + '<aside data-comment-container="c" hidden><p data-comment-anchor="mark-c">C</p></aside>'
+      + '<div id="backdrop" hidden></div>', 'comment', ['p', '[data-comment-anchor="mark-c"]'],
+    );
+    try {
+      const backdrop = win.document.querySelector<HTMLElement>('#backdrop')!;
+      const a = win.document.querySelector<HTMLElement>('[data-comment-container="a"]')!;
+      const c = win.document.querySelector<HTMLElement>('[data-comment-container="c"]')!;
+      let releaseBackdrop = () => {};
+      const dismiss = vi.fn(() => {
+        a.hidden = true;
+        backdrop.hidden = false;
+        return new Promise<void>(resolve => { releaseBackdrop = () => { backdrop.hidden = true; resolve(); }; });
+      });
+      const reveal = vi.fn(({ containerId }: { containerId: string }) => {
+        expect(backdrop.hidden).toBe(true);
+        expect(containerId).toBe('c');
+        c.hidden = false;
+      });
+      Object.assign(win, { odCommentPresentation: { dismiss, reveal } });
+      const focus = (containerId: string) => win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent, data: { type: 'od:comment-focus', requestId: containerId,
+          position: { anchorId: `mark-${containerId}`, containerId } },
+      }));
+      focus('a');
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(0))
+        .toMatchObject({ requestId: 'a', locationKind: 'exact' });
+      focus('b');
+      await vi.waitFor(() => expect(dismiss).toHaveBeenCalledOnce());
+      focus('c');
+      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
+      expect(reveal).not.toHaveBeenCalled();
+      releaseBackdrop();
+      const results = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2);
+      expect(results.at(1)).toMatchObject({ requestId: 'c', locationKind: 'exact' });
+      expect(reveal).toHaveBeenCalledOnce();
+      expect(dismiss).toHaveBeenCalledOnce();
+    } finally {
+      win.close();
+    }
+  });
+
+  it('keeps the common outer drawer when the next marked inner layer is not mounted yet', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<main data-comment-container="drawer"><aside data-comment-container="inner-a">'
+      + '<p data-comment-anchor="a">First target</p></aside></main>', 'comment', ['p'],
+    );
+    try {
+      const drawer = win.document.querySelector('main')!;
+      const transitions: string[] = [];
+      Object.assign(win, { odCommentPresentation: {
+        dismiss({ element, containerId }: { element: HTMLElement; containerId: string }) {
+          transitions.push('close ' + containerId);
+          element.hidden = true;
+        },
+        reveal() {
+          transitions.push('open inner-b');
+          expect(drawer.hidden).toBe(false);
+          drawer.insertAdjacentHTML('beforeend', '<aside data-comment-container="inner-b"><p data-comment-anchor="b">Second target</p></aside>');
+          markVisible(win, '[data-comment-anchor="b"]');
+        },
+      } });
+      const focus = (anchorId: string) => win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent, data: { type: 'od:comment-focus', requestId: anchorId, position: {
+          anchorId, containerId: 'inner-' + anchorId, containerPath: ['drawer', 'inner-' + anchorId],
+        } },
+      }));
+      focus('a');
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(0))
+        .toMatchObject({ requestId: 'a', locationKind: 'exact' });
+      focus('b');
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(1))
+        .toMatchObject({ requestId: 'b', locationKind: 'exact' });
+      expect(transitions).toEqual(['close inner-a', 'open inner-b']);
+    } finally {
+      win.close();
+    }
+  });
+
+  it('reports duplicate markers, absent presentation entries, and an explicitly removed target separately', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<p data-comment-anchor="conflict">First</p><p data-comment-anchor="conflict">Second</p>'
+      + '<aside data-comment-container="reference">Original region</aside>',
+      'comment', ['[data-comment-anchor="conflict"]', 'aside'],
+    );
+    try {
+      async function focus(anchorId: string, count: number, containerId?: string) {
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+          type: 'od:comment-focus', requestId: anchorId, elementId: `marker:${anchorId}`, selector: 'p',
+          position: { anchorId, containerId, x: 20, y: 30 },
+        } }));
+        return (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', count)).at(count - 1);
+      }
+      expect(await focus('conflict', 1)).toMatchObject({ locationKind: 'text', locationReason: 'markerConflict', hidden: true });
+      expect(await focus('missing', 2)).toMatchObject({ locationKind: 'text', locationReason: 'missingEntry', hidden: true });
+      Object.assign(win, { odCommentPresentation: { reveal: () => 'removed' } });
+      expect(await focus('removed', 3, 'reference')).toMatchObject({
+        locationKind: 'text', locationReason: 'targetRemoved', hidden: true,
+      });
+    } finally {
+      win.close();
+    }
+  });
+
+  it('aborts an obsolete declared presentation before it can publish its result', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<p data-comment-anchor="visible">New selection</p><aside data-comment-container="pending-layer" hidden>Pending layer</aside>',
+      'comment', ['p', 'aside'],
+    );
+    try {
+      let resolveOld = () => {};
+      const started = vi.fn();
+      const stopped = vi.fn();
+      const layer = win.document.querySelector('aside')!;
+      Object.assign(win, { odCommentPresentation: {
+        reveal({ signal }: { signal: AbortSignal }) {
+          signal.addEventListener('abort', stopped);
+          layer.hidden = false;
+          started();
+          return new Promise<void>(resolve => { resolveOld = resolve; });
+        },
+        dismiss({ element }: { element: HTMLElement }) { element.hidden = true; },
+      } });
+      const focus = (anchorId: string, containerId?: string) => win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent, data: { type: 'od:comment-focus', requestId: anchorId, position: { anchorId, containerId } },
+      }));
+      focus('pending', 'pending-layer');
+      await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+      focus('visible');
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledOnce());
+      resolveOld();
+      const messages = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
+      expect(messages).toEqual([expect.objectContaining({ requestId: 'visible', locationKind: 'exact', hidden: false })]);
+      expect(layer.hidden).toBe(true);
+    } finally {
+      win.close();
+    }
+  });
+
+  it('keeps the current marked drawer for another target in it and dismisses it before presenting a different record', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<aside data-comment-container="details:A"><p data-comment-anchor="a-name">Name A</p>'
+      + '<p data-comment-anchor="a-status">Status A</p></aside>'
+      + '<aside data-comment-container="details:B" hidden><p data-comment-anchor="b-name">Name B</p></aside>',
+      'comment', ['[data-comment-anchor="a-name"]', '[data-comment-anchor="a-status"]', '[data-comment-anchor="b-name"]'],
+    );
+    try {
+      const [a, b] = Array.from(win.document.querySelectorAll('aside'));
+      const transitions: string[] = [];
+      Object.assign(win, { odCommentPresentation: {
+        dismiss({ element }: { element: HTMLElement }) { transitions.push('close A'); element.hidden = true; },
+        reveal({ anchorId }: { anchorId: string }) {
+          transitions.push(`open ${anchorId}`);
+          expect(a!.hidden).toBe(true);
+          b!.hidden = false;
+        },
+      } });
+      async function focus(anchorId: string, containerId: string, text: string, count: number) {
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+          type: 'od:comment-focus', requestId: anchorId, commentId: anchorId, selector: '#obsolete',
+          text: 'stale comment text', position: { anchorId, containerId },
+        } }));
+        const messages = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', count);
+        expect(messages.at(count - 1)).toMatchObject({ locationKind: 'exact', text, hidden: false });
+      }
+      await focus('a-name', 'details:A', 'Name A', 1);
+      await focus('a-status', 'details:A', 'Status A', 2);
+      expect(transitions).toEqual([]);
+      await focus('b-name', 'details:B', 'Name B', 3);
+      expect(transitions).toEqual(['close A', 'open b-name']);
     } finally {
       win.close();
     }

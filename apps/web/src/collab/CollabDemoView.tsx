@@ -5,7 +5,6 @@ import { useCollab } from './useCollab';
 import { useWorkspaceContext } from './useWorkspaceContext';
 import { workspaceProjectHeaders } from './workspace-identity';
 import { PresenceBar } from './PresenceBar';
-import { CommentDriftDemo } from './CommentDriftDemo';
 import styles from './CollabDemoView.module.css';
 
 const ROLES: CollabMemberRole[] = ['owner', 'admin', 'member'];
@@ -189,7 +188,6 @@ export function CollabDemoView({ projectId }: { projectId: string | null }) {
         </div>
       )}
 
-      <CommentDriftDemo />
     </div>
   );
 }

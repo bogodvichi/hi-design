@@ -707,7 +707,6 @@ import {
   setTabs,
   SYNC_KEEPS_UPDATED_AT,
   updateConversation,
-  updatePreviewCommentAnchor,
   updatePreviewCommentStatus,
   updateProject,
   updateWorkspaceProject,
@@ -8980,7 +8979,6 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     getPreviewComment,
     getProjectPreviewComment,
     updatePreviewCommentStatus,
-    updatePreviewCommentAnchor,
     deletePreviewComment,
     reorderPreviewComment,
   };

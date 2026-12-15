@@ -1553,6 +1553,16 @@ button.comment-saved-pin:hover:not(:disabled) {
   flex-direction: column;
   overflow: hidden;
 }
+.comment-popover-docked {
+  left: auto;
+  right: 14px;
+  top: auto;
+  bottom: 14px;
+}
+.comment-saved-marker[data-comment-location="reference"] button {
+  border-style: dashed;
+  opacity: .75;
+}
 .comment-popover-composer-wrap {
   display: flex;
   flex: 1 1 auto;

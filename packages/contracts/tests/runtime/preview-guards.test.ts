@@ -18,6 +18,18 @@ describe('preview document guards', () => {
     expect(previewHtmlNeedsDocumentUrl('<script type="text/babel"></script><script type="module">import "./support.js";</script>')).toBe(false);
   });
 
+  it('uses the isolated srcDoc shell for marked standalone Vue 2 templates', () => {
+    const html = '<script type="importmap">{"imports":{"vue":"./vendor/vue.esm.browser.js"}}</script>'
+      + '<div :data-comment-row-key="row.id" data-comment-col-key="name"></div>'
+      + '<script type="module" src="./app.js"></script>';
+    const options = { vueCommentSrcdoc: true };
+    expect(previewHtmlNeedsDocumentUrl(html)).toBe(true);
+    expect(previewHtmlNeedsDocumentUrl(html, options)).toBe(false);
+    expect(previewHtmlNeedsDocumentUrl(html.replace('vue.esm.browser', 'vue.esm-browser'), options)).toBe(true);
+    expect(previewHtmlNeedsDocumentUrl(html.replace('./vendor', 'https://example.com/vendor'), options)).toBe(true);
+    expect(previewHtmlNeedsDocumentUrl(html + '<script>history.pushState({}, "", "/devices");</script>', options)).toBe(true);
+  });
+
   it('builds inert scripts with stable markers for transport-level deduplication', () => {
     expect(buildPreviewSandboxShim()).toContain('<script data-od-sandbox-shim>');
     expect(buildPreviewFocusGuard()).toContain('<script data-od-preview-focus-guard>');

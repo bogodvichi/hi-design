@@ -17,6 +17,8 @@ export type AuthorizeProjectRequestOptions =
   | {
       mode: 'write';
       capability: WorkspaceResourceMutationCapability;
+      /** A caller with a separate permitted operation can degrade that operation on denial. */
+      silent?: boolean;
     };
 
 export type AuthorizeProjectRequest = (
@@ -263,9 +265,12 @@ export function createAuthorizeProjectRequest(deps: {
     sendApiError,
   } = deps;
   return async (req, res, projectId, options) => {
+    const deny = options.mode === 'write' && options.silent
+      ? () => undefined
+      : (status: number, code: string, message: string, details?: Record<string, unknown>) =>
+        details === undefined ? sendApiError(res, status, code, message) : sendApiError(res, status, code, message, details);
     if (isProjectRevoked?.(db, projectId)) {
-      sendApiError(
-        res,
+      deny(
         options.mode === 'read' ? 404 : 403,
         options.mode === 'read'
           ? 'PROJECT_NOT_FOUND'
@@ -283,9 +288,7 @@ export function createAuthorizeProjectRequest(deps: {
       db,
       getWorkspaceProject,
       getWorkspaceProjectByProjectId,
-      onDenied: (status, code, message, details) => details === undefined
-        ? sendApiError(res, status, code, message)
-        : sendApiError(res, status, code, message, details),
+      onDenied: deny,
     });
     if (!allowed) return false;
     if (
@@ -294,8 +297,7 @@ export function createAuthorizeProjectRequest(deps: {
       && options.capability !== 'updateConversation'
       && isProjectUnmaterializedPlaceholder?.(db, projectId)
     ) {
-      sendApiError(
-        res,
+      deny(
         409,
         'PROJECT_MATERIALIZATION_PENDING',
         'project content is still materializing',

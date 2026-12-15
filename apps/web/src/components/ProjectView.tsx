@@ -247,8 +247,6 @@ import {
   type CollabContextValue,
   type ProjectResourceAuthority,
 } from '../collab/collab-context';
-import { persistCommentAnchors } from '../collab/comment-anchor-client';
-import type { AnchorWriteBack } from '../comments';
 import { ChatPane } from './ChatPane';
 import type { ChatSendMeta, ChatSendOutcome } from './ChatComposer';
 import {
@@ -2456,35 +2454,18 @@ export function ProjectView({
     initializedExecutionConversations.current.add(activeConversation.id);
     void saveConversationExecution(activeConversation.id, selection);
   }, [activeConversation, modelConnections, defaultConfig, conversationWriterAuthorized]);
-  // Team collaboration: persist a comment that drifted to `lost` so its ghost
-  // pin survives reload. Only ProjectView has the active conversation id the
-  // anchor route needs; fed to the drift ladder through the collab context.
-  const handleLostAnchors = useCallback(
-    (writeBacks: AnchorWriteBack[]) => {
-      if (!activeConversationId || writeBacks.length === 0) return;
-      void persistCommentAnchors({
-        projectId: project.id,
-        conversationId: activeConversationId,
-        writeBacks,
-        workspaceContext: projectRunWorkspaceContext,
-      });
-    },
-    [project.id, activeConversationId, projectRunWorkspaceContext],
-  );
   const collabValue = useMemo<CollabContextValue>(
     () => ({
       ...projectCollab,
       workspaceContext: projectRunWorkspaceContext,
       workspaceContextLoading: projectWorkspaceScopeState.loading,
       projectResourceAuthority,
-      onLostAnchors: handleLostAnchors,
     }),
     [
       projectCollab,
       projectRunWorkspaceContext,
       projectWorkspaceScopeState.loading,
       projectResourceAuthority,
-      handleLostAnchors,
     ],
   );
   // Older conversations may still persist a mode value. The mode feature has

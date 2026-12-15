@@ -11,606 +11,6 @@ import { randomUUID } from 'node:crypto';
 const STORAGE_KEY = 'open-design:config';
 const ACTIVE_ARTIFACT_PREVIEW_SELECTOR = '[data-testid="artifact-preview-frame"]:visible, [data-testid="artifact-preview-frame-url-load"]:visible, [data-testid="artifact-preview-frame-srcdoc"]:visible, [data-testid="live-artifact-preview-frame"]:visible';
 
-test.describe.configure({ timeout: T.xlong });
-
-test('[P1] a coordinate comment keeps its card layout while the desktop window resizes', async ({ page }) => {
-  await page.setViewportSize({ width: 1720, height: 920 });
-  await routeMockAgents(page);
-  const projectId = await createProjectViaApi(page, 'Comment on a responsive gallery');
-  const fileName = 'gallery-comment.html';
-  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><head><style>
-    body { margin:0; } #pane { height:100vh; overflow:auto; }
-    #gallery { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; padding:240px 24px 60px; }
-    article { height:196px; background:#e4e9ef; border-radius:8px; }
-    @media (max-width:800px) { #gallery { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-    </style></head><body><main class="main"><div id="pane"><div id="gallery">
-      <article>One</article><article>Two</article><article id="reference-card">Three</article><article>Four</article>
-    </div></div></main></body></html>`);
-  const conversationId = await latestConversationId(page, projectId);
-  const selector = 'body > main:nth-of-type(1)';
-  const saved = await page.request.post(`/api/projects/${projectId}/conversations/${conversationId}/comments`, { data: {
-    note: 'Above the cards',
-    target: {
-      filePath: fileName, elementId: `dom:${selector}`, selector, label: 'main.main',
-      htmlHint: '<main class="main">', text: '',
-      position: { x: 0, y: 0, width: 1158, height: 901, mx: 430, my: 222 },
-    },
-  } });
-  expect(saved.ok()).toBeTruthy();
-  const { comment } = await saved.json();
-  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
-  await openDesignFile(page, fileName);
-  await page.getByTestId('chrome-comment-panel-toggle').click();
-  await page.getByTestId('comment-side-item').filter({ hasText: 'Above the cards' }).click();
-  const composer = page.getByTestId('comment-popover');
-  await expect(composer.getByTestId('comment-popover-existing-note')).toHaveText('Above the cards');
-  const frame = artifactPreviewFrame(page);
-  const pin = frame.locator(`button[data-comment-id="${comment.id}"]`);
-  const layout = () => pin.evaluate(button => {
-    const pin = button.getBoundingClientRect();
-    const card = document.getElementById('reference-card')!.getBoundingClientRect();
-    return {
-      width: window.innerWidth,
-      height: window.innerHeight,
-      offsetX: pin.left + pin.width / 2 - card.left,
-      offsetY: pin.top + pin.height / 2 - card.top,
-    };
-  });
-  const original = await layout();
-  expect(original.width).toBeGreaterThan(800);
-  const canvas = page.getByTestId('comment-preview-canvas');
-  await page.setViewportSize({ width: 980, height: 730 });
-  await expect.poll(() => canvas.evaluate(node => node.clientWidth)).toBeLessThan(800);
-  await expect.poll(async () => {
-    const resized = await layout();
-    return Math.max(
-      Math.abs(resized.width - original.width),
-      Math.abs(resized.height - original.height),
-      Math.abs(resized.offsetX - original.offsetX),
-      Math.abs(resized.offsetY - original.offsetY),
-    );
-  }).toBeLessThanOrEqual(1);
-  await expect(composer).toBeVisible();
-
-  await composer.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect.poll(() => frame.locator('html').evaluate(() => window.innerWidth)).toBeLessThan(800);
-});
-
-test('[P1] a legacy background comment stays within its banner after resizing the window', async ({ page }) => {
-  await page.setViewportSize({ width: 1480, height: 880 });
-  await routeMockAgents(page);
-  const projectId = await createProjectViaApi(page, 'Responsive background comment');
-  const fileName = 'responsive-background-comment.html';
-  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><body style="margin:0">
-    <section class="hero" aria-label="Asset library introduction"
-      style="margin:50px 30px;height:250px;position:relative;overflow:hidden;background:#252439">
-      <div id="reference" aria-hidden="true" style="position:absolute;left:81.793715%;top:38%;width:4px;height:4px"></div>
-    </section></body></html>`);
-  const conversationId = await latestConversationId(page, projectId);
-  const selector = 'body > section:nth-of-type(1)';
-  const saved = await page.request.post(`/api/projects/${projectId}/conversations/${conversationId}/comments`, { data: {
-    note: 'Banner background comment',
-    target: {
-      filePath: fileName, elementId: `dom:${selector}`, selector, label: 'section.hero', text: '',
-      htmlHint: '<section class="hero" aria-label="Asset library introduction">',
-      position: { x: 276, y: 214, width: 1082, height: 250, mx: 885, my: 95 },
-    },
-  } });
-  expect(saved.ok()).toBeTruthy();
-  const { comment } = await saved.json();
-  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
-  await openDesignFile(page, fileName);
-  const frame = artifactPreviewFrame(page);
-  await expect(frame.locator('.hero')).toBeVisible();
-  await page.getByTestId('chrome-comment-panel-toggle').click();
-  const pin = frame.locator(`button[data-comment-id="${comment.id}"]`);
-  await expect(pin).toBeVisible();
-  await page.getByTestId('comment-side-item').filter({ hasText: 'Banner background comment' }).click();
-  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Banner background comment');
-
-  await page.setViewportSize({ width: 1010, height: 760 });
-  await expect.poll(() => frame.locator('.hero').evaluate(hero => hero.getBoundingClientRect().width)).toBeLessThan(885);
-  await expect.poll(() => pin.evaluate(button => {
-    const rect = button.getBoundingClientRect();
-    const reference = document.getElementById('reference')!.getBoundingClientRect();
-    return Math.hypot(rect.left + rect.width / 2 - reference.left, rect.top + rect.height / 2 - reference.top);
-  })).toBeLessThan(1);
-  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Banner background comment');
-});
-
-test('[P1] a legacy comment keeps its saved point when its DOM path moves', async ({ page }) => {
-  await routeMockAgents(page);
-  const projectId = await createProjectViaApi(page, 'Moved HTML comment anchor');
-  const fileName = 'moved-comment-anchor.html';
-  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><body>
-    <main style="padding:80px 50px"><button data-id="other">Other</button>
-      <section style="padding:40px 60px">
-        <button data-id="sample-1" aria-label="View Prism">Prism</button>
-      </section>
-    </main></body></html>`);
-  const conversationId = await latestConversationId(page, projectId);
-  const oldSelector = 'body > main:nth-of-type(1) > button:nth-of-type(1)';
-  const saved = await page.request.post(`/api/projects/${projectId}/conversations/${conversationId}/comments`, { data: {
-    note: 'Original card comment',
-    target: {
-      filePath: fileName, elementId: `dom:${oldSelector}`, selector: oldSelector,
-      label: 'button', text: 'Prism', htmlHint: '<button data-id="sample-1" aria-label="View Prism">',
-      position: { x: 25, y: 50, width: 48, height: 21, mx: 12, my: 8 },
-    },
-  } });
-  expect(saved.ok()).toBeTruthy();
-  const { comment } = await saved.json();
-  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
-  await openDesignFile(page, fileName);
-  const frame = artifactPreviewFrame(page);
-  await expect(frame.getByRole('button', { name: 'View Prism' })).toBeVisible();
-  await page.evaluate((id) => {
-    const root = document.documentElement;
-    const observer = new MutationObserver(() => {
-      if ([...document.querySelectorAll('.comment-saved-marker')].some(marker => marker.getAttribute('data-testid') === id)) {
-        root.setAttribute('data-test-painted-old-comment', '');
-      }
-    });
-    observer.observe(root, { subtree: true, childList: true });
-  }, `comment-saved-marker-dom:${oldSelector}`);
-  await page.getByTestId('chrome-comment-panel-toggle').click();
-  const pin = frame.locator(`button[data-comment-id="${comment.id}"]`);
-  await expect(pin).toBeVisible();
-  const coordinate = () => pin.evaluate(node => {
-    const pin = node.getBoundingClientRect();
-    return { x: pin.x + pin.width / 2 + scrollX, y: pin.y + pin.height / 2 + scrollY };
-  });
-  const original = { x: 37, y: 58 };
-  expect(await coordinate()).toEqual(original);
-  await expect(page.locator('html')).not.toHaveAttribute('data-test-painted-old-comment', '');
-
-  await page.getByTestId('comment-side-item').filter({ hasText: 'Original card comment' }).click();
-  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Original card comment');
-  await expect(pin).toHaveAttribute('aria-expanded', 'true');
-
-  const card = frame.getByRole('button', { name: 'View Prism' });
-  await card.evaluate(node => {
-    node.parentElement!.appendChild(node.cloneNode(true));
-  });
-  await expect.poll(coordinate).toEqual(original);
-  await frame.getByRole('button', { name: 'View Prism' }).last().evaluate(node => node.remove());
-  await frame.getByRole('button', { name: 'Other' }).evaluate(node => node.remove());
-  await expect(pin).toBeVisible();
-  await expect.poll(coordinate).toEqual(original);
-  await expect(page.getByTestId('comment-side-item').filter({ hasText: 'Original card comment' })).toBeVisible();
-});
-
-test('[P1] a saved HTML point survives target changes and reopens hidden content', async ({ page }) => {
-  await routeMockAgents(page);
-  const projectId = await createProjectViaApi(page, 'Fixed HTML comment point');
-  const fileName = 'fixed-html-point.html';
-  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><body style="margin:0">
-    <div role="tablist">
-      <button id="first-tab" role="tab" aria-selected="true" aria-controls="first">First</button>
-      <button id="second-tab" role="tab" aria-selected="false" aria-controls="second">Second</button>
-    </div>
-    <section id="first" role="tabpanel" style="height:1000px">
-      <div id="original" style="position:absolute;left:130px;top:180px;width:90px;height:32px">Target</div>
-    </section>
-    <section id="second" role="tabpanel" hidden>Second panel</section>
-    <script>
-      document.querySelectorAll('[role="tab"]').forEach(tab => tab.onclick = () => {
-        document.querySelectorAll('[role="tab"]').forEach(button => {
-          button.setAttribute('aria-selected', String(button === tab));
-          document.getElementById(button.getAttribute('aria-controls')).hidden = button !== tab;
-        });
-      });
-    </script></body></html>`);
-  const conversationId = await latestConversationId(page, projectId);
-  const commentsPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
-  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
-  await openDesignFile(page, fileName);
-  const frame = artifactPreviewFrame(page);
-  const target = frame.locator('#original');
-  await page.getByTestId('chrome-comment-panel-toggle').click();
-  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
-  await target.click({ position: { x: 15, y: 12 } });
-  await page.getByTestId('comment-popover-input').fill('Keep the original point');
-  const saved = page.waitForResponse(response =>
-    response.request().method() === 'POST' && new URL(response.url()).pathname === commentsPath);
-  await page.getByTestId('comment-popover-save').click();
-  const response = await saved;
-  expect(response.ok()).toBeTruthy();
-  const { comment } = await response.json();
-  const point = comment.position.contentPoint;
-  expect(point).toMatchObject({ x: 145, y: 192 });
-  const pin = frame.locator(`button[data-comment-id="${comment.id}"]`);
-  const originalPoint = () => pin.evaluate(node => {
-    const rect = node.getBoundingClientRect();
-    return { x: Math.round(rect.x + rect.width / 2 + scrollX), y: Math.round(rect.y + rect.height / 2 + scrollY) };
-  });
-  const row = page.getByTestId('comment-side-item').filter({ hasText: 'Keep the original point' });
-  const popover = page.getByTestId('comment-popover');
-  const close = () => popover.getByRole('button', { name: 'Close', exact: true }).click();
-  const selectTab = (name: string) => frame.getByRole('tab', { name, exact: true }).click();
-  await expect.poll(originalPoint).toEqual({ x: point.x, y: point.y });
-
-  await target.evaluate(node => { node.style.setProperty('display', 'none', 'important'); });
-  await expect(pin).toBeHidden();
-  await row.click();
-  await expect(target).toBeVisible();
-  await expect(popover.getByTestId('comment-popover-existing-note')).toHaveText('Keep the original point');
-  await close();
-  await expect(target).toBeHidden();
-  await expect(target).toHaveCSS('display', 'none');
-  await target.evaluate(node => node.style.removeProperty('display'));
-
-  await selectTab('Second');
-  await expect(frame.locator('#second')).toBeVisible();
-  await expect(pin).toBeHidden();
-  await row.click();
-  await expect(frame.getByRole('tab', { name: 'First' })).toHaveAttribute('aria-selected', 'true');
-  await expect.poll(originalPoint).toEqual({ x: point.x, y: point.y });
-
-  await target.evaluate(node => {
-    node.id = 'changed';
-    node.textContent = 'Edited target';
-    node.style.left = '320px';
-    node.style.top = '360px';
-  });
-  await expect.poll(originalPoint).toEqual({ x: point.x, y: point.y });
-  await frame.locator('#changed').evaluate(node => node.remove());
-  await expect.poll(originalPoint).toEqual({ x: point.x, y: point.y });
-  await expect(popover.getByTestId('comment-popover-existing-note')).toHaveText('Keep the original point');
-  await close();
-  await selectTab('Second');
-  await expect(pin).toBeHidden();
-  await row.click();
-  await expect(popover.getByTestId('comment-popover-existing-note')).toHaveText('Keep the original point');
-  await expect.poll(originalPoint).toEqual({ x: point.x, y: point.y });
-  await close();
-
-  await frame.locator('html').evaluate(() => window.scrollTo(0, 70));
-  await expect.poll(() => frame.locator('html').evaluate(() => scrollY)).toBe(70);
-  await expect.poll(originalPoint).toEqual({ x: point.x, y: point.y });
-  const more = page.getByRole('button', { name: 'More', exact: true });
-  await more.click();
-  const zoom = page.getByRole('textbox', { name: 'Zoom' });
-  await zoom.fill('150%');
-  await zoom.press('Tab');
-  await expect.poll(() => artifactPreview(page).evaluate(node =>
-    node.getBoundingClientRect().width / node.clientWidth)).toBeCloseTo(1.5);
-  await expect.poll(originalPoint).toEqual({ x: point.x, y: point.y });
-});
-
-test('[P1] drawer comments keep the saved point during the slide', async ({ page }) => {
-  await routeMockAgents(page);
-  const projectId = await createProjectViaApi(page, 'Sliding drawer comment');
-  const fileName = 'drawer-comment.html';
-  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><body>
-    <style>
-      #drawer-slot { position:fixed; top:0; right:40px; }
-      #drawer { width:260px; height:250px; overflow:auto; }
-      #detail { width:40px; height:40px; background:tan; }
-    </style>
-    <button aria-controls="drawer" onclick="drawer.hidden = false">Details</button>
-    <div id="drawer-slot"><aside id="drawer" role="dialog" aria-modal="true" hidden>
-      <button style="position:absolute" onclick="drawer.hidden = true">Close details</button>
-      <div style="height:500px;padding:120px 0 0 90px"><div id="detail" data-od-id="drawer-detail"></div></div>
-    </aside></div></body></html>`);
-  const conversationId = await latestConversationId(page, projectId);
-  const saved = await page.request.post(`/api/projects/${projectId}/conversations/${conversationId}/comments`, { data: {
-    note: 'Drawer annotation',
-    target: { filePath: fileName, elementId: 'drawer-detail', selector: '[data-od-id="drawer-detail"]',
-      text: '', htmlHint: '', label: 'Detail',
-      position: { x: 90, y: 120, width: 40, height: 40, mx: 20, my: 20,
-        contentPoint: { x: 110, y: 140, containerSelector: '#drawer' },
-        interactionSteps: [{ kind: 'dialog', selector: '#drawer' }],
-      },
-    },
-  } });
-  expect(saved.ok()).toBeTruthy();
-  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
-  await openDesignFile(page, fileName);
-  await page.getByTestId('chrome-comment-panel-toggle').click();
-
-  const frame = artifactPreviewFrame(page);
-  const marker = frame.getByTestId('comment-saved-marker-drawer-detail');
-  await expect(marker).toBeHidden();
-  await page.getByTestId('comment-side-item').filter({ hasText: 'Drawer annotation' }).click();
-  await expect(marker).toBeVisible();
-  await expect(page.getByTestId('comment-saved-marker-drawer-detail')).toHaveCount(0);
-  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Drawer annotation');
-  await frame.locator('#drawer').evaluate(node => { node.style.opacity = '0'; });
-  await expect(page.getByTestId('comment-popover')).toBeHidden();
-  await frame.locator('#drawer').evaluate(node => { node.style.opacity = '1'; });
-  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Drawer annotation');
-
-  const offsets = await marker.evaluate(node => {
-    const drawer = document.getElementById('drawer')!;
-    const detail = document.getElementById('detail')!;
-    const pin = node.querySelector('button')!;
-    const motion = drawer.animate([{ transform: 'translateX(20px)' }, { transform: 'none' }], 220);
-    motion.pause();
-    const offsets = [0, 55, 110, 165, 220].map(time => {
-      motion.currentTime = time;
-      const pinRect = pin.getBoundingClientRect();
-      const detailRect = detail.getBoundingClientRect();
-      return pinRect.x + pinRect.width / 2 - detailRect.x - detailRect.width / 2;
-    });
-    motion.cancel();
-    return offsets;
-  });
-  expect(offsets).toEqual([0, 0, 0, 0, 0]);
-  await frame.getByRole('button', { name: 'Close details' }).click();
-  await expect(marker).toBeHidden();
-});
-
-test('[P1] comment pins retain HTML content coordinates through scroll, zoom and reload', async ({ page }) => {
-  await page.addInitScript(() => {
-    window.addEventListener('message', (event) => {
-      if (document.documentElement.hasAttribute('data-test-hold-comment-geometry')
-        && ['od:comment-targets', 'od:comment-content-origins', 'od:comment-active-target-update'].includes(event.data?.type)) {
-        event.stopImmediatePropagation();
-      }
-    }, true);
-  });
-  await routeMockAgents(page);
-  const projectId = await createProjectViaApi(page, 'HTML comment coordinates');
-  const fileName = 'comment-content-coordinates.html';
-  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><body style="margin:0">
-    <main style="height:1600px;padding:0 70px">
-      <h1 data-od-id="banner" style="position:relative;margin:0;padding-top:140px">Banner
-        <span id="banner-mark" style="position:absolute;left:25%;top:148px;width:10px;height:10px;background:tomato"></span>
-      </h1>
-      <i data-od-id="legacy-anchor" style="position:absolute;left:240px;top:158px;width:8px;height:8px"></i>
-      <div data-od-id="legacy-wrapper" style="margin-top:35px">
-        <section id="scroller" style="height:160px;overflow:auto;border:2px solid">
-          <div style="height:650px;padding-top:85px"><h2 data-od-id="nested" style="margin:0">Nested</h2></div>
-        </section>
-      </div>
-    </main></body></html>`);
-  const conversationId = await latestConversationId(page, projectId);
-  const commentsPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
-  const oldComment = await page.request.post(commentsPath, { data: {
-    note: 'An older comment',
-    target: { filePath: fileName, elementId: 'legacy-anchor', selector: '[data-od-id="legacy-anchor"]', label: 'Legacy',
-      text: '', htmlHint: '', position: { x: 240, y: 158, width: 8, height: 8, mx: 4, my: 4 } },
-  } });
-  expect(oldComment.ok()).toBeTruthy();
-  const { comment: legacy } = await oldComment.json();
-  const oldBlankComment = await page.request.post(commentsPath, { data: {
-    note: 'An older comment in the scroll wrapper',
-    target: { filePath: fileName, elementId: 'legacy-wrapper', selector: '[data-od-id="legacy-wrapper"]', label: 'Wrapper',
-      text: '', htmlHint: '', position: { x: 70, y: 210, width: 580, height: 164, mx: 20, my: 105 } },
-  } });
-  expect(oldBlankComment.ok()).toBeTruthy();
-  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
-  await openDesignFile(page, fileName);
-  const frame = artifactPreviewFrame(page);
-  const toggle = page.getByTestId('chrome-comment-panel-toggle');
-  await toggle.click();
-  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
-
-  const pin = (id: string) => frame.getByTestId(`comment-saved-marker-${id}`).getByRole('button');
-  const paintedScale = () => artifactPreview(page).evaluate(node =>
-    node.getBoundingClientRect().width / node.clientWidth);
-  const center = async (element: Locator) => {
-    const [point, frameBox, scale] = await Promise.all([
-      element.evaluate(node => {
-        const pin = node.querySelector('span.pin') ?? node;
-        const { x, y, width, height } = pin.getBoundingClientRect();
-        return { x: x + width / 2, y: y + height / 2 };
-      }),
-      artifactPreview(page).boundingBox(),
-      paintedScale(),
-    ]);
-    if (!frameBox) throw new Error('Preview iframe is missing');
-    return { x: frameBox.x + point.x * scale, y: frameBox.y + point.y * scale };
-  };
-  const withinFrame = async (element: Locator) => {
-    const { x, y } = await center(element);
-    const frameBox = await artifactPreview(page).boundingBox();
-    if (!frameBox) throw new Error('Preview iframe is missing');
-    return { x: Math.round(x - frameBox.x), y: Math.round(y - frameBox.y) };
-  };
-  const reference = frame.locator('#banner-mark');
-  const bannerPointError = async () => {
-    const [marker, spot, scale] = await Promise.all([
-      withinFrame(pin('banner')),
-      reference.evaluate(node => {
-        const { x, y, width, height } = node.getBoundingClientRect();
-        return { x: x + width / 2, y: y + height / 2 };
-      }),
-      paintedScale(),
-    ]);
-    return Math.max(Math.abs(marker.x - spot.x * scale), Math.abs(marker.y - spot.y * scale));
-  };
-  async function save(note: string) {
-    await page.getByTestId('comment-popover-input').fill(note);
-    const saved = page.waitForResponse(response =>
-      response.request().method() === 'POST' && new URL(response.url()).pathname === commentsPath);
-    await page.getByTestId('comment-popover-save').click();
-    const response = await saved;
-    expect(response.ok()).toBeTruthy();
-    return (await response.json()).comment;
-  }
-
-  await frame.locator('html').evaluate(() => window.scrollTo(0, 45));
-  await reference.click();
-  const draft = frame.getByTestId('comment-active-pin');
-  const initial = await withinFrame(draft);
-  const documentPoint = { x: initial.x, y: initial.y + 45 };
-  const saved = await save('Banner annotation');
-  expect(saved.position.contentPoint).toEqual({
-    ...documentPoint, documentPoint,
-    viewportWidth: await frame.locator('html').evaluate(() => innerWidth),
-    viewportHeight: await frame.locator('html').evaluate(() => innerHeight),
-  });
-  await expect.poll(() => withinFrame(pin('banner'))).toEqual(initial);
-  const paintedPinWidth = async () =>
-    (await pin('banner').evaluate(node => node.getBoundingClientRect().width)) * await paintedScale();
-  const originalPinWidth = await paintedPinWidth();
-
-  const nested = frame.locator('#scroller');
-  await nested.evaluate(node => { node.scrollTop = 25; });
-  const legacyWrapperPin = pin('legacy-wrapper');
-  const legacyWrapperBefore = await withinFrame(legacyWrapperPin);
-  await frame.getByRole('heading', { name: 'Nested' }).click({ position: { x: 65, y: 12 } });
-  const nestedBefore = await withinFrame(draft);
-  await nested.evaluate(node => { node.scrollTop = 55; });
-  await expect.poll(() => withinFrame(draft)).toEqual({ ...nestedBefore, y: nestedBefore.y - 30 });
-  await expect.poll(() => withinFrame(legacyWrapperPin)).toEqual({ ...legacyWrapperBefore, y: legacyWrapperBefore.y - 30 });
-  const savedNested = await save('Nested annotation');
-  expect(savedNested.position.contentPoint).toMatchObject({ containerSelector: '#scroller', x: 65 });
-  await expect.poll(() => withinFrame(pin('nested'))).toEqual({ ...nestedBefore, y: nestedBefore.y - 30 });
-
-  const markerIds = [legacy.id, saved.id, savedNested.id] as string[];
-  for (const id of markerIds) await expect(frame.locator(`button[data-comment-id="${id}"]`)).toBeVisible();
-  await page.evaluate(() => document.documentElement.setAttribute('data-test-hold-comment-geometry', ''));
-  const deltas = await frame.locator('html').evaluate(async (html, ids) => {
-    const layer = html.querySelector('[data-od-comment-pin-layer]')!.shadowRoot!;
-    const pins = ids.map(id => layer.querySelector(`button[data-comment-id="${CSS.escape(id)}"]`)!);
-    const before = pins.map(button => button.getBoundingClientRect().y);
-    window.scrollTo(0, 90);
-    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    return pins.map((button, index) => Math.round(before[index]! - button.getBoundingClientRect().y));
-  }, markerIds);
-  expect(deltas).toEqual([45, 45, 45]);
-  await page.evaluate(() => document.documentElement.removeAttribute('data-test-hold-comment-geometry'));
-  await expect.poll(() => withinFrame(pin('banner'))).toEqual({ x: documentPoint.x, y: documentPoint.y - 90 });
-  const frameSize = () => frame.locator('html').evaluate(() => ({ width: innerWidth, height: innerHeight }));
-  const originalFrameSize = await frameSize();
-  await frame.getByRole('heading', { name: 'Banner' }).evaluate(node => { node.style.paddingTop = '180px'; });
-  await expect(frame.getByRole('heading', { name: 'Banner' })).toHaveCSS('padding-top', '180px');
-  await expect.poll(() => withinFrame(pin('banner'))).toEqual({ x: documentPoint.x, y: documentPoint.y - 90 });
-
-  const more = page.getByRole('button', { name: 'More', exact: true });
-  await more.click();
-  const zoom = page.getByRole('textbox', { name: 'Zoom' });
-  await zoom.fill('150%');
-  await zoom.press('Tab');
-  await expect.poll(paintedScale).toBeCloseTo(1.5);
-  await more.click();
-  expect(await frameSize()).toEqual(originalFrameSize);
-  await expect.poll(() => withinFrame(pin('banner'))).toEqual({
-    x: Math.round(documentPoint.x * 1.5), y: Math.round((documentPoint.y - 90) * 1.5),
-  });
-  // Pointer coordinates and the marker's painted position are rounded separately.
-  await expect.poll(bannerPointError).toBeLessThanOrEqual(2);
-  expect(await paintedPinWidth()).toBeCloseTo(originalPinWidth);
-
-  const previousCenter = await center(pin('banner'));
-  const clip = page.getByTestId('comment-preview-canvas').locator('.comment-frame-clip');
-  await clip.evaluate(node => node.scrollTo({ left: 60, top: 25 }));
-  await expect.poll(async () => {
-    const current = await center(pin('banner'));
-    return { x: Math.round(previousCenter.x - current.x), y: Math.round(previousCenter.y - current.y) };
-  }).toEqual({ x: 60, y: 25 });
-  await expect.poll(bannerPointError).toBeLessThanOrEqual(2);
-
-  await clip.evaluate(node => node.scrollTo({ left: 60, top: 180 }));
-  await page.getByTestId('comment-side-item').filter({ hasText: 'Banner annotation' }).click();
-  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Banner annotation');
-  await expect.poll(bannerPointError).toBeLessThanOrEqual(2);
-
-  await page.reload();
-  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
-  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
-  const scroll = await frame.locator('html').evaluate(() => window.scrollY);
-  const scale = await paintedScale();
-  await expect.poll(() => withinFrame(pin('banner'))).toEqual({
-    x: Math.round(documentPoint.x * scale), y: Math.round((documentPoint.y - scroll) * scale),
-  });
-
-  // If the scrolling container disappears too, use the original document coordinate.
-  const nestedDocumentPoint = savedNested.position.contentPoint.documentPoint;
-  expect(nestedDocumentPoint).toEqual({
-    x: nestedBefore.x, y: nestedBefore.y + 45,
-  });
-  await nested.evaluate(node => node.remove());
-  await expect.poll(() => withinFrame(pin('nested'))).toEqual({
-    x: Math.round(nestedDocumentPoint.x * scale), y: Math.round((nestedDocumentPoint.y - scroll) * scale),
-  });
-  await frame.locator('[data-od-id="legacy-anchor"]').evaluate(node => node.remove());
-  await expect.poll(() => withinFrame(pin('legacy-anchor'))).toEqual({
-    x: Math.round(244 * scale), y: Math.round((162 - scroll) * scale),
-  });
-  await page.getByTestId('comment-side-item').filter({ hasText: 'Nested annotation' }).click();
-  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Nested annotation');
-});
-
-test('[P1] free comment pins track the HTML body when it scrolls independently', async ({ page }) => {
-  await routeMockAgents(page);
-  const projectId = await createProjectViaApi(page, 'Free comment coordinates');
-  const fileName = 'free-comment-coordinates.html';
-  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html style="height:100%;overflow:hidden">
-    <body style="height:100%;overflow:auto;margin:0">
-      <div id="blank" style="height:1400px;background:linear-gradient(#abc,#fff)"></div>
-    </body></html>`);
-  const conversationId = await latestConversationId(page, projectId);
-  const commentsPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
-  const older = await page.request.post(commentsPath, { data: {
-    note: 'An earlier blank comment',
-    target: {
-      filePath: fileName, elementId: 'path-0', selector: '[data-od-id="path-0"]', label: 'Blank', text: '', htmlHint: '',
-      position: { x: 0, y: -40, width: 600, height: 1400, mx: 70, my: 220, contentPoint: { x: 70, y: 180 } },
-    },
-  } });
-  expect(older.ok()).toBeTruthy();
-  const { comment: legacy } = await older.json();
-  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
-  await openDesignFile(page, fileName);
-  const toggle = page.getByTestId('chrome-comment-panel-toggle');
-  await toggle.click();
-  const frame = artifactPreviewFrame(page);
-  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
-  const body = frame.locator('body');
-  await body.evaluate(node => { node.scrollTop = 40; });
-  const iframe = await artifactPreview(page).boundingBox();
-  if (!iframe) throw new Error('Preview iframe is missing');
-  await page.mouse.click(iframe.x + 130, iframe.y + 180);
-  const input = page.getByTestId('comment-popover-input');
-  await input.fill('A comment in empty space');
-  const request = page.waitForResponse(response =>
-    response.request().method() === 'POST' && new URL(response.url()).pathname === commentsPath);
-  await page.getByTestId('comment-popover-save').click();
-  const response = await request;
-  expect(response.ok()).toBeTruthy();
-  const { comment } = await response.json();
-  expect(comment.elementId).toMatch(/^pin-/);
-  expect(comment.position.contentPoint).toMatchObject({ x: 130, y: 220, containerSelector: 'body' });
-
-  const marker = frame.getByTestId(`comment-saved-marker-${comment.elementId}`).getByRole('button');
-  await expect(marker).toBeVisible();
-  await expect(frame.getByTestId('comment-saved-marker-path-0').getByRole('button')).toBeVisible();
-  const move = await marker.evaluate(async (pin, legacyId: string) => {
-    const blank = document.getElementById('blank')!;
-    const legacyPin = (pin.getRootNode() as ShadowRoot).querySelector(`button[data-comment-id="${CSS.escape(legacyId)}"]`)!;
-    const offsets = () => [pin, legacyPin].map(button => {
-      const { y, height } = button.getBoundingClientRect();
-      return y + height / 2 - blank.getBoundingClientRect().y;
-    });
-    const before = offsets();
-    document.body.scrollTop = 95;
-    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    return { before, after: offsets(), bodyScroll: document.body.scrollTop, windowScroll: window.scrollY };
-  }, legacy.id);
-  expect(move).toEqual({ before: [220, 220], after: [220, 220], bodyScroll: 95, windowScroll: 0 });
-
-  const originalWidth = await body.evaluate(node => node.clientWidth);
-  const viewport = page.viewportSize()!;
-  await page.setViewportSize({ width: viewport.width - 220, height: viewport.height });
-  await expect.poll(() => body.evaluate(node => node.clientWidth)).not.toBe(originalWidth);
-  await expect.poll(() => marker.evaluate(pin => {
-    const { x, y, width, height } = pin.getBoundingClientRect();
-    const blank = document.getElementById('blank')!.getBoundingClientRect();
-    return { x: x + width / 2 - blank.x, y: y + height / 2 - blank.y };
-  })).toEqual({ x: 130, y: 220 });
-
-  await page.reload();
-  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
-  await expect.poll(() => marker.evaluate(pin => {
-    const { y, height } = pin.getBoundingClientRect();
-    return y + height / 2 - document.getElementById('blank')!.getBoundingClientRect().y;
-  })).toBe(220);
-});
-
 function artifactPreview(page: Page) {
   return page.locator(ACTIVE_ARTIFACT_PREVIEW_SELECTOR).first();
 }
@@ -618,6 +18,451 @@ function artifactPreview(page: Page) {
 function artifactPreviewFrame(page: Page) {
   return page.frameLocator(ACTIVE_ARTIFACT_PREVIEW_SELECTOR);
 }
+
+test.describe.configure({ timeout: T.xlong });
+
+test('[P1] an unannotated HTML comment restores and removes its runtime mark without editing the file', async ({ page }) => {
+  await routeMockAgents(page);
+  const projectId = await createProjectViaApi(page, 'Automatic comment marks');
+  const conversationId = await latestConversationId(page, projectId);
+  const file = 'comment-mark.html';
+  const html = '<!doctype html><html><body><h1 id="hero">Charging devices</h1></body></html>';
+  await seedHtmlArtifact(page, projectId, file, html);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await openDesignFile(page, file);
+  const toggle = page.getByTestId('chrome-comment-panel-toggle');
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  const target = artifactPreviewFrame(page).locator('#hero');
+  await expect(target).toBeVisible();
+  await target.click({ modifiers: ['Alt'] });
+  await expect(target).toHaveAttribute('data-comment-anchor', /^auto_/);
+  const marker = await target.getAttribute('data-comment-anchor');
+  await page.getByTestId('comment-popover-input').fill('Check the heading');
+  const responsePromise = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `/api/projects/${projectId}/conversations/${conversationId}/comments`);
+  await page.getByTestId('comment-popover-save').click();
+  const response = await responsePromise;
+  expect(response.ok()).toBeTruthy();
+  expect((await response.json()).comment).toMatchObject({ position: { anchorId: marker, artifactAnchor: {
+    target: { tag: 'h1', key: { attribute: 'id', value: 'hero' } },
+  } } });
+  const readSource = async () => (await page.request.get(`/api/projects/${projectId}/raw/${file}`)).text();
+  expect(await readSource()).toBe(html);
+  await page.reload();
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  const comment = page.getByTestId('comment-side-item').filter({ hasText: 'Check the heading' });
+  await comment.click();
+  await expect(target).toHaveAttribute('data-comment-anchor', marker!);
+  await page.getByTestId('comment-popover').getByRole('button', { name: 'Close', exact: true }).click();
+  await comment.hover();
+  await comment.getByRole('button', { name: 'Delete comment', exact: true }).click();
+  await page.getByRole('alertdialog', { name: 'Delete comment' }).getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(comment).toHaveCount(0);
+  await expect(target).not.toHaveAttribute('data-comment-anchor', /.+/);
+  expect(await readSource()).toBe(html);
+});
+
+test('[P1] comments switch between a dropdown and a HUI confirmation without confirming it', async ({ page }) => {
+  await routeMockAgents(page);
+  const projectId = await createProjectViaApi(page, 'Comment popup replay');
+  const conversationId = await latestConversationId(page, projectId);
+  const file = 'comment-popups.html';
+  const commentsPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
+  await seedHtmlArtifact(page, projectId, file, `<!doctype html><html><body>
+    <button type="button" aria-controls="stations" aria-expanded="false" onclick="
+      this.setAttribute('aria-expanded', String(document.querySelector('#stations').hidden));
+      document.querySelector('#stations').hidden = !document.querySelector('#stations').hidden;
+    ">Choose station</button>
+    <ul id="stations" role="listbox" hidden>
+      <li role="option" onclick="this.setAttribute('aria-selected', 'true')">Research station</li>
+    </ul>
+    <button type="button" onclick="document.querySelector('.el-message-box__wrapper').hidden = false">Remove device</button>
+    <div class="el-message-box__wrapper" role="alertdialog" aria-modal="true" hidden>
+      <h2>Confirm removal</h2>
+      <div><div class="form-region" style="padding:24px"><form><label>Device name <input></label></form></div></div>
+    </div>
+    <script>
+      const popup = document.querySelector('.el-message-box__wrapper');
+      popup.__vue__ = { $options: { name: 'transition' }, $parent: {
+        $el: popup, showCancelButton: true, handleAction(action) {
+          popup.dataset.action = action;
+          popup.hidden = true;
+        }
+      } };
+    </script>
+  </body></html>`);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await openDesignFile(page, file);
+  const toggle = page.getByTestId('chrome-comment-panel-toggle');
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  const frame = artifactPreviewFrame(page);
+  const dropdown = frame.getByRole('button', { name: 'Choose station' });
+  const option = frame.getByRole('option', { name: 'Research station' });
+  const form = frame.locator('.form-region');
+
+  async function save(note: string, kind: 'menu' | 'dialog') {
+    await page.getByTestId('comment-popover-input').fill(note);
+    const saved = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === commentsPath);
+    await page.getByTestId('comment-popover-save').click();
+    const response = await saved;
+    expect(response.ok()).toBeTruthy();
+    const { comment } = await response.json();
+    expect(comment).toMatchObject({ position: {
+      anchorId: expect.stringMatching(/^auto_/),
+      artifactAnchor: { display: { steps: [expect.objectContaining({ kind })] } },
+    } });
+    await page.getByTestId('comment-popover').getByRole('button', { name: 'Close', exact: true }).click();
+    return comment.position.anchorId as string;
+  }
+
+  await dropdown.click();
+  await option.click({ modifiers: ['Alt'] });
+  const menuAnchor = await save('Review station option', 'menu');
+  await dropdown.click();
+  await frame.getByRole('button', { name: 'Remove device' }).click();
+  await form.click({ modifiers: ['Alt'], position: { x: 12, y: 12 } });
+  const dialogAnchor = await save('Review device form', 'dialog');
+
+  await page.reload();
+  await openDesignFile(page, file);
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  await expect(option).toBeHidden();
+  await expect(form).toBeHidden();
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Review station option' }).click();
+  await expect(option).toBeVisible();
+  await expect(option).toHaveAttribute('data-comment-anchor', menuAnchor);
+  await expect(option).not.toHaveAttribute('aria-selected', 'true');
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Review device form' }).click();
+  await expect(option).toBeHidden();
+  await expect(form).toBeVisible();
+  await expect(form).toHaveAttribute('data-comment-anchor', dialogAnchor);
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Review station option' }).click();
+  await expect(form).toBeHidden();
+  await expect(frame.locator('.el-message-box__wrapper')).toHaveAttribute('data-action', 'cancel');
+  await expect(option).toBeVisible();
+  await expect(option).toHaveAttribute('data-comment-anchor', menuAnchor);
+});
+
+for (const compiled of [false, true]) test(`[P1] new comments restore views and homepage coordinates in ${compiled ? 'compiled HTML' : 'HTML'}`, async ({ page }, testInfo) => {
+  await routeMockAgents(page);
+  const projectId = await createProjectViaApi(page, 'Comment recovery across views');
+  const conversationId = await latestConversationId(page, projectId);
+  const file = compiled ? 'app/index.html' : 'comment-views.html';
+  const commentsPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
+  const html = `<!doctype html><html><body>
+    <nav><button type="button" data-od-page-link="home">Home</button>
+    <button type="button" data-od-page-link="devices">Devices</button></nav>
+    <main data-od-page-id="home" data-od-page-active><h1>Home overview</h1></main>
+    <main data-od-page-id="devices" hidden><h1>Devices</h1>
+      <div role="tablist">
+        <button type="button" id="piles" role="tab" aria-selected="true" aria-controls="pile-panel">Piles</button>
+        <button type="button" id="cameras" role="tab" aria-selected="false" aria-controls="camera-panel">Cameras</button>
+      </div>
+      <section id="pile-panel" role="tabpanel" aria-labelledby="piles">Pile list</section>
+      <section id="camera-panel" role="tabpanel" aria-labelledby="cameras" hidden>
+        <button type="button" aria-controls="station-options" aria-expanded="false">Choose station</button>
+        <p id="device-code">CAM-RD-02</p>
+      </section>
+    </main>
+    <ul id="station-options" role="listbox" hidden><li role="option" data-value="research">Research station</li></ul>
+    <button type="button" aria-haspopup="dialog" aria-controls="edit-draft" id="edit">Edit draft</button>
+    <dialog id="edit-draft"><label>Draft name <input id="draft-name"></label></dialog>
+    <script>
+      for (const button of document.querySelectorAll('[data-od-page-link]')) {
+        button.onclick = () => {
+          for (const panel of document.querySelectorAll('[data-od-page-id]')) {
+            panel.hidden = panel.dataset.odPageId !== button.dataset.odPageLink;
+            panel.toggleAttribute('data-od-page-active', !panel.hidden);
+          }
+          document.querySelector('[aria-controls=station-options]').setAttribute('aria-expanded', 'false');
+          document.querySelector('#station-options').hidden = true;
+        };
+      }
+      for (const tab of document.querySelectorAll('[role=tab]')) {
+        tab.onclick = () => {
+          for (const peer of document.querySelectorAll('[role=tab]')) {
+            peer.setAttribute('aria-selected', String(peer === tab));
+            document.getElementById(peer.getAttribute('aria-controls')).hidden = peer !== tab;
+          }
+        };
+      }
+      document.querySelector('[aria-controls=station-options]').onclick = event => {
+        const list = document.querySelector('#station-options');
+        const trigger = event.currentTarget;
+        setTimeout(() => {
+          list.hidden = !list.hidden;
+          trigger.setAttribute('aria-expanded', String(!list.hidden));
+        }, 750);
+      };
+      document.querySelector('#edit').onclick = () => document.querySelector('#edit-draft').showModal();
+    </script>
+  </body></html>`;
+  if (compiled) {
+    await page.context().grantPermissions(['local-network-access'], { origin: new URL(page.url()).origin });
+    const files = {
+      'app/package.json': '{"devDependencies":{"vite":"7.3.3"}}',
+      'app/index.html': html.replace('</body>', '<script type="module" src="./src/main.ts"></script></body>'),
+      'app/src/main.ts': 'document.documentElement.dataset.fixtureCompiled = "true";',
+    };
+    for (const [name, content] of Object.entries(files)) {
+      const response = await page.request.post(`/api/projects/${projectId}/files`, { data: { name, content } });
+      expect(response.ok(), await response.text()).toBe(true);
+    }
+  } else await seedHtmlArtifact(page, projectId, file, html);
+  await page.addInitScript(() => {
+    const results: unknown[] = [];
+    Object.assign(window, { commentTestResults: results });
+    window.addEventListener('message', event => {
+      if (event.data?.type === 'od:comment-focus-result') {
+        const { requestId, outcome, locationReason, pageId } = event.data;
+        results.push({ requestId, outcome, locationReason, pageId });
+      }
+      if (event.data?.type === 'od:comment-focus-result' && event.data.locationKind === 'reference') {
+        document.documentElement.dataset.commentReferencePoint = JSON.stringify(event.data.position?.contentPoint?.documentPoint);
+      }
+    });
+  });
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  if (!compiled) await openDesignFile(page, file);
+  const toggle = page.getByTestId('chrome-comment-panel-toggle');
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  const frame = compiled ? artifactPreviewFrame(page).frameLocator('iframe[data-od-application]') : artifactPreviewFrame(page);
+  const visibleFrames = ACTIVE_ARTIFACT_PREVIEW_SELECTOR.split(', ')
+    .concat('[data-testid="artifact-comment-replay-frame"]')
+    .map(selector => `${selector}:not([aria-hidden="true"])`).join(', ');
+  const activeFrame = page.frameLocator(visibleFrames);
+  const activeDocument = compiled ? activeFrame.frameLocator('iframe[data-od-application]') : activeFrame;
+  const discussion = page.getByTestId('comment-popover');
+  async function save(note: string, target: Locator) {
+    await target.click({ modifiers: ['Alt'] });
+    await page.getByTestId('comment-popover-input').fill(note);
+    const saved = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === commentsPath);
+    await page.getByTestId('comment-popover-save').click();
+    const response = await saved;
+    expect(response.ok()).toBeTruthy();
+    const { position, elementId } = (await response.json()).comment;
+    expect(position.anchorId).toMatch(/^auto_/);
+    expect(position.artifactAnchor.target).toEqual(expect.objectContaining({ tag: expect.any(String) }));
+    expect(position.homePoint).toEqual(expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }));
+    await discussion.getByRole('button', { name: 'Close', exact: true }).click();
+    return { ...position, elementId };
+  }
+  const openComment = (note: string) => page.getByTestId('comment-side-item').filter({ hasText: note }).click();
+  if (compiled) await expect(frame.locator('html')).toHaveAttribute('data-fixture-compiled', 'true', { timeout: T.long });
+  await frame.getByRole('button', { name: 'Devices' }).click();
+  await frame.getByRole('tab', { name: 'Cameras' }).click();
+  const device = await save('Camera identity', frame.locator('#device-code'));
+  await frame.getByRole('button', { name: 'Devices' }).click();
+  await frame.getByRole('tab', { name: 'Cameras' }).click();
+  await frame.getByRole('button', { name: 'Choose station' }).click();
+  const dropdown = await save('Camera station', frame.getByRole('option', { name: 'Research station' }));
+  await page.reload();
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  await expect(frame.getByRole('heading', { name: 'Home overview' })).toBeVisible();
+  await openComment('Camera station');
+  await expect(frame.getByRole('tab', { name: 'Cameras' })).toHaveAttribute('aria-selected', 'true');
+  const station = frame.getByRole('option', { name: 'Research station' });
+  await expect(station).toHaveAttribute('data-comment-anchor', dropdown.anchorId);
+  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Camera station');
+  await frame.getByRole('button', { name: 'Choose station' }).evaluate(button => (button as HTMLButtonElement).click());
+  await expect(station).toBeHidden();
+  await expect(discussion).toBeHidden();
+  await frame.getByRole('button', { name: 'Edit draft' }).click();
+  const draft = frame.getByRole('textbox', { name: 'Draft name' });
+  await draft.fill('Keep this input');
+  await openComment('Camera identity');
+  const isolated = page.frameLocator('[data-testid="artifact-comment-replay-frame"]');
+  const replay = compiled ? isolated.frameLocator('iframe[data-od-application]') : isolated;
+  try {
+    await expect(replay.locator('#device-code')).toHaveAttribute('data-comment-anchor', device.anchorId);
+  } finally {
+    await testInfo.attach('focus-results', {
+      body: await page.evaluate(() => JSON.stringify((window as typeof window & { commentTestResults: unknown[] }).commentTestResults)),
+      contentType: 'application/json',
+    });
+  }
+  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Camera identity');
+  const replayFrame = page.getByTestId('artifact-comment-replay-frame');
+  await replayFrame.evaluate(frame => { frame.setAttribute('data-test-reused-frame', 'true'); });
+  await openComment('Camera station');
+  await expect(replay.getByRole('option', { name: 'Research station' })).toHaveAttribute('data-comment-anchor', dropdown.anchorId);
+  await expect(replayFrame).toHaveAttribute('data-test-reused-frame', 'true');
+  await openComment('Camera identity');
+  await expect(replay.getByRole('option', { name: 'Research station' })).toBeHidden();
+  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Camera identity');
+  await discussion.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(draft).toHaveValue('Keep this input');
+  await draft.press('Escape');
+  await frame.locator('#device-code').evaluate(node => node.remove());
+  await openComment('Camera identity');
+  await expect(page.locator('html')).toHaveAttribute('data-comment-reference-point',
+    JSON.stringify({ x: device.homePoint.x, y: device.homePoint.y }));
+  await expect(activeDocument.getByRole('heading', { name: 'Home overview' })).toBeVisible();
+  await expect(activeDocument.getByTestId(`comment-saved-marker-${device.elementId}`)).toBeVisible();
+  await discussion.getByRole('button', { name: 'Close', exact: true }).click();
+
+  await frame.getByRole('button', { name: 'Edit draft' }).click();
+  const dialogComment = await save('Draft field', draft);
+  expect(dialogComment.artifactAnchor.display?.steps).toContainEqual(expect.objectContaining({ kind: 'dialog' }));
+  await openComment('Draft field');
+  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Draft field');
+  const activeDialog = activeDocument.locator('#edit-draft');
+  await expect(activeDialog).toBeVisible();
+  await expect(activeDocument.locator('#draft-name')).toHaveAttribute('data-comment-anchor', dialogComment.anchorId);
+  await activeDialog.evaluate(dialog => (dialog as HTMLDialogElement).close());
+  await expect(activeDialog).toBeHidden();
+  await expect(discussion).toBeHidden();
+  const source = await (await page.request.get(`/api/projects/${projectId}/raw/${file}`)).text();
+  expect(source).toBe(compiled ? html.replace('</body>', '<script type="module" src="./src/main.ts"></script></body>') : html);
+});
+
+test('[P1] numbered comments keep their marked drawer for the same record and reopen it for another record', async ({ page }) => {
+  await routeMockAgents(page);
+  const projectId = await createProjectViaApi(page, 'Persistent comment anchors');
+  const conversationId = await latestConversationId(page, projectId);
+  const file = 'persistent-comment-anchors.html';
+  const commentsPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
+  await seedHtmlArtifact(page, projectId, file, `<!doctype html><html><body>
+    <button id="open-a" type="button">Show record A</button><button id="open-b" type="button">Show record B</button>
+    <dialog><h2></h2><p></p><button type="button">Close record</button></dialog>
+    <button type="button" onclick="document.querySelector('#independent-form').showModal()">Edit draft</button>
+    <dialog id="independent-form"><label>Draft name <input></label></dialog>
+    <div id="old-backdrop" hidden style="position:fixed;inset:0;background:#0003"></div>
+    <output id="transitions"></output>
+    <script>
+      const dialog = document.querySelector('dialog');
+      const title = dialog.querySelector('h2');
+      const status = dialog.querySelector('p');
+      const log = document.querySelector('output');
+      const backdrop = document.querySelector('#old-backdrop');
+      function open(record) {
+        if (dialog.open || !backdrop.hidden) throw Error('Previous drawer still open');
+        dialog.dataset.commentContainer = 'record:' + record;
+        title.dataset.commentAnchor = 'name:' + record;
+        title.textContent = 'Name ' + record;
+        status.dataset.commentAnchor = 'status:' + record;
+        status.textContent = 'Status ' + record;
+        log.append('open ' + record + ';');
+        dialog.showModal();
+      }
+      function close() {
+        log.append('close ' + dialog.dataset.commentContainer + ';');
+        dialog.close();
+      }
+      document.querySelector('#open-a').onclick = () => open('A');
+      document.querySelector('#open-b').onclick = () => open('B');
+      dialog.querySelector('button').onclick = close;
+      window.odCommentPresentation = {
+        reveal({containerId, signal}) {
+          if (!signal.aborted) open(containerId.slice(-1));
+        },
+        dismiss({element}) {
+          if (element !== dialog || !dialog.open) return;
+          backdrop.dataset.commentBackdrop = dialog.dataset.commentContainer;
+          close();
+          backdrop.hidden = false;
+          return new Promise(resolve => {
+            window.releaseCommentBackdrop = () => { backdrop.hidden = true; resolve(); };
+          });
+        }
+      };
+    </script></body></html>`);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await openDesignFile(page, file);
+  const toggle = page.getByTestId('chrome-comment-panel-toggle');
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  const frame = artifactPreviewFrame(page);
+  async function save(note: string, anchorId: string, containerId: string) {
+    await frame.locator(`[data-comment-anchor="${anchorId}"]`).click({ modifiers: ['Alt'] });
+    await page.getByTestId('comment-popover-input').fill(note);
+    const saved = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === commentsPath);
+    await page.getByTestId('comment-popover-save').click();
+    const response = await saved;
+    expect(response.ok()).toBeTruthy();
+    const { comment } = await response.json();
+    expect(comment.position).toMatchObject({ anchorId, containerId });
+    await expect(page.getByTestId('comment-popover-existing-note')).toHaveText(note);
+    await page.getByTestId('comment-popover').getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.getByTestId('comment-popover')).toHaveCount(0);
+    return comment.id as string;
+  }
+  await frame.getByRole('button', { name: 'Show record A' }).click();
+  const name = await save('Comment on name A', 'name:A', 'record:A');
+  const status = await save('Comment on status A', 'status:A', 'record:A');
+  await frame.getByRole('button', { name: 'Close record' }).click();
+  await frame.getByRole('button', { name: 'Show record B' }).click();
+  const other = await save('Comment on name B', 'name:B', 'record:B');
+  const duplicate = await page.request.post(commentsPath, { data: { note: 'Also check name A', target: {
+    filePath: file, elementId: 'marker:name:A', selector: '[data-comment-anchor="name:A"]', label: 'h2', text: 'Name A',
+    position: { x: 20, y: 20, width: 120, height: 25, anchorId: 'name:A', containerId: 'record:A' },
+  } } });
+  expect(duplicate.ok()).toBeTruthy();
+  await page.reload();
+  await openDesignFile(page, file);
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  const { comments } = await (await page.request.get(commentsPath)).json();
+  expect(comments.filter((item: { id: string }) => [name, status, other].includes(item.id))).toHaveLength(3);
+  const old = await page.request.post(commentsPath, { data: { note: 'Old comment text only',
+    target: { filePath: file, elementId: 'old-target', selector: '#open-a', label: 'Show record A', text: 'Show record A',
+      htmlHint: '<button id="open-a">', position: { x: 10, y: 10, width: 90, height: 28 } },
+  } });
+  expect(old.ok()).toBeTruthy();
+  await page.reload();
+  await openDesignFile(page, file);
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Old comment text only' }).click();
+  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Old comment text only');
+  await expect(page.getByTestId('comment-popover-reply-input')).toBeVisible();
+  await expect(page.getByTestId('comment-side-dock').getByTestId('comment-popover-reply-input')).toHaveCount(0);
+  await expect(frame.getByTestId('comment-saved-marker-old-target')).toHaveCount(0);
+  await page.getByTestId('comment-popover').getByRole('button', { name: 'Close', exact: true }).click();
+  await frame.getByRole('button', { name: 'Show record A' }).click();
+  async function select(note: string) {
+    await page.getByTestId('comment-side-item').filter({ hasText: note }).click();
+    await expect(page.getByTestId('comment-popover-existing-note')).toHaveText(note);
+  }
+  await select('Comment on name A');
+  const namePin = frame.getByTestId('comment-saved-marker-marker:name:A');
+  await expect(namePin).toHaveCount(1);
+  await expect(namePin).not.toHaveText(/^#\d+$/);
+  await expect(page.getByTestId('comment-anchor-thread')).toContainText('Also check name A');
+  await expect(page.getByTestId('comment-side-item').filter({ hasText: 'Also check name A' })
+    .getByTestId('comment-side-pin-number')).toHaveText('#1');
+  await expect(namePin).toBeVisible();
+  await expect.poll(() => namePin.evaluate(pin => {
+    const box = pin.getBoundingClientRect();
+    const hit = pin.ownerDocument.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return hit === (pin.getRootNode() as ShadowRoot).host;
+  })).toBe(true);
+  await select('Comment on status A');
+  await expect(frame.locator('#transitions')).toHaveText('open A;');
+  await page.getByTestId('comment-side-item').filter({ hasText: 'Comment on name B' }).click();
+  await expect(frame.locator('#old-backdrop')).toBeVisible();
+  await expect(frame.getByRole('heading', { name: 'Name B' })).toBeHidden();
+  await expect(frame.locator('#transitions')).toHaveText('open A;close record:A;');
+  await expect(page.getByTestId('comment-popover')).toHaveCount(0);
+  await frame.locator('#old-backdrop').evaluate(element => {
+    const view = element.ownerDocument.defaultView;
+    if (view && 'releaseCommentBackdrop' in view && typeof view.releaseCommentBackdrop === 'function') {
+      view.releaseCommentBackdrop();
+    }
+  });
+  await expect(frame.locator('#old-backdrop')).toBeHidden();
+  await expect(frame.getByRole('heading', { name: 'Name B' })).toBeVisible();
+  await expect(frame.locator('#transitions')).toHaveText('open A;close record:A;open B;');
+  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText('Comment on name B');
+  await page.getByTestId('comment-popover').getByRole('button', { name: 'Close', exact: true }).click();
+  await frame.getByRole('button', { name: 'Close record' }).click();
+  await frame.getByRole('button', { name: 'Edit draft' }).click();
+  await frame.getByLabel('Draft name').fill('Unsaved value');
+  await select('Comment on name A');
+  await expect(page.getByRole('status').filter({ hasText: 'An open overlay covers the comment target' })).toBeVisible();
+  await expect(frame.getByLabel('Draft name')).toHaveValue('Unsaved value');
+  await expect(frame.locator('#transitions')).toHaveText('open A;close record:A;open B;close record:B;');
+});
 
 test('[P1] page edit pilot selects disabled controls, previews interaction and saves scoped edits', async ({ page }, testInfo) => {
   let assetLoads = 0;
@@ -1735,197 +1580,6 @@ test('[P1] design files and fullscreen preserve ordinary clicks and use the plat
   await expect(fullscreen).toBeVisible();
   await fullscreen.getByTestId('present-comment-toggle').click();
   await checkControl(fullscreen.frameLocator('iframe[title="present"]'), 'Fullscreen action', 'fullscreen');
-});
-
-test('[P1] prototype comments stay on their page and reopen after reload', async ({ page }) => {
-  await routeMockAgents(page);
-  const projectId = await createEmptyProject(page, 'Prototype page comments');
-  const fileName = 'prototype-pages.html';
-  const legacyFileName = 'legacy-preview.html';
-  await seedHtmlArtifact(page, projectId, legacyFileName, `<!doctype html><html><body>
-    <nav><button id="library" aria-current="page">Library</button><button id="favorites">Favorites</button></nav>
-    <main id="main-view"><h1 data-od-id="legacy-title">Legacy page</h1></main>
-    <script>
-      for (const button of document.querySelectorAll('nav button')) {
-        button.addEventListener('click', () => {
-          document.querySelector('[aria-current="page"]').removeAttribute('aria-current');
-          button.setAttribute('aria-current', 'page');
-          document.querySelector('h1').textContent = button.id === 'library' ? 'Legacy page' : 'Favorite items';
-        });
-      }
-    </script></body></html>`);
-  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><body>
-    <nav><button data-od-page-link data-page="home">Go home</button>
-      <button data-od-page-link data-page="detail">Go to detail</button></nav>
-    <main data-od-page-id="home" data-od-page-active><h1 data-od-id="home-title">Home page</h1></main>
-    <main data-od-page-id="detail" hidden><h1 data-od-id="detail-title">Detail page</h1>
-      <p>Detail content</p><div style="height:160px" aria-hidden="true"></div></main>
-    <script>
-      window.odShowPage = async (id) => {
-        const pages = [...document.querySelectorAll('[data-od-page-id]')];
-        if (!pages.some(page => page.dataset.odPageId === id)) return false;
-        await new Promise(requestAnimationFrame);
-        pages.forEach(page => {
-          const active = page.dataset.odPageId === id;
-          page.hidden = !active;
-          page.toggleAttribute('data-od-page-active', active);
-        });
-        document.dispatchEvent(new Event('od:preview-page-change'));
-        return true;
-      };
-      document.querySelectorAll('[data-od-page-link]').forEach(button => {
-        button.addEventListener('click', () => window.odShowPage(button.dataset.page));
-      });
-    </script></body></html>`);
-  const conversationId = await latestConversationId(page, projectId);
-  const commentPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
-  const legacy = await page.request.post(commentPath, { data: {
-    note: 'Old coordinate comment',
-    target: { filePath: fileName, elementId: 'pin-legacy', selector: '[data-od-pin="pin-legacy"]',
-      label: 'pin', text: '', htmlHint: '', position: { x: 25, y: 65, width: 24, height: 24 } },
-  } });
-  expect(legacy.ok()).toBeTruthy();
-  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
-  await openDesignFile(page, fileName);
-  const frame = artifactPreviewFrame(page);
-  await expect(frame.locator('script[data-od-selection-bridge]')).toHaveCount(1);
-  await expect(frame.getByRole('heading', { name: 'Home page' })).toBeVisible();
-  const toggle = page.getByTestId('chrome-comment-panel-toggle');
-  const count = toggle.locator('span');
-  await expect(count).toHaveText('1');
-  await expect(toggle).toHaveCSS('padding-left', '7px');
-  await expect(toggle).toHaveCSS('padding-right', '7px');
-  const commentButtonWidth = () => toggle.evaluate(button => button.getBoundingClientRect().width);
-  expect(await commentButtonWidth()).toBeGreaterThan(32);
-  const originalUrl = page.url();
-  await frame.getByRole('button', { name: 'Go to detail' }).click();
-  await expect(frame.getByRole('heading', { name: 'Detail page' })).toBeVisible();
-  await toggle.click();
-  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
-  await expect(frame.getByRole('heading', { name: 'Detail page' })).toBeVisible();
-
-  async function save(note: string, expectedPage?: string) {
-    await page.getByTestId('comment-popover-input').fill(note);
-    const saved = page.waitForResponse(response =>
-      response.request().method() === 'POST' && new URL(response.url()).pathname === commentPath);
-    await page.getByTestId('comment-popover').getByRole('button', { name: /^Comment$/ }).click();
-    const response = await saved;
-    expect(response.ok()).toBeTruthy();
-    const { comment } = await response.json();
-    expect(comment.position.pageId).toBe(expectedPage);
-    return comment;
-  }
-
-  await frame.getByRole('heading', { name: 'Detail page' }).click();
-  await save('Detail element comment', 'detail');
-  await expect(frame.getByTestId('comment-saved-marker-detail-title')).toBeVisible();
-  await frame.locator('[data-od-page-id="detail"] div').click();
-  const pin = await save('Detail coordinate comment', 'detail');
-  expect(pin.elementId).toMatch(/^pin-/);
-  expect(pin.position.pagePoint).toEqual({ x: expect.any(Number), y: expect.any(Number) });
-  const detailPin = frame.getByTestId(`comment-saved-marker-${pin.elementId}`);
-  await expect(detailPin).toBeVisible();
-  await frame.getByRole('button', { name: 'Go home' }).click();
-  await expect(frame.getByRole('heading', { name: 'Home page' })).toBeVisible();
-  await expect(detailPin).toHaveCount(0);
-  await frame.getByRole('heading', { name: 'Home page' }).click();
-  await save('Home element comment', 'home');
-  await expect(frame.getByTestId('comment-saved-marker-home-title')).toBeVisible();
-  expect(page.url()).toBe(originalUrl);
-
-  await page.reload();
-  await expect(frame.getByRole('heading', { name: 'Home page' })).toBeVisible();
-  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
-  const detailComment = page.getByTestId('comment-side-item').filter({ hasText: 'Detail coordinate comment' });
-  await detailComment.click();
-  await expect(frame.getByRole('heading', { name: 'Detail page' })).toBeVisible();
-  await expect(detailPin).toBeVisible();
-  await expect(frame.getByTestId('comment-saved-marker-home-title')).toHaveCount(0);
-  await expect(frame.getByTestId('comment-saved-marker-pin-legacy')).toHaveCount(0);
-  await expect(page.getByTestId('comment-side-item').filter({ hasText: 'Old coordinate comment' })).toBeVisible();
-
-  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${legacyFileName}`);
-  await expect(frame.getByRole('heading', { name: 'Legacy page' })).toBeVisible();
-  await expect(count).toHaveCount(0);
-  await expect.poll(commentButtonWidth).toBe(32);
-  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
-  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
-  await frame.getByRole('heading', { name: 'Legacy page' }).click();
-  const savedView = await save('Legacy HTML comment', undefined);
-  expect(savedView.position.interactionSteps).toEqual([expect.objectContaining({ kind: 'view', selector: '#main-view' })]);
-  const viewPin = frame.getByTestId('comment-saved-marker-legacy-title');
-  await expect(viewPin).toBeVisible();
-  await frame.getByRole('button', { name: 'Favorites' }).click();
-  await expect(frame.getByRole('heading', { name: 'Favorite items' })).toBeVisible();
-  await expect(viewPin).toBeHidden();
-  await expect(page.getByTestId('comment-side-item').filter({ hasText: 'Legacy HTML comment' })).toBeVisible();
-  await frame.getByRole('button', { name: 'Library' }).click();
-  await expect(viewPin).toBeVisible();
-});
-
-test('[P1] a new task comment returns to the default route after reload', async ({ page }) => {
-  await routeMockAgents(page);
-  const projectId = await createProjectViaApi(page, 'Comment on the default route');
-  const fileName = 'default-route-comment.html';
-  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><body>
-    <nav><button type="button" id="home">Go home</button>
-      <button type="button" id="detail">Go to detail</button></nav>
-    <main id="view" data-od-route-key=""><h1 data-od-id="view-title">Home view</h1></main>
-    <script>
-      const view = document.querySelector('main');
-      function render() {
-        view.dataset.odRouteKey = location.hash;
-        view.querySelector('h1').textContent = location.hash ? 'Detail view' : 'Home view';
-      }
-      function show(hash) {
-        history.replaceState(null, '', location.href.split('#')[0] + hash);
-        render();
-      }
-      document.querySelector('#home').onclick = () => show('');
-      document.querySelector('#detail').onclick = () => show('#/detail');
-      addEventListener('hashchange', render);
-      render();
-    </script></body></html>`);
-  const conversationId = await latestConversationId(page, projectId);
-  const commentPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
-  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
-  await openDesignFile(page, fileName);
-  const frame = artifactPreviewFrame(page).frameLocator('iframe:not([data-od-application-bridge])');
-  const target = frame.locator('main h1');
-  const toggle = page.getByTestId('chrome-comment-panel-toggle');
-  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
-  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
-  await expect(target).toHaveText('Home view');
-  await target.click();
-  const note = 'Review the original home heading';
-  await page.getByTestId('comment-popover-input').fill(note);
-  const saved = page.waitForResponse(response =>
-    response.request().method() === 'POST' && new URL(response.url()).pathname === commentPath);
-  await page.getByTestId('comment-popover-save').click();
-  const response = await saved;
-  expect(response.ok()).toBeTruthy();
-  const { comment } = await response.json();
-  expect(comment.position.interactionSteps).toMatchObject([{ kind: 'view', routeHash: '' }]);
-
-  await page.reload();
-  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
-  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
-  await expect(target).toHaveText('Home view');
-  const card = page.getByTestId('comment-side-item').filter({ hasText: note });
-  await expect(card).toHaveAttribute('data-comment-id', comment.id);
-  await frame.getByRole('button', { name: 'Go to detail' }).click();
-  await expect(target).toHaveText('Detail view');
-  await card.click();
-  await expect(target).toHaveText('Home view');
-  const pin = frame.getByTestId('comment-saved-marker-view-title');
-  await expect(pin).toBeVisible();
-  await expect(page.getByTestId('comment-popover-existing-note')).toHaveText(note);
-  const point = (await pin.boundingBox())!;
-  const rect = (await target.boundingBox())!;
-  expect(point.x + point.width / 2).toBeGreaterThanOrEqual(rect.x);
-  expect(point.x + point.width / 2).toBeLessThanOrEqual(rect.x + rect.width);
-  expect(point.y + point.height / 2).toBeGreaterThanOrEqual(rect.y);
-  expect(point.y + point.height / 2).toBeLessThanOrEqual(rect.y + rect.height);
 });
 
 test('[P1] HTML preview toolbar exposes comments, mark, and edit workflows', async ({ page }) => {

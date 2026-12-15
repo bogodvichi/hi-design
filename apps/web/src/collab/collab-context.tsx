@@ -1,6 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
-import type { AnchorWriteBack } from '../comments';
 import type { ProjectCollab } from './useProjectCollab';
 
 // Shares the project's collab state (from useProjectCollab in ProjectView) down
@@ -16,9 +15,6 @@ export interface CollabContextValue extends ProjectCollab {
   /** Whether project-owned resources may use local or exact Workspace reads.
    * Optional only for standalone consumers; ProjectView always supplies it. */
   projectResourceAuthority?: ProjectResourceAuthority;
-  /** Persist a drifted-to-`lost` comment's last-good position (needs the active
-   * conversation id, which only ProjectView has). Absent when unavailable. */
-  onLostAnchors?: (writeBacks: AnchorWriteBack[]) => void;
 }
 
 const DISABLED: CollabContextValue = {

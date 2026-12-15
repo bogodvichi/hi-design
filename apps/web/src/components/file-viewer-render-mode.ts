@@ -20,7 +20,7 @@
  * jsdom harness.
  */
 
-import { htmlNeedsPoweredPreview, previewHtmlKeepsLegacyTransport, previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
+import { htmlNeedsPoweredPreview, isLocalVue2Script, previewHtmlHasVueCommentBindings, previewHtmlKeepsLegacyTransport, previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
 
 export { htmlNeedsPoweredPreview };
 
@@ -39,6 +39,10 @@ export interface UrlLoadDecision {
   commentPages?: boolean;
   /** Modal comment state uses the same srcDoc bridge throughout the preview. */
   commentDialogs?: boolean;
+  /** Persisted artifact evidence is projected by the srcDoc selection bridge. */
+  artifactCommentEvidence?: boolean;
+  /** The Vue 2 comment directive is registered before the artifact mounts. */
+  vueCommentProjection?: boolean;
   /** Inspect mode is active — needs the srcdoc selection bridge for live tuning. */
   inspectMode?: boolean;
   /** Direct text edit is active. Needs host-owned srcDoc injection for source-path round trips. */
@@ -112,7 +116,7 @@ export function hasTweaksTemplate(source: string | null | undefined): boolean {
 export function shouldUrlLoadHtmlPreview(d: UrlLoadDecision): boolean {
   if (d.mode !== 'preview') return false;
   if (d.applicationRuntime || d.taskToolbarBridges) return false;
-  if (d.isDeck || d.commentPages || d.commentDialogs) return false;
+  if (d.isDeck || d.commentPages || d.commentDialogs || d.artifactCommentEvidence || d.vueCommentProjection) return false;
   if (d.commentMode) return false;
   // Inspect needs the selection bridge injected via buildSrcdoc; a raw
   // URL-loaded iframe has no listener to apply per-element overrides.
@@ -147,6 +151,12 @@ export function shouldUrlLoadHtmlPreview(d: UrlLoadDecision): boolean {
 export function hasUrlModeBridge(source: string | null | undefined): boolean {
   if (!source) return false;
   return /<script\b[^>]*\bsrc\s*=\s*["'][^"']*\bod-direct-edit\.js\b[^"']*["'][^>]*>/i.test(source);
+}
+
+export function htmlNeedsVueCommentProjection(source: string | null | undefined): boolean {
+  if (!source || !previewHtmlHasVueCommentBindings(source)) return false;
+  return [...source.matchAll(/<script\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)]
+    .some(([, quoted, singleQuoted, unquoted]) => isLocalVue2Script(quoted ?? singleQuoted ?? unquoted!));
 }
 
 /**

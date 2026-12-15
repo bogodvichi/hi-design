@@ -1,10 +1,9 @@
-import { normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentPageAnchor, type WorkspaceCollabContext } from '@open-design/contracts';
+import { normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentIdentity, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, type PreviewCommentLocationKind, type WorkspaceCollabContext } from '@open-design/contracts';
 import type {
   ChatCommentAttachment,
   ChatCommentSelectionKind,
   ChatMessage,
   PreviewAnnotationStyle,
-  PreviewCommentAnchorState,
   PreviewCommentAttachment,
   PreviewCommentMember,
   PreviewComment,
@@ -14,6 +13,7 @@ import type {
 } from './types';
 
 export interface PreviewCommentSnapshot {
+  locationKind?: PreviewCommentLocationKind;
   filePath: string;
   elementId: string;
   selector: string;
@@ -102,8 +102,6 @@ export function commentTargetDisplayName(
 export function targetFromSnapshot(snapshot: PreviewCommentSnapshot): PreviewCommentTarget {
   const podMembers = normalizeMembers(snapshot.podMembers);
   const position = normalizePosition(snapshot.position);
-  const interactionSteps = normalizePreviewCommentInteractionSteps(snapshot.position.interactionSteps);
-  if (interactionSteps) position.interactionSteps = interactionSteps;
   const hoverX = optionalFinite(snapshot.hoverPoint?.x);
   const hoverY = optionalFinite(snapshot.hoverPoint?.y);
   if (hoverX !== undefined && hoverY !== undefined) {
@@ -135,38 +133,6 @@ export function targetFromSnapshot(snapshot: PreviewCommentSnapshot): PreviewCom
 
 export function isHtmlCommentLayoutElement(label: string): boolean {
   return /^(?:body|main|section|article|aside|header|footer|div|figure|nav|form)(?:[.#]|$)/i.test(label);
-}
-
-export function legacyCommentElementPoint(
-  comment: Pick<PreviewComment, 'elementId' | 'label' | 'position'>,
-): { x: number; y: number } | undefined {
-  const { mx, my, width, height, contentPoint, pagePoint } = comment.position;
-  // Older background picks recorded a pixel offset in the surrounding layout element.
-  if (!comment.elementId.startsWith('dom:') || contentPoint || pagePoint
-    || !isHtmlCommentLayoutElement(comment.label)
-    || mx == null || my == null || ![mx, my, width, height].every(Number.isFinite)
-    || width <= 0 || height <= 0 || mx < 0 || mx > width || my < 0 || my > height) return undefined;
-  return { x: mx / width, y: my / height };
-}
-
-export function savedCommentHoverPoint(
-  position: PreviewComment['position'] | undefined,
-  currentPosition?: PreviewComment['position'],
-  elementPoint?: { x: number; y: number },
-): { x: number; y: number } | undefined {
-  if (currentPosition && elementPoint) {
-    return {
-      x: currentPosition.x + currentPosition.width * elementPoint.x,
-      y: currentPosition.y + currentPosition.height * elementPoint.y,
-    };
-  }
-  const offsetX = optionalFinite(position?.mx);
-  const offsetY = optionalFinite(position?.my);
-  const currentX = optionalFinite((currentPosition ?? position)?.x);
-  const currentY = optionalFinite((currentPosition ?? position)?.y);
-  return offsetX === undefined || offsetY === undefined || currentX === undefined || currentY === undefined
-    ? undefined
-    : { x: currentX + offsetX, y: currentY + offsetY };
 }
 
 export function isValidCommentOverlayPosition(
@@ -225,7 +191,8 @@ export function commentSnapshotOverlayEqual(
   const positionA = normalizePosition(a.position);
   const positionB = normalizePosition(b.position);
   return (
-    a.elementId === b.elementId
+    a.locationKind === b.locationKind
+    && a.elementId === b.elementId
     && a.filePath === b.filePath
     && positionA.x === positionB.x
     && positionA.y === positionB.y
@@ -296,187 +263,6 @@ export function overlayBoundsFromSnapshot(
   };
 }
 
-export function liveSnapshotForComment(
-  comment: PreviewComment,
-  snapshots: Map<string, PreviewCommentSnapshot>,
-): PreviewCommentSnapshot | null {
-  // Legacy single-user behavior — exact elementId match, plus free-pin fallback.
-  // The team-collab drift ladder lives in resolveCommentAnchor (opted into by the
-  // collab UI) so this path is unchanged for existing single-user callers.
-  const snapshot = snapshots.get(comment.elementId);
-  if (snapshot && snapshot.filePath === comment.filePath && (!comment.position.pageId || snapshot.position.pageId === comment.position.pageId) && isValidCommentOverlayPosition(snapshot.position)) {
-    return withSavedCommentHoverPoint(snapshot, comment);
-  }
-  if ((comment.position.contentPoint || (!comment.position.pageId && comment.elementId.startsWith('pin-')))
-    && isValidCommentOverlayPosition(comment.position)) {
-    return ghostSnapshotFromComment(comment);
-  }
-  return null;
-}
-
-export interface CommentAnchorResolution {
-  /** Where the ladder landed. See {@link PreviewCommentAnchorState}. */
-  state: PreviewCommentAnchorState;
-  /**
-   * Overlay to render: the live snapshot for anchored/reanchored/stale, or a
-   * ghost pin (at last-good position) for `lost`. Null only when there is no
-   * position at all to render even a ghost.
-   */
-  snapshot: PreviewCommentSnapshot | null;
-}
-
-/**
- * Team collaboration comment drift ladder. Resolves a stored comment against
- * the live DOM snapshots without relying on an injected stable id:
- *   0. exact anchor hit + matching version → `anchored` (older version → `reanchored`)
- *   1. content-based fuzzy match (selector / htmlHint / text, position tie-break) → `stale`
- *   2. nothing found → `lost` (ghost pin at lastGoodPosition, explicitly badged by the UI)
- * The explicit stale/lost states are the safety net: drift is surfaced, never
- * silently mis-pointed.
- */
-export function resolveCommentAnchor(
-  comment: PreviewComment,
-  snapshots: Map<string, PreviewCommentSnapshot>,
-  currentVersion?: number,
-): CommentAnchorResolution {
-  const exact = snapshots.get(comment.elementId);
-  if (exact && exact.filePath === comment.filePath && (!comment.position.pageId || exact.position.pageId === comment.position.pageId) && isValidCommentOverlayPosition(exact.position)) {
-    return {
-      state: anchoredOrReanchored(comment, currentVersion),
-      snapshot: withSavedCommentHoverPoint(exact, comment),
-    };
-  }
-  if (!comment.position.pageId && comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
-    return { state: anchoredOrReanchored(comment, currentVersion), snapshot: ghostSnapshotFromComment(comment) };
-  }
-  if (comment.position.pageId) return {
-    state: 'lost',
-    snapshot: comment.position.contentPoint && isValidCommentOverlayPosition(comment.position)
-      ? ghostSnapshotFromComment(comment) : null,
-  };
-  const fuzzy = fuzzyFindSnapshot(comment, snapshots);
-  if (fuzzy) {
-    return { state: 'stale', snapshot: withSavedCommentHoverPoint(fuzzy, comment) };
-  }
-  const ghostPos = validPosition(comment.lastGoodPosition) ?? validPosition(comment.position);
-  return { state: 'lost', snapshot: ghostPos ? ghostSnapshotFromComment(comment, ghostPos) : null };
-}
-
-export interface AnchorWriteBack {
-  commentId: string;
-  anchorState: PreviewCommentAnchorState;
-  lastGoodPosition: PreviewCommentSnapshot['position'];
-}
-
-/**
- * The only durable fact the drift ladder needs to persist: when a comment first
- * becomes `lost`, capture its last-good position so the ghost pin keeps a stable
- * spot even after the anchoring content is gone. The anchored /
- * reanchored / stale states are derived per-viewer against that viewer's live
- * snapshots, so they are intentionally NOT written back — persisting them would
- * let one member's view overwrite another's. This is idempotent: a comment that
- * already carries a stored lastGoodPosition is skipped, so re-renders of the
- * same lost comment never produce a write storm.
- */
-export function planLostAnchorWriteBacks(
-  entries: Array<{ comment: PreviewComment; resolution: CommentAnchorResolution }>,
-): AnchorWriteBack[] {
-  const out: AnchorWriteBack[] = [];
-  for (const { comment, resolution } of entries) {
-    if (resolution.state !== 'lost') continue;
-    if (validPosition(comment.lastGoodPosition)) continue; // already durable — idempotent
-    const lastGoodPosition = resolution.snapshot ? validPosition(resolution.snapshot.position) : undefined;
-    if (!lastGoodPosition) continue; // no ghost position to anchor even a lost pin
-    out.push({ commentId: comment.id, anchorState: 'lost', lastGoodPosition });
-  }
-  return out;
-}
-
-function anchoredOrReanchored(
-  comment: PreviewComment,
-  currentVersion: number | undefined,
-): PreviewCommentAnchorState {
-  if (
-    typeof currentVersion === 'number'
-    && typeof comment.anchoredVersion === 'number'
-    && comment.anchoredVersion !== currentVersion
-  ) {
-    return 'reanchored';
-  }
-  return 'anchored';
-}
-
-// Content-based recovery: find the live snapshot that best matches the comment's
-// selector / htmlHint / text. A weak position-proximity bonus only breaks ties;
-// a match must carry a real content signal (score >= 2), never position alone.
-function fuzzyFindSnapshot(
-  comment: PreviewComment,
-  snapshots: Map<string, PreviewCommentSnapshot>,
-): PreviewCommentSnapshot | null {
-  const wantSelector = String(comment.selector || '').trim();
-  const wantHint = trimHtmlHint(comment.htmlHint || '');
-  const wantText = trimContextText(comment.text || '');
-  const wantPos = validPosition(comment.lastGoodPosition) ?? validPosition(comment.position);
-  let best: PreviewCommentSnapshot | null = null;
-  let bestScore = 0;
-  for (const snap of snapshots.values()) {
-    if (snap.filePath !== comment.filePath) continue;
-    if ((snap.slideIndex ?? -1) !== (comment.slideIndex ?? -1)) continue;
-    if (!isValidCommentOverlayPosition(snap.position)) continue;
-    let score = 0;
-    if (wantSelector && String(snap.selector || '').trim() === wantSelector) score += 4;
-    if (wantHint && trimHtmlHint(snap.htmlHint) === wantHint) score += 3;
-    if (wantText && trimContextText(snap.text) === wantText) score += 2;
-    if (wantPos) score += positionProximityScore(snap.position, wantPos);
-    if (score > bestScore) {
-      bestScore = score;
-      best = snap;
-    }
-  }
-  return bestScore >= 2 ? best : null;
-}
-
-function positionProximityScore(
-  a: PreviewCommentSnapshot['position'],
-  b: PreviewCommentSnapshot['position'],
-): number {
-  const na = normalizePosition(a);
-  const nb = normalizePosition(b);
-  const dist = Math.hypot(na.x + na.width / 2 - (nb.x + nb.width / 2), na.y + na.height / 2 - (nb.y + nb.height / 2));
-  return Math.max(0, 1 - dist / 400);
-}
-
-function validPosition(
-  position: PreviewComment['position'] | undefined,
-): PreviewCommentSnapshot['position'] | undefined {
-  return position && isValidCommentOverlayPosition(position) ? normalizePosition(position) : undefined;
-}
-
-function ghostSnapshotFromComment(
-  comment: PreviewComment,
-  position?: PreviewComment['position'],
-): PreviewCommentSnapshot {
-  const snapshotPosition = normalizePosition(position ?? comment.position);
-  const savedHoverPoint =
-    savedCommentHoverPoint(position, snapshotPosition)
-    ?? savedCommentHoverPoint(comment.position, snapshotPosition);
-  return {
-    filePath: comment.filePath,
-    elementId: comment.elementId,
-    selector: comment.selector,
-    label: comment.label,
-    text: trimContextText(comment.text),
-    position: snapshotPosition,
-    htmlHint: trimHtmlHint(comment.htmlHint),
-    style: normalizeStyle(comment.style),
-    selectionKind: comment.selectionKind === 'pod' ? 'pod' : 'element',
-    memberCount: comment.memberCount,
-    podMembers: normalizeMembers(comment.podMembers),
-    slideIndex: comment.slideIndex,
-    ...(savedHoverPoint ? { hoverPoint: savedHoverPoint } : {}),
-  };
-}
-
 export function commentToAttachment(
   comment: PreviewComment,
   order: number,
@@ -521,21 +307,33 @@ export function countUnresolvedPreviewCommentThreads(comments: readonly PreviewC
   ).length;
 }
 
-/** Number root comments across the task, independently of the relay sequence and display order. */
+export function previewCommentAnchorKey(comment: PreviewComment): string {
+  const anchorId = comment.position.anchorId;
+  return JSON.stringify(anchorId ? [comment.filePath, anchorId] : [comment.id]);
+}
+
+/** Number targets across the task, independently of the relay sequence and display order. */
 export function taskCommentPinNumbers(comments: readonly PreviewComment[]): ReadonlyMap<string, number> {
   const roots = comments.filter((comment) => !comment.parentId).sort((a, b) =>
     (a.createdAt - b.createdAt) || a.id.localeCompare(b.id),
   );
-  const numbers = new Map<string, number>();
+  const anchorNumbers = new Map<string, number>();
   for (const comment of roots) {
-    if (typeof comment.taskPinNumber === 'number') numbers.set(comment.id, comment.taskPinNumber);
+    const key = previewCommentAnchorKey(comment);
+    if (!anchorNumbers.has(key) && typeof comment.taskPinNumber === 'number') anchorNumbers.set(key, comment.taskPinNumber);
   }
   let next = 1;
-  const assigned = new Set(numbers.values());
+  const assigned = new Set(anchorNumbers.values());
+  const numbers = new Map<string, number>();
   for (const comment of roots) {
-    if (numbers.has(comment.id)) continue;
-    while (assigned.has(next)) next += 1;
-    numbers.set(comment.id, next++);
+    const key = previewCommentAnchorKey(comment);
+    let number = anchorNumbers.get(key);
+    if (number === undefined) {
+      while (assigned.has(next)) next += 1;
+      number = next++;
+      anchorNumbers.set(key, number);
+    }
+    numbers.set(comment.id, number);
   }
   return numbers;
 }
@@ -787,6 +585,8 @@ function normalizePosition(input: PreviewComment['position']): PreviewComment['p
     width: finite(input?.width),
     height: finite(input?.height),
     ...normalizePreviewCommentPageAnchor(input),
+    ...normalizePreviewCommentIdentity(input),
+    ...normalizePreviewCommentMarker(input),
   };
   const mx = optionalFinite(input?.mx);
   const my = optionalFinite(input?.my);
@@ -811,19 +611,6 @@ function optionalFinite(value: number | undefined): number | undefined {
   return Number.isFinite(value) ? Math.round(value as number) : undefined;
 }
 
-function withSavedCommentHoverPoint(
-  snapshot: PreviewCommentSnapshot,
-  comment: PreviewComment,
-): PreviewCommentSnapshot {
-  const hoverPoint = savedCommentHoverPoint(comment.position, snapshot.position, legacyCommentElementPoint(comment));
-  const contentPoint = normalizePreviewCommentContentPoint(snapshot.position.contentPoint ?? comment.position.contentPoint);
-  if (!hoverPoint && !contentPoint) return snapshot;
-  return {
-    ...snapshot,
-    ...(hoverPoint ? { hoverPoint } : {}),
-    ...(contentPoint ? { position: { ...snapshot.position, contentPoint } } : {}),
-  };
-}
 
 function normalizeSelectionKind(
   selectionKind: PreviewCommentSnapshot['selectionKind'],

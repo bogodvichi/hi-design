@@ -57,7 +57,11 @@ export function makeShareCommentDocument() {
       hoursAgo: '{n} 小时前',
       daysAgo: '{n} 天前',
       anchorUnavailable: '无法在预览中定位这条评论',
-      historicalNotice: '评论时的提示',
+      anchorMissingEntry: '无法确认弹层入口',
+      anchorMarkerConflict: '多个元素使用了同一个评论锚点',
+      anchorTargetRemoved: '原评论目标已移除',
+      anchorObscured: '当前弹层遮挡了评论目标',
+      referenceArea: '参考区域 · 原位置已变',
     },
   }, {
     overlayButtonCss: PREVIEW_OVERLAY_BUTTON_CSS,
