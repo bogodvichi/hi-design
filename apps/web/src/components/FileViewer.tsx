@@ -4356,8 +4356,29 @@ function readCommentPageScope(): CommentPageScope {
   }
 }
 
-function recoveredCommentDisplayKey(previewKey: string, anchorId: string): string {
-  return `od-comment-display:${JSON.stringify([previewKey, anchorId])}`;
+function recoveredCommentDisplayKey(previewKey: string, comment: PreviewComment): string {
+  const { anchorId, reference } = comment.position;
+  return `od-comment-display:${JSON.stringify([previewKey, anchorId ?? [comment.id, reference?.fingerprint]])}`;
+}
+
+function recoveredCommentMarker(position: PreviewComment['position'], recovery: {
+  anchorId?: string;
+  sourceRevision?: string;
+  display?: unknown;
+}) {
+  const { anchorId, artifactAnchor, reference } = position;
+  if (anchorId && (!artifactAnchor?.scope || artifactAnchor.display || artifactAnchor.sourceRevision !== recovery.sourceRevision)) return;
+  const saved = anchorId ? artifactAnchor : {
+    target: reference?.fingerprint, view: reference?.view, sourceRevision: recovery.sourceRevision,
+  };
+  const marker = normalizePreviewCommentMarker({
+    anchorId: anchorId ?? recovery.anchorId, artifactAnchor: { ...saved, display: recovery.display },
+  });
+  const steps = marker.artifactAnchor?.display?.steps;
+  if (!steps?.some(step => step.kind === 'dialog')) return;
+  const last = steps.at(-1);
+  if (!anchorId && (last?.kind !== 'dialog' || last.container?.selector !== reference?.fingerprint?.selector)) return;
+  return { anchorId: marker.anchorId, artifactAnchor: marker.artifactAnchor };
 }
 
 export function CommentSidePanel({
@@ -8544,7 +8565,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const readyCommentReplay = useRef(new WeakMap<HTMLIFrameElement, string>());
   const showCommentReplay = Boolean(boardMode && commentReplay?.visible);
   const commentFocusRef = useRef(commentFocus);
-  const recoveredCommentAnchors = useRef(new Map<string, NonNullable<PreviewComment['position']['artifactAnchor']>>());
+  const [recoveredCommentAnchors, setRecoveredCommentAnchors] = useState(
+    () => new Map<string, NonNullable<ReturnType<typeof recoveredCommentMarker>>>(),
+  );
   const cancelPendingCommentFocusRef = useRef<(() => void) | null>(null);
   const commentFocusPrefix = useId();
   const commentFocusSerial = useRef(0);
@@ -12810,15 +12833,41 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setCommentReplay({ id: next.id, visible: false });
     setCommentFocus(next);
   }, [commentFocusPrefix]);
+  const recoveredPositions = useMemo(() => {
+    const positions = new Map<string, PreviewComment['position']>();
+    if (commentArtifactSource === undefined) return positions;
+    let revision: string | undefined;
+    for (const comment of previewComments) {
+      if (comment.filePath !== file.name || comment.parentId) continue;
+      const { anchorId, artifactAnchor, homePoint, reference } = comment.position;
+      if (anchorId ? !artifactAnchor?.scope || artifactAnchor.display : !homePoint || !reference?.fingerprint) continue;
+      const key = recoveredCommentDisplayKey(previewStateKey, comment);
+      let recovered = recoveredCommentAnchors.get(key);
+      if (!recovered) {
+        try {
+          const stored = window.localStorage.getItem(key);
+          if (stored) recovered = recoveredCommentMarker(comment.position, JSON.parse(stored));
+        } catch {
+          continue;
+        }
+      }
+      if (!recovered?.artifactAnchor) continue;
+      revision ??= previewCommentSourceRevision(splitPreviewCommentEvidence(commentArtifactSource).source);
+      if (recovered.artifactAnchor.sourceRevision === revision) {
+        positions.set(comment.id, { ...comment.position, ...recovered });
+      }
+    }
+    return positions;
+  }, [commentArtifactSource, file.name, previewComments, previewStateKey, recoveredCommentAnchors]);
   const watchedCommentAnchors = useMemo(() => ({
     type: 'od:comment-watch-anchors',
     draftContentContainer,
     comments: previewComments
       .filter((comment) => comment.filePath === file.name && !comment.parentId)
       .map(({ id, elementId, selector, position, label, htmlHint, text }) => ({
-        id, elementId, selector, position, label, htmlHint, text, contentPoint: position.contentPoint,
+        id, elementId, selector, position: recoveredPositions.get(id) ?? position, label, htmlHint, text, contentPoint: position.contentPoint,
       })),
-  }), [draftContentContainer, file.name, previewComments]);
+  }), [draftContentContainer, file.name, previewComments, recoveredPositions]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame)) return;
@@ -12983,6 +13032,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         pageId?: string;
         hiddenCommentIds?: string[];
         closedDisplayCommentId?: string;
+        commentId?: string;
         anchorId?: string;
         sourceRevision?: string;
         display?: unknown;
@@ -12997,17 +13047,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (data.type === 'od:comment-display-recovered') {
         if (ev.source !== frame?.contentWindow || typeof data.anchorId !== 'string') return;
         const saved = previewComments.find(comment => comment.filePath === file.name && !comment.parentId
-          && comment.position.anchorId === data.anchorId)?.position.artifactAnchor;
-        if (!saved?.scope || saved.display || saved.sourceRevision !== data.sourceRevision) return;
-        const { artifactAnchor } = normalizePreviewCommentMarker({
-          anchorId: data.anchorId, artifactAnchor: { ...saved, display: data.display },
-        });
-        if (artifactAnchor?.display?.steps.some(step => step.kind === 'dialog')) {
-          const key = recoveredCommentDisplayKey(previewStateKey, data.anchorId);
-          recoveredCommentAnchors.current.set(key, artifactAnchor);
+          && (data.commentId ? !comment.position.anchorId && comment.id === data.commentId : comment.position.anchorId === data.anchorId));
+        if (!saved) return;
+        const marker = recoveredCommentMarker(saved.position, data);
+        if (marker?.artifactAnchor) {
+          const key = recoveredCommentDisplayKey(previewStateKey, saved);
+          setRecoveredCommentAnchors(current => new Map(current).set(key, marker));
           try {
             window.localStorage.setItem(key, JSON.stringify({
-              sourceRevision: artifactAnchor.sourceRevision, display: artifactAnchor.display,
+              anchorId: marker.anchorId, sourceRevision: marker.artifactAnchor.sourceRevision, display: marker.artifactAnchor.display,
             }));
           } catch {
             // The current viewer can still use the in-memory evidence.
@@ -14989,6 +15037,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function activatePreviewComment(comment: PreviewComment) {
+    const recovered = recoveredPositions.get(comment.id);
+    if (recovered) comment = { ...comment, position: recovered };
     cancelPendingCommentFocusRef.current?.();
     setCommentSavedToast(null);
     setUnlocatedCommentId(null);
@@ -14998,28 +15048,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       goToSlide(comment.slideIndex);
     }
     setMode('preview');
-    const { anchorId, artifactAnchor: savedAnchor } = comment.position;
-    let recoveredAnchor: typeof savedAnchor;
-    if (anchorId && savedAnchor?.scope && !savedAnchor.display && commentArtifactSource !== undefined
-      && savedAnchor.sourceRevision === previewCommentSourceRevision(splitPreviewCommentEvidence(commentArtifactSource).source)) {
-      const key = recoveredCommentDisplayKey(previewStateKey, anchorId);
-      recoveredAnchor = recoveredCommentAnchors.current.get(key);
-      if (!recoveredAnchor) {
-        try {
-          const stored = JSON.parse(window.localStorage.getItem(key) ?? 'null') as { sourceRevision?: string; display?: unknown } | null;
-          if (stored?.sourceRevision === savedAnchor.sourceRevision) {
-            recoveredAnchor = normalizePreviewCommentMarker({
-              anchorId, artifactAnchor: { ...savedAnchor, display: stored.display },
-            }).artifactAnchor;
-          }
-        } catch {
-          // Unavailable or invalid local evidence leaves the saved comment usable.
-        }
-      }
-    }
-    const recovered = recoveredAnchor?.sourceRevision === savedAnchor?.sourceRevision
-      && recoveredAnchor?.display?.steps.some(step => step.kind === 'dialog') === true;
-    if (recovered) comment = { ...comment, position: { ...comment.position, artifactAnchor: recoveredAnchor } };
     const focus = commentReplay || !useUrlLoadPreview || commentsUseUrlFrame || inTabPresent || comment.position.homePoint
       ? { id: commentFocusPrefix + '-' + ++commentFocusSerial.current, comment, replay: commentReplay || recovered ? 'locate' as const : undefined }
       : null;

@@ -1542,6 +1542,16 @@ function meaningfulDomFallbackTarget(el) {
   }
   function recoverObservedDialog(popup){
     var page = activeCommentPage();
+    for (var comment of watchedComments || []) {
+      var position = comment.position;
+      var reference = position?.reference;
+      if (position?.anchorId || !position?.homePoint || !commentViewMatches(reference, page)
+        || resolveCommentFingerprint(reference.fingerprint) !== popup) continue;
+      var recovered = verifiedArtifactAnchor(popup, reference);
+      if (!recovered || recovered.evidence.display?.steps.at(-1)?.kind !== 'dialog') continue;
+      window.parent.postMessage({ type:'od:comment-display-recovered', commentId:comment.id, anchorId:recovered.id,
+        sourceRevision:artifactSourceRevision, display:recovered.evidence.display }, '*');
+    }
     for (var [id, evidence] of artifactAnchors) {
       if (evidence.display || evidence.sourceRevision !== artifactSourceRevision
         || resolveCommentFingerprint(evidence.scope) !== popup) continue;
@@ -1709,10 +1719,13 @@ function meaningfulDomFallbackTarget(el) {
     if (!scope) return resolveCommentFingerprint(evidence.target);
     var key = evidence.target.key;
     var value = evidence.display.optionValue;
-    var candidates = Array.from(scope.querySelectorAll(value !== undefined ? displayOptionSelector : evidence.target.tag))
+    var container = evidence.display.steps.at(-1).container;
+    var rootTarget = value === undefined && evidence.target.selector === container.selector;
+    var candidates = (rootTarget ? [scope] : Array.from(scope.querySelectorAll(value !== undefined ? displayOptionSelector : evidence.target.tag)))
       .filter(function(el){
         if (commentElementHidden(el) || owningDisplayPopup(el) !== scope) return false;
         if (value !== undefined) return displayOptionValue(el) === value;
+        if (el.localName !== evidence.target.tag) return false;
         return key ? el.getAttribute(key.attribute) === key.value
           : commentTargetText(el) === evidence.target.text || displayCaption(el) === evidence.target.text;
       });
@@ -1720,7 +1733,7 @@ function meaningfulDomFallbackTarget(el) {
     if (candidates.length < 2 || key || value !== undefined) return null;
     // The verified popup can move under body. Use the path inside it to
     // distinguish nested wrappers whose tag and text are identical.
-    var prefix = evidence.display.steps.at(-1).container.selector + ' > ';
+    var prefix = container.selector + ' > ';
     if (!evidence.target.selector.startsWith(prefix)) return null;
     var relativePath = evidence.target.selector.slice(prefix.length);
     var scopePath = domSelectorFor(scope) + ' > ';
@@ -2075,7 +2088,7 @@ function meaningfulDomFallbackTarget(el) {
       }
     }
   }
-  function captureArtifactAnchor(el, reference){
+  function verifiedArtifactAnchor(el, reference){
     if (!artifactSourceRevision || !reference) return null;
     var display = capturedArtifactDisplay(el);
     var target = reference.fingerprint || (display && displayIdentity(el));
@@ -2112,8 +2125,13 @@ function meaningfulDomFallbackTarget(el) {
       : [view, identity(target), identity(scope), rowEvidence];
     var id = semanticAnchorIdForProjection({ fieldKey:JSON.stringify(key) }).replace(/^anc_/, 'auto_');
     if (declaredNodes('data-comment-anchor', id).some(function(other){ return other !== el; })) return null;
-    el.setAttribute('data-comment-anchor', id);
-    draftArtifactAnchor = { id:id, element:el, evidence:evidence };
+    return { id:id, element:el, evidence:evidence };
+  }
+  function captureArtifactAnchor(el, reference){
+    var anchor = verifiedArtifactAnchor(el, reference);
+    if (!anchor) return null;
+    el.setAttribute('data-comment-anchor', anchor.id);
+    draftArtifactAnchor = anchor;
     return draftArtifactAnchor;
   }
   function rememberSavedArtifactAnchor(anchorId, evidence, selected){
@@ -3841,6 +3859,8 @@ function meaningfulDomFallbackTarget(el) {
   window.addEventListener('popstate', rememberDisplayGesture);
   document.addEventListener('od:preview-page-change', rememberDisplayGesture);
   document.addEventListener('toggle', rememberDisplayGesture, true);
+  document.addEventListener('animationend', rememberDisplayGesture, true);
+  document.addEventListener('transitionend', rememberDisplayGesture, true);
   document.addEventListener('change', schedulePostTargets, true);
   document.addEventListener('toggle', schedulePostTargets, true);
   document.addEventListener('close', schedulePostTargets, true);

@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
-import { PREVIEW_COMMENT_EVIDENCE_ATTRIBUTE, previewCommentSourceRevision, type PreviewCommentArtifactAnchor, type PreviewCommentPosition } from '@open-design/contracts';
+import { PREVIEW_COMMENT_EVIDENCE_ATTRIBUTE, normalizePreviewCommentMarker, previewCommentSourceRevision, type PreviewCommentArtifactAnchor, type PreviewCommentPosition } from '@open-design/contracts';
 import { annotatePreviewCommentElements, COMMENT_ELEMENT_ANNOTATOR, semanticAnchorId } from '@open-design/preview-comments/selection';
 import { buildSrcdoc } from '../../src/runtime/srcdoc';
 
@@ -566,6 +566,125 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       send({ type: 'od:comment-focus', requestId: 'overview-from-category', commentId: 'overview', position });
       expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
         .toMatchObject({ requestId: 'overview-from-category', homeRequired: true });
+    } finally { win.close(); }
+  });
+
+  it('captures a drawer root and returns to it from another view and another dialog after saving', async () => {
+    const body = '<main><h1>Home</h1><button id="favorites">Favorites</button>'
+      + '<button aria-label="View image details">Image</button>'
+      + '<button id="folder" aria-controls="folder-details">Folder</button></main>';
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['h1', '#favorites', '[aria-label]', '#folder'], body);
+    try {
+      const { document } = win;
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      const heading = document.querySelector('h1')!;
+      const image = document.querySelector<HTMLButtonElement>('[aria-label]')!;
+      const folder = document.querySelector<HTMLButtonElement>('#folder')!;
+      const openDrawer = (name: string) => {
+        document.body.insertAdjacentHTML('beforeend', '<aside role="dialog" aria-modal="true" aria-label="' + name
+          + ' details"><p>' + name + ' information</p></aside>');
+        markVisible(win, 'aside');
+        markVisible(win, 'aside p');
+        const drawer = document.querySelector('aside')!;
+        Object.defineProperty(drawer, 'getClientRects', { value: () => [drawer.getBoundingClientRect()] });
+        return drawer;
+      };
+      image.onclick = () => { openDrawer('Image'); };
+      document.querySelector<HTMLButtonElement>('#favorites')!.onclick = () => {
+        heading.textContent = 'Favorites';
+        image.hidden = true;
+      };
+      folder.onclick = () => {
+        const current = document.querySelector('#folder-details');
+        if (current) current.remove();
+        else openDrawer('Folder').id = 'folder-details';
+        folder.setAttribute('aria-expanded', String(!current));
+      };
+      const save = (id: string, selector: string) => {
+        document.querySelector(selector)!.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+        const target = postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
+        const position = target.position as PreviewCommentPosition;
+        const marker = normalizePreviewCommentMarker(position);
+        expect(marker.anchorId).toMatch(/^auto_/);
+        send({ type: 'od:comment-artifact-anchor-saved', anchorId: marker.anchorId, evidence: marker.artifactAnchor });
+        return { id, ...target, position: { ...position, ...marker } };
+      };
+      const home = () => {
+        document.querySelector('aside')?.remove();
+        heading.textContent = 'Home';
+        image.hidden = false;
+        folder.setAttribute('aria-expanded', 'false');
+      };
+      clickAsUser(image);
+      const first = save('1', 'aside');
+      expect(first.position.artifactAnchor?.display?.steps).toMatchObject([{ kind: 'dialog' }]);
+      home();
+      clickAsUser(document.querySelector('#favorites')!);
+      const second = save('2', 'h1');
+      home();
+      clickAsUser(folder);
+      const third = save('3', 'aside p');
+      home();
+      send({ type: 'od:comment-watch-anchors', comments: [first, second, third] });
+      const focus = async (comment: typeof first, requestId: string, homeOnly = false) => {
+        parentPostMessage.mockClear();
+        send({ ...comment, commentId: comment.id, type: 'od:comment-focus', requestId, homeOnly });
+        return (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      };
+      expect(await focus(third, 'folder')).toMatchObject({ locationKind: 'exact' });
+      expect(await focus(first, 'from-folder')).toMatchObject({ locationKind: 'exact', position: { anchorId: first.position.anchorId } });
+      expect(document.querySelector('aside')?.textContent).toBe('Image information');
+      home();
+      expect(await focus(second, 'favorites')).toMatchObject({ locationKind: 'exact' });
+      expect(heading.textContent).toBe('Favorites');
+      expect(await focus(first, 'from-favorites')).toMatchObject({ homeRequired: true });
+      home();
+      expect(await focus(first, 'home-replay', true)).toMatchObject({ locationKind: 'exact', position: { anchorId: first.position.anchorId } });
+      expect(document.querySelector('aside')?.textContent).toBe('Image information');
+    } finally { win.close(); }
+  });
+
+  it('recovers a legacy drawer root only after observing the matching record and its opener', async () => {
+    const body = '<button>View folder</button><button>View image</button>';
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['button', 'button:last-child'], body);
+    try {
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      const target = { tag: 'aside', selector: 'body > aside:nth-of-type(1)', text: 'Image details' };
+      const view = { hash: '', tabs: [] };
+      const position = { homePoint: { x: 30, y: 32, view }, reference: { fingerprint: target, view } };
+      send({ type: 'od:comment-watch-anchors', comments: [{ id: 'legacy', position }] });
+      const [folder, image] = win.document.querySelectorAll('button');
+      let fading = false;
+      for (const button of [folder!, image!]) {
+        button.onclick = () => {
+          win.document.body.insertAdjacentHTML('beforeend', '<aside role="dialog">' + (button === image ? 'Image' : 'Folder') + ' details</aside>');
+          markVisible(win, 'aside');
+          const drawer = win.document.querySelector('aside')!;
+          Object.defineProperty(drawer, 'getClientRects', { value: () => fading ? [] : [drawer.getBoundingClientRect()] });
+        };
+      }
+      clickAsUser(folder!);
+      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
+      expect(postedMessages(parentPostMessage, 'od:comment-display-recovered')).toHaveLength(0);
+      win.document.querySelector('aside')!.remove();
+      fading = true;
+      clickAsUser(image!);
+      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
+      fading = false;
+      win.document.querySelector('aside')!.dispatchEvent(new win.Event('animationend', { bubbles: true }));
+      const recovered = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-display-recovered')).at(-1);
+      expect(recovered).toMatchObject({
+        commentId: 'legacy', anchorId: expect.stringMatching(/^auto_/), sourceRevision: previewCommentSourceRevision(body),
+        display: { steps: [{ kind: 'dialog', trigger: { text: 'View image' } }] },
+      });
+      win.document.querySelector('aside')!.remove();
+      const marker = normalizePreviewCommentMarker({
+        anchorId: recovered!.anchorId,
+        artifactAnchor: { target, view, sourceRevision: recovered!.sourceRevision, display: recovered!.display },
+      });
+      send({ type: 'od:comment-focus', requestId: 'reopen', commentId: 'legacy', position: { ...position, ...marker } });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ locationKind: 'exact', text: 'Image details', position: { anchorId: marker.anchorId } });
     } finally { win.close(); }
   });
 

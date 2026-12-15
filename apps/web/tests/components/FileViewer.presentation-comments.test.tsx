@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
+import { previewCommentSourceRevision } from '@open-design/contracts';
 import { useAuth } from '../../src/auth/LoginGate';
 import { CollabProvider, type CollabContextValue } from '../../src/collab/collab-context';
 import { FileViewer } from '../../src/components/FileViewer';
@@ -363,6 +364,52 @@ describe('FileViewer presentation comments', () => {
     expect(screen.queryByTestId('comment-popover')).toBeNull();
     expect(card).toBeVisible();
     expect(card).not.toHaveAttribute('aria-current', 'true');
+  });
+
+  it('replays the verified drawer root for a reference-only comment after reopening the viewer', async () => {
+    const projectId = 'project-comment-drawer-root';
+    installFetchMock(projectId);
+    const comment = savedComment();
+    const target = { tag: 'aside', selector: 'body > aside:nth-of-type(1)', text: 'Image details' };
+    const view = { hash: '', tabs: [] };
+    comment.position.homePoint = { x: 30, y: 32, view };
+    comment.position.reference = { view, fingerprint: target, ancestorChain: [], viewportOffset: { x: 0.5, y: 0.5 } };
+    const open = async () => {
+      const viewer = render(
+        <Wrap>
+          <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+            liveHtml={PAGE_HTML} previewComments={[comment]} />
+        </Wrap>,
+      );
+      fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+      await screen.findByTestId('comment-side-item');
+      return viewer;
+    };
+    const viewer = await open();
+    const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow;
+    const anchorId = 'auto_0123456789abcdef';
+    const display = { view, steps: [{ kind: 'dialog', action: 'click', container: target,
+      trigger: { selector: 'button', tag: 'button', text: 'View image' } }] };
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { source, data: {
+        type: 'od:comment-display-recovered', commentId: comment.id, anchorId, display,
+        sourceRevision: previewCommentSourceRevision(PAGE_HTML),
+      } }));
+    });
+    viewer.unmount();
+    await open();
+    fireEvent.click(screen.getByTestId('comment-side-item'));
+    const replay = await screen.findByTestId<HTMLIFrameElement>('artifact-comment-replay-frame');
+    const post = vi.spyOn(replay.contentWindow!, 'postMessage');
+    const position = expect.objectContaining({ anchorId, artifactAnchor: expect.objectContaining({ target, display }) });
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'od:comment-focus', commentId: comment.id, position,
+      }), '*');
+      expect(post).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'od:comment-watch-anchors', comments: [expect.objectContaining({ id: comment.id, position })],
+      }), '*');
+    });
   });
 
   it('replays the saved view once when a dialog blocks the next comment in a reused preview', async () => {
