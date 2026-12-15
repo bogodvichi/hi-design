@@ -343,6 +343,8 @@ export interface ChatComposerHandle {
 
 export interface ChatSendMeta {
   developmentAction?: import('@open-design/contracts').DevelopmentAction;
+  /** Presentation-only: the daemon persists and echoes it but never acts on it. */
+  actionCard?: import('@open-design/contracts').ChatActionCard;
   /** Stable identity for one confirmed user submission. Queueing and the
    *  eventual daemon run reuse it so retries of the same UI action are
    *  idempotent without collapsing separate sends that share the same text. */
@@ -2373,7 +2375,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         }),
         [],
         [],
-        currentRunContextMeta(),
+        { ...currentRunContextMeta(), actionCard: 'git-pull' },
       );
     }
 
@@ -2399,7 +2401,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         prompt,
         [],
         [],
-        currentRunContextMeta(),
+        { ...currentRunContextMeta(), actionCard: 'git-commit' },
       );
     }
 
@@ -2412,7 +2414,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         }),
         [],
         [],
-        currentRunContextMeta(),
+        { ...currentRunContextMeta(), actionCard: 'git-push' },
       );
     }
 

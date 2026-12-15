@@ -416,6 +416,7 @@ export function createDeveloperToolsService(
       const artifact = await readCompiledArtifactStatus(root, key, runtimeRoot);
       entry.status.build = artifact.build;
       entry.status.artifactPresent = artifact.artifactPresent;
+      entry.status.artifactFile = artifact.artifactFile;
       if (entry.status.preview.ownership === 'external' && entry.status.preview.url) {
         try {
           const response = await fetch(entry.status.preview.url, { redirect: 'manual', signal: AbortSignal.timeout(1500) });

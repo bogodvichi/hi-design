@@ -21,7 +21,7 @@ import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
 import {
-  compiledArtifactPath, discoverArtifactOutputDirectories, previousBuildRecipe, verifyCompiledArtifact,
+  compiledArtifactPath, previousBuildRecipe, verifyCompiledArtifact,
 } from '../artifacts/compiled-artifact.js';
 import { developerToolsGitContext, ensureProjectGitRuntimeCheckout } from '../git-workspace.js';
 import type { GitRuntimeSync } from '../git-runtime-sync.js';
@@ -303,8 +303,8 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           } else {
             status.capabilities = await frontendCapabilities(root, git);
             if (status.artifactPresent === true) {
-              // A whitelisted output proves the project can compile; an HTML
-              // output page can also serve as the preview.
+              // An existing compiled output proves the project can compile; an
+              // HTML output page can also serve as the preview.
               status.capabilities.build = true;
               if (/\.html?$/i.test(status.build?.outputFile ?? '')) status.capabilities.preview = true;
             }
@@ -360,6 +360,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           let status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
           const previousBuild = status.build;
           const artifactPresent = status.artifactPresent === true;
+          // The recompile prompt must follow the output that is really on disk; an
+          // in-progress build that never captured input only carries the default path.
+          const existingBuildFile = artifactPresent ? status.artifactFile ?? previousBuild?.outputFile : undefined;
           let previewConfig;
           let lastRecipe;
           if (body.action === 'prompt-preview') {
@@ -374,8 +377,6 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
               status = await ctx.developerTools.beginBuild(key, root, undefined, runtimeRoot ?? undefined);
             }
           }
-          const outputDirectories = body.action === 'prompt-build'
-            ? await discoverArtifactOutputDirectories(root, runtimeRoot ?? undefined) : undefined;
           return res.json({ status, prompt: developerToolsPrompt({
             action: body.action, taskId: project.id, conversationId: conversation.id, cwd: root,
             runtimeRoot: runtimeRoot ?? undefined,
@@ -384,10 +385,8 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             memberId: toolGrant ? toolWorkspace?.workspace?.workspaceMemberId : req.get('x-od-workspace-member-id'),
             workspaceType: toolGrant ? undefined : req.get('x-od-workspace-type'),
             buildId: status.build?.id,
-            outputFile: body.action === 'prompt-build' ? status.build?.outputFile : undefined,
-            outputDirectories,
             previousBuild, lastRecipe, previewConfig, preview: status.preview,
-            existingBuildFile: artifactPresent ? previousBuild?.outputFile : undefined,
+            existingBuildFile,
           }) });
         }
         case 'stop-build': {

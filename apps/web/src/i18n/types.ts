@@ -2075,6 +2075,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.pullPrompt': string;
   'homeGitBranch.pull': string;
   'homeGitBranch.pullHint': string;
+  'homeGitBranch.pullTitle': string;
   'homeGitBranch.pullFailed': string;
   'homeGitBranch.commit': string;
   'homeGitBranch.commitHint': string;
@@ -2082,6 +2083,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.commitPromptWithoutDescription': string;
   'homeGitBranch.push': string;
   'homeGitBranch.pushHint': string;
+  'homeGitBranch.pushTitle': string;
   'homeGitBranch.pushPrompt': string;
   'homeGitBranch.commitTitle': string;
   'homeGitBranch.commitDescription': string;

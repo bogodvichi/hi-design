@@ -469,6 +469,7 @@ describe('project git routes', () => {
       projectId: 'project-git',
       metadata: { kind: 'prototype' },
       projectsRoot: '/tmp/unused-projects',
+      dataDir: '/tmp/unused-data',
     });
   });
 

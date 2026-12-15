@@ -160,7 +160,7 @@ async function mirrorMissing(entry: SyncEntry, relative: string, kind: PendingKi
 /**
  * Mirrors the sparse task worktree into a task-private runtime runner. The
  * daemon owns this direction so agents never copy files by hand; build outputs
- * flow the opposite way through the compiled-artifact whitelist.
+ * flow the opposite way when build-complete mirrors the runner's preview-dist.
  */
 export function createGitRuntimeSync(): GitRuntimeSync {
   const entries = new Map<string, SyncEntry>();

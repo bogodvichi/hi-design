@@ -1,3 +1,5 @@
+import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from './artifact-output-dirs.js';
+
 // Exact directory names that should not be listed or watched for folder-backed
 // projects. Dot-prefixed directories are handled separately where directory
 // status is known, so this predicate never treats a dot-prefixed file as an
@@ -31,10 +33,32 @@ export function isIgnoredProjectDirName(name: unknown): boolean {
   );
 }
 
+/** Top-level scratch directories agents create for throwaway tooling. */
+const AGENT_SCRATCH_DIRECTORY_NAMES = ['tmp', 'temp', 'scratch', '.scratch'] as const;
+
+/**
+ * Repository-level excludes written into `info/exclude` for every managed task
+ * worktree. Build outputs, dependency installs, and agent scratch state are
+ * local to a task and must never enter a commit. Patterns are anchored to the
+ * worktree root so a tracked source directory that happens to share a name
+ * (for example `build/`) keeps its tracked files.
+ */
+export const PROJECT_GIT_EXCLUDE_RULES: readonly string[] = [
+  ...new Set([
+    ...IGNORED_PROJECT_DIR_NAMES,
+    ...ARTIFACT_OUTPUT_DIRECTORY_NAMES,
+    ...AGENT_SCRATCH_DIRECTORY_NAMES,
+  ]),
+]
+  .filter((name) => name !== '.git')
+  .map((name) => `/${name}/`);
+
 /**
  * Pathspec shared by every managed Git staging operation. File-version
- * snapshots are local recovery data and must never enter an index, commit,
- * push, or linked-branch operation.
+ * snapshots and compiled artifact directories are local task state and must
+ * never enter an index, commit, push, or linked-branch operation. Unlike
+ * `info/exclude`, these excludes also apply to paths a repository already
+ * tracks, so a stale tracked `preview-dist/` cannot be re-committed.
  */
 export function projectGitOutputPathspec(relativeOutputDir: string): string[] {
   const normalizedOutputDir = String(relativeOutputDir ?? '')
@@ -43,18 +67,43 @@ export function projectGitOutputPathspec(relativeOutputDir: string): string[] {
     .replace(/\/+$/, '');
   return [
     normalizedOutputDir ? `:(top,literal)${normalizedOutputDir}` : ':/',
-    ':(top,exclude,literal).file-versions',
-    ':(top,exclude,glob)**/.file-versions/**',
-    ':(top,exclude,literal).od-process',
-    ':(top,exclude,glob)**/.od-process/**',
+    ...excludedDirectoryPathspec('.file-versions'),
+    ...excludedDirectoryPathspec('.od-process'),
+    ...[...ARTIFACT_OUTPUT_DIRECTORY_NAMES].flatMap(excludedDirectoryPathspec),
   ];
+}
+
+function excludedDirectoryPathspec(name: string): string[] {
+  return [
+    `:(top,exclude,icase,literal)${name}`,
+    `:(top,exclude,icase,glob)**/${name}/**`,
+  ];
+}
+
+/**
+ * True for any path that must never be committed, including when the
+ * repository already tracks it. Ignore rules cannot protect tracked paths,
+ * so `createProjectGitCommit` removes these from the index before committing.
+ */
+export function isProjectGitExcludedPath(relativePath: string): boolean {
+  const segments = String(relativePath ?? '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => segment.toLowerCase());
+  return segments.some((segment) => (
+    segment === '.file-versions'
+    || segment === '.od-process'
+    || ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(segment)
+  ));
 }
 
 /**
  * Positive-only pathspec for `git add`. Git fails an add whose pathspec mixes
  * include and exclude magic as soon as the include side also matches an
  * ignored path, even when every deliverable was staged. Local recovery data is
- * already kept out of the index by `info/exclude`, so staging only needs the
+ * already kept out of the index by `info/exclude`, and `createProjectGitCommit`
+ * unstages tracked artifact paths afterwards, so staging only needs the
  * include side.
  */
 export function projectGitStagePathspec(relativeOutputDir: string): string[] {

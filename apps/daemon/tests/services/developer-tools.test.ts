@@ -135,8 +135,9 @@ it('registers a build whose source entry exists only in the repository runtime c
     expect(build.sourceFile).toBe('index.html');
     expect(await readFile(path.join(root, 'preview-dist', 'index.html'), 'utf8')).toContain('button');
     expect(await readFile(path.join(root, 'preview-dist', 'assets', 'app.js'), 'utf8')).toContain('app');
-    expect(await readFile(path.join(root, 'dist', 'report.json'), 'utf8')).toBe('{"ok":true}');
-    expect(await readFile(path.join(root, 'output', 'summary.txt'), 'utf8')).toBe('build finished');
+    // Only the runner's preview-dist is a deliverable; dist/output stay in the runner.
+    expect(await readdir(root)).not.toContain('dist');
+    expect(await readdir(root)).not.toContain('output');
     await expect(readFile(path.join(root, 'preview-dist', 'task-only.txt'), 'utf8'))
       .rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readdir(root)).not.toContain('src');
@@ -639,8 +640,8 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(recompile).toContain('覆盖');
   expect(recompile).toContain('编译所需文件由守护进程自动同步到任务专属运行目录');
   expect(recompile).not.toContain('use-build');
-  expect(build).toContain('页面已初始化');
-  expect(build).toContain('页面正确渲染');
+  expect(build).toContain('页面初始化必须正确');
+  expect(build).toContain('逐屏检查渲染效果');
   expect(build).toContain('不要求额外验证业务交互');
   expect(build).not.toContain('一次查询或等价交互');
   expect(build).not.toContain('页面可交互');
@@ -655,21 +656,26 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(buildWithId).toContain('停止编译必须使用界面上的「停止编译操作」');
   expect(buildWithId).not.toContain('没有任务过程存储时使用 2>&1');
   expect(build).toContain('build-complete --build-id');
-  expect(build).toContain('产物目录优先沿用工程已有的编译产出物白名单目录');
-  expect(build).toContain('任意层级');
+  expect(build).toContain('编译成果物统一输出到任务目录根下的 preview-dist/index.html');
+  expect(build).toContain('dist、build、output、.output 等目录只是普通文件');
+  expect(build).toContain('通过修改构建配置、命令行参数或环境变量等方式');
+  expect(build).toContain('不要使用嵌套的 preview-dist');
+  expect(build).toContain('本次输出位置："preview-dist/index.html"');
   expect(build).toContain('set-build-output --build-id');
-  expect(build).not.toContain('工程中已检测到的白名单目录');
+  expect(build).not.toContain('白名单');
+  expect(build).not.toContain('仅作兜底的 preview-dist');
   expect(build).toContain('--file <实际输出HTML路径> --source-file <实际源码入口>');
-  expect(build).not.toContain('--file preview-dist/index.html');
-  const located = developerToolsPrompt({ ...input, action: 'prompt-build', buildId: 'build-123',
-    outputFile: 'apps/web/dist/index.html', outputDirectories: ['apps/web/dist', 'preview-dist'] });
-  expect(located).toContain('工程中已检测到的白名单目录：["apps/web/dist","preview-dist"]');
-  expect(located).toContain('本次默认输出位置："apps/web/dist/index.html"');
-  expect(located).toContain('set-build-output --build-id "build-123" --file <实际输出HTML路径>');
-  const relocated = developerToolsPrompt({ ...input, action: 'prompt-build', buildId: 'build-123',
-    outputFile: 'apps/web/dist/index.html', existingBuildFile: 'preview-dist/index.html' });
-  expect(relocated).toContain('重新编译');
-  expect(relocated).toContain(`begin-build --build-id "build-123" --file 'apps/web/dist/index.html'`);
+  // A legacy receipt in dist is superseded by the fixed preview-dist location.
+  const legacyRecompile = developerToolsPrompt({ ...input, action: 'prompt-build', buildId: 'build-123',
+    existingBuildFile: 'dist/index.html' });
+  expect(legacyRecompile).toContain('重新编译');
+  expect(legacyRecompile).toContain('任务目录已有旧的编译成果物 "dist/index.html"，但编译成果物统一输出到 "preview-dist/index.html"');
+  expect(legacyRecompile).toContain(`begin-build --build-id build-123 --file 'preview-dist/index.html' --source-file 'index.html'`);
+  expect(legacyRecompile).not.toContain('必须实际重新编译并覆盖该文件');
+  const fallbackRecompile = developerToolsPrompt({ ...input, action: 'prompt-build', buildId: 'build-123',
+    existingBuildFile: 'preview-dist/index.html' });
+  expect(fallbackRecompile).toContain('任务目录已有编译成果物 "preview-dist/index.html"。本次必须实际重新编译并覆盖该文件');
+  expect(fallbackRecompile).not.toContain('任务目录已有旧的编译成果物');
 });
 
 it('prefers built-in HTML preview and reserves managed services for unmet runtime needs', () => {
@@ -797,8 +803,7 @@ it('routes Git-backed development commands through the task runtime runner', () 
     expect(prompt).toContain(JSON.stringify(input.runtimeRoot));
     expect(prompt).toContain('严禁在任务目录运行依赖安装、编译、构建、预览或开发服务器命令');
     expect(prompt).toContain('严禁在任务目录中 fetch、clone、checkout、merge 或 pull 仓库代码');
-    expect(prompt).toContain('编译产出物白名单目录（.output、build、dist、output、preview-dist）');
-    expect(prompt).toContain('按原相对路径同步到任务目录');
+    expect(prompt).toContain('build-complete 会把运行目录根下的 preview-dist 目录同步到任务目录的 preview-dist');
     expect(prompt).toContain('不得把编译结果只留在运行目录');
     expect(prompt).toContain('同一仓库分支需要多个服务时');
     expect(prompt).toContain('自动同步到');
@@ -822,10 +827,10 @@ it('routes Git-backed development commands through the task runtime runner', () 
   const build = developerToolsPrompt({ ...input, action: 'prompt-build' });
   expect(build).toContain('任务目录只接收编译产出物');
   expect(build).toContain('--source-file 是任务专属运行目录内的源码入口相对路径');
-  expect(build).toContain('产物目录优先沿用工程已有的编译产出物白名单目录');
-  expect(build).toContain('任意层级');
+  expect(build).toContain('编译成果物统一输出到任务目录根下的 preview-dist/index.html');
+  expect(build).toContain('dist、build、output、.output 等目录只是普通文件');
+  expect(build).toContain('begin-build 的 --file 是任务目录内 preview-dist 下的输出相对路径');
   expect(build).toContain('set-build-output --build-id');
-  expect(build).not.toContain('--file preview-dist/index.html');
 });
 
 it('preserves the dependency download failure without echoing registry credentials', () => {

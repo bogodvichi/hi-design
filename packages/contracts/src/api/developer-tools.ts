@@ -50,7 +50,7 @@ export interface CompiledArtifactBuild {
     revision?: string | null;
     dirtyDigest?: string | null;
   };
-  /** Deterministic digest of all whitelisted output-tree files, or null when unknown. */
+  /** Deterministic digest of all preview-dist output-tree files, or null when unknown. */
   outputTreeDigest?: string | null;
 }
 
@@ -123,8 +123,10 @@ export interface DeveloperToolsStatus {
     representativePage?: RepresentativePageObservation & { runId: string };
   };
   build: CompiledArtifactBuild | null;
-  /** Whether a whitelisted compiled output exists on disk, regardless of the receipt status. */
+  /** Whether a compiled output exists in preview-dist on disk, regardless of the receipt status. */
   artifactPresent?: boolean;
+  /** The compiled output entry currently on disk; the real target for a recompile prompt. */
+  artifactFile?: string | null;
 }
 
 export type DeveloperToolsAction = (

@@ -206,6 +206,7 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         projectId: taskId,
         metadata: task.metadata,
         projectsRoot: ctx.paths.PROJECTS_DIR,
+        dataDir: ctx.paths.RUNTIME_DATA_DIR,
       });
       const response: ProjectGitPushResponse = result;
       res.setHeader('Cache-Control', 'no-store');

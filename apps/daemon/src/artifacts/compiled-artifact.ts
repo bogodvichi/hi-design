@@ -13,6 +13,7 @@ import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
 const RECEIPT = '.od-compiled-artifacts.json';
 const PLATFORM_COVER_FILE_NAMES = new Set(['.cover.png', '.cover.tmp.png']);
 const INVENTORY_MAX_ENTRIES = 20_000;
+const BUILD_COMPLETION_TIMEOUT_MS = 60 * 60_000;
 const execFileAsync = promisify(execFile);
 type SavedRecipe = {
   buildId: string;
@@ -66,80 +67,27 @@ export async function compiledArtifactPath(root: string, relative: string) {
   return full;
 }
 
-const FALLBACK_OUTPUT_DIRECTORY = 'preview-dist';
-const FALLBACK_OUTPUT_FILE = `${FALLBACK_OUTPUT_DIRECTORY}/index.html`;
+/** The only directory holding compiled deliverables, directly under the task root. */
+export const COMPILED_OUTPUT_DIRECTORY = 'preview-dist';
+export const COMPILED_OUTPUT_FILE = `${COMPILED_OUTPUT_DIRECTORY}/index.html`;
 
-function usesFallbackOutputDirectory(relative: string) {
-  return relative.replaceAll('\\', '/').split('/').slice(0, -1).includes(FALLBACK_OUTPUT_DIRECTORY);
-}
-
-const isFallbackOutputDirectory = (directory: string) => directory.split('/').includes(FALLBACK_OUTPUT_DIRECTORY);
-
-type OutputDirectoryCandidate = { directory: string; entry: string | null; depth: number };
-
-/** The entry page to use inside an existing output directory, by common build conventions. */
-async function preferredOutputEntry(dir: string): Promise<string | null> {
-  let first: string | null = null;
-  for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!item.isFile() || !/\.html?$/i.test(item.name)) continue;
-    if (/^index\.html?$/i.test(item.name)) return item.name;
-    first ??= item.name;
+/**
+ * Compiled deliverables always live inside the task root's preview-dist
+ * directory. Build tools that default to dist, build, or output have to be
+ * redirected; those directories are ordinary task files, never deliverables.
+ */
+export function assertCompiledOutputFile(relative: string): string {
+  const normalized = relative.replaceAll('\\', '/').split('/').filter(Boolean).join('/');
+  const segments = normalized.split('/');
+  if (segments[0] !== COMPILED_OUTPUT_DIRECTORY || segments.length < 2
+    || segments.some(segment => segment === '.' || segment === '..')) {
+    throw new Error(`Compiled output must be written inside ${COMPILED_OUTPUT_DIRECTORY}/ at the task root (for example ${COMPILED_OUTPUT_FILE})`);
   }
-  return first;
+  return normalized;
 }
 
-async function collectOutputDirectories(
-  base: string, candidates: Map<string, OutputDirectoryCandidate>,
-): Promise<void> {
-  let entries = 0;
-  async function walk(dir: string, prefix: string, depth: number) {
-    let items;
-    try { items = await readdir(dir, { withFileTypes: true }); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw error;
-    }
-    for (const item of items) {
-      if (++entries > INVENTORY_MAX_ENTRIES || item.isSymbolicLink()) continue;
-      const name = prefix ? `${prefix}/${item.name}` : item.name;
-      if (!item.isDirectory()) continue;
-      // Whitelisted names take precedence over ignore rules (for example .output),
-      // and a whitelisted directory is recorded whole instead of descended into.
-      if (ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name)) {
-        if (!candidates.has(name)) {
-          const entry = await preferredOutputEntry(path.join(dir, item.name)).catch(() => null);
-          candidates.set(name, { directory: name, entry, depth });
-        }
-        continue;
-      }
-      if (item.name === 'node_modules' || item.name === '.git' || item.name === '.file-versions'
-        || isIgnoredProjectDirName(item.name)) continue;
-      await walk(path.join(dir, item.name), name, depth + 1);
-    }
-  }
-  await walk(base, '', 0);
-}
-
-async function discoverOutputDirectoryCandidates(root: string, sourceRoot?: string): Promise<OutputDirectoryCandidate[]> {
-  const candidates = new Map<string, OutputDirectoryCandidate>();
-  for (const base of new Set([sourceRoot, root].filter((item): item is string => Boolean(item)))) {
-    await collectOutputDirectories(base, candidates);
-  }
-  return [...candidates.values()].sort((a, b) =>
-    Number(isFallbackOutputDirectory(a.directory)) - Number(isFallbackOutputDirectory(b.directory))
-    || Number(b.entry !== null) - Number(a.entry !== null)
-    || a.depth - b.depth || a.directory.localeCompare(b.directory));
-}
-
-/** Whitelisted build output directories at any depth, most preferred first. */
-export async function discoverArtifactOutputDirectories(root: string, sourceRoot?: string): Promise<string[]> {
-  return (await discoverOutputDirectoryCandidates(root, sourceRoot)).map(item => item.directory);
-}
-
-/** Preferred task-relative output file for a new build; preview-dist is only the fallback. */
-export async function preferredCompiledOutputFile(root: string, sourceRoot?: string): Promise<string> {
-  const best = (await discoverOutputDirectoryCandidates(root, sourceRoot))[0];
-  return best ? `${best.directory}/${best.entry ?? 'index.html'}` : FALLBACK_OUTPUT_FILE;
+export function isCompiledOutputFile(relative: string): boolean {
+  try { assertCompiledOutputFile(relative); return true; } catch { return false; }
 }
 
 async function copyOutputTree(source: string, destination: string) {
@@ -155,10 +103,11 @@ async function copyOutputTree(source: string, destination: string) {
 }
 
 /**
- * Replace every whitelisted build output directory in the task directory with
- * the matching directory from the task-private runtime runner. The runner is
- * the build authority, so stale task-side files must not survive a completed
- * build and unrelated non-output task files are still untouched.
+ * Mirror the runner's root preview-dist directory into the task directory.
+ * The runner is the build authority, so its preview-dist replaces the task-side
+ * copy; without a runner preview-dist nothing is synced and the task-side
+ * deliverable is kept. Only preview-dist is a deliverable, so dist, build, and
+ * output in the runner stay where they are.
  */
 export async function syncCompiledArtifactOutputs(sourceRoot: string, root: string): Promise<string[]> {
   let canonicalSource: string, canonicalRoot: string;
@@ -169,41 +118,32 @@ export async function syncCompiledArtifactOutputs(sourceRoot: string, root: stri
     throw error;
   }
   if (canonicalSource === canonicalRoot) return [];
-  const copied: string[] = [];
-  async function removeTaskOutputDirectories(dir: string, prefix: string) {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(entry.name)) {
-        const destination = path.resolve(canonicalRoot, ...relative.split('/'));
-        if (pathContains(canonicalRoot, destination)) await rm(destination, { recursive: true, force: true });
-        continue;
-      }
-      if (entry.name === 'node_modules' || entry.name === '.git' || isIgnoredProjectDirName(entry.name)) continue;
-      await removeTaskOutputDirectories(path.join(dir, entry.name), relative);
+  const source = path.join(canonicalSource, COMPILED_OUTPUT_DIRECTORY);
+  if (!(await lstat(source).then(info => info.isDirectory(), () => false))) return [];
+  const destination = path.join(canonicalRoot, COMPILED_OUTPUT_DIRECTORY);
+  if (!pathContains(canonicalRoot, destination)) return [];
+  // Stage the copy first so a failed sync never leaves the task without its deliverable.
+  const staging = path.join(canonicalRoot, `.${COMPILED_OUTPUT_DIRECTORY}.sync-${randomUUID()}.tmp`);
+  await copyOutputTree(source, staging);
+  await replaceDirectory(staging, destination);
+  return [COMPILED_OUTPUT_DIRECTORY];
+}
+
+const RETRYABLE_SYNC_ERRORS = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
+
+async function replaceDirectory(staging: string, destination: string, attempts = 4): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await rm(destination, { recursive: true, force: true });
+      await rename(staging, destination);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (attempt >= attempts || !RETRYABLE_SYNC_ERRORS.has(code)) throw error;
+      // Windows can hold a short-lived handle on the old tree, so give it up before retrying.
+      await new Promise(resolve => setTimeout(resolve, 50 * attempt));
     }
   }
-  await removeTaskOutputDirectories(canonicalRoot, '');
-  async function walk(dir: string, prefix: string) {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-      // Whitelisted output directories are copied whole; do not descend to
-      // avoid duplicating a nested whitelisted directory.
-      if (ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(entry.name)) {
-        const destination = path.resolve(canonicalRoot, ...relative.split('/'));
-        if (!pathContains(canonicalRoot, destination)) continue;
-        await rm(destination, { recursive: true, force: true });
-        await copyOutputTree(path.join(dir, entry.name), destination);
-        copied.push(relative);
-        continue;
-      }
-      if (entry.name === 'node_modules' || entry.name === '.git' || isIgnoredProjectDirName(entry.name)) continue;
-      await walk(path.join(dir, entry.name), relative);
-    }
-  }
-  await walk(canonicalSource, '');
-  return copied;
 }
 
 function validRecipe(recipe: BuildRecipe) {
@@ -297,7 +237,7 @@ function assertStandaloneHtml(buffer: Buffer) {
 }
 
 export interface CompiledArtifactInventory {
-  /** Task-relative representative output file, or null without a whitelisted output. */
+  /** Task-relative representative output file inside preview-dist, or null without a compiled output. */
   outputFile: string | null;
   /** Latest modification time across the artifact output. */
   outputMtime: number | null;
@@ -340,8 +280,9 @@ async function latestSourceMtime(sourceRoot: string, excludeSourceFile?: string)
 }
 
 /**
- * Inspect whitelisted output directories and source freshness. Output directories
- * are identified by name at any depth; source freshness comes from the source root.
+ * Inspect the task root's preview-dist directory and source freshness. Other
+ * build output names (dist, build, output) are ordinary task files: they are
+ * neither deliverables nor source changes.
  */
 export async function inspectCompiledArtifactInventory(
   root: string, sourceRoot: string = root, options?: { excludeSourceFile?: string | undefined },
@@ -363,7 +304,7 @@ export async function inspectCompiledArtifactInventory(
       }
     }
   }
-  async function walk(dir: string, prefix: string, depth: number) {
+  async function walk(dir: string, prefix: string) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       if (++entries > INVENTORY_MAX_ENTRIES) { truncated = true; return; }
       const name = prefix ? `${prefix}/${item.name}` : item.name;
@@ -371,8 +312,8 @@ export async function inspectCompiledArtifactInventory(
       if (item.isSymbolicLink()) continue;
       if (item.isDirectory()) {
         if (item.name === '.file-versions') continue;
-        if (ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name)) await collectOutput(full, name, depth + 1);
-        else if (!isIgnoredProjectDirName(item.name)) await walk(full, name, depth + 1);
+        if (!prefix && item.name === COMPILED_OUTPUT_DIRECTORY) await collectOutput(full, name, 1);
+        else if (!ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name) && !isIgnoredProjectDirName(item.name)) await walk(full, name);
         continue;
       }
       if (!item.isFile() || item.name.startsWith('.') && !item.name.startsWith('.env')
@@ -381,14 +322,15 @@ export async function inspectCompiledArtifactInventory(
       if (name !== options?.excludeSourceFile) maxSourceMtime = Math.max(maxSourceMtime, (await lstat(full)).mtimeMs);
     }
   }
-  try { await walk(root, '', 0); } catch (error) {
+  try { await walk(root, ''); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   if (sourceRoot !== root) maxSourceMtime = await latestSourceMtime(sourceRoot) ?? 0;
   const sourceMtime = truncated ? null : maxSourceMtime;
   if (!outputs.length) return { outputFile: null, outputMtime: null, sourceMtime };
   const outputMtime = Math.max(...outputs.map(item => item.mtime));
-  outputs.sort((a, b) => Number(b.index) - Number(a.index) || Number(b.html) - Number(a.html)
+  outputs.sort((a, b) => Number(b.html) - Number(a.html)
+    || Number(b.index) - Number(a.index)
     || a.depth - b.depth || b.mtime - a.mtime || a.file.localeCompare(b.file));
   return { outputFile: outputs[0]!.file, outputMtime, sourceMtime };
 }
@@ -454,31 +396,24 @@ async function outputTreeDigest(root: string): Promise<string | null> {
       }
     }
   }
-  async function walk(dir: string, prefix: string) {
-    for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (item.isSymbolicLink()) continue;
-      const name = prefix ? `${prefix}/${item.name}` : item.name;
-      if (item.isDirectory()) {
-        if (ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name)) await collect(path.join(dir, item.name), name);
-        else await walk(path.join(dir, item.name), name);
-      }
-    }
-  }
-  await walk(root, '');
+  try { await collect(path.join(root, COMPILED_OUTPUT_DIRECTORY), COMPILED_OUTPUT_DIRECTORY); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   return count ? hash.digest('hex') : null;
 }
 
 export interface CompiledArtifactStatusRead {
   build: CompiledArtifactBuild | null;
-  /** A whitelisted output exists on disk right now, independent of the receipt. */
+  /** The preview-dist entry on disk right now, or the legacy registered file. Null when absent. */
+  artifactFile: string | null;
+  /** A compiled output exists in preview-dist right now, independent of the receipt. */
   artifactPresent: boolean;
 }
 
 /**
  * Resolve the conversation's compiled-artifact status from the receipt plus the
- * current filesystem. A whitelisted output directory means "compiled" and stays
+ * current filesystem. A preview-dist output means "compiled" and stays
  * shareable; source files newer than that output only mean that a recompilation
- * is available. Without a whitelisted output the receipt alone decides, and its
+ * is available. Without a preview-dist output the receipt alone decides, and its
  * digests stay authoritative for delivery verification.
  */
 export async function readCompiledArtifactStatus(
@@ -489,30 +424,37 @@ export async function readCompiledArtifactStatus(
   const inventory = await inspectCompiledArtifactInventory(root, runtimeRoot ?? root, {
     excludeSourceFile: build?.outputFile,
   });
+  // Legacy receipts may still point at a dist/build/output file. Keep them
+  // usable until the next recompile, which registers preview-dist instead.
+  const registeredPresent = Boolean(build && inventory.outputFile === null
+    && await lstat(path.join(root, build.outputFile)).then(info => info.isFile(), () => false));
+  const artifactFile = inventory.outputFile ?? (registeredPresent && build ? build.outputFile : null);
+  const artifactPresent = artifactFile !== null;
   if (build?.status === 'building') {
-    if (Date.now() - build.startedAt <= 15 * 60_000) {
-      return { build, artifactPresent: inventory.outputFile !== null };
+    if (Date.now() - build.startedAt <= BUILD_COMPLETION_TIMEOUT_MS) {
+      return { build, artifactFile, artifactPresent };
     }
     const failed = await failCompiledArtifact(
-      root, conversationId, build.id, 'Build completion was not registered within 15 minutes',
+      root, conversationId, build.id, 'Build completion was not registered within 60 minutes',
     );
-    return { build: failed, artifactPresent: inventory.outputFile !== null };
+    return { build: failed, artifactFile, artifactPresent };
   }
   if (build) {
     return {
       build: await readCompiledArtifact(root, conversationId, runtimeRoot, inventory),
-      artifactPresent: inventory.outputFile !== null,
+      artifactFile,
+      artifactPresent,
     };
   }
-  if (inventory.outputFile === null || inventory.outputMtime === null) {
-    return { build: null, artifactPresent: false };
+  if (artifactFile === null || inventory.outputMtime === null) {
+    return { build: null, artifactFile: null, artifactPresent: false };
   }
   const stale = inventory.sourceMtime === null || inventory.sourceMtime > inventory.outputMtime;
-  return { artifactPresent: true, build: {
-    id: `artifact:${inventory.outputFile}`,
+  return { artifactFile, artifactPresent: true, build: {
+    id: `artifact:${artifactFile}`,
     status: stale ? 'stale' : 'ready',
     sourceFile: 'index.html',
-    outputFile: inventory.outputFile,
+    outputFile: artifactFile,
     sourceDigest: null,
     outputDigest: null,
     startedAt: inventory.outputMtime,
@@ -555,23 +497,22 @@ export async function beginCompiledArtifact(
     if (sourceRoot && pathContains(path.resolve(sourceRoot), path.resolve(root, input.file))) {
       throw new Error('Compiled output must be copied into the task directory');
     }
+    const file = path.relative(path.resolve(root), path.resolve(root, input.file)).split(path.sep).join('/');
     input = { ...input, sourceFile: path.relative(await realpath(sourceRoot ?? root), source).split(path.sep).join('/'),
-      file: path.relative(path.resolve(root), path.resolve(root, input.file)).split(path.sep).join('/') };
+      file: assertCompiledOutputFile(file) };
   }
-  const captured = input ? await sourceDigest(sourceRoot ?? root, input.file.replaceAll('\\', '/')) : null;
+  const captured = input ? await sourceDigest(sourceRoot ?? root, input.file) : null;
   const runnerRoot = sourceRoot ? await realpath(sourceRoot) : undefined;
   const environment = runnerRoot ? await runnerEnvironment(runnerRoot) : undefined;
-  return mutate(root, async receipt => {
+  return mutate(root, receipt => {
     const prior = receipt.builds[conversationId];
     if (!input && prior?.status === 'building') return prior;
     if (input?.buildId && prior?.id !== input.buildId) throw new Error('Build attempt is no longer current');
-    // An explicit --file always wins. Otherwise a registered non-fallback output
-    // is kept, while an earlier fallback output is superseded by a whitelisted
-    // directory that the project actually has.
-    const discovered = !input && (!prior || usesFallbackOutputDirectory(prior.outputFile))
-      ? await preferredCompiledOutputFile(root, sourceRoot) : undefined;
+    // The deliverable location is fixed. A legacy receipt pointing at another
+    // directory is superseded by preview-dist on the next build attempt.
     const build: CompiledArtifactBuild = { id: input?.buildId ?? randomUUID(), status: 'building', sourceFile: input?.sourceFile ?? prior?.sourceFile ?? 'index.html',
-      outputFile: input?.file ?? discovered ?? prior?.outputFile ?? FALLBACK_OUTPUT_FILE, sourceDigest: captured, outputDigest: null,
+      outputFile: input?.file ?? COMPILED_OUTPUT_FILE,
+      sourceDigest: captured, outputDigest: null,
       ...(input ? { inputCaptured: true } : {}),
       ...(environment ? { environment } : {}),
       startedAt: Date.now(), completedAt: null, error: null };
@@ -594,7 +535,7 @@ export async function declareCompiledArtifactOutput(root: string, conversationId
   if (sourceRoot && pathContains(path.resolve(sourceRoot), path.resolve(root, file))) {
     throw new Error('Compiled output must be copied into the task directory');
   }
-  const relative = path.relative(path.resolve(root), path.resolve(root, file)).split(path.sep).join('/');
+  const relative = assertCompiledOutputFile(path.relative(path.resolve(root), path.resolve(root, file)).split(path.sep).join('/'));
   return mutate(root, receipt => {
     const build = receipt.builds[conversationId];
     if (!build || build.id !== buildId || build.status !== 'building') throw new Error('Build attempt is no longer current');
@@ -621,7 +562,7 @@ export async function completeCompiledArtifact(
   if (!/\.html?$/i.test(file) || !info.isFile() || info.size > 64 * 1024 * 1024) throw new Error('Expected an HTML file of at most 64 MiB');
   const buffer = await readFile(target);
   assertStandaloneHtml(buffer);
-  const relative = path.relative(await realpath(root), target).split(path.sep).join('/');
+  const relative = assertCompiledOutputFile(path.relative(await realpath(root), target).split(path.sep).join('/'));
   const sourceRelative = path.relative(await realpath(sourceRoot ?? root), sourceTarget).split(path.sep).join('/');
   let saved: SavedRecipe | undefined;
   if (recipe !== undefined) {
@@ -669,8 +610,8 @@ export async function verifyCompiledArtifact(
   sourceRoot?: string,
   inventory?: Pick<CompiledArtifactInventory, 'sourceMtime'>,
 ): Promise<CompiledArtifactBuild> {
-  if (build.status === 'building' && Date.now() - build.startedAt > 15 * 60_000) {
-    return { ...build, status: 'failed', error: 'Build completion was not registered within 15 minutes' };
+  if (build.status === 'building' && Date.now() - build.startedAt > BUILD_COMPLETION_TIMEOUT_MS) {
+    return { ...build, status: 'failed', error: 'Build completion was not registered within 60 minutes' };
   }
   if (build.status !== 'ready') return build;
   const registeredSourceRoot = saved?.sourceRoot ?? (await records(root)).sourceRoots?.[build.id];
@@ -714,10 +655,10 @@ export async function readCompiledArtifact(
   });
 }
 
-/** Deliver a whitelisted output that has no conversation receipt. */
+/** Deliver a preview-dist output that has no conversation receipt. */
 async function dynamicCompiledDelivery(root: string, requestedFile?: string, sourceRoot?: string) {
   const inventory = await inspectCompiledArtifactInventory(root, sourceRoot ?? root);
-  // A whitelisted output stays deliverable after source edits; sharing does not
+  // A compiled output stays deliverable after source edits; sharing does not
   // require it to be current, the share dialog only offers a recompilation.
   if (!inventory.outputFile || inventory.outputMtime === null) return null;
   // Only map a source entry to the artifact when it is the compiled output or an

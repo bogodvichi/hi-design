@@ -1,6 +1,7 @@
 import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus, PreviewLaunchConfig } from '@open-design/contracts';
 import path from 'node:path';
 import { redactSecrets } from '../redact.js';
+import { COMPILED_OUTPUT_FILE, isCompiledOutputFile } from '../artifacts/compiled-artifact.js';
 
 export function agentOdCliEntry(platform: NodeJS.Platform = process.platform): string {
   return platform === 'win32' ? '& $env:OD_NODE_BIN $env:OD_BIN' : '"$OD_NODE_BIN" "$OD_BIN"';
@@ -19,10 +20,6 @@ export function developerToolsPrompt(input: {
   runtimeRoot?: string | undefined;
   daemonUrl: string; workspaceId?: string | undefined; memberId?: string | undefined; workspaceType?: string | undefined;
   buildId?: string | undefined;
-  /** Output location already chosen for the current attempt. */
-  outputFile?: string | undefined;
-  /** Whitelisted output directories detected in the task and runtime roots. */
-  outputDirectories?: string[] | undefined;
   existingBuildFile?: string | undefined;
   previousBuild?: CompiledArtifactBuild | null;
   lastRecipe?: { recipe: BuildRecipe; sourceFile: string; outputFile: string; changed: boolean } | undefined;
@@ -52,10 +49,10 @@ export function developerToolsPrompt(input: {
     '严禁在任务目录运行依赖安装、编译、构建、预览或开发服务器命令；这些命令一律在任务专属运行目录中执行。只读参考检出仅用于查看仓库结构，禁止写入、安装依赖或启动服务。',
     `任务目录中的改动由守护进程自动同步到 ${JSON.stringify(runtimeRoot)}：修改、新增和未跟踪文件（包括未提交改动）会按原相对路径即时镜像，已跟踪文件的删除也会同步；不要手动复制任务文件到运行目录，也不要把稀疏工作树中本来未检出的文件误判为删除。在该运行目录中执行安装、构建和预览命令；静态预览由 daemon 内置静态服务提供，必须以运行目录内的实际工程目录为服务根，不得以任务目录或稀疏 .worktree 为服务根。`,
     '运行辅助文件（例如 preview.config.json）只写入运行目录根，不写入任务目录。',
-    '编译完成后，build-complete 会把运行目录中的编译产出物白名单目录（.output、build、dist、output、preview-dist）按原相对路径同步到任务目录，登记的输出文件必须是任务目录内的相对路径。必须从任务目录验证交付文件。运行目录只是构建环境，不是交付位置，不得把编译结果只留在运行目录。',
+    '编译完成后，build-complete 会把运行目录根下的 preview-dist 目录同步到任务目录的 preview-dist，登记的输出文件必须是任务目录内 preview-dist 下的相对路径。必须从任务目录验证交付文件。运行目录只是构建环境，不是交付位置，不得把编译结果只留在运行目录。',
     '同一仓库分支需要多个服务时，优先在本任务运行目录内的实际子目录分别运行；确需隔离时，在运行目录内另建专用服务子目录，并自行把任务改动同步到该副本后在其中运行（守护进程只自动同步运行目录根）。不要在任务目录内创建服务目录，也不要写入其他任务的运行目录。',
   ] : [];
-  const validate = `实际通过 file:// 离线打开最终 HTML，确认页面正确渲染：内容、布局和静态资源加载完成，页面已初始化且无空白页、页面内加载错误或缺失资源。修复资源路径、CORS 和路由问题。经典内联启动脚本放在挂载节点之后，或等待 DOM 就绪再启动。不要求额外验证业务交互。file:// 验证通过后即可按流程登记，不需要额外做 sandbox iframe 或其他权限复现。`;
+  const validate = `实际通过 file:// 离线打开最终 HTML，逐屏检查渲染效果：内容、布局和页面初始化必须正确，图片、图标、字体、CSS、JS 等静态资源必须加载并显示，不能有空白页、加载错误、缺失资源或明显残缺。只要能修复，就不要保留渲染残缺的产物。发现渲染异常要立即调整；直接修改最终产物 HTML/CSS/资源路径可以解决的，登记前直接修改；需要调整导出配置、mock 或改为单一 HTML/data: 内联才能保证 file:// 渲染时，也不要犹豫。优先修复资源路径、base、CORS 和路由，仅在相对引用确实无法修复时兜底内联。经典内联启动脚本放在挂载节点之后，或等待 DOM 就绪再启动。不要求额外验证业务交互。file:// 验证通过后即可按流程登记，不需要额外做 sandbox iframe 或其他权限复现。`;
   const endAfterRegistration = '完成编译和验证工作，并且 build-complete 返回成功后，本轮编译任务即结束。立即停止工作，不要继续检查、复核、清理、讨论建议或做 sandbox iframe、权限复现等任何额外验证。最终回复只写「编译完成」，不要补充构建命令、mock 范围、验证结果或其他信息。';
   const saveRecipe = `在 build-complete 时用 --recipe-file <JSON文件或-> 登记实际成功的方法。JSON 含${runtimeRoot ? '运行目录相对' : '任务相对'} cwd、buildCommand、verifyCommand、相对 cwd 的 configFiles（列出实际导出配置）。使用可重复运行的命令，不写入凭据或本轮临时路径；临时 JSON 放在任务过程目录。`;
   const installRule = `若需要安装 pnpm 依赖，先进入${runtimeRoot ? '运行目录中' : ''}实际包含 package.json 的工程目录，再执行 ${cliEntry} install-pnpm（必要时用 --pnpm <pnpm 可执行文件或 CLI 脚本>）。该命令会在与安装相同的环境中校验工程 .npmrc 的 registry 配置，存在锁文件时使用冻结安装。遇到源配置不一致，应核对启动入口及进程的 registry 覆盖，避免回退公共源或更改全局设置；重试失败时报告具体错误。`;
@@ -69,14 +66,13 @@ export function developerToolsPrompt(input: {
     '新增 mock 必须便于关闭和后期剥离：集中在独立目录，通过接口边界拦截、可替换适配层、独立入口或单独的启动/导出配置显式启用；不改造原有业务逻辑、不将模拟数据和条件分支散落到业务组件、不覆盖生产配置。优先从外部配置接入。确有最小接入点时保持默认行为不变并记录该接入点。覆盖主要页面、空态和必要交互；不得调用生产写接口或复制真实凭据。',
     '交付时列出复用/新增的模拟能力、独立文件目录、启停开关，以及移除 mock 的具体步骤；停用模拟后应能直接恢复原有真实接口链路。',
   ];
-  const outputRule = '产物目录优先沿用工程已有的编译产出物白名单目录（.output、build、dist、output），目录可位于任意层级（例如 xxx/xxx/dist、xxx/build），不要求在工程根目录；工程中完全不存在这类目录时，才输出到任务目录 preview-dist/index.html。';
-  const declareOutputRule = `一旦确定最终输出目录，立即执行 ${shortCli} set-build-output --build-id ${JSON.stringify(input.buildId ?? '')} --file <实际输出HTML路径>，让「开发工具」面板同步显示实际输出位置。尽量在 begin-build 之前执行；begin-build 捕获输入后输出路径再变化时，必须重新执行 begin-build 捕获版本。`;
+  const outputRule = `编译成果物统一输出到任务目录根下的 ${COMPILED_OUTPUT_FILE}（入口文件不是 index.html 时也必须位于 preview-dist 内）。任务目录和运行目录中的 dist、build、output、.output 等目录只是普通文件，不是编译成果物位置，不要把成果物登记到这些目录。先根据构建配置（例如 vite.config.js 的 outDir、导出脚本或构建配置）确认实际产出目录：如果它不是任务目录根下的 preview-dist，必须通过修改构建配置、命令行参数或环境变量等方式，把输出重定向到任务目录根下的 preview-dist；产出目录层级很深时同样重定向到任务根的 preview-dist，不要使用嵌套的 preview-dist。`;
+  const declareOutputRule = `本次输出位置固定为 ${COMPILED_OUTPUT_FILE}。构建配置确认入口不是 index.html 时（例如 preview-dist/app.html），立即执行 ${shortCli} set-build-output --build-id ${JSON.stringify(input.buildId ?? '')} --file <preview-dist 内的实际入口HTML路径>，让「开发工具」面板显示实际输出位置。尽量在 begin-build 之前执行；begin-build 捕获输入后输出路径再变化时，必须重新执行 begin-build 捕获版本。`;
   const outputContext = [
     outputRule,
-    input.outputDirectories ? `工程中已检测到的白名单目录：${JSON.stringify(input.outputDirectories)}。` : '',
-    input.outputFile ? `本次默认输出位置：${JSON.stringify(input.outputFile)}。` : '',
+    `本次输出位置："${COMPILED_OUTPUT_FILE}"。`,
     declareOutputRule,
-  ].filter(Boolean);
+  ];
   if (input.action === 'prompt-preview' && input.preview?.state === 'failed') {
     const preview = input.preview;
     const staticConfig = input.previewConfig;
@@ -95,7 +91,15 @@ export function developerToolsPrompt(input: {
     const prior = input.previousBuild;
     const last = input.lastRecipe;
     const quotePath = (file: string) => "'" + file.replaceAll("'", (input.platform ?? process.platform) === 'win32' ? "''" : "'\\''") + "'";
-    const outputFile = input.outputFile ?? last?.outputFile ?? prior?.outputFile ?? input.existingBuildFile ?? 'preview-dist/index.html';
+    const existing = input.existingBuildFile;
+    // An entry already registered inside preview-dist keeps its name on
+    // recompile; only legacy dist/build/output locations move to index.html.
+    const outputFile = existing && isCompiledOutputFile(existing) ? existing : COMPILED_OUTPUT_FILE;
+    const recompileGoal = existing && existing !== outputFile
+      ? `任务目录已有旧的编译成果物 ${JSON.stringify(existing)}，但编译成果物统一输出到 ${JSON.stringify(outputFile)}：本次必须实际重新编译并输出到该文件。旧的 dist、output、build 等目录只是普通文件，不要当作成果物位置。`
+      : existing
+        ? `任务目录已有编译成果物 ${JSON.stringify(outputFile)}。本次必须实际重新编译并覆盖该文件，不要仅做版本校验或复用旧文件。`
+        : '按现有导出流程重新编译当前源码。';
     const sourceFile = last?.sourceFile ?? prior?.sourceFile ?? 'index.html';
     const fileArgs = `--file ${quotePath(outputFile)} --source-file ${quotePath(sourceFile)}`;
     const recipe = last ? `上次成功配置（使用前核对工作目录和命令用途）：${JSON.stringify(last.recipe)}。`
@@ -103,10 +107,8 @@ export function developerToolsPrompt(input: {
     return [actionOrigin, userActionIntent('用户通过开发工具发起了「重新编译」，明确要求重新编译当前源码并覆盖已有成果物。'),
       cliContext,
       prior?.status === 'failed' ? `修复上次编译失败的步骤。上次错误：${redactSecrets(JSON.stringify(prior.error))}。`
-        : input.existingBuildFile
-          ? `任务目录已有编译成果物 ${JSON.stringify(outputFile)}。本次必须实际重新编译并覆盖该文件，不要仅做版本校验或复用旧文件。`
-          : '按现有导出流程重新编译当前源码。',
-      '重新编译允许覆盖已有输出、清理构建中间产物（如 dist、preview-dist）；保留源码和配置。编译所需文件由守护进程自动同步到任务专属运行目录，包括未提交改动和新增文件；若任务目录是稀疏 Git 工作树，fetch 成功不代表源码已检出。直接在该运行目录中安装依赖和编译；只读参考检出仅用于查看结构，不要在其中安装依赖、启动服务或写入文件，不要因为任务根目录为空而反复拉取，也不要更改 Git 配置。',
+        : recompileGoal,
+      '重新编译允许覆盖已有输出、清理构建中间产物；保留源码和配置。编译所需文件由守护进程自动同步到任务专属运行目录，包括未提交改动和新增文件；若任务目录是稀疏 Git 工作树，fetch 成功不代表源码已检出。直接在该运行目录中安装依赖和编译；只读参考检出仅用于查看结构，不要在其中安装依赖、启动服务或写入文件，不要因为任务根目录为空而反复拉取，也不要更改 Git 配置。',
       recipe, ...(last?.changed ? ['上次登记的构建配置或依赖清单已变化。先检查受影响的配置和命令，必要时更新。'] : []),
       '以不改业务源码为原则，沿用现有 mock；真实接口不可用或拿不到数据时，用现有或可剥离的 mock 数据兜底，确保页面能通过 file:// 打开并完成验证。产物资源不得保留 /assets/... 或 /hido/assets/... 这类依赖 HTTP 服务上下文的绝对路径；优先保留或改为 ./assets/... 相对路径引用，资源加载失败时先修复路径、base 和导出配置，不要用内联掩盖；只有确认相对引用确实无法修复时才用单文件打包或 data: 内联兜底。确实需要新增能力时，仅新增独立 mock/导出配置（如 Vite 导出配置）并在导出构建中启用。',
       ...outputContext,
@@ -147,17 +149,17 @@ export function developerToolsPrompt(input: {
     ...shared,
     saveRecipe,
     runtimeRoot
-      ? '目标：在任务专属运行目录中将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，再通过 build-complete 把编译产出物白名单目录同步到任务目录。任务目录只接收编译产出物，不保留工程源码。'
+      ? `目标：在任务专属运行目录中将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，并把输出重定向到运行目录根下的 preview-dist，再通过 build-complete 把该目录同步到任务目录的 preview-dist。任务目录只接收编译产出物，不保留工程源码。`
       : '目标：将当前前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物，保留源代码。',
     ...outputContext,
-    '先检查 Skill 或其他流程生成的已有成果物。满足离线交付要求时可复用原有路径，无需改名或重复编译；普通应用构建回执和 dist 目录可用于应用预览，不自动等同于独立 HTML。没有可靠版本信息时应实际验证它与当前源码的兼容性，无法确认则重新构建。',
+    `先检查任务目录 preview-dist 中已有的编译成果物。确认最终 HTML 在 file:// 下正确渲染，且资源路径、页面初始化、数据和接口展示都没有问题时，直接沿用该产出物，不需要做路径改写、内联或新增导出配置。dist、build、output 等目录只是普通文件，不能直接登记为成果物；没有可用的 preview-dist 成果物时必须重新编译并输出到 preview-dist。没有可靠版本信息时应实际验证它与当前源码的兼容性，无法确认则重新构建。出现空白页、布局异常、缺失资源或数据/接口展示问题时，先定位并修复对应原因，再做验证。`,
     '普通 vite build 的 ES module/chunk 目录不足以满足此要求。先用独立导出构建配置保证最终 HTML 可通过 file:// 打开，并优先保留工程已有的资源拆分形态：JS、CSS、字体和图片输出为独立 assets 文件，使用 ./assets/... 相对路径引用。file:// 下的资源加载错误优先按路径、base、CORS 和路由问题修复，不要用内联掩盖；只有确认相对引用确实无法修复，或成果物必须随单个 HTML 携带时，才用单文件打包/data: 内联兜底。脚本使用浏览器可直接执行的 classic script（必要时 IIFE），本地经典脚本可用相对路径引用；不保留 type=module、import()、远程 CDN 或必须通过 HTTP 读取的资源。产物资源不得保留 /assets/... 或 /hido/assets/... 这类依赖 HTTP 服务上下文的绝对路径。多页面导航使用兼容 file:// 的 hash/内存路由，避免依赖 history 服务端回退。',
     '以不改业务源码为原则，先复用工程已有的离线 mock 数据和交互能力；真实接口不可用或拿不到数据时，用已有或可剥离的 mock 数据兜底，确保最终页面能通过 file:// 打开并完成验证。确实缺少必要能力时，可新增独立导出入口/适配层、mock 配置或 Vite 导出配置，并只在导出构建中启用；不改造业务组件或生产逻辑。导出页面不得依赖正在运行的预览或 mock 服务。不要仅保存某一时刻的 DOM 截图或丢失原有交互。',
     ...mockRules,
     validate,
     buildRunLoggedRule,
     '先完成 mock 使用/移除说明、导出配置和临时文件清理，最后再登记编译成果物。登记后不得继续修改源码、配置或输出 HTML；如需修改，重新编译和登记，确保分享与评审调用的是匹配当前源码的成果物。',
-    ...(runtimeRoot ? ['begin-build 的 --file 是任务目录内的输出相对路径；--source-file 是任务专属运行目录内的源码入口相对路径，可以是不存在于任务目录的工程文件。'] : []),
+    ...(runtimeRoot ? ['begin-build 的 --file 是任务目录内 preview-dist 下的输出相对路径；--source-file 是任务专属运行目录内的源码入口相对路径，可以是不存在于任务目录的工程文件。'] : []),
     `准备完全部源码、配置和说明后，正式编译或验证已有 HTML 前，执行 ${shortCli} begin-build --build-id ${JSON.stringify(input.buildId ?? '')} --file <实际输出HTML路径> --source-file <实际源码入口> 捕获输入版本；随后构建/验证，再使用相同标识登记。构建过程中不得改动输入；需要修改则重新 begin-build 捕获版本。`,
     `使用本次「编译成果物」或「重新编译」动作生成的编译标识。验证通过后执行 ${shortCli} build-complete --build-id ${JSON.stringify(input.buildId ?? '')} --file <实际输出HTML路径> --source-file <实际源码入口>（${runtimeRoot ? '输出路径替换为任务目录内的相对路径，源码入口替换为运行目录内的相对路径' : '输出路径和源码入口必须替换为任务内实际相对路径'}），登记成果物。失败时执行 ${shortCli} build-failed --build-id ${JSON.stringify(input.buildId ?? '')} --error "失败原因"。不要登记未经验证的成果物。界面会记录编译状态、输出位置和源码/成果物版本，并打开已就绪的 HTML。`,
     endAfterRegistration,

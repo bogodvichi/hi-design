@@ -1565,7 +1565,7 @@ function renderMetadataBlock(
     lines.push(`- **vueArtifactCheck**: ${metadata.vueArtifactCheck.status}`);
   }
   lines.push(
-    '- **task-directory transfer boundary**: team sharing syncs the whole task directory and preserves task-relative paths; for Git-backed tasks the changed repository files keep their source repository paths. Only private and process entries are excluded (`.git`, `node_modules`, `.env*`, `.npmrc`, `.yarnrc*`, `.file-versions`, `.live-artifacts`, daemon-private `.od`/`.od-*` and `.open-design` entries, plus cache/intermediate directories such as `.build`, `.next`, `.nuxt`, `.cache`, `.turbo`, `.tmp`, `.venv`). Compiled deliverables may live in `dist`, `build`, `output`, `.output`, or `preview-dist` at any depth below the task directory and are synced like any other task file.',
+    '- **task-directory transfer boundary**: team sharing syncs the whole task directory and preserves task-relative paths; for Git-backed tasks the changed repository files keep their source repository paths. Only private and process entries are excluded (`.git`, `node_modules`, `.env*`, `.npmrc`, `.yarnrc*`, `.file-versions`, `.live-artifacts`, daemon-private `.od`/`.od-*` and `.open-design` entries, plus cache/intermediate directories such as `.build`, `.next`, `.nuxt`, `.cache`, `.turbo`, `.tmp`, `.venv`). Compiled deliverables always live in `preview-dist/` at the task root and are synced like any other task file; `dist`, `build`, `output`, and `.output` are ordinary task files, never deliverable locations, so redirect the build output into `preview-dist`.',
   );
   if (!factsOnly && (metadata.platformTargets?.length ?? 0) > 1) {
     lines.push(

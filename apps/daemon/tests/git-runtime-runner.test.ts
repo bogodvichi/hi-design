@@ -116,7 +116,7 @@ describe('ensureProjectGitRuntimeCheckout', () => {
     expect(await git(['rev-parse', 'HEAD'], baseline)).toBe(baselineHead);
   });
 
-  it('recreates only the changed task runner when its worktree HEAD advances', { timeout: 120_000 }, async () => {
+  it('fast-forwards only the changed task runner when its worktree HEAD advances', { timeout: 120_000 }, async () => {
     const dataDir = await makeDataRoot();
     const projectsRoot = path.join(dataDir, 'projects');
     const { remoteDir } = await makeBareRemote(dataDir, 'feature/recreate');
@@ -138,6 +138,9 @@ describe('ensureProjectGitRuntimeCheckout', () => {
       metadata, projectId: projectIdB, projectsRoot, dataDir,
     });
     const runnerBHead = await git(['rev-parse', 'HEAD'], runnerB!);
+    // An in-place update must keep what was installed inside the runner.
+    await mkdir(path.join(runnerA!, 'node_modules'), { recursive: true });
+    await writeFile(path.join(runnerA!, 'node_modules', 'installed.txt'), 'deps\n', 'utf8');
 
     await writeFile(path.join(preparedA!.worktreeRoot, 'local.txt'), 'local\n', 'utf8');
     await git(['add', '--sparse', '--', 'local.txt'], preparedA!.worktreeRoot);
@@ -147,13 +150,14 @@ describe('ensureProjectGitRuntimeCheckout', () => {
     ], preparedA!.worktreeRoot);
     const newHead = await git(['rev-parse', 'HEAD'], preparedA!.worktreeRoot);
 
-    const recreated = await ensureProjectGitRuntimeCheckout({
+    const refreshed = await ensureProjectGitRuntimeCheckout({
       metadata, projectId: projectIdA, projectsRoot, dataDir,
     });
 
-    expect(recreated).toBe(runnerA);
+    expect(refreshed).toBe(runnerA);
     expect(await git(['rev-parse', 'HEAD'], runnerA!)).toBe(newHead);
     expect((await readFile(path.join(runnerA!, 'local.txt'), 'utf8')).replace(/\r\n/gu, '\n')).toBe('local\n');
+    expect(await readFile(path.join(runnerA!, 'node_modules', 'installed.txt'), 'utf8')).toBe('deps\n');
     expect(await git(['rev-parse', 'HEAD'], runnerB!)).toBe(runnerBHead);
     expect(await git(['rev-parse', 'HEAD'], baseline)).toBe(baselineHead);
   });

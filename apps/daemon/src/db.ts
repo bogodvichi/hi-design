@@ -16,7 +16,7 @@ import type {
   PreviewCommentPosition,
   SharedGitRepositoryOption,
 } from '@open-design/contracts';
-import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentIdentity, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, parseFormAnswers } from '@open-design/contracts';
+import { eventsEndedWithUnfinishedWork, isChatActionCard, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentIdentity, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, parseFormAnswers } from '@open-design/contracts';
 import { migrateCollabSyncSnapshots } from './collab/sync-snapshot-store.js';
 import { migrateCommentRelayOutbox } from './collab/comment-relay-outbox.js';
 import { migratePublicFilePublications } from './collab/public-file-publication-store.js';
@@ -524,6 +524,9 @@ function migrate(db: SqliteDb): void {
   }
   if (!messageCols.some((c: DbRow) => c.name === 'development_action')) {
     db.exec(`ALTER TABLE messages ADD COLUMN development_action TEXT`);
+  }
+  if (!messageCols.some((c: DbRow) => c.name === 'action_card')) {
+    db.exec(`ALTER TABLE messages ADD COLUMN action_card TEXT`);
   }
   if (!messageCols.some((c: DbRow) => c.name === 'development_results_json')) {
     db.exec(`ALTER TABLE messages ADD COLUMN development_results_json TEXT`);
@@ -3762,6 +3765,7 @@ export function listMessages(db: SqliteDb, conversationId: string) {
               task_analytics_json AS taskAnalyticsJson,
               applied_plugin_snapshot_json AS appliedPluginSnapshotJson,
               development_action AS developmentAction, development_results_json AS developmentResultsJson,
+              action_card AS actionCard,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt,
               position
          FROM messages
@@ -3795,6 +3799,7 @@ export function getMessage(db: SqliteDb, id: string, conversationId?: string) {
               run_context_json AS runContextJson,
               applied_plugin_snapshot_json AS appliedPluginSnapshotJson,
               development_action AS developmentAction, development_results_json AS developmentResultsJson,
+              action_card AS actionCard,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt,
               position
          FROM messages
@@ -3835,6 +3840,7 @@ export function conversationTurnIndexForRun(
 
 export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
   const developmentAction = m.developmentAction === 'preview' || m.developmentAction === 'build' ? m.developmentAction : null;
+  const actionCard = isChatActionCard(m.actionCard) ? m.actionCard : null;
   const persistedEvents = Array.isArray(m.events)
     ? compactAdjacentMessageAgentEvents(m.events)
     : m.events;
@@ -3881,6 +3887,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
               pre_turn_file_names_json = ?,
               session_mode = ?, run_context_json = ?, task_analytics_json = ?,
               applied_plugin_snapshot_json = ?, development_action = COALESCE(?, development_action),
+              action_card = COALESCE(?, action_card),
               development_results_json = CASE WHEN run_id IS ? THEN development_results_json ELSE NULL END,
               telemetry_finalized_at = CASE
                 WHEN ? THEN COALESCE(telemetry_finalized_at, ?)
@@ -3909,6 +3916,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
       m.taskAnalytics ? JSON.stringify(m.taskAnalytics) : null,
       m.appliedPluginSnapshot ? JSON.stringify(m.appliedPluginSnapshot) : null,
       developmentAction,
+      actionCard,
       m.runId ?? null,
       m.telemetryFinalized === true ? 1 : 0,
       now,
@@ -3940,8 +3948,9 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
           trace_object_files_json, feedback_json, pre_turn_file_names_json,
           session_mode, run_context_json, task_analytics_json,
           applied_plugin_snapshot_json, development_action,
+         action_card,
           telemetry_finalized_at, started_at, ended_at, position, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       m.id,
       conversationId,
@@ -3965,6 +3974,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
       m.taskAnalytics ? JSON.stringify(m.taskAnalytics) : null,
       m.appliedPluginSnapshot ? JSON.stringify(m.appliedPluginSnapshot) : null,
       developmentAction,
+      actionCard,
       m.telemetryFinalized === true ? now : null,
       m.startedAt ?? null,
       m.endedAt ?? null,
@@ -3995,6 +4005,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
               task_analytics_json AS taskAnalyticsJson,
               applied_plugin_snapshot_json AS appliedPluginSnapshotJson,
               development_action AS developmentAction, development_results_json AS developmentResultsJson,
+              action_card AS actionCard,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt,
               position
          FROM messages WHERE id = ?`,
@@ -5439,6 +5450,7 @@ function normalizeMessage(db: SqliteDb, row: DbRow, eventBatches?: DbRow[][]) {
     taskAnalytics: parseJsonOrUndef(row.taskAnalyticsJson),
     appliedPluginSnapshot: parseJsonOrUndef(row.appliedPluginSnapshotJson),
     developmentAction: row.developmentAction ?? undefined,
+    actionCard: isChatActionCard(row.actionCard) ? row.actionCard : undefined,
     developmentResults: parseJsonOrUndef(row.developmentResultsJson),
     createdAt: row.createdAt ?? undefined,
     startedAt: row.startedAt ?? undefined,
