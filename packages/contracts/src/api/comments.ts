@@ -430,6 +430,7 @@ export interface PreviewCommentArtifactAnchor {
   row?: {
     cells: string[];
     column: number;
+    tableKey?: string;
     key?: { property: string; value: string };
     columnKey?: string;
     page?: number;
@@ -548,6 +549,7 @@ function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentAr
     ...(sourceMarked === true ? { sourceMarked: true } : {}),
     ...(row ? { row: {
       cells: [...row.cells], column: row.column,
+      ...(validMarkerKey(row.tableKey) ? { tableKey: row.tableKey } : {}),
       ...(row.key && validMarkerKey(row.key.property) && typeof row.key.value === 'string'
         && row.key.value.length > 0 && row.key.value.length <= 160
         ? { key: { property: row.key.property, value: row.key.value } } : {}),

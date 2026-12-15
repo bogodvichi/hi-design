@@ -180,6 +180,107 @@ function setupBridgeDom(
 }
 
 describe('selection bridge — empty annotation surface (#890)', () => {
+  it.each(['saved', 'legacy', 'dependencies', 'dialog', 'filtered'])('restores a second-page date after leaving the view (%s)', async (scenario) => {
+    const grid = '<div class="el-table" data-comment-table-key="students"><div class="el-table__body-wrapper"><table><tbody>'
+      + '<tr><td class="room"><span data-comment-row-key="r6">Room 6</span></td>'
+      + '<td class="date"><div><div class="label">Sep 1</div></div></td></tr>'
+      + '</tbody></table></div></div><div class="el-pagination"><ul class="el-pager">'
+      + '<li class="number">1</li><li class="number">2</li></ul></div>';
+    const html = '<main data-od-page-id="records" data-od-page-active>'
+      + (scenario === 'dialog' ? '<button aria-controls="detail">View</button><aside id="detail" role="dialog">' + grid + '</aside>' : grid)
+      + '</main>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['.label'], html);
+    try {
+      const doc = win.document;
+      const view = doc.querySelector('main')!;
+      const table = doc.querySelector('.el-table')!;
+      const pager = doc.querySelector('.el-pagination')!;
+      const label = doc.querySelector<HTMLElement>('.label')!;
+      const room = doc.querySelector<HTMLElement>('.room span')!;
+      const dialog = doc.querySelector('aside');
+      if (dialog) {
+        markVisible(win, 'aside');
+        Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.hidden ? [] : [dialog.getBoundingClientRect()] });
+        doc.querySelector('button')!.onclick = () => { dialog.hidden = false; };
+      }
+      const pagination = { $el: pager, $options: { name: 'ElPagination' }, $parent: view,
+        internalCurrentPage: 2, $nextTick: (callback: () => void) => queueMicrotask(callback) };
+      Object.defineProperty(pager, '__vue__', { value: pagination });
+      Object.defineProperty(table, '__vue__', { value: {
+        $el: table, $options: { name: 'ElTable' }, $parent: view,
+        store: { states: { columns: [{ id: 'room' }, { id: 'date', property: 'date' }] } },
+      } });
+      const render = (page: number) => {
+        pagination.internalCurrentPage = page;
+        room.dataset.commentRowKey = page === 2 ? 'r6' : 'r1';
+        room.textContent = page === 2 ? 'Room 6' : 'Room 1';
+      };
+      const turn = vi.fn(() => {
+        render(2);
+        if (scenario === 'filtered') room.dataset.commentRowKey = 'r7';
+      });
+      const back = vi.fn(() => render(1));
+      pager.querySelector('li:first-child')!.addEventListener('click', back);
+      pager.querySelector('li:last-child')!.addEventListener('click', turn);
+      const steps: string[] = [];
+      const dependencies = [{ key: 'page', value: 'records' }];
+      if (scenario === 'dependencies') dependencies.push({ key: 'record', value: 'r6' });
+      Object.assign(win, { odCommentPresentation: {
+        describe: () => ({ entry: 'school', dependencies }),
+        entries: { school: {
+          page: { sideEffect: 'display', read: () => view.dataset.odPageId,
+            verify: (value: string) => view.dataset.odPageId === value,
+            set(value: string) {
+              steps.push(value);
+              view.dataset.odPageId = value;
+              view.style.opacity = '0';
+              win.requestAnimationFrame(() => { view.style.opacity = '1'; });
+            } },
+          record: { sideEffect: 'query', read: () => room.dataset.commentRowKey,
+            verify: (value: string) => room.dataset.commentRowKey === value,
+            set(value: string) { steps.push(value); render(2); } },
+        } },
+      } });
+      label.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      const evidence = position.artifactAnchor!;
+      const row = evidence.row!;
+      if (scenario === 'legacy') evidence.row = { cells: row.cells, column: row.column };
+      if (scenario === 'saved') expect(row).toMatchObject({
+        tableKey: 'students', key: { property: 'data-comment-row-key', value: 'r6' }, columnKey: 'date', page: 2,
+      });
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-artifact-anchor-saved', anchorId: position.anchorId, evidence });
+      if (dialog) dialog.hidden = true;
+      view.dataset.odPageId = 'home';
+      render(1);
+      await vi.waitFor(() => expect(label.hasAttribute('data-comment-anchor')).toBe(false));
+      send({ type: 'od:comment-focus', requestId: 'return', position });
+      if (scenario === 'filtered') {
+        await vi.waitFor(() => expect(back).toHaveBeenCalledOnce());
+        expect(pagination.internalCurrentPage).toBe(1);
+        expect(label.hasAttribute('data-comment-anchor')).toBe(false);
+        return;
+      }
+      await vi.waitFor(() => expect(pagination.internalCurrentPage).toBe(2));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ requestId: 'return', pageId: 'records', outcome: 'located', text: 'Sep 1' });
+      expect(label.getAttribute('data-comment-anchor')).toBe(position.anchorId);
+      expect(steps).toEqual(scenario === 'dependencies' ? ['records', 'r6'] : ['records']);
+      expect(turn).toHaveBeenCalledTimes(scenario === 'dependencies' ? 0 : 1);
+      const rows = table.querySelector('tbody')!;
+      const other = rows.querySelector('tr')!.cloneNode(true) as HTMLElement;
+      other.querySelector('.label')!.removeAttribute('data-comment-anchor');
+      rows.prepend(other);
+      await vi.waitFor(() => expect(label.hasAttribute('data-comment-anchor')).toBe(false));
+      other.querySelector('span')!.dataset.commentRowKey = 'r7';
+      other.querySelector('span')!.textContent = 'Room 7';
+      if (scenario === 'saved') room.textContent = 'New room';
+      await vi.waitFor(() => expect(label.getAttribute('data-comment-anchor')).toBe(position.anchorId));
+      expect(other.querySelector('[data-comment-anchor]')).toBeNull();
+    } finally { win.close(); }
+  });
+
   it('opens a HUI page and locates the marked column of the correct device', async () => {
     const html = '<div class="el-table"><div class="el-table__body-wrapper"><table><tbody>'
       + '<tr><td class="code">CP-001</td><td class="type">Fast charge</td></tr>'
@@ -569,6 +670,39 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it('keeps the row opener and field distinct when a shared dialog moves and changes records', async () => {
+    const body = '<table><tbody><tr data-row-key="one" aria-controls="detail"><td>One</td></tr>'
+      + '<tr data-row-key="two" aria-controls="detail"><td>Two</td></tr></tbody></table>'
+      + '<section><aside id="detail" aria-modal="true" hidden><p>Details</p></aside></section>';
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['tr', 'tr:last-child', 'aside', 'p'], body);
+    try {
+      const doc = win.document;
+      const dialog = doc.querySelector('aside')!;
+      const field = doc.querySelector('p')!;
+      const rows = doc.querySelectorAll('tr');
+      Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.hidden ? [] : [dialog.getBoundingClientRect()] });
+      for (const row of rows) row.onclick = () => { field.textContent = row.textContent; dialog.hidden = false; };
+      const pick = (node: HTMLElement) => {
+        node.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+        return normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      };
+      clickAsUser(rows[0]!);
+      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
+      doc.body.append(dialog);
+      const first = pick(dialog);
+      expect(first.artifactAnchor?.display?.steps.at(-1)).toMatchObject({
+        kind: 'dialog', trigger: { tag: 'tr' }, owner: { key: { value: 'one' } },
+      });
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-artifact-anchor-saved', anchorId: first.anchorId, evidence: first.artifactAnchor,
+      } }));
+      expect(pick(field).artifactAnchor?.target.tag).toBe('p');
+      clickAsUser(rows[1]!);
+      await vi.waitFor(() => expect(dialog.hasAttribute('data-comment-anchor')).toBe(false));
+      expect(pick(dialog).artifactAnchor?.display?.steps.at(-1)?.owner?.key?.value).toBe('two');
+    } finally { win.close(); }
+  });
+
   it('captures a drawer root and returns to it from another view and another dialog after saving', async () => {
     const body = '<main><h1>Home</h1><button id="favorites">Favorites</button>'
       + '<button aria-label="View image details">Image</button>'
@@ -644,14 +778,16 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
-  it('recovers a legacy drawer root only after observing the matching record and its opener', async () => {
+  it.each(['reference', 'automatic'])('recovers a legacy drawer root only after observing the matching record and its opener (%s)', async kind => {
     const body = '<button>View folder</button><button>View image</button>';
     const { win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['button', 'button:last-child'], body);
     try {
       const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
       const target = { tag: 'aside', selector: 'body > aside:nth-of-type(1)', text: 'Image details' };
       const view = { hash: '', tabs: [] };
-      const position = { homePoint: { x: 30, y: 32, view }, reference: { fingerprint: target, view } };
+      const position = { homePoint: { x: 30, y: 32, view }, reference: { fingerprint: target, view },
+        ...(kind === 'automatic' ? { anchorId: 'auto_0123456789abcdef',
+          artifactAnchor: { sourceRevision: previewCommentSourceRevision(body), target, view } } : {}) };
       send({ type: 'od:comment-watch-anchors', comments: [{ id: 'legacy', position }] });
       const [folder, image] = win.document.querySelectorAll('button');
       let fading = false;
@@ -674,7 +810,8 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       win.document.querySelector('aside')!.dispatchEvent(new win.Event('animationend', { bubbles: true }));
       const recovered = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-display-recovered')).at(-1);
       expect(recovered).toMatchObject({
-        commentId: 'legacy', anchorId: expect.stringMatching(/^auto_/), sourceRevision: previewCommentSourceRevision(body),
+        ...(kind === 'reference' ? { commentId: 'legacy' } : {}),
+        anchorId: position.anchorId ?? expect.stringMatching(/^auto_/), sourceRevision: previewCommentSourceRevision(body),
         display: { steps: [{ kind: 'dialog', trigger: { text: 'View image' } }] },
       });
       win.document.querySelector('aside')!.remove();

@@ -4367,7 +4367,7 @@ function recoveredCommentMarker(position: PreviewComment['position'], recovery: 
   display?: unknown;
 }) {
   const { anchorId, artifactAnchor, reference } = position;
-  if (anchorId && (!artifactAnchor?.scope || artifactAnchor.display || artifactAnchor.sourceRevision !== recovery.sourceRevision)) return;
+  if (anchorId && (!artifactAnchor || artifactAnchor.display || artifactAnchor.sourceRevision !== recovery.sourceRevision)) return;
   const saved = anchorId ? artifactAnchor : {
     target: reference?.fingerprint, view: reference?.view, sourceRevision: recovery.sourceRevision,
   };
@@ -4377,7 +4377,8 @@ function recoveredCommentMarker(position: PreviewComment['position'], recovery: 
   const steps = marker.artifactAnchor?.display?.steps;
   if (!steps?.some(step => step.kind === 'dialog')) return;
   const last = steps.at(-1);
-  if (!anchorId && (last?.kind !== 'dialog' || last.container?.selector !== reference?.fingerprint?.selector)) return;
+  if (!artifactAnchor?.scope && (last?.kind !== 'dialog' || last.container?.selector !== saved?.target?.selector
+    || last.container?.tag !== saved?.target?.tag)) return;
   return { anchorId: marker.anchorId, artifactAnchor: marker.artifactAnchor };
 }
 
@@ -12840,7 +12841,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     for (const comment of previewComments) {
       if (comment.filePath !== file.name || comment.parentId) continue;
       const { anchorId, artifactAnchor, homePoint, reference } = comment.position;
-      if (anchorId ? !artifactAnchor?.scope || artifactAnchor.display : !homePoint || !reference?.fingerprint) continue;
+      if (anchorId ? !artifactAnchor || artifactAnchor.display : !homePoint || !reference?.fingerprint) continue;
       const key = recoveredCommentDisplayKey(previewStateKey, comment);
       let recovered = recoveredCommentAnchors.get(key);
       if (!recovered) {

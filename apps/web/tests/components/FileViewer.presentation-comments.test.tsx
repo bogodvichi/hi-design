@@ -366,14 +366,19 @@ describe('FileViewer presentation comments', () => {
     expect(card).not.toHaveAttribute('aria-current', 'true');
   });
 
-  it('replays the verified drawer root for a reference-only comment after reopening the viewer', async () => {
-    const projectId = 'project-comment-drawer-root';
+  it.each(['reference', 'automatic'])('replays the verified drawer root after reopening the viewer (%s)', async kind => {
+    const projectId = 'project-comment-drawer-root-' + kind;
     installFetchMock(projectId);
     const comment = savedComment();
     const target = { tag: 'aside', selector: 'body > aside:nth-of-type(1)', text: 'Image details' };
     const view = { hash: '', tabs: [] };
     comment.position.homePoint = { x: 30, y: 32, view };
     comment.position.reference = { view, fingerprint: target, ancestorChain: [], viewportOffset: { x: 0.5, y: 0.5 } };
+    const anchorId = 'auto_0123456789abcdef';
+    if (kind === 'automatic') {
+      comment.position.anchorId = anchorId;
+      comment.position.artifactAnchor = { sourceRevision: previewCommentSourceRevision(PAGE_HTML), target, view };
+    }
     const open = async () => {
       const viewer = render(
         <Wrap>
@@ -387,12 +392,11 @@ describe('FileViewer presentation comments', () => {
     };
     const viewer = await open();
     const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow;
-    const anchorId = 'auto_0123456789abcdef';
     const display = { view, steps: [{ kind: 'dialog', action: 'click', container: target,
       trigger: { selector: 'button', tag: 'button', text: 'View image' } }] };
     act(() => {
       window.dispatchEvent(new MessageEvent('message', { source, data: {
-        type: 'od:comment-display-recovered', commentId: comment.id, anchorId, display,
+        type: 'od:comment-display-recovered', commentId: kind === 'reference' ? comment.id : undefined, anchorId, display,
         sourceRevision: previewCommentSourceRevision(PAGE_HTML),
       } }));
     });
@@ -733,6 +737,8 @@ describe('FileViewer presentation comments', () => {
     async (_modeName, mode) => {
     const projectId = 'project-presentation-comments-target';
     installFetchMock(projectId);
+    const saved = savedComment();
+    saved.position.anchorId = 'saved-hero';
 
     render(
       <Wrap>
@@ -741,7 +747,7 @@ describe('FileViewer presentation comments', () => {
           projectKind="prototype"
           file={pageFile()}
           previewComments={[
-            savedComment(),
+            saved,
             replyComment({
               id: 'reply-earlier',
               note: 'Earlier reply',
@@ -786,7 +792,10 @@ describe('FileViewer presentation comments', () => {
       source: presentationFrame().contentWindow,
       data: {
         type: 'od:comment-targets',
-        targets: [commentTarget('saved-hero', 'Saved hero'), commentTarget('hero', 'Hero')],
+        targets: [
+          { ...commentTarget('saved-hero', 'Saved hero'), commentId: saved.id, position: saved.position },
+          commentTarget('hero', 'Hero'),
+        ],
       },
     }));
     window.dispatchEvent(new MessageEvent('message', {
@@ -825,6 +834,7 @@ describe('FileViewer presentation comments', () => {
     expect(postMessage).toHaveBeenCalledWith(
       {
         type: 'od:comment-active-target',
+        commentId: null,
         elementId: 'hero',
         selector: '[data-od-id="hero"]',
       },

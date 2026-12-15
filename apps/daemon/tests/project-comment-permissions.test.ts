@@ -199,7 +199,7 @@ function asMember(memberId: string): { authorization: string } {
 describe('preview comment permission gating', () => {
   it('keeps anchor evidence in each comment without rewriting the artifact on save or delete', async () => {
     const api = await startServer();
-    const original = '<!doctype html><h1 id="hero">Hero</h1>';
+    const original = '<!doctype html><table data-comment-table-key="records"><tr><td>Room 6</td><td id="date">Sep 1</td></tr></table>';
     fs.mkdirSync(path.dirname(api.artifactPath), { recursive: true });
     fs.writeFileSync(api.artifactPath, original);
     const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
@@ -207,13 +207,15 @@ describe('preview comment permission gating', () => {
     const homePoint = { x: 10.5, y: 42, view: { hash: '', tabs: ['home'] } };
     const artifactAnchor = {
       sourceRevision: previewCommentSourceRevision(original),
-      target: { selector: '#hero', tag: 'h1', key: { attribute: 'id', value: 'hero' }, text: 'Hero' },
+      target: { selector: '#date', tag: 'td', key: { attribute: 'id', value: 'date' }, text: 'Sep 1' },
+      row: { cells: ['Room 6', 'Sep 1'], column: 1, tableKey: 'records', columnKey: 'date',
+        key: { property: 'data-comment-row-key', value: 'r6' }, page: 2 },
       view: { hash: '' },
     };
     const position = { ...api.commentTarget.position, anchorId, homePoint, artifactAnchor };
     const display = { view: artifactAnchor.view, steps: [{
       kind: 'view', action: 'click', view: artifactAnchor.view,
-      trigger: { selector: '#open', tag: 'button', text: 'Show hero' },
+      trigger: { selector: '#open', tag: 'button', text: 'Show records' },
     }] };
     const laterPosition = { ...position, artifactAnchor: { ...artifactAnchor, display } };
     const first = await api.json(route, { member: OWNER, method: 'POST', body: {
