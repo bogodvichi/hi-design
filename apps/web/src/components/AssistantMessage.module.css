@@ -16,21 +16,6 @@
   line-height: 1.35;
 }
 
-.feedbackNote .feedbackNoteLink {
-  display: inline;
-  height: auto;
-  padding: 0;
-  border: 0;
-  font: inherit;
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.feedbackNote .feedbackNoteLink:hover:not(:disabled) {
-  background: transparent;
-}
-
 .footerControls {
   display: inline-flex;
   align-items: center;

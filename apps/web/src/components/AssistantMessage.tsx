@@ -1832,7 +1832,7 @@ function AssistantFeedback({
             <Button
               ref={hikkeTriggerRef}
               variant="link-text"
-              className={styles.feedbackNoteLink}
+              underline
               aria-haspopup="dialog"
               aria-expanded={feedbackDialogOpen}
               onClick={() => setFeedbackDialogOpen(true)}

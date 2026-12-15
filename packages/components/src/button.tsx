@@ -11,6 +11,8 @@ export type ButtonSize = 'default' | 'icon';
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
+  /** Use for a link-text button embedded in a sentence. */
+  underline?: boolean;
 }
 
 const variantClassNames: Record<ButtonVariant, string | undefined> = {
@@ -28,7 +30,7 @@ const sizeClassNames: Record<ButtonSize, string | undefined> = {
 };
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { className, type = 'button', variant = 'default', size = 'default', ...props },
+  { className, type = 'button', variant = 'default', size = 'default', underline, ...props },
   ref,
 ) {
   return (
@@ -38,6 +40,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       className={joinClassNames(
         styles.button,
         variantClassNames[variant],
+        variant === 'link-text' && underline && styles.linkTextUnderlined,
         sizeClassNames[size],
         className,
       )}

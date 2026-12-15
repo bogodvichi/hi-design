@@ -413,8 +413,8 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
         {showPreview && previewItem && <header className={styles.previewHeader}>
           <div className={styles.previewHeading}><h2>{previewItem.name}</h2>{status(previewItem, true)}</div>
           {source && <div className={styles.metadata}>
-            <span className={styles.metadataEntry}><span className={styles.metadataLabel}>{t('workspaceOverview.owningTask')}</span><Button variant="link-text" className={styles.metadataLink} aria-disabled={source.taskId && !canOpenSource ? true : undefined} onClick={() => openSource()}>{source.conversation}</Button></span>
-            <span className={styles.metadataEntry}><span className={styles.metadataLabel}>{t('workspaceOverview.originalFileName')}</span><Button variant="link-text" className={styles.metadataLink} aria-disabled={source.taskId && !canOpenSource ? true : undefined} onClick={() => openSource(source.path)}>{source.name}</Button></span>
+            <span className={styles.metadataEntry}><span>{t('workspaceOverview.owningTask')}</span><Button variant="link-text" className={styles.metadataLink} aria-disabled={source.taskId && !canOpenSource ? true : undefined} onClick={() => openSource()}>{source.conversation}</Button></span>
+            <span className={styles.metadataEntry}><span>{t('workspaceOverview.originalFileName')}</span><Button variant="link-text" className={styles.metadataLink} aria-disabled={source.taskId && !canOpenSource ? true : undefined} onClick={() => openSource(source.path)}>{source.name}</Button></span>
           </div>}
           <div className={styles.previewActions}>
             <div ref={setLocalCommentActions} />

@@ -102,14 +102,21 @@
 }
 
 .linkText {
+  font: inherit;
   height: auto;
   padding: 0;
   border: 0;
   background: transparent;
-  color: inherit;
+  color: #1A74FF;
+  text-decoration: none;
 }
 
 .linkText:hover:not(:disabled) {
   background: transparent;
+}
+
+.linkTextUnderlined {
+  display: inline;
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
