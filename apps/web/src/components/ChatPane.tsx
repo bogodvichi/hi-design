@@ -1,4 +1,5 @@
 import { Modal } from './Modal';
+import type { FocusDevelopmentResult } from './DevelopmentResults';
 import { Button } from '@open-design/components';
 import { compactConversation } from '../state/projects';
 import {
@@ -612,6 +613,7 @@ interface Props {
   onRequestPluginDetails?: (pluginId: string) => void;
   onRequestOpenPreview?: (url: string) => void;
   onRequestOpenCompiledFile?: (name: string) => Promise<void> | void;
+  onFocusDevelopmentResult?: FocusDevelopmentResult;
   onRequestDesignSystemDetails?: (system: DesignSystemSummary) => void;
   onRequestPluginFolderAgentAction?: (
     relativePath: string,
@@ -958,6 +960,7 @@ export function ChatPane({
   onRequestOpenFile,
   onRequestOpenPreview,
   onRequestOpenCompiledFile,
+  onFocusDevelopmentResult,
   onRequestPluginDetails,
   onRequestDesignSystemDetails,
   onRequestPluginFolderAgentAction,
@@ -2752,6 +2755,7 @@ export function ChatPane({
                 onRequestOpenFile={onRequestOpenFile}
                 onRequestOpenPreview={onRequestOpenPreview}
                 onRequestOpenCompiledFile={onRequestOpenCompiledFile}
+                onFocusDevelopmentResult={onFocusDevelopmentResult}
                 onRequestPluginDetails={onRequestPluginDetails}
                 onRequestDesignSystemDetails={onRequestDesignSystemDetails}
                 onRequestPluginFolderAgentAction={onRequestPluginFolderAgentAction}
@@ -3444,6 +3448,7 @@ function ChatRows({
   onRequestOpenFile,
   onRequestOpenPreview,
   onRequestOpenCompiledFile,
+  onFocusDevelopmentResult,
   onRequestPluginDetails,
   onRequestDesignSystemDetails,
   onRequestPluginFolderAgentAction,
@@ -3485,6 +3490,7 @@ function ChatRows({
   onRequestOpenFile?: (name: string) => void;
   onRequestOpenPreview?: (url: string) => void;
   onRequestOpenCompiledFile?: (name: string) => Promise<void> | void;
+  onFocusDevelopmentResult?: FocusDevelopmentResult;
   onRequestPluginDetails?: (pluginId: string) => void;
   onRequestDesignSystemDetails?: (system: DesignSystemSummary) => void;
   onRequestPluginFolderAgentAction?: (relativePath: string, action: PluginFolderAgentAction) => void;
@@ -3637,6 +3643,7 @@ function ChatRows({
         onRequestOpenFile={onRequestOpenFile}
         onRequestOpenPreview={onRequestOpenPreview}
         onRequestOpenCompiledFile={onRequestOpenCompiledFile}
+        onFocusDevelopmentResult={onFocusDevelopmentResult}
         onRequestPluginFolderAgentAction={onRequestPluginFolderAgentAction}
         activePluginActionPaths={activePluginActionPaths}
         hiddenPluginActionPaths={hiddenPluginActionPaths}

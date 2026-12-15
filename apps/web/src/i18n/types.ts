@@ -31,7 +31,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.previewResult': string;
   'developerTools.localPreview': string;
   'developerTools.external': string;
-  'developerTools.checking': string;
+  'developerTools.previewUnavailable': string;
+  'developerTools.previewAddressChanged': string;
   'developerTools.resultUnavailable': string;
   'developerTools.start': string;
   'developerTools.open': string;

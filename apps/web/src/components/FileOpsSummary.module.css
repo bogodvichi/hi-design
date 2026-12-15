@@ -31,6 +31,27 @@
   background: transparent;
 }
 
+.row :global(.file-ops-row-main)[aria-busy='true'] {
+  cursor: progress;
+}
+
+.openSpinner {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-inline-start: 6px;
+  color: var(--text-muted);
+  animation: showOpenSpinner 0s 300ms both;
+}
+
+@keyframes showOpenSpinner {
+  from { visibility: hidden; }
+  to { visibility: visible; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openSpinner :global(.icon-spin) { animation: none; }
+}
+
 .row:has(> :global(.file-ops-row-main):disabled):not(:has(> .download)):hover {
   background: transparent;
 }

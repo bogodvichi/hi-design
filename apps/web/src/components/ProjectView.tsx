@@ -249,6 +249,8 @@ import { persistCommentAnchors } from '../collab/comment-anchor-client';
 import type { AnchorWriteBack } from '../comments';
 import { ChatPane } from './ChatPane';
 import type { ChatSendMeta, ChatSendOutcome } from './ChatComposer';
+import { normalizeBrowserAddress } from './DesignBrowserPanel';
+import type { FocusDevelopmentResult } from './DevelopmentResults';
 import {
   CritiqueTheaterMount,
   useCritiqueTheaterEnabled,
@@ -269,6 +271,7 @@ import {
   FileWorkspace,
   type BrowserOpenRequest,
   type FileRefreshResult,
+  type WorkspaceOpenRequest,
 } from './FileWorkspace';
 import {
   type PluginFolderAgentAction,
@@ -3003,7 +3006,7 @@ export function ProjectView({
   // tool card, an attachment chip, or a produced-file chip in chat. We
   // include a nonce so re-clicking the same name after the user closed the
   // tab still focuses it.
-  const [openRequest, setOpenRequest] = useState<{ name: string; nonce: number } | null>(null);
+  const [openRequest, setOpenRequest] = useState<WorkspaceOpenRequest | null>(null);
   const [browserOpenRequest, setBrowserOpenRequest] = useState<BrowserOpenRequest | null>(null);
   // When a queued chat send starts processing, ask the workspace to flip the
   // deck preview to the slide its marked element lives on, so the user watches
@@ -4294,6 +4297,17 @@ export function ProjectView({
     await refreshProjectFiles({ fresh: true, reconcilePreview: true });
     requestOpenFile(name);
   }, [refreshProjectFiles, requestOpenFile]);
+  const focusDevelopmentResult = useCallback<FocusDevelopmentResult>((kind, target, conversationId) => {
+    if (workspaceRestoring || activeConversationIdRef.current !== conversationId) return false;
+    const name = kind === 'build' ? target : DEVELOPMENT_PREVIEW_TAB_ID;
+    const isOpen = kind === 'build'
+      ? openTabsState.tabs.includes(name)
+      : openTabsState.browserTabs?.some(tab => tab.id === name && tab.url === normalizeBrowserAddress(target));
+    if (!isOpen) return false;
+    expandDesignFiles();
+    setOpenRequest({ name, nonce: Date.now(), focusOnly: true });
+    return true;
+  }, [expandDesignFiles, openTabsState.browserTabs, openTabsState.tabs, workspaceRestoring]);
 
   useEffect(() => {
     const designSystemId = brandReady?.designSystemId;
@@ -11428,6 +11442,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               onRequestOpenFile={requestOpenFile}
               onRequestOpenPreview={requestOpenDevelopmentPreview}
               onRequestOpenCompiledFile={requestOpenCompiledFile}
+              onFocusDevelopmentResult={focusDevelopmentResult}
               onRequestPluginDetails={handleOpenContextPluginDetails}
               onRequestPluginFolderAgentAction={handlePluginFolderAgentAction}
               activePluginActionPaths={activePluginActionPaths}

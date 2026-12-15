@@ -149,6 +149,7 @@ export function FileSummaryRow({
   statusText,
   openFile,
   openDisabled,
+  openPending,
   downloadUrl,
 }: {
   name: string;
@@ -160,6 +161,7 @@ export function FileSummaryRow({
   statusText?: string | undefined;
   openFile?: (() => void) | undefined;
   openDisabled?: boolean;
+  openPending?: boolean;
   downloadUrl?: string | undefined;
 }) {
   const t = useT();
@@ -189,6 +191,7 @@ export function FileSummaryRow({
       )}
       {statusText ? <span id={statusId} className={styles.status}>{statusText}</span> : null}
       {size !== undefined ? <span className={styles.size}>{humanBytes(size)}</span> : null}
+      {openPending ? <span className={styles.openSpinner}><Icon name="spinner" /></span> : null}
     </>
   );
   const Row = heading ? 'div' : 'li';
@@ -205,6 +208,7 @@ export function FileSummaryRow({
           className={`${mainClassName} file-ops-row-main--action`}
           onClick={openFile}
           disabled={openDisabled}
+          aria-busy={openPending || undefined}
           aria-label={name}
           aria-describedby={description || undefined}
           title={t('tool.openInTab', { name })}

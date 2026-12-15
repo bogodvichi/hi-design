@@ -96,7 +96,7 @@ import { agentDisplayName, exactAgentDisplayName } from "../utils/agentLabels";
 import { isApiProtocolAgentId } from "../utils/apiProtocol";
 import styles from "./AssistantMessage.module.css";
 import { filterImplicitProducedFiles } from "../produced-files";
-import { DevelopmentResults } from './DevelopmentResults';
+import { DevelopmentResults, type FocusDevelopmentResult } from './DevelopmentResults';
 import type {
   AgentEvent,
   ChatAttachment,
@@ -327,6 +327,7 @@ interface Props {
   onRequestOpenFile?: (name: string) => void;
   onRequestOpenCompiledFile?: (name: string) => Promise<void> | void;
   onRequestOpenPreview?: (url: string) => void;
+  onFocusDevelopmentResult?: FocusDevelopmentResult;
   onRequestPluginFolderAgentAction?: (
     relativePath: string,
     action: PluginFolderAgentAction,
@@ -383,6 +384,7 @@ const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
   'onRequestOpenFile',
   'onRequestOpenCompiledFile',
   'onRequestOpenPreview',
+  'onFocusDevelopmentResult',
   'onRequestPluginFolderAgentAction',
   'activePluginActionPaths',
   'hiddenPluginActionPaths',
@@ -442,6 +444,7 @@ function AssistantMessageImpl({
   onRequestOpenFile,
   onRequestOpenCompiledFile,
   onRequestOpenPreview,
+  onFocusDevelopmentResult,
   onRequestPluginFolderAgentAction,
   activePluginActionPaths = new Set(),
   hiddenPluginActionPaths = new Set(),
@@ -888,6 +891,7 @@ function AssistantMessageImpl({
             renderFileSummary={renderFileSummary}
             onOpenFile={onRequestOpenCompiledFile ?? onRequestOpenFile}
             onOpenPreview={onRequestOpenPreview}
+            onFocusExistingResult={onFocusDevelopmentResult}
           />
         ) : renderFileSummary()}
         {!streaming && projectId && pluginActionFolders.length > 0 ? (

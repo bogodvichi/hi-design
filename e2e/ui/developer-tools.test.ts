@@ -4,6 +4,7 @@ import { T } from '@/timeouts';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { developerToolsApiPath } from '@open-design/contracts';
+import type { Route } from '@playwright/test';
 
 test('[P1] conversation directory bar exposes compiled artifact status and opens its registered HTML', async ({ page }, testInfo) => {
   await applyStandardMocks(page);
@@ -114,9 +115,43 @@ test('[P1] conversation directory bar exposes compiled artifact status and opens
     await expect(compiledRecord.getByRole('status')).toHaveText('Compiled');
     await expect(compiledRecord).toContainText('preview-dist/index.html');
     await page.keyboard.press('Escape');
-    await openCompiled.click();
     const frame = page.frameLocator('[data-testid="artifact-preview-frame"]:visible, [data-testid="artifact-preview-frame-srcdoc"]:visible, [data-testid="artifact-preview-frame-url-load"]:visible');
+    const compiledTab = page.getByRole('tab', { name: 'preview-dist/index.html', exact: true });
+    if (await compiledTab.isVisible()) await compiledTab.getByRole('button', { name: 'Close tab' }).click();
+    await expect(compiledTab).toHaveCount(0);
+    const runStatusUrl = (url: URL) => url.pathname === api && url.searchParams.has('runId');
+    const holdStatus = async (check: () => Promise<void>) => {
+      let releaseStatus!: () => void;
+      const pendingStatus = new Promise<void>(resolve => { releaseStatus = resolve; });
+      const hold = async (route: Route) => {
+        await pendingStatus;
+        await route.continue();
+      };
+      await page.route(runStatusUrl, hold);
+      try { await check(); }
+      finally {
+        releaseStatus();
+        if (!page.isClosed()) await page.unroute(runStatusUrl, hold);
+      }
+    };
+    await holdStatus(async () => {
+      await openCompiled.click();
+      await expect(openCompiled).toHaveAttribute('aria-busy', 'true');
+      await expect(openCompiled).toHaveCSS('cursor', 'progress');
+      await expect(openCompiled.locator('.icon-spin')).toBeVisible();
+      await expect(compiledRow.getByText('Checking', { exact: true })).toHaveCount(0);
+      await result.screenshot({ path: testInfo.outputPath('development-result-opening.png') });
+    });
     await expect(frame.getByRole('heading', { name: 'Compiled preview' })).toBeVisible();
+    await frame.getByRole('button', { name: '0' }).click();
+    await expect(frame.getByRole('button', { name: '1' })).toBeVisible();
+    await editedRow.getByRole('button', { name: 'index.html', exact: true }).click();
+    await expect(frame.getByRole('heading', { name: 'Source project' })).toBeVisible();
+    await holdStatus(async () => {
+      await openCompiled.click();
+      await expect(frame.getByRole('button', { name: '1' })).toBeVisible();
+      await expect(openCompiled).not.toHaveAttribute('aria-busy', 'true');
+    });
     await trigger.click();
     await page.screenshot({ path: testInfo.outputPath('developer-tools-ready.png') });
     const disconnected = page.waitForResponse(response => new URL(response.url()).pathname === api && response.request().method() === 'POST');

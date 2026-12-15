@@ -6,7 +6,11 @@ import { requestDeveloperTools } from '../providers/developer-tools';
 import { useDeveloperToolsStatus } from '../providers/developer-tools-status';
 import { projectFileUrl } from '../providers/registry';
 import { FileSummaryHeader, FileSummaryRow } from './FileOpsSummary';
+import { notifyToast } from './toast-context';
 import styles from './DevelopmentResults.module.css';
+
+type ResultKind = 'preview' | 'build';
+export type FocusDevelopmentResult = (kind: ResultKind, target: string, conversationId: string) => boolean;
 
 function canOpenBuild(status: DeveloperToolsStatus | null, outputFile: string | undefined) {
   if (!outputFile || status?.build?.outputFile !== outputFile) return false;
@@ -15,11 +19,13 @@ function canOpenBuild(status: DeveloperToolsStatus | null, outputFile: string | 
 
 export function DevelopmentResults({
   message, taskId, conversationId, streaming, active, projectFiles, renderFileSummary, onOpenFile, onOpenPreview,
+  onFocusExistingResult,
 }: {
   message: ChatMessage; taskId: string; conversationId: string; streaming: boolean; active?: boolean | undefined;
   projectFiles?: readonly ProjectFile[];
   renderFileSummary?: (compiledOutput: string | undefined) => ReactNode;
   onOpenFile?: (file: string) => Promise<void> | void; onOpenPreview?: (url: string) => void;
+  onFocusExistingResult?: FocusDevelopmentResult;
 }) {
   const t = useT();
   const { workspaceContext } = useProjectCollabContext();
@@ -37,16 +43,19 @@ export function DevelopmentResults({
   const conversationPreview = preview && conversationStatus?.preview;
   const outputMtime = projectFile ? projectFile.mtime : undefined;
   const [error, setError] = useState<string | null>(null);
-  const [opening, setOpening] = useState<'preview' | 'build' | null>(null);
+  const [opening, setOpening] = useState<ResultKind | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
-  const openingRequest = useRef<AbortController | null>(null);
+  const openingRequest = useRef<{ controller: AbortController; kind: ResultKind } | null>(null);
   const openCheckId = useRef(0);
   // Reset the last confirmed status and cancel opens only when the result scope changes.
   useEffect(() => {
     const controller = new AbortController();
     lifecycle.current = controller;
     setStatus(null); setError(null); setOpening(null);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (openingRequest.current?.controller === controller) openingRequest.current = null;
+    };
   }, [taskId, conversationId, message.runId, workspaceContext]);
 
   useEffect(() => {
@@ -58,7 +67,7 @@ export function DevelopmentResults({
       refreshing = true;
       clearTimeout(timer);
       const checkId = openCheckId.current;
-      const canApply = () => !controller.signal.aborted && checkId === openCheckId.current;
+      const canApply = () => !controller.signal.aborted && checkId === openCheckId.current && !openingRequest.current;
       let preparing = false;
       try {
         const result = await requestDeveloperTools(taskId, conversationId, workspaceContext, undefined, controller.signal, message.runId);
@@ -87,28 +96,51 @@ export function DevelopmentResults({
     ? t(`developerTools.buildOutput.${fileStatus}`)
     : recordedStatus && recordedStatus !== 'ready' && !fileStatus
       ? t(`developerTools.build.${recordedStatus}`)
-      : !status && !error ? t('developerTools.checking') : undefined;
+      : undefined;
   // A pending or failed check can be retried by clicking Open.
   const canCheckPreview = status
     ? status.preview.state === 'running' && Boolean(status.preview.url)
     : Boolean(previewUrl);
   const buildAvailable = canOpenBuild(status, outputFile);
-  const open = async (kind: 'preview' | 'build') => {
+  const canCheckBuild = buildAvailable || (!status && (recordedStatus === 'ready' || recordedStatus === 'stale'));
+  const open = async (kind: ResultKind, target: string) => {
     const controller = lifecycle.current;
-    if (!controller || controller.signal.aborted || openingRequest.current === controller) return;
-    openingRequest.current = controller;
+    if (!controller || controller.signal.aborted || openingRequest.current?.kind === kind) return;
+    const attempt = { controller, kind };
+    openingRequest.current = attempt;
     openCheckId.current += 1;
-    setOpening(kind);
+    const isCurrent = () => !controller.signal.aborted && openingRequest.current === attempt;
+    let focused = false;
     try {
+      focused = onFocusExistingResult?.(kind, target, conversationId) ?? false;
+      setOpening(focused ? null : kind);
       const { status: current } = await requestDeveloperTools(taskId, conversationId, workspaceContext, undefined, controller.signal, message.runId);
-      if (controller.signal.aborted) return;
+      if (!isCurrent()) return;
       setStatus(current); setError(null);
-      if (kind === 'build' && outputFile && canOpenBuild(current, outputFile)) await onOpenFile?.(outputFile);
-      if (kind === 'preview' && current.preview.state === 'running' && current.preview.url) onOpenPreview?.(current.preview.url);
-    } catch (error) { if (!controller.signal.aborted) setError(String(error)); }
-    finally {
-      if (openingRequest.current === controller) openingRequest.current = null;
-      if (!controller.signal.aborted) setOpening(null);
+      if (kind === 'build') {
+        if (canOpenBuild(current, target)) {
+          if (!focused) await onOpenFile?.(target);
+        } else if (focused) {
+          const message = t(current.buildOutput === 'missing' ? 'developerTools.buildOutput.missing' : 'developerTools.resultUnavailable');
+          notifyToast({ message, tone: 'error' });
+        }
+      } else if (current.preview.state === 'running' && current.preview.url) {
+        if (!focused) onOpenPreview?.(current.preview.url);
+        else if (current.preview.url !== target) notifyToast({ message: t('developerTools.previewAddressChanged'), tone: 'error' });
+      } else if (focused) {
+        notifyToast({ message: t('developerTools.previewUnavailable'), tone: 'error' });
+      }
+    } catch (error) {
+      if (isCurrent()) {
+        setError(String(error));
+        if (focused) notifyToast({ message: t('developerTools.resultUnavailable'), tone: 'error' });
+      }
+    } finally {
+      if (isCurrent()) {
+        openingRequest.current = null;
+        openCheckId.current += 1;
+        setOpening(null);
+      }
     }
   };
   const single = Boolean(previewUrl) !== Boolean(outputFile);
@@ -121,9 +153,10 @@ export function DevelopmentResults({
           name={previewUrl}
           icon="globe"
           heading={singleTitle}
-          statusText={opening === 'preview' ? t('developerTools.checking') : undefined}
-          openFile={() => void open('preview')}
-          openDisabled={opening === 'build' || !canCheckPreview || !onOpenPreview}
+          statusText={canCheckPreview ? undefined : t('developerTools.previewUnavailable')}
+          openFile={() => void open('preview', previewUrl)}
+          openPending={opening === 'preview'}
+          openDisabled={!canCheckPreview || !onOpenPreview}
         />
       ) : null}
       {outputFile ? (
@@ -133,8 +166,9 @@ export function DevelopmentResults({
           heading={singleTitle}
           size={buildAvailable && projectFile ? projectFile.size : undefined}
           statusText={buildStatus}
-          openFile={() => void open('build')}
-          openDisabled={opening !== null || !buildAvailable || !onOpenFile}
+          openFile={() => void open('build', outputFile)}
+          openPending={opening === 'build'}
+          openDisabled={!canCheckBuild || !onOpenFile}
           downloadUrl={buildAvailable && (fileStatus || projectFile)
             ? projectFileUrl(taskId, outputFile, workspaceContext) : undefined}
         />

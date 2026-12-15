@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ChatMessage, DeveloperToolsResponse, DeveloperToolsStatus } from '@open-design/contracts';
 import { DevelopmentResults } from '../../src/components/DevelopmentResults';
+import { OPERATION_TOAST_EVENT } from '../../src/components/toast-context';
 import { requestDeveloperTools } from '../../src/providers/developer-tools';
 import { adoptDeveloperToolsStatus } from '../../src/providers/developer-tools-status';
 
@@ -110,26 +111,67 @@ it('lets the user retry opening a preview after a background status check fails'
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-it('keeps the preview button enabled while opening and coalesces repeated clicks', async () => {
-  const onOpenPreview = vi.fn();
-  const previewOnly = { ...message, developmentResults: message.developmentResults?.filter(result => result.kind === 'preview') ?? [] };
-  render(<DevelopmentResults message={previewOnly} taskId="task" conversationId="conversation" streaming={false}
-    onOpenPreview={onOpenPreview} />);
+it.each([
+  ['http://127.0.0.1:5173/', 'review.html'],
+  ['review.html', 'http://127.0.0.1:5173/'],
+])('shows progress only on the requested result %s and coalesces repeated clicks', async (target, other) => {
+  const onOpen = vi.fn();
+  render(<DevelopmentResults message={message} taskId="task" conversationId="conversation" streaming={false}
+    onOpenPreview={onOpen} onOpenFile={onOpen} />);
   await settle();
 
   let resolveOpen!: (result: DeveloperToolsResponse) => void;
   vi.mocked(requestDeveloperTools).mockReturnValueOnce(new Promise(resolve => { resolveOpen = resolve; }));
-  const button = screen.getByRole('button', { name: 'http://127.0.0.1:5173/' });
+  const button = screen.getByRole('button', { name: target });
   fireEvent.click(button);
   expect(button).toBeEnabled();
-  expect(button).toHaveAccessibleDescription('Checking');
+  expect(button).toHaveAttribute('aria-busy', 'true');
+  expect(screen.getByRole('button', { name: other })).toBeEnabled();
+  expect(screen.getByRole('button', { name: other })).not.toHaveAttribute('aria-busy');
+  expect(screen.queryByText('Checking')).toBeNull();
   fireEvent.click(button);
   expect(requestDeveloperTools).toHaveBeenCalledTimes(2);
-  expect(onOpenPreview).not.toHaveBeenCalled();
+  expect(onOpen).not.toHaveBeenCalled();
 
   await act(async () => { resolveOpen({ status }); });
-  expect(onOpenPreview).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:5173/');
-  expect(button).toHaveAccessibleDescription('Local preview');
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(target);
+  expect(button).not.toHaveAttribute('aria-busy');
+});
+
+it.each([
+  ['preview', 'http://127.0.0.1:5173/', 'Local preview unavailable'],
+  ['build', 'review.html', 'File removed'],
+] as const)('focuses an existing result (%s) before checking it and reports a later failure', async (kind, target, warning) => {
+  const onFocusExistingResult = vi.fn(() => true);
+  const onOpen = vi.fn();
+  render(<DevelopmentResults message={message} taskId="task" conversationId="conversation" streaming={false}
+    onFocusExistingResult={onFocusExistingResult} onOpenPreview={onOpen} onOpenFile={onOpen} />);
+  await settle();
+
+  let resolveOpen!: (result: DeveloperToolsResponse) => void;
+  vi.mocked(requestDeveloperTools).mockReturnValueOnce(new Promise(resolve => { resolveOpen = resolve; }));
+  const button = screen.getByRole('button', { name: target });
+  const onToast = vi.fn();
+  window.addEventListener(OPERATION_TOAST_EVENT, onToast, { once: true });
+  try {
+    fireEvent.click(button);
+    expect(onFocusExistingResult).toHaveBeenCalledExactlyOnceWith(kind, target, 'conversation');
+    expect(button).not.toHaveAttribute('aria-busy');
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+
+    const unavailable: DeveloperToolsStatus = kind === 'preview'
+      ? { ...status, preview: { ...status.preview, state: 'stopped', url: null } }
+      : { ...status, buildOutput: 'missing' };
+    await act(async () => { resolveOpen({ status: unavailable }); });
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onToast).toHaveBeenCalledWith(expect.objectContaining({
+      detail: expect.objectContaining({ message: warning }),
+    }));
+    expect(button).toBeDisabled();
+  } finally {
+    window.removeEventListener(OPERATION_TOAST_EVENT, onToast);
+  }
 });
 
 it.each(['stopped', 'running'] as const)('opens the restarted preview from a historical card previously marked %s', async previousState => {
