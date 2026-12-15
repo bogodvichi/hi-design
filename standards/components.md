@@ -55,10 +55,16 @@ import { Button, ConfigurationCard } from '@open-design/components';
 
 ## 文字按钮
 
-两种文字按钮都继承所在文本区域的字号和字重。可用状态使用 `#1A74FF`，键盘聚焦使用公共描边。
+本节适用于 `@open-design/components` 的 `Button variant="link-text"`。两种文字按钮在可用状态下均使用 `#1A74FF`，字号和字重继承所在文本区域。
 
-- `<Button variant="link-text">` 用于独立操作或可点击的字段值，例如成果预览中的任务名、原始文件名和 Toast 中的操作。默认和悬停时都无下划线。
-- `<Button variant="link-text" underline>` 用于句子中的可点击文字，例如会话反馈说明里的「海客」。下划线始终可见。
+| 类型 | 写法 | 适用场景 | 默认 | 鼠标悬停 |
+| --- | --- | --- | --- | --- |
+| 文本 | `<Button variant="link-text">` | 独立操作或可点击的字段值。示例包括成果预览的任务名、原始文件名，以及 Toast 的「查看」「更多／收起」「打开文件」。 | 无下划线 | 无下划线 |
+| 带下划线文本 | `<Button variant="link-text" underline>` | 嵌在正文或说明句子里的可点击文字。例如会话反馈说明中的「海客」。 | 无下划线 | 显示下划线，鼠标移开后消失 |
+
+使用 `Tab` 把焦点移到文字按钮时，两种样式都显示同一套中性描边。焦点移开后，描边消失。键盘焦点本身不会触发下划线。
+
+实现见 [Button](../packages/components/src/button.tsx) 和 [文字按钮 CSS](../packages/components/src/button.module.css)。
 
 ## 删除操作入口
 
