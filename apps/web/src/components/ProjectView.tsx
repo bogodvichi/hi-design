@@ -4290,6 +4290,10 @@ export function ProjectView({
     expandDesignFiles();
     setOpenRequest({ name, nonce: Date.now() });
   }, [expandDesignFiles]);
+  const requestOpenCompiledFile = useCallback(async (name: string) => {
+    await refreshProjectFiles({ fresh: true, reconcilePreview: true });
+    requestOpenFile(name);
+  }, [refreshProjectFiles, requestOpenFile]);
 
   useEffect(() => {
     const designSystemId = brandReady?.designSystemId;
@@ -11423,6 +11427,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               onSendQueuedNow={sendQueuedChatSendNow}
               onRequestOpenFile={requestOpenFile}
               onRequestOpenPreview={requestOpenDevelopmentPreview}
+              onRequestOpenCompiledFile={requestOpenCompiledFile}
               onRequestPluginDetails={handleOpenContextPluginDetails}
               onRequestPluginFolderAgentAction={handlePluginFolderAgentAction}
               activePluginActionPaths={activePluginActionPaths}
@@ -11589,10 +11594,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                     streaming={currentConversationControlStreaming}
                     onPrompt={handleDevelopmentPrompt}
                     onOpenPreview={requestOpenDevelopmentPreview}
-                    onOpenBuild={async file => {
-                      await refreshProjectFiles({ fresh: true });
-                      requestOpenFile(file);
-                    }}
+                    onOpenBuild={requestOpenCompiledFile}
                     onError={message => setProjectActionsToast({
                       message,
                       details: null,

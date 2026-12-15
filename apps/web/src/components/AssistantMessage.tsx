@@ -325,6 +325,7 @@ interface Props {
   // `resolveChatFileLink`.
   projectResolvedDir?: string | null;
   onRequestOpenFile?: (name: string) => void;
+  onRequestOpenCompiledFile?: (name: string) => Promise<void> | void;
   onRequestOpenPreview?: (url: string) => void;
   onRequestPluginFolderAgentAction?: (
     relativePath: string,
@@ -380,6 +381,7 @@ const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
   'projectFileNames',
   'projectResolvedDir',
   'onRequestOpenFile',
+  'onRequestOpenCompiledFile',
   'onRequestOpenPreview',
   'onRequestPluginFolderAgentAction',
   'activePluginActionPaths',
@@ -438,6 +440,7 @@ function AssistantMessageImpl({
   projectFileNames,
   projectResolvedDir,
   onRequestOpenFile,
+  onRequestOpenCompiledFile,
   onRequestOpenPreview,
   onRequestPluginFolderAgentAction,
   activePluginActionPaths = new Set(),
@@ -567,6 +570,25 @@ function AssistantMessageImpl({
     ),
     [displayedProduced, fileOps, message.endedAt, message.startedAt, produced, projectId, streaming],
   );
+  const renderFileSummary = (compiledOutput?: string) => {
+    const outputPath = compiledOutput && normalizeTouchedPath(compiledOutput);
+    const root = projectResolvedDir && normalizeTouchedPath(projectResolvedDir).replace(/\/+$/, "");
+    const entries = outputPath ? turnFiles.filter(({ file, operation }) => {
+      const path = normalizeTouchedPath(file?.path || file?.name || operation?.fullPath || "");
+      const relativePath = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+      return relativePath !== outputPath;
+    }) : turnFiles;
+    return entries.length > 0 ? (
+      <FileOpsSummary
+        entries={entries}
+        preTurnFileNames={message.preTurnFileNames}
+        traceObjectFiles={message.traceObjectFiles}
+        projectId={projectId}
+        projectFileNames={projectFileNames}
+        onRequestOpenFile={onRequestOpenFile}
+      />
+    ) : null;
+  };
   const pluginActionFolders = useMemo(
     () =>
       !streaming && isLast && projectId
@@ -854,20 +876,20 @@ function AssistantMessageImpl({
           }
           return null;
         })}
-        {turnFiles.length > 0 ? (
-          <FileOpsSummary
-            entries={turnFiles}
-            preTurnFileNames={message.preTurnFileNames}
-            traceObjectFiles={message.traceObjectFiles}
-            projectId={projectId}
-            projectFileNames={projectFileNames}
-            onRequestOpenFile={onRequestOpenFile}
-          />
-        ) : null}
         {projectId && conversationId && message.runId && message.developmentResults?.length ? (
-          <DevelopmentResults message={message} taskId={projectId} conversationId={conversationId} streaming={streaming} active={isLast}
-            onOpenFile={onRequestOpenFile} onOpenPreview={onRequestOpenPreview} />
-        ) : null}
+          <DevelopmentResults
+            key={message.runId}
+            message={message}
+            taskId={projectId}
+            conversationId={conversationId}
+            streaming={streaming}
+            active={isLast}
+            projectFiles={projectFiles}
+            renderFileSummary={renderFileSummary}
+            onOpenFile={onRequestOpenCompiledFile ?? onRequestOpenFile}
+            onOpenPreview={onRequestOpenPreview}
+          />
+        ) : renderFileSummary()}
         {!streaming && projectId && pluginActionFolders.length > 0 ? (
           <PluginActionPanel
             folders={pluginActionFolders}

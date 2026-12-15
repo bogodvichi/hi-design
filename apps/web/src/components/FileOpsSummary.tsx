@@ -1,5 +1,4 @@
-import { useId, useMemo, useState } from 'react';
-import { Button } from '@open-design/components';
+import { type ReactNode, useId, useMemo, useState } from 'react';
 import { isOpenDesignHostAvailable } from '@open-design/host';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { useT } from '../i18n';
@@ -48,49 +47,53 @@ export function FileOpsSummary({
   const single = entries.length === 1;
   const hiddenFileCount = entries.length - VISIBLE_FILE_COUNT;
   const visibleEntries = expanded ? orderedEntries : orderedEntries.slice(0, VISIBLE_FILE_COUNT);
+  const rows = visibleEntries.map(({ entry, kind, isNew }) => {
+    const { file, operation } = entry;
+    const name = file?.name ?? operation?.path;
+    if (!name) return null;
+    const available = !operation || (projectFileNames?.has(name) ?? true);
+    const openFile = available && !operation?.ops.includes('delete') && onRequestOpenFile
+      ? () => onRequestOpenFile(name)
+      : undefined;
+    let heading: string | undefined;
+    if (single) {
+      heading = !file && operation && operation.status !== 'done'
+        ? t(`tool.${operation.status}`)
+        : t(isNew ? 'assistant.fileGenerated' : 'assistant.fileEdited');
+    }
+    return (
+      <FileSummaryRow
+        key={file?.path || file?.name || operation?.fullPath || name}
+        name={name}
+        path={file?.path || operation?.fullPath || name}
+        icon={kindIconName(kind)}
+        heading={heading}
+        edited={!single && operation?.ops.includes('edit')}
+        size={file?.size}
+        openFile={openFile}
+        downloadUrl={file && projectId ? projectFileUrl(projectId, name, workspaceContext) : undefined}
+      />
+    );
+  });
 
   return (
     <div
       className="file-ops"
       data-testid="file-ops-summary"
     >
-      {!single ? (
-        <div className="file-ops-head">
-          <span className="file-ops-icon" aria-hidden>
-            <Icon name="file-diff" size={20} strokeWidth={1.8} />
-          </span>
-          <span className={styles.heading}>
-            <span className="file-ops-label">{t('assistant.producedFiles')}</span>
-            <span className="file-ops-count">{entries.length}</span>
-          </span>
-        </div>
-      ) : null}
-      <ul
-        className={`file-ops-list${single ? ' file-ops-list--single' : ''}${expanded ? '' : ` ${styles.collapsed}`}`}
-        id={listId}
-        role="list"
-        aria-label={t('assistant.producedFiles')}
-      >
-        {visibleEntries.map(({ entry, kind }) => {
-          const { file, operation } = entry;
-          const name = file?.name ?? operation?.path;
-          if (!name) return null;
-          const available = !operation || (projectFileNames?.has(name) ?? true);
-          const openFile = available && !operation?.ops.includes('delete') && onRequestOpenFile
-            ? () => onRequestOpenFile(name)
-            : undefined;
-          return (
-            <FileRow
-              key={file?.path || file?.name || operation?.fullPath || name}
-              entry={entry}
-              name={name}
-              kind={kind}
-              openFile={openFile}
-              downloadUrl={file && projectId ? projectFileUrl(projectId, name, workspaceContext) : undefined}
-            />
-          );
-        })}
-      </ul>
+      {single ? rows : (
+        <>
+          <FileSummaryHeader title={t('assistant.producedFiles')} icon="file-diff" count={entries.length} />
+          <ul
+            className={`file-ops-list${expanded ? '' : ` ${styles.collapsed}`}`}
+            id={listId}
+            role="list"
+            aria-label={t('assistant.producedFiles')}
+          >
+            {rows}
+          </ul>
+        </>
+      )}
       {hiddenFileCount > 0 ? (
         <button
           type="button"
@@ -110,86 +113,123 @@ export function FileOpsSummary({
   );
 }
 
-function FileRow({
-  entry,
+export function FileSummaryHeader({ title, icon, count }: { title: string; icon: IconName; count?: number }) {
+  return (
+    <div className="file-ops-head">
+      <FileSummaryHeading title={title} icon={icon}>
+        {count !== undefined ? <span className="file-ops-count">{count}</span> : null}
+      </FileSummaryHeading>
+    </div>
+  );
+}
+
+function FileSummaryHeading({ title, icon, titleId, children }: {
+  title: string; icon: IconName; titleId?: string; children?: ReactNode;
+}) {
+  return (
+    <>
+      <span className="file-ops-icon" aria-hidden>
+        <Icon name={icon} size={20} strokeWidth={1.8} />
+      </span>
+      <span className={styles.heading}>
+        <span className="file-ops-label" id={titleId}>{title}</span>
+        {children}
+      </span>
+    </>
+  );
+}
+
+export function FileSummaryRow({
   name,
-  kind,
+  path = name,
+  icon,
+  heading,
+  edited,
+  size,
+  statusText,
   openFile,
+  openDisabled,
   downloadUrl,
 }: {
-  entry: TurnFile;
   name: string;
-  kind: ProjectFile['kind'];
+  path?: string;
+  icon: IconName;
+  heading?: string | undefined;
+  edited?: boolean | undefined;
+  size?: number | undefined;
+  statusText?: string | undefined;
   openFile?: (() => void) | undefined;
+  openDisabled?: boolean;
   downloadUrl?: string | undefined;
 }) {
   const t = useT();
-  const { file, operation } = entry;
   const editLabelId = useId();
-  const edited = operation?.ops.includes('edit');
+  const headingId = useId();
+  const statusId = useId();
+  const description = [edited && editLabelId, statusText ? statusId : heading && headingId].filter(Boolean).join(' ');
+  const filename = (
+    <span className={styles.fileName}>
+      <code className="file-ops-row-path" title={path}>{name}</code>
+      {edited ? (
+        <span id={editLabelId} className={styles.editLabel}>
+          <span className={styles.editLabelText}>{t('tool.edit')}</span>
+        </span>
+      ) : null}
+    </span>
+  );
   const content = (
     <>
-      <span className="file-ops-badge" aria-hidden>
-        <Icon name={kindIconName(kind)} size={14} />
-      </span>
-      <span className={styles.fileName}>
-        <code className="file-ops-row-path" title={file?.path || operation?.fullPath || name}>
-          {name}
-        </code>
-        {edited ? (
-          <span id={editLabelId} className={styles.editLabel}>
-            <span className={styles.editLabelText}>{t('tool.edit')}</span>
-          </span>
-        ) : null}
-      </span>
-      {file ? <span className={styles.size}>{humanBytes(file.size)}</span> : null}
+      {heading ? (
+        <FileSummaryHeading title={heading} icon={icon} titleId={headingId}>{filename}</FileSummaryHeading>
+      ) : (
+        <>
+          <span className="file-ops-badge" aria-hidden><Icon name={icon} size={14} /></span>
+          {filename}
+        </>
+      )}
+      {statusText ? <span id={statusId} className={styles.status}>{statusText}</span> : null}
+      {size !== undefined ? <span className={styles.size}>{humanBytes(size)}</span> : null}
     </>
   );
+  const Row = heading ? 'div' : 'li';
+  const mainClassName = heading ? 'file-ops-row-main file-ops-head' : 'file-ops-row-main';
 
   return (
-    <li
-      className={`file-ops-row ${styles.row}`}
+    <Row
+      className={`file-ops-row ${styles.row}${heading ? ` ${styles.single}` : ''}`}
       data-testid={`file-ops-row-${name}`}
     >
       {openFile ? (
         <button
           type="button"
-          className="file-ops-row-main file-ops-row-main--action"
+          className={`${mainClassName} file-ops-row-main--action`}
           onClick={openFile}
+          disabled={openDisabled}
           aria-label={name}
-          aria-describedby={edited ? editLabelId : undefined}
+          aria-describedby={description || undefined}
           title={t('tool.openInTab', { name })}
           data-testid={`file-ops-row-open-${name}`}
         >
           {content}
         </button>
       ) : (
-        <div className="file-ops-row-main">{content}</div>
+        <div className={mainClassName}>{content}</div>
       )}
-      {openFile || downloadUrl ? (
-        <div className={styles.actions}>
-          {openFile ? (
-            <Button className={styles.action} onClick={openFile} aria-label={`${t('assistant.openFile')}: ${name}`}>
-              {t('assistant.openFile')}
-            </Button>
-          ) : null}
-          {downloadUrl ? (
-            <a
-              className={styles.action}
-              href={downloadUrl}
-              download={name}
-              onClick={() => notifyToast({
-                key: 'assistant-produced-file-download',
-                message: t(isOpenDesignHostAvailable() ? 'assistant.openingSaveDialog' : 'assistant.startingDownload'),
-                tone: 'loading',
-              })}
-            >
-              {t('assistant.downloadFile')}
-            </a>
-          ) : null}
-        </div>
+      {downloadUrl ? (
+        <a
+          className={styles.download}
+          href={downloadUrl}
+          download={name}
+          onClick={() => notifyToast({
+            key: 'assistant-produced-file-download',
+            message: t(isOpenDesignHostAvailable() ? 'assistant.openingSaveDialog' : 'assistant.startingDownload'),
+            tone: 'loading',
+          })}
+        >
+          {t('assistant.downloadFile')}
+        </a>
       ) : null}
-    </li>
+    </Row>
   );
 }
 
@@ -205,7 +245,7 @@ function orderTurnFiles(
     const kind = file?.kind ?? inferProjectFileKind(operation?.path ?? '');
     const isNew = file && (before ? !before.has(file.name) : recordedNewFiles.has(file.name));
     const priority = (kind === 'html' ? 0 : 2) + (isNew ? 0 : 1);
-    return { entry, kind, priority };
+    return { entry, kind, isNew, priority };
   }).sort((a, b) => a.priority - b.priority);
 }
 

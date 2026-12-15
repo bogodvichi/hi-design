@@ -115,6 +115,8 @@ export interface DeveloperToolsStatus {
     representativePage?: RepresentativePageObservation & { runId: string };
   };
   build: CompiledArtifactBuild | null;
+  /** Availability of the recorded output path on run-scoped status reads. */
+  buildOutput?: 'ready' | 'updated' | 'stale' | 'missing';
   /** Whether a whitelisted compiled output exists on disk, regardless of the receipt status. */
   artifactPresent?: boolean;
 }

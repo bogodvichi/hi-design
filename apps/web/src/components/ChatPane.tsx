@@ -611,6 +611,7 @@ interface Props {
   onRequestOpenFile?: (name: string) => void;
   onRequestPluginDetails?: (pluginId: string) => void;
   onRequestOpenPreview?: (url: string) => void;
+  onRequestOpenCompiledFile?: (name: string) => Promise<void> | void;
   onRequestDesignSystemDetails?: (system: DesignSystemSummary) => void;
   onRequestPluginFolderAgentAction?: (
     relativePath: string,
@@ -956,6 +957,7 @@ export function ChatPane({
   onSendQueuedNow,
   onRequestOpenFile,
   onRequestOpenPreview,
+  onRequestOpenCompiledFile,
   onRequestPluginDetails,
   onRequestDesignSystemDetails,
   onRequestPluginFolderAgentAction,
@@ -2749,6 +2751,7 @@ export function ChatPane({
                 projectResolvedDir={projectResolvedDir}
                 onRequestOpenFile={onRequestOpenFile}
                 onRequestOpenPreview={onRequestOpenPreview}
+                onRequestOpenCompiledFile={onRequestOpenCompiledFile}
                 onRequestPluginDetails={onRequestPluginDetails}
                 onRequestDesignSystemDetails={onRequestDesignSystemDetails}
                 onRequestPluginFolderAgentAction={onRequestPluginFolderAgentAction}
@@ -3440,6 +3443,7 @@ function ChatRows({
   projectResolvedDir,
   onRequestOpenFile,
   onRequestOpenPreview,
+  onRequestOpenCompiledFile,
   onRequestPluginDetails,
   onRequestDesignSystemDetails,
   onRequestPluginFolderAgentAction,
@@ -3480,6 +3484,7 @@ function ChatRows({
   projectResolvedDir?: string | null;
   onRequestOpenFile?: (name: string) => void;
   onRequestOpenPreview?: (url: string) => void;
+  onRequestOpenCompiledFile?: (name: string) => Promise<void> | void;
   onRequestPluginDetails?: (pluginId: string) => void;
   onRequestDesignSystemDetails?: (system: DesignSystemSummary) => void;
   onRequestPluginFolderAgentAction?: (relativePath: string, action: PluginFolderAgentAction) => void;
@@ -3631,6 +3636,7 @@ function ChatRows({
         projectResolvedDir={projectResolvedDir}
         onRequestOpenFile={onRequestOpenFile}
         onRequestOpenPreview={onRequestOpenPreview}
+        onRequestOpenCompiledFile={onRequestOpenCompiledFile}
         onRequestPluginFolderAgentAction={onRequestPluginFolderAgentAction}
         activePluginActionPaths={activePluginActionPaths}
         hiddenPluginActionPaths={hiddenPluginActionPaths}

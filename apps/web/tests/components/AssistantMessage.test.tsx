@@ -9,11 +9,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMockOpenDesignHost } from '@open-design/host/testing';
+import type { DeveloperToolsStatus } from '@open-design/contracts';
 
 import { AssistantMessage } from '../../src/components/AssistantMessage';
 import { ToastProvider } from '../../src/components/ToastProvider';
 import { CollabProvider } from '../../src/collab/collab-context';
 import { I18nProvider } from '../../src/i18n';
+import * as developerTools from '../../src/providers/developer-tools';
 import * as registry from '../../src/providers/registry';
 import type { ChatMessage, ProjectFile } from '../../src/types';
 import { workspaceContextFixture } from '../helpers/workspace-context';
@@ -234,10 +236,10 @@ describe('AssistantMessage feedback gate', () => {
     );
 
     const row = screen.getByTestId('file-ops-row-poster.png');
-    const open = within(row).getByRole('button', { name: 'Open: poster.png' });
-    const download = within(row).getByRole('link', { name: 'Download' });
+    const open = within(row).getByRole('button', { name: 'poster.png' });
     expect(open.tagName).toBe('BUTTON');
-    expect(open.classList.contains(download.className)).toBe(true);
+    expect(within(row).getAllByRole('button')).toEqual([open]);
+    expect(within(row).getByRole('link', { name: 'Download' })).toHaveAttribute('download', 'poster.png');
     fireEvent.click(open);
     expect(onRequestOpenFile).toHaveBeenCalledWith('poster.png');
   });
@@ -1417,6 +1419,71 @@ describe('AssistantMessage question forms', () => {
 });
 
 describe('AssistantMessage recovered produced files', () => {
+  const compiledBuild: NonNullable<DeveloperToolsStatus['build']> = {
+    id: 'build', status: 'ready', outputFile: 'preview-dist/index.html', sourceFile: 'src/index.html',
+    sourceDigest: 'source', outputDigest: 'output', startedAt: 1, completedAt: 2, error: null,
+  };
+  const stoppedPreview: DeveloperToolsStatus['preview'] = {
+    state: 'stopped', url: null, pid: null, error: null, output: '', generation: 1, canRestart: false,
+  };
+
+  it('keeps the compiled output in the titled result card and preserves the download and other paths', async () => {
+    const registeredFile = producedFile(compiledBuild.outputFile);
+    const refreshedFile = producedFile('export/index.html');
+    const otherFile = producedFile('docs/index.html');
+    const files = [registeredFile, refreshedFile, otherFile];
+    vi.spyOn(developerTools, 'requestDeveloperTools').mockResolvedValue({
+      status: { preview: stoppedPreview, build: { ...compiledBuild, outputFile: refreshedFile.name } },
+    });
+
+    render(<AssistantMessage
+      message={baseMessage({ runId: 'run', producedFiles: files, developmentResults: [{ kind: 'build', build: compiledBuild }] })}
+      streaming={false}
+      projectId="proj-1"
+      conversationId="conv-1"
+      projectFiles={files}
+      onRequestOpenFile={vi.fn()}
+    />);
+
+    const results = screen.getByTestId('development-results');
+    await within(results).findByText(refreshedFile.name);
+    const resultsRow = within(results).getByTestId(`file-ops-row-${refreshedFile.name}`);
+    const heading = within(resultsRow).getByRole('button', { name: refreshedFile.name });
+    expect(heading).toHaveClass('file-ops-head');
+    expect(within(heading).getByText('Compiled')).toBeVisible();
+    expect(within(results).queryByRole('list')).toBeNull();
+    expect(resultsRow.querySelector('.file-ops-row-path')).toHaveTextContent(refreshedFile.name);
+    expect(within(resultsRow).getByRole('link', { name: 'Download' })).toHaveAttribute('href', '/api/projects/proj-1/raw/export/index.html');
+    const editedFiles = screen.getByTestId('file-ops-summary');
+    expect(within(editedFiles).queryByText(refreshedFile.name)).toBeNull();
+    expect(within(editedFiles).getByText(registeredFile.name)).toBeTruthy();
+    expect(within(editedFiles).getByText(otherFile.name)).toBeTruthy();
+  });
+
+  it('omits the edited-files card when the only file operation matches the compiled path', async () => {
+    vi.spyOn(developerTools, 'requestDeveloperTools').mockResolvedValue({
+      status: { preview: stoppedPreview, build: compiledBuild },
+    });
+
+    render(<AssistantMessage
+      message={baseMessage({
+        runId: 'run',
+        developmentResults: [{ kind: 'build', build: compiledBuild }],
+        events: [{ kind: 'tool_use', id: 'edit', name: 'Edit', input: { file_path: 'C:\\project\\preview-dist\\index.html' } }],
+      })}
+      streaming={false}
+      projectId="proj-1"
+      conversationId="conv-1"
+      projectResolvedDir="C:\project"
+      onRequestOpenFile={vi.fn()}
+    />);
+
+    const results = screen.getByTestId('development-results');
+    await waitFor(() => expect(within(results).getByRole('button', { name: compiledBuild.outputFile })).toBeEnabled());
+    expect(screen.queryByTestId('file-ops-summary')).toBeNull();
+    expect(within(results).queryByRole('link', { name: 'Download' })).toBeNull();
+  });
+
   it('excludes a read-only input uploaded immediately before the turn even if the reply mentions it', () => {
     const content = '输入文件 `source.jpg` 用于提取。已生成 [report.md](report.md)。';
     const input = { name: 'source.jpg', path: 'source.jpg', size: 100, mtime: 9_536, kind: 'image', mime: 'image/jpeg' } satisfies ProjectFile;

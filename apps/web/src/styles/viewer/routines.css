@@ -1702,58 +1702,6 @@
   border-color: transparent;
   background: var(--bg-panel);
 }
-.app .produced-files {
-  background: none;
-  box-shadow: none;
-}
-.app .produced-files-label {
-  font-size: 12px;
-  margin-bottom: 10px;
-  color: var(--text-muted);
-}
-.app .produced-file {
-  padding: 6px 10px;
-  border-radius: var(--radius);
-  gap: 10px;
-  background: none;
-  border: none;
-  box-shadow: none;
-  transition: background 160ms var(--ease-out);
-}
-.app .produced-file:hover {
-  background: var(--bg-fill-tertiary);
-}
-.app .produced-file-icon {
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 0;
-  background: none;
-  font-size: 14px;
-  color: var(--text-muted);
-}
-.app .produced-file-name {
-  font-size: 13px;
-}
-.app .produced-file-size {
-  font-size: 12px;
-}
-.app .produced-file-actions .ghost,
-.app .produced-file-actions .ghost-link {
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: var(--radius-sm);
-  border: none;
-  background: none;
-  color: var(--text-muted);
-}
-.app .produced-file-actions .ghost:hover,
-.app .produced-file-actions .ghost-link:hover {
-  background: var(--bg-fill-tertiary);
-  color: var(--text);
-}
 .app .status-detail {
   padding: 0;
   border-radius: 0;

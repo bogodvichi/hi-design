@@ -29,6 +29,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.instructions': string;
   'developerTools.results': string;
   'developerTools.previewResult': string;
+  'developerTools.localPreview': string;
   'developerTools.external': string;
   'developerTools.checking': string;
   'developerTools.resultUnavailable': string;
@@ -43,6 +44,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.build.ready': string;
   'developerTools.build.failed': string;
   'developerTools.build.stale': string;
+  'developerTools.buildOutput.updated': string;
+  'developerTools.buildOutput.stale': string;
+  'developerTools.buildOutput.missing': string;
   'developerTools.failed': string;
   'developerTools.unavailable': string;
   'developerTools.previewNeedsAgent': string;
@@ -5049,6 +5053,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.resumeRunCta': string;
   'assistant.outTokens': string;
   'assistant.producedFiles': string;
+  'assistant.fileEdited': string;
+  'assistant.fileGenerated': string;
   'assistant.showMoreProducedFiles': string;
   'assistant.openFile': string;
   'assistant.downloadFile': string;

@@ -1,4 +1,5 @@
 import express from 'express';
+import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import { expect, it, vi } from 'vitest';
 import { registerDeveloperToolsRoutes, type RegisterDeveloperToolsRoutesDeps } from '../../src/routes/developer-tools.js';
@@ -349,11 +350,13 @@ it('does not capture a cover when the task browser opens a preview', async () =>
   }
 });
 
-it('re-captures preview covers on start and restart even when a healthy cover exists', async () => {
+it('keeps historical preview cards usable and re-captures the cover on restart', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'preview-cover-refresh-'));
   const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
   insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
   insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  upsertMessage(db, 'conversation', { id: 'preview-answer', role: 'assistant', content: 'Preview is ready', runId: 'preview-run' });
+  upsertMessage(db, 'conversation', { id: 'other-answer', role: 'assistant', content: 'No preview', runId: 'other-run' });
   const app = express(); app.use(express.json());
   const service = createDeveloperToolsService();
   await writeFile(path.join(root, 'index.html'), '<html><body>preview</body></html>');
@@ -362,7 +365,7 @@ it('re-captures preview covers on start and restart even when a healthy cover ex
     await variedPngBase64(0), await variedPngBase64(1), await variedPngBase64(2),
   ];
   await writeFile(coverFile, await normalizeProjectCover(Buffer.from(screenshots[0]!, 'base64')));
-  const existingCover = await sharp(coverFile).toBuffer();
+  const coverChanges = new EventEmitter();
   const observePreviewPage = vi.fn(async () => ({
     state: 'observed' as const, checkedAt: 1, visibleTextChars: 12, nextCheck: 'ok',
   }));
@@ -375,6 +378,7 @@ it('re-captures preview covers on start and restart even when a healthy cover ex
     http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
     developerTools: service, authorizeProjectRequest: async () => true,
     observePreviewPage, capturePreviewPage,
+    notifyPreviewCoverChanged: (_projectId: string, digest: string) => coverChanges.emit('cover', digest),
   } as unknown as RegisterDeveloperToolsRoutesDeps);
   const server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -384,27 +388,35 @@ it('re-captures preview covers on start and restart even when a healthy cover ex
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   try {
-    const start = await post({ action: 'start', config: { static: true, cwd: '.', path: '/' } });
+    const startedCover = once(coverChanges, 'cover');
+    const start = await post({ action: 'start', runId: 'preview-run', config: { static: true, cwd: '.', path: '/' } });
     expect(start.status).toBe(200);
     const startStatus = await start.json() as DeveloperToolsResponse;
     expect(startStatus.status.preview).toMatchObject({ state: 'running', ownership: 'managed' });
-    await vi.waitFor(async () => {
-      expect(await readFile(coverFile)).toBeDefined();
-    }, { timeout: 1000, interval: 20 });
+    const [startedDigest] = await startedCover;
     expect(observePreviewPage).toHaveBeenCalledOnce();
     expect(capturePreviewPage).toHaveBeenCalledOnce();
-    const startedCover = await readFile(coverFile);
 
+    const restartedCover = once(coverChanges, 'cover');
     const restart = await post({ action: 'restart' });
     expect(restart.status).toBe(200);
     const restartStatus = await restart.json() as DeveloperToolsResponse;
     expect(restartStatus.status.preview).toMatchObject({ state: 'running', ownership: 'managed' });
-    await vi.waitFor(async () => {
-      expect(await readFile(coverFile)).not.toEqual(startedCover);
-    }, { timeout: 1000, interval: 20 });
+    expect(restartStatus.status.preview.instanceId).not.toBe(startStatus.status.preview.instanceId);
+    const readRun = async (runId: string) => {
+      const res = await fetch(`${url}?runId=${runId}`);
+      expect(res.ok).toBe(true);
+      return (await res.json() as DeveloperToolsResponse).status.preview;
+    };
+    expect(await readRun('preview-run')).toMatchObject({
+      state: 'running', url: restartStatus.status.preview.url, instanceId: restartStatus.status.preview.instanceId,
+    });
+    expect(await readRun('other-run')).toMatchObject({ state: 'stopped', url: null });
+    expect(await restartedCover).not.toEqual([startedDigest]);
     expect(observePreviewPage).toHaveBeenCalledTimes(2);
     expect(capturePreviewPage).toHaveBeenCalledTimes(2);
     await post({ action: 'stop' });
+    expect(await readRun('preview-run')).toMatchObject({ state: 'stopped', url: null });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await service.shutdown();

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ChatMessage, DeveloperToolsResponse, DeveloperToolsStatus } from '@open-design/contracts';
 import { DevelopmentResults } from '../../src/components/DevelopmentResults';
 import { requestDeveloperTools } from '../../src/providers/developer-tools';
+import { adoptDeveloperToolsStatus } from '../../src/providers/developer-tools-status';
 
 vi.mock('../../src/providers/developer-tools', () => ({ requestDeveloperTools: vi.fn() }));
 let status: DeveloperToolsStatus;
@@ -30,14 +31,38 @@ it('opens registered URL/file results without offering service controls', async 
   await settle();
   expect(requestDeveloperTools).toHaveBeenCalledWith('task', 'conversation', null, undefined, expect.any(AbortSignal), 'run');
   expect(screen.getByText('review.html')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Open: http://127.0.0.1:5173/' }));
+  expect(screen.getByText('Preview and compiled results from this turn')).toBeVisible();
+  expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: 'http://127.0.0.1:5173/' }));
   await settle();
   expect(onOpenPreview).toHaveBeenCalledWith('http://127.0.0.1:5173/');
-  fireEvent.click(screen.getByRole('button', { name: 'Open: review.html' }));
+  fireEvent.click(screen.getByRole('button', { name: 'review.html' }));
   await settle();
   expect(onOpenFile).toHaveBeenCalledWith('review.html');
-  expect(screen.getAllByRole('button')).toHaveLength(2);
+  expect(screen.getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual([
+    'http://127.0.0.1:5173/', 'review.html',
+  ]);
   expect(vi.mocked(requestDeveloperTools).mock.calls.every(call => call[3] === undefined)).toBe(true);
+});
+
+it.each([
+  ['preview', 'Local preview', 'http://127.0.0.1:5173/'],
+  ['build', 'Compiled', 'review.html'],
+] as const)('puts a single %s directly in the title row', async (kind, title, name) => {
+  const onOpen = vi.fn();
+  const results = message.developmentResults?.filter(result => result.kind === kind) ?? [];
+  render(<DevelopmentResults message={{ ...message, developmentResults: results }} taskId="task"
+    conversationId="conversation" streaming={false} onOpenFile={onOpen} onOpenPreview={onOpen} />);
+  await settle();
+  const heading = screen.getByRole('button', { name });
+  expect(heading).toHaveClass('file-ops-head');
+  expect(heading.querySelector('.file-ops-label')?.textContent).toBe(title);
+  expect(screen.getAllByText(title, { exact: true })).toHaveLength(1);
+  expect(heading).toHaveAccessibleDescription(title);
+  expect(screen.queryByRole('list')).toBeNull();
+  fireEvent.click(heading);
+  await settle();
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(name);
 });
 
 it.each([
@@ -49,7 +74,7 @@ it.each([
   const view = render(<DevelopmentResults {...props} {...before} />);
   await settle();
 
-  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Open: http://127.0.0.1:5173/' });
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'http://127.0.0.1:5173/' });
   expect(button.disabled).toBe(false);
   // Hold the status refresh triggered by the message change.
   let resolveRefresh!: (result: DeveloperToolsResponse) => void;
@@ -71,7 +96,7 @@ it('lets the user retry opening a preview after a background status check fails'
     onOpenPreview={onOpenPreview} />);
   await settle();
 
-  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Open: http://127.0.0.1:5173/' });
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'http://127.0.0.1:5173/' });
   expect(button.disabled).toBe(false);
   vi.mocked(requestDeveloperTools).mockRejectedValueOnce(new TypeError('Status request failed'));
   fireEvent(window, new Event('focus'));
@@ -85,6 +110,31 @@ it('lets the user retry opening a preview after a background status check fails'
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+it.each(['stopped', 'running'] as const)('opens the restarted preview from a historical card previously marked %s', async previousState => {
+  const taskId = `preview-restart-${previousState}`, conversationId = 'conversation';
+  const onOpenPreview = vi.fn();
+  const previewOnly = { ...message, developmentResults: message.developmentResults?.filter(result => result.kind === 'preview') ?? [] };
+  const recordedUrl = 'http://127.0.0.1:5173/';
+  const currentUrl = 'http://127.0.0.1:5180/';
+  status.preview = { ...status.preview, state: previousState, url: previousState === 'running' ? recordedUrl : null };
+  const input = { projectId: taskId, conversationId };
+  adoptDeveloperToolsStatus(input, { ...status });
+  render(<DevelopmentResults message={previewOnly} taskId={taskId} conversationId={conversationId}
+    streaming={false} onOpenPreview={onOpenPreview} />);
+  await settle();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: recordedUrl }).disabled).toBe(previousState === 'stopped');
+
+  status.preview = { ...status.preview, state: 'running', url: currentUrl, generation: 2, instanceId: 'restarted' };
+  await act(async () => {
+    adoptDeveloperToolsStatus(input, status);
+  });
+  const button = screen.getByRole('button', { name: currentUrl });
+  expect(button).toBeEnabled();
+  fireEvent.click(button);
+  await settle();
+  expect(onOpenPreview).toHaveBeenCalledExactlyOnceWith(currentUrl);
+});
+
 it('checks the preview on demand while the initial status request is pending', async () => {
   let resolveInitialStatus!: (result: DeveloperToolsResponse) => void;
   const initialStatus = new Promise<DeveloperToolsResponse>(resolve => { resolveInitialStatus = resolve; });
@@ -93,7 +143,7 @@ it('checks the preview on demand while the initial status request is pending', a
   render(<DevelopmentResults message={message} taskId="task" conversationId="conversation" streaming={false}
     onOpenPreview={onOpenPreview} />);
 
-  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Open: http://127.0.0.1:5173/' });
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'http://127.0.0.1:5173/' });
   expect(button.disabled).toBe(false);
   const earlierStatus = structuredClone(status);
   status.preview.state = 'stopped';
@@ -113,10 +163,39 @@ it('disables changed compiled outputs and unavailable previews; cancels polling 
   const view = render(<DevelopmentResults message={message} taskId="task" conversationId="conversation" streaming={false}
     onOpenFile={vi.fn()} onOpenPreview={vi.fn()} />);
   await settle();
-  expect((screen.getByRole('button', { name: 'Open: review.html' }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole('button', { name: 'Open: http://127.0.0.1:5173/' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText('Update available')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'review.html' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'http://127.0.0.1:5173/' })).toBeDisabled();
   const signal = vi.mocked(requestDeveloperTools).mock.calls[0]![4]!;
   view.unmount(); expect(signal.aborted).toBe(true);
   await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
   expect(requestDeveloperTools).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['updated', 'Updated'],
+  ['stale', 'Update available'],
+  ['missing', 'File removed'],
+] as const)('keeps the compiled artifact title when the historical file is %s', async (availability, label) => {
+  status.build = { ...status.build!, status: 'stale' };
+  status.buildOutput = availability;
+  const onOpenFile = vi.fn();
+  const results = message.developmentResults?.filter(result => result.kind === 'build') ?? [];
+  render(<DevelopmentResults message={{ ...message, developmentResults: results }} taskId="task" conversationId="conversation" streaming={false}
+    onOpenFile={onOpenFile} />);
+  await settle();
+  const file = screen.getByRole('button', { name: 'review.html' });
+  expect(file.querySelector('.file-ops-label')).toHaveTextContent(/^Compiled$/);
+  expect(screen.getByText(label, { exact: true })).toBeVisible();
+  expect(file).toHaveAccessibleDescription(label);
+  if (availability === 'missing') {
+    expect(file).toBeDisabled();
+    expect(screen.queryByRole('link', { name: 'Download' })).toBeNull();
+  } else {
+    expect(file).toBeEnabled();
+    expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute('href', '/api/projects/task/raw/review.html');
+    fireEvent.click(file);
+    await settle();
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith('review.html');
+  }
 });

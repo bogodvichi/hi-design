@@ -15,8 +15,24 @@
   align-items: center;
 }
 
+.single:global(.file-ops-row) {
+  padding-inline: 0;
+}
+
+.single :global(.file-ops-label) {
+  flex-shrink: 0;
+}
+
 .row :global(.file-ops-row-main) {
   flex: 1;
+}
+
+.row :global(.file-ops-row-main):disabled {
+  background: transparent;
+}
+
+.row:has(> :global(.file-ops-row-main):disabled):not(:has(> .download)):hover {
+  background: transparent;
 }
 
 .fileName {
@@ -48,53 +64,24 @@
   top: 1px;
 }
 
-.size {
+.size,
+.status {
   flex-shrink: 0;
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.size {
   font-variant-numeric: tabular-nums;
 }
 
-.actions {
-  display: flex;
-  flex-shrink: 0;
-  gap: 2px;
-  margin-inline-end: 8px;
-  pointer-events: none;
-}
-
-.editLabel,
-.size,
-.actions {
-  opacity: 0;
-}
-
-.row:hover :is(.editLabel, .size, .actions),
-.row:focus-within :is(.editLabel, .size, .actions) {
-  opacity: 1;
-}
-
-.row:hover .actions,
-.row:focus-within .actions {
-  pointer-events: auto;
-}
-
-@media (hover: none) {
-  .size,
-  .actions {
-    opacity: 1;
-  }
-
-  .actions {
-    pointer-events: auto;
-  }
-}
-
-.actions .action {
+.download {
   box-sizing: border-box;
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
+  margin-inline-end: 8px;
   height: 26px;
   padding: 0 6px;
   border: 0;
@@ -107,20 +94,63 @@
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
+  pointer-events: none;
 }
 
-.actions .action:hover,
-.actions .action:focus-visible {
+.row .download:hover,
+.row .download:focus-visible {
   background: var(--bg-fill-tertiary);
   color: var(--text);
   text-decoration: none;
 }
 
-.actions .action:focus-visible {
+.download:focus-visible {
   outline: 1px solid var(--border-strong);
   outline-offset: 1px;
 }
 
-.actions .action:active {
+.download:active {
   transform: translateY(1px);
+}
+
+.editLabel,
+.size,
+.download {
+  opacity: 0;
+}
+
+.row:hover :is(.editLabel, .size, .download),
+.row:focus-within :is(.editLabel, .size, .download) {
+  opacity: 1;
+}
+
+.row:hover .download,
+.row:focus-within .download {
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .row:has(.status) {
+    position: relative;
+  }
+
+  /* Share the row's trailing space between the status and file actions. */
+  .row:has(.status):not(:hover, :has(:focus-visible)) :is(.size, .download),
+  .row:has(> .download):is(:hover, :has(:focus-visible)) .status {
+    position: absolute;
+    inset-inline-end: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+@media (hover: none) {
+  .size,
+  .download {
+    opacity: 1;
+  }
+
+  .download {
+    pointer-events: auto;
+  }
 }

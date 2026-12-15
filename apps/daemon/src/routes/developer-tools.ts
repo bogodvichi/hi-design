@@ -14,7 +14,7 @@ import type { DeveloperToolsService } from '../services/developer-tools.js';
 import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
-import { compiledArtifactPath, previousBuildRecipe, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import { compiledArtifactPath, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
 import { developerToolsGitContext, ensureProjectGitRuntimeCheckout } from '../git-workspace.js';
 import type { GitRuntimeSync } from '../git-runtime-sync.js';
 import { frontendCapabilities } from '../services/frontend-capabilities.js';
@@ -236,13 +236,16 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         if (typeof req.query.runId === 'string') {
           const results = developmentResultMessage(ctx.db, key, req.query.runId).results;
           const build = results.find(item => item.kind === 'build');
+          const currentBuild = status.build;
           status.build = build?.kind === 'build'
             ? await verifyCompiledArtifact(root, build.build, undefined, runtimeRoot ?? undefined)
             : null;
-          const preview = results.find(item => item.kind === 'preview');
-          if (preview?.kind !== 'preview' || preview.generation !== status.preview.generation
-            || preview.instanceId !== status.preview.instanceId
-            || status.preview.state === 'running' && preview.url !== status.preview.url) {
+          if (status.build) {
+            const output = await readRunBuildOutput(root, status.build, currentBuild);
+            if (output) status.buildOutput = output;
+          }
+          // Each recorded preview opens the current service in this conversation.
+          if (!results.some(item => item.kind === 'preview')) {
             Object.assign(status.preview, { state: 'stopped', url: null, canRestart: false });
           }
           if (status.preview.state !== 'running' || status.preview.representativePage?.runId !== req.query.runId) delete status.preview.representativePage;
