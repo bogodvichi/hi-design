@@ -1,3 +1,5 @@
+import { HUI_ADAPTERS } from './hui-adapters.ts';
+
 function createCommentMarkerProjection() {
   const semanticAttributes = [
     ['tabGroupKey', 'data-comment-tab-group-key'], ['tabKey', 'data-comment-tab-key'],
@@ -1216,7 +1218,7 @@ function meaningfulDomFallbackTarget(el) {
   function commentFingerprint(element){
     var text = commentTargetText(element);
     var key = fingerprintKeyAttributes.flatMap(function(attribute){
-      if (text && attribute === 'aria-label') return [];
+      if (text && attribute === 'aria-label' && !element.matches('button, [role="button"]')) return [];
       var value = element.getAttribute(attribute);
       return value && value.length <= 180 ? [{ attribute:attribute, value:value }] : [];
     })[0];
@@ -1235,6 +1237,22 @@ function meaningfulDomFallbackTarget(el) {
       if (key && node.getAttribute(key.attribute) === key.value) return node;
       return identity.text && commentTargetText(node) === identity.text ? node : null;
     } catch (_) { return null; }
+  }
+  function uniqueScopeTarget(root, identity){
+    var matches = Array.from(root.getElementsByTagName(identity.tag)).filter(function(node){
+      var same = identity.key ? node.getAttribute(identity.key.attribute) === identity.key.value
+        : identity.text && commentTargetText(node) === identity.text;
+      return same && !commentElementHidden(node);
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function distinctCommentGroup(el, target, root = document){
+    for (var parent = el.parentElement; parent && parent !== document.body && parent !== root; parent = parent.parentElement) {
+      var group = commentFingerprint(parent);
+      if (!group || !group.key && (group.text === target.text || group.text.length === 160)) continue;
+      if (uniqueScopeTarget(root, group) === parent && uniqueScopeTarget(parent, target) === el) return group;
+    }
+    return null;
   }
   function captureCommentReference(element, point, page){
     function offsets(x, y, width, height){
@@ -1260,16 +1278,19 @@ function meaningfulDomFallbackTarget(el) {
     return reference?.view && reference.view.hash === location.hash && (reference.view.pageId || null) === commentPageId(page)
       && (!reference.view.tabs || JSON.stringify(reference.view.tabs) === JSON.stringify(activeCommentTabs()));
   }
-  var displayDialogSelector = 'dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .el-dialog__wrapper, .el-message-box__wrapper';
-  var displayPopupSelector = displayDialogSelector + ', [role="menu"], [role="listbox"], .el-select-dropdown, .el-date-picker.el-picker-panel, .el-dropdown-menu, .el-cascader__dropdown, .el-submenu > .el-menu, [popover], .el-popover, .el-tooltip__popper, [role="tooltip"], details';
-  var calendarDaySelector = '.el-date-table__calendar td:is(.normal, .today, .prev-month, .next-month)';
-  var displayOptionSelector = '[role="option"], [role^="menuitem"], .el-select-dropdown__item, .el-dropdown-menu__item, ' + calendarDaySelector;
-  var displayTriggerSelector = '.el-select, .el-date-editor, [role="combobox"], [aria-expanded], [aria-haspopup], [aria-controls], [aria-describedby], [popovertarget], [commandfor], [data-od-page-link], [role="tab"], [role^="menuitem"], button, a[href], [role="button"], summary, .el-submenu__title, .el-dropdown-link, .el-cascader, .el-tooltip, .el-popover__reference';
+  ${HUI_ADAPTERS}
+  var displayDialogSelector = 'dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], ' + hui.selectors.dialogs;
+  var displayPopupSelector = [displayDialogSelector, '[role="menu"], [role="listbox"], [popover], [role="tooltip"], details',
+    hui.selectors.selectMenus, hui.selectors.menus, hui.selectors.popovers].join(', ');
+  var displayOptionSelector = '[role="option"], [role^="menuitem"], ' + hui.selectors.options + ', ' + hui.selectors.days;
+  var displayTriggerSelector = [hui.selectors.fields, hui.selectors.hovers, '.el-cascader',
+    '[role="combobox"], [aria-expanded], [aria-haspopup], [aria-controls], [aria-describedby], [popovertarget], [commandfor], [data-od-page-link], [role="tab"], [role^="menuitem"], button, a[href], [role="button"], summary'].join(', ');
   var displayOpenings = new WeakMap();
   var displayViewPaths = new Map();
   var displayGesture = null;
   var displayReplayControl = null;
   var commentHomeView = null;
+  var replayedFragment = null;
   var commentRenderWait = 1800;
   function displayRoute(){
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return undefined;
@@ -1299,11 +1320,11 @@ function meaningfulDomFallbackTarget(el) {
   function displayCaption(el){
     var label = el.getAttribute('aria-label') || el.getAttribute('title');
     var heading = el.matches(displayPopupSelector) && el.querySelector('.el-dialog__title, [role="heading"], h1, h2, h3');
-    var field = el.closest('.el-form-item, .h-page-search-item')?.querySelector('label');
+    var field = el.closest('.el-form-item, .h-form-item, .h-page-search-item')?.querySelector('label');
     var fieldLabel = field && commentTargetText(field);
     // A select can contain the hidden option text until the menu moves under body.
-    var selectLabel = el.matches('.el-select, .el-date-editor, .el-cascader, [role="combobox"]') && fieldLabel;
-    if (['ElSelect', 'ElDatePicker'].includes(displayComponent(el)?.$options.name)) return (label || selectLabel || el.localName).trim().slice(0, 160);
+    var selectLabel = el.matches(hui.selectors.fields + ', .el-cascader, [role="combobox"]') && fieldLabel;
+    if (hui.control(el)?.setOpen) return (label || selectLabel || el.localName).trim().slice(0, 160);
     return (label || (heading && commentTargetText(heading)) || selectLabel || commentTargetText(el)
       || fieldLabel || el.getAttribute('role') || el.localName).trim().slice(0, 160);
   }
@@ -1311,20 +1332,20 @@ function meaningfulDomFallbackTarget(el) {
     var existing = commentFingerprint(el);
     var label = el.getAttribute('aria-label');
     var key = existing?.key;
-    if (key?.attribute === 'id' && /^(?:el-(?:popper|id)-|headlessui-|radix-)/.test(key.value)) key = undefined;
+    if (key?.attribute === 'id' && /^(?:(?:el|h)-(?:popper|id)-|headlessui-|radix-)/.test(key.value)) key = undefined;
     if (!key && label && label.length <= 180) key = { attribute:'aria-label', value:label };
     var selector = existing?.selector || domSelectorFor(el);
     return selector ? { selector:selector, tag:el.localName, key:key, text:displayCaption(el) } : null;
   }
   function displayPopupKind(el){
     if (el.matches(displayDialogSelector)) return 'dialog';
-    return el.matches('[popover], details, .el-popover, .el-tooltip__popper, [role="tooltip"]') ? 'popover' : 'menu';
+    return el.matches('[popover], details, [role="tooltip"], ' + hui.selectors.popovers) ? 'popover' : 'menu';
   }
   function owningDisplayPopup(el){
     var popup = el?.closest(displayPopupSelector);
     if (!popup || popup.closest('[data-od-comment-alt-hint], [data-od-comment-history], [data-od-comment-pin-layer]')) return null;
-    if (displayPopupKind(popup) === 'dialog') return popup.closest('.el-dialog__wrapper, .el-message-box__wrapper') || popup;
-    return popup.closest('.el-select-dropdown, .el-cascader__dropdown') || popup;
+    if (displayPopupKind(popup) === 'dialog') return popup.closest(hui.selectors.dialogs) || popup;
+    return popup.closest(hui.selectors.selectMenus + ', .el-cascader__dropdown') || popup;
   }
   function displayPopupVisible(el){
     return el.isConnected && el.getClientRects().length > 0 && !commentElementHidden(el)
@@ -1338,18 +1359,8 @@ function meaningfulDomFallbackTarget(el) {
       return owningDisplayPopup(el) === el && displayPopupVisible(el);
     });
   }
-  function displayComponent(control){
-    var vm = control?.__vue__;
-    if (control?.matches('.el-date-editor')) {
-      var datePicker = vm?.$options?.name === 'ElDatePicker' ? vm : vm?.$parent;
-      if (datePicker?.$el === control && datePicker?.$options?.name === 'ElDatePicker' && datePicker.type === 'date') return datePicker;
-    }
-    return vm?.$el === control && ['ElSelect', 'ElDropdown', 'ElCascader', 'ElPopover', 'ElTooltip'].includes(vm.$options?.name) ? vm : null;
-  }
   function linkedDisplayPopup(control){
-    var vm = displayComponent(control);
-    var popup = vm?.$options.name === 'ElDatePicker' ? vm.picker?.$el
-      : vm?.$refs?.popper?.$el || vm?.popperElm || vm?.$refs?.dropdown?.$el;
+    var popup = hui.control(control)?.popup;
     if (popup?.matches?.(displayPopupSelector)) return owningDisplayPopup(popup);
     if (control.matches('summary')) return control.parentElement?.matches('details') ? control.parentElement : null;
     var ids = ['aria-controls', 'aria-owns', 'aria-describedby', 'popovertarget', 'commandfor'].flatMap(function(attr){
@@ -1362,6 +1373,8 @@ function meaningfulDomFallbackTarget(el) {
   function controlForDisplayPopup(popup){
     var recorded = displayOpenings.get(popup);
     if (recorded?.control.isConnected) return recorded.control;
+    var trigger = hui.triggerFor(popup);
+    if (trigger) return trigger;
     var owners = Array.from(document.querySelectorAll('.el-select, .el-date-editor, .el-cascader, .el-dropdown, [aria-controls], [aria-owns], [aria-describedby], [popovertarget], [commandfor], summary'))
       .filter(function(control){ return !popup.contains(control) && linkedDisplayPopup(control) === popup; });
     if (popup.matches('details')) {
@@ -1387,26 +1400,19 @@ function meaningfulDomFallbackTarget(el) {
     if (parent === popup) parent = owningDisplayPopup(popup.parentElement);
     var outer = displayPopupPath(parent, visited);
     if (parent && !outer.length) return [];
-    return outer.concat(Object.assign({ kind:displayPopupKind(popup), action:'click', trigger:trigger, container:container }, displayTriggerOwner(control)));
+    return outer.concat(Object.assign({ kind:displayPopupKind(popup), action:'click', trigger:trigger, container:container }, displayTriggerOwner(control, trigger)));
   }
-  function displayRowRegion(row){
-    var fixed = row.closest('.el-table__fixed-right, .el-table__fixed');
-    return fixed?.classList.contains('el-table__fixed-right') ? 'right' : fixed ? 'left' : 'main';
-  }
-  function displayPrimaryRow(row){
-    var fixed = row.closest('.el-table__fixed-right, .el-table__fixed');
-    var table = fixed?.closest('.el-table');
-    if (!table) return row;
-    var primary = Array.from(table.querySelectorAll('.el-table__body-wrapper tbody > tr'))
-      .filter(function(candidate){ return candidate.closest('.el-table') === table; });
-    var mirrors = Array.from(fixed.querySelectorAll('.el-table__fixed-body-wrapper tbody > tr'));
-    return primary.length === mirrors.length ? primary[mirrors.indexOf(row)] : null;
-  }
-  function displayTriggerOwner(control){
+  function displayTriggerOwner(control, trigger){
+    var header = control.closest('.h-table__header th, .h-table__header [role="columnheader"]');
+    var column = header && commentFingerprint(header);
+    if (column) return { owner:column };
     var row = control.closest('tr, [role="row"]');
-    var primary = row && displayPrimaryRow(row);
+    var primary = row && hui.displayPrimaryRow(row);
     var owner = primary && commentFingerprint(primary);
-    return owner ? { owner:owner, ownerRegion:displayRowRegion(row) } : {};
+    if (owner) return { owner:owner, ownerRegion:hui.displayRowRegion(row) };
+    if (uniqueScopeTarget(document, trigger) === control) return {};
+    var group = distinctCommentGroup(control, trigger);
+    return group ? { owner:group } : {};
   }
   function validDisplayTrigger(control){
     if (!control?.isConnected || !control.matches(displayTriggerSelector)
@@ -1470,9 +1476,9 @@ function meaningfulDomFallbackTarget(el) {
     var view = readDisplayView();
     var key = JSON.stringify(view);
     if (key !== gesture.viewKey) {
-      var path = compactDisplayTabSteps(gesture.viewPath.concat(gesture.parentPath, {
+      var path = compactDisplayTabSteps(gesture.viewPath.concat(gesture.parentPath, Object.assign({
         kind:'view', action:gesture.action, trigger:gesture.trigger, view:view,
-      }));
+      }, gesture.owner)));
       rememberDisplayPath(view, path);
       displayGesture = null;
       return;
@@ -1496,7 +1502,7 @@ function meaningfulDomFallbackTarget(el) {
     var container = displayIdentity(popup);
     if (container && (!gesture.parent || gesture.parentPath.length)) {
       var step = Object.assign({ kind:displayPopupKind(popup), action:gesture.action, trigger:gesture.trigger, container:container },
-        displayTriggerOwner(gesture.control));
+        gesture.owner);
       var opening = rememberDisplayOpening(popup, gesture.control, gesture.parentPath.concat(step), gesture.parent);
       if (opening && step.kind === 'dialog') recoverObservedDialog(popup);
     }
@@ -1507,15 +1513,15 @@ function meaningfulDomFallbackTarget(el) {
     var target = event.target;
     if (target?.closest?.('[role="option"], .el-select-dropdown__item')) return;
     var control = target?.closest?.(displayTriggerSelector);
-    var select = target?.closest?.('.el-select, .el-date-editor');
-    if (displayComponent(select)) control = select;
+    var select = target?.closest?.(hui.selectors.fields);
+    if (hui.control(select)) control = select;
     if (!validDisplayTrigger(control)) return;
     var action = event.type === 'click' || event.type === 'pointerdown' ? event.type : event.type === 'mouseover' ? 'hover'
       : event.type === 'focusin' ? 'focus' : event.key;
     if (!['click', 'pointerdown', 'hover', 'focus', 'ArrowDown', 'ArrowRight', 'Enter', ' '].includes(action)) return;
     if (event.type === 'pointerdown' && event.button !== 0) return;
     if (action === 'hover' && ((event.relatedTarget?.nodeType && control.contains(event.relatedTarget))
-      || !control.matches('[aria-haspopup], [aria-expanded], [aria-describedby], [role^="menuitem"], .el-submenu__title, .el-dropdown-link, .el-tooltip, .el-popover__reference'))) return;
+      || !control.matches('[aria-haspopup], [aria-expanded], [aria-describedby], [role^="menuitem"], ' + hui.selectors.hovers))) return;
     if (action === 'focus' && !control.matches('.el-select, .el-date-editor, [role="combobox"], [aria-haspopup]')) return;
     rememberDisplayGesture();
     var trigger = displayIdentity(control);
@@ -1529,26 +1535,14 @@ function meaningfulDomFallbackTarget(el) {
       var record = action === 'click' && displayPopupKind(popup) === 'dialog' && !popup.contains(control);
       return [popup, record ? commentTargetText(popup) : undefined];
     }));
-    displayGesture = { control:control, trigger:trigger, action:action, viewKey:viewKey, viewPath:viewPath, parent:parent,
+    displayGesture = { control:control, trigger:trigger, owner:displayTriggerOwner(control, trigger), action:action, viewKey:viewKey, viewPath:viewPath, parent:parent,
       parentPath:displayPopupPath(parent), before:before, deadline:Date.now() + 1400 };
     if (action === 'hover' || action === 'focus') window.requestAnimationFrame(rememberDisplayGesture);
   }
   function displayOptionValue(element){
     var option = element.closest(displayOptionSelector);
-    if (option?.matches(calendarDaySelector)) {
-      var table = option.closest('table');
-      var calendar = table.parentElement.__vue__;
-      if (!option.closest('.el-date-picker.el-picker-panel') || calendar?.$el !== table.parentElement
-        || typeof calendar.getDateOfCell !== 'function') return undefined;
-      var date = calendar.getDateOfCell(option.parentElement.sectionRowIndex, option.cellIndex);
-      if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return undefined;
-      return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(function(part){ return String(part).padStart(2, '0'); }).join('-');
-    }
-    var vm = option?.__vue__;
-    var vue3 = option?.__vueParentComponent;
-    var value = vm?.$options?.name === 'ElOption' ? vm.value
-      : vue3?.type?.name === 'ElOption' && vue3.vnode?.el === option ? vue3.props?.value
-      : option?.getAttribute('data-value') ?? option?.getAttribute('value');
+    if (option?.matches(hui.selectors.days)) return hui.calendarDay(option);
+    var value = option && (hui.optionValue(option) ?? option.getAttribute('data-value') ?? option.getAttribute('value'));
     return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value).slice(0, 160) : undefined;
   }
   function displayEntryForActiveView(view){
@@ -1572,6 +1566,103 @@ function meaningfulDomFallbackTarget(el) {
     var view = readDisplayView();
     var steps = (displayViewPaths.get(JSON.stringify(view)) || displayEntryForActiveView(view)).concat(popups);
     return steps.length && steps.length <= 16 ? { steps:steps, view:view, optionValue:displayOptionValue(el) } : null;
+  }
+  function legacyDetailSection(position){
+    var reference = position?.reference, target = reference?.fingerprint;
+    if (!position?.homePoint || position.anchorId || !reference?.view?.hash || target?.tag !== 'button' || target.key) return;
+    return reference.ancestorChain?.find(function(entry){
+      var section = entry.identity;
+      return section?.tag === 'section' && section.text && target.selector.startsWith(section.selector + ' > ');
+    })?.identity;
+  }
+  function referenceTarget(position, page){
+    var reference = position.reference;
+    if (reference?.unresolved || !commentViewMatches(reference, page)) return null;
+    var identity = reference.fingerprint;
+    var target = resolveCommentFingerprint(identity);
+    if (!position.homePoint || !['button', 'input', 'select', 'textarea'].includes(identity?.tag)) return target;
+    var section = legacyDetailSection(position);
+    var root = section ? uniqueScopeTarget(document, section) : document;
+    if (!root) return null;
+    // Older records have no marker. A positional selector can now point at
+    // another record with the same label after the list has been reordered.
+    for (var entry of reference.ancestorChain || []) {
+      var group = entry.identity;
+      if (!group.key && (!group.text || group.text === identity.text || group.text.length === 160)) continue;
+      var owner = uniqueScopeTarget(document, group);
+      if (owner && root.contains(owner)) return uniqueScopeTarget(owner, identity);
+      if (group.key) return null;
+    }
+    return target && uniqueScopeTarget(root, identity) === target ? target : null;
+  }
+  async function restoreCommentFragment(hash, signal){
+    if (signal.aborted || location.hash === hash) return;
+    await waitForDeclaredOperation(new Promise(function(resolve){
+      window.addEventListener('hashchange', resolve, { once:true, signal:signal });
+      location.hash = hash;
+    }), signal);
+  }
+  async function restoreLegacyDetail(position, signal){
+    // A client-side detail view can keep the list's fragment. Only follow a
+    // unique local detail link whose accessible name and title agree with the saved section.
+    var section = legacyDetailSection(position);
+    if (!section || !artifactSourceRevision || position.presentation) return;
+    var view = position.reference.view, id = view.hash.slice(1);
+    var roots = declaredNodes('id', id);
+    if (!id || roots.length !== 1 || !roots[0].matches('section')) return;
+    var candidates = [];
+    for (var link of roots[0].querySelectorAll('a[href][aria-label]')) {
+      var href = link.getAttribute('href');
+      if (!href.startsWith('#/' + id + '/') || /[?#]/.test(href.slice(1)) || link.target
+        || !validDisplayTrigger(link) || commentElementHidden(link)) continue;
+      var titles = Array.from(link.querySelectorAll('span, h2, h3, h4, strong')).map(commentTargetText)
+        .filter(function(title){ return title && link.getAttribute('aria-label').includes(title) && section.text.includes(title); });
+      if (titles.length === 1) candidates.push({ link:link, title:titles[0] });
+    }
+    if (candidates.length !== 1) return;
+    var entry = candidates[0], trigger = displayIdentity(entry.link);
+    if (!trigger || resolveDisplayTrigger(trigger) !== entry.link) return;
+    var steps = displayEntryForActiveView(view);
+    var restoreList = !commentViewMatches(position.reference, activeCommentPage()) && !steps.length;
+    if (restoreList) {
+      // A responsive layout may hide the list navigation while keeping its
+      // unique detail card visible. Restore only the verified local fragment.
+      var links = Array.from(document.querySelectorAll('a[href]')).filter(function(link){
+        return link.getAttribute('href') === view.hash;
+      });
+      if (location.protocol !== 'about:' || location.hash || !commentHomeView?.landmark || !displayViewMatches(commentHomeView)
+        || links.length !== 1 || links[0].target || !validDisplayTrigger(links[0]) || !commentElementHidden(links[0])
+        || blockingCommentModal(entry.link, new Set())) return;
+      await restoreCommentFragment(view.hash, signal);
+      if (signal.aborted || !commentViewMatches(position.reference, activeCommentPage())) return;
+    }
+    var destination = Object.assign({}, view, { landmark:entry.title });
+    var detail = { view:destination, steps:steps.concat({ kind:'view', action:'click', trigger:trigger, view:destination }) };
+    if (!await restoreDisplaySteps(detail, signal)) return;
+    if (restoreList) replayedFragment = readDisplayView();
+    return detail;
+  }
+  function legacyHuiPopover(position){
+    var reference = position.reference, target = reference?.fingerprint;
+    if (position.anchorId || !position.homePoint || position.presentation || target?.tag !== 'div'
+      || !target.text || !commentViewMatches(reference, activeCommentPage())) return;
+    var popup = resolveCommentFingerprint(target);
+    if (!popup?.matches('.h-popover') || displayPopupVisible(popup)) return;
+    // Teleport order and identical filter captions alone do not identify a column.
+    var candidates = Array.from(document.querySelectorAll('.h-popover')).filter(function(node){
+      return commentTargetText(node) === target.text;
+    });
+    if (candidates.length !== 1 || candidates[0] !== popup) return;
+    var control = controlForDisplayPopup(popup);
+    if (!hui.control(control)?.toggle
+      || !control?.matches('th button[type="button"]') || !validDisplayTrigger(control)
+      || linkedDisplayPopup(control) !== popup) return;
+    var steps = displayPopupPath(popup);
+    var step = steps[0];
+    if (steps.length === 1 && step.owner?.tag === 'th'
+      && resolveDisplayTrigger(step.trigger, null, step.owner, step.ownerRegion, step.container) === control) {
+      return { steps:steps, view:readDisplayView() };
+    }
   }
   function legacyImagePreview(data){
     var position = data.position, reference = position?.reference;
@@ -1668,13 +1759,27 @@ function meaningfulDomFallbackTarget(el) {
       root = panels[0];
       steps.push({ kind:'view', action:'click', trigger:trigger, view:view });
     } else if (!displayViewMatches(view)) return null;
-    var matches = Array.from(root.querySelectorAll('.el-select')).flatMap(function(control){
-      if (displayComponent(control)?.$options.name !== 'ElSelect' || !validDisplayTrigger(control)
+    return uniqueSelectDisplay(root, view, steps, evidence.scope.text, evidence.target.text);
+  }
+  function legacySelectDisplay(position){
+    var ref = position.reference, target = ref?.fingerprint;
+    // Old unmarked HUI options contain an instance-specific id. Require the
+    // complete list caption and a single matching option in a verified field.
+    if (position.anchorId || position.presentation || !position.homePoint || target?.tag !== 'li'
+      || target.key?.attribute !== 'id' || !/^h-id-[0-9]+-[0-9]+$/.test(target.key.value)
+      || !commentViewMatches(ref, activeCommentPage())) return null;
+    var list = ref.ancestorChain?.find(function(entry){ return entry.identity?.tag === 'ul'; })?.identity;
+    if (!list?.text || list.text.length >= 160 || !target.text || !target.selector.startsWith(list.selector + ' > ')) return null;
+    return uniqueSelectDisplay(document, readDisplayView(), [], list.text, target.text);
+  }
+  function uniqueSelectDisplay(root, view, steps, menuText, optionText){
+    var matches = Array.from(root.querySelectorAll(hui.selectors.selects)).flatMap(function(control){
+      if (hui.control(control)?.kind !== 'select' || !validDisplayTrigger(control)
         || (root === document && commentElementHidden(control)) || owningDisplayPopup(control)) return [];
       var popup = linkedDisplayPopup(control);
-      if (!popup?.matches('.el-select-dropdown') || commentTargetText(popup) !== evidence.scope.text) return [];
-      var options = Array.from(popup.querySelectorAll('.el-select-dropdown__item')).filter(function(option){
-        return commentTargetText(option) === evidence.target.text;
+      if (!popup?.matches(hui.selectors.selectMenus) || commentTargetText(popup) !== menuText) return [];
+      var options = Array.from(popup.querySelectorAll(displayOptionSelector)).filter(function(option){
+        return commentTargetText(option) === optionText;
       });
       var optionValue = options.length === 1 ? displayOptionValue(options[0]) : undefined;
       var trigger = displayIdentity(control), container = displayIdentity(popup);
@@ -1686,11 +1791,11 @@ function meaningfulDomFallbackTarget(el) {
   }
   function matchesDisplayTriggerCaption(control, identity, container){
     var caption = displayCaption(control);
-    if (!container || displayComponent(control)?.$options.name !== 'ElSelect') return caption === identity.text;
+    if (!container || hui.control(control)?.kind !== 'select') return caption === identity.text;
     if (caption === identity.text && caption !== control.localName) return true;
     // Older records can carry either the tag name or the menu text as the caption.
     var popup = linkedDisplayPopup(control);
-    if (!popup?.matches('.el-select-dropdown') || popup.localName !== container.tag) return false;
+    if (!popup?.matches(hui.selectors.selectMenus) || popup.localName !== container.tag) return false;
     var popupCaption = displayCaption(popup);
     var key = container.key;
     return (key ? popup.getAttribute(key.attribute) === key.value : popupCaption === container.text)
@@ -1698,38 +1803,46 @@ function meaningfulDomFallbackTarget(el) {
   }
   function resolveDisplayTrigger(identity, scope, owner, ownerRegion, container){
     var root = scope || document;
-    if (owner) {
+    if (owner && !ownerRegion && owner.tag !== 'tr') {
+      root = uniqueScopeTarget(root, owner);
+      if (!root) return null;
+    } else if (owner) {
       var rows = Array.from(root.querySelectorAll('tr, [role="row"]')).filter(function(row){
-        if (commentElementHidden(row) || ownerRegion && displayRowRegion(row) !== ownerRegion) return false;
-        var primary = displayPrimaryRow(row);
+        if (commentElementHidden(row) || ownerRegion && hui.displayRowRegion(row) !== ownerRegion) return false;
+        var primary = hui.displayPrimaryRow(row);
         return primary?.localName === owner.tag
           && (owner.key ? primary.getAttribute(owner.key.attribute) === owner.key.value : commentTargetText(primary) === owner.text);
       });
       if (rows.length !== 1) return null;
       root = rows[0];
     }
-    var candidates = identity.key || owner || scope ? Array.from(root.querySelectorAll(displayTriggerSelector))
-      : [queryCommentElement(identity.selector)];
+    var candidates = Array.from(root.getElementsByTagName(identity.tag));
     if (owner && root.matches(displayTriggerSelector)) candidates.unshift(root);
     var key = identity.key;
     var matches = candidates.filter(function(control){
       if (control?.localName !== identity.tag || key && control.getAttribute(key.attribute) !== key.value) return false;
+      if (!key && !matchesDisplayTriggerCaption(control, identity, container)) return false;
       if (!validDisplayTrigger(control) || commentElementHidden(control)) return false;
+      var linked = container?.key && linkedDisplayPopup(control);
+      if (linked && linked.getAttribute(container.key.attribute) !== container.key.value) return false;
       if (scope) {
         // The verified popup can move under body. Match its own controls in the current DOM.
         var popup = owningDisplayPopup(control.parentElement);
         if (popup && popup !== scope && popup === linkedDisplayPopup(control)) popup = owningDisplayPopup(popup.parentElement);
         if (popup !== scope) return false;
       }
-      return Boolean(key) || matchesDisplayTriggerCaption(control, identity, container);
+      return true;
     });
-    return matches.length === 1 ? matches[0] : null;
+    if (matches.length !== 1) return null;
+    var match = matches[0];
+    if (!key && !owner && !scope && match !== queryCommentElement(identity.selector)
+      && !(container?.key && linkedDisplayPopup(match))) return null;
+    return match;
   }
   function matchingDisplayPopup(step, control, before){
-    var component = displayComponent(control);
+    var component = hui.control(control);
     // HUI keeps the dropdown in the DOM while its closing transition plays.
-    if (component?.$options.name === 'ElSelect' && component.visible === false) return null;
-    if (component?.$options.name === 'ElDatePicker' && component.pickerVisible === false) return null;
+    if (component?.expanded === false) return null;
     var linked = linkedDisplayPopup(control);
     var opening = linked && displayOpenings.get(linked);
     if (linked && control.getAttribute('aria-expanded') === 'false') return null;
@@ -1751,13 +1864,26 @@ function meaningfulDomFallbackTarget(el) {
     var lastView = display.steps.map(function(step){ return step.kind; }).lastIndexOf('view');
     return displayViewMatches(display.view) ? display.steps.slice(lastView + 1) : display.steps;
   }
-  async function waitForDisplayView(view, signal, destination){
+  async function activateDisplayView(control, action, view, signal, destination){
     var deadline = Date.now() + commentRenderWait;
-    while (!signal.aborted && Date.now() < deadline) {
-      await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
-      if (!signal.aborted && (displayViewMatches(view) || destination && displayViewMatches(destination))) return true;
+    // Fragment navigation updates location before a router's hashchange handler
+    // can finish rendering the list. That handler would undo the next detail click.
+    var previous = location.hash, pendingHash = false;
+    function onPopState(){ pendingHash = location.hash !== previous; }
+    function onHashChange(){ pendingHash = false; }
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('hashchange', onHashChange);
+    try {
+      activateDisplayControl(control, action, true);
+      while (!signal.aborted && Date.now() < deadline) {
+        await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
+        if (!signal.aborted && !pendingHash && (displayViewMatches(view) || destination && displayViewMatches(destination))) return true;
+      }
+      return false;
+    } finally {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('hashchange', onHashChange);
     }
-    return false;
   }
   async function restoreHistoricalNoticeTab(reference, signal){
     var view = reference?.view;
@@ -1775,20 +1901,7 @@ function meaningfulDomFallbackTarget(el) {
     if (selected.length !== 1 || !displayTabPanel(selected[0])
       || JSON.stringify(active.filter(function(id){ return id !== selected[0].id; }).concat(tab.id).sort())
         !== JSON.stringify(view.tabs) || signal.aborted) return false;
-    activateDisplayControl(tab, 'click', true);
-    return waitForDisplayView(view, signal);
-  }
-  function calendarReplayMonth(control, popup, value){
-    if (!popup?.matches('.el-date-picker.el-picker-panel') || typeof value !== 'string') return null;
-    var component = displayComponent(control);
-    var panel = component?.$options.name === 'ElDatePicker' && component.picker;
-    if (!panel || panel.$el !== popup || !(panel.date instanceof Date)) return null;
-    var parts = /^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.exec(value);
-    return parts ? { panel:panel, year:Number(parts[1]), month:Number(parts[2]) - 1 } : null;
-  }
-  function calendarShowsMonth(target){
-    var date = target.panel.date;
-    return date instanceof Date && date.getFullYear() === target.year && date.getMonth() === target.month;
+    return activateDisplayView(tab, 'click', view, signal);
   }
   function readArtifactDisplays(display){
     if (!displayViewMatches(display.view)) return null;
@@ -1800,7 +1913,7 @@ function meaningfulDomFallbackTarget(el) {
       if (!scope) return null;
       containers.push(scope);
     }
-    return { scope:scope, containers:containers, calendarMonth:calendarReplayMonth(control, scope, display.optionValue) };
+    return { scope:scope, containers:containers, calendarMonth:hui.calendarReplayMonth(control, scope, display.optionValue) };
   }
   var popupImageRevisions = new WeakMap();
   var lastFocusedImages = new WeakMap();
@@ -1821,7 +1934,17 @@ function meaningfulDomFallbackTarget(el) {
   function popupImageMatches(image, evidence){
     var revision = evidence.imageRevision || recoveredPopupImages.get(evidence);
     if (revision) {
-      return image.complete && image.naturalWidth > 0 && popupImageRevision(image) === revision;
+      if (!image.complete || !image.naturalWidth) return false;
+      var current = popupImageRevision(image);
+      if (current === revision) return true;
+      // Canvas encoders can produce different bytes in the client and browser.
+      // Require the same document, saved dialog title and current opener's image.
+      var step = evidence.display.steps.at(-1);
+      if (!current || evidence.sourceRevision !== artifactSourceRevision || step?.kind !== 'dialog'
+        || !image.src.startsWith('data:image/') || !image.alt || image.alt !== step.container?.text) return false;
+      var control = displayOpenings.get(owningDisplayPopup(image))?.control;
+      var thumbnails = control?.querySelectorAll('img');
+      return thumbnails?.length === 1 && popupImageRevision(thumbnails[0]) === current;
     }
     // A reused image can still show the previous opener's pixels before the next request starts.
     var previous = lastFocusedImages.get(image);
@@ -1830,14 +1953,17 @@ function meaningfulDomFallbackTarget(el) {
   }
   function findDisplayedArtifactTarget(evidence){
     var open = readArtifactDisplays(evidence.display);
-    if (!open || open.calendarMonth && !calendarShowsMonth(open.calendarMonth)) return null;
+    if (!open || open.calendarMonth && !hui.calendarShowsMonth(open.calendarMonth)) return null;
     var scope = open.scope;
     if (!scope) return resolveCommentFingerprint(evidence.target);
     var key = evidence.target.key;
     var value = evidence.display.optionValue;
     var container = evidence.display.steps.at(-1).container;
     var rootTarget = value === undefined && evidence.target.selector === container.selector;
-    var candidates = (rootTarget ? [scope] : Array.from(scope.querySelectorAll(value !== undefined ? displayOptionSelector : evidence.target.tag)))
+    var group = value === undefined && evidence.scope?.selector.startsWith(container.selector + ' > ')
+      ? uniqueScopeTarget(scope, evidence.scope) : scope;
+    if (!group) return null;
+    var candidates = (rootTarget ? [scope] : Array.from(group.querySelectorAll(value !== undefined ? displayOptionSelector : evidence.target.tag)))
       .filter(function(el){
         if (commentElementHidden(el) || owningDisplayPopup(el) !== scope) return false;
         if (value !== undefined) return displayOptionValue(el) === value;
@@ -1847,7 +1973,8 @@ function meaningfulDomFallbackTarget(el) {
           : commentTargetText(el) === evidence.target.text || displayCaption(el) === evidence.target.text;
       });
     if (candidates.length === 1) return candidates[0];
-    if (candidates.length < 2 || key || value !== undefined) return null;
+    if (candidates.length < 2 || key || value !== undefined
+      || !candidates.every(function(node){ return node.contains(candidates.at(-1)); })) return null;
     // The verified popup can move under body. Use the path inside it to
     // distinguish nested wrappers whose tag and text are identical.
     var prefix = container.selector + ' > ';
@@ -1857,15 +1984,12 @@ function meaningfulDomFallbackTarget(el) {
     return candidates.find(function(el){ return domSelectorFor(el) === scopePath + relativePath; }) || null;
   }
   function activateDisplayControl(control, action, open){
-    var component = displayComponent(control);
+    var component = hui.control(control);
     displayGesture = null;
     displayReplayControl = control;
     try {
-      if (component?.$options.name === 'ElSelect') {
-        if (open && !component.visible) component.toggleMenu?.();
-        if (!open && component.visible) component.hiddenMenu?.();
-      } else if (component?.$options.name === 'ElDatePicker') {
-        component.pickerVisible = open;
+      if (component?.setOpen) {
+        component.setOpen(open);
       } else if (action === 'hover') {
         control.dispatchEvent(new MouseEvent('mouseover', { bubbles:true }));
         control.dispatchEvent(new MouseEvent('mouseenter'));
@@ -1919,18 +2043,14 @@ function meaningfulDomFallbackTarget(el) {
   function closeArtifactDisplay(entry){
     var { popup, control } = entry;
     if (!displayPopupVisible(popup)) return false;
-    var dialog = popup.matches('.el-dialog__wrapper, .el-message-box__wrapper') ? popup.__vue__ : null;
-    // HUI's transition can be the Vue instance exposed on the dialog root.
-    if (dialog?.$options?.name === 'transition') dialog = dialog.$parent;
     if (popup.matches('dialog[open]')) popup.close();
     else if (popup.matches('[popover]')) popup.hidePopover?.();
     else if (popup.matches('details')) popup.open = false;
-    else if (['ElSelect', 'ElDatePicker'].includes(displayComponent(control)?.$options.name)) activateDisplayControl(control, 'click', false);
-    else if (dialog?.$el === popup && dialog.$options?.name === 'ElDialog') dialog.$emit('update:visible', false);
-    else if (popup.matches('.el-message-box__wrapper') && dialog?.$el === popup
-      && typeof dialog.handleAction === 'function' && (dialog.showCancelButton || dialog.showClose)) {
-      dialog.handleAction(dialog.showCancelButton ? 'cancel' : 'close');
-    }
+    else if (hui.control(control)?.setOpen) activateDisplayControl(control, 'click', false);
+    else if (hui.closeDialog(popup)) return true;
+    else if (popup.matches('.h-popover') && entry.step.action === 'click' && validDisplayTrigger(control)
+      && hui.control(control)?.toggle
+      && linkedDisplayPopup(control) === popup) activateDisplayControl(control, 'click', false);
     else if (validDisplayTrigger(control) && control.getAttribute('aria-expanded') === 'true'
       && linkedDisplayPopup(control) === popup) activateDisplayControl(control, 'click', false);
     else return false;
@@ -1939,7 +2059,8 @@ function meaningfulDomFallbackTarget(el) {
   async function releaseArtifactDisplays(id, signal){
     if (pendingArtifactOpening) await waitForDeclaredOperation(pendingArtifactOpening, signal);
     if (signal.aborted) return;
-    var steps = artifactAnchors.get(id)?.display?.steps || [];
+    var destination = artifactAnchors.get(id);
+    var steps = destination?.display?.steps || [];
     for (var entry of artifactOpenedDisplays.slice().reverse()) {
       if (entry.closing) continue;
       if (displayOpenings.get(entry.popup) !== entry.opening || !displayPopupVisible(entry.popup)) {
@@ -1954,11 +2075,26 @@ function meaningfulDomFallbackTarget(el) {
         if (!entry.closing) artifactOpenedDisplays.splice(artifactOpenedDisplays.indexOf(entry), 1);
       }
     }
+    // A teleported HUI filter closes with a delay. An independent dialog or
+    // table can start restoring meanwhile. Keep the closing entry so switching
+    // back to that filter still waits for its previous close to finish.
+    var next = steps[0], independentTarget;
+    if (artifactOpenedDisplays.some(function(entry){ return entry.closing && entry.popup.matches('.h-popover'); })) {
+      if (next?.kind === 'dialog') {
+        independentTarget = resolveDisplayTrigger(next.trigger, null, next.owner, next.ownerRegion, next.container);
+      } else if (!next && destination?.row) independentTarget = huiArtifactTable(destination)?.host;
+    }
     function anyDisplayClosing(){
       artifactOpenedDisplays = artifactOpenedDisplays.filter(function(entry){
-        return !entry.closing || artifactOverlayRendered(entry.popup) || artifactOverlayRendered(entry.backdrop);
+        return !entry.closing || artifactOverlayRendered(entry.backdrop)
+          || displayOpenings.get(entry.popup) === entry.opening && artifactOverlayRendered(entry.popup);
       });
-      return artifactOpenedDisplays.some(function(entry){ return entry.closing; });
+      return artifactOpenedDisplays.some(function(entry){
+        if (!entry.closing) return false;
+        return !independentTarget?.isConnected || entry.backdrop || entry.step.kind !== 'popover'
+          || !entry.popup.matches('.h-popover:not([aria-modal="true"])')
+          || entry.control === independentTarget || entry.popup.contains(independentTarget);
+      });
     }
     while (!signal.aborted && anyDisplayClosing()) {
       await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
@@ -1973,7 +2109,12 @@ function meaningfulDomFallbackTarget(el) {
     display ||= recoverArtifactSelectDisplay(evidence);
     if (!display) return true;
     if (!evidence.display) artifactAnchors.set(id, Object.assign({}, evidence, { display:display }));
+    return restoreDisplaySteps(display, signal);
+  }
+  async function restoreDisplaySteps(display, signal){
     var scope = null, resolved = [], steps = activeDisplayChain(display), control;
+    var fromHome = location.protocol === 'about:' && !location.hash && display.view.hash
+      && commentHomeView?.landmark && displayViewMatches(commentHomeView);
     while (steps.length) {
       if (signal.aborted) return false;
       // A preceding step can mount a tablist that was absent when replay started.
@@ -1991,10 +2132,12 @@ function meaningfulDomFallbackTarget(el) {
       if (!popup) {
         if (blockingCommentModal(control, new Set(resolved))) return false;
         if (step.kind === 'view') {
-          activateDisplayControl(control, step.action, true);
-          if (!await waitForDisplayView(step.view, signal, display.view)) return false;
+          if (!await activateDisplayView(control, step.action, step.view, signal, display.view)) return false;
           // A mounted page can already remember the destination tab.
-          if (displayViewMatches(display.view)) steps = activeDisplayChain(display);
+          if (displayViewMatches(display.view)) {
+            if (fromHome) replayedFragment = readDisplayView();
+            steps = activeDisplayChain(display);
+          }
           scope = null;
           resolved = [];
           continue;
@@ -2006,15 +2149,15 @@ function meaningfulDomFallbackTarget(el) {
       scope = popup;
       resolved.push(popup);
     }
-    var calendar = calendarReplayMonth(control, scope, display.optionValue);
-    if (calendar && !calendarShowsMonth(calendar)) {
+    var calendar = hui.calendarReplayMonth(control, scope, display.optionValue);
+    if (calendar && !hui.calendarShowsMonth(calendar)) {
       if (signal.aborted) return false;
       var shownMonth = new Date(2000, 0, 1);
       shownMonth.setFullYear(calendar.year, calendar.month, 1);
       // HUI keeps the displayed month separate from the selected form value.
       calendar.panel.date = shownMonth;
       await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
-      if (signal.aborted || !calendarShowsMonth(calendar)) return false;
+      if (signal.aborted || !hui.calendarShowsMonth(calendar)) return false;
     }
     projectArtifactAnchors();
     return true;
@@ -2033,20 +2176,40 @@ function meaningfulDomFallbackTarget(el) {
     var key = keys.size === 1 && keys.values().next().value;
     return key && key.length <= 160 ? { property:'data-comment-row-key', value:key } : null;
   }
+  function huiColumns(table, host){
+    var columns = table.columns, rows = table.data, key = table.rowKey;
+    if (!Array.isArray(columns) || !Array.isArray(rows) || !rows.length || typeof key !== 'string'
+      || !declaredMarkerKey.test(key) || columns.some(function(column){ return column.property === key; })) return columns;
+    // A slot column can omit prop. Infer it only from a unique match of
+    // the declared row keys against the rendered column, never a row index.
+    var rendered = hui.tableRows(host);
+    if (rendered.length !== rows.length) return columns;
+    var keys = rows.map(function(row){ return String(row?.[key] ?? ''); });
+    if (keys.includes('') || new Set(keys).size !== keys.length) return columns;
+    var matching = columns.filter(function(column, index){
+      return !column.property && rendered.every(function(row, i){
+        var cell = row.children[index];
+        return cell?.classList.contains(column.id) && commentTargetText(cell) === keys[i];
+      });
+    });
+    if (matching.length !== 1) return columns;
+    return columns.map(function(column){
+      return column === matching[0] ? { id:column.id, property:key } : column;
+    });
+  }
   function huiArtifactTable(evidence){
     var popup = evidence.display?.steps.some(function(step){ return step.kind !== 'view'; });
     var owner = popup ? readArtifactDisplays(evidence.display)?.scope
       : evidence.scope ? resolveCommentFingerprint(evidence.scope) : activeCommentPage() || document;
     if (!owner) return null;
-    var hosts = owner.matches?.('.el-table') ? [owner] : Array.from(owner.querySelectorAll('.el-table'));
+    var hosts = owner.matches?.(hui.selectors.tables) ? [owner] : Array.from(owner.querySelectorAll(hui.selectors.tables));
     if (evidence.row.tableKey) hosts = hosts.filter(function(host){
       return host.getAttribute('data-comment-table-key') === evidence.row.tableKey;
     });
     if (hosts.length !== 1) return null;
-    var host = hosts[0], table = host.__vue__;
-    var columns = table?.store?.states?.columns;
-    if (table?.$options?.name !== 'ElTable' || table.$el !== host || !Array.isArray(columns) || commentElementHidden(host)) return null;
-    return { owner:owner, host:host, table:table, columns:columns };
+    var host = hosts[0], table = hui.table(host);
+    if (!table || !Array.isArray(table.columns) || commentElementHidden(host)) return null;
+    return { owner:owner, host:host, table:table, columns:huiColumns(table, host) };
   }
   function huiArtifactRowBinding(evidence, context){
     var row = evidence.row;
@@ -2055,6 +2218,7 @@ function meaningfulDomFallbackTarget(el) {
     var key = row.key;
     if (!key && isCurrentRevision) {
       var idColumns = columns.filter(function(column){
+        if (context.table.rowKey) return column.property && column.property === context.table.rowKey;
         return column.property && /(?:编号|编码)$|^(?:device\\s*(?:id|code|number)|serial\\s*(?:number|no\\.?))$/i.test(column.label || '');
       });
       if (idColumns.length === 1) {
@@ -2080,9 +2244,7 @@ function meaningfulDomFallbackTarget(el) {
     function cell(row, column){
       return Array.from(row.children).find(function(child){ return child.classList.contains(column.id); });
     }
-    var rows = Array.from(context.host.querySelectorAll('.el-table__body-wrapper tbody > tr')).filter(function(row){
-      return row.closest('.el-table') === context.host;
-    });
+    var rows = hui.tableRows(context.host);
     var matches = rows.filter(function(row){
       if (binding.cells) return JSON.stringify(artifactRowCells(row)) === binding.cells;
       if (!binding.keyColumn) return artifactRowKey(row)?.value === binding.key.value;
@@ -2090,10 +2252,9 @@ function meaningfulDomFallbackTarget(el) {
       return idCell && commentTargetText(idCell) === binding.key.value;
     });
     if (matches.length !== 1) return null;
-    if (!binding.column.fixed) return cell(matches[0], binding.column) || null;
-    var fixed = binding.column.fixed === 'right' ? '.el-table__fixed-right' : '.el-table__fixed';
-    var fixedRows = context.host.querySelectorAll(fixed + ' .el-table__fixed-body-wrapper tbody > tr');
-    return fixedRows.length === rows.length ? cell(fixedRows[rows.indexOf(matches[0])], binding.column) || null : null;
+    if (!context.table.fixedRow || !binding.column.fixed) return cell(matches[0], binding.column) || null;
+    var fixed = context.table.fixedRow(binding.column.fixed, rows, matches[0]);
+    return fixed && cell(fixed, binding.column) || null;
   }
   function huiArtifactTarget(context, binding, target){
     var cell = huiArtifactCell(context, binding);
@@ -2106,97 +2267,124 @@ function meaningfulDomFallbackTarget(el) {
     var suffix = target.selector.split(/ > t[dh](?::nth-of-type\\(\\d+\\))? > /).at(-1);
     return matches.find(function(node){ return domSelectorFor(node) === domSelectorFor(cell) + ' > ' + suffix; }) || null;
   }
-  function huiArtifactPager(context){
-    var instances = Array.from(context.owner.querySelectorAll('.el-pagination')).map(function(node){ return node.__vue__; })
-      .filter(function(pager){ return pager?.$options?.name === 'ElPagination' && pager.$parent === context.table.$parent; });
-    if (instances.length !== 1 || !Number.isSafeInteger(instances[0].internalCurrentPage)) return null;
-    return instances[0];
-  }
   var artifactPaginationControl = null;
+  var verifiedRowPages = new WeakMap();
   async function revealArtifactRow(id, signal){
     var evidence = artifactAnchors.get(id);
     if (!evidence?.row || !commentViewMatches(evidence, activeCommentPage())) return;
     var context = huiArtifactTable(evidence);
     if (!context || blockingCommentModal(context.host, new Set()) || !huiArtifactRowBinding(evidence, context)) return;
-    var pager = huiArtifactPager(context);
+    var pager = context.table.pager(context.owner);
     if (!pager) return;
-    var initial = pager.internalCurrentPage;
+    var initial = pager.page;
     function controls(){
-      return Array.from(pager.$el.querySelectorAll('.el-pager li.number')).filter(function(control){
+      return Array.from(pager.root.querySelectorAll(hui.selectors.pages)).filter(function(control){
         return !commentElementHidden(control) && !control.matches('.disabled, [aria-disabled="true"]');
       });
     }
+    function jumpInput(page){
+      if (!Number.isSafeInteger(page) || page < 1) return null;
+      var inputs = pager.root.querySelectorAll(hui.selectors.jump);
+      var input = inputs.length === 1 && inputs[0];
+      return input && !input.matches(':disabled, [readonly], :focus') && !commentElementHidden(input)
+        && Number(input.value) === pager.page && page <= Number(input.max) ? input : null;
+    }
     async function go(page){
       var button = controls().find(function(control){ return Number(control.textContent) === page; });
-      if (signal.aborted || !button || pager.$el.classList.contains('is-disabled')) return false;
+      if (signal.aborted || pager.root.classList.contains('is-disabled')) return false;
       // The picker normally consumes clicks on elements such as HUI's
       // pagination list items. Let this specific replay click reach Vue.
-      artifactPaginationControl = button;
-      try { button.click(); }
-      finally { artifactPaginationControl = null; }
-      await new Promise(function(resolve){ pager.$nextTick(resolve); });
+      var previousData = context.table.data;
+      if (button) {
+        artifactPaginationControl = button;
+        try { button.click(); }
+        finally { artifactPaginationControl = null; }
+      } else {
+        var input = jumpInput(page);
+        if (!input) return false;
+        input.value = String(page);
+        input.dispatchEvent(new Event('input', { bubbles:true }));
+        input.dispatchEvent(new Event('change', { bubbles:true }));
+      }
+      if (pager.afterChange) await pager.afterChange();
       // The pager and the table are siblings. The pager's next tick can
       // finish before the table has rendered its new rows.
       var deadline = Date.now() + 350;
       do {
         await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
         if (signal.aborted) return false;
-        if (pager.internalCurrentPage !== page) continue;
+        if (pager.page !== page) continue;
         projectArtifactAnchors();
         if (page === initial || declaredCommentTarget({ anchorId:id }).el) return true;
+        if (context.table.data !== previousData && context.table.data?.length) return true;
       } while (Date.now() < deadline);
-      return pager.internalCurrentPage === page;
+      return pager.page === page;
     }
-    var pages = controls().map(function(control){ return Number(control.textContent); }).filter(function(page){
-      return Number.isSafeInteger(page) && page > 0 && page !== initial;
-    });
-    var hint = evidence.row.page;
+    function visiblePages(){
+      return controls().map(function(control){ return Number(control.textContent); }).filter(function(page){
+        return Number.isSafeInteger(page) && page > 0 && page !== initial;
+      });
+    }
+    var pages = visiblePages();
+    var hint = verifiedRowPages.get(evidence) || evidence.row.page;
+    if (hint !== initial && (pages.includes(hint) || jumpInput(hint))) {
+      pages = [hint].concat(pages.filter(function(page){ return page !== hint; }));
+    }
     if (!pages.length) return false;
-    if (pages.includes(hint)) pages = [hint].concat(pages.filter(function(page){ return page !== hint; }));
-    for (var page of pages.slice(0, 5)) {
+    // On distant pages the pager collapses the first group of numbers.
+    // Re-read it after returning to page one for an unpaged legacy anchor.
+    var fromFirst = !hint && pages[0] === 1;
+    var limit = fromFirst ? 6 : 5;
+    for (var attempt = 0; pages.length && attempt < limit; attempt++) {
+      var page = pages.shift();
       if (!await go(page)) break;
       if (artifactProjectionDirty) projectArtifactAnchors();
-      if (declaredCommentTarget({ anchorId:id }).el) return true;
+      if (declaredCommentTarget({ anchorId:id }).el) {
+        verifiedRowPages.set(evidence, page);
+        return true;
+      }
+      if (fromFirst && page === 1) pages = visiblePages().filter(function(value){ return value !== 1; });
     }
-    if (pager.internalCurrentPage !== initial) await go(initial);
+    if (pager.page !== initial) await go(initial);
     return true;
   }
+  function tableTargetByCells(evidence, popup, host){
+    var saved = evidence.row, key = saved.key;
+    if (saved.columnKey || saved.tableKey || key && !['data-row-key', 'data-comment-row-key', 'data-device-id'].includes(key.property)) return null;
+    var root = host || (popup ? readArtifactDisplays(evidence.display)?.scope
+      : evidence.scope ? uniqueScopeTarget(document, evidence.scope) : document);
+    if (!root) return null;
+    var expected = JSON.stringify(saved.cells);
+    var rows = Array.from(root.querySelectorAll('tr, [role="row"]')).filter(function(row){
+      if (!row.closest('table, [role="table"], [role="grid"]')) return false;
+      if (key && row.getAttribute(key.property) !== key.value) return false;
+      return JSON.stringify(artifactRowCells(row)) === expected && !commentElementHidden(row);
+    });
+    if (rows.length !== 1) return null;
+    var cell = rows[0].children[saved.column];
+    if (!cell?.matches('td, th, [role="cell"], [role="gridcell"]') || commentElementHidden(cell)) return null;
+    if (cell.localName !== evidence.target.tag) return uniqueScopeTarget(cell, evidence.target);
+    var field = evidence.target.key;
+    return !field || cell.getAttribute(field.attribute) === field.value ? cell : null;
+  }
   function findArtifactAnchor(evidence, page){
-    if (!commentViewMatches(evidence, page)) return null;
+    if (!commentViewMatches(evidence, page) || evidence.display && !displayViewMatches(evidence.display.view)) return null;
     var popup = evidence.display?.steps.some(function(step){ return step.kind !== 'view'; });
-    if (!evidence.row && popup) return findDisplayedArtifactTarget(evidence);
     if (evidence.row) {
       var context = huiArtifactTable(evidence);
       var binding = context && huiArtifactRowBinding(evidence, context);
       if (binding) return huiArtifactTarget(context, binding, evidence.target);
-      if (evidence.row.key || evidence.row.columnKey || evidence.row.tableKey) return null;
+      if (context && evidence.row.key) return null;
+      return tableTargetByCells(evidence, popup, context?.host);
     }
-    var el = popup ? findDisplayedArtifactTarget(evidence) : resolveCommentFingerprint(evidence.target);
-    if (!el || commentElementHidden(el)) return null;
-    var owner = document;
+    if (popup) return findDisplayedArtifactTarget(evidence);
     if (evidence.scope) {
-      owner = resolveCommentFingerprint(evidence.scope);
-      if (!owner || !owner.contains(el)) return null;
+      var group = uniqueScopeTarget(document, evidence.scope);
+      return group && uniqueScopeTarget(group, evidence.target);
     }
-    if (evidence.row) {
-      var row = el.closest('tr, [role="row"]');
-      var cell = el.closest('td, th, [role="cell"], [role="gridcell"]');
-      var table = row?.closest('table, [role="table"], [role="grid"]');
-      var cells = row && artifactRowCells(row);
-      var expected = JSON.stringify(evidence.row.cells);
-      if (!table || !cell || JSON.stringify(cells) !== expected
-        || Array.from(row.children).indexOf(cell) !== evidence.row.column) return null;
-      var matches = Array.from(table.querySelectorAll('tr, [role="row"]')).filter(function(candidate){
-        return candidate.closest('table, [role="table"], [role="grid"]') === table
-          && JSON.stringify(artifactRowCells(candidate)) === expected;
-      });
-      if (matches.length !== 1) return null;
-    } else if (!evidence.target.key) {
-      var matches = Array.from(owner.getElementsByTagName(evidence.target.tag)).filter(function(candidate){
-        return !commentElementHidden(candidate) && commentTargetText(candidate) === evidence.target.text;
-      });
-      if (matches.length !== 1 || matches[0] !== el) return null;
-    }
+    var el = resolveCommentFingerprint(evidence.target);
+    if (!el || commentElementHidden(el)) return null;
+    if (!evidence.target.key && uniqueScopeTarget(document, evidence.target) !== el) return null;
     return el;
   }
   function projectArtifactAnchors(){
@@ -2230,7 +2418,7 @@ function meaningfulDomFallbackTarget(el) {
     var display = capturedArtifactDisplay(el);
     var target = reference.fingerprint || (display && displayIdentity(el));
     if (!target) return null;
-    var owner = el.parentElement?.closest(displayDialogSelector + ', [role="tabpanel"], [role="listbox"], .el-select-dropdown, li, [role="listitem"]');
+    var owner = el.parentElement?.closest(displayDialogSelector + ', [role="tabpanel"], [role="listbox"], li, [role="listitem"], ' + hui.selectors.selectMenus);
     var scope = owner && commentFingerprint(owner);
     if (owner && !scope && !display) return null;
     var cell = el.closest('td, th, [role="cell"], [role="gridcell"]');
@@ -2244,12 +2432,20 @@ function meaningfulDomFallbackTarget(el) {
     if (display) evidence.display = display;
     if (scope) evidence.scope = scope;
     if (rowEvidence) evidence.row = rowEvidence;
-    var table = row?.closest('.el-table');
-    var tableKey = table?.__vue__?.$el === table && table?.getAttribute('data-comment-table-key');
+    var table = row?.closest(hui.selectors.tables);
+    if (table && !hui.table(table)) table = null;
+    if (row && !table) {
+      var attribute = ['data-row-key', 'data-comment-row-key', 'data-device-id'].find(function(name){
+        var value = row.getAttribute(name);
+        return value && value.length <= 160;
+      });
+      if (attribute) rowEvidence.key = { property:attribute, value:row.getAttribute(attribute) };
+    }
+    var tableKey = table?.getAttribute('data-comment-table-key');
     if (tableKey && declaredMarkerKey.test(tableKey)) rowEvidence.tableKey = tableKey;
     var context = rowEvidence && huiArtifactTable(evidence);
     if (context) {
-      var primary = displayPrimaryRow(row);
+      var primary = hui.displayPrimaryRow(row);
       var rowKey = primary && artifactRowKey(primary);
       if (rowKey) rowEvidence.key = rowKey;
     }
@@ -2257,15 +2453,25 @@ function meaningfulDomFallbackTarget(el) {
     if (binding && huiArtifactCell(context, binding) === cell) {
       if (binding.key) rowEvidence.key = binding.key;
       if (binding.column.property && declaredMarkerKey.test(binding.column.property)) rowEvidence.columnKey = binding.column.property;
-      var pager = huiArtifactPager(context);
-      if (pager) rowEvidence.page = pager.internalCurrentPage;
+      var pager = context.table.pager(context.owner);
+      if (pager) rowEvidence.page = pager.page;
     }
     var resolved = findArtifactAnchor(evidence, activeCommentPage());
+    // A detail header and its filters can expose the same control. Narrow
+    // the search to a verified group before discarding the captured view path.
+    var group;
+    if (!resolved && !row && (!owner || display)) {
+      group = distinctCommentGroup(el, target, owningDisplayPopup(el) || document);
+      if (group) {
+        scope = evidence.scope = group;
+        resolved = findArtifactAnchor(evidence, activeCommentPage());
+      }
+    }
     if (resolved !== el && !(rowEvidence?.key && resolved === cell) && !(display && resolved?.contains(el))) return null;
     function identity(fingerprint){
       return fingerprint?.key ? [fingerprint.tag, fingerprint.key] : fingerprint || null;
     }
-    var key = [view, identity(target), identity(scope), rowEvidence];
+    var key = [display?.view || view, identity(target), identity(scope), rowEvidence];
     if (rowEvidence?.key) {
       key = [view, identity(scope), rowEvidence.key, rowEvidence.columnKey || rowEvidence.column];
       if (rowEvidence.tableKey) key.push(rowEvidence.tableKey);
@@ -2274,6 +2480,7 @@ function meaningfulDomFallbackTarget(el) {
     if (display?.steps.some(function(step){ return step.kind !== 'view'; })) {
       key = [display.view, display.steps.map(function(step){ return [step.kind, identity(step.trigger), identity(step.owner)]; }),
         rowEvidence ? key : display.optionValue ?? identity(target)];
+      if (group) key.push(identity(group));
     }
     var id = semanticAnchorIdForProjection({ fieldKey:JSON.stringify(key) }).replace(/^anc_/, 'auto_');
     if (declaredNodes('data-comment-anchor', id).some(function(other){ return other !== el; })) return null;
@@ -2281,7 +2488,12 @@ function meaningfulDomFallbackTarget(el) {
   }
   function captureArtifactAnchor(el, reference){
     var anchor = verifiedArtifactAnchor(el, reference);
-    if (!anchor) return null;
+    if (!anchor) {
+      if (artifactSourceRevision && reference.fingerprint && !uniqueScopeTarget(document, reference.fingerprint)) {
+        reference.unresolved = { sourceRevision:artifactSourceRevision, display:capturedArtifactDisplay(el) || undefined };
+      }
+      return null;
+    }
     el.setAttribute('data-comment-anchor', anchor.id);
     draftArtifactAnchor = anchor;
     return draftArtifactAnchor;
@@ -2321,6 +2533,7 @@ function meaningfulDomFallbackTarget(el) {
   function referenceCommentTarget(data, page){
     var reference = data.position?.reference;
     if (!commentViewMatches(reference, page)) return null;
+    if (reference.unresolved?.display && !readArtifactDisplays(reference.unresolved.display)) return null;
     var presentation = data.position?.presentation;
     var route = registeredCommentEntry(presentation);
     var validView = !route || !Array.isArray(presentation.dependencies) || presentation.dependencies.every(function(step){
@@ -2572,8 +2785,12 @@ function meaningfulDomFallbackTarget(el) {
       completedCommentFocusId = data.requestId;
       var outcome = { exact:'located', historical:'historicalEcho', reference:'referenceArea', text:'textOnly' };
       var locationKind = kind || (payload ? 'exact' : 'text');
+      // A dialog's last animation frame may have moved its scroller since
+      // the previous origins broadcast. Publish the point and transform together.
+      var contentPoint = payload?.position?.contentPoint;
+      var origins = contentPoint && !nestedPreview ? readCommentContentOrigins(contentPoint.containerSelector) : undefined;
       window.parent.postMessage(Object.assign({}, payload, {
-        type:'od:comment-focus-result', requestId:data.requestId, pageId:commentPageId(page),
+        origins:origins, type:'od:comment-focus-result', requestId:data.requestId, pageId:commentPageId(page),
         locationKind:locationKind, outcome:outcome[locationKind], locationReason:reason,
         hidden:!payload, anchorUnavailable:Boolean(anchorId && !payload), homeRequired:homeRequired,
       }), '*');
@@ -2608,6 +2825,35 @@ function meaningfulDomFallbackTarget(el) {
       post(pin);
       return;
     }
+    var unresolved = !anchorId && position.reference?.unresolved;
+    if (unresolved && !position.presentation) {
+      var ready = unresolved.sourceRevision === artifactSourceRevision && (!unresolved.display
+        || await restoreDisplaySteps(unresolved.display, signal));
+      if (signal.aborted || request !== commentFocusRequest) return;
+      var area = ready && referenceCommentTarget(data, activeCommentPage());
+      if (area) activeReferenceComment = { data:data, id:data.commentId || data.id };
+      post(area || null, 'markerConflict', area ? 'reference' : undefined);
+      return;
+    }
+    // Undo only a fragment change made by this preview's own replay. The
+    // original router must restore the saved home before we look for images.
+    var homeView = position.homePoint?.view;
+    var destination = position.artifactAnchor?.display?.view || position.artifactAnchor?.view || position.reference?.view;
+    if (replayedFragment && !signal.aborted && !data.homeOnly && !position.presentation
+      && homeView?.hash === '' && homeView.landmark === commentHomeView.landmark && destination?.hash === ''
+      && (!destination.landmark || destination.landmark === homeView.landmark)
+      && displayViewMatches(replayedFragment) && !activeCommentModal()) {
+      replayedFragment = null;
+      await restoreCommentFragment('', signal);
+      if (signal.aborted || request !== commentFocusRequest) return;
+      if (!displayViewMatches(homeView)) { post(null, 'notVisible'); return; }
+    }
+    var selectDisplay = legacySelectDisplay(position);
+    var popover = selectDisplay || legacyHuiPopover(position);
+    if (popover) {
+      await restoreDisplaySteps(popover, signal);
+      if (signal.aborted || request !== commentFocusRequest) return;
+    }
     var preview = legacyImagePreview(data);
     if (preview && !signal.aborted && !blockingCommentModal(preview.control, new Set())) {
       var popup = await beginArtifactOpening(preview.step, preview.control, null, signal, preview.revision);
@@ -2634,7 +2880,7 @@ function meaningfulDomFallbackTarget(el) {
         var display = artifactAnchors.get(anchorId)?.display;
         if (display?.steps.some(function(step){ return step.kind !== 'view'; })) {
           var open = readArtifactDisplays(display);
-          if (!open || open.calendarMonth && !calendarShowsMonth(open.calendarMonth)) return {};
+          if (!open || open.calendarMonth && !hui.calendarShowsMonth(open.calendarMonth)) return {};
         }
         if (artifactProjectionDirty) projectArtifactAnchors();
       }
@@ -2644,7 +2890,8 @@ function meaningfulDomFallbackTarget(el) {
         var target = commentPageId(page) === pageId && findDraftTarget(data.elementId, data.selector, page);
         return { el:target && page.contains(target) ? target : null };
       }
-      return { el:commentViewMatches(position.reference, page) ? resolveCommentFingerprint(position.reference.fingerprint) : null };
+      if (selectDisplay) return { el:findDisplayedArtifactTarget({ display:selectDisplay, target:position.reference.fingerprint }) };
+      return { el:referenceTarget(position, page) };
     }
     async function echoNotice(allowMissingContainer){
       var page = activeCommentPage();
@@ -2710,7 +2957,6 @@ function meaningfulDomFallbackTarget(el) {
     var evidence = platformAnchor && artifactAnchors.get(anchorId);
     var display = evidence?.display;
     var hasPopupSteps = display?.steps.some(function(step){ return step.kind !== 'view'; });
-    var homeView = position.homePoint?.view;
     if (position.homePoint || position.artifactAnchor) {
       // An already open, verified calendar can still require a different month.
       var open = !found.el && display && readArtifactDisplays(display);
@@ -2755,6 +3001,14 @@ function meaningfulDomFallbackTarget(el) {
       }
       if (signal.aborted || request !== commentFocusRequest) return;
       if (!found.el) { post(null, found.reason || 'notVisible'); return; }
+    }
+    if (!found.el && !anchorId) {
+      var detail = await restoreLegacyDetail(position, signal);
+      if (detail) {
+        if (signal.aborted || request !== commentFocusRequest) return;
+        found = findTarget();
+        if (found.el) rememberDisplayPath(readDisplayView(), detail.steps);
+      }
     }
     if (data.homeOnly && !found.el) { post(null, found.reason || 'notVisible'); return; }
     var requestedPresentation = false;
@@ -2857,7 +3111,8 @@ function meaningfulDomFallbackTarget(el) {
     var controller = new AbortController();
     declaredFocus = controller;
     rememberSavedArtifactAnchor(data.position?.anchorId, data.position?.artifactAnchor, true);
-    var displaySteps = artifactAnchors.get(data.position?.anchorId)?.display?.steps.length || 0;
+    var displaySteps = artifactAnchors.get(data.position?.anchorId)?.display?.steps.length
+      || data.position?.reference?.unresolved?.display?.steps.length || 0;
     var timeout = window.setTimeout(function(){ controller.abort(); }, data.position?.homePoint
       ? 5400 + 2400 * displaySteps : 2600 + 1800 * displaySteps);
     try {
@@ -2873,6 +3128,7 @@ function meaningfulDomFallbackTarget(el) {
       if (request === commentFocusRequest) await focusDeclaredComment(data, request, controller.signal, released);
     } finally {
       window.clearTimeout(timeout);
+      if (controller.signal.aborted && watchedTargetsOnly) schedulePostTargets(true);
     }
   }
   function pickedCommentMarker(target, selector){
@@ -2885,6 +3141,8 @@ function meaningfulDomFallbackTarget(el) {
     var notice = clickPoint && commentEnabled && !inspectEnabled && el.closest(transientNotice);
     if (notice) el = notice;
     if (clickPoint && commentEnabled && !inspectEnabled && !notice) {
+      // A framework can reuse the marked node before the mutation observer's next frame.
+      if (artifactAnchors.size && el.closest('[data-comment-anchor]')) projectArtifactAnchors();
       var marked = pickedCommentMarker(clickedEl, '[data-comment-anchor], [data-comment-project-anchor]');
       if (marked && declaredNodes('data-comment-anchor', marked.getAttribute('data-comment-anchor')).length === 1) el = marked;
     }
@@ -3094,8 +3352,14 @@ function meaningfulDomFallbackTarget(el) {
     return el;
   }
   var activeSavedCommentId = null;
+  // Keep observing the DOM during replay, but publish one consistent snapshot
+  // after focus completes or is cancelled, not each intermediate page or transform.
+  function deferCommentSnapshot(){
+    return watchedTargetsOnly && !inspectEnabled && mode === 'picker'
+      && declaredFocus && !declaredFocus.signal.aborted && latestCommentFocusId !== completedCommentFocusId;
+  }
   function postActiveCommentTarget(){
-    if (!active() || !activeCommentElementId) return;
+    if (!active() || !activeCommentElementId || deferCommentSnapshot()) return;
     var saved = watchedCommentsById.get(activeSavedCommentId);
     var page = activeCommentPage();
     var payload = activeSavedCommentId ? liveMarkedPayload(saved, page)
@@ -3145,7 +3409,7 @@ function meaningfulDomFallbackTarget(el) {
     var historical = historicalNoticeTarget(comment, page);
     if (historical) return historical;
     var marker = comment.position.anchorId ? declaredCommentTarget(comment.position) : {
-      el:commentViewMatches(comment.position.reference, page) && resolveCommentFingerprint(comment.position.reference.fingerprint)
+      el:referenceTarget(comment.position, page)
     };
     var point = marker.el && declaredViewportPoint(marker.el, markerPreferredPoint(marker.el, comment.position));
     var payload = point && targetFrom(marker.el, true, null, null, page);
@@ -3170,6 +3434,7 @@ function meaningfulDomFallbackTarget(el) {
     });
   }
   var watchedComments = null;
+  var watchedTargetsOnly = false;
   var activeReferenceComment = null;
   var watchedCommentsById = new Map();
   var sizedCommentTargets = new Set();
@@ -3277,8 +3542,15 @@ function meaningfulDomFallbackTarget(el) {
     window.parent.postMessage({ type:'od:share-comment-points', points:points }, '*');
   }
   function postCommentContentOrigins(){
-    if (!commentEnabled) return;
+    if (!commentEnabled || deferCommentSnapshot()) return;
     postShareCommentPoints();
+    var origins = readCommentContentOrigins();
+    var serialized = JSON.stringify(origins);
+    if (serialized === lastCommentOrigins) return;
+    lastCommentOrigins = serialized;
+    window.parent.postMessage({ type:'od:comment-content-origins', origins:origins, pinSession:pinSession }, '*');
+  }
+  function readCommentContentOrigins(focusedContainer){
     var selectors = new Set(['']);
     if (historicalCommentNotice?.notice.isConnected) {
       var notice = historicalCommentNotice.notice;
@@ -3291,15 +3563,13 @@ function meaningfulDomFallbackTarget(el) {
       if (selector) selectors.add(selector);
     }
     if (draftContentContainer) selectors.add(draftContentContainer);
+    if (focusedContainer) selectors.add(focusedContainer);
     var origins = [];
     selectors.forEach(function(selector){
       var origin = commentContentOrigin(selector);
       if (origin) origins.push(Object.assign({ selector:selector }, origin));
     });
-    var serialized = JSON.stringify(origins);
-    if (serialized === lastCommentOrigins) return;
-    lastCommentOrigins = serialized;
-    window.parent.postMessage({ type:'od:comment-content-origins', origins:origins, pinSession:pinSession }, '*');
+    return origins;
   }
   var commentAnimations = new Set();
   var commentMotionFrame = null;
@@ -3340,7 +3610,7 @@ function meaningfulDomFallbackTarget(el) {
     }).map(function(comment){ return comment.id; });
   }
   function syncCommentVisibility(publishingTargets){
-    if (!commentEnabled || !watchedComments) return;
+    if (!commentEnabled || !watchedComments || deferCommentSnapshot()) return;
     var page = activeCommentPage();
     var pageId = commentPageId(page);
     var closedDisplayCommentId;
@@ -3380,12 +3650,19 @@ function meaningfulDomFallbackTarget(el) {
     });
   }
   function postTargets(){
-    if (!active()) return;
+    if (!active() || deferCommentSnapshot()) return;
     if (commentEnabled) pinLayer.position();
     postCommentContentOrigins();
     var page = activeCommentPage();
     var hidden = syncCommentVisibility(true);
-    var targets = shareReview ? [] : allTargets(page);
+    // Picking resolves the clicked element directly. Only inspection and
+    // area selection need snapshots of every candidate in the document.
+    var enumerate = !watchedTargetsOnly || inspectEnabled || mode === 'pod';
+    var targets = !shareReview && enumerate ? allTargets(page) : [];
+    if (!shareReview && !enumerate && activeCommentElementId && !activeSavedCommentId) {
+      var draft = targetFromDraft(activeCommentElementId, activeCommentSelector, page);
+      if (draft) targets.push(draft);
+    }
     if (!shareReview) for (var comment of watchedComments || []) {
       var payload = liveMarkedPayload(comment, page);
       if (payload) targets.push(Object.assign(payload, { commentId:comment.id }));
@@ -3626,7 +3903,8 @@ function meaningfulDomFallbackTarget(el) {
     if (active()) setTimeout(postTargets, 0);
   }
   var runtimeStateRestoreSequence = 0;
-  function cancelScheduledRuntimeStateRestore(){
+  function cancelScheduledRuntimeStateRestore(event){
+    if (event.type !== 'scroll' && !displayReplayControl) replayedFragment = null;
     runtimeStateRestoreSequence += 1;
   }
   // Retried restores help state survive an asynchronous artifact boot, but
@@ -3662,6 +3940,7 @@ function meaningfulDomFallbackTarget(el) {
       return;
     }
     if (data.type === 'od:comment-watch-anchors' && ev.source === window.parent) {
+      watchedTargetsOnly = data.targetScope === 'watched';
       var previouslyWatched = watchedComments || [];
       watchedComments = Array.isArray(data.comments) ? data.comments : [];
       if (window.__odNestedCommentTargets) watchedComments = watchedComments.filter(comment => !comment.elementId?.startsWith('nested-frame:'));

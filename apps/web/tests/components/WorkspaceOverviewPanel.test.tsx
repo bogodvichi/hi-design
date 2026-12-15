@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NativeScrollbars } from '@open-design/components';
-import type { PreviewComment, PreviewCommentUpsertRequest } from '@open-design/contracts';
+import { previewCommentSourceRevision, type PreviewComment, type PreviewCommentUpsertRequest } from '@open-design/contracts';
 import { fetchPreviewComments, upsertPreviewComment } from '../../src/providers/registry';
 import { OverviewContent, WorkspaceOverviewPanel } from '../../src/components/WorkspaceOverviewPanel';
 import { WorkspaceOverviewShare } from '../../src/components/WorkspaceOverviewShare';
@@ -850,6 +850,7 @@ describe('connected project overview', () => {
       return frame!;
     });
     const { src, srcdoc } = initialFrame;
+    expect(srcdoc.includes(`var artifactSourceRevision = "${previewCommentSourceRevision(html)}"`)).toBe(true);
     fireEvent.load(initialFrame);
     fireEvent.click(open);
     const panel = within(await screen.findByTestId('comment-side-panel'));

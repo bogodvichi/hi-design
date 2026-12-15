@@ -288,6 +288,285 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it.each(['replayed', 'already open', 'veto'])('only dismisses the HUI Vue 3 dialog opened by replay (%s)', async mode => {
+    const html = '<main data-v-app><button id="import" aria-controls="panel">Import</button>'
+      + '<p data-comment-anchor="outside">Outside</p></main>'
+      + '<div class="h-overlay-dialog" id="panel" role="dialog"><div class="h-dialog"><header class="h-dialog__header">'
+      + '<span role="heading">Import</span><button type="button" class="h-dialog__headerbtn">Close</button></header></div></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['span', 'p', '#import'], html);
+    try {
+      const doc = win.document;
+      const panel = doc.querySelector<HTMLElement>('#panel')!;
+      const beforeClose = vi.fn(() => mode !== 'veto');
+      const content = { type: { name: 'HDialogContent' }, vnode: { el: panel.firstElementChild },
+        parent: { type: { name: 'HDialog' }, props: { modelValue: true, beforeClose },
+          exposed: { visible: { get value() { return !panel.hidden; } } } } };
+      Object.assign(doc.querySelector('main')!, { _vnode: { component: content } });
+      Object.defineProperty(panel, 'getClientRects', { value: () => panel.hidden ? [] : [panel.getBoundingClientRect()] });
+      const close = vi.fn(() => { if (beforeClose()) panel.hidden = true; });
+      panel.querySelector('button')!.addEventListener('click', close);
+      doc.querySelector('#import')!.addEventListener('click', () => { panel.hidden = false; });
+      panel.querySelector('span')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-artifact-anchor-saved', anchorId: position.anchorId, evidence: position.artifactAnchor });
+      panel.hidden = mode !== 'already open';
+      send({ type: 'od:comment-focus', requestId: 'open', position });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ locationKind: 'exact', text: 'Import' });
+      send({ type: 'od:comment-focus', requestId: 'leave', position: { anchorId: 'outside' } });
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(-1);
+      expect(beforeClose).toHaveBeenCalledTimes(mode === 'already open' ? 0 : 1);
+      if (mode === 'replayed') expect(result).toMatchObject({ locationKind: 'exact', text: 'Outside' });
+      else expect(panel.hidden).toBe(false);
+    } finally { win.close(); }
+  });
+
+  it.each([2, 3])('restores the HUI Vue %i page size option by value after reordering without selecting it', async version => {
+    const next = version === 3;
+    const html = '<main data-v-app><div class="' + (next ? 'h-select' : 'el-select') + '" aria-label="Page size">'
+      + '<div class="h-select__wrapper h-tooltip__trigger">20</div></div></main>'
+      + '<div class="' + (next ? 'h-popper h-select__popper' : 'el-select-dropdown') + '" hidden>'
+      + '<ul role="listbox"><li role="option" id="h-id-21-4">100</li><li role="option">100</li></ul></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['li', 'main > div'], html);
+    try {
+      const doc = win.document;
+      const field = doc.querySelector('main > div')!;
+      const trigger = doc.querySelector<HTMLElement>('.h-select__wrapper')!;
+      const menu = doc.querySelector<HTMLElement>('body > div')!;
+      const item = doc.querySelector('li')!;
+      const select = vi.fn();
+      menu.addEventListener('click', select);
+      Object.defineProperty(menu, 'getClientRects', { value: () => menu.hidden ? [] : [menu.getBoundingClientRect()] });
+      const toggle = () => { menu.hidden = !menu.hidden; };
+      trigger.addEventListener('click', toggle);
+      if (next) {
+        const fieldVm = { type: { name: 'HSelect' }, vnode: { el: field } };
+        const popper = { type: { name: 'HPopper' }, parent: { type: { name: 'HTooltip' }, parent: fieldVm,
+          props: { get visible() { return !menu.hidden; } } },
+          exposed: { triggerRef: { value: trigger }, contentRef: { value: menu } } };
+        const options = Array.from(menu.querySelectorAll('li'), (el, i) => ({
+          component: { type: { name: 'HOption' }, vnode: { el }, props: { value: i ? 200 : 100 } },
+        }));
+        Object.assign(doc.querySelector('main')!, {
+          _vnode: { children: [{ component: fieldVm }, { component: popper }, ...options] },
+        });
+      } else {
+        Object.assign(field, { __vue__: { $el: field, $options: { name: 'ElSelect' },
+          $refs: { popper: { $el: menu } }, get visible() { return !menu.hidden; }, toggleMenu: toggle, hiddenMenu: toggle } });
+        menu.querySelectorAll('li').forEach((el, i) => Object.assign(el, {
+          __vue__: { $options: { name: 'ElOption' }, value: i ? 200 : 100 },
+        }));
+      }
+      trigger.click();
+      item.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.artifactAnchor?.display).toMatchObject({
+        optionValue: '100', steps: [{ kind: 'menu', trigger: { text: 'Page size' } }],
+      });
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-artifact-anchor-saved', anchorId: position.anchorId, evidence: position.artifactAnchor });
+      menu.hidden = true;
+      item.id = 'h-id-82-1';
+      item.parentElement!.append(item);
+      send({ type: 'od:comment-focus', requestId: 'size', position });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ locationKind: 'exact', text: '100' });
+      expect(item.getAttribute('data-comment-anchor')).toBe(position.anchorId);
+      expect(menu.hidden).toBe(false);
+      expect(select).not.toHaveBeenCalled();
+      expect(trigger.textContent).toBe('20');
+    } finally { win.close(); }
+  });
+
+  it.each([false, true])('checks the whole menu before recovering a legacy HUI option (ambiguous: %s)', async ambiguous => {
+    const html = '<main data-v-app><div class="h-select"><div class="h-select__wrapper">20</div></div></main>'
+      + '<div class="h-select__popper" hidden><ul role="listbox"><li role="option" id="h-id-2-4">100</li>'
+      + '<li role="option">' + (ambiguous ? '100' : '50') + '</li></ul></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['li', '.h-select'], html);
+    try {
+      const doc = win.document;
+      const field = doc.querySelector('.h-select')!;
+      const trigger = doc.querySelector('.h-select__wrapper')!;
+      const menu = doc.querySelector<HTMLElement>('.h-select__popper')!;
+      const open = vi.fn(() => { menu.hidden = false; });
+      trigger.addEventListener('click', open);
+      Object.defineProperty(menu, 'getClientRects', { value: () => menu.hidden ? [] : [menu.getBoundingClientRect()] });
+      const popper = { type: { name: 'HPopper' }, parent: { parent: { type: { name: 'HSelect' }, vnode: { el: field } },
+        props: { get visible() { return !menu.hidden; } } },
+        exposed: { triggerRef: { value: trigger }, contentRef: { value: menu } } };
+      const option = { type: { name: 'HOption' }, vnode: { el: doc.querySelector('li') }, props: { value: 100 } };
+      Object.assign(doc.querySelector('main')!, { _vnode: { children: [{ component: popper }, { component: option }] } });
+      const position = { homePoint: { x: 30, y: 32 }, reference: {
+        view: { hash: '', tabs: [] },
+        fingerprint: { tag: 'li', key: { attribute: 'id', value: 'h-id-1-4' }, text: '100', selector: 'ul > li:first-child' },
+        ancestorChain: [{ identity: { tag: 'ul', text: menu.textContent, selector: 'ul' } }],
+      } };
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'legacy', position,
+      } }));
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      if (ambiguous) {
+        expect(open).not.toHaveBeenCalled();
+        expect(result?.locationKind).not.toBe('exact');
+      } else {
+        expect(result).toMatchObject({ locationKind: 'exact', text: '100' });
+        expect(open).toHaveBeenCalledOnce();
+      }
+    } finally { win.close(); }
+  });
+
+  it('uses the declared Vue 2 HUI row key for slot columns with repeated text', async () => {
+    const html = '<div class="el-table"><div class="el-table__body-wrapper"><table><tbody>'
+      + '<tr><td class="code">E1</td><td class="state">Open</td></tr>'
+      + '<tr><td class="code">E2</td><td class="state">Open</td></tr></tbody></table></div></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['tr:last-child .state'], html);
+    try {
+      const host = win.document.querySelector('.el-table')!;
+      const cell = host.querySelector('tr:last-child .state')!;
+      Object.assign(host, { __vue__: {
+        $el: host, $options: { name: 'ElTable' }, rowKey: 'code', data: [{ code: 'E1' }, { code: 'E2' }],
+        store: { states: { columns: [{ id: 'code' }, { id: 'state', property: 'state' }] } },
+      } });
+      cell.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.artifactAnchor?.row).toMatchObject({
+        key: { property: 'code', value: 'E2' }, columnKey: 'state',
+      });
+    } finally { win.close(); }
+  });
+
+  it.each(['saved', 'legacy', 'saved distant', 'legacy distant', 'other pager'])('restores a Vue 3 HUI slot cell by its rendered row key (%s)', async kind => {
+    const html = '<main data-v-app><div class="h-table"><table class="h-table__body"><tbody>'
+      + '<tr><td class="name">Fault</td><td class="event"><span>E6</span></td></tr></tbody></table></div>'
+      + '<div class="h-pagination"><ul class="h-pager"><li class="number">1</li><li class="number">6</li></ul>'
+      + '<span class="h-pagination__jump"><input type="number" min="1" max="44"></span></div></main>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['td span'], html);
+    try {
+      const doc = win.document;
+      const cell = doc.querySelector('span')!;
+      const parent = {};
+      const table = { type: { name: 'HTable' }, parent, vnode: { el: doc.querySelector('.h-table') },
+        props: { rowKey: 'code', data: [{ code: 'E6' }] },
+        setupState: { store: { states: { columns: { value: [{ id: 'name' }, { id: 'event' }] } } } } };
+      const pager = { type: { name: 'HPagination' }, parent: kind === 'other pager' ? {} : parent,
+        vnode: { el: doc.querySelector('.h-pagination') }, props: { currentPage: 6 } };
+      Object.assign(doc.querySelector('main')!, { _vnode: { children: [{ component: table }, { component: pager }] } });
+      const jump = doc.querySelector('input')!;
+      const last = doc.querySelector('li:last-child')!;
+      function show(page: number) {
+        jump.value = String(page);
+        last.textContent = page === 44 ? '44' : '6';
+        pager.props.currentPage = page;
+        table.props.data = [{ code: 'E' + page }];
+        cell.textContent = 'E' + page;
+      }
+      const turn = vi.fn(() => show(6));
+      last.addEventListener('click', () => { if (last.textContent === '6') turn(); });
+      doc.querySelector('li:first-child')!.addEventListener('click', () => show(1));
+      jump.addEventListener('change', () => { if (jump.value === '6') turn(); });
+      cell.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      const evidence = position.artifactAnchor!;
+      if (kind === 'other pager') {
+        expect(evidence.row!.page).toBeUndefined();
+        return;
+      }
+      if (kind.startsWith('legacy')) evidence.row = { column: 1, cells: ['Fault', 'E6'] };
+      else expect(evidence.row).toMatchObject({ page: 6, key: { property: 'code', value: 'E6' }, columnKey: 'code' });
+      show(kind.endsWith('distant') ? 44 : 1);
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-artifact-anchor-saved', anchorId: position.anchorId, evidence });
+      send({ type: 'od:comment-focus', requestId: 'six', position });
+      await vi.waitFor(() => expect(turn).toHaveBeenCalledOnce());
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ locationKind: 'exact', text: 'E6' });
+      expect(cell.getAttribute('data-comment-anchor')).toBe(position.anchorId);
+    } finally { win.close(); }
+  });
+
+  it.each(['saved', 'legacy', 'ambiguous'])('binds a Vue 3 HUI teleported popover root to its own header (%s)', async kind => {
+    const filter = '<button type="button" class="h-tooltip__trigger" title="Filter"></button>';
+    const html = '<main data-v-app><table class="h-table__header"><thead><tr><th>Name' + filter
+      + '</th><th>Resources' + filter + '</th></tr></thead></table></main>'
+      + '<div class="h-popper h-popover" hidden>Reset</div><div class="h-popper h-popover">All Reset</div>';
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(html, 'comment', ['div:last-child'], html);
+    try {
+      const doc = win.document;
+      const controls = Array.from(doc.querySelectorAll('button'));
+      const panels = Array.from(doc.querySelectorAll('div'));
+      const popup = panels[1]!;
+      Object.defineProperty(popup, 'getClientRects', { value: () => popup.hidden ? [] : [popup.getBoundingClientRect()] });
+      const wrong = vi.fn();
+      controls[0]!.addEventListener('click', wrong);
+      const toggle = vi.fn(() => { popup.hidden = !popup.hidden; });
+      controls[1]!.addEventListener('click', toggle);
+      const children = controls.map((button, i) => ({ component: {
+        type: { name: 'HPopper' }, parent: { parent: { type: { name: 'HPopover' }, props: { trigger: 'click' } } },
+        exposed: { triggerRef: { value: button }, contentRef: { value: panels[i] } },
+      } }));
+      Object.assign(doc.querySelector('main')!, { _vnode: { children } });
+      popup.hidden = true;
+      clickAsUser(controls[1]!);
+      popup.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      if (kind === 'saved') {
+        expect(position.artifactAnchor?.display?.steps).toMatchObject([{
+          kind: 'popover', owner: { tag: 'th', text: 'Resources' }, trigger: { text: 'Filter' }, container: { text: 'All Reset' },
+        }]);
+        send({ type: 'od:comment-artifact-anchor-saved', anchorId: position.anchorId, evidence: position.artifactAnchor });
+        doc.querySelector('tr')!.prepend(controls[1]!.closest('th')!);
+      } else {
+        delete position.anchorId;
+        delete position.artifactAnchor;
+        popup.removeAttribute('data-comment-anchor');
+        if (kind === 'ambiguous') panels[0]!.textContent = popup.textContent;
+      }
+      popup.hidden = true;
+      toggle.mockClear();
+      send({ type: 'od:comment-focus', requestId: 'filter', position });
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      expect(wrong).not.toHaveBeenCalled();
+      if (kind === 'ambiguous') {
+        expect(toggle).not.toHaveBeenCalled();
+        expect(result?.locationKind).not.toBe('exact');
+      } else {
+        expect(result).toMatchObject({ locationKind: 'exact', text: 'All Reset' });
+        expect(toggle).toHaveBeenCalledOnce();
+        expect(popup.hidden).toBe(false);
+      }
+      if (kind === 'saved') {
+        // A non-modal filter can still be leaving when the independent dialog opens.
+        toggle.mockImplementationOnce(() => {});
+        doc.body.insertAdjacentHTML('beforeend', '<button aria-controls="details">Details</button>'
+          + '<aside id="details" role="dialog" hidden><p>Current record</p></aside>');
+        const dialog = doc.getElementById('details')!;
+        markVisible(win, '#details');
+        markVisible(win, '#details > p');
+        Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.hidden ? [] : [dialog.getBoundingClientRect()] });
+        const open = vi.fn(() => { dialog.hidden = false; });
+        doc.querySelector('[aria-controls="details"]')!.addEventListener('click', open);
+        const view = { hash: '' };
+        send({ type: 'od:comment-focus', requestId: 'record', position: {
+          anchorId: 'auto_0123456789abcdef', artifactAnchor: {
+            sourceRevision: previewCommentSourceRevision(html), view,
+            target: { selector: '#details > p', tag: 'p', text: 'Current record' },
+            display: { view, steps: [{ kind: 'dialog', action: 'click',
+              trigger: { selector: 'button', tag: 'button', text: 'Details' },
+              container: { selector: '#details', tag: 'aside', key: { attribute: 'id', value: 'details' } },
+            }] },
+          },
+        } });
+        await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+        expect(toggle).toHaveBeenCalledTimes(2);
+        popup.hidden = true;
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(-1))
+          .toMatchObject({ requestId: 'record', locationKind: 'exact', text: 'Current record' });
+      }
+    } finally { win.close(); }
+  });
+
   it('opens a HUI page and locates the marked column of the correct device', async () => {
     const html = '<div class="el-table"><div class="el-table__body-wrapper"><table><tbody>'
       + '<tr><td class="code">CP-001</td><td class="type">Fast charge</td></tr>'
@@ -331,6 +610,207 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it.each(['<button>Edit</button>', '<input name="email">', '<button aria-label="Edit"></button>'])(
+    'tracks same-name controls after their keyed sections are rebuilt in reverse order (%s)', async control => {
+      const section = (key: string) => '<section data-key="' + key + '">' + control + '</section>';
+      const html = section('left') + section('right');
+      const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['section > *', '[data-key="right"] > *'], html);
+      try {
+        const doc = win.document;
+        doc.querySelector('[data-key="right"] > *')!.dispatchEvent(new win.MouseEvent('click', {
+          altKey: true, bubbles: true, clientX: 30, clientY: 32,
+        }));
+        const saved = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+        expect(saved.artifactAnchor?.scope?.key?.value).toBe('right');
+        doc.body.innerHTML = section('right') + section('left');
+        for (const key of ['left', 'right']) markVisible(win, '[data-key="' + key + '"] > *');
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+          type: 'od:comment-focus', requestId: 'reordered', position: saved,
+        } }));
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+          .toMatchObject({ locationKind: 'exact' });
+        expect(doc.querySelector('[data-comment-anchor]')?.parentElement?.dataset.key).toBe('right');
+      } finally { win.close(); }
+    },
+  );
+
+  it.each(['<button>Edit</button>', '<button aria-label="Edit"></button>'])(
+    'restores a same-name table action by row key when even the cell text is identical (%s)', async control => {
+      const row = (key: string) => '<tr data-row-key="' + key + '"><td>Room</td><td>' + control + '</td></tr>';
+      const html = '<table>' + row('a') + row('b') + '</table>';
+      const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['button', 'tr:last-child button'], html);
+      try {
+        const body = win.document.querySelector('tbody')!;
+        body.querySelector('tr:last-child button')!.dispatchEvent(new win.MouseEvent('click', {
+          altKey: true, bubbles: true, clientX: 30, clientY: 32,
+        }));
+        const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+        expect(position.artifactAnchor?.row?.key?.value).toBe('b');
+        body.innerHTML = row('b') + row('a');
+        markVisible(win, 'button');
+        markVisible(win, 'tr:last-child button');
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+          type: 'od:comment-focus', requestId: 'sort', position,
+        } }));
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+          .toMatchObject({ locationKind: 'exact' });
+        expect(body.querySelector('[data-comment-anchor]')?.closest('tr')?.dataset.rowKey).toBe('b');
+      } finally { win.close(); }
+    },
+  );
+
+  it.each(['dialog', 'listbox', 'aria-controls'])('replays only the same-name %s opener in the saved group', async kind => {
+    const linked = kind === 'aria-controls';
+    const section = (key: string) => (linked ? '<section><button aria-controls="popup-' + key + '">' : '<section data-key="' + key + '"><button>')
+      + 'Open</button><div role="' + (kind === 'dialog' ? 'dialog' : 'listbox') + '" id="popup-' + key + '" hidden><input name="title"></div></section>';
+    const html = section('a') + section('b');
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(html, 'comment', [], html);
+    try {
+      const doc = win.document;
+      const opened: string[] = [];
+      function render(content: string) {
+        doc.body.innerHTML = content;
+        for (const key of ['a', 'b']) {
+          const group = 'section:has(#popup-' + key + ')';
+          const popup = doc.querySelector<HTMLElement>(group + ' div')!;
+          for (const tag of ['button', 'div', 'input']) markVisible(win, group + ' ' + tag);
+          Object.defineProperty(popup, 'getClientRects', { value: () => popup.hidden ? [] : [popup.getBoundingClientRect()] });
+          doc.querySelector(group + ' button')!.addEventListener('click', () => { opened.push(key); popup.hidden = false; });
+        }
+      }
+      render(html);
+      clickAsUser(doc.querySelector('section:last-child button')!);
+      doc.querySelector('#popup-b input')!.dispatchEvent(new win.MouseEvent('click', {
+        altKey: true, bubbles: true, clientX: 30, clientY: 32,
+      }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      if (!linked) expect(position.artifactAnchor?.display?.steps[0]?.owner?.key?.value).toBe('b');
+      render(section('b') + section('a'));
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'popup', position,
+      } }));
+      const result = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
+      expect(opened).toEqual(['b', 'b']);
+      expect(result[0]).toMatchObject({ locationKind: 'exact' });
+    } finally { win.close(); }
+  });
+
+  it('keeps the display path but never claims an exact hit for indistinguishable same-name controls', async () => {
+    const html = '<button id="show">Show</button><main><h1>Home</h1></main>';
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(html, 'comment', ['#show', 'h1'], html);
+    try {
+      const main = win.document.querySelector('main')!;
+      const show = win.document.querySelector<HTMLButtonElement>('#show')!;
+      show.onclick = () => {
+        main.innerHTML = '<h1>Details</h1><section><button>Edit</button><button>Edit</button></section>';
+        for (const selector of ['h1', 'section', 'section button', 'section button:last-child']) markVisible(win, selector);
+      };
+      clickAsUser(show);
+      main.querySelector('button:last-child')!.dispatchEvent(new win.MouseEvent('click', {
+        altKey: true, bubbles: true, clientX: 30, clientY: 32,
+      }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.anchorId).toBeUndefined();
+      expect(position.reference).toMatchObject({ unresolved: { display: { steps: [{ trigger: { text: 'Show' } }] } } });
+      main.innerHTML = '<h1>Home</h1>';
+      markVisible(win, 'h1');
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'ambiguous', position,
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ locationKind: 'reference', locationReason: 'markerConflict' });
+      expect(main.querySelector('h1')!.textContent).toBe('Details');
+      expect(main.querySelector('[data-comment-anchor]')).toBeNull();
+    } finally { win.close(); }
+  });
+
+  it.each(['button', 'input'])('recovers a same-name legacy %s from its saved region after a reorder', async tag => {
+    const field = tag === 'input' ? '<input name="email">' : '<button>Edit</button>';
+    const html = '<section data-key="b">' + field + '</section><section data-key="a">' + field + '</section>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['section > *', 'section:last-child > *'], html);
+    try {
+      const selector = 'body > section:nth-of-type(2)';
+      const fingerprint = { selector: selector + ' > ' + tag, tag, ...(tag === 'input'
+        ? { key: { attribute: 'name', value: 'email' } } : { text: 'Edit' }) };
+      const view = { hash: '' };
+      const position = { homePoint: { x: 30, y: 32, view }, reference: { view, fingerprint, ancestorChain: [{
+        identity: { tag: 'section', selector, key: { attribute: 'data-key', value: 'b' } },
+      }] } };
+      const first = win.document.querySelector('section > *')!;
+      const rect = first.getBoundingClientRect();
+      Object.defineProperty(first, 'getBoundingClientRect', { value: () => ({ ...rect, left: 170, x: 170, right: 290 }) });
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'legacy', position,
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ locationKind: 'exact', position: { x: 170 } });
+    } finally { win.close(); }
+  });
+
+  it('keeps same-name actions on a reused node distinct across detail views with one URL', async () => {
+    const html = '<button id="a">Show A</button><button id="b">Show B</button><main><h1>Home</h1><button>Edit</button></main>';
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(html, 'comment', ['#a', '#b', 'h1', 'main button'], html);
+    try {
+      const doc = win.document;
+      const heading = doc.querySelector('h1')!;
+      const action = doc.querySelector('main button')!;
+      function capture(id: string) {
+        const trigger = doc.getElementById(id)!;
+        trigger.onclick = () => { heading.textContent = id; };
+        clickAsUser(trigger);
+        action.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+        return normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      }
+      const first = capture('a');
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-artifact-anchor-saved', anchorId: first.anchorId, evidence: first.artifactAnchor,
+      } }));
+      await vi.waitFor(() => expect(action.getAttribute('data-comment-anchor')).toBe(first.anchorId));
+      const second = capture('b');
+      expect(second.artifactAnchor?.display?.view.landmark).toBe('b');
+      expect(second.anchorId).not.toBe(first.anchorId);
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-artifact-anchor-saved', anchorId: second.anchorId, evidence: second.artifactAnchor,
+      } }));
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'return', position: first,
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ locationKind: 'exact' });
+      expect(heading.textContent).toBe('a');
+    } finally { win.close(); }
+  });
+
+  it.each([true, false])('checks same-name actions inside one dialog (distinct groups: %s)', async keyed => {
+    const group = (id: string) => '<div' + (keyed ? ' data-key="' + id + '"' : '') + '><button>Edit</button></div>';
+    const html = '<button id="show" aria-controls="editor">Open</button><dialog id="editor" open>'
+      + group('a') + group('b') + '</dialog>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['#show', 'dialog', 'dialog button', 'dialog div:last-child button'], html);
+    try {
+      const dialog = win.document.querySelector('dialog')!;
+      Object.defineProperty(dialog, 'getClientRects', { value: () => [dialog.getBoundingClientRect()] });
+      dialog.querySelector('div:last-child button')!.dispatchEvent(new win.MouseEvent('click', {
+        altKey: true, bubbles: true, clientX: 30, clientY: 32,
+      }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      if (!keyed) {
+        expect(position.anchorId).toBeUndefined();
+        expect(position.reference?.unresolved?.display?.steps[0]?.kind).toBe('dialog');
+        return;
+      }
+      expect(position.artifactAnchor?.scope?.key?.value).toBe('b');
+      dialog.innerHTML = group('b') + group('a');
+      markVisible(win, 'dialog button');
+      markVisible(win, 'dialog div:last-child button');
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'dialog-group', position,
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ locationKind: 'exact' });
+      expect(dialog.querySelector('[data-comment-anchor]')?.parentElement?.dataset.key).toBe('b');
+    } finally { win.close(); }
+  });
+
   it('writes a draft marker and restores saved evidence only on the same table row', async () => {
     const body = '<table><tbody><tr><td>D-001</td><td><span>Fast charge</span></td></tr></tbody></table>';
     const html = '<!doctype html><html><body>' + body + '</body></html>';
@@ -363,8 +843,8 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { reopened.win.close(); }
   });
 
-  it.each(['aria-label', 'data-key'])('tracks an icon button by %s when its DOM node is reused', async attribute => {
-    const body = '<button ' + attribute + '="Details"></button><button ' + attribute + '="Other"></button>';
+  it.each([['aria-label', ''], ['data-key', ''], ['aria-label', 'Edit']] as const)('tracks a same-name button by %s when its DOM node is reused (%s)', async (attribute, label) => {
+    const body = '<button ' + attribute + '="Details">' + label + '</button><button ' + attribute + '="Other">' + label + '</button>';
     const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['button', 'button:last-child'], body);
     try {
       const [first, second] = win.document.querySelectorAll('button');
@@ -620,6 +1100,27 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it('publishes only watched pins for the picker and restores all targets for pod selection', async () => {
+    const html = '<h2 data-od-id="name" data-comment-anchor="device">Device</h2>'
+      + '<p data-od-id="unrelated">Other row</p>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['h2', 'p'], html);
+    try {
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-watch-anchors', targetScope: 'watched',
+        comments: [{ id: 'saved', elementId: 'name', position: { anchorId: 'device' } }] });
+      const latest = () => postedMessages(parentPostMessage, 'od:comment-targets').at(-1)?.targets;
+      await vi.waitFor(() => expect(latest()).toEqual([expect.objectContaining({ commentId: 'saved' })]));
+      send({ type: 'od:comment-active-target', elementId: 'unrelated', selector: 'p' });
+      send({ type: 'od:comment-mode', enabled: true, mode: 'picker' });
+      await vi.waitFor(() => expect(latest()).toContainEqual(expect.objectContaining({ elementId: 'unrelated' })));
+      send({ type: 'od:comment-active-target', elementId: null });
+      send({ type: 'od:comment-mode', enabled: true, mode: 'pod' });
+      await vi.waitFor(() => expect(latest()).toContainEqual(expect.objectContaining({ elementId: 'unrelated' })));
+      send({ type: 'od:comment-mode', enabled: true, mode: 'picker' });
+      await vi.waitFor(() => expect(latest()).toEqual([expect.objectContaining({ commentId: 'saved' })]));
+    } finally { win.close(); }
+  });
+
   it('keeps a projected comment visible while reconciling unrelated DOM mutations', async () => {
     const body = '<h2>Device name</h2><aside>Other content</aside>';
     const html = '<!doctype html><html><body>' + body + '</body></html>';
@@ -774,6 +1275,35 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it('checks a regenerated inline image against the verified opener before locating it', async () => {
+    const body = '<button aria-controls="photo" aria-label="Preview Blue"><img></button>'
+      + '<dialog id="photo" open><h2>Blue</h2><img alt="Blue" src="data:image/jpeg;base64,YQ=="></dialog>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['button', 'dialog', 'dialog img'], body);
+    try {
+      const dialog = win.document.querySelector('dialog')!;
+      const image = dialog.querySelector('img')!;
+      const thumbnail = win.document.querySelector<HTMLImageElement>('button img')!;
+      Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.open ? [dialog.getBoundingClientRect()] : [] });
+      Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 120 } });
+      image.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 40, clientY: 36 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.artifactAnchor?.imageRevision).toBeTruthy();
+      dialog.open = false;
+      thumbnail.src = 'data:image/jpeg;base64,Yg==';
+      image.src = 'data:image/jpeg;base64,Yw==';
+      win.document.querySelector('button')!.onclick = () => { dialog.open = true; };
+      const data = { type: 'od:comment-focus', requestId: 'inline', position };
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      await vi.waitFor(() => expect(dialog.open).toBe(true));
+      await advanceGeometryFrames(win);
+      expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(0);
+      image.src = thumbnail.src;
+      image.dispatchEvent(new win.Event('load'));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ locationKind: 'exact' });
+    } finally { win.close(); }
+  });
+
   it('rejects a stale image in a reopened dialog until the saved source has loaded', async () => {
     const body = '<button aria-controls="photo">View</button><dialog id="photo" open><img src="blue.jpg"></dialog>';
     const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['button', 'dialog', 'img'], body);
@@ -806,9 +1336,11 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
-  it.each(['unique', 'duplicate', 'wrong image', 'different revision'])('checks a legacy image against a sibling preview on first focus (%s)', async kind => {
+  it.each(['unique', 'duplicate', 'wrong image', 'different revision', 'from detail', 'edited detail'])('checks a legacy image against a sibling preview on first focus (%s)', async kind => {
     const button = '<button aria-label="预览Violet"><img src="violet.jpg"></button>';
-    const body = '<button aria-label="预览Blue"><img src="blue.jpg"></button>' + button
+    const fromDetail = kind.endsWith('detail');
+    const body = (fromDetail ? '<main><h1>Gallery</h1><a href="#styles">Styles</a><input></main>' : '')
+      + '<button aria-label="预览Blue"><img src="blue.jpg"></button>' + button
       + (kind === 'duplicate' ? button : '') + '<dialog><h2></h2><img></dialog>';
     const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['dialog', 'dialog img'], body);
     try {
@@ -825,7 +1357,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         markVisible(win, 'button:nth-of-type(' + (i + 1) + ')');
         if (i) b.onclick = open;
       });
-      const view = { hash: '', tabs: [] };
+      const view = { hash: '', tabs: [], ...(fromDetail ? { landmark: 'Gallery' } : {}) };
       const selector = 'body > dialog:nth-of-type(1)';
       const target = { tag: 'img', text: 'img', selector: selector + ' > img:nth-of-type(1)' };
       const sibling = { id: 'blue', position: { anchorId: 'auto_1111111111111111', artifactAnchor: {
@@ -839,11 +1371,38 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         reference: { view, ancestorChain: [{ identity: { tag: 'dialog', selector, text: '×Violet' } }] } } };
       const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
       send({ type: 'od:comment-watch-anchors', comments: [sibling, legacy] });
+      if (fromDetail) {
+        for (const selector of ['h1', 'a']) markVisible(win, selector);
+        win.addEventListener('hashchange', () => {
+          win.document.querySelector('h1')!.textContent = win.location.hash ? 'Detail' : 'Gallery';
+        });
+        const detail = { hash: '#styles', tabs: [], landmark: 'Detail' };
+        send({ type: 'od:comment-focus', requestId: 'detail', position: {
+          anchorId: 'auto_2222222222222222', homePoint: { x: 30, y: 32, view },
+          artifactAnchor: { sourceRevision: previewCommentSourceRevision(body), view: detail,
+            target: { tag: 'h1', text: 'Detail', selector: 'main > h1' },
+            display: { view: detail, steps: [{ kind: 'view', action: 'click', view: detail,
+              trigger: { tag: 'a', text: 'Styles', selector: 'main > a' } }] } },
+        } });
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+          .toMatchObject({ locationKind: 'exact', text: 'Detail' });
+        parentPostMessage.mockClear();
+        if (kind === 'edited detail') {
+          const input = win.document.querySelector('input')!;
+          input.value = 'unsaved';
+          input.dispatchEvent(new win.Event('input', { bubbles: true }));
+        }
+      }
       expect(open).not.toHaveBeenCalled();
       send({ ...legacy, type: 'od:comment-focus', commentId: legacy.id, requestId: 'first' });
       const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
-      if (kind === 'unique') {
-        expect(result).toMatchObject({ outcome: 'located', locationKind: 'exact' });
+      if (kind === 'edited detail') {
+        expect(result).toMatchObject({ homeRequired: true });
+        expect(win.location.hash).toBe('#styles');
+        expect(open).not.toHaveBeenCalled();
+      } else if (kind === 'unique' || kind === 'from detail') {
+        expect(result).toMatchObject({ outcome: 'located', locationKind: 'exact', homeRequired: false });
+        expect(win.location.hash).toBe('');
         expect(open).toHaveBeenCalledOnce();
         expect(postedMessages(parentPostMessage, 'od:comment-display-recovered').at(-1)).toMatchObject({ commentId: 'violet' });
       } else {
@@ -1143,6 +1702,80 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         .toMatchObject({ requestId: 'replaced-opener', outcome: 'located' });
       expect(app.querySelector('#setting')?.getAttribute('data-comment-anchor'))
         .toBe((saved.position as PreviewCommentPosition).anchorId);
+    } finally { win.close(); }
+  });
+
+  it.each(['new', 'legacy', 'hidden navigation', 'ambiguous', 'wrong detail'])('restores a detail view with repeated button labels (%s)', async kind => {
+    const card = '<a href="#/styles/geo" aria-label="View Geometry"><span>Geometry</span><p>Angular forms</p></a>';
+    const home = '<h1>Gallery</h1><a href="#styles">Styles</a><section id="styles">' + card + '</section>';
+    const body = '<main>' + home + '</main>';
+    const { dom, win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['h1', 'a', 'section a'], body);
+    try {
+      const main = win.document.querySelector('main')!;
+      let replaying = false;
+      const detail = vi.fn(() => {
+        main.innerHTML = '<section><h1>Geometry</h1><p>Angular forms</p><div>Uses<button>Product</button></div></section>'
+          + '<div>Filters<button>Product</button></div>';
+        for (const selector of ['h1', 'section', 'section div', 'section button', 'main > div button']) markVisible(win, selector);
+      });
+      main.addEventListener('click', event => {
+        const link = (event.target as Element).closest('a');
+        if (!link) return;
+        event.preventDefault();
+        if (link.hash !== '#styles') return detail();
+        if (!replaying) {
+          win.location.hash = 'styles';
+          return;
+        }
+        // A fragment router may render its list after the first animation frame.
+        dom.reconfigure({ url: 'about:blank#styles' });
+        win.dispatchEvent(new win.PopStateEvent('popstate'));
+        win.requestAnimationFrame(() => win.requestAnimationFrame(() => {
+          main.innerHTML = home;
+          win.dispatchEvent(new win.HashChangeEvent('hashchange'));
+        }));
+      });
+      clickAsUser(main.querySelector('a')!);
+      clickAsUser(main.querySelector('section a')!);
+      main.querySelector('button')!.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const draft = postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
+      const position = normalizePreviewCommentMarker(draft.position);
+      if (kind === 'new') {
+        expect(position.artifactAnchor).toMatchObject({
+          scope: { text: 'UsesProduct' }, display: { steps: [{ trigger: { text: 'Styles' } }, { trigger: { text: 'View Geometry' } }] },
+        });
+      } else {
+        delete position.anchorId;
+        delete position.artifactAnchor;
+      }
+      const focus = async (requestId: string) => {
+        const data = { type: 'od:comment-focus', requestId, position, selector: position.reference!.fingerprint!.selector };
+        parentPostMessage.mockClear();
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+        return (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      };
+      expect(await focus('direct')).toMatchObject({ locationKind: 'exact' });
+      detail.mockClear();
+      if (kind === 'wrong detail') {
+        main.querySelector('h1')!.textContent = 'Gradient';
+        expect((await focus('different'))?.locationKind).not.toBe('exact');
+        return;
+      }
+      main.innerHTML = home;
+      dom.reconfigure({ url: 'about:blank' });
+      replaying = true;
+      if (kind === 'hidden navigation') main.querySelector('a')!.hidden = true;
+      if (kind === 'ambiguous') main.querySelector('section')!.insertAdjacentHTML('beforeend', card);
+      for (const selector of ['h1', 'a', 'section a']) markVisible(win, selector);
+      const result = await focus('from-home');
+      if (kind === 'ambiguous') {
+        expect(detail).not.toHaveBeenCalled();
+        expect(result?.locationKind).not.toBe('exact');
+      } else {
+        expect(result).toMatchObject({ locationKind: 'exact', text: 'Product' });
+        expect(detail).toHaveBeenCalledOnce();
+        expect(main.querySelector('main > div button')!.hasAttribute('data-comment-anchor')).toBe(false);
+      }
     } finally { win.close(); }
   });
 
@@ -1875,11 +2508,18 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       }));
       focus('pending', 'pending-layer');
       await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-watch-anchors', targetScope: 'watched',
+        comments: [{ id: 'saved', position: { anchorId: 'visible' } }],
+      } }));
+      await Promise.resolve();
+      expect(postedMessages(parentPostMessage, 'od:comment-visibility')).toHaveLength(0);
       focus('visible');
       await vi.waitFor(() => expect(stopped).toHaveBeenCalledOnce());
       resolveOld();
       const messages = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
       expect(messages).toEqual([expect.objectContaining({ requestId: 'visible', locationKind: 'exact', hidden: false })]);
+      expect(postedMessages(parentPostMessage, 'od:comment-visibility').at(-1)).toMatchObject({ hiddenCommentIds: [] });
       expect(layer.hidden).toBe(true);
     } finally {
       win.close();
@@ -2095,7 +2735,10 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       } }));
       focus('reveal');
       expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
-        .toMatchObject({ locationKind: 'exact', hoverPoint: { x: 34, y: 44 } });
+        .toMatchObject({
+          locationKind: 'exact', hoverPoint: { x: 34, y: 44 },
+          origins: expect.arrayContaining([expect.objectContaining({ selector: '#pane', x: 10, y: -108 })]),
+        });
       expect(pane.scrollTop).toBe(128);
       pane.remove();
       focus('missing');

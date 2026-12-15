@@ -34,7 +34,7 @@ import {
   type CommentSendResult,
 } from './comment-send-result';
 import {
-  commentCapabilities, commentFocusLabel, commentFocusTimeout, commentReplayAction, formatCommentTime,
+  commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, type CommentPreviewState, formatCommentTime,
   recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
 } from '@open-design/preview-comments';
 import { applyProjectFileTextEdits, normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, previewCommentSourceRevision, splitPreviewCommentEvidence, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
@@ -646,8 +646,6 @@ function cacheSrcDocTransport(key: string, entry: SrcDocTransportCacheEntry) {
 function persistentPreviewBootstrapUrl(html: string): string | null {
   if (
     !html
-    || typeof navigator === 'undefined'
-    || !/\bElectron\//.test(navigator.userAgent)
     || typeof URL === 'undefined'
     || typeof URL.createObjectURL !== 'function'
     || typeof Blob === 'undefined'
@@ -8499,23 +8497,20 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [boardMode, setBoardMode] = useState(false);
   const [activeCommentPageId, setActiveCommentPageId] = useState<string | undefined>();
   const [hiddenCommentIds, setHiddenCommentIds] = useState<ReadonlySet<string> | null>(null);
-  const [commentFocus, setCommentFocus] = useState<{
-    id: string;
-    comment: PreviewComment;
-    replay?: 'locate' | 'home';
-  } | null>(null);
-  const [commentReplay, setCommentReplay] = useState<{ id: string; visible: boolean } | null>(null);
+  const [previewFrames, setPreviewFrames] = useState<CommentPreviewState<PreviewComment>>({
+    visible: null, pending: null, focus: null,
+  });
+  const commentFocus = previewFrames.focus;
+  const commentReplay = previewFrames.pending ?? previewFrames.visible;
   const [commentReplayFrame, setCommentReplayFrame] = useState<HTMLIFrameElement | null>(null);
   const readyCommentReplay = useRef(new WeakMap<HTMLIFrameElement, string>());
-  const showCommentReplay = Boolean(boardMode && commentReplay?.visible);
-  const commentFocusRef = useRef(commentFocus);
+  const showCommentReplay = Boolean(boardMode && previewFrames.visible);
   const [recoveredCommentAnchors, setRecoveredCommentAnchors] = useState(
     () => new Map<string, NonNullable<ReturnType<typeof recoveredCommentMarker>>>(),
   );
-  const cancelPendingCommentFocusRef = useRef<(() => void) | null>(null);
+  const commentFocusWindow = useRef<Window | null>(null);
   const commentFocusPrefix = useId();
   const commentFocusSerial = useRef(0);
-  commentFocusRef.current = commentFocus;
   const [commentPanelOpen, setCommentPanelOpen] = useState(false);
   const commentPanelToggleRef = useRef<HTMLButtonElement | null>(null);
   const commentPanelReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -9426,6 +9421,19 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
  const [sendingBoardBatch, setSendingBoardBatch] = useState(false);
   const [commentSavedToast, setCommentSavedToast] = useState<string | null>(null);
   const [unlocatedCommentId, setUnlocatedCommentId] = useState<string | null>(null);
+  const [commentPreview] = useState(() => createCommentPreviewLifecycle<PreviewComment>({
+    requestId: () => commentFocusPrefix + '-' + ++commentFocusSerial.current,
+    canReplay: () => true,
+    render: setPreviewFrames,
+    abort: requestId => {
+      commentFocusWindow.current?.postMessage({ type: 'od:comment-focus-cancel', requestId }, '*');
+      commentFocusWindow.current = null;
+    },
+    timedOut: comment => {
+      setUnlocatedCommentId(comment.id);
+      if (comment.position.anchorId) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
+    },
+  }));
   const [templateSavedToast, setTemplateSavedToast] = useState<string | null>(null);
   const [versionRestoredToast, setVersionRestoredToast] = useState<{ id: number; message: string } | null>(null);
   const versionRestoredToastIdRef = useRef(0);
@@ -9554,10 +9562,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const clearBoardComposer = useCallback(() => {
     resumedCommentDraftRef.current = null;
     revealCommentInFrameRef.current = null;
-    cancelPendingCommentFocusRef.current?.();
-    commentFocusRef.current = null;
-    setCommentFocus(null);
-    setCommentReplay(null);
+    commentPreview.reset();
     setActiveCommentTarget(null);
     setHoveredCommentTarget(null);
     setHoveredPodMemberId(null);
@@ -9567,8 +9572,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     setQueuedBoardNotes([]);
     setActiveCommentExistingAttachments([]);
     setStrokePoints([]);
-  }, []);
+  }, [commentPreview]);
   const previewStateKey = `${projectId}:${file.name}`;
+  useEffect(() => () => commentPreview.reset(), [commentPreview, previewStateKey]);
   const [slideState, setSlideState] = useState<SlideState | null>(
     () => htmlPreviewSlideState.get(previewStateKey) ?? null,
   );
@@ -11487,11 +11493,18 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // window leaves those bindings behind and can prevent the next render's
   // authored script from attaching any handlers.
   const commentNavigationNeedsFreshDocument = urlLoadDecision.commentPages || urlLoadDecision.commentDialogs;
+  const electronBootstrap = !commentNavigationNeedsFreshDocument
+    && typeof navigator !== 'undefined' && /\bElectron\//.test(navigator.userAgent);
+  // A sandboxed Blob can scroll without updating location.hash. Keep the
+  // stable Electron shell, but load it via srcdoc so replay sees the fragment.
+  const inlineBootstrap = useMemo(() => electronBootstrap
+    && /\b(?:on)?hashchange\b|\blocation\s*\.\s*hash\b|<a\b[^>]*\shref\s*=\s*["']?#[^\s"'<>]/i.test(routingHtmlSource ?? ''),
+    [electronBootstrap, routingHtmlSource]);
   const persistentSrcDocTransportUrl = useMemo(
-    () => commentNavigationNeedsFreshDocument ? null : persistentPreviewBootstrapUrl(lazySrcDocTransport),
-    [commentNavigationNeedsFreshDocument, lazySrcDocTransport],
+    () => electronBootstrap && !inlineBootstrap ? persistentPreviewBootstrapUrl(lazySrcDocTransport) : null,
+    [electronBootstrap, inlineBootstrap, lazySrcDocTransport],
   );
-  const usesPersistentSrcDocTransport = applicationPreview !== null || persistentSrcDocTransportUrl !== null;
+  const usesPersistentSrcDocTransport = applicationPreview !== null || inlineBootstrap || persistentSrcDocTransportUrl !== null;
   const [srcDocTransportResetKey, setSrcDocTransportResetKey] = useState(0);
   const [srcDocShellReady, setSrcDocShellReady] = useState(false);
   const [srcDocRecoveryGeneration, setSrcDocRecoveryGeneration] = useState<string | null>(null);
@@ -12640,20 +12653,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     win.postMessage({ type: 'od:inspect-mode', enabled: inspectMode }, '*');
   }, [inspectMode, srcDoc, useUrlLoadPreview, workspaceActive]);
 
-  // Mirror the bridge's `od:comment-targets` broadcast into
-  // `liveCommentTargets` whenever EITHER Inspect or Comments mode is
-  // active. The boardMode-only useEffect below still handles its
-  // own comment-specific events (hover / click target / pod), but
-  // the targets list itself is mode-agnostic — it's just "which
-  // elements on the page carry data-od-id / data-screen-label".
-  // Without this listener Inspect mode never learns the artifact's
-  // annotation count, and the empty-state hint added for #890 would
-  // misfire (always firing in Inspect mode, even on annotated
-  // artifacts) because the comment-mode listener short-circuits on
-  // `!boardMode`. Issue #890.
+  // The board listener handles its own targets, including pod selection.
+  // Inspect alone needs the annotation count for its empty-state hint.
   useEffect(() => {
-    if (!workspaceActive) return;
-    if (!inspectMode && !boardMode) {
+    if (!workspaceActive || boardMode) return;
+    if (!inspectMode) {
       setLiveCommentTargets((current) => (current.size > 0 ? new Map() : current));
       return;
     }
@@ -12771,12 +12775,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   const draftContentContainer = activeCommentTarget?.position.contentPoint?.containerSelector;
   const commentsUseUrlFrame = Boolean(publishedSrcDoc);
-  const retryCommentInPreview = useCallback((focus: NonNullable<typeof commentFocus>, replay: 'locate' | 'home') => {
-    const next = { id: commentFocusPrefix + '-' + ++commentFocusSerial.current, comment: focus.comment, replay };
-    commentFocusRef.current = next;
-    setCommentReplay({ id: next.id, visible: false });
-    setCommentFocus(next);
-  }, [commentFocusPrefix]);
   const recoveredPositions = useMemo(() => {
     const positions = new Map<string, PreviewComment['position']>();
     if (commentArtifactSource === undefined) return positions;
@@ -12805,6 +12803,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [commentArtifactSource, file.name, previewComments, previewStateKey, recoveredCommentAnchors]);
   const watchedCommentAnchors = useMemo(() => ({
     type: 'od:comment-watch-anchors',
+    targetScope: 'watched',
     draftContentContainer,
     comments: previewComments
       .filter((comment) => comment.filePath === file.name && !comment.parentId)
@@ -12823,11 +12822,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!commentFocus || !workspaceActive || !boardMode) return;
-    if (commentFocus.replay && !commentReplayFrame) return;
-    if (!commentFocus.replay && !commentFocus.comment.position.homePoint && !commentFocus.comment.position.artifactAnchor
+    if (commentReplay && commentReplayFrame?.dataset.replayId !== commentReplay) return;
+    if (!commentReplay && !commentFocus.comment.position.homePoint && !commentFocus.comment.position.artifactAnchor
       && !inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame) return;
     const { id, comment } = commentFocus;
-    const nativeReplay = Boolean(commentFocus.replay && applicationPreview);
+    const nativeReplay = Boolean(commentReplay && applicationPreview);
     let replayReady = !nativeReplay || (commentReplayFrame !== null
       && readyCommentReplay.current.get(commentReplayFrame) === srcDocTransportGeneration);
     let replayActivated = replayReady;
@@ -12846,24 +12845,25 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         sendFocus();
       }
     };
-    let sentTo: Window | null = null;
     const sendFocus = () => {
-      const frame = commentFocus.replay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
+      if (commentPreview.focus?.id !== id) return;
+      const frame = commentReplay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
         : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
       const target = frame?.contentWindow ?? null;
       if (!replayReady) {
         target?.postMessage({ type: 'od:srcdoc-transport-shell-probe' }, '*');
         return;
       }
-      if (commentFocus.replay) {
+      if (commentReplay) {
         target?.postMessage({ type: 'od:comment-mode', enabled: true, mode: 'picker' }, '*');
         target?.postMessage(watchedCommentAnchors, '*');
       }
+      const sentTo = commentFocusWindow.current;
       if (sentTo && sentTo !== target) sentTo.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
-      sentTo = target;
+      commentFocusWindow.current = target;
       target?.postMessage({
         type: 'od:comment-focus',
-        homeOnly: commentFocus.replay === 'home',
+        homeOnly: commentFocus.homeOnly,
         requestId: id,
         commentId: comment.id,
         elementId: comment.elementId,
@@ -12879,34 +12879,17 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // The srcDoc transport can still be writing the artboard when the user
     // opens a card. The bridge deduplicates requests within each document.
     const timer = window.setInterval(sendFocus, 240);
-    const timeout = window.setTimeout(() => {
-      if (commentFocusRef.current?.id !== id) return;
-      if (commentReplayAction(comment.position, { hidden: true }, true, commentFocus.replay === 'home')) {
-        retryCommentInPreview(commentFocus, 'home');
-        return;
-      }
-      commentFocusRef.current = null;
-      setUnlocatedCommentId(comment.id);
-      if (comment.position.anchorId) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
-      setCommentFocus(null);
-    }, commentFocusTimeout(comment.position));
-    const cancelFocus = (abort = true) => {
+    return () => {
       if (nativeReplay) window.removeEventListener('message', onReplayReady);
       window.clearInterval(timer);
-      window.clearTimeout(timeout);
-      if (abort) sentTo?.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
-      sentTo = null;
-      if (cancelPendingCommentFocusRef.current === cancelFocus) cancelPendingCommentFocusRef.current = null;
     };
-    cancelPendingCommentFocusRef.current = cancelFocus;
-    return () => cancelFocus(commentFocusRef.current?.id !== id);
-  }, [applicationPreview, boardMode, commentFocus, commentReplayFrame, commentsUseUrlFrame, inTabPresent,
-    retryCommentInPreview, srcDocActivationContent, srcDocTransportGeneration, t, useUrlLoadPreview,
+  }, [applicationPreview, boardMode, commentFocus, commentPreview, commentReplay, commentReplayFrame, commentsUseUrlFrame, inTabPresent,
+    srcDocActivationContent, srcDocTransportGeneration, useUrlLoadPreview,
     watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) {
-      setCommentReplay(null);
+      commentPreview.reset();
       setCommentCreateMode(false);
       setHoveredCommentId(null);
       setHiddenCommentIds(null);
@@ -13009,6 +12992,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         }
         return;
       }
+      function updateContentOrigins(values: CommentContentOrigin[]) {
+        const origins = values.filter((origin) => origin && typeof origin.selector === 'string'
+          && [origin.x, origin.y, origin.scaleX, origin.scaleY].every(Number.isFinite)
+          && origin.scaleX > 0 && origin.scaleY > 0
+          && (!origin.clip || [origin.clip.x, origin.clip.y, origin.clip.width, origin.clip.height].every(Number.isFinite)));
+        setCommentContentOrigins((current) =>
+          JSON.stringify(current) === JSON.stringify(origins) ? current : origins);
+      }
       if (data.type === 'od:comment-content-origins') {
         if (ev.source !== frame?.contentWindow || !Array.isArray(data.origins)) return;
         const pinSession = data.pinSession;
@@ -13016,19 +13007,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           setCommentPinBridge((current) => current?.frame === frame && current.session === pinSession
             ? current : { frame, session: pinSession });
         }
-        const origins = data.origins.filter((origin) => origin && typeof origin.selector === 'string'
-          && [origin.x, origin.y, origin.scaleX, origin.scaleY].every(Number.isFinite)
-          && origin.scaleX > 0 && origin.scaleY > 0
-          && (!origin.clip || [origin.clip.x, origin.clip.y, origin.clip.width, origin.clip.height].every(Number.isFinite)));
-        setCommentContentOrigins((current) =>
-          JSON.stringify(current) === JSON.stringify(origins) ? current : origins);
+        updateContentOrigins(data.origins);
         return;
       }
       if ((data.type === 'od:comment-targets' || data.type === 'od:comment-visibility' || data.type === 'od:comment-focus-result')
         && ev.source !== frame?.contentWindow) return;
       if (data.type === 'od:comment-visibility' || data.type === 'od:comment-targets') {
         if (data.type === 'od:comment-visibility' && data.closedDisplayCommentId
-          && data.closedDisplayCommentId === activePreviewCommentIdRef.current && !commentFocusRef.current) {
+          && data.closedDisplayCommentId === activePreviewCommentIdRef.current && !commentPreview.focus) {
           activePreviewCommentIdRef.current = null;
           clearBoardComposer();
         }
@@ -13038,7 +13024,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           setHiddenCommentIds((current) => current && current.size === hidden.size
             && [...hidden].every((id) => current.has(id)) ? current : hidden);
           const activeId = activePreviewCommentIdRef.current;
-          if (activeId && hidden.has(activeId) && !commentFocusRef.current) {
+          if (activeId && hidden.has(activeId) && !commentPreview.focus) {
             setActiveCommentTarget(null);
             setHoveredCommentTarget(null);
           }
@@ -13048,25 +13034,20 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         if (data.type === 'od:comment-visibility') return;
       }
       if (data.type === 'od:comment-focus-result') {
-        const focus = commentFocusRef.current;
-        if (!focus || focus.id !== data.requestId || activePreviewCommentIdRef.current !== focus.comment.id) return;
-        const action = commentReplayAction(focus.comment.position, data, commentReplay?.id === focus.id, focus.replay === 'home');
-        if (action) {
-          retryCommentInPreview(focus, action);
-          return;
-        }
-        commentFocusRef.current = null;
-        setCommentFocus(null);
-        if (fromReplay) setCommentReplay(current => current && !current.visible ? { ...current, visible: true } : current);
+        const focus = commentPreview.focus;
+        const target = snapshotFromData(data);
+        const valid = Boolean(target.elementId && isValidCommentOverlayPosition(target.position) && !data.hidden);
+        if (!focus || !commentPreview.result(data.requestId, activePreviewCommentIdRef.current, data, valid)) return;
+        commentFocusWindow.current = null;
         const label = commentFocusLabel(data);
         setCommentSavedToast(label ? t(`chat.comments.${label}`) : null);
-        const target = snapshotFromData(data);
-        if (!target.elementId || !isValidCommentOverlayPosition(target.position)) {
+        if (!valid) {
           setActiveCommentTarget(null);
           setHoveredCommentTarget(null);
           setUnlocatedCommentId(focus.comment.id);
           return;
         }
+        if (Array.isArray(data.origins)) updateContentOrigins(data.origins);
         // The focus result can arrive before the visibility update for the revealed target.
         setActiveCommentPageId(normalizePreviewCommentPageId(data.pageId));
         setHiddenCommentIds((current) => current?.has(focus.comment.id)
@@ -13093,7 +13074,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setVerifiedCommentTargets((current) => liveCommentTargetMapsEqual(current, verified) ? current : verified);
         const activeId = activePreviewCommentIdRef.current;
         const verifiedUpdate = activeId ? verified.get(activeId) : undefined;
-        if (verifiedUpdate && !commentFocusRef.current) {
+        if (verifiedUpdate && !commentPreview.focus) {
           setUnlocatedCommentId((current) => current === activeId ? null : current);
         }
         setLiveCommentTargets((current) => {
@@ -13101,7 +13082,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           return liveCommentTargetMapsEqual(current, merged) ? current : merged;
         });
         setActiveCommentTarget((current) => {
-          if (!current) return commentFocusRef.current ? null : verifiedUpdate ?? null;
+          if (!current) return commentPreview.focus ? null : verifiedUpdate ?? null;
           const nested = isNestedPreviewCommentId(current.elementId);
           if (!nested && current.position.pageId && current.position.pageId !== pageId) return current;
           if (activeId && !verifiedUpdate) return current;
@@ -13113,7 +13094,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           }
           if (!updated && sameCommentDraftTarget(resumedCommentDraftRef.current?.target, current)) return current;
           if (!updated || !isValidCommentOverlayPosition(updated.position)) {
-            return nested || commentFocusRef.current || (activeId && current.position.contentPoint) ? current : null;
+            return nested || commentPreview.focus || (activeId && current.position.contentPoint) ? current : null;
           }
           const retained = activeId ? retainCommentHoverPoint(current, updated) : refreshCommentSelection(current, updated);
           return commentSnapshotEqual(current, retained) ? current : retained;
@@ -13190,7 +13171,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       if (data.type === 'od:comment-target') {
         if ((data.freePin === true || data.blankArea === true)
-          && commentCreateMode && (activeCommentTarget || commentFocusRef.current) && ev.source === frame?.contentWindow) {
+          && commentCreateMode && (activeCommentTarget || commentPreview.focus) && ev.source === frame?.contentWindow) {
           clearBoardComposer();
           return;
         }
@@ -13206,8 +13187,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           return new Map(current).set(snapshot.elementId, snapshot);
         });
         if (shouldOpenComposer) {
-          commentFocusRef.current = null;
-          setCommentFocus(null);
+          commentPreview.cancel();
           resumedCommentDraftRef.current = null;
           activePreviewCommentIdRef.current = null;
           setActivePreviewCommentId(null);
@@ -13256,7 +13236,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, commentReplay, commentReplayFrame, commentsUseUrlFrame, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, projectId, retryCommentInPreview, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive, workspaceContext]);
+  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, commentReplay, commentReplayFrame, commentsUseUrlFrame, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, projectId, commentPreview, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive, workspaceContext]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
@@ -14974,7 +14954,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   function activatePreviewComment(comment: PreviewComment) {
     const recovered = recoveredPositions.get(comment.id);
     if (recovered) comment = { ...comment, position: recovered };
-    cancelPendingCommentFocusRef.current?.();
     setCommentSavedToast(null);
     setUnlocatedCommentId(null);
     resumedCommentDraftRef.current = null;
@@ -14983,14 +14962,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       goToSlide(comment.slideIndex);
     }
     setMode('preview');
-    const focus = commentReplay || !useUrlLoadPreview || commentsUseUrlFrame || inTabPresent
-      || comment.position.homePoint || comment.position.artifactAnchor
-      ? { id: commentFocusPrefix + '-' + ++commentFocusSerial.current, comment, replay: commentReplay || recovered ? 'locate' as const : undefined }
-      : null;
-    if (focus?.replay && !commentReplay) setCommentReplay({ id: focus.id, visible: false });
-    if (!focus) setUnlocatedCommentId(comment.id);
-    commentFocusRef.current = focus;
-    setCommentFocus(focus);
+    if (previewFrames.visible || !useUrlLoadPreview || commentsUseUrlFrame || inTabPresent
+      || comment.position.homePoint || comment.position.artifactAnchor) {
+      commentPreview.start(comment, { recovered: Boolean(recovered), native: Boolean(applicationPreview) });
+    } else {
+      commentPreview.cancel();
+      setUnlocatedCommentId(comment.id);
+    }
     setActiveCommentTarget(null);
     setHoveredCommentTarget(null);
     setActivePreviewCommentId(comment.id);
@@ -16607,23 +16585,24 @@ async function openReviewListModal() {
   const commentOverlayFrame = showCommentReplay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
     : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
   const coveredPreviewStyle = showCommentReplay ? { opacity: 0, pointerEvents: 'none' } as const : undefined;
-  const commentReplayPreview = boardMode && commentReplay ? (
+  const commentReplayPreview = boardMode && [previewFrames.visible, previewFrames.pending].map(id => id && (
     <iframe
-      key={commentReplay.id}
-      ref={setCommentReplayFrame}
+      key={id}
+      ref={id === commentReplay ? setCommentReplayFrame : undefined}
       title={file.name}
-      data-testid="artifact-comment-replay-frame"
-      aria-hidden={showCommentReplay ? undefined : true}
+      data-replay-id={id}
+      data-testid={id === commentReplay ? 'artifact-comment-replay-frame' : 'artifact-comment-retained-frame'}
+      aria-hidden={id !== previewFrames.visible || undefined}
       tabIndex={-1}
       sandbox={applicationPreview ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
       src={applicationPreview?.url}
       srcDoc={applicationPreview ? undefined : publishedSrcDoc ?? srcDocActivationContent}
       style={{
         position: 'absolute', inset: 0, width: '100%', height: '100%', border: 0,
-        opacity: showCommentReplay ? 1 : 0, pointerEvents: showCommentReplay ? 'auto' : 'none',
+        opacity: id === previewFrames.visible ? 1 : 0, pointerEvents: id === previewFrames.visible ? 'auto' : 'none',
       }}
     />
-  ) : null;
+  ));
   const overlayPinBridge = commentPinBridge?.frame === commentOverlayFrame && !effectiveDeck ? commentPinBridge : null;
   const commentPreviewOverlays = boardMode ? (
     <CommentPreviewOverlays

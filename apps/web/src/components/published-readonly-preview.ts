@@ -93,6 +93,7 @@ async function loadPublishedSrcDoc(preview: ProjectPreviewUrlResponse, epoch: st
     baseHref: url.href,
     previewScrollbars: true,
     selectionBridge: true,
+    commentArtifactSource: source,
     editBridge: true,
     previewFocusGuard: true,
     previewObservability: true,

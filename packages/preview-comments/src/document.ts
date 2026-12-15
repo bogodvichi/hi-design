@@ -1,5 +1,5 @@
 import {
-  commentCapabilities, commentFocusLabel, commentFocusTimeout, commentReplayAction, formatCommentTime,
+  commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, formatCommentTime,
   recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
 } from './comment-runtime.ts';
 export * from './comment-runtime.ts';
@@ -594,6 +594,7 @@ export function buildPreviewCommentDocument(
     .app { position:relative; display:flex; flex:1; width:100%; min-height:0; overflow:hidden; }
     .stage { position:relative; flex:1 1 auto; min-width:0; height:100%; overflow:hidden; }
     iframe { display:block; width:100%; height:100%; border:0; background:#fff; }
+    #pending-preview { position:absolute; inset:0; opacity:0; pointer-events:none; }
     .toolbar { z-index:45; }
     #comments-toggle { font-size:12px; line-height:1; }
     .toolbar #comments-toggle { display:inline-flex; min-width:40px; height:40px; align-items:center; justify-content:center; gap:6px; padding:0 8px; border-radius:20px; cursor:pointer; }
@@ -872,8 +873,7 @@ export function buildPreviewCommentDocument(
     var permissionsFor = ${commentCapabilities.toString()};
     var filterThreads = ${visibleCommentThreads.toString()};
     var cardTime = ${formatCommentTime.toString()};
-    var replayAction = ${commentReplayAction.toString()};
-    var focusTimeout = ${commentFocusTimeout.toString()};
+    var createPreview = ${createCommentPreviewLifecycle.toString()};
     var focusLabel = ${commentFocusLabel.toString()};
     var recoveryKey = ${recoveredCommentDisplayKey.toString()};
     var recoverEvidence = ${recoveredCommentEvidence.toString()};
@@ -926,10 +926,21 @@ export function buildPreviewCommentDocument(
     var activeCommentId = null;
     var hoveredCommentId = null;
     var focusRequest = null;
-    var focusTimer = null;
-    var replayStage = null;
     var originalFrame = frame;
+    var visibleFrame = frame;
     var replayLoading = false;
+    var preview = createPreview({
+      requestId:requestId,
+      canReplay:function(comment) {
+        return Boolean(originalFrame.srcdoc && (!CONFIG.sharePreview || shareAnchorBridge) && comment.filePath === CONFIG.filePath);
+      },
+      render:renderPreview,
+      abort:function(id) { sendFrame("od:comment-focus-cancel", { requestId:id }); },
+      timedOut:function() {
+        setStatus(CONFIG.labels.anchorUnavailable || CONFIG.labels.failed, true);
+        render();
+      }
+    });
     var currentSlideIndex = null;
     var currentPageId = null;
     var hiddenCommentIds = new Set();
@@ -1250,67 +1261,62 @@ export function buildPreviewCommentDocument(
       }
     }
     function watchCommentAnchors() {
-      sendFrame("od:comment-watch-anchors", { draftContentContainer:currentTarget?.position.contentPoint?.containerSelector, comments:comments.filter(function(comment) {
+      sendFrame("od:comment-watch-anchors", { targetScope:"watched", draftContentContainer:currentTarget?.position.contentPoint?.containerSelector, comments:comments.filter(function(comment) {
         return !comment.parentId && comment.filePath === CONFIG.filePath;
       }).map(function(comment) {
         return { id:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint,
           text:comment.text, position:recoveredPosition(comment), contentPoint:comment.position.contentPoint };
       }) });
     }
-    function restorePreview() {
-      if (frame === originalFrame) return;
-      frame.remove();
-      frame = originalFrame;
-      frame.id = "preview";
-      frame.style.display = "";
-      replayLoading = false;
-      resetFrameTargets();
-    }
-    function retryFocus(comment, stage) {
-      cancelCommentFocus();
-      replayStage = stage;
-      focusRequest = requestId();
-      // Keep the actual preview and its unsaved form state intact while reviewing.
-      if (frame !== originalFrame) frame.remove();
-      originalFrame.style.display = "none";
-      originalFrame.id = "original-preview";
-      frame = originalFrame.cloneNode(false);
-      frame.id = "preview";
-      frame.style.display = "";
-      replayLoading = true;
-      resetFrameTargets();
-      frame.addEventListener("load", onFrameLoad);
-      originalFrame.after(frame);
-      armFocusTimeout(comment);
-    }
-    function armFocusTimeout(comment) {
-      clearTimeout(focusTimer);
-      var id = focusRequest;
-      focusTimer = setTimeout(function() {
-        if (!id || focusRequest !== id) return;
-        var action = replayAction(comment.position, { hidden:true }, true, replayStage === "home");
-        if (action && frame.srcdoc && (!CONFIG.sharePreview || shareAnchorBridge)) return retryFocus(comment, action);
-        cancelCommentFocus();
-        setStatus(CONFIG.labels.anchorUnavailable || CONFIG.labels.failed, true);
-        render();
-      }, focusTimeout(recoveredPosition(comment)));
+    function renderPreview(next) {
+      focusRequest = next.focus?.id || null;
+      if (frame !== visibleFrame) {
+        if (next.visible === frame.dataset.replayId) {
+          if (visibleFrame === originalFrame) {
+            originalFrame.style.display = "none";
+            originalFrame.id = "original-preview";
+          } else visibleFrame.remove();
+          visibleFrame = frame;
+          frame.id = "preview";
+          frame.removeAttribute("tabindex");
+          frame.removeAttribute("aria-hidden");
+        } else {
+          frame.remove();
+          frame = visibleFrame;
+          resetFrameTargets();
+          watchCommentAnchors();
+        }
+        replayLoading = false;
+      }
+      if (!next.visible && visibleFrame !== originalFrame) {
+        visibleFrame.remove();
+        frame = visibleFrame = originalFrame;
+        frame.id = "preview";
+        frame.style.display = "";
+        resetFrameTargets();
+      }
+      if (next.pending) {
+        frame = originalFrame.cloneNode(false);
+        frame.dataset.replayId = next.pending;
+        frame.id = "pending-preview";
+        frame.tabIndex = -1;
+        frame.setAttribute("aria-hidden", "true");
+        frame.style.display = "";
+        replayLoading = true;
+        resetFrameTargets();
+        frame.addEventListener("load", onFrameLoad);
+        visibleFrame.after(frame);
+      }
     }
     function sendCommentFocus(comment) {
-      armFocusTimeout(comment);
       if (replayLoading) return;
       sendFrame("od:comment-focus", {
-        homeOnly:replayStage === "home", requestId:focusRequest, commentId:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint, text:comment.text,
+        homeOnly:preview.focus.homeOnly, requestId:focusRequest, commentId:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint, text:comment.text,
         position:recoveredPosition(comment),
       });
     }
-    function cancelCommentFocus() {
-      clearTimeout(focusTimer);
-      replayStage = null;
-      if (focusRequest) sendFrame("od:comment-focus-cancel", { requestId:focusRequest });
-      focusRequest = null;
-    }
     function focusComment(comment) {
-      cancelCommentFocus();
+      preview.cancel();
       if (activeCommentId !== comment.id) editDraft = null;
       activeCommentId = comment.id;
       currentTarget = null;
@@ -1320,7 +1326,8 @@ export function buildPreviewCommentDocument(
         sendFrame("od:slide", { action:"go", index:comment.slideIndex });
       }
       if (!CONFIG.sharePreview || shareAnchorBridge || comment.position.anchorId || comment.position.reference || comment.position.homePoint) {
-        focusRequest = requestId();
+        var position = recoveredPosition(comment);
+        preview.start(Object.assign({}, comment, { position:position }), { recovered:position !== comment.position });
         sendCommentFocus(comment);
       }
       hideHover();
@@ -1344,8 +1351,7 @@ export function buildPreviewCommentDocument(
       pinsEl.hidden = !open;
       if (!open) {
         if (focusRequest) activeCommentId = null;
-        cancelCommentFocus();
-        restorePreview();
+        preview.reset();
         setCommentHover(null);
         sortMenuOpen = false;
         hoverBox.style.display = "none";
@@ -1355,7 +1361,7 @@ export function buildPreviewCommentDocument(
       render();
     }
     function closePopover() {
-      cancelCommentFocus();
+      preview.cancel();
       activeCommentId = null;
       currentTarget = null;
       newDraft = "";
@@ -1439,6 +1445,12 @@ export function buildPreviewCommentDocument(
             if (!newest || (candidate.createdAt || 0) >= (newest.createdAt || 0)) newest = candidate;
           });
           activeCommentId = newest ? newest.id : null;
+        }
+        // The save response can beat the first projection for this new ID.
+        // Carry the draft's viewport point forward until the bridge updates it.
+        if (shareAnchorBridge && activeCommentId && !sharePositions.has(activeCommentId)) {
+          var point = visibleShareMarkerPoint(anchorPoint(target));
+          if (point) sharePositions.set(activeCommentId, point);
         }
         currentTarget = null;
         newDraft = "";
@@ -1871,7 +1883,9 @@ export function buildPreviewCommentDocument(
       var target = comment || currentTarget;
       var missingAnchor = !comment && ((!CONFIG.sharePreview || shareAnchorBridge) && target?.position.pageId
         && target.position.pageId !== currentPageId);
-      if (!commentMode || !target || missingAnchor) {
+      // A pending share focus has no final position yet. Reserve the corner
+      // fallback for a completed lookup that really has no visible target.
+      if (!commentMode || !target || missingAnchor || (CONFIG.sharePreview && comment && focusRequest)) {
         popover.hidden = true;
         return;
       }
@@ -2380,6 +2394,12 @@ export function buildPreviewCommentDocument(
     function refreshPopoverPosition() {
       if (!dragState) positionPopover();
     }
+    function updateContentOrigins(origins) {
+      contentOrigins = new Map(origins.filter(function(origin) {
+        return origin && typeof origin.selector === "string"
+          && [origin.x, origin.y, origin.scaleX, origin.scaleY].every(finite);
+      }).map(function(origin) { return [origin.selector, origin]; }));
+    }
     function handleFrameMessage(event) {
       if (event.source !== frame.contentWindow) return;
       if (CONFIG.sharePreview && (!shareAnchorBridge || event.origin !== "null")) return;
@@ -2400,10 +2420,7 @@ export function buildPreviewCommentDocument(
           pinSession = data.pinSession;
           lastPinPayload = null;
         }
-        contentOrigins = new Map(data.origins.filter(function(origin) {
-          return origin && typeof origin.selector === "string"
-            && [origin.x, origin.y, origin.scaleX, origin.scaleY].every(finite);
-        }).map(function(origin) { return [origin.selector, origin]; }));
+        updateContentOrigins(data.origins);
         renderPins();
         refreshPopoverPosition();
         return;
@@ -2459,22 +2476,24 @@ export function buildPreviewCommentDocument(
         return;
       }
       if (data.type === "od:comment-focus-result" && focusRequest && data.requestId === focusRequest) {
-        clearTimeout(focusTimer);
         var activeComment = findComment(activeCommentId);
-        var action = activeComment && replayAction(activeComment.position, data, Boolean(replayStage), replayStage === "home");
-        if (action && frame.srcdoc) return retryFocus(activeComment, action);
-        focusRequest = null;
-        if (!activeComment) return;
-        if (data.hidden) hiddenCommentIds.add(activeComment.id);
+        var focused = !data.hidden && safeTarget(data);
+        if (!activeComment) return preview.cancel();
+        if (!preview.result(data.requestId, activeComment.id, data, Boolean(focused))) return;
+        if (!focused) hiddenCommentIds.add(activeComment.id);
         else hiddenCommentIds.delete(activeComment.id);
         var label = focusLabel(data);
         var anchorMessage = label === "anchorReferenceArea" ? CONFIG.labels.referenceArea || "Reference area"
           : label && (CONFIG.labels[label] || CONFIG.labels.anchorUnavailable);
         if (anchorMessage) setStatus(anchorMessage, Boolean(data.anchorUnavailable));
-        var focused = safeTarget(data);
         if (focused) {
+          if (Array.isArray(data.origins)) updateContentOrigins(data.origins);
           liveTargets[focused.elementId] = focused;
           verifiedCommentTargets[activeComment.id] = focused;
+          // The bridge may deliver its next pin projection after the focus result.
+          if (shareAnchorBridge && !data.hidden && focused.hoverPoint) {
+            sharePositions.set(activeComment.id, { ...focused.hoverPoint, locationKind:focused.locationKind });
+          }
         }
         render();
         return;
@@ -2544,7 +2563,7 @@ export function buildPreviewCommentDocument(
         currentTarget = target;
         editDraft = null;
         activeCommentId = null;
-        cancelCommentFocus();
+        preview.cancel();
         activateTarget(target);
         hideHover();
         setStatus("", false);
@@ -2567,16 +2586,13 @@ export function buildPreviewCommentDocument(
       }
       if (CONFIG.sharePreview && data.type === "share-preview") {
         if (CONFIG.filePath !== data.filePath || data.reset === true) {
-          restorePreview();
+          preview.reset(Boolean(data.keepFocus));
           fileDrafts.set(CONFIG.filePath, { target:currentTarget, text:newDraft });
           CONFIG.filePath = data.filePath;
           var savedDraft = fileDrafts.get(CONFIG.filePath);
           currentTarget = savedDraft?.target || null;
           newDraft = savedDraft?.text || "";
-          if (!data.keepFocus) {
-            activeCommentId = null;
-            cancelCommentFocus();
-          }
+          if (!data.keepFocus) activeCommentId = null;
           sharePositions.clear();
           shareAnchorScroll = { x:0, y:0 };
           currentPageId = null;
@@ -2629,9 +2645,7 @@ export function buildPreviewCommentDocument(
         return;
       }
       if (CONFIG.sharePreview && data.type === "share-focus") {
-        if (focusRequest !== data.requestId) return;
-        clearTimeout(focusTimer);
-        focusRequest = null;
+        if (!preview.result(data.requestId, activeCommentId, {}, data.ok)) return;
         if (!data.ok) {
           setStatus(CONFIG.labels.anchorUnavailable || CONFIG.labels.failed, true);
         }

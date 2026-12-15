@@ -339,6 +339,45 @@ describe('FileViewer presentation comments', () => {
     expect(screen.getByTestId('comment-popover-reply-bar').querySelector('img')).toHaveAttribute('src', accountAvatar);
   });
 
+  it('places the discussion using the final dialog geometry on the first frame', async () => {
+    const projectId = 'project-comment-dialog-animation';
+    installFetchMock(projectId);
+    const comment = savedComment();
+    render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          liveHtml={PAGE_HTML} previewComments={[comment]} />
+      </Wrap>,
+    );
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const card = await screen.findByTestId('comment-side-item');
+    const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow!;
+    const post = vi.spyOn(source, 'postMessage');
+    fireEvent.click(card);
+    const requestId = await waitFor(() => {
+      const focus = post.mock.calls.find(([message]) => message?.type === 'od:comment-focus')?.[0];
+      expect(focus?.requestId).toBeTypeOf('string');
+      return focus.requestId;
+    });
+    const send = (data: object) => fireEvent(window, new MessageEvent('message', { source, data }));
+    const origin = { selector: '#dialog', x: 20, y: 10, scaleX: 1, scaleY: 1 };
+    send({ type: 'od:comment-content-origins', origins: [
+      { ...origin, scaleX: 0.4, scaleY: 0.4, clip: { x: 0, y: 0, width: 10, height: 10 } },
+    ] });
+    const target = commentTarget(comment.elementId);
+    send({ ...target, type: 'od:comment-focus-result', requestId, locationKind: 'exact', origins: [origin],
+      position: { ...target.position, contentPoint: { containerSelector: '#dialog', x: 40, y: 40 } },
+    });
+    const placement = () => {
+      const panel = screen.getByTestId('comment-popover');
+      expect(panel).toBeVisible();
+      return [panel.style.left, panel.style.top];
+    };
+    const initial = placement();
+    send({ type: 'od:comment-content-origins', origins: [origin] });
+    expect(placement()).toEqual(initial);
+  });
+
   it('closes the discussion and keeps its sidebar card when the preview closes a replay', async () => {
     const projectId = 'project-replay-comment-visibility';
     installFetchMock(projectId);
@@ -364,6 +403,45 @@ describe('FileViewer presentation comments', () => {
     expect(screen.queryByTestId('comment-popover')).toBeNull();
     expect(card).toBeVisible();
     expect(card).not.toHaveAttribute('aria-current', 'true');
+  });
+
+  it('uses the current preview for a recovered image on the first click after reopening', async () => {
+    const projectId = 'project-comment-recovered-image';
+    installFetchMock(projectId);
+    const comment = savedComment();
+    const view = { hash: '', tabs: [], landmark: 'Gallery' };
+    const container = { tag: 'dialog', selector: 'body > dialog:nth-of-type(1)', text: 'Violet' };
+    comment.selector = container.selector + ' > img:nth-of-type(1)';
+    comment.position.homePoint = { x: 30, y: 32, view };
+    comment.position.reference = { view, viewportOffset: { x: 0.5, y: 0.5 },
+      ancestorChain: [{ identity: container, anchorOffset: { x: 0.5, y: 0.5 } }] };
+    const open = () => render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          liveHtml={PAGE_HTML} previewComments={[comment]} />
+      </Wrap>,
+    );
+    const viewer = open();
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow;
+    const display = { view, steps: [{ kind: 'dialog', action: 'click', container,
+      trigger: { selector: 'button', tag: 'button', text: 'Preview Violet' } }] };
+    fireEvent(window, new MessageEvent('message', { source, data: {
+      type: 'od:comment-display-recovered', commentId: comment.id, anchorId: 'auto_0123456789abcdef',
+      sourceRevision: previewCommentSourceRevision(PAGE_HTML), imageRevision: '10:abc', display,
+    } }));
+    viewer.unmount();
+    open();
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.click(await screen.findByTestId('comment-side-item'));
+    expect(screen.queryByTestId('artifact-comment-replay-frame')).toBeNull();
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'od:comment-focus', position: expect.objectContaining({
+        artifactAnchor: expect.objectContaining({ imageRevision: '10:abc', display }),
+      }),
+    }), '*');
   });
 
   it.each(['reference', 'automatic'])('replays the verified drawer root after reopening the viewer (%s)', async kind => {
@@ -411,7 +489,7 @@ describe('FileViewer presentation comments', () => {
         type: 'od:comment-focus', commentId: comment.id, position,
       }), '*');
       expect(post).toHaveBeenCalledWith(expect.objectContaining({
-        type: 'od:comment-watch-anchors', comments: [expect.objectContaining({ id: comment.id, position })],
+        type: 'od:comment-watch-anchors', targetScope: 'watched', comments: [expect.objectContaining({ id: comment.id, position })],
       }), '*');
     });
   });
@@ -465,20 +543,31 @@ describe('FileViewer presentation comments', () => {
     const blocked = { hidden: true, locationReason: 'blockedByOverlay' };
     const initial = await focusIn(screen.getByTestId('artifact-preview-frame'), dialog, true);
     initial.reply(blocked);
-    const opened = await focusIn(replay(), dialog);
+    const visible = replay();
+    const opened = await focusIn(visible, dialog);
     opened.reply(commentTarget(dialog.elementId));
     expect(screen.queryByTestId('comment-popover-reply-bar')).toBeNull();
     expect(screen.queryByTestId('comment-popover-edit')).toBeNull();
     const next = await focusIn(replay(), category, true);
     next.reply(blocked);
     const retryFrame = replay();
+    expect(visible.isConnected).toBe(true);
+    expect(visible.style.opacity).toBe('1');
+    expect(retryFrame.style.opacity).toBe('0');
     const retry = await focusIn(retryFrame, category);
     expect(retry.focus.requestId).not.toBe(next.focus.requestId);
     expect(retry.focus.homeOnly).toBe(false);
     expect(retry.focus.position.artifactAnchor.display).toEqual(category.position.artifactAnchor?.display);
     retry.reply(blocked);
-    if (hasHome) expect((await focusIn(replay(), category)).focus.homeOnly).toBe(true);
-    else expect(replay()).toBe(retryFrame);
+    if (hasHome) {
+      const home = await focusIn(replay(), category);
+      expect(home.focus.homeOnly).toBe(true);
+      expect(visible.style.opacity).toBe('1');
+      home.reply({ hidden: true });
+    }
+    expect(retryFrame.isConnected).toBe(false);
+    expect(replay()).toBe(visible);
+    expect(visible.style.opacity).toBe('1');
   });
 
   it('keeps the comments dock fixed and stacks it on narrow previews', () => {

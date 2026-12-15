@@ -197,6 +197,27 @@ function asMember(memberId: string): { authorization: string } {
 }
 
 describe('preview comment permission gating', () => {
+  it('round-trips a verified view path without assigning an anchor to ambiguous buttons', async () => {
+    const api = await startServer();
+    const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
+    const view = { hash: '#detail', tabs: [] };
+    const trigger = { selector: '#open', tag: 'button', text: 'Open' };
+    const reference = {
+      view, ancestorChain: [], viewportOffset: { x: 0.5, y: 0.5 },
+      fingerprint: { selector: 'main > button', tag: 'button', text: 'Edit' },
+      unresolved: { sourceRevision: previewCommentSourceRevision('<button>Edit</button>'.repeat(2)),
+        display: { view, steps: [{ kind: 'view', action: 'click', trigger, view }] } },
+    };
+    const position = { ...api.commentTarget.position, reference };
+    const saved = await api.json(route, { member: OWNER, method: 'POST', body: {
+      target: { ...api.commentTarget, position }, note: 'Ambiguous action',
+    } });
+    expect(saved.status).toBe(200);
+    const listed = await api.json(route, { member: OWNER });
+    expect(listed.body.comments[0].position.reference).toEqual(reference);
+    expect(listed.body.comments[0].position.anchorId).toBeUndefined();
+  });
+
   it('keeps anchor evidence in each comment without rewriting the artifact on save or delete', async () => {
     const api = await startServer();
     const original = '<!doctype html><table data-comment-table-key="records"><tr><td>Room 6</td><td id="date">Sep 1</td></tr></table>';

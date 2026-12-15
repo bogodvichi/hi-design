@@ -368,13 +368,28 @@ for (const overview of [false, true]) {
       body.append(dialog);
       dialog.showModal();
     });
-    await cardFor('marked-dates').click();
+    // The first painted frame must already be at the restored target, even
+    // when the bridge has to switch previews to preserve an open form.
+    const [firstPosition] = await Promise.all([
+      popover.evaluate(async node => {
+        do {
+          await new Promise(requestAnimationFrame);
+        } while (!node.getClientRects().length);
+        const { x, y } = node.getBoundingClientRect();
+        return [x, y];
+      }),
+      cardFor('marked-dates').click(),
+    ]);
     await expect(popover).toContainText('Marked dates discussion');
     await expect(artifact.getByRole('heading', { name: 'Review settings' })).toBeVisible();
     await expect(artifact.getByRole('tab', { name: 'Date filters' })).toHaveAttribute('aria-selected', 'true');
     await expect(artifact.getByText('Date range information')).toBeVisible();
     const pin = surface.locator('button[data-comment-id="marked-dates"]');
     await expect(pin.locator('img')).toBeVisible();
+    expect(await popover.evaluate(node => {
+      const { x, y } = node.getBoundingClientRect();
+      return [x, y];
+    })).toEqual(firstPosition);
     await expect(pin).not.toHaveText(/^#\d+$/);
     await expect(artifact.locator('body')).not.toHaveAttribute('data-selected');
     await page.getByRole('button', { name: '关闭评论', exact: true }).first().click();
@@ -748,12 +763,29 @@ for (const overview of [false, true]) {
     await expect(targetButton).toHaveAttribute('data-pressed', '1');
     await expect(targetButton).toHaveAttribute('data-activated', '1');
     await popover.getByRole('textbox').fill('New detail comment');
+    // Capture the handoff itself. Waiting for the saved pin would miss a
+    // transient jump while the preview is still projecting the new comment.
+    const handoff = popover.evaluate(node => new Promise<number[][]>(resolve => {
+      const position = () => {
+        const { x, y } = node.getBoundingClientRect();
+        return [x, y];
+      };
+      const draft = position();
+      const observer = new MutationObserver(() => {
+        if (!node.hasAttribute('data-comment-thread')) return;
+        observer.disconnect();
+        resolve([draft, position()]);
+      });
+      observer.observe(node, { attributes: true, attributeFilter: ['data-comment-thread'] });
+    }));
     const created = page.waitForResponse(response => response.url() === review
       && response.request().method() === 'POST');
     await popover.getByRole('button', { name: '评论', exact: true }).click();
     expect((await created).ok()).toBe(true);
     const savedComment = panel.locator('[data-comment-card][data-comment-id="new"]');
     await expect(savedComment).toBeVisible();
+    const [draftPosition, savedPosition] = await handoff;
+    expect(savedPosition).toEqual(draftPosition);
     await artifact.getByRole('button', { name: 'Go home' }).click();
     await expect(surface.locator('.comment-saved-pin[data-comment-id="new"]')).toHaveCount(0);
     await savedComment.click();

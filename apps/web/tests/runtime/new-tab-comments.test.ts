@@ -606,6 +606,51 @@ describe('new-tab comment protocol', () => {
 });
 
 describe('new-tab comments wrapper', () => {
+  it.each([true, false])('keeps the visible share preview until its replacement locates the active comment (bridge ready: %s)', ready => {
+    const config = { token: 'handoff', channelName: 'share-preview-comments', filePath: FILE_PATH, labels: LABELS, sharePreview: true };
+    const html = buildNewTabCommentsPreviewDocumentV2('<main>Gallery</main>', 'Review', config);
+    const { window } = new JSDOM(html, { url: ORIGIN, runScripts: 'outside-only', pretendToBeVisual: true });
+    try {
+      const { document } = window;
+      const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+      window.eval(document.querySelector('script[data-od-new-tab-comments]')!.textContent!);
+      const host = (type: string, payload: object) => window.dispatchEvent(new window.MessageEvent('message', {
+        source: window.parent, origin: ORIGIN, data: { type, token: config.token, channel: config.channelName, origin: ORIGIN, ...payload },
+      }));
+      const result = (frame: HTMLIFrameElement, payload: object) => {
+        const focus = post.mock.calls.map(([data]) => data).filter(data => data.command === 'od:comment-focus').at(-1);
+        window.dispatchEvent(new window.MessageEvent('message', { source: frame.contentWindow, origin: 'null',
+          data: { type: 'od:comment-focus-result', requestId: focus.payload.requestId, ...payload } }));
+      };
+      const original = document.querySelector<HTMLIFrameElement>('#preview')!;
+      host('share-preview', { filePath: FILE_PATH, anchorBridge: ready, open: true });
+      const position = { ...makeTarget().position, homePoint: { x: 30, y: 32 } };
+      host('comments-snapshot', { comments: [makeComment('image', { position })] });
+      const click = () => document.querySelector<HTMLElement>('[data-comment-card]')!.click();
+      click();
+      if (!ready) host('share-preview', { filePath: FILE_PATH, anchorBridge: true, reset: true, keepFocus: true });
+      result(original, { hidden: true, homeRequired: true });
+      const pending = document.querySelector<HTMLIFrameElement>('iframe:not(#preview)')!;
+      expect(document.querySelector('#preview')).toBe(original);
+      expect(window.getComputedStyle(original).display).not.toBe('none');
+      expect(pending).not.toBeNull();
+      expect(window.getComputedStyle(pending).opacity).toBe('0');
+      pending.dispatchEvent(new window.Event('load'));
+      expect(document.querySelector('#preview')).toBe(original);
+      result(pending, { ...makeTarget(), locationKind: 'exact' });
+      expect(document.querySelector('#preview')).toBe(pending);
+      expect(window.getComputedStyle(original).display).toBe('none');
+      click();
+      result(pending, { hidden: true, homeRequired: true });
+      click();
+      expect(document.querySelector('#preview')).toBe(pending);
+      expect(document.querySelectorAll('iframe')).toHaveLength(2);
+      host('share-comments-toggle', { open: false });
+      expect(document.querySelector('#preview')).toBe(original);
+      expect(document.querySelectorAll('iframe')).toHaveLength(1);
+    } finally { window.close(); }
+  });
+
   it('keeps row and display evidence through creation, snapshot, watch and focus', () => {
     const token = 'row-evidence';
     const channelName = NEW_TAB_COMMENT_CHANNEL_PREFIX + token;
