@@ -330,7 +330,7 @@ describe('FileViewer presentation comments', () => {
     render(
       <Wrap>
         <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
-          liveHtml={PAGE_HTML} previewComments={[comment]} />
+          liveHtml={PAGE_HTML} previewComments={[comment]} onReplyPreviewComment={vi.fn()} />
       </Wrap>,
     );
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
@@ -416,8 +416,12 @@ describe('FileViewer presentation comments', () => {
     });
   });
 
-  it.each([true, false])('replays the saved view once when a dialog blocks the next comment (home point %s)', async hasHome => {
+  it.each([
+    { overview: false, hasHome: true }, { overview: false, hasHome: false },
+    { overview: true, hasHome: true }, { overview: true, hasHome: false },
+  ])('replays a blocked comment once (overview $overview, home point $hasHome)', async ({ overview, hasHome }) => {
     const projectId = 'project-comment-dialog-to-view';
+    const actionsTarget = document.createElement('div');
     installFetchMock(projectId);
     const dialog = savedComment();
     dialog.position.homePoint = { x: 40, y: 30 };
@@ -435,10 +439,11 @@ describe('FileViewer presentation comments', () => {
     render(
       <Wrap>
         <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          viewerOnly={overview} overviewComments={overview ? { actionsTarget } : undefined}
           liveHtml={PAGE_HTML} previewComments={[dialog, category]} />
       </Wrap>,
     );
-    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    fireEvent.click(overview ? within(actionsTarget).getByRole('button') : screen.getByTestId('chrome-comment-panel-toggle'));
     const cards = await screen.findAllByTestId('comment-side-item');
     const focusIn = async (frame: HTMLIFrameElement, comment: PreviewComment, click = false) => {
       const source = frame.contentWindow!;
@@ -462,6 +467,8 @@ describe('FileViewer presentation comments', () => {
     initial.reply(blocked);
     const opened = await focusIn(replay(), dialog);
     opened.reply(commentTarget(dialog.elementId));
+    expect(screen.queryByTestId('comment-popover-reply-bar')).toBeNull();
+    expect(screen.queryByTestId('comment-popover-edit')).toBeNull();
     const next = await focusIn(replay(), category, true);
     next.reply(blocked);
     const retryFrame = replay();
@@ -532,6 +539,8 @@ describe('FileViewer presentation comments', () => {
           file={pageFile()}
           previewComments={[comment]}
           viewerOnly={!writer}
+          onSavePreviewComment={vi.fn()}
+          onReplyPreviewComment={vi.fn()}
           onRemovePreviewComment={removeComment}
           onChangeCommentStatus={changeStatus}
         />

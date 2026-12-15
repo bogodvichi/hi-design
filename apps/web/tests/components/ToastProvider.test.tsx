@@ -2,12 +2,31 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Toast } from '../../src/components/Toast';
+import { Modal } from '../../src/components/Modal';
 import { ToastProvider } from '../../src/components/ToastProvider';
 import { notifyToast } from '../../src/components/toast-context';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('global operation feedback', () => {
+  it('keeps results above a native modal and restores them when it closes without restarting their lifetime', () => {
+    vi.useFakeTimers();
+    const { rerender } = render(<ToastProvider>{null}</ToastProvider>);
+    act(() => notifyToast({ message: 'Copied', tone: 'success' }));
+    const notice = screen.getByText('Copied');
+    act(() => vi.advanceTimersByTime(1000));
+    rerender(<ToastProvider><Modal alert title="Revoke" cancelLabel="Back" onCancel={() => {}} /></ToastProvider>);
+    act(() => notifyToast({ message: 'Revoke failed', tone: 'error' }));
+    const modal = screen.getByRole('alertdialog');
+    expect(modal.contains(notice)).toBe(true);
+    expect(modal.contains(screen.getByText('Revoke failed'))).toBe(true);
+    rerender(<ToastProvider>{null}</ToastProvider>);
+    expect(screen.getByText('Copied')).toBe(notice);
+    act(() => vi.advanceTimersByTime(3000));
+    expect(screen.queryByText('Copied')).toBeNull();
+    expect(screen.getByText('Revoke failed')).not.toBeNull();
+  });
+
   it('replaces the same operation result across failed retries instead of stacking notices', () => {
     const { rerender } = render(<ToastProvider><Toast message="Move failed" tone="error" toastKey="project-move" /></ToastProvider>);
     for (let attempt = 0; attempt < 3; attempt++) {

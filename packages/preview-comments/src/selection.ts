@@ -1573,18 +1573,73 @@ function meaningfulDomFallbackTarget(el) {
     var steps = (displayViewPaths.get(JSON.stringify(view)) || displayEntryForActiveView(view)).concat(popups);
     return steps.length && steps.length <= 16 ? { steps:steps, view:view, optionValue:displayOptionValue(el) } : null;
   }
-  function recoverObservedDialog(popup){
+  function legacyImagePreview(data){
+    var position = data.position, reference = position?.reference;
+    if (position?.anchorId || !artifactSourceRevision || !position?.homePoint || reference?.fingerprint
+      || !commentViewMatches(reference, activeCommentPage()) || !displayViewMatches(position.homePoint.view)
+      || !/ > img:nth-of-type\\(\\d+\\)$/.test(data.selector)) return;
+    var owner = reference.ancestorChain?.find(function(entry){
+      return entry.identity?.tag === 'dialog' && entry.identity.text && data.selector.startsWith(entry.identity.selector + ' > ');
+    })?.identity;
+    if (!owner) return;
+    // Only reuse a preview pattern already captured for this image slot on this revision.
+    var candidates = new Map();
+    for (var evidence of artifactAnchors.values()) {
+      var display = evidence.display;
+      if (evidence.sourceRevision !== artifactSourceRevision || evidence.target?.selector !== data.selector
+        || evidence.target.tag !== 'img' || display?.steps.length !== 1 || !displayViewMatches(display.view)) continue;
+      var step = display.steps[0], title = step.container?.text, key = step.trigger?.key;
+      if (step.kind !== 'dialog' || step.action !== 'click' || step.container?.selector !== owner.selector
+        || !title || key?.attribute !== 'aria-label' || !key.value.endsWith(title)) continue;
+      var prefix = key.value.slice(0, -title.length);
+      if (!/^(?:预览|preview\\s+)$/i.test(prefix)) continue;
+      var example = resolveDisplayTrigger(step.trigger);
+      var titleIndex = evidence.scope?.text?.indexOf(title);
+      if (!example?.matches('button') || !example.querySelector('img') || !(titleIndex >= 0)) continue;
+      var leading = evidence.scope.text.slice(0, titleIndex);
+      for (var button of document.querySelectorAll('button[aria-label]')) {
+        var label = button.getAttribute('aria-label'), name = label.slice(prefix.length);
+        if (!label.startsWith(prefix) || !name || !owner.text.startsWith(leading + name) || button.form
+          || button.className !== example.className || button === example
+          || !validDisplayTrigger(button) || commentElementHidden(button) || button.querySelectorAll('img').length !== 1) continue;
+        var revision = popupImageRevision(button.querySelector('img'));
+        if (revision) candidates.set(button, { control:button, revision:revision, step:{
+          kind:'dialog', action:'click', trigger:displayIdentity(button), container:Object.assign({}, owner, { text:name })
+        } });
+      }
+    }
+    return candidates.size === 1 ? candidates.values().next().value : null;
+  }
+  function recoverObservedDialog(popup, requestedId){
+    var previewRevision = displayOpenings.get(popup)?.previewRevision;
+    if (previewRevision && !requestedId) return;
     var page = activeCommentPage();
     for (var comment of watchedComments || []) {
+      if (requestedId && comment.id !== requestedId) continue;
       var position = comment.position;
       var reference = position?.reference;
-      if (position?.anchorId || !position?.homePoint || !commentViewMatches(reference, page)
-        || resolveCommentFingerprint(reference.fingerprint) !== popup) continue;
-      var recovered = verifiedArtifactAnchor(popup, reference);
+      if (position?.anchorId || !position?.homePoint || !commentViewMatches(reference, page)) continue;
+      var target = resolveCommentFingerprint(reference.fingerprint);
+      if (!reference.fingerprint) {
+        // A legacy image has no text fingerprint. Its path alone cannot distinguish
+        // two records using the same dialog, so also require the saved dialog text.
+        var owner = reference.ancestorChain?.find(function(entry){
+          return entry.identity?.text && entry.identity.text === commentTargetText(popup)
+            && resolveCommentFingerprint(entry.identity) === popup;
+        });
+        if (!owner || popup.querySelectorAll('img').length !== 1) continue;
+        target = popup.querySelector('img');
+        if (previewRevision && popupImageRevision(target) !== previewRevision) continue;
+        if (domSelectorFor(target) !== comment.selector || !target.complete || !target.naturalWidth
+          || !popupImageRevision(target) || displayCaption(target) !== 'img') continue;
+      } else if (target !== popup) continue;
+      var recovered = verifiedArtifactAnchor(target, reference);
       if (!recovered || recovered.evidence.display?.steps.at(-1)?.kind !== 'dialog') continue;
       window.parent.postMessage({ type:'od:comment-display-recovered', commentId:comment.id, anchorId:recovered.id,
-        sourceRevision:artifactSourceRevision, display:recovered.evidence.display }, '*');
+        sourceRevision:artifactSourceRevision, imageRevision:recovered.evidence.imageRevision, display:recovered.evidence.display }, '*');
+      if (requestedId) return recovered;
     }
+    if (requestedId) return;
     for (var [id, evidence] of artifactAnchors) {
       if (evidence.display || evidence.sourceRevision !== artifactSourceRevision) continue;
       var target = findArtifactAnchor(evidence, page);
@@ -1834,7 +1889,14 @@ function meaningfulDomFallbackTarget(el) {
   function visibleArtifactBackdrops(){
     return Array.from(document.querySelectorAll('.v-modal')).filter(artifactOverlayRendered);
   }
-  async function openArtifactPopup(step, control, scope){
+  function beginArtifactOpening(step, control, scope, signal, previewRevision){
+    var opening = openArtifactPopup(step, control, scope, previewRevision);
+    pendingArtifactOpening = opening;
+    var clearOpening = function(){ if (pendingArtifactOpening === opening) pendingArtifactOpening = null; };
+    opening.then(clearOpening, clearOpening);
+    return waitForDeclaredOperation(opening, signal);
+  }
+  async function openArtifactPopup(step, control, scope, previewRevision){
     var before = new Set(visibleDisplayPopups({ forgetClosed:true }));
     var backdrops = step.kind === 'dialog' ? visibleArtifactBackdrops() : [];
     var path = displayPopupPath(scope).concat(step);
@@ -1846,6 +1908,7 @@ function meaningfulDomFallbackTarget(el) {
       if (!popup) continue;
       var opening = rememberDisplayOpening(popup, control, path, scope);
       if (!opening) continue;
+      opening.previewRevision = previewRevision;
       var added = step.kind === 'dialog' && !backdrops.length ? visibleArtifactBackdrops() : [];
       artifactOpenedDisplays.push({ popup:popup, control:opening.control, step:step, opening:opening,
         backdrop:added.length === 1 ? added[0] : null, closing:false });
@@ -1937,11 +2000,7 @@ function meaningfulDomFallbackTarget(el) {
           continue;
         }
         // Once dispatched, the popup can open even if the focus is replaced.
-        var opening = openArtifactPopup(step, control, scope);
-        pendingArtifactOpening = opening;
-        var clearOpening = function(){ if (pendingArtifactOpening === opening) pendingArtifactOpening = null; };
-        opening.then(clearOpening, clearOpening);
-        popup = await waitForDeclaredOperation(opening, signal);
+        popup = await beginArtifactOpening(step, control, scope, signal);
         if (!popup || popup === 'aborted' || popup === 'error' || signal.aborted) return false;
       }
       scope = popup;
@@ -2548,6 +2607,25 @@ function meaningfulDomFallbackTarget(el) {
       }
       post(pin);
       return;
+    }
+    var preview = legacyImagePreview(data);
+    if (preview && !signal.aborted && !blockingCommentModal(preview.control, new Set())) {
+      var popup = await beginArtifactOpening(preview.step, preview.control, null, signal, preview.revision);
+      if (signal.aborted || request !== commentFocusRequest) return;
+      if (popup?.localName === 'dialog') {
+        var image = popup.querySelector('img');
+        while (!signal.aborted && image?.isConnected && !image.complete) {
+          await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
+        }
+        if (signal.aborted || request !== commentFocusRequest) return;
+        var recovered = recoverObservedDialog(popup, data.commentId || data.id);
+        if (recovered) {
+          anchorId = recovered.id;
+          platformAnchor = true;
+          position = Object.assign({}, position, { anchorId:anchorId, artifactAnchor:recovered.evidence });
+          rememberSavedArtifactAnchor(anchorId, recovered.evidence, true);
+        }
+      }
     }
     projectStablePreviewCommentMarkers(document);
     if (artifactProjectionDirty) projectArtifactAnchors();
@@ -4025,7 +4103,13 @@ function meaningfulDomFallbackTarget(el) {
   var artifactProjectionFrame = null;
   document.addEventListener('load', function(event){
     var image = event.target;
-    if (image?.localName !== 'img' || !artifactAnchors.size || !owningDisplayPopup(image)) return;
+    if (image?.localName !== 'img') return;
+    var popup = owningDisplayPopup(image);
+    if (!popup) return;
+    if (displayOpenings.has(popup) && displayPopupVisible(popup) && displayPopupKind(popup) === 'dialog') {
+      recoverObservedDialog(popup);
+    }
+    if (!artifactAnchors.size) return;
     var previous = lastFocusedImages.get(image);
     if (previous && !previous.evidence.imageRevision && image.naturalWidth
       && readArtifactDisplays(previous.evidence.display)?.scope === owningDisplayPopup(image)) {

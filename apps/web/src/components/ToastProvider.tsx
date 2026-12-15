@@ -16,7 +16,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     node.setAttribute('data-toast-viewport', '');
     // Fullscreen only paints descendants of its element. Move the same host
     // so notifications stay visible without restarting their four-second timers.
-    const moveViewport = () => (document.fullscreenElement ?? document.body).appendChild(node);
+    const moveViewport = () => {
+      if (node.parentElement instanceof HTMLDialogElement && node.parentElement.open) return;
+      (document.fullscreenElement ?? document.body).appendChild(node);
+    };
     moveViewport();
     setViewport(node);
     const handleToast = (event: Event) => {

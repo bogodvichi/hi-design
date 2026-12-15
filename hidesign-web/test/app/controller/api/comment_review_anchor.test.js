@@ -50,9 +50,11 @@ describe('share review comment anchors', () => {
   it('preserves the identity and coordinates of a free pin without a prototype page', async () => {
     const contentPoint = { x: 60, y: 300, containerSelector: '#content' };
     const elementId = 'pin-00000000-0000-4000-8000-000000000001';
-    const controller = createReview({ elementId, position: { x: 80, y: 250, contentPoint } });
+    const homePoint = { x: 80, y: 250, view: { hash: '#/records', tabs: ['details'] } };
+    const controller = createReview({ elementId, position: { x: 80, y: 250, contentPoint, homePoint } });
     await controller.review();
     assert.equal(controller.ctx.request.body.comment.elementId, elementId);
     assert.deepEqual(controller.ctx.request.body.comment.position.contentPoint, contentPoint);
+    assert.deepEqual(controller.ctx.request.body.comment.position.homePoint, homePoint);
   });
 });

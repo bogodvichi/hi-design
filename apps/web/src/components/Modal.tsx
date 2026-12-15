@@ -1,7 +1,8 @@
-import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useContext, useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '@open-design/components';
 import { Icon } from './Icon';
+import { ToastViewportContext } from './toast-context';
 import styles from './Modal.module.css';
 
 interface ModalProps {
@@ -42,6 +43,7 @@ export function Modal({
   onConfirm,
 }: ModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const viewport = useContext(ToastViewportContext);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const descriptionId = useId();
@@ -60,6 +62,20 @@ export function Modal({
       }
     };
   }, []);
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || !viewport) return;
+    // showModal makes everything outside the dialog inert, including body portals.
+    const previous = viewport.parentElement;
+    dialog.appendChild(viewport);
+    return () => {
+      if (viewport.parentElement !== dialog) return;
+      const host = previous instanceof HTMLDialogElement && previous.open && previous.isConnected
+        ? previous : document.fullscreenElement ?? document.body;
+      host.appendChild(viewport);
+    };
+  }, [viewport]);
 
   useLayoutEffect(() => {
     if (focusCancel && !busy) cancelRef.current?.focus();

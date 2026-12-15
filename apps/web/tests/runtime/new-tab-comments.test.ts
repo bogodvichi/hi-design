@@ -672,11 +672,17 @@ describe('new-tab comments wrapper', () => {
       const position = { ...makeTarget().position, anchorId: 'shared-target' };
       channel.emit({
         type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
-        comments: [makeComment('first', { position }), makeComment('second', { position }),
+        comments: [makeComment('first', { position, createdAt: 10 }), makeComment('second', { position, createdAt: 20 }),
           makeComment('reply-to-first', { parentId: 'first' })],
       });
       document.querySelector<HTMLButtonElement>('#comments-toggle')!.click();
       const popover = document.querySelector('#comment-popover')!;
+      const ids = () => [...document.querySelectorAll<HTMLElement>('[data-comment-card]')].map(card => card.dataset.commentId);
+      expect(ids()).toEqual(['second', 'first']);
+      document.querySelector<HTMLElement>('#sort-menu-toggle')!.click();
+      const sort = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+      sort.find(item => item.textContent === LABELS.sortOldest)!.click();
+      expect(ids()).toEqual(['first', 'second']);
       document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="first"]')!.click();
       expect(popover.textContent).toContain('Note first');
       expect(popover.textContent).toContain('Note reply-to-first');
@@ -811,6 +817,12 @@ describe('new-tab comments wrapper', () => {
       expect(panel.hidden).toBe(false);
       expect(button.title).toBe('Close comments');
       expect(button.getAttribute('aria-pressed')).toBe('true');
+      const search = document.querySelector<HTMLInputElement>('#comment-search')!;
+      for (const [query, count] of [['#7', 1], ['Mei', 1], [OTHER_FILE_PATH, 0], ['#8', 0], ['', 1]] as const) {
+        search.value = query;
+        search.dispatchEvent(new window.Event('input'));
+        expect(panel.querySelectorAll('[data-comment-card]')).toHaveLength(count);
+      }
       const sortToggle = document.querySelector<HTMLButtonElement>('#sort-menu-toggle')!;
       sortToggle.click();
       const filters = [...document.querySelectorAll<HTMLButtonElement>('#sort-menu [role="menuitemcheckbox"]')];
@@ -940,9 +952,6 @@ describe('new-tab comments wrapper', () => {
     expect(wrapper).toContain('panel.hidden = !open;');
     expect(wrapper).toContain('function renderList()');
     expect(wrapper).toContain('function visibleComments()');
-    expect(wrapper).toContain('function commentActivityAt(comment)');
-    expect(wrapper).toContain('function commentMatchesSearch(comment, query)');
-    expect(wrapper).toContain('if (onlyCurrentPage && comment.filePath !== CONFIG.filePath) return false;');
     expect(wrapper).toContain('function renderSortMenu()');
     expect(wrapper).toContain('"menuitemradio"');
     expect(wrapper).toContain('"menuitemcheckbox"');
