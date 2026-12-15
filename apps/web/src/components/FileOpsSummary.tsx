@@ -136,7 +136,11 @@ function FileRow({
         <code className="file-ops-row-path" title={file?.path || operation?.fullPath || name}>
           {name}
         </code>
-        {edited ? <span id={editLabelId} className={styles.editLabel}>{t('tool.edit')}</span> : null}
+        {edited ? (
+          <span id={editLabelId} className={styles.editLabel}>
+            <span className={styles.editLabelText}>{t('tool.edit')}</span>
+          </span>
+        ) : null}
       </span>
       {file ? <span className={styles.size}>{humanBytes(file.size)}</span> : null}
     </>

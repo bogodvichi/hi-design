@@ -33,13 +33,19 @@
 
 .editLabel {
   flex-shrink: 0;
-  border: 1px solid var(--green-border);
-  border-radius: var(--radius-xs);
+  border: 1px solid #a1e9b0;
+  border-radius: 2px;
   padding: 1px 4px;
   background: transparent;
-  color: color-mix(in srgb, var(--green) 62%, var(--text));
+  color: #1db84c;
   font-size: 10px;
+  line-height: 12px;
   white-space: nowrap;
+}
+
+.editLabelText {
+  position: relative;
+  top: 1px;
 }
 
 .size {
