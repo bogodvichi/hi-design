@@ -211,12 +211,14 @@ export function ImageProjectCover({
   initial,
   imgClassName,
   glyphClassName,
+  glyphStyle,
   diagnostic,
 }: {
   src: string;
   initial: string;
   imgClassName: string;
   glyphClassName: string;
+  glyphStyle?: CSSProperties;
   diagnostic: string;
 }) {
   const [failed, setFailed] = useState(false);
@@ -227,7 +229,7 @@ export function ImageProjectCover({
 
   if (failed) {
     return (
-      <span className={glyphClassName}>{initial}</span>
+      <span className={glyphClassName} style={glyphStyle}>{initial}</span>
     );
   }
 

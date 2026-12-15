@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve, sep } from 'node:path';
+import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { ChatRunCreateResponse, ConversationResponse, CreateProjectResponse, ProjectMetadata } from '@open-design/contracts';
 import {
@@ -523,6 +523,46 @@ process.stdin.on('end', () => {
     });
   });
 
+  it('explains automatic denials of platform-owned runtime sources', async () => {
+    const projectId = `proj-${randomUUID()}`;
+    const project = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: 'Platform runtime denial fixture' }),
+    });
+    expect(project.ok).toBe(true);
+
+    const deniedDirectory = join(
+      dirname(resolve(process.cwd(), 'dist/cli.js')),
+      'payload',
+      'resources',
+      'app',
+      'prebundled',
+      'daemon',
+      '*',
+    );
+    const denialLine = `permission requested: external_directory (${deniedDirectory}); auto-rejecting`;
+
+    await withFakeAgent('opencode', `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'step_start', sessionID: 'root' }));
+  console.log(JSON.stringify({ type: 'text', part: { text: 'Searching platform runtime sources.' } }));
+  console.error(${JSON.stringify(denialLine)});
+  console.log(JSON.stringify({ type: 'tool_use', sessionID: 'root', part: {
+    tool: 'bash', callID: 'read-runtime', state: { status: 'error', input: {}, error: 'The user rejected permission to use this specific tool call.' }
+  }}));
+});`, async () => {
+      const response = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: 'opencode', projectId, message: 'Search platform runtime sources' }),
+      });
+      const events = await response.text();
+      expect(events).toContain('OpenCode denied an operation on platform-owned runtime files');
+      expect(events).not.toContain('For Skill knowledge');
+      expect(events).toContain('"status":"failed"');
+    });
+  });
+
   it('passes OPENCODE_CONFIG_CONTENT external_directory rules for the managed project cwd', async () => {
     if (!process.env.OD_DATA_DIR) {
       throw new Error('OD_DATA_DIR is required for OpenCode cwd permission tests');
@@ -576,20 +616,33 @@ process.stdin.on('end', () => {
           permission?: {
             external_directory?: Record<string, string>;
           };
+          permissions?: Array<{
+            action: string;
+            resource: string;
+            effect: string;
+          }>;
         };
 
         const externalDirectory = parsed.permission?.external_directory ?? {};
-        const cwdAliases = new Set([effectiveCwd]);
-        if (effectiveCwd.startsWith('/private/var/')) {
-          cwdAliases.add(effectiveCwd.replace(/^\/private\/var\//, '/var/'));
-        }
-        const allowedCwd = [...cwdAliases].find(
-          (cwd) =>
-            externalDirectory[cwd] === 'allow' &&
-            externalDirectory[`${cwd}/*`] === 'allow' &&
-            externalDirectory[`${cwd}/**`] === 'allow',
-        );
-        expect(allowedCwd).toBeTruthy();
+        expect(externalDirectory[effectiveCwd]).toBe('allow');
+        expect(externalDirectory[`${effectiveCwd}${sep}*`]).toBe('allow');
+        expect(externalDirectory[`${effectiveCwd}${sep}**`]).toBe('allow');
+
+        const daemonRuntimeRoot = dirname(resolve(process.cwd(), 'dist/cli.js'));
+        const daemonRules = (parsed.permissions ?? [])
+          .filter((rule) => rule.resource.startsWith(daemonRuntimeRoot));
+        expect(daemonRules.some((rule) => (
+          rule.action === 'external_directory' && rule.effect === 'allow'
+        ))).toBe(true);
+        expect(daemonRules.some((rule) => (
+          rule.action === 'read' && rule.effect === 'allow'
+        ))).toBe(true);
+        expect(daemonRules.some((rule) => (
+          rule.action === 'edit' && rule.effect === 'deny'
+        ))).toBe(true);
+        expect(daemonRules.some((rule) => (
+          rule.action === 'edit' && rule.effect !== 'deny'
+        ))).toBe(false);
       },
     );
   });

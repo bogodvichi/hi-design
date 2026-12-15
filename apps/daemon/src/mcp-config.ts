@@ -526,6 +526,7 @@ export function buildAcpMcpServers(servers: McpServerConfig[]): AcpMcpServer[] {
  */
 export interface OpenCodeConfigBuildOptions {
   allowedDirectories?: string[];
+  readOnlyExternalDirectories?: string[];
   extraConfig?: Record<string, unknown>;
 }
 
@@ -568,10 +569,14 @@ export function buildOpenCodeMcpConfigContent(
   const externalDirectory = buildOpenCodeExternalDirectoryAllowlist(
     options.allowedDirectories,
   );
+  const readOnlyPermissions = buildOpenCodeReadOnlyPermissionRules(
+    options.readOnlyExternalDirectories,
+  );
   const extraConfig = options.extraConfig ?? {};
   if (
     Object.keys(mcp).length === 0 &&
     !externalDirectory &&
+    readOnlyPermissions.length === 0 &&
     Object.keys(extraConfig).length === 0
   ) return null;
 
@@ -586,6 +591,12 @@ export function buildOpenCodeMcpConfigContent(
       ...priorPermission,
       external_directory: externalDirectory,
     };
+  }
+  if (readOnlyPermissions.length > 0) {
+    const priorPermissions = Array.isArray(config.permissions)
+      ? config.permissions as OpenCodePermissionRule[]
+      : [];
+    config.permissions = [...priorPermissions, ...readOnlyPermissions];
   }
   return JSON.stringify(config);
 }
@@ -612,6 +623,52 @@ function buildOpenCodeExternalDirectoryAllowlist(
   return allowlist;
 }
 
+export interface OpenCodePermissionRule {
+  action: string;
+  resource: string;
+  effect: 'allow' | 'deny' | 'ask';
+}
+
+function buildOpenCodeReadOnlyPermissionRules(
+  directories: string[] | undefined,
+): OpenCodePermissionRule[] {
+  const normalized = Array.from(
+    new Set(
+      (directories ?? [])
+        .filter((dir) => typeof dir === 'string' && dir.trim().length > 0)
+        .filter((dir) => path.isAbsolute(dir))
+        .flatMap((dir) => normalizeAllowedDirectoryVariants(dir)),
+    ),
+  );
+  if (normalized.length === 0) return [];
+
+  const rules: OpenCodePermissionRule[] = [];
+  for (const dir of normalized) {
+    for (const suffix of ['', '*', '**'] as const) {
+      rules.push({
+        action: 'external_directory',
+        resource: joinPermissionGlob(dir, suffix),
+        effect: 'allow',
+      });
+    }
+    for (const suffix of ['', '*', '**'] as const) {
+      rules.push({
+        action: 'read',
+        resource: joinPermissionGlob(dir, suffix),
+        effect: 'allow',
+      });
+    }
+    for (const suffix of ['', '*', '**'] as const) {
+      rules.push({
+        action: 'edit',
+        resource: joinPermissionGlob(dir, suffix),
+        effect: 'deny',
+      });
+    }
+  }
+  return rules;
+}
+
 function normalizeAllowedDirectory(dir: string): string {
   const resolved = path.resolve(dir);
   const root = path.parse(resolved).root;
@@ -630,7 +687,8 @@ function normalizeAllowedDirectoryVariants(dir: string): string[] {
   return real && real !== normalized ? [normalized, real] : [normalized];
 }
 
-function joinPermissionGlob(dir: string, suffix: '*' | '**'): string {
+function joinPermissionGlob(dir: string, suffix: '' | '*' | '**'): string {
+  if (suffix === '') return dir;
   return dir.endsWith(path.sep) ? `${dir}${suffix}` : `${dir}${path.sep}${suffix}`;
 }
 

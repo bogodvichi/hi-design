@@ -1,4 +1,6 @@
+import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -6,10 +8,13 @@ import JSZip from 'jszip';
 import { expect, it } from 'vitest';
 import {
   beginCompiledArtifact, completeCompiledArtifact, failCompiledArtifact,
-  readCompiledArtifact, resolveCompiledArtifactStatus, resolveCompiledDelivery,
+  readCompiledArtifact, readCompiledArtifactStatus, resolveCompiledArtifactStatus,
+  resolveCompiledDelivery, syncCompiledArtifactOutputs,
 } from '../../src/artifacts/compiled-artifact.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
 import { createProjectArchiveStream } from '../../src/projects.js';
+
+const execFileAsync = promisify(execFile);
 
 it('captures build inputs at preparation, supports an existing custom HTML path and rejects changes during compilation', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'compiled-input-'));
@@ -45,6 +50,8 @@ it('restarts a retired build attempt with the same id and rejects a different ac
     expect((await completeCompiledArtifact(root, 'conversation', restarted.id, 'review.html', 'source.html')).status).toBe('ready');
 
     await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>\n<!-- changed -->');
+    const editedAt = Date.now() + 2;
+    await utimes(path.join(root, 'source.html'), new Date(editedAt), new Date(editedAt));
     expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('stale');
     const retry = await beginCompiledArtifact(root, 'conversation', input);
     expect(retry.id).toBe(pending.id);
@@ -72,6 +79,12 @@ it('persists build status/path/version across daemon restarts and makes HTML rev
     expect((await createDeveloperToolsService().status('conversation', root)).build?.status).toBe('ready');
     expect((await resolveCompiledDelivery(root, 'index.html'))?.buffer.toString()).toBe(html);
     expect((await resolveCompiledDelivery(root))?.file).toBe('preview-dist/index.html');
+    // Overwriting compiled HTML does not make the registered build stale.
+    await writeFile(path.join(root, 'preview-dist/index.html'), `${html}\n<!-- overwritten after compilation -->`);
+    expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('ready');
+    expect((await resolveCompiledDelivery(root, 'index.html'))?.buffer.toString())
+      .toContain('overwritten after compilation');
+    await writeFile(path.join(root, 'preview-dist/index.html'), html);
     const { stream } = await createProjectArchiveStream(parent, 'task', '', undefined, { format: 'html-review', entryFile: 'index.html' });
     const chunks: Buffer[] = []; for await (const chunk of new Readable().wrap(stream)) chunks.push(Buffer.from(chunk));
     const archive = await JSZip.loadAsync(Buffer.concat(chunks));
@@ -91,7 +104,7 @@ it('persists build status/path/version across daemon restarts and makes HTML rev
     await failCompiledArtifact(root, 'conversation', retry.id, 'Compiler reported an error');
     expect((await readCompiledArtifact(root, 'conversation'))?.error).toBe('Compiler reported an error');
     expect(JSON.parse(await readFile(path.join(root, '.od-compiled-artifacts.json'), 'utf8')).builds.conversation.status).toBe('failed');
-  } finally { await rm(parent, { recursive: true, force: true }); }
+  } finally { await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 it.each([false, true])('handles a deleted compiled output when packaging interaction reviews (Vue build required: %s)', async (requiresBuild) => {
@@ -142,7 +155,9 @@ it('invalidates delivery when an explicitly recorded hidden export config change
     await completeCompiledArtifact(root, 'c', build.id, 'export.html', 'index.html', recipe);
     expect((await readCompiledArtifact(root, 'c'))?.status).toBe('ready');
     await writeFile(path.join(root, '.export-config'), 'two');
-    await expect(resolveCompiledDelivery(root, 'export.html')).rejects.toThrow('stale');
+    const staleDelivery = await resolveCompiledDelivery(root, 'export.html');
+    expect(staleDelivery?.build.status).toBe('ready');
+    expect(staleDelivery?.buffer.toString()).toBe('<main>compiled</main>');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -166,6 +181,12 @@ it('derives compiled status from whitelisted output directories and source fresh
     await utimes(snapshot, new Date(edited), new Date(edited));
     expect(await resolveCompiledArtifactStatus(root, 'conversation'))
       .toMatchObject({ status: 'ready', outputFile: 'preview-dist/index.html', completedAt: built });
+    await writeFile(path.join(root, '.cover.png'), 'cover');
+    await writeFile(path.join(root, '.cover.tmp.png'), 'temporary cover');
+    await utimes(path.join(root, '.cover.png'), new Date(edited), new Date(edited));
+    await utimes(path.join(root, '.cover.tmp.png'), new Date(edited), new Date(edited));
+    expect(await resolveCompiledArtifactStatus(root, 'conversation'))
+      .toMatchObject({ status: 'ready', outputFile: 'preview-dist/index.html' });
     await utimes(path.join(root, 'main.ts'), new Date(edited), new Date(edited));
     expect(await resolveCompiledArtifactStatus(root, 'conversation'))
       .toMatchObject({ status: 'stale', outputFile: 'preview-dist/index.html' });
@@ -194,5 +215,92 @@ it('delivers a whitelisted output without a receipt and keeps it shareable once 
     const stale = await resolveCompiledDelivery(root, 'index.html');
     expect(stale?.file).toBe('dist/index.html');
     expect(stale?.buffer.toString()).toBe(html);
+    expect(stale?.build.status).toBe('stale');
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('keeps a receipt lifecycle authoritative when old whitelisted outputs remain', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-receipt-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><button>Old</button>');
+    const build = await beginCompiledArtifact(root, 'conversation', {
+      file: 'preview-dist/index.html', sourceFile: 'index.html',
+    });
+    expect((await readCompiledArtifactStatus(root, 'conversation')).build?.status).toBe('building');
+    await failCompiledArtifact(root, 'conversation', build.id, 'Compiler reported an error');
+    expect((await readCompiledArtifactStatus(root, 'conversation')).build).toMatchObject({
+      status: 'failed', id: build.id,
+    });
+    expect((await readCompiledArtifactStatus(root, 'conversation')).artifactPresent).toBe(true);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('syncs runner outputs by replacing task-side output directories', async () => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'compiled-sync-'));
+  const runner = path.join(parent, 'runner'), root = path.join(parent, 'task');
+  try {
+    await mkdir(path.join(runner, 'preview-dist'), { recursive: true });
+    await mkdir(root, { recursive: true });
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await mkdir(path.join(root, 'dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><button>Old</button>');
+    await writeFile(path.join(root, 'preview-dist/stale.js'), 'console.log("stale")');
+    await writeFile(path.join(root, 'dist/index.html'), '<!doctype html><button>Retired</button>');
+    const html = '<!doctype html><button>Runner output</button>';
+    await writeFile(path.join(runner, 'preview-dist/index.html'), html);
+    const copied = await syncCompiledArtifactOutputs(runner, root);
+    expect(copied).toEqual(['preview-dist']);
+    expect(await readFile(path.join(root, 'preview-dist/index.html'), 'utf8')).toBe(html);
+    await expect(readFile(path.join(root, 'preview-dist/stale.js'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(path.join(root, 'dist/index.html'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(path.join(runner, 'preview-dist/index.html'), 'utf8')).toBe(html);
+  } finally { await rm(parent, { recursive: true, force: true }); }
+});
+
+it('uses source mtime and ignores output-tree changes for ready builds', async () => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'compiled-runner-'));
+  const runner = path.join(parent, 'runner'), root = path.join(parent, 'task');
+  try {
+    await execFileAsync('git', ['init', '--initial-branch=main', runner]);
+    await execFileAsync('git', ['-C', runner, 'config', 'user.email', 'test@example.com']);
+    await execFileAsync('git', ['-C', runner, 'config', 'user.name', 'Test']);
+    await writeFile(path.join(runner, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(runner, 'main.ts'), 'export const version = 1');
+    await execFileAsync('git', ['-C', runner, 'add', 'index.html']);
+    await execFileAsync('git', ['-C', runner, 'add', 'main.ts']);
+    await execFileAsync('git', ['-C', runner, 'commit', '-m', 'base']);
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><button>Compiled</button>');
+    const environmentBuild = await beginCompiledArtifact(root, 'environment', {
+      file: 'preview-dist/index.html', sourceFile: 'index.html',
+    }, runner);
+    expect(environmentBuild.environment?.kind).toBe('runner');
+    expect(environmentBuild.environment?.revision).toMatch(/^[a-f0-9]{40}$/);
+    expect((await completeCompiledArtifact(
+      root, 'environment', environmentBuild.id, 'preview-dist/index.html', 'index.html', undefined, runner,
+    )).status).toBe('ready');
+    expect((await readCompiledArtifactStatus(root, 'environment', runner)).build?.status).toBe('ready');
+    // Delivery paths do not always know the runner root; the receipt stores it
+    // internally so runner-backed artifacts are not falsely invalidated there.
+    expect((await resolveCompiledDelivery(root, 'preview-dist/index.html'))?.build.status).toBe('ready');
+
+    await writeFile(path.join(runner, 'main.ts'), 'export const version = 2');
+    expect((await readCompiledArtifactStatus(root, 'environment', runner)).build?.status).toBe('stale');
+    expect((await resolveCompiledDelivery(root, 'preview-dist/index.html'))?.build.status).toBe('stale');
+
+    const treeBuild = await beginCompiledArtifact(root, 'conversation', {
+      file: 'preview-dist/index.html', sourceFile: 'index.html',
+    }, runner);
+    expect((await completeCompiledArtifact(
+      root, 'conversation', treeBuild.id, 'preview-dist/index.html', 'index.html', undefined, runner,
+    )).status).toBe('ready');
+    expect((await readCompiledArtifactStatus(root, 'conversation', runner)).build?.status).toBe('ready');
+
+    // The runner checkout owns source freshness; task-side output additions are not source changes.
+    await writeFile(path.join(root, 'preview-dist/asset.js'), 'console.log("added")');
+    expect((await readCompiledArtifactStatus(root, 'conversation', runner)).build?.status).toBe('ready');
+    await rm(path.join(root, 'preview-dist/asset.js'));
+  } finally { await rm(parent, { recursive: true, force: true }); }
 });

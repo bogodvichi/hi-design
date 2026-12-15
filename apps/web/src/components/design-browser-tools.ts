@@ -1,3 +1,4 @@
+import { DEVELOPMENT_PREVIEW_TAB_ID } from '@open-design/contracts';
 import type { PreviewAnnotationStyle } from '../types';
 
 export type BrowserViewportId = 'desktop' | 'tablet' | 'mobile';
@@ -79,7 +80,7 @@ export interface BrowserElementSnapshot {
   selectionKind?: 'element';
 }
 
-export const DEVELOPMENT_PREVIEW_TAB_ID = '__browser__:dev-preview';
+export { DEVELOPMENT_PREVIEW_TAB_ID };
 
 export interface DevelopmentPreviewEditing {
   disabled: boolean;

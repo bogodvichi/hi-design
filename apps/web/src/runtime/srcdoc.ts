@@ -53,6 +53,7 @@ import {
 import { isApprovedFontStylesheetHref } from './deck-thumbnail-parser';
 import { buildScopedModulePreloadLinks } from './preview-module-preloads';
 import { buildNestedPreviewTools } from './nested-preview-tools';
+import { findHtmlInjectionPoints } from './html-injection-points';
 
 export type SrcdocOptions = {
   /** Product preview scrollbars, executed inside the existing opaque sandbox. */
@@ -1449,7 +1450,8 @@ function deferTrustedFontStylesheets(doc: string): string {
 }
 
 function injectAfterHeadOpen(doc: string, payload: string): string {
-  if (/<head[^>]*>/i.test(doc)) return doc.replace(/<head[^>]*>/i, (m) => `${m}${payload}`);
+  const points = findHtmlInjectionPoints(doc);
+  if (points.headOpen >= 0) return doc.slice(0, points.headOpen) + payload + doc.slice(points.headOpen);
   return payload + doc;
 }
 
@@ -1460,12 +1462,9 @@ function injectBeforeHeadEnd(doc: string, payload: string): string {
   // srcdoc-build cost; DOMParser is now only the fallback for head-less
   // fragments where we can't locate an insertion point textually. Find the real
   // </head> (last one before <body>) to skip </head> literals in <script>/<style>.
-  const lower = doc.toLowerCase();
-  const bodyStart = lower.indexOf('<body');
-  const limit = bodyStart >= 0 ? bodyStart : lower.length;
-  const idx = lower.lastIndexOf('</head>', limit - 1);
-  if (idx >= 0) return doc.slice(0, idx) + payload + doc.slice(idx);
-  if (/<head[^>]*>/i.test(doc)) return doc.replace(/<head[^>]*>/i, (m) => `${m}${payload}`);
+  const points = findHtmlInjectionPoints(doc);
+  if (points.headEnd >= 0) return doc.slice(0, points.headEnd) + payload + doc.slice(points.headEnd);
+  if (points.headOpen >= 0) return doc.slice(0, points.headOpen) + payload + doc.slice(points.headOpen);
   // No recognizable <head>: let DOMParser normalize (it synthesizes a head).
   if (typeof DOMParser !== 'undefined') {
     try {
@@ -1480,11 +1479,8 @@ function injectBeforeHeadEnd(doc: string, payload: string): string {
 function injectBeforeBodyEnd(doc: string, payload: string): string {
   // String-first (see injectBeforeHeadEnd). Find the real </body> (last one
   // before </html>) to skip </body> literals inside <script>/<style>.
-  const lower = doc.toLowerCase();
-  const htmlEnd = lower.lastIndexOf('</html>');
-  const limit = htmlEnd >= 0 ? htmlEnd : lower.length;
-  const idx = lower.lastIndexOf('</body>', limit - 1);
-  if (idx >= 0) return doc.slice(0, idx) + payload + doc.slice(idx);
+  const points = findHtmlInjectionPoints(doc);
+  if (points.bodyEnd >= 0) return doc.slice(0, points.bodyEnd) + payload + doc.slice(points.bodyEnd);
   // No recognizable </body>: let DOMParser normalize (it synthesizes a body).
   if (typeof DOMParser !== 'undefined') {
     try {
@@ -1504,13 +1500,14 @@ function injectBaseHref(doc: string, baseHref: string): string {
   if (htmlHasAuthoredBase(doc)) return doc;
   const safeHref = escapeAttr(baseHref);
   const tag = `<base href="${safeHref}" data-od-project-preview-base>`;
-  if (/<head[^>]*>/i.test(doc)) {
-    return doc.replace(/<head[^>]*>/i, (m) => `${m}${tag}`);
+  const points = findHtmlInjectionPoints(doc);
+  if (points.headOpen >= 0) {
+    return doc.slice(0, points.headOpen) + tag + doc.slice(points.headOpen);
   }
-  if (/<html[^>]*>/i.test(doc)) {
-    return doc.replace(/<html[^>]*>/i, (m) => `${m}<head>${tag}</head>`);
+  if (points.doctypeEnd >= 0) {
+    return doc.slice(0, points.doctypeEnd) + `<head>${tag}</head>` + doc.slice(points.doctypeEnd);
   }
-  return tag + doc;
+  return `<head>${tag}</head>` + doc;
 }
 
 function injectPreviewBaseHrefBridge(doc: string): string {
@@ -1628,11 +1625,7 @@ function injectSandboxShim(doc: string): string {
     }
   });
 })();</script>`;
-  if (/<head[^>]*>/i.test(doc))
-    return doc.replace(/<head[^>]*>/i, (m) => `${m}${shim}`);
-  if (/<body[^>]*>/i.test(doc))
-    return doc.replace(/<body[^>]*>/i, (m) => `${m}${shim}`);
-  return shim + doc;
+  return injectAfterHeadOpen(doc, shim);
 }
 
 function injectPreviewFocusGuard(doc: string): string {
@@ -1713,11 +1706,7 @@ function injectPreviewFocusGuard(doc: string): string {
     });
   } catch (_) {}
 })();</script>`;
-  if (/<head[^>]*>/i.test(doc))
-    return doc.replace(/<head[^>]*>/i, (m) => `${m}${script}`);
-  if (/<body[^>]*>/i.test(doc))
-    return doc.replace(/<body[^>]*>/i, (m) => `${m}${script}`);
-  return script + doc;
+  return injectAfterHeadOpen(doc, script);
 }
 
 // In-iframe redirect-loop circuit breaker. See the "Redirect-loop guard"
@@ -1873,11 +1862,7 @@ function injectPreviewRedirectGuard(
     evaluate();
   }
 })();</script>`;
-  if (/<head[^>]*>/i.test(doc))
-    return doc.replace(/<head[^>]*>/i, (m) => `${m}${script}`);
-  if (/<body[^>]*>/i.test(doc))
-    return doc.replace(/<body[^>]*>/i, (m) => `${m}${script}`);
-  return script + doc;
+  return injectAfterHeadOpen(doc, script);
 }
 
 function injectSelectionBridge(
@@ -2060,9 +2045,7 @@ function injectDeckKeydownRegistryHook(doc: string): string {
   wrap(window);
   wrap(document);
 })();</script>`;
-  if (/<head[^>]*>/i.test(doc)) return doc.replace(/<head[^>]*>/i, (m) => `${m}${hook}`);
-  if (/<body[^>]*>/i.test(doc)) return doc.replace(/<body[^>]*>/i, (m) => `${m}${hook}`);
-  return hook + doc;
+  return injectAfterHeadOpen(doc, hook);
 }
 
 // Whether the artifact ships its own keyboard slide navigation, judged from
@@ -3332,14 +3315,8 @@ function injectTweaksBridge(doc: string): string {
     setPanelVisible(!!ev.data.visible);
   });
 })();</script>`;
-  const withStyle = /<\/head>/i.test(doc)
-    ? doc.replace(/<\/head>/i, style + '</head>')
-    : /<head[^>]*>/i.test(doc)
-      ? doc.replace(/<head[^>]*>/i, (m) => m + style)
-      : style + doc;
+  const withStyle = injectBeforeHeadEnd(doc, style);
   // Inject the bridge as early as possible (inside <head>) so the synchronous
   // attribute set runs before the artifact body parses.
-  if (/<\/head>/i.test(withStyle)) return withStyle.replace(/<\/head>/i, script + '</head>');
-  if (/<head[^>]*>/i.test(withStyle)) return withStyle.replace(/<head[^>]*>/i, (m) => m + script);
-  return script + withStyle;
+  return injectBeforeHeadEnd(withStyle, script);
 }

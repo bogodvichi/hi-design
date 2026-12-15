@@ -527,6 +527,12 @@ export interface ProjectBrowserWorkspaceTab {
   iconUrl?: string;
 }
 
+/**
+ * Stable workspace-tab id for the local preview service browser tab. Task duplication
+ * removes it because the copied task owns its own preview lifecycle.
+ */
+export const DEVELOPMENT_PREVIEW_TAB_ID = '__browser__:dev-preview';
+
 export interface ProjectTabsState {
   tabs: string[];
   active: string | null;

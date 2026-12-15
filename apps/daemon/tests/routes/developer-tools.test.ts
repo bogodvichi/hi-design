@@ -413,6 +413,70 @@ it('re-captures preview covers on start and restart even when a healthy cover ex
   }
 });
 
+it('forces a fresh preview cover for explicit capture-cover requests', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'preview-cover-explicit-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  const app = express(); app.use(express.json());
+  const service = createDeveloperToolsService();
+  await writeFile(path.join(root, 'index.html'), '<html><body>preview</body></html>');
+  const coverFile = path.join(root, '.cover.png');
+  const screenshots = [
+    await variedPngBase64(0), await variedPngBase64(1), await variedPngBase64(2),
+  ];
+  await writeFile(coverFile, await normalizeProjectCover(Buffer.from(screenshots[0]!, 'base64')));
+  const existingCover = await sharp(coverFile).toBuffer();
+  const observePreviewPage = vi.fn(async () => ({
+    state: 'observed' as const, checkedAt: 1, visibleTextChars: 12, nextCheck: 'ok',
+  }));
+  let screenshotIndex = 1;
+  const capturePreviewPage = vi.fn(async () => screenshots[screenshotIndex++]!);
+  const notifyPreviewCoverChanged = vi.fn();
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true,
+    observePreviewPage, capturePreviewPage, notifyPreviewCoverChanged,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
+  const post = (body: unknown) => fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  try {
+    const start = await post({ action: 'start', config: { static: true, cwd: '.', path: '/' } });
+    expect(start.status).toBe(200);
+    await vi.waitFor(async () => {
+      expect(await readFile(coverFile)).not.toEqual(existingCover);
+    }, { timeout: 1000, interval: 20 });
+    const startedCover = await readFile(coverFile);
+    expect(observePreviewPage).toHaveBeenCalledOnce();
+    expect(capturePreviewPage).toHaveBeenCalledOnce();
+
+    const capture = await post({ action: 'capture-cover' });
+    expect(capture.status).toBe(200);
+    const captureStatus = await capture.json() as DeveloperToolsResponse;
+    expect(captureStatus.status.preview).toMatchObject({ state: 'running', ownership: 'managed' });
+    await vi.waitFor(async () => {
+      expect(await readFile(coverFile)).not.toEqual(startedCover);
+    }, { timeout: 1000, interval: 20 });
+    expect(observePreviewPage).toHaveBeenCalledTimes(2);
+    expect(capturePreviewPage).toHaveBeenCalledTimes(2);
+    expect(notifyPreviewCoverChanged).toHaveBeenCalledTimes(2);
+    await post({ action: 'stop' });
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await service.shutdown();
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
 it('starts the last successful managed launch after service recreation and task-directory migration', async () => {
   const oldRoot = await mkdtemp(path.join(tmpdir(), 'repeat-preview-old-'));
   const newRoot = await mkdtemp(path.join(tmpdir(), 'repeat-preview-new-'));

@@ -21,7 +21,11 @@ import { getStoredUserInfo } from '../auth/auth';
 import { shareProjectToSharedSpace } from '../collab/shared-space-catalog';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { fetchHdwSharePublicBase } from '../lib/hdw-share';
-import { ShareDialogFrame, ShareLinkPanel, ShareLinkRevokeConfirmation } from './ShareDialogParts';
+import {
+  ShareDialogFrame,
+  ShareLinkPanel,
+  ShareLinkRevokeConfirmation,
+} from './ShareDialogParts';
 import styles from './UnifiedShareDialog.module.css';
 
 type ShareTab = 'community' | 'file' | 'link';
@@ -138,20 +142,38 @@ export function UnifiedShareDialog({
   const [sharingToTeam, setSharingToTeam] = useState(false);
   const [sharePublicBase, setSharePublicBase] = useState('');
   const [runtimeConfigLoading, setRuntimeConfigLoading] = useState(false);
-  // An existing output stays shareable while it is current, being rebuilt, or
-  // no longer current. Only a missing output blocks sharing.
-  const vueCompileBlocked = vueCompileRequired && (vueCompileState === 'checking'
-    || vueCompileState === 'uncompiled'
-    || vueCompileState === 'failed'
-    || (vueCompileState === 'building' && !vueArtifactPresent));
-  const vueCompiling = vueCompileRequired && vueCompileState === 'building';
-  const canCompileVue = !vueCompileDisabled
-    && (vueCompileState === 'uncompiled' || vueCompileState === 'failed')
-    && Boolean(onCompileArtifact);
-  const vueRecompileAvailable = vueCompileRequired
-    && vueCompileState === 'stale'
-    && !vueCompileDisabled
-    && Boolean(onCompileArtifact);
+  // "Compile" switches the gate to its busy state immediately; the compile
+  // prompt request may still be in flight before daemon status reports building.
+  const [vueCompileTriggered, setVueCompileTriggered] = useState(false);
+  const [vueStaleShareConfirmed, setVueStaleShareConfirmed] = useState(false);
+  useEffect(() => {
+    if (vueCompileState === 'ready') {
+      setVueCompileTriggered(false);
+      setVueStaleShareConfirmed(false);
+    }
+    if (vueCompileState === 'building') setVueCompileTriggered(false);
+  }, [vueCompileState]);
+  const vueStaleShareView = vueCompileRequired && vueStaleShareConfirmed;
+  const vueGateState = vueCompileRequired
+    && !vueStaleShareView
+    && vueCompileState !== 'ready'
+    ? (vueCompileTriggered ? 'building' : vueCompileState)
+    : null;
+  const vueGateCompiling = vueGateState === 'building';
+  const vueGateStale = vueGateState === 'stale';
+  const vueGateSharePending = vueStaleShareView && vueCompileState !== 'ready';
+
+  function handleCompileArtifact() {
+    if (vueCompileDisabled || !onCompileArtifact) return;
+    setVueCompileTriggered(true);
+    try {
+      void Promise.resolve(onCompileArtifact()).finally(() => {
+        setVueCompileTriggered(false);
+      });
+    } catch {
+      setVueCompileTriggered(false);
+    }
+  }
 
  // Share-to-person state (mirrors ShareToSharedSpaceDialog)
  const [shareRecipients, setShareRecipients] = useState<Person[]>([]);
@@ -435,37 +457,53 @@ const footerActionDisabled =
       busy={linkRevoking} onCancel={() => setConfirmRevoke(false)} onConfirm={handleRevokeLink} />;
   }
 
-  if (vueCompileBlocked) {
-    const compiling = vueCompileState === 'building';
+  if (vueGateState) {
+    const gateRebuild = vueGateCompiling && vueArtifactPresent;
+    const gateFirstBuild = vueGateCompiling && !vueArtifactPresent;
+    const gateNeedsCompile = vueGateState === 'uncompiled' || vueGateState === 'failed';
+    const compileUnavailable = vueCompileDisabled || !onCompileArtifact;
+    const shareAction = gateRebuild || vueGateStale
+      ? {
+          label: t('share.vueContinueShare'),
+          disabled: vueGateCompiling,
+          onClick: () => setVueStaleShareConfirmed(true),
+        }
+      : undefined;
+    const compileSecondary = gateRebuild
+      ? { label: t('share.vueRecompile'), disabled: true, onClick: handleCompileArtifact }
+      : vueGateStale
+        ? { label: t('share.vueUpdateCompile'), disabled: compileUnavailable, onClick: handleCompileArtifact }
+        : undefined;
+    const compilePrimary = gateNeedsCompile || gateFirstBuild
+      ? { label: t('share.vueCompileAction'), disabled: gateFirstBuild || compileUnavailable, onClick: handleCompileArtifact }
+      : undefined;
+
     return (
       <ShareDialogFrame
         portalHost={portalHost}
         title={t('share.dialogTitle', { name: projectName })}
         onClose={onClose}
         bodyRef={bodyRef}
-        action={{
-          label: compiling ? t('share.vueCompiling') : t('developerTools.build'),
-          disabled: !canCompileVue,
-          onClick: () => void onCompileArtifact?.(),
-        }}
+        closeLabel={t('common.cancel')}
+        secondaryAction={compileSecondary}
+        action={shareAction ?? compilePrimary}
       >
         <div className={styles.vueCompilePanel}>
           <div
-            className={`${styles.vueCompileIcon}${compiling ? ` ${styles.vueCompileIconLoading}` : ''}`}
+            className={`${styles.vueCompileIcon}${vueGateCompiling || vueGateState === 'checking' ? ` ${styles.vueCompileIconLoading}` : ''}`}
             aria-hidden="true"
           >
             <RemixIcon name="hammer-line" size={24} />
           </div>
           <p className={styles.vueCompileTitle}>
-            {compiling ? t('share.vueCompilingTitle') : t('share.vueCompileRequiredTitle')}
+            {vueGateState === 'checking'
+              ? t('share.vueCompileChecking')
+              : vueGateCompiling
+                ? t('share.vueCompilingTitle')
+                : vueGateStale
+                  ? t('share.vueStaleTitle')
+                  : t('share.vueCompileRequiredTitle')}
           </p>
-          {!compiling && (
-            <p className={styles.vueCompileHint}>
-              {vueCompileState === 'checking'
-                ? t('share.vueCompileChecking')
-                : t('share.vueCompileRequired')}
-            </p>
-          )}
         </div>
       </ShareDialogFrame>
     );
@@ -480,11 +518,12 @@ const footerActionDisabled =
      action={activeTab !== 'link' || canGenerateLink
        ? { label: footerActionLabel, disabled: footerActionDisabled, onClick: handleFooterAction }
        : undefined}
-     secondaryAction={activeTab === 'link' && vueRecompileAvailable
-       ? { label: t('share.vueRecompile'), onClick: () => void onCompileArtifact?.() }
-       : activeTab === 'link' && vueCompiling
-         ? { label: t('share.vueCompiling'), disabled: true, onClick: () => {} }
-         : undefined}
+     secondaryAction={vueGateSharePending
+       ? {
+           label: t('share.vueBackToCompile'),
+           onClick: () => setVueStaleShareConfirmed(false),
+         }
+       : undefined}
      toolbar={<DialogToolbar className={styles.tabs} role="tablist" aria-label={t('share.tabLabel')}>
        {tabs.map((tab) => (
          <button
@@ -568,8 +607,6 @@ const footerActionDisabled =
 
        {activeTab === 'link' && (
          <ShareLinkPanel url={shareLink} hint={t('share.linkHint')}
-           recompileHint={vueRecompileAvailable ? t('share.vueRecompileHint')
-             : vueCompiling ? t('share.vueCompiling') : undefined}
            emptyHint={canGenerateLink ? t('share.generateLinkHint') : '暂无分享链接，请联系项目成员生成'}
            status={linkLoading ? 'querying' : sharingToTeam ? 'sharingToTeam' : linkGenerating ? 'generating' : undefined}
            onRevoke={canRevoke ? () => setConfirmRevoke(true) : undefined} />

@@ -7,7 +7,7 @@ import {
   type TaskBrowserErrorCode, type TaskBrowserResponse,
 } from '@open-design/contracts';
 import { installProjectPnpmDependencies } from './developer-pnpm.js';
-import { requestTaskCommandLogScope, runTaskCommandWithLogs } from './task-command-logs.js';
+import { requestTaskCommandLogScope } from './task-command-logs.js';
 
 function readJsonArgument(file: string) {
   return JSON.parse(readFileSync(file === '-' ? 0 : file, 'utf8').replace(/^\uFEFF/, ''));
@@ -27,9 +27,9 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
   } });
   const [action = 'status'] = positionals;
   if (values.help) {
-    console.log('od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|attach-preview|browser|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]\n'
+    console.log('od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|capture-cover|attach-preview|browser|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]\n'
       + 'install-pnpm [--pnpm <executable-or-script>] [--check-only] [--json]   Validate project npm registries and install from the current package directory\n'
-      + 'run-logged [--json] -- <executable> [args...]   Run inside the current task and retain stdout/stderr in the active Run\n'
+      + 'run-logged [--build-id <id>] [--json] -- <executable> [args...]   Run a daemon-owned process inside the current task and retain stdout/stderr; use --build-id for compile commands\n'
       + 'scratch-allocate [--json] | scratch-release --scratch-id <id> [--json]   Manage temporary files for the active Run\n'
       + 'request-file-delete --file <task-relative file> [--json]   Wait for a user decision in the active Run\n'
       + 'file-delete-approvals [--approval-id <id> --decision <approve|deny>] --task <id> --conversation <id> [--json]\n'
@@ -71,21 +71,39 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
     if (separator < 0 || !command || positionals.length !== commandArgs.length + 2) {
       throw new Error('Usage: od dev-tools run-logged [--json] -- <executable> [args...]');
     }
-    const result = await runTaskCommandWithLogs({
-      command, args: commandArgs, cwd: process.cwd(), scope: await requestTaskCommandLogScope(),
+    const daemonUrl = process.env.OD_DAEMON_URL;
+    if (!daemonUrl) throw new Error('This operation requires an active task Run');
+    const context = process.env.OD_DEVTOOLS_CONTEXT
+      ? JSON.parse(process.env.OD_DEVTOOLS_CONTEXT) as Record<string, string> : {};
+    if (!context.task || !context.conversation) {
+      throw new Error('This operation requires task and conversation context');
+    }
+    const buildId = values['build-id']?.trim() || undefined;
+    const scope = await requestTaskCommandLogScope();
+    const response = await fetch(new URL(developerToolsApiPath(context.task, context.conversation), daemonUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` },
+      body: JSON.stringify({ action: 'run-logged', command, args: commandArgs, cwd: process.cwd(), scope, ...(buildId ? { buildId } : {}) } satisfies DeveloperToolsAction),
     });
-    const output = values.json ? JSON.stringify(result) : [
-      `Exit code: ${result.exitCode}${result.signal ? ` (${result.signal})` : ''}`,
-      result.launchError,
-      `stdout: ${result.stdout.file} (${result.stdout.bytes} bytes)`,
-      result.stdout.tail,
-      `stderr: ${result.stderr.file} (${result.stderr.bytes} bytes)`,
-      result.stderr.tail,
+    const result = await response.json() as DeveloperToolsResponse & { error?: string | { message?: string } };
+    if (!response.ok) {
+      const message = typeof result.error === 'string' ? result.error : result.error?.message ?? `HTTP ${response.status}`;
+      throw new Error(message);
+    }
+    const run = result.run;
+    if (!run) throw new Error('Daemon did not return a logged command result');
+    const output = values.json ? JSON.stringify(run) : [
+      `Exit code: ${run.exitCode}${run.signal ? ` (${run.signal})` : ''}`,
+      run.launchError,
+      `stdout: ${run.stdout.file} (${run.stdout.bytes} bytes)`,
+      run.stdout.tail,
+      `stderr: ${run.stderr.file} (${run.stderr.bytes} bytes)`,
+      run.stderr.tail,
     ].filter(Boolean).join('\n');
     await new Promise<void>((resolve, reject) => {
       process.stdout.write(output + '\n', (error) => error ? reject(error) : resolve());
     });
-    process.exitCode = result.exitCode;
+    process.exitCode = run.exitCode;
     return;
   }
   if (action === 'install-pnpm') {
@@ -154,7 +172,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
     if (!values['build-id'] || !values.error) throw new Error('build-failed requires --build-id and --error');
     body = { action, buildId: values['build-id'], error: values.error };
   } else if (action === 'stop' || action === 'restart' || action === 'prompt-preview'
-    || action === 'prompt-build' || action === 'use-build') body = { action };
+    || action === 'prompt-build' || action === 'use-build' || action === 'capture-cover') body = { action };
   else if (action !== 'status') throw new Error(`Unknown dev-tools action: ${action}`);
   const runId = values['run-id'] ?? context.runId;
   if (body && runId) body.runId = runId;

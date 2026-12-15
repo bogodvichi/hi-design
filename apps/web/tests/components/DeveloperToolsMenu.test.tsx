@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { DeveloperToolsStatus } from '@open-design/contracts';
+import { RUN_STOPPED_BUILD_ERROR, type DeveloperToolsStatus } from '@open-design/contracts';
 import { DeveloperToolsMenu } from '../../src/components/DeveloperToolsMenu';
 import { requestDeveloperTools } from '../../src/providers/developer-tools';
 
@@ -17,6 +17,9 @@ beforeEach(() => {
   vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => {
     if (action?.action === 'prompt-build') state.build = { id: 'build', status: 'building', sourceFile: 'index.html',
       outputFile: 'preview-dist/index.html', sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
+    if (action?.action === 'stop-build') state.build = { id: 'build', status: 'failed', sourceFile: 'index.html',
+      outputFile: 'preview-dist/index.html', sourceDigest: null, outputDigest: null, startedAt: Date.now(),
+      completedAt: Date.now(), error: RUN_STOPPED_BUILD_ERROR };
     return { status: structuredClone(state), ...(action?.action.startsWith('prompt-') ? { prompt: `AI:${action.action}` } : {}) };
   });
 });
@@ -97,6 +100,18 @@ it('disables repeat compilation while a registered build is in progress', async 
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
   expect((screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('stops an active build directly without sending an AI message', async () => {
+  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.build = { id: 'build', status: 'building', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
+    sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
+  view(); await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Stop build operation' })); await settle();
+  expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined, { action: 'stop-build' }, expect.any(AbortSignal));
+  expect(onPrompt).not.toHaveBeenCalled();
+  menu();
+  expect(screen.getByTestId('compiled-artifact-record').textContent).toContain('Build stopped');
 });
 
 it.each([

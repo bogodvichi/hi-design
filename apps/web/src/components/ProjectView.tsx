@@ -59,6 +59,7 @@ import {
   writeProjectTextFile,
 } from '../providers/registry';
 import { useProjectFileEvents, type ProjectEvent } from '../providers/project-events';
+import { useDeveloperToolsStatus } from '../providers/developer-tools-status';
 import { claimProjectTurnIndex, claimRunTurnIndex } from '../analytics/identity';
 import {
   buildInitialTaskAnalytics,
@@ -2458,6 +2459,18 @@ export function ProjectView({
   );
   const activeConversationIdRef = useRef(activeConversationId);
   activeConversationIdRef.current = activeConversationId;
+  const developerToolsStatusSnapshot = useDeveloperToolsStatus({
+    projectId: project.id,
+    conversationId: activeConversationId ?? '',
+    workspaceContext: projectRunWorkspaceContext,
+    active: Boolean(activeConversationId),
+    interval: () => 10_000,
+  });
+  const previewServiceUrl = developerToolsStatusSnapshot.status
+    && developerToolsStatusSnapshot.status.preview.state === 'running'
+    && developerToolsStatusSnapshot.status.preview.url
+    ? developerToolsStatusSnapshot.status.preview.url
+    : null;
   const [pendingEmptyConversationSeed, setPendingEmptyConversationSeed] =
     useState<{ projectId: string; authorityKey: string } | null>(null);
   const activeConversation = useMemo(
@@ -4285,6 +4298,18 @@ export function ProjectView({
     expandDesignFiles();
     setBrowserOpenRequest({ tabId: DEVELOPMENT_PREVIEW_TAB_ID, url, nonce: Date.now() });
   }, [expandDesignFiles]);
+  const captureDevelopmentPreviewCover = useCallback(() => {
+    const conversationId = activeConversationIdRef.current;
+    if (!conversationId) return;
+    void requestDeveloperTools(
+      project.id,
+      conversationId,
+      projectRunWorkspaceContext,
+      { action: 'capture-cover' },
+    ).catch(error => {
+      console.warn('[preview] failed to refresh cover', error);
+    });
+  }, [project.id, projectRunWorkspaceContext]);
   const requestOpenFile = useCallback((name: string) => {
     if (!name) return;
     expandDesignFiles();
@@ -11681,6 +11706,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
               ? baseDir.split(/[/\\]/).filter(Boolean).pop()
               : undefined;
           })()}
+          previewServiceUrl={previewServiceUrl}
+          onOpenPreviewService={requestOpenDevelopmentPreview}
+          onCapturePreviewCover={captureDevelopmentPreviewCover}
           reloading={false}
           resolvedDir={projectDetail.resolvedDir}
           files={projectFiles}

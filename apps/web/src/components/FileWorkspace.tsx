@@ -174,6 +174,12 @@ interface Props {
   // Threaded to DesignFilesPanel as the breadcrumb root label. Undefined for
   // default-storage projects.
   rootDirName?: string;
+  /** Current daemon preview URL; null/undefined means the service is unavailable. */
+  previewServiceUrl?: string | null;
+  /** Opens the current preview in the workspace browser tab. */
+  onOpenPreviewService?: (url: string) => void;
+  /** Force-captures a fresh service cover when the card is opened. */
+  onCapturePreviewCover?: () => void;
   // True while a working-dir replace is reindexing; shows a loading state.
   reloading?: boolean;
   /** Absolute on-disk project directory (from GET /api/projects/:id). Used by
@@ -632,6 +638,7 @@ export function FileWorkspace({
   projectName,
   projectFramework,
   rootDirName,
+  previewServiceUrl,
   reloading,
   resolvedDir,
   files,
@@ -642,6 +649,8 @@ export function FileWorkspace({
   onRefreshFiles,
   isDeck,
   streaming,
+  onOpenPreviewService,
+  onCapturePreviewCover,
   previewRunActive,
   commentQueueOnSend = false,
   commentSendDisabled = false,
@@ -3753,6 +3762,8 @@ export function FileWorkspace({
         {initialMaterializationPending ? (
           <DesignFilesPanel
             projectId={projectId}
+            projectName={projectName}
+            previewServiceUrl={previewServiceUrl}
             viewerOnly
             mutationBlocked
             downloadPending
@@ -3769,6 +3780,8 @@ export function FileWorkspace({
             onUploadFiles={noop}
             onPaste={noop}
             onNewSketch={noop}
+            onOpenPreviewService={onOpenPreviewService}
+            onCapturePreviewCover={onCapturePreviewCover}
           />
         ) : activeTab === DESIGN_SYSTEM_TAB && designSystemProject ? (
           <DesignSystemProjectPanel
@@ -3797,6 +3810,8 @@ export function FileWorkspace({
           <DesignFilesPanel
             key={projectId}
             projectId={projectId}
+            projectName={projectName}
+            previewServiceUrl={previewServiceUrl}
             filesRefreshKey={filesRefreshKey}
             viewerOnly={viewerOnly}
             mutationBlocked={mutationBlocked}
@@ -3880,6 +3895,8 @@ export function FileWorkspace({
               });
               openBrowserTab();
             }}
+            onOpenPreviewService={onOpenPreviewService}
+            onCapturePreviewCover={onCapturePreviewCover}
             onCreateDesignSystemFromProject={onCreateDesignSystemFromProject}
             createDesignSystemFromProjectBusy={createDesignSystemFromProjectBusy}
             onDuplicateProject={onDuplicateProject}

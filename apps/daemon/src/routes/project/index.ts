@@ -16,7 +16,7 @@ import path from 'node:path';
 import { load } from 'cheerio';
 import { buildNativeScrollbarsScript } from '@open-design/components/overlay-scrollbars-runtime';
 import type { Express, Request, Response } from 'express';
-import { applyProjectFileTextEdits, automaticStrategyTaskProfileForProjectMetadata, projectFileTextPatchSchema, type ChatSessionMode, type LocalCatalogScope, type PluginManifest, type PreviewComment, type ProjectDesignTokenSuggestionProp, type ProjectDesignTokenSuggestionQuery, type ProjectFile, type ProjectFileTextPreviewResponse, type ProjectFileVersion, type ProjectFileVersionPromptSource, type ProjectFileVersionSource, type ProjectFileVersionWarning, type ProjectMetadata, type ProjectSyncState, type RestoreProjectAutomaticScenarioRequest, type RestoreProjectAutomaticScenarioResponse, type TaskContextProject, type WorkspaceCollabContext } from '@open-design/contracts';
+import { applyProjectFileTextEdits, automaticStrategyTaskProfileForProjectMetadata, DEVELOPMENT_PREVIEW_TAB_ID, projectFileTextPatchSchema, type ChatSessionMode, type LocalCatalogScope, type PluginManifest, type PreviewComment, type ProjectDesignTokenSuggestionProp, type ProjectDesignTokenSuggestionQuery, type ProjectFile, type ProjectFileTextPreviewResponse, type ProjectFileVersion, type ProjectFileVersionPromptSource, type ProjectFileVersionSource, type ProjectFileVersionWarning, type ProjectMetadata, type ProjectSyncState, type ProjectTabsState, type RestoreProjectAutomaticScenarioRequest, type RestoreProjectAutomaticScenarioResponse, type TaskContextProject, type WorkspaceCollabContext } from '@open-design/contracts';
 import {
   PREVIEW_OBSERVABILITY_BRIDGE_MARKER,
   buildPreviewBaseHrefBridge,
@@ -2237,6 +2237,19 @@ function selectProjectFilesForDuplicate(
   return selectedFiles
     .filter(({ priority }) => priority === selectedPriority)
     .map(({ file }) => file);
+}
+
+/** Keep a copied task's workspace, but not the source task's live preview tab. */
+export function withoutDevelopmentPreviewTab(state: ProjectTabsState): ProjectTabsState {
+  const next: ProjectTabsState = {
+    tabs: state.tabs.filter((tabId) => tabId !== DEVELOPMENT_PREVIEW_TAB_ID),
+    active: state.active === DEVELOPMENT_PREVIEW_TAB_ID ? null : state.active,
+  };
+  if (state.browserTabs?.length) {
+    const browserTabs = state.browserTabs.filter((tab) => tab.id !== DEVELOPMENT_PREVIEW_TAB_ID);
+    if (browserTabs.length > 0) next.browserTabs = browserTabs;
+  }
+  return next;
 }
 
 export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDeps) {
@@ -6127,7 +6140,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         });
         try {
           const tabs = listTabs(db, sourceProject.id);
-          setTabs(db, targetProjectId, tabs);
+          setTabs(db, targetProjectId, withoutDevelopmentPreviewTab(tabs));
         } catch {
           // Open-tabs state is convenience metadata; file duplication succeeds
           // without it.
@@ -6417,7 +6430,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         });
         try {
           const tabs = listTabs(db, sourceProject.id);
-          setTabs(db, targetProjectId, tabs);
+          setTabs(db, targetProjectId, withoutDevelopmentPreviewTab(tabs));
         } catch {
           // Open-tabs state is convenience metadata; file duplication succeeds
           // without it.

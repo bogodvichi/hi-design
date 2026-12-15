@@ -44,6 +44,14 @@ export interface CompiledArtifactBuild {
   error: string | null;
   /** Set only when the producer captured inputs immediately before compilation. */
   inputCaptured?: boolean;
+  /** Runner identity captured at build start; old receipts may omit it. */
+  environment?: {
+    kind: 'runner' | 'task';
+    revision?: string | null;
+    dirtyDigest?: string | null;
+  };
+  /** Deterministic digest of all whitelisted output-tree files, or null when unknown. */
+  outputTreeDigest?: string | null;
 }
 
 export type DevelopmentAction = 'preview' | 'build';
@@ -121,12 +129,15 @@ export interface DeveloperToolsStatus {
 
 export type DeveloperToolsAction = (
   | { action: 'prompt-preview' | 'prompt-build' }
+  | { action: 'stop-build' }
+  | { action: 'run-logged'; command: string; args: string[]; cwd: string; scope: TaskCommandLogScope; buildId?: string }
   | { action: 'begin-build'; file: string; sourceFile: string; buildId: string }
   | { action: 'use-build' }
   | { action: 'attach-preview'; url: string }
   | { action: 'browser'; command: TaskBrowserCommand }
   | { action: 'start'; config: PreviewLaunchConfig }
   | { action: 'stop' | 'restart'; instanceId?: string }
+  | { action: 'capture-cover' }
   | { action: 'build-complete'; file: string; buildId: string; sourceFile?: string; recipe?: BuildRecipe }
   | { action: 'build-failed'; buildId: string; error: string }
 ) & { runId?: string };
@@ -135,7 +146,12 @@ export interface DeveloperToolsResponse {
   status: DeveloperToolsStatus;
   /** AI preparation actions return a prompt to submit through the current conversation. */
   prompt?: string;
+  /** Result of a daemon-owned logged command. */
+  run?: TaskCommandRunResult;
 }
+
+/** Marks a build retired because its owning Run stopped. */
+export const RUN_STOPPED_BUILD_ERROR = 'Run ended before the build completed';
 
 /** Allocated using the calling Agent's active Run token. */
 export const TASK_COMMAND_LOGS_API_PATH = '/api/tools/task-process/command-logs';
@@ -145,6 +161,20 @@ export interface TaskCommandLogScope {
   runtimeRoot?: string;
   /** Unique, task-relative directory for this command's output. */
   logDirectory: string;
+}
+
+export interface TaskCommandRunResult {
+  exitCode: number;
+  signal: string | null;
+  launchError?: string;
+  stdout: TaskCommandLogStreamResult;
+  stderr: TaskCommandLogStreamResult;
+}
+
+export interface TaskCommandLogStreamResult {
+  file: string;
+  bytes: number;
+  tail: string;
 }
 
 export function developerToolsApiPath(taskId: string, conversationId: string): string {

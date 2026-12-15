@@ -1,5 +1,10 @@
 // @ts-nocheck
-import { isCommunityPublicationScope, LANZ_DEFAULT_MODEL, LANZ_OPENAI_BASE_URL } from '@open-design/contracts';
+import {
+  isCommunityPublicationScope,
+  LANZ_DEFAULT_MODEL,
+  LANZ_OPENAI_BASE_URL,
+  RUN_STOPPED_BUILD_ERROR,
+} from '@open-design/contracts';
 import { refreshMcpAccessToken as refreshAndPersistToken } from './services/mcp-oauth-tokens.js';
 import { createTeamResourcePollBackoff } from './collab/team-resource-poll-backoff.js';
 import { readSharedTeamResourceListing } from './collab/team-resource-shared-reader.js';
@@ -16,6 +21,7 @@ import { configureHdwSession, hdwSessionIdentity } from './http/hdw-session.js';
 import { readSsoConfigFile } from './http/hik_logins/hicoo.js';
 import { activeClaudeCompactions } from './runtimes/claude-compact.js';
 import { configureOpenCodeCompactionPlugin, formatOpenCodeVisionBatchingHint, openCodeVisionResultDraftName } from './runtimes/opencode-compaction.js';
+import { classifyOpenCodeExternalDirectoryDenial } from './runtimes/opencode-permissions.js';
 import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
 import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
 import { STRUCTURED_CLARIFICATION_PROMPT } from '@open-design/contracts';
@@ -185,7 +191,7 @@ import {
   runRetryEventsForAnalytics,
   runSideEffectsForRun,
 } from './runtimes/run-lifecycle-analytics.js';
-import { createCommandInvocation, pathContains } from '@open-design/platform';
+import { createCommandInvocation } from '@open-design/platform';
 import {
   buildLiveArtifactsMcpServersForAgent,
   checkPromptArgvBudget,
@@ -9621,7 +9627,12 @@ const projectRouteResult = registerProjectRoutes(app, {
   );
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
-    projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, taskBrowser, authorizeProjectRequest,
+    projectFiles: projectFileDeps, conversations: conversationDeps, design,
+    developerTools, taskBrowser, authorizeProjectRequest,
+    noteRunActivity: (runId) => {
+      const handle = activeChatRunHandles.get(runId);
+      try { handle?.noteAgentActivity?.(); } catch { /* activity is best-effort */ }
+    },
     observePreviewPage: url => observeRepresentativePage(browserSessionService, url),
     capturePreviewPage: url => capturePreviewCover(browserSessionService, url),
     syncPreviewCoverToHdw: projectRouteResult.coverHelpers.syncCoverToHdw,
@@ -12165,18 +12176,17 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         activeChatRunHandles.delete(sinkRunId);
       };
     }
-    // A stopped run must not leave its compiled-artifact receipt in `building`.
-    // The build command itself is owned by the agent process tree, which the
-    // run cancellation tears down; this retires the receipt so the UI stops
-    // showing an in-progress build and later runtime-root rebuilds unblock.
+    // A stopped run may retire only a compile receipt whose daemon-owned build
+    // command has not started. Once the real command starts, the command no
+    // longer belongs to the Run lifecycle and is stopped by the UI button.
     const retirePendingBuild = run.onFinalize;
     run.onFinalize = () => {
       retirePendingBuild?.();
       if (cwd && typeof run.conversationId === 'string' && run.conversationId) {
-        void developerTools.abandonBuild(
+        void developerTools.abandonBuildIfNotStarted(
           run.conversationId,
           cwd,
-          'Run ended before the build completed',
+          RUN_STOPPED_BUILD_ERROR,
         ).catch(() => { /* best-effort */ });
       }
     };
@@ -14174,6 +14184,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           oauthTokensForSpawn,
           {
             allowedDirectories: [effectiveCwd, ...extraAllowedDirs],
+            readOnlyExternalDirectories: [path.dirname(OD_BIN)],
             ...(byokOpenCodeProvider
               ? { extraConfig: byokOpenCodeProvider.config }
               : {}),
@@ -15140,6 +15151,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         send('agent', payload);
       });
       activeChatRunHandles.set(toolTokenGrant.runId, {
+        noteAgentActivity,
         noteArtifactRegistered,
         ...(taskProcessEnabled && cwd ? {
           processScope: {
@@ -17055,13 +17067,18 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         const deniedDirectory = /permission requested:\s*external_directory\s*\(([^)]+)\)/i
           .exec(agentStderrTail)?.[1]
           ?.replace(/[\\/]\*+$/u, '');
-        const platformManagedDenial = Boolean(
-          deniedDirectory && pathContains(RUNTIME_DATA_DIR, deniedDirectory),
-        );
+        const denialKind = classifyOpenCodeExternalDirectoryDenial({
+          deniedDirectory,
+          runtimeDataDir: RUNTIME_DATA_DIR,
+          daemonRuntimeRoot: path.dirname(OD_BIN),
+        });
+        const denialMessage = denialKind === 'platform-managed'
+          ? 'OpenCode automatically declined access to a platform-managed directory. Retry after the task Git worktree finishes activating, or re-run the preview or build prompt.'
+          : denialKind === 'platform-runtime'
+            ? 'OpenCode denied an operation on platform-owned runtime files. The bundled daemon runtime is read-only; use the injected developer-tools commands for build and preview status. Continue inside the task directory or its linked runtime directory.'
+            : 'OpenCode automatically declined an external directory request. For Skill knowledge, use the platform files context tool. For a local reference, link the intended directory to this task before retrying.';
         send('error', createSseErrorPayload('AGENT_EXECUTION_FAILED',
-          platformManagedDenial
-            ? 'OpenCode automatically declined access to a platform-managed directory. Retry after the task Git worktree finishes activating, or re-run the preview or build prompt.'
-            : 'OpenCode automatically declined an external directory request. For Skill knowledge, use the platform files context tool. For a local reference, link the intended directory to this task before retrying.',
+          denialMessage,
           { retryable: true }));
         return finishWithRetryDecision('failed', code, signal);
       }
