@@ -37,6 +37,7 @@ export function TaskDraftView({ workspaceName, onBack, children }: Props) {
       window.removeEventListener('storage', syncDestinationName);
     };
   }, [t]);
+  const projectName = destinationName ?? workspaceName;
   const [beforeName, afterName] = t('chat.workspaceWelcome').split('{name}');
   return (
     <div className="app" data-testid="task-draft-view">
@@ -55,6 +56,7 @@ export function TaskDraftView({ workspaceName, onBack, children }: Props) {
               </Button>
               <span className="chat-project-header-title">
                 <span className="title">{t('entry.navNewProject')}</span>
+                <span className="meta" title={projectName}>{projectName}</span>
               </span>
             </div>
             <div className={styles.body}>
@@ -62,7 +64,7 @@ export function TaskDraftView({ workspaceName, onBack, children }: Props) {
                 <div className={chatStyles.emptyWelcomeContent} data-testid="task-draft-welcome">
                   <img className={chatStyles.emptyWelcomeMark} src="/hidesign-task-welcome.svg" width={56} height={56} alt="HiDesign" draggable={false} />
                   <p className={chatStyles.emptyWelcomeText}>
-                    {beforeName}<span className={chatStyles.emptyWelcomeProjectName}>{destinationName ?? workspaceName}</span>{afterName}
+                    {beforeName}<span className={chatStyles.emptyWelcomeProjectName}>{projectName}</span>{afterName}
                   </p>
                 </div>
               </div>

@@ -719,6 +719,35 @@ describe('AssistantMessage tool status', () => {
     expect(body?.textContent).toContain('Reviewing the request.');
   });
 
+  it('keeps measured thinking durations after regrouping and reopening the execution timeline', () => {
+    vi.useFakeTimers();
+    const thinking = { kind: 'thinking', text: 'Reviewing the request.' } satisfies AgentEvent;
+    const read = { kind: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/repo/source.ts' } } satisfies AgentEvent;
+    const view = (events: AgentEvent[], streaming: boolean) => (
+      <AssistantMessage message={messageWithEvents(events)} streaming={streaming} projectId="project-1" />
+    );
+    const { rerender } = render(view([thinking], true));
+    const timeline = screen.getByTestId('task-activity-toggle');
+    const panel = document.getElementById(timeline.getAttribute('aria-controls')!)!;
+    fireEvent.click(timeline);
+    act(() => vi.advanceTimersByTime(2_000));
+    rerender(view([thinking, read], false));
+
+    openActionGroup(panel);
+    expect(within(panel).getByRole('button', { name: 'Thought for 2s' })).toBeTruthy();
+    fireEvent.click(within(panel).getByTestId('task-activity-actions-toggle'));
+    act(() => vi.advanceTimersByTime(300));
+    expect(within(panel).queryByRole('button', { name: 'Thought for 2s' })).toBeNull();
+    openActionGroup(panel);
+    expect(within(panel).getByRole('button', { name: 'Thought for 2s' })).toBeTruthy();
+
+    fireEvent.click(timeline);
+    act(() => vi.advanceTimersByTime(300));
+    fireEvent.click(timeline);
+    openActionGroup(panel);
+    expect(within(panel).getByRole('button', { name: 'Thought for 2s' })).toBeTruthy();
+  });
+
   it('keeps the run state above the answer and groups thinking into the timeline', () => {
     const { container } = render(
       <AssistantMessage
@@ -749,13 +778,15 @@ describe('AssistantMessage tool status', () => {
     expect(screen.queryByTestId('task-activity-terminal')).toBeNull();
   });
 
-  it('discloses narration next to its tool operations and keeps the final answer outside', () => {
+  it('groups interleaved thinking and tools under each narration in chronological order', () => {
     const { container } = render(
       <AssistantMessage
         message={messageWithEvents([
           { kind: 'text', text: 'I’ll read the current colors first.' },
+          { kind: 'thinking', text: 'Find the original colors.' },
           { kind: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: '/repo/index.html' } },
           { kind: 'tool_result', toolUseId: 'read-1', content: 'Current colors', isError: false },
+          { kind: 'thinking', text: 'Check the theme overrides.' },
           { kind: 'tool_use', id: 'read-2', name: 'Read', input: { file_path: '/repo/theme.css' } },
           { kind: 'text', text: 'I’ll verify the updated theme.' },
           { kind: 'tool_use', id: 'run-1', name: 'Bash', input: { command: 'pnpm test', description: 'Verify theme' } },
@@ -783,8 +814,18 @@ describe('AssistantMessage tool status', () => {
     expect(steps).toHaveLength(2);
     expect(within(steps[0]!).getByText('I’ll read the current colors first.')).toBeTruthy();
     expect(steps[0]!.querySelector('.op-card')).toBeNull();
+    expect(steps[0]!.querySelector('.thinking-toggle')).toBeNull();
+    expect(within(steps[0]!).getByTestId('task-activity-actions-toggle').textContent)
+      .toBe('Read file · 2 actions · Thinking ×2');
     openActionGroup(steps[0]);
-    expect(steps[0]!.querySelectorAll('[data-tool-category="read"]')).toHaveLength(2);
+    const details = steps[0]!.querySelectorAll('.thinking-toggle, [data-tool-category="read"]');
+    expect(details).toHaveLength(4);
+    fireEvent.click(details[0]!);
+    expect(within(steps[0]!).getByText('Find the original colors.')).toBeTruthy();
+    expect(details[1]?.closest('.op-card')).toHaveTextContent('index.html');
+    fireEvent.click(details[2]!);
+    expect(within(steps[0]!).getByText('Check the theme overrides.')).toBeTruthy();
+    expect(details[3]?.closest('.op-card')).toHaveTextContent('theme.css');
     expect(within(steps[1]!).getByText('I’ll verify the updated theme.')).toBeTruthy();
     openActionGroup(steps[1]);
     expect(steps[1]!.querySelectorAll('[data-tool-category="run"]')).toHaveLength(1);
@@ -804,6 +845,7 @@ describe('AssistantMessage tool status', () => {
   it('keeps folded narration visible as the latest operation changes and restores the timeline on expand', () => {
     const first = { kind: 'text', text: 'Checking the stylesheet.' } satisfies AgentEvent;
     const read = { kind: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/repo/theme.css' } } satisfies AgentEvent;
+    const thinking = { kind: 'thinking', text: 'Choose the verification command.' } satisfies AgentEvent;
     const check = { kind: 'tool_use', id: 'check', name: 'Bash', input: { command: 'pnpm test:theme' } } satisfies AgentEvent;
     const second = { kind: 'text', text: 'Checking the header.' } satisfies AgentEvent;
     const readHeader = { kind: 'tool_use', id: 'header', name: 'Read', input: { file_path: '/repo/header.html' } } satisfies AgentEvent;
@@ -835,21 +877,21 @@ describe('AssistantMessage tool status', () => {
     expect(summary.textContent).toBe('Read file');
     expect(summary.getAttribute('aria-expanded')).toBe('false');
 
-    rerender(view([first, read, check]));
+    rerender(view([first, read, thinking, check]));
     expect(within(preview).getByText(first.text)).toBe(narration);
     expect(within(preview).getByTestId('task-activity-actions-toggle')).toBe(summary);
-    expect(summary.textContent).toBe('Read file and Run tests · 2 actions');
+    expect(summary.textContent).toBe('Read file and Run tests · 2 actions · Thinking ×1');
     expect(preview.querySelector('.op-card')).toBeNull();
     fireEvent.click(summary);
     expect(preview.querySelector('[data-tool-category="read"]')).not.toBeNull();
     expect(preview.querySelector('[data-tool-category="run"]')).not.toBeNull();
 
-    rerender(view([first, read, check, second]));
+    rerender(view([first, read, thinking, check, second]));
     expect(within(preview).queryByText(first.text)).toBeNull();
     expect(within(preview).getByText(second.text)).toBeTruthy();
     expect(preview.querySelector('[data-tool-category]')).toBeNull();
 
-    rerender(view([first, read, check, second, readHeader]));
+    rerender(view([first, read, thinking, check, second, readHeader]));
     expect(within(preview).getByTestId('task-activity-actions-toggle').getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(toggle);
     expect(screen.queryByTestId('task-activity-preview')).toBeNull();
@@ -860,11 +902,11 @@ describe('AssistantMessage tool status', () => {
     expect(within(timeline).getByText(first.text)).toBeTruthy();
     expect(within(timeline).getByText(second.text)).toBeTruthy();
 
-    rerender(view([first, read, check, second, readHeader, answer]));
+    rerender(view([first, read, thinking, check, second, readHeader, answer]));
     expect(container.querySelector('.assistant-flow > .prose-block')).toBeNull();
     expect(within(timeline).getByText(answer.text)).toBeTruthy();
     fireEvent.click(toggle);
-    rerender(view([first, read, check, second, readHeader, answer], false));
+    rerender(view([first, read, thinking, check, second, readHeader, answer], false));
     expect(screen.queryByTestId('task-activity-preview')).toBeNull();
     expect(container.querySelector('.assistant-flow > .prose-block')?.textContent).toBe(answer.text);
   });

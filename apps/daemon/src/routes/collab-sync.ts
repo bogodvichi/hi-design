@@ -443,6 +443,13 @@ export interface CollabSyncRoutesHandle {
     expectedVersion?: number,
     authorizedStageInvocation?: AuthorizedProactivePullInvocation,
   ): Promise<CollabSyncPullOutcome>;
+
+  /**
+   * Resolve when any in-flight content pull for the project has settled, so
+   * readers can render only fully transferred trees. Resolves immediately
+   * when no pull is running.
+   */
+  waitForProjectContentTransfer(projectId: string): Promise<void>;
 }
 
 const SYNC_INTENT_EVENTS: ReadonlySet<ProjectSyncIntentEvent> = new Set([
@@ -2965,6 +2972,9 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         expectedVersion,
         authorizedStageInvocation,
       );
+    },
+    async waitForProjectContentTransfer(projectId: string): Promise<void> {
+      await projectPullTails.get(projectId);
     },
   };
 }

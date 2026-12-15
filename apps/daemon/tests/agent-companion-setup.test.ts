@@ -73,7 +73,7 @@ if (args[0] === '--version') {
 } else if (args.includes('--probe')) {
   try {
     await readFile(marker);
-    process.stdout.write(JSON.stringify({v:1,type:'probe',runtime:'open-design',protocol_version:1,plugin_version:'0.1.1',capabilities:{session_resume:true,session_cancel:true,structured_events:true,model_profiles:true}}) + '\\n');
+    process.stdout.write(JSON.stringify({v:1,type:'probe',runtime:'open-design',protocol_version:1,plugin_version:'0.1.1',capabilities:{session_resume:true,session_cancel:true,structured_events:true,model_profiles:true,shell_tool_token:true}}) + '\\n');
   } catch {
     process.exitCode = 1;
   }

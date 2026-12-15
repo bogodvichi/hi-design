@@ -1,4 +1,14 @@
-import { validOverviewPath, type GetUedroReviewResponse, type ProjectPreviewUrlResponse, type SetUedroReviewResponse, type WorkspaceOverviewFileMove } from '@open-design/contracts';
+import {
+  PROJECT_COVER_CHECK_MAX_TASK_IDS,
+  validOverviewPath,
+  type GetUedroReviewResponse,
+  type ProjectCoverCheckRequest,
+  type ProjectCoverCheckResponse,
+  type ProjectCoverCheckTask,
+  type ProjectPreviewUrlResponse,
+  type SetUedroReviewResponse,
+  type WorkspaceOverviewFileMove,
+} from '@open-design/contracts';
 import { HdwCloudError } from '../../integrations/hdw-cloud.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
@@ -26,7 +36,6 @@ import { readMeta as readBrandMeta } from '../../brands/store.js';
 import { createProjectArtifactFile } from '../../artifacts/create.js';
 import { resolveBuiltPreviewHtml, resolveBuiltPreviewDocument } from '../../artifacts/built-preview.js';
 import { prepareApplicationBuild } from '../../artifacts/application-build.js';
-import { prepareApplicationExport, type ApplicationExport } from '../../artifacts/application-export.js';
 import type { ApplicationPreviews } from '../../artifacts/application-preview.js';
 import { findBufferedPreviewRuntimeFile, findPreviewModulePreloadDependencies, readPinnedPreviewRuntimeFile } from '../../artifacts/preview-module-dependencies.js';
 import { assertDependencyWritable, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, TaskDependencyError, type beginTaskDependencyAccess } from '../../artifacts/task-dependencies.js';
@@ -34,9 +43,10 @@ import {
   copyPreparedApplicationBuilds,
   hasGitWorktreeMetadata,
   mimeFor,
+  usesProjectGitWorktree,
 } from '../../projects.js';
 import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
-import { renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
+import { isLikelyBlankCover, normalizeProjectCover, renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
 import { createProjectCoverQueue } from '../../artifacts/project-cover-queue.js';
 import { ArtifactPublicationBlockedError } from '../../artifacts/publication-guard.js';
 import { ArtifactRegressionError } from '../../artifacts/stub-guard.js';
@@ -75,6 +85,8 @@ import { recoverManagedProjects } from '../../services/managed-project-recovery.
 import {
   completeVueArtifactDetectionFromMetadata,
   copyVueArtifactMetadata,
+  inspectProjectVueArtifacts,
+  isVueArtifactCheckComplete,
   isConfirmedVueProjectMetadata,
   withoutVueArtifactMetadata,
   type VueArtifactDetection,
@@ -103,7 +115,11 @@ import {
   writeProjectManifest,
 } from '../../project-locations.js';
 import { parseOrchestratorWorkspace } from '../../workspace-contract.js';
-import { removeProjectGitWorktree } from '../../git-workspace.js';
+import {
+  prepareProjectGitWorktree,
+  removeProjectGitRuntimeRunner,
+  removeProjectGitWorktree,
+} from '../../git-workspace.js';
 import { registerProjectConversationRoutes } from './conversations.js';
 import { registerProjectDependencyRoutes, sendDependencyAccessFailure } from './dependencies.js';
 import { PROJECT_CONTEXT_TOOL_ENDPOINT, PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT } from '../../tool-tokens.js';
@@ -303,6 +319,8 @@ export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | '
   isProjectRevoked?: (projectId: string) => boolean;
   /** Durable first-open placeholder stamp lookup. */
   isProjectUnmaterializedPlaceholder?: (projectId: string) => boolean;
+  /** Stop previews and runtime mirroring before a task's Git runner is deleted. */
+  releaseGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
   /** Membership directory used by Workspace account and cloud boundaries. */
   fetchWorkspaceDirectory?: () => Promise<WorkspaceDirectoryFetchResult>;
   /** Current settings-backed AMR environment for synthesized project contexts. */
@@ -347,6 +365,10 @@ export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | '
   ) => Promise<boolean>;
   /** Broadcast a thin team-list refresh after a team project cover lands. */
   notifyTeamProjectCoverChanged?: (workspaceId: string, projectId: string) => void;
+  /** Broadcast the exact digest to mounted cover subscribers, for personal and team projects. */
+  notifyProjectCoverChanged?: (workspaceId: string, projectId: string, coverDigest: string) => void;
+  /** Gate cover capture behind in-flight content pulls and version mirrors. */
+  waitForProjectContentSync?: (projectId: string) => Promise<boolean>;
   onCommentCreated?: (
     comment: PreviewComment,
     context: WorkspaceCollabContext | null,
@@ -447,7 +469,9 @@ interface ProjectCoverDeps {
   ensureProject: (projectsRoot: string, projectId: string, metadata?: unknown) => Promise<string>;
   readProjectFile: (projectsRoot: string, projectId: string, fileName: string, metadata?: unknown) => Promise<{ buffer: Buffer }>;
   listFiles: typeof import('../../projects.js').listFiles;
+  waitForProjectContentSync?: (projectId: string) => Promise<boolean>;
   notifyTeamProjectCoverChanged?: (workspaceId: string, projectId: string) => void;
+  notifyProjectCoverChanged?: (workspaceId: string, projectId: string, coverDigest: string) => void;
 }
 
 /**
@@ -469,7 +493,9 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
     ensureProject,
     readProjectFile,
     listFiles,
+    waitForProjectContentSync,
     notifyTeamProjectCoverChanged,
+    notifyProjectCoverChanged,
   } = deps;
 
   async function syncCoverToHdw(
@@ -486,17 +512,20 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
       const tmpPath = path.join(projectDir, '.cover.tmp.png');
       await fsp.writeFile(tmpPath, coverBuffer);
       const blob = await uploadHdwCommunityBlob(tmpPath, runtimeDataDir);
-      await fsp.unlink(tmpPath).catch(() => {});
-      if (blob && hdwCloudClient?.upsertTeamProject) {
-        await hdwCloudClient.upsertTeamProject(
-          wp.workspaceId,
-          projectId,
-          {
-            resourceId: wp.resourceHubResourceId,
-            coverDigest: blob.digest,
-            ownerMemberId: wp.createdByWorkspaceMemberId || undefined,
-          },
-        );
+      try {
+        if (blob && hdwCloudClient?.upsertTeamProject) {
+          await hdwCloudClient.upsertTeamProject(
+            wp.workspaceId,
+            projectId,
+            {
+              resourceId: wp.resourceHubResourceId,
+              coverDigest: blob.digest,
+              ownerMemberId: wp.createdByWorkspaceMemberId || undefined,
+            },
+          );
+        }
+      } finally {
+        await fsp.unlink(tmpPath).catch(() => {});
       }
     } catch { /* best-effort: local cover is still set */ }
   }
@@ -509,17 +538,57 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
   ) {
     const exporter = desktopArtifactExporter;
     if (typeof exporter !== 'function' || !daemonUrlRef) return;
-    const revision = `${fileName}:\0${createHash('sha256').update(content).digest('hex')}`;
-    return queueCover(projectId, revision, async (isLatest) => {
-      let application: ApplicationExport | null = null;
+    const metadata = projectMeta?.metadata as ProjectMetadata | null | undefined;
+    const isHtml = /\.html?$/i.test(fileName);
+    let contentForRender = content;
+    if (isHtml) {
       try {
-        const metadata = projectMeta?.metadata as ProjectMetadata | null | undefined;
+        // A buildable entry renders its existing compiled HTML instead of the
+        // source entry, whose module tags intentionally do not execute without
+        // a bundler. Missing or unreadable builds fall back to the source.
+        contentForRender = Buffer.from(await resolveBuiltPreviewHtml(
+          fileName,
+          content.toString('utf8'),
+          async (name) => {
+            const resource = await readProjectFile(projectsDir, projectId, name, metadata ?? null);
+            return resource.buffer.toString('utf8');
+          },
+        ));
+      } catch (error) {
+        console.warn(`[project-cover] built Vue preview unavailable for ${fileName}: ${(error as Error).message}`);
+      }
+    }
+    const revision = `${fileName}:\0${createHash('sha256').update(contentForRender).digest('hex')}`;
+    return queueCover(projectId, revision, async (isLatest) => {
+      let coverSourceName = fileName;
+      try {
         const authority = await (deps.checkTaskDependencyAccess
           ? deps.checkTaskDependencyAccess(metadata)
           : checkTaskDependencyAccess(metadata?.runtimeDependencies));
-        if (!metadata?.baseDir && /\.html?$/i.test(fileName) && deps.revokePreviewScope) {
-          application = await prepareApplicationExport({ daemonUrl: daemonUrlRef.current, taskId: projectId,
-            file: fileName, scopes: { revoke: deps.revokePreviewScope } });
+        if (waitForProjectContentSync && !(await waitForProjectContentSync(projectId))) return null;
+        let contentBuffer = content;
+        try {
+          const fresh = await readProjectFile(projectsDir, projectId, fileName, projectMeta?.metadata ?? undefined);
+          contentBuffer = fresh.buffer;
+        } catch { /* render the caller's bytes when the re-read fails */ }
+        let html = /\.html?$/i.test(fileName) ? contentBuffer.toString('utf8') : null;
+        if (html !== null) {
+          try {
+            html = await resolveBuiltPreviewHtml(fileName, html, async (name) => {
+              const resource = await readProjectFile(projectsDir, projectId, name, projectMeta?.metadata ?? undefined);
+              return resource.buffer.toString('utf8');
+            });
+            contentBuffer = Buffer.from(html);
+          } catch { /* fall back to the raw source when the build lookup fails */ }
+        }
+        if (html !== null && !fileName.split('/').includes('dist')) {
+          try {
+            const built = await resolveBuiltPreviewDocument(fileName, html, async (name) => {
+              const resource = await readProjectFile(projectsDir, projectId, name, projectMeta?.metadata ?? undefined);
+              return resource.buffer.toString('utf8');
+            });
+            if (built?.html) coverSourceName = built.entry;
+          } catch { /* the raw source URL stays the fallback */ }
         }
         const { buildDesktopArtifactExportInput } = await import('../../pdf-export.js');
         const exportInput = await buildDesktopArtifactExportInput({
@@ -529,18 +598,22 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
           imageFormat: 'png',
           width: 1200,
           height: 800,
-          sourceHtml: '',
+          sourceHtml: html ?? '',
           projectId,
           projectsRoot: projectsDir,
+          metadata: projectMeta?.metadata ?? null,
           title: projectMeta?.name || fileName,
         });
         const coverBuffer = await renderProjectCover({
-          file: { name: fileName, buffer: application ? Buffer.from(application.html) : content },
+          file: { name: fileName, buffer: contentBuffer },
           title: projectMeta?.name || fileName,
           ...(exportInput.baseHref ? { baseHref: exportInput.baseHref } : {}),
           exporter,
-          ...(application ? { sourceUrl: application.sourceUrl } : {}),
+          ...(isHtml
+            ? { sourceUrl: projectRawFileUrl(daemonUrlRef.current, projectId, coverSourceName) }
+            : {}),
         });
+        if (!coverBuffer) return null;
         await authority.recheck();
         if (!isLatest()) return null;
         const { promises: fsp } = await import('node:fs');
@@ -552,12 +625,22 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
         updateProject(db, projectId, { coverDigest: digest });
         await syncCoverToHdw(projectId, coverBuffer, dir);
         const wp = getWorkspaceProjectByProjectId(db, projectId);
+        if (wp?.workspaceId) {
+          notifyProjectCoverChanged?.(wp.workspaceId, projectId, digest);
+        }
         if (wp?.visibility === 'team' && wp.workspaceId) {
           notifyTeamProjectCoverChanged?.(wp.workspaceId, projectId);
         }
         return digest;
-      } finally { application?.dispose(); }
+      } finally { /* no renderer-owned scope to dispose */ }
     });
+  }
+
+  function projectRawFileUrl(daemonUrl: string, projectId: string, fileName: string) {
+    const normalized = fileName.replace(/^\/+/, '');
+    const dir = path.posix.dirname(normalized);
+    const dirSuffix = dir === '.' ? '' : `${dir.split('/').filter(Boolean).map((segment) => encodeURIComponent(segment)).join('/')}/`;
+    return `${daemonUrl.replace(/\/+$/, '')}/api/projects/${encodeURIComponent(projectId)}/raw/${dirSuffix}${encodeURIComponent(path.posix.basename(normalized))}`;
   }
 
   function triggerCoverForProjectEntry(
@@ -2194,6 +2277,20 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
   const { randomId } = ctx.ids;
   const { validateProjectDesignSystemId, validateProjectSkillId } = ctx.validation;
  const { collabSync, teamProjectCatalog, workspaceTypes } = ctx;
+  // The task worktree is part of the delete response; its runner may contain
+  // installed dependencies and is removed without blocking the HTTP response.
+  const removeGitRuntimeRunnerInBackground = (
+    projectId: string,
+    metadata: ProjectMetadata | null | undefined,
+  ) => {
+    void removeProjectGitRuntimeRunner({
+      metadata,
+      projectId,
+      projectsRoot: PROJECTS_DIR,
+      dataDir: RUNTIME_DATA_DIR,
+      releaseRuntimeRoot: ctx.releaseGitRuntimeRoot,
+    }).catch(() => {});
+  };
  const coverHelpers = createProjectCoverHelpers({
    revokePreviewScope: ctx.projectFiles.revokePreviewScope,
    checkTaskDependencyAccess: ctx.projectFiles.checkTaskDependencyAccess,
@@ -2208,8 +2305,14 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
    ensureProject,
    readProjectFile,
    listFiles,
+   ...(ctx.waitForProjectContentSync
+     ? { waitForProjectContentSync: ctx.waitForProjectContentSync }
+     : {}),
    ...(ctx.notifyTeamProjectCoverChanged
      ? { notifyTeamProjectCoverChanged: ctx.notifyTeamProjectCoverChanged }
+     : {}),
+   ...(ctx.notifyProjectCoverChanged
+     ? { notifyProjectCoverChanged: ctx.notifyProjectCoverChanged }
      : {}),
  });
 
@@ -7149,8 +7252,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
                 projectId: req.params.id,
                 projectsRoot: PROJECTS_DIR,
                 dataDir: RUNTIME_DATA_DIR,
+                releaseRuntimeRoot: ctx.releaseGitRuntimeRoot,
               }).catch(() => {});
               await removeProjectDir(PROJECTS_DIR, req.params.id).catch(() => {});
+              removeGitRuntimeRunnerInBackground(req.params.id, project.metadata);
             }
             collabSync.invalidateTeamProjectCatalog?.();
             return res.json({ ok: true });
@@ -7248,8 +7353,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         projectId: req.params.id,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
+        releaseRuntimeRoot: ctx.releaseGitRuntimeRoot,
       }).catch(() => {});
       await removeProjectDir(PROJECTS_DIR, req.params.id).catch(() => {});
+      removeGitRuntimeRunnerInBackground(req.params.id, project.metadata);
       /** @type {import('@open-design/contracts').OkResponse} */
       const body = { ok: true };
       res.json(body);
@@ -7560,6 +7667,13 @@ export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' |
     }>>;
     upsertTeamProject?(workspaceId: string, projectId: string, input: Record<string, unknown>): Promise<unknown>;
   } | null;
+  /** Broadcast cover changes when uploads regenerate the entry screenshot. */
+  notifyTeamProjectCoverChanged?: (workspaceId: string, projectId: string) => void;
+  notifyProjectCoverChanged?: (workspaceId: string, projectId: string, coverDigest: string) => void;
+  /** Gate cover capture behind in-flight content pulls and version mirrors. */
+  waitForProjectContentSync?: (projectId: string) => Promise<boolean>;
+  /** Injectable for route tests and for keeping Vue classification in one place. */
+  inspectProjectVueArtifacts?: typeof inspectProjectVueArtifacts;
 }
 
 export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFileRoutesDeps) {
@@ -8435,15 +8549,79 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
 
   // ---- Project cover (screenshot thumbnail) ----
   const pendingCoverRepairs = new Map<string, Promise<string | null | undefined>>();
+  const inspectVueForCover = ctx.inspectProjectVueArtifacts ?? inspectProjectVueArtifacts;
+
+  function projectCoverClassification(project: NonNullable<ReturnType<typeof getProject>>) {
+    return JSON.stringify([
+      project.metadata?.framework ?? null,
+      project.metadata?.vueArtifactCheck?.status ?? null,
+    ]);
+  }
+
+  /**
+   * Cover repair materializes a missing thumbnail. Vue classification is
+   * corrected by the explicit view-open check, not by every legacy cover read.
+   */
+  async function refreshVueClassificationForCover(
+    project: NonNullable<ReturnType<typeof getProject>>,
+  ) {
+    try {
+      const projectRoot = await ensureProject(PROJECTS_DIR, project.id, project.metadata);
+      let contextRoot: string | undefined;
+      if (usesProjectGitWorktree(project.metadata)) {
+        try {
+          const preparedGitWorktree = await prepareProjectGitWorktree({
+            metadata: project.metadata,
+            projectId: project.id,
+            projectsRoot: PROJECTS_DIR,
+            dataDir: RUNTIME_DATA_DIR,
+            preferLocalReference: true,
+          });
+          contextRoot = preparedGitWorktree?.contextCheckoutPath;
+        } catch (error) {
+          console.warn(
+            `[project-cover] Git Vue classification continues without the context checkout (${project.id}):`,
+            error instanceof Error ? error.message : error,
+          );
+        }
+      }
+      const inspected = await inspectVueForCover({
+        db,
+        projectId: project.id,
+        projectRoot,
+        ...(contextRoot ? { contextRoot } : {}),
+        ...(project.metadata?.defaultGitBranch?.repositoryUrl
+          && project.metadata?.defaultGitBranch?.branch
+          ? {
+              repositoryUrl: project.metadata.defaultGitBranch.repositoryUrl,
+              branch: project.metadata.defaultGitBranch.branch,
+              dataDir: RUNTIME_DATA_DIR,
+            }
+          : {}),
+        gitBacked: false,
+        force: true,
+      });
+      return inspected.project;
+    } catch (error) {
+      console.warn(
+        `[project-cover] Vue classification refresh failed (${project.id}):`,
+        error instanceof Error ? error.message : error,
+      );
+      return project;
+    }
+  }
 
   /** Repair a derived thumbnail once, sharing the render across concurrent card reads. */
-  async function repairProjectCover(project: NonNullable<ReturnType<typeof getProject>>) {
+  async function repairProjectCover(
+    project: NonNullable<ReturnType<typeof getProject>>,
+  ) {
     let pending = pendingCoverRepairs.get(project.id);
     if (!pending) {
       pending = (async () => {
         if (project.metadata?.sharedProjectPlaceholderAt != null) return null;
+        const files = await listFiles(PROJECTS_DIR, project.id, { metadata: project.metadata });
         const entry = selectProjectCoverEntry(
-          await listFiles(PROJECTS_DIR, project.id, { metadata: project.metadata }),
+          files,
           typeof project.metadata?.entryFile === 'string' ? project.metadata.entryFile : null,
         );
         if (!entry) return null;
@@ -8489,6 +8667,55 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
   });
 
+  // POST /api/projects/cover/check — view-open repair gate. The caller lists
+  // the tasks visible in the view that just opened; each missing or
+  // blank/monochrome cover is regenerated once. A corrected framework
+  // classification also forces one recapture, even when the old thumbnail is
+  // not blank. Returns the digests that changed so mounted list cards can
+  // republish without a full refresh.
+  app.post('/api/projects/cover/check', async (req, res) => {
+    try {
+      const body = req.body as ProjectCoverCheckRequest | null;
+      const ids = Array.isArray(body?.taskIds)
+        ? body.taskIds
+          .filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+          .slice(0, PROJECT_COVER_CHECK_MAX_TASK_IDS)
+        : [];
+      const changedTasks: ProjectCoverCheckTask[] = [];
+      const refreshVueClassification = body?.refreshVueClassification === true;
+      for (const projectId of ids) {
+        const storedProject = getProject(db, projectId);
+        if (!storedProject) continue;
+        if (!await authorizeProjectReadWithShare(req, res, projectId)) return;
+        if (storedProject.metadata?.sharedProjectPlaceholderAt != null) continue;
+        const classificationBefore = refreshVueClassification
+          ? projectCoverClassification(storedProject)
+          : null;
+        let project = refreshVueClassification
+          ? await refreshVueClassificationForCover(storedProject)
+          : storedProject;
+        const classificationChanged = refreshVueClassification
+          && projectCoverClassification(project) !== classificationBefore;
+        const dir = await ensureProject(PROJECTS_DIR, projectId, project.metadata);
+        const coverFile = path.join(dir, '.cover.png');
+        let cover: Buffer;
+        try {
+          cover = await fs.promises.readFile(coverFile);
+        } catch (err: any) {
+          if (err?.code !== 'ENOENT') throw err;
+          cover = Buffer.alloc(0);
+        }
+        if (cover.length > 0 && !classificationChanged && !await isLikelyBlankCover(cover)) continue;
+        const digest = await repairProjectCover(project);
+        if (!digest) continue;
+        changedTasks.push({ taskId: projectId, coverDigest: digest });
+      }
+      res.json({ code: 0, data: { changedTasks } satisfies ProjectCoverCheckResponse });
+    } catch (err: any) {
+      sendApiError(res, 500, 'INTERNAL_ERROR', err?.message || String(err));
+    }
+  });
+
   // POST /api/projects/:id/cover — accepts a PNG screenshot, stores it as
   // .cover.png in the project directory, computes the SHA-256 digest, and
   // updates projects.cover_digest.  The web client calls this after saving
@@ -8529,6 +8756,11 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       if (!buf || buf.length === 0) {
         return sendApiError(res, 400, 'BAD_REQUEST', 'empty cover body');
       }
+      try {
+        buf = await normalizeProjectCover(buf);
+      } catch {
+        return sendApiError(res, 400, 'INVALID_COVER', 'cover must be a decodable image');
+      }
       const digest = createHash('sha256').update(buf).digest('hex');
       const dir = await ensureProject(PROJECTS_DIR, req.params.id, project?.metadata);
       const coverFile = path.join(dir, '.cover.png');
@@ -8537,6 +8769,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       // Sync to HDW cloud for team projects so the team catalog card
       // stays in sync with the latest entry screenshot.
       void syncCoverToHdw(req.params.id, buf, dir).catch(() => {});
+      const wp = getWorkspaceProjectByProjectId(db, req.params.id);
+      if (wp?.workspaceId) {
+        ctx.notifyProjectCoverChanged?.(wp.workspaceId, req.params.id, digest);
+      }
       res.json({ code: 0, data: { coverDigest: digest } });
     } catch (err: any) {
       sendApiError(res, 500, 'INTERNAL_ERROR', err?.message || String(err));
@@ -8736,6 +8972,15 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
    ensureProject,
    readProjectFile,
    listFiles,
+   ...(ctx.waitForProjectContentSync
+     ? { waitForProjectContentSync: ctx.waitForProjectContentSync }
+     : {}),
+   ...(ctx.notifyTeamProjectCoverChanged
+     ? { notifyTeamProjectCoverChanged: ctx.notifyTeamProjectCoverChanged }
+     : {}),
+   ...(ctx.notifyProjectCoverChanged
+     ? { notifyProjectCoverChanged: ctx.notifyProjectCoverChanged }
+     : {}),
  });
  const preparedCoverEntries = new Map<string, string>();
 
@@ -9717,62 +9962,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
   });
 
-  app.get('/api/projects/:id/page-pilot/vue', async (req, res) => {
-    const project = getProject(db, req.params.id);
-    if (!project || project.metadata?.teamMirrorRevokedAt) return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
-    if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
-    const entry = typeof req.query.file === 'string' ? req.query.file : '';
-    if (!/\.html?$/i.test(entry)) return sendApiError(res, 400, 'BAD_REQUEST', 'An HTML entry is required');
-    const sources = new Map<string, Promise<string | null>>();
-    let bytes = 0;
-    function read(name: string) {
-      const previous = sources.get(name);
-      if (previous) return previous;
-      if (sources.size >= 400) throw new Error('Too many project modules');
-      const next = (async () => {
-        const file = await resolveProjectFilePath(PROJECTS_DIR, project.id, name, project.metadata).catch(() => null);
-        if (!file || file.size > 4_500_000) return null;
-        bytes += file.size;
-        if (bytes > 12_000_000) throw new Error('Project preview source is too large');
-        const content = await readProjectFile(PROJECTS_DIR, project.id, name, project.metadata);
-        return content.buffer.toString('utf8');
-      })();
-      sources.set(name, next);
-      return next;
-    }
-    try {
-      const source = await read(entry);
-      if (source === null) return sendApiError(res, 404, 'FILE_NOT_FOUND', 'HTML entry unavailable');
-      const { preparePagePilotVue } = await import('./page-pilot-vue.js');
-      const body = await preparePagePilotVue(entry, source, read);
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(body);
-    } catch (error) {
-      sendApiError(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Vue preview unavailable');
-    }
-  });
-
-  app.post('/api/projects/:id/page-pilot/vue', async (req, res) => {
-    const project = getProject(db, req.params.id);
-    if (!project || project.metadata?.teamMirrorRevokedAt) return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
-    if (!await authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles' })) return;
-    const { file } = (req.body ?? {}) as Partial<import('@open-design/contracts').PagePilotVueBuildRequest>;
-    if (typeof file !== 'string' || !/\.html?$/i.test(file)) return sendApiError(res, 400, 'BAD_REQUEST', 'An HTML entry is required');
-    const controller = new AbortController();
-    const abort = () => { if (!res.writableEnded) controller.abort(); };
-    res.once('close', abort);
-    try {
-      const { prepareCompiledPagePilotVue } = await import('./page-pilot-vite.js');
-      const root = resolveProjectDir(PROJECTS_DIR, project.id, project.metadata);
-      const preview = await prepareCompiledPagePilotVue(root, file, controller.signal);
-      if (!controller.signal.aborted) res.set('Cache-Control', 'no-store').json(preview);
-    } catch (error) {
-      if (!controller.signal.aborted) sendApiError(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Vue preview unavailable');
-    } finally {
-      res.off('close', abort);
-    }
-  });
-
   app.get(/^\/api\/projects\/([^/]+)\/files\/(.+)\/versions$/u, async (req, res) => {
     try {
       const params = req.params as unknown as { 0?: string; 1?: string };
@@ -10486,7 +10675,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
   });
 
-  return { deleteProjectFileWithHistory };
+  return { deleteProjectFileWithHistory, generateProjectCover };
 }
 
 export interface RegisterProjectUploadRoutesDeps extends RouteDeps<'db' | 'http' | 'uploads' | 'node' | 'paths' | 'projectStore' | 'projectFiles' | 'collabSync'> {
@@ -10507,6 +10696,8 @@ export interface RegisterProjectUploadRoutesDeps extends RouteDeps<'db' | 'http'
     }>>;
     upsertTeamProject?(workspaceId: string, projectId: string, input: Record<string, unknown>): Promise<unknown>;
   } | null;
+  /** Gate cover capture behind in-flight content pulls and version mirrors. */
+  waitForProjectContentSync?: (projectId: string) => Promise<boolean>;
 }
 
 export function registerProjectUploadRoutes(app: Express, ctx: RegisterProjectUploadRoutesDeps) {
@@ -10530,6 +10721,9 @@ export function registerProjectUploadRoutes(app: Express, ctx: RegisterProjectUp
     ensureProject: ctx.projectFiles.ensureProject,
     readProjectFile,
     listFiles: ctx.projectFiles.listFiles,
+    ...(ctx.waitForProjectContentSync
+      ? { waitForProjectContentSync: ctx.waitForProjectContentSync }
+      : {}),
   });
   const { fs } = ctx.node;
   const authorizeProjectRequest =

@@ -14,10 +14,10 @@ function parseModulePreview(html: string): DocumentFragment | null {
   return content;
 }
 
-/** Only the legacy fallback for documents authored as local ES modules uses a scoped base directly. */
+/** Documents with a local ES module entry script use a scoped base directly. */
 export function canUseScopedModulePreview(html: string): boolean {
   const content = parseModulePreview(html);
-  if (!content?.querySelector('script[type="importmap" i]')) return false;
+  if (!content) return false;
   return Array.from(content.querySelectorAll('script[type="module" i][src]')).some(script => {
     const src = script.getAttribute('src')?.trim();
     return src && !/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(src) && /\.m?js(?:[?#]|$)/i.test(src);

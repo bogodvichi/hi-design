@@ -1,5 +1,6 @@
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 
+import { getStoredUsername } from '../auth/auth';
 import { workspaceIdentityCacheKey } from '../collab/workspace-identity';
 import type { Project } from '../types';
 
@@ -25,6 +26,13 @@ interface StoredProjectDisplaySnapshot extends ProjectDisplaySnapshot {
 export const MAX_PROJECT_DISPLAY_SNAPSHOTS = 24;
 
 const snapshots = new Map<string, StoredProjectDisplaySnapshot>();
+type SavedProjectName = Pick<Project, 'name' | 'updatedAt'>;
+interface ProjectNameScope {
+  accountGeneration: number;
+  context: WorkspaceCollabContext;
+}
+const savedProjectNames = new Map<string, ReadonlyMap<string, SavedProjectName> | null>();
+const savedProjectNameListeners = new Set<() => void>();
 
 export function projectDisplaySnapshotKey(scope: ProjectDisplaySnapshotScope): string {
   return [
@@ -33,6 +41,78 @@ export function projectDisplaySnapshotKey(scope: ProjectDisplaySnapshotScope): s
     workspaceIdentityCacheKey(scope.context),
     scope.context ? scope.view ?? 'recent' : 'local',
   ].join(':');
+}
+
+function savedProjectNameKeys({ accountGeneration, context }: ProjectNameScope) {
+  // Task and directory responses can describe the same member with different
+  // roles or permissions. Collections apply these names only to their own rows.
+  const username = getStoredUsername();
+  const principal = [username, context.workspaceId, context.workspaceMemberId];
+  return {
+    cacheKey: JSON.stringify([accountGeneration, ...principal]),
+    storageKey: username ? `open-design:saved-project-names:${JSON.stringify(principal)}` : null,
+  };
+}
+
+function restoreSavedProjectNames(storageKey: string): ReadonlyMap<string, SavedProjectName> | null {
+  try {
+    const entries: unknown = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
+    if (!Array.isArray(entries)) return null;
+
+    const names = new Map<string, SavedProjectName>();
+    for (const entry of entries) {
+      if (!Array.isArray(entry)) continue;
+      const [id, saved] = entry;
+      if (typeof id === 'string' && typeof saved?.name === 'string' && Number.isFinite(saved.updatedAt)) {
+        names.set(id, { name: saved.name, updatedAt: saved.updatedAt });
+      }
+    }
+    return names;
+  } catch {
+    return null;
+  }
+}
+
+function savedProjectNamesForKeys({ cacheKey, storageKey }: ReturnType<typeof savedProjectNameKeys>) {
+  const cached = savedProjectNames.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const restored = storageKey ? restoreSavedProjectNames(storageKey) : null;
+  savedProjectNames.set(cacheKey, restored);
+  return restored;
+}
+
+export function readSavedProjectNames(scope: ProjectNameScope): ReadonlyMap<string, SavedProjectName> | null {
+  return savedProjectNamesForKeys(savedProjectNameKeys(scope));
+}
+
+export function subscribeSavedProjectNames(listener: () => void): () => void {
+  savedProjectNameListeners.add(listener);
+  return () => { savedProjectNameListeners.delete(listener); };
+}
+
+/** Collections can keep a mounted list after a task name has been saved. */
+export function publishSavedProjectName(scope: ProjectNameScope, project: Project): void {
+  if (typeof project.name !== 'string' || !project.name.trim() || !Number.isFinite(project.updatedAt) ||
+    (project.workspaceId && project.workspaceId !== scope.context.workspaceId)) return;
+
+  const keys = savedProjectNameKeys(scope);
+  const names = savedProjectNamesForKeys(keys);
+  const previous = names?.get(project.id);
+  if (previous && previous.updatedAt > project.updatedAt) return;
+
+  const updated = new Map(names).set(project.id, {
+    name: project.name,
+    updatedAt: project.updatedAt,
+  });
+  savedProjectNames.set(keys.cacheKey, updated);
+  if (keys.storageKey) {
+    try {
+      sessionStorage.setItem(keys.storageKey, JSON.stringify([...updated]));
+    } catch {
+      // The mounted collection can still use the confirmed name in memory.
+    }
+  }
+  for (const listener of savedProjectNameListeners) listener();
 }
 
 export function readProjectDisplaySnapshot(key: string): ProjectDisplaySnapshot | null {
@@ -124,6 +204,8 @@ export function removeProjectFromDisplaySnapshots(input: {
 
 export function resetProjectDisplaySnapshots(): void {
   snapshots.clear();
+  savedProjectNames.clear();
+  for (const listener of savedProjectNameListeners) listener();
 }
 
 export function projectDisplaySnapshotCount(): number {

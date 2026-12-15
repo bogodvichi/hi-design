@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
 import { useAuth } from './auth/LoginGate';
 import { createTaskActivityExpansion, TaskActivityExpansionContext } from './components/TaskActivityExpansion';
+import { createTaskReplyReminders, TaskReplyRemindersContext } from './components/TaskReplyReminders';
 import { amrProfileForConfig, configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
 import type { ModelCheckResult } from './state/model-connections';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
@@ -121,6 +122,7 @@ import {
 } from './collab/team-projects-catalog';
 import { fetchSharedWithMeCatalog } from './collab/shared-space-catalog';
 import { useWorkspaceInvalidation } from './collab/workspace-events';
+import { publishProjectCoverDigest } from './lib/project-cover-refresh';
 import { useWorkspaceSnapshotActivation } from './collab/workspace-snapshot-activation';
 import { workspaceProjectHeaders } from './collab/workspace-identity';
 import {
@@ -1035,10 +1037,13 @@ function AppInner() {
     taskTabLayouts.set(projectId, { workspaceId, layout });
   }, [taskTabLayouts]);
   const taskActivityExpansion = useMemo(createTaskActivityExpansion, [workspaceAccountGeneration]);
+  const taskReplyReminders = useMemo(createTaskReplyReminders, [workspaceAccountGeneration]);
+  useEffect(() => () => taskReplyReminders.clear(), [taskReplyReminders]);
   const clearTaskTabState = useCallback((projectId: string) => {
     taskTabLayouts.delete(projectId);
     taskActivityExpansion.clearTask(projectId);
-  }, [taskTabLayouts, taskActivityExpansion]);
+    taskReplyReminders.clearTask(projectId);
+  }, [taskTabLayouts, taskActivityExpansion, taskReplyReminders]);
   // Catalog display state is account-scoped in addition to Workspace-scoped.
   // During an unseeded identity transition the hook intentionally retains the
   // previous context while the replacement account is resolved; a pending
@@ -1096,26 +1101,6 @@ function AppInner() {
       document.querySelectorAll('.od-loading-shell').forEach((node) => node.remove());
     }
   }, []);
-  // Desktop vibrancy focus response: an unfocused window drops the cream
-  // scrim to let the wallpaper show through more clearly; on focus the scrim
-  // returns to full strength (app-wash.css keys off this class).
-  useEffect(() => {
-    if (
-      clientType !== 'desktop'
-      || hostPlatform !== 'darwin'
-      || typeof window === 'undefined'
-    ) return undefined;
-    const root = document.documentElement;
-    const sync = () => root.classList.toggle('is-window-blurred', !document.hasFocus());
-    sync();
-    window.addEventListener('focus', sync);
-    window.addEventListener('blur', sync);
-    return () => {
-      window.removeEventListener('focus', sync);
-      window.removeEventListener('blur', sync);
-      root.classList.remove('is-window-blurred');
-    };
-  }, [clientType, hostPlatform]);
   const [config, setConfig] = useState<AppConfig>(() => {
     const loaded = loadConfig();
     const scoped = scopeLanzAccountConfig(loaded, username);
@@ -1373,6 +1358,9 @@ function AppInner() {
         return;
       }
       refreshProjectCatalogRef.current();
+    },
+    'project-cover-changed': (payload) => {
+      publishProjectCoverDigest(payload.projectId, payload.coverDigest, 'daemon');
     },
     'team-resources-changed': (payload) => {
       if (payload.resourceKind === 'skill') {
@@ -2260,17 +2248,14 @@ function AppInner() {
     // Once the stash is cleared, the effect re-runs via the state
     // dependency and reverts to the default workspace.
     if (!isTeamRoute && folderContextWorkspaceId && route.kind !== 'new-task') return;
-    if (isTeamRoute && routeTeamId && readVerifiedWorkspaceSelection(routeTeamId)) return;
+    const targetWorkspaceId = route.kind === 'new-task'
+      ? folderContextWorkspaceId
+      : isTeamRoute ? routeTeamId : null;
+    if (targetWorkspaceId && readVerifiedWorkspaceSelection(targetWorkspaceId)) return;
     void (async () => {
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
         if (cancelled) return;
-        const targetWorkspaceId =
-          route.kind === 'new-task'
-            ? folderContextWorkspaceId
-            : isTeamRoute
-              ? routeTeamId
-              : null;
         const target = targetWorkspaceId
           ? body.items?.find((item) => item.workspaceId === targetWorkspaceId)
           : body.items?.find((item) => item.isDefaultTeam === true);
@@ -6056,7 +6041,9 @@ if (fetchedProject) {
         <div className="workspace-shell__body">
           {entrySurface}
           <TaskActivityExpansionContext.Provider value={taskActivityExpansion}>
-            {appMain}
+            <TaskReplyRemindersContext.Provider value={taskReplyReminders}>
+              {appMain}
+            </TaskReplyRemindersContext.Provider>
           </TaskActivityExpansionContext.Provider>
           <HiMindWorkspaceFrame
             key={workspaceTabsIdentityScopeKey ?? 'pending'}

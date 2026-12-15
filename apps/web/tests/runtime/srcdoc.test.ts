@@ -464,7 +464,7 @@ describe('buildSrcdoc', () => {
     expect(srcdoc).toContain("postStroke('od:pod-select')");
     expect(srcdoc).toContain('data-od-comment-mode-kind');
     expect(srcdoc).toContain("body * { cursor: crosshair !important; }");
-    expect(srcdoc).toContain('MutationObserver(schedulePostTargets)');
+    expect(srcdoc).toContain('mo.observe(document.documentElement');
     expect(srcdoc).toContain('schedulePostPreviewScroll');
     expect(srcdoc).toContain("type: 'od:preview-scroll'");
     expect(srcdoc).toContain("type: 'od:preview-scroll-request'");
@@ -473,8 +473,8 @@ describe('buildSrcdoc', () => {
     expect(srcdoc).toContain("data.type === 'od:preview-scroll-by'");
     expect(srcdoc).toContain('previewScrollBy(data.left, data.top)');
     expect(srcdoc).toContain('data-od-selection-bridge-style');
-    expect(srcdoc).toContain('html[data-od-comment-mode] body iframe');
-    expect(srcdoc).toContain('html[data-od-inspect-mode] body iframe');
+    expect(srcdoc).toContain('html[data-od-comment-mode] body iframe:not([data-od-nested-preview-frame])');
+    expect(srcdoc).toContain('html[data-od-inspect-mode] body iframe:not([data-od-nested-preview-frame])');
     expect(srcdoc).toContain('pointer-events: none !important');
   });
 

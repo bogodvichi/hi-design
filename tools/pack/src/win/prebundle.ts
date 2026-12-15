@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 
-import { PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES } from "../prebundle-runtime-dependencies.js";
 import type { ToolPackConfig } from "../config/index.js";
 
 export const WIN_PREBUNDLED_APP_DIR_NAME = "prebundled";
@@ -59,16 +58,17 @@ export const WIN_PREBUNDLE_POLICIES = {
     externals: [
       "better-sqlite3",
       "blake3-wasm",
+      "fsevents",
       "hyperframes",
       "node-pty",
       "sharp",
-      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ],
     forbiddenInputs: [
       "/node_modules/@open-design/daemon/",
       "/node_modules/better-sqlite3/",
       "/node_modules/blake3-wasm/",
       "/node_modules/electron/",
+      "/node_modules/fsevents/",
       "/node_modules/hyperframes/",
       "/node_modules/next/",
       "/node_modules/node-pty/",
@@ -83,16 +83,17 @@ export const WIN_PREBUNDLE_POLICIES = {
     externals: [
       "better-sqlite3",
       "blake3-wasm",
+      "fsevents",
       "hyperframes",
       "node-pty",
       "sharp",
-      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ],
     forbiddenInputs: [
       "/node_modules/@open-design/daemon/",
       "/node_modules/better-sqlite3/",
       "/node_modules/blake3-wasm/",
       "/node_modules/electron/",
+      "/node_modules/fsevents/",
       "/node_modules/hyperframes/",
       "/node_modules/next/",
       "/node_modules/node-pty/",

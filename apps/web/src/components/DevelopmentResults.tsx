@@ -18,40 +18,57 @@ export function DevelopmentResults({ message, taskId, conversationId, streaming,
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const lifecycle = useRef<AbortController | null>(null);
+  const openCheckId = useRef(0);
+  // Reset the last confirmed status and cancel opens only when the result scope changes.
   useEffect(() => {
     const controller = new AbortController();
     lifecycle.current = controller;
+    setStatus(null); setError(null); setBusy(false);
+    return () => controller.abort();
+  }, [taskId, conversationId, message.runId, workspaceContext]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     let refreshing = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
       if (refreshing) return;
       refreshing = true;
       clearTimeout(timer);
+      const checkId = openCheckId.current;
+      const canApply = () => !controller.signal.aborted && checkId === openCheckId.current;
       let preparing = false;
       try {
         const result = await requestDeveloperTools(taskId, conversationId, workspaceContext, undefined, controller.signal, message.runId);
         preparing = result.status.build?.status === 'building';
-        if (!controller.signal.aborted) { setStatus(result.status); setError(null); }
-      } catch (error) { if (!controller.signal.aborted) setError(String(error)); }
+        if (canApply()) { setStatus(result.status); setError(null); }
+      } catch (error) { if (canApply()) setError(String(error)); }
       finally {
         refreshing = false;
         if (!controller.signal.aborted && (streaming || active || preparing)) timer = setTimeout(() => void refresh(), streaming || preparing ? 2500 : 10000);
       }
     };
-    const onFocus = () => void refresh();
-    window.addEventListener('focus', onFocus);
-    setStatus(null); setBusy(false); void refresh();
-    return () => { controller.abort(); clearTimeout(timer); window.removeEventListener('focus', onFocus); };
+    window.addEventListener('focus', refresh);
+    void refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener('focus', refresh);
+    };
   }, [taskId, conversationId, message.runId, workspaceContext, streaming, active]);
   const preview = message.developmentResults?.find(item => item.kind === 'preview');
   const build = message.developmentResults?.find(item => item.kind === 'build');
   const previewUrl = status?.preview.url ?? (preview?.kind === 'preview' ? preview.url : '');
   const outputFile = status?.build?.outputFile ?? (build?.kind === 'build' ? build.build.outputFile : '');
-  const previewReady = !error && status?.preview.state === 'running' && Boolean(status.preview.url);
+  // A pending or failed check can be retried by clicking Open.
+  const canCheckPreview = status
+    ? status.preview.state === 'running' && Boolean(status.preview.url)
+    : Boolean(previewUrl);
   const buildReady = !error && status?.build?.status === 'ready';
   const open = async (kind: 'preview' | 'build') => {
     const controller = lifecycle.current;
     if (!controller || controller.signal.aborted) return;
+    openCheckId.current += 1;
     setBusy(true);
     try {
       const { status: current } = await requestDeveloperTools(taskId, conversationId, workspaceContext, undefined, controller.signal, message.runId);
@@ -70,7 +87,7 @@ export function DevelopmentResults({ message, taskId, conversationId, streaming,
       <span className="produced-file-name" title={previewUrl}>{previewUrl}</span>
       <div className="produced-file-actions">
         <button type="button" className="ghost" aria-label={`${t('assistant.openFile')}: ${previewUrl}`}
-          disabled={busy || !previewReady || !onOpenPreview} onClick={() => void open('preview')}>{t('assistant.openFile')}</button>
+          disabled={busy || !canCheckPreview || !onOpenPreview} onClick={() => void open('preview')}>{t('assistant.openFile')}</button>
       </div>
     </div> : null}
     {build?.kind === 'build' ? <div className={`produced-file ${styles.row}`}>

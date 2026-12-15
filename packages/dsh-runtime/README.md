@@ -15,7 +15,7 @@ Repository developers can perform the equivalent operation manually:
 ```sh
 pnpm --filter @open-design/dsh-runtime build
 pnpm -C packages/dsh-runtime pack --pack-destination <temporary-directory>
-dsh plugin --profile open-design add <temporary-directory>/open-design-dsh-runtime-0.1.2.tgz
+dsh plugin --profile open-design add <temporary-directory>/open-design-dsh-runtime-0.1.3.tgz
 dsh --profile open-design --probe
 dsh --profile open-design --models
 ```
@@ -27,6 +27,10 @@ selection; cancelling does not select the agent or mutate the Harness profile.
 The probe prints exactly one JSON object. HiDesign starts one short-lived
 `dsh --profile open-design --stdio` process per run; Harness session storage
 provides cold resume across later processes.
+
+The companion contributes the current Run's authorization as
+`DSH_OD_TOOL_TOKEN` through the managed shell environment. The `od` CLI reads it
+as a fallback for `OD_TOOL_TOKEN`. Direct HTTP clients should check both names.
 
 The models command prints the provider-qualified catalog assembled by the
 user's Harness profile. HiDesign refreshes this read-only catalog during

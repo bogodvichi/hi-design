@@ -6,13 +6,28 @@ import * as tls from 'node:tls';
 import type { EnterpriseGitTaskDependencySource, TaskContextRequest } from '@open-design/contracts';
 import { TaskDependencyError, validateRuntimeDependencyFiles } from '../artifacts/task-dependencies.js';
 import { readSsoConfigFile, type SsoSession } from '../http/hik_logins/hicoo.js';
+import { shouldBypassProxy } from '../http/http.js';
 
 // Enterprise endpoints are platform-owned. Repository paths do not select arbitrary hosts.
 const ENTERPRISE_ORIGINS = new Set(['https://iris.hikvision.com.cn']);
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 const { getCACertificates } = tls as typeof tls & { getCACertificates(type: 'default' | 'system'): string[] };
-const agent = new Agent({ keepAlive: true, maxSockets: 8, ca: [...getCACertificates('default'), ...getCACertificates('system')] });
+const agentOptions = { keepAlive: true, maxSockets: 8, ca: [...getCACertificates('default'), ...getCACertificates('system')] };
+const directAgent = new Agent(agentOptions);
+let proxyAgent: Agent | undefined;
+
+function resourceAgent(url: string): Agent {
+  const httpsProxy = process.env.https_proxy || process.env.HTTPS_PROXY;
+  if (!httpsProxy || shouldBypassProxy(new URL(url).hostname)) return directAgent;
+  // The custom CA list requires a custom agent, which opts into proxy settings
+  // independently of Node's global agent.
+  const options = {
+    ...agentOptions,
+    proxyEnv: { HTTPS_PROXY: httpsProxy, NO_PROXY: process.env.no_proxy || process.env.NO_PROXY },
+  };
+  return proxyAgent ??= new Agent(options);
+}
 
 export function validateEnterpriseGitSource(value: EnterpriseGitTaskDependencySource): EnterpriseGitTaskDependencySource {
   if (!value || value.provider !== 'enterprise-git' || !ENTERPRISE_ORIGINS.has(value.origin)
@@ -45,7 +60,7 @@ export const requestResourceBytes: EnterpriseGitRequest = (method, url, signal, 
   // access is verified below; private access needs the platform's Git identity exchange.
   const deadline = AbortSignal.timeout(30_000);
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const req = httpsRequest(url, { method, agent, signal: requestSignal, headers: { Accept: 'application/json', 'User-Agent': 'HiDesign', ...headers } }, res => {
+  const req = httpsRequest(url, { method, agent: resourceAgent(url), signal: requestSignal, headers: { Accept: 'application/json', 'User-Agent': 'HiDesign', ...headers } }, res => {
     const chunks: Buffer[] = []; let size = 0;
     res.on('data', (chunk: Buffer) => {
       size += chunk.length;

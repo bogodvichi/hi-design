@@ -979,7 +979,7 @@ test('[P1] plugin authoring produces a generated-plugin scaffold with action car
     expectedThinking: false,
   });
 
-  await expect(page.getByText('Files from this turn')).toBeVisible();
+  await expect(page.getByText('Files edited this turn')).toBeVisible();
   await expect(page.getByTestId('assistant-plugin-actions-generated-plugin')).toBeVisible();
   await expect(page.getByTestId('assistant-plugin-install-generated-plugin')).toBeVisible();
   await expect(page.getByTestId('assistant-plugin-publish-generated-plugin')).toBeVisible();

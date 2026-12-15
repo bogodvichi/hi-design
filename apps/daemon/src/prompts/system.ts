@@ -53,6 +53,7 @@ import {
   executionProfileFromStreamFormat,
   SETTINGS_MEDIA_PROVIDERS_PATH,
   type ByokMediaDefaults,
+  type ChatRequest,
   type ChatSessionMode,
   type ExecutionProfile,
   type MediaExecutionPolicy,
@@ -729,7 +730,7 @@ export function selectNativeSkillContext(input: {
   sessionMode?: ChatSessionMode | undefined;
   projectSkillId?: string | null | undefined;
   requestedSkillId?: string | null | undefined;
-  skillIdSource?: 'project' | undefined;
+  skillIdSource?: ChatRequest['skillIdSource'];
   mentionedSkillIds?: readonly string[] | null | undefined;
   canStage: boolean;
   hasSnapshot: boolean;

@@ -2260,9 +2260,11 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
         }
         if (!coverDigest && typeof body.coverImage === 'string' && body.coverImage.startsWith('data:image/')) {
           try {
+            const { normalizeProjectCover } = await import('./artifacts/project-cover.js');
             const base64Match = body.coverImage.match(/^data:image\/[\w+]+;base64,(.+)$/);
             if (base64Match) {
-              const coverBuffer = Buffer.from(base64Match[1]!, 'base64');
+              const rawCoverBuffer = Buffer.from(base64Match[1]!, 'base64');
+              const coverBuffer = await normalizeProjectCover(rawCoverBuffer);
               const tmpCoverPath = path.join(tmpDir, `cover-${req.params.id}-${Date.now()}.png`);
               await fs.promises.writeFile(tmpCoverPath, coverBuffer);
               const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, dataDir);

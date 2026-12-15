@@ -26,6 +26,7 @@ import {
   type ExecuteCommand,
   type ModelCatalogEntry,
 } from './protocol.js';
+import { registerRunToolToken } from './shell-tool-token.js';
 
 export const name = 'open-design-runtime';
 export const inject = [
@@ -37,7 +38,7 @@ export const inject = [
   'sessionPersistence',
 ];
 
-const PLUGIN_VERSION = '0.1.2';
+const PLUGIN_VERSION = '0.1.3';
 
 // Harness 0.2 moved live deltas out of the durable session event log.
 // Declare the event alongside the 0.1 peer types used to build this bundle.
@@ -415,11 +416,14 @@ async function serve(
   input: Readable = process.stdin,
   finishProfile: (exitCallback: (code: number) => void) => void = requestProfileExit,
 ): Promise<void> {
-  writeFrame(output, identityFrame('ready', PLUGIN_VERSION));
   const lines = createInterface({ input, crlfDelay: Infinity });
   let requestId: string | null = null;
   let handle: AgentHandle | undefined;
   let task: Promise<void> | undefined;
+  // Harness scrubs ambient credential-shaped variables before spawning a tool.
+  // Its shell registry forwards this one value only to the executing Run's agent.
+  const disposeToolToken = registerRunToolToken(ctx.get('shellEnv'), process.env.OD_TOOL_TOKEN, () => handle?.agent);
+  writeFrame(output, identityFrame('ready', PLUGIN_VERSION));
   const cancellation = createCancellationLatch(() => {
     handle?.agent.cancel({ kind: 'user' });
   });
@@ -476,7 +480,7 @@ async function serve(
     lines.on('close', () => {
       if (!task) settle();
     });
-  });
+  }).finally(disposeToolToken);
   finishProfile(exit);
 }
 

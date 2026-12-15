@@ -1,6 +1,9 @@
 import type { Express } from 'express';
-import { stat } from 'node:fs/promises';
-import type { DeveloperToolsAction, DeveloperToolsStatus } from '@open-design/contracts';
+import chokidar, { type FSWatcher } from 'chokidar';
+import { readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import type { CompiledArtifactBuild, DeveloperToolsAction, DeveloperToolsStatus } from '@open-design/contracts';
 import type { RouteDeps } from '../server-context.js';
 import type {
   AuthorizedProjectToolRequest,
@@ -15,12 +18,20 @@ import { compiledArtifactPath, previousBuildRecipe, verifyCompiledArtifact } fro
 import { developerToolsGitContext, ensureProjectGitRuntimeCheckout } from '../git-workspace.js';
 import type { GitRuntimeSync } from '../git-runtime-sync.js';
 import { frontendCapabilities } from '../services/frontend-capabilities.js';
-import { registerPagePilotPreparationRoute } from './project/page-pilot-prepare.js';
 import { parseTaskBrowserCommand, type TaskBrowserService } from '../browser/task-browser.js';
 import { TaskBrowserError } from '../browser/task-browser-error.js';
+import type { RepresentativePageObservation } from '@open-design/contracts';
+import { makeIgnored } from '../project-watchers.js';
+import { isLikelyBlankCover, normalizeProjectCover } from '../artifacts/project-cover.js';
+import { updateProject } from '../db.js';
+
+const manualBuildRequired = 'Click "Compile artifact" in the client to start a build.';
 
 export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'auth' | 'isApiTokenAuthorization'> {
   developerTools: DeveloperToolsService;
+  /** Isolated-browser checks and URL screenshots are injected by the server. */
+  observePreviewPage: (url: string) => Promise<RepresentativePageObservation>;
+  capturePreviewPage: (url: string) => Promise<string | null>;
   gitRuntimeSync?: GitRuntimeSync;
   taskBrowser: TaskBrowserService;
   authorizeProjectRequest: AuthorizeProjectRequest;
@@ -32,13 +43,124 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http
    * this to republish immediately: compiled outputs can sit in watcher-ignored
    * directories, so file events alone are not a reliable trigger.
    */
-  onBuildCompleted?: (projectId: string) => void;
+  /** Reuse the manual project-cover HDW upload path for preview covers. */
+  syncPreviewCoverToHdw?: (projectId: string, coverBuffer: Buffer, projectDir: string) => Promise<void>;
+  /** Notify mounted task lists after a local preview cover digest changes. */
+  notifyPreviewCoverChanged?: (projectId: string, coverDigest: string) => void;
+  /** The ready build receipt lets callers regenerate derived views, such as covers. */
+  onBuildCompleted?: (projectId: string, build: CompiledArtifactBuild) => void;
 }
 
 export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDeveloperToolsRoutesDeps): void {
-  registerPagePilotPreparationRoute(app, ctx);
   const route = '/api/projects/:id/conversations/:conversationId/developer-tools';
+  const coverJobs = new Map<string, Promise<void>>();
+  const coverForceRequested = new Map<string, boolean>();
+  const previewWatchers = new Map<string, { watcher: FSWatcher; runtimeRoot: string }>();
+  /** Best-effort preview cover: only replaces a blank or missing cover so a
+   * good static-file cover is not overwritten by an unverified screenshot. */
+  async function storePreviewCover(projectId: string, projectDir: string, screenshotBase64: string,
+    options: { force?: boolean } = {}): Promise<void> {
+    const coverFile = path.join(projectDir, '.cover.png');
+    let existing: Buffer | undefined;
+    try {
+      existing = await readFile(coverFile);
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+    }
+    if (!options.force && existing && existing.length > 0 && !await isLikelyBlankCover(existing)) return;
+    const buffer = Buffer.from(screenshotBase64, 'base64');
+    const normalized = await normalizeProjectCover(buffer);
+    if (await isLikelyBlankCover(normalized)) return;
+    const digest = createHash('sha256').update(normalized).digest('hex');
+    const tempCoverFile = path.join(projectDir, '.cover.tmp.png');
+    await writeFile(tempCoverFile, normalized);
+    await rename(tempCoverFile, coverFile);
+    updateProject(ctx.db, projectId, { coverDigest: digest });
+    void ctx.syncPreviewCoverToHdw?.(projectId, normalized, projectDir).catch(() => {});
+    ctx.notifyPreviewCoverChanged?.(projectId, digest);
+  }
+  async function hasHealthyCover(projectId: string, projectDir: string): Promise<boolean> {
+    try {
+      const existing = await readFile(path.join(projectDir, '.cover.png'));
+      if (existing.length > 0 && !await isLikelyBlankCover(existing)) return true;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+    }
+    return false;
+  }
+  /**
+   * Verify before capturing so a cover is an observed UI, not merely an HTTP
+   * response. Jobs are conversation-scoped and never delay the API response.
+   */
+  async function captureCover(projectId: string, key: string, projectDir: string,
+    options: { force?: boolean } = {}): Promise<void> {
+    const jobKey = `${projectId}:${key}`;
+    const running = coverJobs.get(jobKey);
+    if (running) {
+      if (options.force) coverForceRequested.set(jobKey, true);
+      return running;
+    }
+    const job = (async () => {
+      const started = ctx.developerTools.previewStatus(key, projectDir);
+      if (started.state !== 'running' || !started.url) return;
+      if (!options.force && await hasHealthyCover(projectId, projectDir)) return;
+      const observed = await ctx.observePreviewPage(started.url);
+      if (observed.state !== 'observed') return;
+      const beforeCapture = ctx.developerTools.previewStatus(key, projectDir);
+      if (beforeCapture.state !== 'running' || beforeCapture.url !== started.url
+        || beforeCapture.instanceId !== started.instanceId
+        || beforeCapture.generation !== started.generation) return;
+      const screenshot = await ctx.capturePreviewPage(started.url);
+      if (!screenshot) return;
+      const afterCapture = ctx.developerTools.previewStatus(key, projectDir);
+      if (afterCapture.state !== 'running' || afterCapture.url !== started.url
+        || afterCapture.instanceId !== started.instanceId
+        || afterCapture.generation !== started.generation) return;
+      await storePreviewCover(projectId, projectDir, screenshot, options);
+    })();
+    coverJobs.set(jobKey, job);
+    void job.finally(() => {
+      if (coverJobs.get(jobKey) === job) coverJobs.delete(jobKey);
+      if (coverForceRequested.get(jobKey) === true) {
+        coverForceRequested.delete(jobKey);
+        void captureCover(projectId, key, projectDir, { force: true }).catch(() => {});
+      }
+    }).catch(() => {});
+    return job;
+  }
+  function schedulePreviewCover(projectId: string, key: string, projectDir: string,
+    options: { force?: boolean } = {}): void {
+    void captureCover(projectId, key, projectDir, options).catch(() => {});
+  }
+  /** Preview changes happen in the runtime checkout, not the sparse task root. */
+  function watchPreviewFiles(projectId: string, key: string, projectDir: string, runtimeRoot?: string) {
+    const watchRoot = path.resolve(runtimeRoot ?? projectDir);
+    const existing = previewWatchers.get(key);
+    if (existing?.runtimeRoot === watchRoot) return;
+    void closePreviewWatcher(key);
+    const watcher = chokidar.watch(watchRoot, {
+      ignored: makeIgnored(watchRoot),
+      ignoreInitial: true,
+      awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 50 },
+      followSymlinks: false,
+    });
+    previewWatchers.set(key, { watcher, runtimeRoot: watchRoot });
+    let timer: NodeJS.Timeout | undefined;
+    watcher.on('all', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => schedulePreviewCover(projectId, key, projectDir, { force: true }), 750);
+    });
+    watcher.on('error', () => {});
+  }
+  async function closePreviewWatcher(key: string): Promise<void> {
+    const watcher = previewWatchers.get(key);
+    if (!watcher) return;
+    previewWatchers.delete(key);
+    await watcher.watcher.close().catch(() => {});
+  }
   for (const method of ['get', 'post'] as const) app[method](route, async (req, res) => {
+    const body = method === 'post' ? req.body as DeveloperToolsAction | undefined : undefined;
+    const action = body?.action;
     const project = ctx.projectStore.getProject(ctx.db, req.params.id);
     if (!project) return ctx.http.sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'Task not found');
     // A run-scoped tool token is authoritative over workspace headers, which are
@@ -61,7 +183,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       }
       const requestedRunId = method === 'get'
         ? (typeof req.query.runId === 'string' ? req.query.runId : undefined)
-        : (req.body as DeveloperToolsAction | undefined)?.runId;
+        : body?.runId;
       if (ctx.auth.requestRunOverride(requestedRunId, toolGrant.runId)) {
         return ctx.http.sendApiError(res, 403, 'FORBIDDEN', 'runId is derived from the tool token');
       }
@@ -74,9 +196,11 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     if (!conversation || conversation.projectId !== project.id) {
       return ctx.http.sendApiError(res, 404, 'CONVERSATION_NOT_FOUND', 'Conversation not found in this task');
     }
+    if (body?.action === 'begin-build' && (typeof body.buildId !== 'string' || !body.buildId.trim())) {
+      return ctx.http.sendApiError(res, 403, 'FORBIDDEN', manualBuildRequired);
+    }
     const root = ctx.projectFiles.resolveProjectDir(ctx.paths.PROJECTS_DIR, project.id, project.metadata);
     const key = conversation.id;
-    const action = method === 'post' ? (req.body as DeveloperToolsAction | undefined)?.action : undefined;
     const preparesRuntimeCheckout = action === 'prompt-preview' || action === 'prompt-build';
     const reusesRuntimeCheckout = action === 'begin-build' || action === 'start';
     const gitContext = developerToolsGitContext({
@@ -125,7 +249,24 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         } else {
           const git = developerToolsGitContext({ projectsRoot: ctx.paths.PROJECTS_DIR, dataDir: ctx.paths.RUNTIME_DATA_DIR,
             projectId: project.id, metadata: project.metadata });
-          status.capabilities = await frontendCapabilities(root, git);
+          if (project.metadata?.framework === 'vue') {
+            status.capabilities = { preview: true, build: true, checkoutPending: git?.preparing ?? false };
+          } else {
+            status.capabilities = await frontendCapabilities(root, git);
+            if (status.artifactPresent === true) {
+              // A whitelisted output proves the project can compile; an HTML
+              // output page can also serve as the preview.
+              status.capabilities.build = true;
+              if (/\.html?$/i.test(status.build?.outputFile ?? '')) status.capabilities.preview = true;
+            }
+          }
+          // Entering a conversation is cheap: keep a healthy existing cover.
+          if (status.preview.state === 'running' && status.preview.url) {
+            schedulePreviewCover(project.id, key, root);
+            watchPreviewFiles(project.id, key, root, runtimeRoot ?? undefined);
+          } else {
+            void closePreviewWatcher(key);
+          }
           const build = status.build;
           if (!status.capabilities.build && build?.sourceDigest && build.sourceFile !== build.outputFile) {
             status.capabilities.build = Boolean(await compiledArtifactPath(root, build.sourceFile).catch(() => null));
@@ -133,16 +274,15 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         }
         return res.json({ status });
       }
-      const body = req.body as DeveloperToolsAction | undefined;
       if (body?.action === 'browser') {
         if (!toolGrant) return ctx.http.sendApiError(res, 403, 'FORBIDDEN', 'Task browser access requires an active Run token');
         const command = parseTaskBrowserCommand(body.command);
-        const { preview } = ctx.developerTools.pageEditingPreview(key, root);
-        const url = preview.state === 'running' && preview.ownership === 'managed' ? preview.url ?? undefined : undefined;
+        const preview = ctx.developerTools.previewStatus(key, root);
+        const url = preview.state === 'running' ? preview.url ?? undefined : undefined;
         // Workspace authorization awaited I/O. Recheck the grant before creating a browser lease.
         if (!ctx.auth.authorizeToolRequest(req, res, 'developer-tools:execute', { endpoint: DEVELOPER_TOOLS_TOOL_ENDPOINT })) return;
-        const browser = await ctx.taskBrowser.execute(toolGrant.runId, root, command, url);
-        return res.json(browser);
+        const result = await ctx.taskBrowser.execute(toolGrant.runId, root, command, url);
+        return res.json(result);
       }
       if (body?.runId !== undefined) {
         if (typeof body.runId !== 'string' || !body.runId || body.runId.length > 128) throw new Error('Invalid runId');
@@ -159,6 +299,10 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             }
           }
           if (kind === 'build' && status.build) recordDevelopmentResult(ctx.db, key, body.runId, { kind, build: status.build });
+        }
+        if (kind === 'preview' && status.preview.state === 'running' && status.preview.url) {
+          schedulePreviewCover(project.id, key, root, { force: true });
+          watchPreviewFiles(project.id, key, root, runtimeRoot ?? undefined);
         }
         return res.json({ status });
       };
@@ -195,8 +339,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         }
         case 'begin-build':
           if (typeof body.file !== 'string' || typeof body.sourceFile !== 'string') throw new Error('file and sourceFile are required');
-          return await finish(await ctx.developerTools.beginBuild(key, root, { file: body.file, sourceFile: body.sourceFile,
-            ...(typeof body.buildId === 'string' ? { buildId: body.buildId } : {}) }, runtimeRoot ?? undefined), 'build');
+          return await finish(await ctx.developerTools.beginBuild(key, root, {
+            file: body.file, sourceFile: body.sourceFile, buildId: body.buildId,
+          }, runtimeRoot ?? undefined), 'build');
         case 'use-build': {
           const status = await ctx.developerTools.status(key, root);
           if (status.build?.status !== 'ready') throw new Error('No matching ready compiled artifact; verify or compile it first');
@@ -206,7 +351,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           if (typeof body.url !== 'string') throw new Error('url is required');
           return await finish(await ctx.developerTools.attach(key, root, body.url), 'preview');
         case 'start': return await finish(await ctx.developerTools.start(key, root, body.config, runtimeRoot ?? undefined), 'preview');
-        case 'stop': return res.json({ status: await ctx.developerTools.stop(key, root, body.instanceId) });
+        case 'stop':
+          await closePreviewWatcher(key);
+          return res.json({ status: await ctx.developerTools.stop(key, root, body.instanceId) });
         case 'restart': return await finish(await ctx.developerTools.restart(key, root, body.instanceId), 'preview');
         case 'build-complete': {
           if (typeof body.file !== 'string' || typeof body.buildId !== 'string') throw new Error('file and buildId are required');
@@ -217,7 +364,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           const status = await ctx.developerTools.completeBuild(
             key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined,
           );
-          ctx.onBuildCompleted?.(project.id);
+          const completedBuild = status.build;
+          if (!completedBuild) throw new Error('Compiled artifact receipt is missing');
+          ctx.onBuildCompleted?.(project.id, completedBuild);
           return await finish(status, 'build');
         }
         case 'build-failed':

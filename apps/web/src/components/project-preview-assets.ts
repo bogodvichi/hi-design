@@ -24,7 +24,6 @@ export async function inlineRelativeAssets(
   fileName: string,
   projectFilePaths: ReadonlySet<string> | null = null,
   workspaceContext?: WorkspaceCollabContext | null,
-  options?: { preserveSemantics: boolean; stylesheets?: ReadonlyMap<string, string> },
 ): Promise<string> {
   const toRawUrl = (projectPath: string) =>
     projectRawUrl(projectId, projectPath, workspaceContext);
@@ -41,20 +40,14 @@ export async function inlineRelativeAssets(
     const rel = readHtmlAttr(tag, 'rel');
     const href = readHtmlAttr(tag, 'href');
     if (!rel || !/\bstylesheet\b/i.test(rel) || !href) continue;
-    const media = options?.preserveSemantics ? readHtmlAttr(tag, 'media') : null;
-    const path = options?.stylesheets && resolveProjectRelativePath(fileName, href.startsWith('/') && !href.startsWith('//') ? `.${href}` : href);
-    const draftCss = path ? options?.stylesheets?.get(path) : undefined;
-    const stylesheet = path && draftCss !== undefined
-      ? Promise.resolve({ filePath: path, text: draftCss })
-      : fetchProjectRelativeText(projectId, fileName, href, workspaceContext);
     replacements.push(
-      stylesheet.then((asset) =>
+      fetchProjectRelativeText(projectId, fileName, href, workspaceContext).then((asset) =>
         asset == null
           ? null
           : {
               from: tag,
               to:
-                `<style data-od-inline-asset="${escapeHtmlAttr(href)}"${options?.stylesheets ? ` data-od-page-pilot-style="${escapeHtmlAttr(asset.filePath)}"` : ''}${media ? ` media="${escapeHtmlAttr(media)}"` : ''}>\n` +
+                `<style data-od-inline-asset="${escapeHtmlAttr(href)}">\n` +
                 `${rewriteInlinedCssAssetRefs(asset.text, asset.filePath, projectFilePaths, toRawUrl)
                   .replace(/<\/style/gi, '<\\/style')}\n</style>`,
             },
@@ -66,7 +59,6 @@ export async function inlineRelativeAssets(
   for (const tag of scripts) {
     const src = readHtmlAttr(tag, 'src');
     if (!src) continue;
-    if (options?.preserveSemantics && workspaceContext?.workspaceType !== 'team' && readHtmlAttr(tag, 'type') === 'module') continue;
     replacements.push(
       fetchProjectRelativeText(projectId, fileName, src, workspaceContext).then((asset) => {
         if (asset == null) return null;

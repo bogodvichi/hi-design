@@ -63,8 +63,7 @@
      top-to-bottom (see the staggered rail-row fade below), otherwise the
      0-width clip would swallow the lower rows before their turn. */
   transition: grid-template-columns 200ms cubic-bezier(0.23, 1, 0.32, 1) 170ms;
-  /* Translucent over the app-wash pastel ground (app-wash.css): the frosted
-     rail and content cards float on the wash instead of a flat tone. */
+  /* The entry shell shares the application ground behind its content. */
   background: var(--veil-page);
 }
 .entry-shell--no-header .entry.entry--rail-open {

@@ -95,7 +95,7 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
         const cwd = typeof args.workdir === 'string' ? paths.resolve(facts.taskDirectory, args.workdir) : facts.taskDirectory;
         const command = input.tool === 'bash' && typeof args.command === 'string' ? args.command : '';
         if (command && /(?:^|[;|{\n])\s*(?:\$\w+\s*=\s*)?(?:Start-Process|nohup)\b[^;\n]*(?:\bvite(?:\.js)?\b|\bnext\s+dev\b|\brun\s+dev\b)/i.test(command)) {
-          throw new Error('Start this preview through dev-tools prompt-preview and start --config-file, or attach-preview for an existing service.');
+          throw new Error('Start this preview through dev-tools prompt-preview, or attach-preview for an existing service.');
         }
         if (facts.projectsDirectory) {
           const within = (parent: string, target: string) => {

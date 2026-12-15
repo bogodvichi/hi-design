@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ComponentProps, ReactNode } from 'react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -9,10 +9,13 @@ import {
   listConversationsWithRetry,
   mergeSavedPreviewComment,
 } from '../../src/components/ProjectView';
+import { ToastProvider } from '../../src/components/ToastProvider';
 import { ProjectConversationsHttpError } from '../../src/state/projects';
 import type { ProjectWorkspaceScopeState } from '../../src/collab/useProjectWorkspaceScope';
 import type { ConversationExecutionSelection, WorkspaceCollabContext } from '@open-design/contracts';
 import type { DaemonReattachOptions, DaemonStreamOptions } from '../../src/providers/daemon';
+import type { ProjectEvent } from '../../src/providers/project-events';
+import { createTaskReplyReminders, TaskReplyRemindersContext } from '../../src/components/TaskReplyReminders';
 import { WORKSPACE_PROJECT_COMPLETED_EVENT } from '../../src/components/workspaceTabEvents';
 import type {
   AgentInfo,
@@ -403,8 +406,10 @@ vi.mock('../../src/components/ChatPane', () => ({
   ChatPane: ({
     composerVisible,
     composerFooterAccessory,
+    projectHeader,
     activeConversationId,
     conversations,
+    unreadConversationIds,
     streaming,
     sendDisabled,
     queuedItems,
@@ -421,8 +426,10 @@ vi.mock('../../src/components/ChatPane', () => ({
   }: {
     composerVisible?: boolean;
     composerFooterAccessory?: ReactNode;
+    projectHeader?: ReactNode;
     activeConversationId: string | null;
     conversations: Conversation[];
+    unreadConversationIds?: ReadonlySet<string>;
     streaming: boolean;
     sendDisabled?: boolean;
     queuedItems?: Array<{
@@ -461,6 +468,7 @@ vi.mock('../../src/components/ChatPane', () => ({
       );
     return (
       <section data-composer-visible={composerVisible !== false}>
+        {projectHeader}
         {composerFooterAccessory}
         <output data-testid="active-conversation">{activeConversationId}</output>
         <output data-testid="streaming-state">{streaming ? 'streaming' : 'idle'}</output>
@@ -470,6 +478,7 @@ vi.mock('../../src/components/ChatPane', () => ({
             .map((conversation) => `${conversation.id}:${conversation.latestRun?.status ?? ''}`)
             .join('\n')}
         </output>
+        <output data-testid="unread-conversations">{[...(unreadConversationIds ?? [])].join(',')}</output>
         <output data-testid="assistant-events">
           {(messages ?? [])
             .filter((message) => message.role === 'assistant')
@@ -1119,7 +1128,7 @@ describe('ProjectView conversation run isolation', () => {
     await waitFor(() => expect(playSound).toHaveBeenCalledWith('success-sound'));
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
       type: WORKSPACE_PROJECT_COMPLETED_EVENT,
-      detail: { projectId: project.id, status: 'succeeded' },
+      detail: { projectId: project.id, status: 'succeeded', completedAt: succeededAssistant.endedAt },
     }));
     if (focused) {
       expect(showCompletionNotification).not.toHaveBeenCalled();
@@ -1468,10 +1477,8 @@ describe('ProjectView conversation run isolation', () => {
     );
   });
 
-  it('hard-blocks the AMR send and shows the balance dialog when the wallet is empty', async () => {
+  it('queues an AMR send and shows an error toast when the wallet is empty', async () => {
     conversationAMessages = [];
-    // Both the cached read and the refresh confirmation report an empty
-    // wallet, so the send must be hard-blocked before any run spawns.
     fetchAmrWalletSnapshot.mockResolvedValue({
       status: 'available',
       profile: 'prod',
@@ -1484,7 +1491,7 @@ describe('ProjectView conversation run isolation', () => {
       source: 'vela_api',
     });
     stubAuthoritativePersonalWorkspaceBalance('0');
-    renderProjectView(
+    render(projectViewElement(
       { ...config, agentId: 'amr' },
       project,
       [
@@ -1496,18 +1503,20 @@ describe('ProjectView conversation run isolation', () => {
           models: [{ id: 'glm-5', label: 'GLM 5' }],
         },
       ],
-    );
+    ), { wrapper: ToastProvider });
 
     await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'));
     await waitFor(() => expect(screen.getByTestId('send-message')).toHaveProperty('disabled', false));
 
     fireEvent.click(screen.getByTestId('send-message'));
 
-    await waitFor(() => expect(screen.getByTestId('amr-balance-dialog')).toBeTruthy());
+    const toast = await screen.findByText('chat.amrBalanceGate.message');
+    expect(toast.closest('[role="alert"]')).not.toBeNull();
+    expect(screen.getByTestId('send-queued-0').textContent).toBe('hello from b');
     expect(streamViaDaemon).not.toHaveBeenCalled();
   });
 
-  it('soft-warns on a low AMR wallet and proceeds with the same send on confirmation', async () => {
+  it('starts a paid AMR run without confirmation when the wallet balance is low but positive', async () => {
     conversationAMessages = [];
     fetchAmrWalletSnapshot.mockResolvedValue({
       status: 'available',
@@ -1540,13 +1549,11 @@ describe('ProjectView conversation run isolation', () => {
 
     fireEvent.click(screen.getByTestId('send-message'));
 
-    // The reminder holds the send: no run yet.
-    await waitFor(() => expect(screen.getByTestId('amr-low-balance-dialog')).toBeTruthy());
-    expect(streamViaDaemon).not.toHaveBeenCalled();
-
-    // "Start anyway" resolves the pending send — the run starts without a re-submit.
-    fireEvent.click(screen.getByTestId('amr-low-balance-dialog-proceed'));
     await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/workspace/billing?scope=workspace&workspaceId=workspace-personal&freshness=authoritative',
+      { cache: 'no-store' },
+    );
     expect(streamViaDaemon).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: 'amr' }),
     );
@@ -1961,7 +1968,7 @@ describe('ProjectView conversation run isolation', () => {
     });
   });
 
-  it('notifies when a detached active run is terminal after returning to its conversation', async () => {
+  it('plays the success sound once on returning to a conversation with a delivered result', async () => {
     renderProjectView();
 
     await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'));
@@ -1972,12 +1979,126 @@ describe('ProjectView conversation run isolation', () => {
     if (!resolveConversationBMessages) throw new Error('Expected conv-b message load to be pending');
     resolveConversationBMessages([]);
     await waitFor(() => expect(screen.getByTestId('streaming-state').textContent).toBe('idle'));
+    expect(playSound).not.toHaveBeenCalled();
 
-    conversationAMessages = [succeededAssistant];
+    conversationAMessages = [{ ...succeededAssistant, resultDeliveryState: 'delivered' }];
     fireEvent.click(screen.getByTestId('conversation-select-conv-a'));
 
-    await waitFor(() => expect(playSound).toHaveBeenCalledWith('success-sound'));
+    await waitFor(() => expect(playSound).toHaveBeenCalledExactlyOnceWith('success-sound'));
     expect(showCompletionNotification).not.toHaveBeenCalled();
+  });
+
+  it('marks the task without marking the conversation when its reply completes in view', async () => {
+    const dispatch = vi.spyOn(window, 'dispatchEvent');
+    renderProjectView();
+    await waitFor(() => expect(screen.getByTestId('streaming-state').textContent).toBe('streaming'));
+
+    conversationAMessages = [{ ...succeededAssistant, resultDeliveryState: 'delivered' }];
+    const receiveProjectEvent = useProjectFileEvents.mock.calls.at(-1)?.[2] as (event: ProjectEvent) => void;
+    await act(async () => receiveProjectEvent({
+      type: 'conversation-messages-changed',
+      projectId: project.id,
+      conversationId: 'conv-a',
+    }));
+
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: WORKSPACE_PROJECT_COMPLETED_EVENT,
+      detail: { projectId: project.id, status: 'succeeded', completedAt: succeededAssistant.endedAt },
+    })));
+    expect(screen.getByTestId('unread-conversations').textContent).toBe('');
+  });
+
+  it.each(['succeeded', 'failed', 'canceled'] as const)(
+    'tracks an offscreen %s reply and clears its reminder on selection',
+    async (status) => {
+      renderProjectView();
+      await waitFor(() => expect(screen.getByTestId('conversation-latest-runs').textContent)
+        .toContain('conv-a:running'));
+
+      listConversations.mockResolvedValue([
+        { ...conversations[0]!, latestRun: { status, startedAt: 1, endedAt: 2 } },
+        conversations[1]!,
+      ]);
+      fireEvent.click(screen.getByTestId('conversation-select-conv-b'));
+      await waitFor(() => expect(screen.getByTestId('conversation-latest-runs').textContent)
+        .toContain(`conv-a:${status}`));
+      expect(screen.getByTestId('unread-conversations').textContent)
+        .toBe(status === 'succeeded' ? 'conv-a' : '');
+
+      fireEvent.click(screen.getByTestId('conversation-select-conv-a'));
+      await waitFor(() => expect(screen.getByTestId('unread-conversations').textContent).toBe(''));
+    },
+  );
+
+  it.each([
+    { finalRunId: 'run-a', firstRunEndedAt: 3 },
+    { finalRunId: 'run-final', firstRunEndedAt: 2 },
+  ])('shows both completion reminders before the conversation summary with final run $finalRunId', async ({
+    finalRunId, firstRunEndedAt,
+  }) => {
+    const dispatch = vi.spyOn(window, 'dispatchEvent');
+    renderProjectView();
+    await waitFor(() => expect(screen.getByTestId('conversation-latest-runs').textContent)
+      .toContain('conv-a:running'));
+
+    const latestRun = { status: 'running' as const, startedAt: 1 };
+    listConversations.mockResolvedValue([{ ...conversations[0]!, latestRun }, conversations[1]!]);
+    fetchChatRunStatus.mockImplementation(async (runId: string) => ({
+      id: runId, projectId: project.id, conversationId: 'conv-a', status: 'succeeded', createdAt: 1,
+      updatedAt: runId === 'run-a' ? firstRunEndedAt : 3, deliverableValid: true,
+      strategyTask: finalRunId === 'run-a' ? undefined : { outcome: 'completed', activeRunId: finalRunId },
+    }));
+    fireEvent.click(screen.getByTestId('conversation-select-conv-b'));
+
+    await waitFor(() => expect(screen.getByTestId('unread-conversations').textContent).toBe('conv-a'));
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: WORKSPACE_PROJECT_COMPLETED_EVENT,
+      detail: { projectId: project.id, status: 'succeeded', completedAt: 3 },
+    }));
+  });
+
+  it.each([
+    { description: 'on the completed conversation', otherConversation: false },
+    { description: 'on another conversation', otherConversation: true },
+  ])('handles completion reminders when returning to the task $description', async ({ otherConversation }) => {
+    const dispatch = vi.spyOn(window, 'dispatchEvent');
+    const reminders = createTaskReplyReminders();
+    const taskView = (visible: boolean) => (
+      <TaskReplyRemindersContext.Provider value={reminders}>
+        {visible ? projectViewElement() : null}
+      </TaskReplyRemindersContext.Provider>
+    );
+    try {
+      const { rerender } = render(taskView(true));
+      await waitFor(() => expect(screen.getByTestId('conversation-latest-runs').textContent)
+        .toContain('conv-a:running'));
+      if (otherConversation) fireEvent.click(screen.getByTestId('conversation-select-conv-b'));
+      rerender(taskView(false));
+
+      const running = { ...conversations[0]!, latestRun: { status: 'running', startedAt: 1 } };
+      listConversations.mockResolvedValue(otherConversation
+        ? [conversations[1]!, running]
+        : [running, conversations[1]!]);
+      fetchChatRunStatus.mockResolvedValue({
+        id: 'run-a', projectId: project.id, conversationId: 'conv-a',
+        status: 'succeeded', createdAt: 1, updatedAt: 2, deliverableValid: true,
+      });
+      await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        type: WORKSPACE_PROJECT_COMPLETED_EVENT,
+        detail: { projectId: project.id, status: 'succeeded', completedAt: 2 },
+      })));
+
+      rerender(taskView(true));
+      await waitFor(() => expect(screen.getByTestId('active-conversation').textContent)
+        .toBe(otherConversation ? 'conv-b' : 'conv-a'));
+      if (otherConversation) {
+        expect(screen.getByTestId('unread-conversations').textContent).toBe('conv-a');
+        fireEvent.click(screen.getByTestId('conversation-select-conv-a'));
+      }
+      await waitFor(() => expect(screen.getByTestId('unread-conversations').textContent).toBe(''));
+    } finally {
+      act(() => reminders.clear());
+    }
   });
 
   it.each([
@@ -3100,6 +3221,68 @@ describe('ProjectView conversation run isolation', () => {
     );
   });
 
+  it.each(['while saving', 'after saving'])(
+    'keeps a manual task rename when the first-turn agent title arrives %s',
+    async (timing) => {
+      const promptNamedProject: Project = {
+        ...project,
+        name: 'Hello From B',
+        metadata: { kind: 'prototype', nameSource: 'prompt' },
+      };
+      const renamedProject: Project = {
+        ...promptNamedProject,
+        name: 'My task name',
+        metadata: { kind: 'prototype', nameSource: 'user' },
+        updatedAt: Date.now(),
+      };
+      listConversations.mockResolvedValue([createdConversation]);
+      listMessages.mockResolvedValue([]);
+      fetchChatRunStatus.mockResolvedValue(null);
+      let finishRename!: (persisted: Project) => void;
+      patchProject.mockReturnValueOnce(new Promise<Project>((resolve) => {
+        finishRename = resolve;
+      }));
+      const onProjectsRefresh = vi.fn();
+
+      function RenamableProjectView() {
+        const [currentProject, setCurrentProject] = useState(promptNamedProject);
+        return projectViewElement(config, currentProject, undefined, {
+          onProjectChange: setCurrentProject,
+          onProjectsRefresh,
+        });
+      }
+
+      render(<RenamableProjectView />);
+      await waitFor(() => expect(screen.getByTestId('send-message')).toBeEnabled());
+      fireEvent.click(screen.getByTestId('send-message'));
+      await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
+      const { handlers } = streamViaDaemon.mock.calls[0]![0] as DaemonStreamOptions;
+
+      const title = screen.getByTestId('project-title');
+      act(() => {
+        title.textContent = renamedProject.name;
+        fireEvent.blur(title);
+        if (timing === 'while saving') {
+          handlers.onAgentEvent({ kind: 'conversation_title', title: 'Agent Title' });
+        }
+      });
+      await waitFor(() => expect(patchProject).toHaveBeenCalledWith(
+        project.id,
+        expect.objectContaining({ name: renamedProject.name }),
+        expect.anything(),
+      ));
+      expect(patchProject).toHaveBeenCalledTimes(1);
+
+      await act(async () => finishRename(renamedProject));
+      expect(onProjectsRefresh).toHaveBeenCalledTimes(1);
+      if (timing === 'after saving') {
+        act(() => handlers.onAgentEvent({ kind: 'conversation_title', title: 'Agent Title' }));
+      }
+      expect(patchProject).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('project-title')).toHaveTextContent(renamedProject.name);
+    },
+  );
+
   it('forwards staged skill and external context selections into the next daemon run payload', async () => {
     renderProjectView();
 
@@ -3863,6 +4046,8 @@ type ProjectViewTestHandlers = Partial<Pick<ComponentProps<typeof ProjectView>,
   | 'onOpenAmrSettings'
   | 'onArmAmrAuthRetryContinuation'
   | 'onNewConversationExecutionSelectionChange'
+  | 'onProjectChange'
+  | 'onProjectsRefresh'
 >>;
 
 function renderProjectView(
@@ -3907,8 +4092,8 @@ function projectViewElement(
       onBack={() => {}}
       onClearPendingPrompt={() => {}}
       onTouchProject={() => {}}
-      onProjectChange={() => {}}
-      onProjectsRefresh={() => {}}
+      onProjectChange={handlers.onProjectChange ?? (() => {})}
+      onProjectsRefresh={handlers.onProjectsRefresh ?? (() => {})}
     />
   );
 }

@@ -306,7 +306,8 @@ interface Props {
   activeConversationId?: string | null;
   onSelectConversation?: (id: string) => void;
   onDeleteConversation?: (id: string) => void;
-  onRenameConversation?: (id: string, title: string) => void;
+  onRenameConversation?: (id: string, title: string) => Promise<boolean>;
+  unreadConversationIds?: ReadonlySet<string>;
   onNewConversation?: () => void;
   activeConversationChat?: ActiveConversationChatState;
   onActiveContextChange?: (context: WorkspaceContextItem | null) => void;
@@ -706,6 +707,7 @@ export function FileWorkspace({
   onSelectConversation,
   onDeleteConversation,
   onRenameConversation,
+  unreadConversationIds,
   onNewConversation,
   activeConversationChat,
   onActiveContextChange,
@@ -3731,9 +3733,6 @@ export function FileWorkspace({
               browserActive={activeTab === browserTab.id}
               developmentPreviewEditing={browserTab.id === DEVELOPMENT_PREVIEW_TAB_ID
                 ? developmentPreviewEditing : undefined}
-              projectFilePaths={browserTab.id === DEVELOPMENT_PREVIEW_TAB_ID ? sideChatFileNames : undefined}
-              onPageEditExitHandlerChange={handleManualEditExitHandlerChange}
-              onPageEditActivityChange={handleHtmlViewerRetainActivityChange}
               onPageSnapshotToast={handleBrowserPageSnapshotToast}
               onRefreshFiles={refreshFilesWithoutResult}
               onOpenDesignFiles={() => setPersistedActive(DESIGN_FILES_TAB)}
@@ -3950,8 +3949,9 @@ export function FileWorkspace({
             projectResolvedDir={resolvedDir}
             conversations={conversations}
             onSelectConversation={onSelectConversation ?? (() => {})}
-            onDeleteConversation={onDeleteConversation ?? (() => {})}
+            onDeleteConversation={onDeleteConversation}
             onRenameConversation={onRenameConversation}
+            unreadConversationIds={unreadConversationIds}
             onNewConversation={onNewConversation}
             activeConversationChat={activeConversationChat}
             onRequestOpenFile={openFile}

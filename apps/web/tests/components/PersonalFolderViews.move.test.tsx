@@ -53,7 +53,7 @@ async function openView(nested: boolean) {
       // A refresh outage must not hide the retained failed folder or clear its selection.
       if (listReads++ > 0) return new Response('{}', { status: 503 });
       body = { code: 0, data: { folders: [
-        { folder_id: 'a', folder_name: 'A', subfolder_preview: [
+        { folder_id: 'a', folder_name: 'A', subfolder_count: nested ? 0 : 1, project_count: 3, subfolder_preview: [
           { name: 'No cover', kind: 'project', projectId: 'empty', coverDigest: null },
           { name: 'With cover', kind: 'project', projectId: 'covered', coverDigest: 'saved' },
         ] },
@@ -72,6 +72,13 @@ async function openView(nested: boolean) {
 }
 
 describe.each([false, true])('personal folder view (nested=%s)', (nested) => {
+  it('shows the total of direct items in the title row', async () => {
+    await openView(nested);
+    const card = within(screen.getByTitle('A'));
+    expect(card.getByText(nested ? '3' : '4').parentElement).toBe(card.getByText('A').parentElement);
+    expect(within(screen.getByTitle('B')).getByText('0')).toBeTruthy();
+  });
+
   it('only requests preview images with a saved or newly generated cover', async () => {
     const fetchMock = await openView(nested);
     expect(screen.getByTitle('No cover').style.backgroundImage).toBe('');

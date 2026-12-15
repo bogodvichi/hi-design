@@ -4,7 +4,6 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES } from "@/prebundle-runtime-dependencies.js";
 import {
   WIN_DAEMON_PREBUNDLE_ESM_REQUIRE_BANNER,
   WIN_PREBUNDLE_ESBUILD_TARGET,
@@ -77,18 +76,18 @@ describe("win standalone prebundle policy", () => {
     expect(WIN_PREBUNDLE_POLICIES.daemonCli.externals).toEqual([
       "better-sqlite3",
       "blake3-wasm",
+      "fsevents",
       "hyperframes",
       "node-pty",
       "sharp",
-      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ]);
     expect(WIN_PREBUNDLE_POLICIES.daemonSidecar.externals).toEqual([
       "better-sqlite3",
       "blake3-wasm",
+      "fsevents",
       "hyperframes",
       "node-pty",
       "sharp",
-      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ]);
     expect(WIN_PREBUNDLE_POLICIES.webSidecar.externals).toEqual([]);
     expect(WIN_DAEMON_PREBUNDLE_ESM_REQUIRE_BANNER).toContain("createRequire");
@@ -193,6 +192,25 @@ describe("assertWinPrebundleMetafile", () => {
       await writeFile(
         metafilePath,
         JSON.stringify({ inputs: { "/repo/node_modules/node-pty/lib/index.js": {} } }),
+        "utf8",
+      );
+
+      await expect(
+        assertWinPrebundleMetafile({ metafilePath, policyName: "daemonSidecar" }),
+      ).rejects.toThrow(/daemon sidecar prebundle included forbidden inputs/);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects a daemon metafile that bundled chokidar's optional fsevents binding", async () => {
+    const root = await mkdtemp(join(tmpdir(), "hi-design-team-win-prebundle-"));
+    const metafilePath = join(root, "unsafe-fsevents-daemon.json");
+
+    try {
+      await writeFile(
+        metafilePath,
+        JSON.stringify({ inputs: { "/repo/node_modules/fsevents/fsevents.js": {} } }),
         "utf8",
       );
 

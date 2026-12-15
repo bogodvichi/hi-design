@@ -42,8 +42,7 @@ export interface OdNextSessionSkillSelection {
  * was deleted between picking and running, a catalogue that will not list, a
  * selection larger than the package bounds — each is a reason to run the task
  * without that material, never a reason to fail the user's run. The ordinary
- * route drops an unresolvable Skill silently too (`findSkillById` simply
- * misses), so this is the same contract, not a new leniency.
+ * route also drops unavailable project defaults during prompt composition.
  */
 export async function captureOdNextSessionSkillPackage(input: {
   metadata: ProjectMetadata | null | undefined;

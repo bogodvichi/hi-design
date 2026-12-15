@@ -968,6 +968,101 @@ describe('EntryShell defers blank-task creation until the first message', () => 
     })));
   });
 
+  it.each([
+    { entry: 'Home', path: '/' },
+    { entry: 'a task draft', path: '/new-task/' + encodeURIComponent('/team/ws-1') },
+  ])('creates and selects a project without leaving $entry', async ({ path }) => {
+    vi.spyOn(auth, 'getStoredUsername').mockReturnValue('teammate');
+    const original = teamContext({ workspaceName: 'Original project' });
+    const created = teamContext({
+      workspaceId: 'ws-created',
+      workspaceMemberId: 'wm-created',
+      workspaceName: 'New dashboard project',
+    });
+    vi.mocked(workspaceContextReads.useWorkspaceContext).mockReturnValue({ context: original, loading: false });
+    const baseFetch = globalThis.fetch;
+    const linkedDir = '/tmp/dashboard-reference';
+    let createAttempts = 0;
+    let activationAttempts = 0;
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/workspace/directory')) {
+        // The directory can lag behind the successful create and activation responses.
+        return jsonResponse(workspaceDirectoryFixture([original]));
+      }
+      if (url === '/api/hdw/api/team/add' && init?.method === 'POST') {
+        createAttempts += 1;
+        if (path === '/' && createAttempts === 1) return jsonResponse({ msg: 'Could not create project' }, 503);
+        return jsonResponse({ code: 0, data: {
+          workspace_id: created.workspaceId,
+          workspace_member_id: created.workspaceMemberId,
+        } });
+      }
+      if (url === '/api/workspace/active' && init?.method === 'PUT') {
+        activationAttempts += 1;
+        if (path !== '/' && activationAttempts === 1) return jsonResponse({}, 503);
+        return jsonResponse({ context: created });
+      }
+      if (url === '/api/dialog/open-folder') return jsonResponse({ path: linkedDir });
+      return baseFetch(input, init);
+    });
+    const props = renderAt(path);
+    const projectPicker = await screen.findByTestId('project-location-trigger');
+    const folderPicker = screen.getByRole('button', { name: 'Link folder' });
+    fireEvent.click(folderPicker);
+    fireEvent.click(screen.getByTestId('working-dir-pick'));
+    await waitFor(() => expect(folderPicker).toHaveAccessibleDescription('dashboard-reference'));
+    const attachment = new File(['Project brief'], 'dashboard-brief.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByTestId('home-hero-file-input'), { target: { files: [attachment] } });
+    setHomeHeroPrompt('Build a launch dashboard');
+
+    fireEvent.click(projectPicker);
+    fireEvent.click(screen.getByTestId('project-location-new-project'));
+    const dialog = await screen.findByRole('dialog', { name: 'Create project' });
+    const name = within(dialog).getByPlaceholderText('Enter project name');
+    const create = within(dialog).getByRole('button', { name: 'Create and select' });
+    fireEvent.change(name, { target: { value: created.workspaceName } });
+    fireEvent.click(create);
+
+    const error = await within(dialog).findByRole('alert');
+    if (path === '/') {
+      expect(error).toHaveTextContent('Could not create project');
+      expect(projectPicker).toHaveTextContent('Choose project');
+      expect(name).toHaveValue(created.workspaceName);
+      fireEvent.click(create);
+    } else {
+      expect(error).toHaveTextContent('The project was created. Try selecting it again.');
+      expect(projectPicker).toHaveTextContent('Original project');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Retry selection' }));
+    }
+
+    await waitFor(() => expect(projectPicker).toHaveTextContent(created.workspaceName!));
+    expect(createAttempts).toBe(path === '/' ? 2 : 1);
+    expect(window.location.pathname).toBe(path);
+    expect(folderPicker).toHaveAccessibleDescription('dashboard-reference');
+    expect(screen.getByTestId('home-hero-input')).toHaveTextContent('Build a launch dashboard');
+    if (path !== '/') {
+      expect(screen.getByTestId('blank-task-header')).toHaveTextContent(created.workspaceName!);
+      expect(screen.getByTestId('task-draft-welcome')).toHaveTextContent(created.workspaceName!);
+    }
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+
+    fireEvent.click(projectPicker);
+    expect(await screen.findByRole('menuitem', { name: created.workspaceName })).toHaveAttribute('aria-current', 'true');
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    const send = screen.getByTestId('home-hero-submit');
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetWorkspaceId: created.workspaceId,
+      targetFolderId: null,
+      pendingPrompt: 'Build a launch dashboard',
+      pendingFiles: [attachment],
+      metadata: expect.objectContaining({ linkedDirs: [linkedDir] }),
+    })));
+  });
+
   it('stages project library files before the first message of a new project task', async () => {
     const baseFetch = globalThis.fetch;
     const material = { id: 'brief', name: 'Brief.md', kind: 'document', parentId: null, permissions: { reference: true } };

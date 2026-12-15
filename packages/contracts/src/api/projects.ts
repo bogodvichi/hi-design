@@ -621,6 +621,23 @@ export interface ProjectResponse {
   project: Project;
 }
 
+export const PROJECT_COVER_CHECK_MAX_TASK_IDS = 50;
+
+export interface ProjectCoverCheckRequest {
+  taskIds: string[];
+  /** Force the daemon to refresh a copied/stale Vue classification. */
+  refreshVueClassification?: boolean;
+}
+
+export interface ProjectCoverCheckTask {
+  taskId: string;
+  coverDigest: string;
+}
+
+export interface ProjectCoverCheckResponse {
+  changedTasks: ProjectCoverCheckTask[];
+}
+
 export interface RestoreProjectAutomaticScenarioRequest {
   /** Compare-and-swap guard for the project pin the caller inspected. */
   expectedCurrentSnapshotId: string | null;

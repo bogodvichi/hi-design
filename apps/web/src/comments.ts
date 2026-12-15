@@ -29,6 +29,16 @@ export interface PreviewCommentSnapshot {
   slideIndex?: number;
 }
 
+const NESTED_PREVIEW_COMMENT_PREFIX = /^nested-frame:[a-zA-Z_][a-zA-Z0-9_-]{0,100}\|/;
+
+export function isNestedPreviewCommentId(elementId: string | undefined): boolean {
+  return Boolean(elementId && NESTED_PREVIEW_COMMENT_PREFIX.test(elementId));
+}
+
+export function isFreePreviewCommentId(elementId: string): boolean {
+  return elementId.replace(NESTED_PREVIEW_COMMENT_PREFIX, '').startsWith('pin-');
+}
+
 export function previewCommentAuthorId(
   context: WorkspaceCollabContext | null | undefined,
   fallbackMemberId?: string | null,

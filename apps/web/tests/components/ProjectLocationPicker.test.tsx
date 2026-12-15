@@ -66,8 +66,7 @@ describe('ProjectLocationPicker spaces', () => {
 
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
-    const onOpenNewTeam = vi.fn();
-    render(<ProjectLocationPicker onOpenNewTeam={onOpenNewTeam} />);
+    renderPicker();
     const trigger = screen.getByTestId('project-location-trigger');
     expect(trigger).toHaveTextContent('Choose project');
     fireEvent.click(trigger);
@@ -118,7 +117,11 @@ describe('ProjectLocationPicker spaces', () => {
     expect(screen.queryByText('Project B')).toBeNull();
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole('menuitem', { name: 'New project' }));
-    expect(onOpenNewTeam).toHaveBeenCalledOnce();
+    const dialog = await screen.findByRole('dialog', { name: 'Create project' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveTextContent('Choose project');
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('reuses the cached project list while reopening updates in the background', async () => {

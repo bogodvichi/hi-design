@@ -46,6 +46,9 @@ importers:
       '@types/node':
         specifier: 20.19.39
         version: 20.19.39
+      cheerio:
+        specifier: 1.2.0
+        version: 1.2.0
       tsx:
         specifier: 4.22.3
         version: 4.22.3
@@ -8266,7 +8269,7 @@ snapshots:
       '@deepseek-ai/cordis': 4.0.1(@deepseek-ai/cordis-plugin-include@1.1.0)(@deepseek-ai/cordis-plugin-loader@1.0.2)
       '@deepseek-ai/cordis-plugin-loader': 1.0.2(@deepseek-ai/cordis@4.0.1)
       '@deepseek-ai/cosmokit': 1.9.0
-      js-yaml: 4.1.1
+      js-yaml: 4.3.2
 
   '@deepseek-ai/cordis-plugin-loader@1.0.2(@deepseek-ai/cordis@4.0.1)':
     dependencies:

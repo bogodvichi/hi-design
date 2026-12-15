@@ -144,6 +144,7 @@ class CommentController extends Controller {
     const link = ctx.state.reviewLink;
     const overview = ctx.state.overviewReview;
     const reviewReadOnly = ctx.state.reviewReadOnly === true;
+    const reviewLoginAvailable = !reviewReadOnly && Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32;
     const { action, nickname, id, filePath, note, position, selector, elementId, label, htmlHint, text: anchorText } = ctx.request.body || {};
     if (ctx.method === 'POST' && action === 'logout') {
       ctx.append('Set-Cookie', 'hdw_review_account=; Max-Age=0; HttpOnly; SameSite=Strict; Secure');
@@ -155,7 +156,10 @@ class CommentController extends Controller {
     }
     ctx.params.teamId = link.workspace_id;
     ctx.params.projectId = overview?.projectId ?? link.project_id;
-    const preference = ctx.cookies?.get('hdw_review_preference', { signed: false });
+    const savedPreference = ctx.cookies?.get('hdw_review_preference', { signed: false });
+    const openedAfterLogout = savedPreference === 'signed-out' && reviewLoginAvailable && ctx.method === 'GET'
+      && ctx.get('sec-fetch-site') === 'same-origin' && ctx.get('x-hdw-share-open') === '1';
+    const preference = openedAfterLogout ? undefined : savedPreference;
     const guest = reviewReadOnly ? null : this.reviewGuest(link);
     const useAccount = !reviewReadOnly && preference !== 'signed-out' && preference !== 'guest';
     const account = useAccount ? this.reviewAccount(link) : null;
@@ -166,8 +170,8 @@ class CommentController extends Controller {
     const actor = useAccount
       ? (username && await ctx.state.findReviewActor(username)) || ctx.state.reviewActor || guest
       : preference === 'guest' ? guest : null;
-    const mayUseDesktopAutomatically = useDesktopAccount && !account && !desktopAccount
-      && !(guest && !ctx.state.reviewActor);
+    // A fresh page can check the current desktop account even if a previous visit signed in.
+    const mayUseDesktopAutomatically = useDesktopAccount && !account;
     const authoredByActor = (memberId, username) => Boolean(actor && (
       memberId === actor.id || (actor.username && username === actor.username)
     ));
@@ -198,7 +202,7 @@ class CommentController extends Controller {
         }
       }
       const avatarUrl = await this.reviewAvatar(actor?.username);
-      const reviewLoginAvailable = !reviewReadOnly && Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32;
+      if (openedAfterLogout) this.setReviewPreference('');
       ctx.body = {
         comments: comments.map(comment => ({
           id: comment.id, memberId: comment.memberId, displayName: comment.displayName,

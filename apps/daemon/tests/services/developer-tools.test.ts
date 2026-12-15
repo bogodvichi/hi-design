@@ -4,12 +4,13 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { RepresentativePageObservation } from '@open-design/contracts';
 import { isProcessAlive } from '@open-design/platform';
+import type { SqliteDb } from '../../src/db.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
 import { codexRejectedPreviewStart, developmentDependencyFailure, developmentRunIsReady } from '../../src/services/development-run.js';
 import { installProjectPnpmDependencies } from '../../src/services/developer-pnpm.js';
 import { developerToolsPrompt } from '../../src/prompts/developer-tools.js';
 import { renderDevelopmentContract } from '../../src/prompts/development-contract.js';
-import { createServer } from 'node:http';
+import { createServer, get } from 'node:http';
 
 it('starts the first preview from the task Vite recipe and reuses a concurrent launch', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'first-vite-preview-'));
@@ -19,8 +20,6 @@ it('starts the first preview from the task Vite recipe and reuses a concurrent l
   try {
     await mkdir(path.join(root, 'app'));
     const file = path.join(root, 'preview.config.json');
-    await writeFile(file, JSON.stringify({ ...config, command: 'other-runtime' }));
-    expect((await service.preparePreview('c', root)).status.preview.state).toBe('stopped');
     await writeFile(file, JSON.stringify(config));
     expect((await service.status('c', root)).preview.generation).toBe(0);
     const missing = await service.preparePreview('c', root);
@@ -46,6 +45,38 @@ it('starts the first preview from the task Vite recipe and reuses a concurrent l
   }
 });
 
+it('prepares static and custom process preview configs without shell launch commands', async () => {
+  const staticRoot = await mkdtemp(path.join(tmpdir(), 'static-preview-config-'));
+  const processRoot = await mkdtemp(path.join(tmpdir(), 'process-preview-config-'));
+  const service = createDeveloperToolsService();
+  try {
+    await mkdir(path.join(staticRoot, 'site'));
+    await writeFile(path.join(staticRoot, 'site', 'index.html'), '<html><body>static config</body></html>');
+    await writeFile(path.join(staticRoot, 'preview.config.json'),
+      JSON.stringify({ static: true, cwd: 'site', path: '/' }));
+    const staticPreview = await service.preparePreview('static', staticRoot);
+    expect(staticPreview.status.preview).toMatchObject({ state: 'running', ownership: 'managed' });
+    expect(staticPreview.config).toEqual({ static: true, cwd: 'site', path: '/' });
+    expect(await fetch(staticPreview.status.preview.url!).then(response => response.text())).toContain('static config');
+
+    await mkdir(path.join(processRoot, 'app'));
+    await writeFile(path.join(processRoot, 'app', 'server.cjs'), `
+      require('node:http').createServer((_req, res) => res.end('process config'))
+        .listen(Number(process.argv[2]), '127.0.0.1');
+    `);
+    await writeFile(path.join(processRoot, 'preview.config.json'),
+      JSON.stringify({ command: 'node', args: ['server.cjs', '{port}'], cwd: 'app', path: '/' }));
+    const processPreview = await service.preparePreview('process', processRoot);
+    expect(processPreview.status.preview).toMatchObject({ state: 'running', ownership: 'managed' });
+    expect(processPreview.config).toEqual({ command: 'node', args: ['server.cjs', '{port}'], cwd: 'app', path: '/' });
+    expect(await fetch(processPreview.status.preview.url!).then(response => response.text())).toContain('process config');
+  } finally {
+    await service.shutdown();
+    await rm(staticRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    await rm(processRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
 it('runs a Git-backed preview from the repository runtime checkout without populating the task directory', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'git-runtime-preview-task-'));
   const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-runtime-preview-checkout-'));
@@ -53,7 +84,7 @@ it('runs a Git-backed preview from the repository runtime checkout without popul
   const config = { command: 'node', cwd: 'app', args: ['node_modules/vite/bin/vite.js',
     '--host', '127.0.0.1', '--port', '{port}', '--strictPort'], path: '/' };
   try {
-    await writeFile(path.join(root, 'preview.config.json'), JSON.stringify(config));
+    await writeFile(path.join(runtimeRoot, 'preview.config.json'), JSON.stringify(config));
     await mkdir(path.join(runtimeRoot, 'app'));
     const missing = await service.preparePreview('c', root, runtimeRoot);
     expect(missing.status.preview.error).toMatch(/Vite.*not installed/i);
@@ -67,7 +98,7 @@ it('runs a Git-backed preview from the repository runtime checkout without popul
     expect(started.status.preview.state).toBe('running');
     expect(await fetch(started.status.preview.url!).then(response => response.text()))
       .toContain('runtime checkout preview');
-    expect(await readdir(root)).toEqual(['preview.config.json']);
+    expect(await readdir(root)).toEqual([]);
   } finally {
     await service.shutdown();
     await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
@@ -151,6 +182,147 @@ it('releases a runtime runner only after its managed preview stops and its build
     await service.shutdown();
     await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     await rm(runtimeRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('abandons an in-progress build when its conversation run stops', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'abandoned-build-task-'));
+  const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'abandoned-build-runner-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(runtimeRoot, 'index.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'index.html',
+    }, runtimeRoot)).build!.id;
+    expect((await service.status('build', root, runtimeRoot)).build?.status).toBe('building');
+    await expect(service.releaseRuntimeRoot(runtimeRoot)).rejects.toThrow('build is running');
+
+    const abandoned = await service.abandonBuild('build', root, 'Run ended before the build completed');
+    expect(abandoned.build).toMatchObject({
+      id: buildId,
+      status: 'failed',
+      error: 'Run ended before the build completed',
+    });
+    expect((await service.status('build', root, runtimeRoot)).build?.status).toBe('failed');
+    await expect(service.releaseRuntimeRoot(runtimeRoot)).resolves.toBeUndefined();
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    await rm(runtimeRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('runs a built-in static preview from the Git runtime checkout', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'git-static-preview-task-'));
+  const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-static-preview-runtime-'));
+  const service = createDeveloperToolsService();
+  try {
+    await mkdir(path.join(runtimeRoot, 'site'));
+    await writeFile(path.join(runtimeRoot, 'site', 'index.html'), '<html><body>runtime checkout</body></html>');
+    await writeFile(path.join(runtimeRoot, 'site', 'app.js'), 'console.log("app")');
+    const started = await service.start('static', root, { static: true, cwd: 'site', path: '/' }, runtimeRoot);
+    expect(started.preview).toMatchObject({ state: 'running', pid: null, ownership: 'managed', canRestart: true });
+    expect(await fetch(started.preview.url!).then(response => response.text())).toContain('runtime checkout');
+    expect(await fetch(`${started.preview.url}app.js`).then(response => response.text())).toContain('app');
+    expect(await readdir(root)).toEqual([]);
+
+    const restarted = await service.restart('static', root);
+    expect(restarted.preview.state).toBe('running');
+    expect(restarted.preview.url).not.toBe(started.preview.url);
+    await expect(fetch(started.preview.url!)).rejects.toThrow();
+
+    expect((await service.stop('static', root)).preview.state).toBe('stopped');
+    await expect(fetch(restarted.preview.url!)).rejects.toThrow();
+    await service.releaseRuntimeRoot(runtimeRoot);
+    expect((await service.status('static', root, runtimeRoot)).preview.state).toBe('stopped');
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    await rm(runtimeRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('serves SPA fallback and rejects dotfiles and traversal outside the built-in static root', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'static-preview-security-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'index.html'), '<html><body>spa shell</body></html>');
+    await writeFile(path.join(root, '.env'), 'SECRET=1');
+    const spa = await service.start('spa', root, { static: true, spa: true });
+    expect(await fetch(`${spa.preview.url}some/route`).then(response => response.text())).toContain('spa shell');
+    await service.stop('spa', root);
+
+    const plain = await service.start('plain', root, { static: true });
+    expect(await fetch(`${plain.preview.url}.env`).then(response => response.status)).toBe(404);
+    const port = Number(new URL(plain.preview.url!).port);
+    const traversalStatus = await new Promise<number | undefined>((resolve, reject) => {
+      get({ host: '127.0.0.1', port, path: '/../outside.txt' }, response => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on('error', reject);
+    });
+    expect(traversalStatus).toBeGreaterThanOrEqual(400);
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('restarts a retired npx serve receipt on the built-in static server', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'static-preview-migrate-'));
+  const legacy = {
+    command: process.platform === 'win32' ? 'npx.cmd' : 'npx',
+    args: ['--yes', 'serve@14', '-l', 'tcp://127.0.0.1:{port}', '--no-port-switching', '-n', '-L', '.', '-s'],
+    cwd: '.', path: '/',
+  };
+  const db = {
+    prepare: () => ({
+      get: () => ({ config_json: JSON.stringify(legacy) }),
+      run: () => {},
+    }),
+  } as unknown as SqliteDb;
+  const service = createDeveloperToolsService(db);
+  try {
+    await writeFile(path.join(root, 'index.html'), '<html><body>migrated</body></html>');
+    expect((await service.status('legacy', root)).preview.canRestart).toBe(true);
+    const restarted = await service.restart('legacy', root);
+    expect(restarted.preview).toMatchObject({ state: 'running', pid: null });
+    expect(await fetch(restarted.preview.url!).then(response => response.text())).toContain('migrated');
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('reports and stops a managed preview after task or runtime directory migration', async () => {
+  const oldTask = await mkdtemp(path.join(tmpdir(), 'preview-migrate-old-task-'));
+  const newTask = await mkdtemp(path.join(tmpdir(), 'preview-migrate-new-task-'));
+  const oldRuntime = await mkdtemp(path.join(tmpdir(), 'preview-migrate-old-runtime-'));
+  const newRuntime = await mkdtemp(path.join(tmpdir(), 'preview-migrate-new-runtime-'));
+  const service = createDeveloperToolsService();
+  try {
+    await mkdir(path.join(newTask), { recursive: true });
+    await mkdir(path.join(newRuntime), { recursive: true });
+    await writeFile(path.join(oldRuntime, 'server.cjs'), `
+      require('node:http').createServer((_req, res) => res.end('ready'))
+        .listen(Number(process.argv[2]), '127.0.0.1');
+    `);
+    const started = await service.start('conversation', oldTask, {
+      command: 'node', args: ['server.cjs', '{port}'],
+    }, oldRuntime);
+    expect(started.preview.state).toBe('running');
+    await expect(service.status('conversation', newTask, newRuntime)).resolves.toMatchObject({
+      preview: { state: 'running', ownership: 'managed' },
+    });
+    await expect(service.stop('conversation', newTask)).resolves.toMatchObject({
+      preview: { state: 'stopped', pid: null, url: null },
+    });
+  } finally {
+    await service.shutdown();
+    await rm(oldTask, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    await rm(newTask, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    await rm(oldRuntime, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    await rm(newRuntime, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 
@@ -298,38 +470,135 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
     expect(prompt).toContain('不改造原有业务逻辑');
     expect(prompt).toContain('移除 mock');
     expect(prompt).toContain('--conversation "conversation"');
+    expect(prompt).toContain('--task "task" --conversation "conversation" --daemon-url "http://127.0.0.1:1234"');
     expect(prompt).toContain('--workspace "workspace"');
   }
+  expect(preview).toContain('普通 HTML 默认使用客户端内置成果预览');
+  expect(preview).toContain('只有内置预览无法满足的必要运行条件');
+  expect(preview).toContain('浏览器自动化不可用本身不需要启动服务');
   expect(preview).toContain('{port}');
-  expect(preview).toContain('start --config-file');
+  expect(preview).toContain('prompt-preview');
+  expect(preview).toContain('不要用 start --config-file');
+  expect(preview).toContain('严禁执行编译、构建、打包或导出命令');
+  expect(preview).toContain('vite build');
+  expect(preview).toContain('Vite 只启动 dev server');
   expect(preview).toContain('用返回的状态和 URL 验证页面');
+  expect(preview).toContain('daemon 内置静态服务');
+  expect(preview).toContain('{"static":true,"cwd":".","path":"/"}');
+  expect(preview).not.toContain('npx serve');
+  expect(preview).not.toContain('serve@14');
+  expect(preview).not.toContain('--no-port-switching');
+  expect(preview).not.toContain('tcp://127.0.0.1:{port}');
+  expect(preview).toContain('预览就绪后界面会自动在预览区域的浏览器页签打开；后续打开、停止和重启由界面直接管理。');
   expect(build).toContain('file://');
+  expect(build).toContain('用户通过开发工具发起了「编译成果物」');
+  expect(build).toContain('这是本次要完成的操作，请遵守以下行为规范执行');
+  expect(build.indexOf('用户通过开发工具发起了「编译成果物」')).toBeLessThan(build.indexOf('目标：'));
   for (const instructions of [build,
     developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' }),
   ]) {
     expect(instructions).toContain('sandbox="allow-scripts allow-downloads"');
   }
   const recompile = developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' });
+  expect(recompile).toContain('用户通过开发工具发起了「重新编译」');
   expect(recompile).toContain('重新编译');
   expect(recompile).toContain('覆盖');
   expect(recompile).toContain('编译所需文件由守护进程自动同步到任务专属运行目录');
   expect(recompile).not.toContain('use-build');
   expect(build).toContain('页面已初始化');
+  expect(build).toContain('先进入任务目录内的实际工程目录，再执行');
   expect(build).toContain('run-logged --json --');
   expect(build).toContain('2>&1');
   expect(build).toContain('build-complete --build-id');
+  expect(build).toContain('产物目录沿用工程已有约定');
+  expect(build).toContain('只有最终成功编译产出的目录不在编译产出物白名单目录');
+  expect(build).toContain('--file <实际输出HTML路径> --source-file <实际源码入口>');
+  expect(build).not.toContain('--file preview-dist/index.html');
 });
 
-it('loads managed preview and build instructions only for the requested action', () => {
+it('prefers built-in HTML preview and reserves managed services for unmet runtime needs', () => {
   const hint = renderDevelopmentContract({ taskId: 'task', conversationId: 'conv', daemonUrl: 'http://127.0.0.1:1234' });
+  expect(hint).toContain("Use the client's built-in artifact preview by default for generated or edited HTML");
+  expect(hint).toContain('files preview "task" "<task-relative.html>" --daemon-url "http://127.0.0.1:1234" --json');
+  expect(hint).toContain('Browser automation being unavailable is not a reason to start a server');
+  expect(hint).toContain('only when the built-in preview cannot provide a required runtime capability');
+  expect(hint).toContain('Preview actions never run build, compile, bundle, or export commands');
   expect(hint).toContain('prompt-preview');
+  expect(hint).toContain('same build attempt and build ID workflow');
   expect(hint).toContain('prompt-build');
   expect(hint).toContain('--task "task" --conversation "conv"');
   expect(hint).toContain('use them directly');
   expect(hint).toContain('inspect that browser observation for rendering failures');
+  expect(hint).toContain('Static HTML, decks and media use their usual delivery flow unless this capability is requested.');
+  expect(hint).not.toContain('npx serve');
   expect(hint).not.toContain('before building sibling pages');
   expect(hint).not.toContain('begin-build');
   expect(hint).not.toContain('sandbox="allow-scripts allow-downloads"');
+});
+
+it.each(['win32', 'linux'] as const)('keeps static task previews on the built-in daemon static server on %s', (platform) => {
+  const prompt = developerToolsPrompt({ action: 'prompt-preview', platform, taskId: 'task', conversationId: 'conversation',
+    cwd: 'task-root', daemonUrl: 'http://127.0.0.1:1234' });
+  expect(prompt.startsWith('用户通过开发工具发起了「启动预览服务」，明确要求为当前任务启动预览服务并返回可访问的预览地址。')).toBe(true);
+  expect(prompt.indexOf('用户通过开发工具发起了「启动预览服务」')).toBeLessThan(prompt.indexOf('先确认当前工程只是普通静态目录或静态产出物'));
+  expect(prompt).toContain('这是本次要完成的操作，请遵守以下行为规范执行');
+  expect(prompt).toContain('只有这个确认成立，才使用 daemon 内置静态服务');
+  expect(prompt).toContain('{"static":true,"cwd":".","path":"/"}');
+  expect(prompt).toContain('cwd 相对于当前任务目录');
+  expect(prompt).toContain('作为 preview.config.json 写入当前任务目录');
+  expect(prompt).toContain('prompt-preview');
+  expect(prompt).toContain('不要用 start --config-file');
+  expect(prompt).toContain('静态预览没有独立的静态服务器进程');
+  expect(prompt).toContain('不要把整个仓库根目录暴露出去');
+  expect(prompt).toContain('仅在确实需要 history 路由回退时加 "spa":true');
+  expect(prompt).not.toContain('serve@14');
+  expect(prompt).not.toContain('--no-port-switching');
+  expect(prompt).not.toContain('tcp://127.0.0.1:{port}');
+});
+
+it.each(['win32', 'linux'] as const)('keeps static Git runtime previews on the built-in daemon static server on %s', (platform) => {
+  const prompt = developerToolsPrompt({ action: 'prompt-preview', platform, taskId: 'task', conversationId: 'conversation',
+    cwd: 'task-root', runtimeRoot: 'cache/git-context-cache/repo/branch',
+    daemonUrl: 'http://127.0.0.1:1234' });
+  expect(prompt.startsWith('用户通过开发工具发起了「启动预览服务」，明确要求为当前任务启动预览服务并返回可访问的预览地址。')).toBe(true);
+  expect(prompt.indexOf('用户通过开发工具发起了「启动预览服务」')).toBeLessThan(prompt.indexOf('先确认当前关联的仓库分支只是普通静态仓库或静态产出物仓库'));
+  expect(prompt).toContain('这是本次要完成的操作，请遵守以下行为规范执行');
+  expect(prompt).toContain('只有这个确认成立，才使用 daemon 内置静态服务');
+  expect(prompt).toContain('{"static":true,"cwd":".","path":"/"}');
+  expect(prompt).toContain('cwd 相对于任务专属运行目录');
+  expect(prompt).toContain('不得以任务目录或稀疏 .worktree 作为服务根');
+  expect(prompt).toContain('作为 preview.config.json 写入运行目录根');
+  expect(prompt).toContain('prompt-preview');
+  expect(prompt).toContain('不要用 start --config-file');
+  expect(prompt).toContain('静态预览由 daemon 内置静态服务提供，没有独立进程');
+  expect(prompt).toContain('不要把整个仓库根目录暴露出去');
+  expect(prompt).toContain('仅在确实需要 history 路由回退时加 "spa":true');
+  expect(prompt).not.toContain('serve@14');
+});
+
+it('points a failed built-in static preview at its static JSON', () => {
+  const prompt = developerToolsPrompt({
+    action: 'prompt-preview', taskId: 'task', conversationId: 'conversation', cwd: 'task-root', daemonUrl: 'http://127.0.0.1:1234',
+    preview: { state: 'failed', url: null, pid: null, error: 'missing index.html', output: '', canRestart: true, generation: 1 },
+    previewConfig: { static: true, cwd: 'dist', path: '/' },
+  });
+  expect(prompt.startsWith('用户通过开发工具发起了「启动预览服务」，但当前预览启动失败。')).toBe(true);
+  expect(prompt).toContain('严禁执行编译、构建、打包或导出命令');
+  expect(prompt).toContain('也不要调用 begin-build、build-complete、build-failed');
+  expect(prompt).toContain('"spa":true');
+  expect(prompt).not.toContain('npx serve');
+  expect(prompt).not.toContain('serve@14');
+});
+
+it('states the requested development action before its conventions', () => {
+  const input = { taskId: 'task', conversationId: 'conversation', cwd: 'task-root', daemonUrl: 'http://127.0.0.1:1234' };
+  const preview = developerToolsPrompt({ ...input, action: 'prompt-preview' });
+  expect(preview).toContain('这是本次要完成的操作，请遵守以下行为规范执行：');
+  const build = developerToolsPrompt({ ...input, action: 'prompt-build' });
+  expect(build.indexOf('用户通过开发工具发起了「编译成果物」')).toBe(0);
+  expect(build.indexOf('用户通过开发工具发起了「编译成果物」')).toBeLessThan(build.indexOf('完整命令前缀'));
+  const recompile = developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' });
+  expect(recompile.indexOf('用户通过开发工具发起了「重新编译」')).toBe(0);
 });
 
 it.each(['win32', 'linux'] as const)('uses injected CLI paths on %s for preview and build tasks', (platform) => {
@@ -354,6 +623,7 @@ it('routes Git-backed development commands through the task runtime runner', () 
     runtimeRoot: 'cache/git-context-cache/repo/branch', daemonUrl: 'http://127.0.0.1:1234' };
   for (const action of ['prompt-preview', 'prompt-build'] as const) {
     const prompt = developerToolsPrompt({ ...input, action });
+    expect(prompt.indexOf('完整命令前缀（其余命令使用短前缀）')).toBeLessThan(prompt.indexOf('CLI 自动补齐'));
     expect(prompt).toContain('任务专属运行目录');
     expect(prompt).toContain('git-context-cache 中对应仓库分支的 runners/<branchHash>/<projectId>');
     expect(prompt).toContain(JSON.stringify(input.runtimeRoot));
@@ -370,10 +640,23 @@ it('routes Git-backed development commands through the task runtime runner', () 
     expect(prompt).toContain('只读参考检出仅用于查看仓库结构');
   }
   const preview = developerToolsPrompt({ ...input, action: 'prompt-preview' });
+  const previewConfigPath = JSON.stringify(path.join(input.runtimeRoot, 'preview.config.json'));
+  expect(preview).toContain('先进入运行目录内的实际工程目录，再执行');
+  expect(preview).toContain('严禁在任务目录运行依赖安装、编译、构建、预览或开发服务器命令');
+  expect(preview).toContain('静态预览由 daemon 内置静态服务提供，必须以运行目录内的实际工程目录为服务根');
+  expect(preview).toContain('不得以任务目录或稀疏 .worktree 为服务根');
+  expect(preview).toContain('cwd 相对于任务专属运行目录');
   expect(preview).toContain('相对于运行目录');
+  expect(preview).toContain('运行辅助文件（例如 preview.config.json）只写入运行目录根，不写入任务目录。');
+  expect(preview).toContain(previewConfigPath);
+  expect(preview).toContain('preview.config.json 准备好后执行');
+  expect(preview).not.toContain('serve@14');
   const build = developerToolsPrompt({ ...input, action: 'prompt-build' });
   expect(build).toContain('任务目录只接收编译产出物');
   expect(build).toContain('--source-file 是任务专属运行目录内的源码入口相对路径');
+  expect(build).toContain('产物目录沿用工程已有约定');
+  expect(build).toContain('只有最终成功编译产出的目录不在编译产出物白名单目录');
+  expect(build).not.toContain('--file preview-dist/index.html');
 });
 
 it('preserves the dependency download failure without echoing registry credentials', () => {

@@ -1,0 +1,36 @@
+:root {
+  /* Transparent workspace layers share the application background. */
+  --veil-shell: transparent;
+  --veil-page: transparent;
+  --veil-canvas: transparent;
+  --veil-panel: transparent;
+}
+
+.workspace-shell[data-client-type] .workspace-tabs-chrome.app-chrome-header {
+  --workspace-tab-bar-bg: var(--content-frame-ground);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.workspace-shell[data-settings-page] {
+  background: var(--content-frame-ground);
+}
+
+/* Preserve solid surfaces when translucent materials are unavailable. */
+@media (prefers-reduced-transparency: reduce) {
+  html:root {
+    --veil-shell: var(--content-frame-ground);
+    --veil-page: var(--content-frame-ground);
+    --veil-canvas: var(--bg);
+    --veil-panel: var(--bg-panel);
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html:root {
+    --veil-shell: var(--content-frame-ground);
+    --veil-page: var(--content-frame-ground);
+    --veil-canvas: var(--bg);
+    --veil-panel: var(--bg-panel);
+  }
+}

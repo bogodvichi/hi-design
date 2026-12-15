@@ -52,7 +52,7 @@ import {
 } from '../edit-mode/bridge';
 import { isApprovedFontStylesheetHref } from './deck-thumbnail-parser';
 import { buildScopedModulePreloadLinks } from './preview-module-preloads';
-import { buildPagePilotRuntimeBridge } from './page-pilot-runtime';
+import { buildNestedPreviewTools } from './nested-preview-tools';
 import { bindVue2PreviewComments } from './vue2-comment-projection';
 
 export type SrcdocOptions = {
@@ -70,7 +70,6 @@ export type SrcdocOptions = {
   /** Original file bytes before inlining or transforming the preview. */
   commentArtifactSource?: string;
   editBridge?: boolean;
-  pagePilotRuntime?: string;
   paletteBridge?: boolean;
   initialPalette?: string | null;
   previewFocusGuard?: boolean;
@@ -479,13 +478,15 @@ export function buildSrcdoc(
     ? injectPaletteBridge(withSelection, { initialPalette: options.initialPalette ?? null })
     : withSelection;
   const withEdit = options.editBridge ? injectManualEditBridge(withPalette) : withPalette;
+  const nestedCommentTools = Boolean(options.selectionBridge || options.commentBridge || options.inspectBridge);
+  const withNestedTools = nestedCommentTools || options.editBridge
+    ? injectAfterHeadOpen(withEdit, buildNestedPreviewTools(nestedCommentTools, Boolean(options.editBridge)))
+    : withEdit;
   // The tweaks bridge is always injected — it's a passive listener that
   // toggles a `.tw-panel`'s visibility in response to host postMessage. Tying
   // it to a per-call option would force iframe srcdoc regeneration (and a
   // visible flash) every time the host toggle flips.
-  const withPilot = options.pagePilotRuntime
-    ? injectAfterHeadOpen(withEdit, buildPagePilotRuntimeBridge(options.pagePilotRuntime)) : withEdit;
-  const withTweaks = injectTweaksBridge(withPilot);
+  const withTweaks = injectTweaksBridge(withNestedTools);
   const withTransport = injectSrcdocTransportActivationBridge(
     injectExportCaptureBridge(injectSnapshotBridge(injectPreviewContentSizeBridge(
       withTweaks,
@@ -633,6 +634,8 @@ export function buildLazySrcdocTransport(): string {
 export interface SrcDocActivationInputs {
   /** The real artifact HTML the host wants to inject into the shell. */
   srcDoc: string;
+  /** Current transport generation the host will activate. */
+  generation: string;
   /** Host is currently showing the URL-loaded iframe (srcDoc iframe is hidden). */
   useUrlLoadPreview: boolean;
   /** Host's render pipeline is routing through the lazy transport shell. */
@@ -641,6 +644,8 @@ export interface SrcDocActivationInputs {
   shellReady: boolean;
   /** Which artifact HTML has already been pushed into this shell (dedupe). */
   activatedHtml: string | null;
+  /** Which transport generation owns that pushed HTML. */
+  activatedGeneration: string | null;
 }
 
 /**
@@ -659,7 +664,14 @@ export function canActivateSrcDocTransport(state: SrcDocActivationInputs): boole
   if (state.useUrlLoadPreview) return false;
   if (!state.useLazySrcDocTransport) return false;
   if (!state.shellReady) return false;
-  if (state.activatedHtml === state.srcDoc) return false;
+  // A generation change means the shell owns a different activation bridge,
+  // even when the underlying artifact bytes are unchanged by a refresh.
+  if (
+    state.activatedHtml === state.srcDoc
+    && state.activatedGeneration === state.generation
+  ) {
+    return false;
+  }
   return true;
 }
 

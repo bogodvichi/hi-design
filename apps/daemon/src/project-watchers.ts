@@ -32,6 +32,7 @@ const WATCHER_ONLY_IGNORE_NAMES = new Set([
   '.od-process',
   '.open-design',
   '.cover.png',
+  '.cover.tmp.png',
 ]);
 export type ProjectWatchKind = 'add' | 'change' | 'unlink';
 export interface ProjectWatchEvent { type: 'file-changed'; path: string; kind: ProjectWatchKind }

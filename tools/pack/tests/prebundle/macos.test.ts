@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
 
-import { PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES } from "@/prebundle-runtime-dependencies.js";
 import {
   MAC_DAEMON_PREBUNDLE_ESM_REQUIRE_BANNER,
   MAC_PREBUNDLE_COPIED_RUNTIME_DEPENDENCIES,
@@ -84,7 +83,6 @@ describe("mac standalone prebundle policy", () => {
       "hyperframes",
       "node-pty",
       "sharp",
-      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ]);
     expect(MAC_PREBUNDLE_POLICIES.daemonSidecar.externals).toEqual([
       "better-sqlite3",
@@ -93,7 +91,6 @@ describe("mac standalone prebundle policy", () => {
       "hyperframes",
       "node-pty",
       "sharp",
-      ...PREBUNDLE_OPTIONAL_TEMPLATE_ENGINES,
     ]);
     expect(MAC_PREBUNDLE_POLICIES.webSidecar.externals).toEqual([]);
     expect(MAC_DAEMON_PREBUNDLE_ESM_REQUIRE_BANNER).toContain("createRequire");

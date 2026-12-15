@@ -1758,9 +1758,6 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      onBrowseRegistry={() => changeView('plugins')}
      onOpenIntegrations={() => openIntegrationTab('connectors')}
      onOpenMcp={() => openIntegrationTab('mcp')}
-      onOpenNewTeam={() => {
-        window.dispatchEvent(new CustomEvent('hdw:open-new-team'));
-      }}
      onStartBlankProject={startBlankProjectFromRail}
      promptHandoff={blankTask ? null : homePromptHandoff}
      isSharedProject={isSharedProject}

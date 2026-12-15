@@ -7,8 +7,7 @@
      the preview surface and a click opens the file in a workspace tab. */
   grid-template-columns: minmax(0, 1fr);
   min-height: 0;
-  /* #5517 material: the panel rides the app wash like the file preview does
-     (veil-canvas), instead of painting an edge-to-edge solid ground. */
+  /* The file grid and preview share the surrounding workspace surface. */
   background: var(--veil-canvas);
 }
 .df-reloading-overlay {

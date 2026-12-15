@@ -11,13 +11,27 @@ import type {
 } from '../../src/collab/project-request-authority.js';
 import { createToolRequestAuth } from '../../src/http/tool-request-auth.js';
 import { ToolTokenRegistry } from '../../src/tool-tokens.js';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { closeDatabase, insertProject, insertConversation, openDatabase, upsertMessage, listMessages } from '../../src/db.js';
 import type { DeveloperToolsResponse } from '@open-design/contracts';
+import sharp from 'sharp';
+import { normalizeProjectCover } from '../../src/artifacts/project-cover.js';
 
-it('registers and reuses a Skill-produced HTML on the originating Run and invalidates changed files', async () => {
+async function variedPngBase64(phase: 0 | 1 | 2 = 0): Promise<string> {
+  const raw = Buffer.alloc(8 * 8 * 3);
+  for (let index = 0; index < 64; index++) {
+    const dark = index < (phase + 1) * 8;
+    const light = dark ? false : (index + phase) % 3 < 2;
+    raw[index * 3] = light ? 255 : 0;
+    raw[index * 3 + 1] = light ? 255 : 0;
+    raw[index * 3 + 2] = light ? 255 : 0;
+  }
+  return (await sharp(raw, { raw: { width: 8, height: 8, channels: 3 } }).png().toBuffer()).toString('base64');
+}
+
+it('registers a user-started build on the originating Run and invalidates changed files', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'development-route-'));
   const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
   insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
@@ -35,13 +49,25 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
   const server = createServer(app); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
   const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
-  const post = (body: unknown) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const origin = new URL(url).origin;
+  const post = (body: unknown, browserOrigin?: string) => fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(browserOrigin ? { Origin: browserOrigin } : {}) },
+    body: JSON.stringify(body),
+  });
   const read = (response: Response) => response.json() as Promise<DeveloperToolsResponse>;
+  const requestBuild = () => post({ action: 'prompt-build' }, origin).then(read);
   try {
     expect((await fetch(url).then(read)).status.capabilities).toEqual({ preview: false, build: false, checkoutPending: false });
     await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>');
     await writeFile(path.join(root, 'review.html'), '<button onclick="this.textContent=1">0</button>');
-    const begin = await post({ action: 'begin-build', file: 'review.html', sourceFile: 'source.html', runId: 'run' });
+    expect((await post({ action: 'begin-build', file: 'review.html', sourceFile: 'source.html', runId: 'run' })).status).toBe(403);
+    expect((await fetch(url).then(read)).status.build).toBeNull();
+    const pending = await requestBuild();
+    expect(pending.status.build?.status).toBe('building');
+    const buildInput = { action: 'begin-build', file: 'review.html', sourceFile: 'source.html', runId: 'run' };
+    expect((await post({ ...buildInput, buildId: 'different-build' })).status).toBe(400);
+    const begin = await post({ ...buildInput, buildId: pending.status.build!.id });
     expect(begin.ok).toBe(true);
     const { status } = await read(begin);
     const recipe = { cwd: '.', buildCommand: 'pnpm export:html', verifyCommand: 'pnpm test:offline', configFiles: [] };
@@ -52,7 +78,7 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
     const reused = await fetch(`${url}?runId=reuse`).then(read);
     expect(reused.status.build?.status).toBe('ready');
     expect((await fetch(url).then(read)).status.capabilities?.build).toBe(true);
-    const prompt = await post({ action: 'prompt-build' }).then(read);
+    const prompt = await requestBuild();
     expect(prompt.status.build?.status).toBe('building');
     expect(prompt.status.build?.id).not.toBe(status.build!.id);
     expect(prompt.prompt).toContain('重新编译');
@@ -64,19 +90,144 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
     await writeFile(path.join(root, 'source.html'), 'changed');
     expect((await fetch(`${url}?runId=run`).then(read)).status.build?.status).toBe('stale');
     expect((await post({ action: 'use-build', runId: 'reuse' })).status).toBe(400);
-    const rebuild = await post({ action: 'prompt-build' }).then(read);
+    const rebuild = await requestBuild();
+    expect(rebuild.status.build?.id).toBe(prompt.status.build?.id);
     expect(rebuild.prompt).toContain(recipe.buildCommand);
     expect(rebuild.prompt).toContain(`begin-build --build-id ${rebuild.status.build!.id} --file 'review.html' --source-file 'source.html'`);
     expect(rebuild.prompt).not.toContain('依赖清单已变化');
     await post({ action: 'build-failed', buildId: rebuild.status.build!.id, error: 'export script missing' });
     await writeFile(path.join(root, 'package.json'), '{}');
-    const repair = await post({ action: 'prompt-build' }).then(read);
+    const repair = await requestBuild();
     expect(repair.prompt).toContain('export script missing');
     expect(repair.prompt).toContain('依赖清单已变化');
     expect(repair.prompt).toContain(recipe.verifyCommand);
   } finally {
     await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
     closeDatabase(); await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('reports preview and build capabilities directly for a Vue project', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'development-vue-route-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  const app = express(); app.use(express.json()); const service = createDeveloperToolsService();
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: { framework: 'vue', vueArtifactCheck: { status: 'unresolved' } } }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const server = createServer(app); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
+  try {
+    const { status } = await fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>);
+    expect(status.capabilities).toEqual({ preview: true, build: true, checkoutPending: false });
+  } finally {
+    await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase(); await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('reports build and preview capabilities for a non-Vue project with a whitelisted output', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'development-output-route-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  await mkdir(path.join(root, 'dist'), { recursive: true });
+  await writeFile(path.join(root, 'dist', 'index.html'), '<!doctype html><html><body>compiled</body></html>');
+  const app = express(); app.use(express.json()); const service = createDeveloperToolsService();
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: { framework: 'other' } }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const server = createServer(app); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
+  try {
+    const { status } = await fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>);
+    expect(status.artifactPresent).toBe(true);
+    expect(status.build?.outputFile).toBe('dist/index.html');
+    expect(status.capabilities).toEqual({ preview: true, build: true, checkoutPending: false });
+  } finally {
+    await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase(); await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('captures a running preview cover only when the existing cover is unhealthy', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'preview-cover-route-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  const server = createServer((_req, res) => res.end('<html><body>preview</body></html>'));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const previewUrl = `http://127.0.0.1:${address.port}/`;
+  const app = express(); app.use(express.json());
+  const service = createDeveloperToolsService();
+  await service.attach('conversation', root, previewUrl);
+  const observePreviewPage = vi.fn(async () => ({
+    state: 'observed' as const, checkedAt: 1, visibleTextChars: 12, nextCheck: 'ok',
+  }));
+  const screenshot = await variedPngBase64();
+  const capturePreviewPage = vi.fn(async () => screenshot);
+  const syncPreviewCoverToHdw = vi.fn(async (_projectId: string, _cover: Buffer, _projectDir: string) => {});
+  const notifyPreviewCoverChanged = vi.fn();
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true,
+    observePreviewPage, capturePreviewPage,
+    syncPreviewCoverToHdw, notifyPreviewCoverChanged,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const httpServer = createServer(app);
+  await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+  const httpAddress = httpServer.address(); if (!httpAddress || typeof httpAddress === 'string') throw new Error('No HTTP port');
+  const url = `http://127.0.0.1:${httpAddress.port}/api/projects/task/conversations/conversation/developer-tools`;
+  try {
+    const post = (body: unknown) => fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    expect((await fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>)).status.preview).toMatchObject({
+      state: 'running', ownership: 'external', url: previewUrl,
+    });
+    const coverFile = path.join(root, '.cover.png');
+    await vi.waitFor(async () => {
+      expect(await readFile(coverFile)).toBeDefined();
+    }, { timeout: 1000, interval: 20 });
+    expect(observePreviewPage).toHaveBeenCalledOnce();
+    expect(capturePreviewPage).toHaveBeenCalledOnce();
+    expect((await sharp(coverFile).metadata()).width).toBe(426);
+    expect(syncPreviewCoverToHdw).toHaveBeenCalledExactlyOnceWith('task', expect.any(Buffer), root);
+    expect(notifyPreviewCoverChanged).toHaveBeenCalledExactlyOnceWith('task', expect.any(String));
+
+    const healthyCover = await sharp(coverFile).toBuffer();
+    expect((await post({ action: 'attach-preview', url: previewUrl })).status).toBe(200);
+    await vi.waitFor(async () => {
+      expect(await readFile(coverFile)).toEqual(healthyCover);
+    }, { timeout: 1000, interval: 20 });
+    expect(observePreviewPage).toHaveBeenCalledTimes(2);
+    expect(capturePreviewPage).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+      expect(syncPreviewCoverToHdw).toHaveBeenCalledTimes(2);
+    }, { timeout: 1000, interval: 20 });
+    expect(syncPreviewCoverToHdw).toHaveBeenNthCalledWith(2, 'task', healthyCover, root);
+    await post({ action: 'stop' });
+  } finally {
+    await new Promise<void>(resolve => httpServer.close(() => resolve()));
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await service.shutdown();
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 
@@ -98,20 +249,31 @@ it('reports a completed build so an already shared project republishes its artif
   const server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
-  const post = (body: unknown) => fetch(
-    `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+  const origin = `http://127.0.0.1:${address.port}`;
+  const post = (body: unknown, browserOrigin?: string) => fetch(
+    `${origin}/api/projects/task/conversations/conversation/developer-tools`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(browserOrigin ? { Origin: browserOrigin } : {}) },
+      body: JSON.stringify(body),
+    },
   );
   const read = (response: Response) => response.json() as Promise<DeveloperToolsResponse>;
   try {
     await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>');
     await writeFile(path.join(root, 'review.html'), '<button onclick="this.textContent=1">0</button>');
-    const { status } = await read(await post({ action: 'begin-build', file: 'review.html', sourceFile: 'source.html' }));
+    const pending = await read(await post({ action: 'prompt-build' }, origin));
+    const { status } = await read(await post({
+      action: 'begin-build', buildId: pending.status.build!.id, file: 'review.html', sourceFile: 'source.html',
+    }));
     expect(onBuildCompleted).not.toHaveBeenCalled();
     const complete = await post({ action: 'build-complete', buildId: status.build!.id, file: 'review.html', sourceFile: 'source.html' });
     expect(complete.ok, await complete.text()).toBe(true);
     expect(onBuildCompleted).toHaveBeenCalledOnce();
-    expect(onBuildCompleted).toHaveBeenCalledWith('task');
+    expect(onBuildCompleted).toHaveBeenCalledWith('task', expect.objectContaining({
+      status: 'ready',
+      outputFile: 'review.html',
+    }));
   } finally {
     await service.shutdown();
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -120,29 +282,164 @@ it('reports a completed build so an already shared project republishes its artif
   }
 });
 
-it('starts the last successful managed launch after service recreation and retains it through a failed launch', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'repeat-preview-'));
+it('does not capture a cover when the task browser opens a preview', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'task-browser-cover-'));
   const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  const previewServer = createServer((_req, res) => res.end('<html><body>preview</body></html>'));
+  await new Promise<void>(resolve => previewServer.listen(0, '127.0.0.1', resolve));
+  const previewAddress = previewServer.address(); if (!previewAddress || typeof previewAddress === 'string') throw new Error('No preview port');
+  const previewUrl = `http://127.0.0.1:${previewAddress.port}/preview`;
+  const app = express(); app.use(express.json());
+  const service = createDeveloperToolsService();
+  await service.attach('conversation', root, previewUrl);
+  const observePreviewPage = vi.fn(async () => ({
+    state: 'observed' as const, checkedAt: 1, visibleTextChars: 12, nextCheck: 'ok',
+  }));
+  const capturePreviewPage = vi.fn(async () => await variedPngBase64());
+  const executeBrowser = vi.fn(async () => ({ state: 'open', value: 'Observed by the Agent' }));
+  const registry = new ToolTokenRegistry();
+  const authorizeProjectToolRequest = vi.fn<AuthorizeProjectToolRequest>(async (): Promise<AuthorizedProjectToolRequest> => ({
+    workspace: { workspaceId: 'current-space', workspaceMemberId: 'current-member' },
+  }));
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true,
+    observePreviewPage, capturePreviewPage, taskBrowser: { execute: executeBrowser },
+    authorizeProjectToolRequest, auth: createToolRequestAuth(registry), isApiTokenAuthorization: () => false,
+    findRunConversation: (runId: string) => runId === 'run' ? { projectId: 'task', conversationId: 'conversation' } : null,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
+  const post = (token: string, body: unknown) => fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    const grant = registry.mint({ runId: 'run', projectId: 'task' });
+    expect((await fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>)).status.preview).toMatchObject({
+      state: 'running', url: previewUrl,
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(observePreviewPage).toHaveBeenCalledOnce();
+    expect(capturePreviewPage).toHaveBeenCalledOnce();
+
+    const command = { operation: 'evaluate', expression: 'document.title' };
+    const browser = await post(grant.token, { action: 'browser', command });
+    expect(await browser.json()).toEqual({ state: 'open', value: 'Observed by the Agent' });
+    expect(executeBrowser).toHaveBeenCalledExactlyOnceWith('run', root, command, previewUrl);
+    expect(observePreviewPage).toHaveBeenCalledOnce();
+    expect(capturePreviewPage).toHaveBeenCalledOnce();
+
+    await post(grant.token, { action: 'stop' });
+  } finally {
+    await new Promise<void>(resolve => previewServer.close(() => resolve()));
+    registry.clear();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await service.shutdown();
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('re-captures preview covers on start and restart even when a healthy cover exists', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'preview-cover-refresh-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  const app = express(); app.use(express.json());
+  const service = createDeveloperToolsService();
+  await writeFile(path.join(root, 'index.html'), '<html><body>preview</body></html>');
+  const coverFile = path.join(root, '.cover.png');
+  const screenshots = [
+    await variedPngBase64(0), await variedPngBase64(1), await variedPngBase64(2),
+  ];
+  await writeFile(coverFile, await normalizeProjectCover(Buffer.from(screenshots[0]!, 'base64')));
+  const existingCover = await sharp(coverFile).toBuffer();
+  const observePreviewPage = vi.fn(async () => ({
+    state: 'observed' as const, checkedAt: 1, visibleTextChars: 12, nextCheck: 'ok',
+  }));
+  let screenshotIndex = 1;
+  const capturePreviewPage = vi.fn(async () => screenshots[screenshotIndex++]!);
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true,
+    observePreviewPage, capturePreviewPage,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
+  const post = (body: unknown) => fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  try {
+    const start = await post({ action: 'start', config: { static: true, cwd: '.', path: '/' } });
+    expect(start.status).toBe(200);
+    const startStatus = await start.json() as DeveloperToolsResponse;
+    expect(startStatus.status.preview).toMatchObject({ state: 'running', ownership: 'managed' });
+    await vi.waitFor(async () => {
+      expect(await readFile(coverFile)).toBeDefined();
+    }, { timeout: 1000, interval: 20 });
+    expect(observePreviewPage).toHaveBeenCalledOnce();
+    expect(capturePreviewPage).toHaveBeenCalledOnce();
+    const startedCover = await readFile(coverFile);
+
+    const restart = await post({ action: 'restart' });
+    expect(restart.status).toBe(200);
+    const restartStatus = await restart.json() as DeveloperToolsResponse;
+    expect(restartStatus.status.preview).toMatchObject({ state: 'running', ownership: 'managed' });
+    await vi.waitFor(async () => {
+      expect(await readFile(coverFile)).not.toEqual(startedCover);
+    }, { timeout: 1000, interval: 20 });
+    expect(observePreviewPage).toHaveBeenCalledTimes(2);
+    expect(capturePreviewPage).toHaveBeenCalledTimes(2);
+    await post({ action: 'stop' });
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await service.shutdown();
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('starts the last successful managed launch after service recreation and task-directory migration', async () => {
+  const oldRoot = await mkdtemp(path.join(tmpdir(), 'repeat-preview-old-'));
+  const newRoot = await mkdtemp(path.join(tmpdir(), 'repeat-preview-new-'));
+  const db = openDatabase(oldRoot, { dataDir: path.join(oldRoot, '.database') }), now = Date.now();
   insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
   insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
   let service = createDeveloperToolsService(db);
   try {
     const config = { command: 'node', args: ['server.ts', '{port}'] };
-    await writeFile(path.join(root, 'server.ts'), "import {createServer} from 'node:http';createServer((_req,res)=>res.end('ready')).listen(Number(process.argv[2]),'127.0.0.1');");
-    expect((await service.start('conversation', root, config)).preview.state).toBe('running');
-    await service.stop('conversation', root);
-    expect((await service.start('conversation', root, { ...config, args: ['missing.ts', '{port}'] })).preview.state).toBe('failed');
-    const failure = await service.preparePreview('conversation', root);
+    await writeFile(path.join(oldRoot, 'server.ts'), "import {createServer} from 'node:http';createServer((_req,res)=>res.end('ready')).listen(Number(process.argv[2]),'127.0.0.1');");
+    await writeFile(path.join(newRoot, 'server.ts'), "import {createServer} from 'node:http';createServer((_req,res)=>res.end('ready')).listen(Number(process.argv[2]),'127.0.0.1');");
+    expect((await service.start('conversation', oldRoot, config)).preview.state).toBe('running');
+    await service.stop('conversation', oldRoot);
+    expect((await service.start('conversation', oldRoot, { ...config, args: ['missing.ts', '{port}'] })).preview.state).toBe('failed');
+    const failure = await service.preparePreview('conversation', oldRoot);
     expect(failure.status.preview.output).toContain('missing.ts');
     await service.shutdown();
     service = createDeveloperToolsService(db);
-    expect((await service.status('conversation', root)).preview.canRestart).toBe(true);
-    const restored = await service.preparePreview('conversation', root);
+    expect((await service.status('conversation', newRoot)).preview.canRestart).toBe(true);
+    const restored = await service.preparePreview('conversation', newRoot);
     expect(await fetch(restored.status.preview.url!).then(r => r.text())).toBe('ready');
-    expect((await service.preparePreview('conversation', root)).status.preview.pid).toBe(restored.status.preview.pid);
-    expect((await service.status('other', root)).preview.canRestart).toBe(false);
+    expect((await service.preparePreview('conversation', newRoot)).status.preview.pid).toBe(restored.status.preview.pid);
+    expect((await service.status('other', newRoot)).preview.canRestart).toBe(false);
   } finally {
-    await service.shutdown(); closeDatabase(); await rm(root, { recursive: true, force: true });
+    await service.shutdown(); closeDatabase();
+    await rm(oldRoot, { recursive: true, force: true });
+    await rm(newRoot, { recursive: true, force: true });
   }
 });
 
@@ -171,12 +468,6 @@ it('checks task/conversation ownership and write authority before invoking devel
     authorize.mockImplementationOnce(async (_req, res) => { res.sendStatus(403); return false; });
     expect((await fetch(`${url}/valid/developer-tools`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'start', config: {} }) })).status).toBe(403);
     expect(start).not.toHaveBeenCalled();
-    const prepare = (body: unknown) => fetch(`http://127.0.0.1:${address.port}/api/projects/task/page-pilot/prepare`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-    expect((await prepare({ kind: 'preview', conversationId: 'foreign', url: 'http://127.0.0.1:5144/' })).status).toBe(404);
-    expect((await prepare({ kind: 'file', file: '../other/index.html' })).status).toBe(400);
-    expect((await prepare({ kind: 'preview', conversationId: 'valid', url: 'http://127.0.0.1:5144/' })).status).toBe(400);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await service.shutdown(); }
 });
 
@@ -207,13 +498,14 @@ it('authorizes a run-scoped tool token against the current workspace binding ins
   const server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test port');
-  const post = (token: string | null, body: unknown) => fetch(
+  const post = (token: string | null, body: unknown, origin?: string) => fetch(
     `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`,
     {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(origin ? { Origin: origin } : {}),
         'x-od-workspace-id': 'stale-space', 'x-od-workspace-member-id': 'stale-member', 'x-od-workspace-type': 'team',
       },
       body: JSON.stringify(body),
@@ -221,7 +513,7 @@ it('authorizes a run-scoped tool token against the current workspace binding ins
   );
   try {
     const grant = registry.mint({ runId: 'run', projectId: 'task' });
-    const response = await post(grant.token, { action: 'prompt-build', runId: 'run' });
+    const response = await post(grant.token, { action: 'prompt-preview', runId: 'run' });
     const text = await response.text();
     expect(response.status, text).toBe(200);
     const { prompt } = JSON.parse(text) as { prompt: string };
@@ -233,12 +525,22 @@ it('authorizes a run-scoped tool token against the current workspace binding ins
     expect(authorizeProjectRequest).not.toHaveBeenCalled();
 
     const foreignProject = registry.mint({ runId: 'foreign-run', projectId: 'other' });
-    expect((await post(foreignProject.token, { action: 'prompt-build', runId: 'foreign-run' })).status).toBe(403);
+    expect((await post(foreignProject.token, { action: 'prompt-preview', runId: 'foreign-run' })).status).toBe(403);
     const foreignConversation = registry.mint({ runId: 'other-conversation', projectId: 'task' });
-    expect((await post(foreignConversation.token, { action: 'prompt-build', runId: 'other-conversation' })).status).toBe(403);
+    expect((await post(foreignConversation.token, { action: 'prompt-preview', runId: 'other-conversation' })).status).toBe(403);
     expect(authorizeProjectToolRequest).toHaveBeenCalledOnce();
 
-    expect((await post(null, { action: 'prompt-build' })).status).toBe(403);
+    expect((await post(grant.token, { action: 'begin-build', file: 'review.html', sourceFile: 'index.html' },
+      `http://127.0.0.1:${address.port}`)).status).toBe(403);
+    const attempted = await post(grant.token, { action: 'prompt-build', runId: 'run' },
+      `http://127.0.0.1:${address.port}`);
+    expect(attempted.status).toBe(200);
+    const attempt = await attempted.json() as DeveloperToolsResponse & { prompt?: string };
+    expect(attempt.status.build?.status).toBe('building');
+    expect(attempt.prompt).toContain(`--build-id "${attempt.status.build!.id}"`);
+    expect(attempt.prompt).toContain('--workspace "current-space"');
+
+    expect((await post(null, { action: 'prompt-preview' })).status).toBe(403);
     expect(authorizeProjectRequest).toHaveBeenCalledOnce();
     expect(authorizeProjectRequest).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'task', { mode: 'write', capability: 'writeFiles' });
 

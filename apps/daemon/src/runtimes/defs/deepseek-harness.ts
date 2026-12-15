@@ -121,6 +121,9 @@ export const deepseekHarnessAgentDef = {
       if (cliVersion?.startsWith('0.2.') && !probe.capabilities.assistant_stream) {
         throw new Error('The installed connection component cannot read Harness 0.2 assistant streams.');
       }
+      if (!probe.capabilities.shell_tool_token) {
+        throw new Error('The installed connection component cannot authorize Harness shell tools. Update the connection component to use task tools.');
+      }
       return probe.plugin_version;
     },
   },

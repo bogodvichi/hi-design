@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QuestionFormView, parseSubmittedAnswers } from '../../src/components/QuestionForm';
-import type { QuestionForm } from '../../src/artifacts/question-form';
+import { findFirstQuestionForm, type QuestionForm } from '../../src/artifacts/question-form';
 import { visualStyleCardsForContext } from '../../src/runtime/visual-style-catalog';
 
 const form: QuestionForm = {
@@ -252,6 +252,7 @@ describe('QuestionFormView', () => {
     expect(screen.getByText('Mobile (iOS/Android)')).toBeTruthy();
     expect(screen.getByText('Phone-first app prototype')).toBeTruthy();
     expect(screen.getByText('Desktop web')).toBeTruthy();
+    expect(screen.getByText('3').getAttribute('aria-hidden')).toBe('true');
 
     fireEvent.click(screen.getByLabelText('Mobile (iOS/Android)'));
     fireEvent.click(screen.getByRole('button', { name: 'Send answers' }));
@@ -263,13 +264,35 @@ describe('QuestionFormView', () => {
     expect(onSubmit.mock.calls[0]?.[1]).toEqual({ platform: 'mobile' });
   });
 
+  it('renders the title and description in a generated string option without changing the submitted answer', () => {
+    const option = '设计评审 · 用真实 HUI 页面评审交互、角色权限和数据状态';
+    const content = `<question-form id="delivery" title="选择交付形式">${JSON.stringify({
+      questions: [{ id: 'format', label: '这次希望拿到什么成果？', type: 'radio', required: true, options: [option] }],
+    })}</question-form>`;
+    const parsed = findFirstQuestionForm(content);
+    expect(parsed).not.toBeNull();
+    const onSubmit = vi.fn();
+    render(<QuestionFormView form={parsed!.form} interactive onSubmit={onSubmit} />);
+
+    expect(screen.getByText('设计评审')).toBeTruthy();
+    expect(screen.getByText('用真实 HUI 页面评审交互、角色权限和数据状态')).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText(option));
+    fireEvent.click(screen.getByRole('button', { name: 'Send answers' }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.stringContaining(option),
+      { format: option },
+      'submit',
+    );
+  });
+
   it('lets users override generated radio options with a custom answer', () => {
     const onSubmit = vi.fn();
     render(<QuestionFormView form={richForm} interactive onSubmit={onSubmit} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Other' }));
     fireEvent.change(screen.getByLabelText('Custom answer'), {
-      target: { value: 'Wearable kiosk' },
+      target: { value: 'Wearable\nkiosk' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Send answers' }));
 
@@ -290,6 +313,7 @@ describe('QuestionFormView', () => {
 
     const chip = screen.getByRole('button', { name: 'Other' });
     expect(chip.tagName).toBe('BUTTON');
+    expect(chip.querySelector('i.ri-edit-2-line')?.getAttribute('aria-hidden')).toBe('true');
     expect(chip.getAttribute('aria-pressed')).toBe('false');
     chip.focus();
     expect(document.activeElement).toBe(chip);
@@ -300,20 +324,26 @@ describe('QuestionFormView', () => {
     expect(collapsible?.classList.contains('open')).toBe(true);
   });
 
-  it('keeps the custom input collapsed behind the Other chip until clicked', () => {
-    const { container } = render(
+  it('expands the wrapping custom input inside the selected Other row', () => {
+    render(
       <QuestionFormView form={richForm} interactive onSubmit={vi.fn()} />,
     );
 
-    const collapsible = container.querySelector('.qf-custom-collapsible');
+    const trigger = screen.getByRole('button', { name: 'Other' });
+    const row = trigger.closest('.qf-chip');
+    const field = screen.getByLabelText('Custom answer');
+    expect(field.tagName).toBe('TEXTAREA');
+    expect(row?.contains(field)).toBe(true);
+    const collapsible = row?.querySelector('.qf-custom-collapsible');
     if (!collapsible) throw new Error('expected collapsible custom field');
     expect(collapsible.classList.contains('open')).toBe(false);
-    expect((screen.getByLabelText('Custom answer') as HTMLInputElement).disabled).toBe(true);
+    expect(field).toHaveProperty('disabled', true);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Other' }));
+    fireEvent.click(trigger);
 
+    expect(row?.classList.contains('qf-chip-on')).toBe(true);
     expect(collapsible.classList.contains('open')).toBe(true);
-    expect((screen.getByLabelText('Custom answer') as HTMLInputElement).disabled).toBe(false);
+    expect(field).toHaveProperty('disabled', false);
   });
 
   it('deselects fixed options when Other opens and collapses when one is picked', () => {
@@ -346,7 +376,7 @@ describe('QuestionFormView', () => {
     expect(
       container.querySelector('.qf-custom-collapsible')?.classList.contains('open'),
     ).toBe(true);
-    expect((screen.getByLabelText('Custom answer') as HTMLInputElement).value).toBe(
+    expect((screen.getByLabelText('Custom answer') as HTMLTextAreaElement).value).toBe(
       'Wearable kiosk',
     );
   });
@@ -756,6 +786,7 @@ describe('QuestionFormView', () => {
     );
 
     expect(screen.getByText('1 / 3').closest('.question-form-head')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
     expect(screen.getByLabelText(/Auto-continues when the timer ends 10:00/)).toBeTruthy();
     expect(screen.getByText('Who will see this deck?')).toBeTruthy();
     expect(screen.queryByText('How detailed should it be?')).toBeNull();
@@ -780,6 +811,7 @@ describe('QuestionFormView', () => {
       stepCount: 3,
     });
 
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
     expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe(
       'Leadership and product team',
     );

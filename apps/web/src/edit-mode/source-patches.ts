@@ -3,9 +3,11 @@ import { emptyManualEditStyles, MANUAL_EDIT_STYLE_PROPS, type ManualEditFields, 
 import { manualEditRuntimeSelector } from './runtime-target';
 import type { SourceChange, SourceEdit, SourceNode } from './source-edit-plan';
 import { requestSourceEdits, type SourceEditRequest } from './source-edit-worker-client';
+import { installNestedSrcdocTransform, nestedScriptArgument } from '../runtime/nested-srcdoc';
 
 const MANUAL_EDIT_RUNTIME_OVERRIDES_ID = 'od-manual-edit-runtime-overrides';
 const MANUAL_EDIT_RUNTIME_APPLY_ID = 'od-manual-edit-runtime-apply';
+const NESTED_MANUAL_EDIT_APPLY_ID = 'od-manual-edit-nested-apply';
 const RUNTIME_OVERRIDE_APPLIER_SOURCE = `
 (function () {
   function readOverrides() {
@@ -155,7 +157,8 @@ function editManualDocument(
 
   const el = findEditableElement(doc, patch.id);
   if (!el) {
-    if (manualEditRuntimeSelector(patch.id)) {
+    const runtimeSelector = manualEditRuntimeSelector(patch.id);
+    if (runtimeSelector) {
       let dynamic: { ok: boolean };
       if (patch.kind === 'set-style' || patch.kind === 'remove-element') {
         setRuntimeStyleOverride(doc, patch.id, patch.kind === 'remove-element' ? { display: 'none' } : patch.styles);
@@ -163,6 +166,7 @@ function editManualDocument(
       } else {
         dynamic = setRuntimeContentOverride(doc, patch);
       }
+      if (dynamic.ok && runtimeSelector.startsWith('iframe#')) ensureNestedRuntimeOverrideApplier(doc);
       return dynamic.ok
         ? { ok: true }
         : { ok: false, error: `Unsupported runtime patch: ${patch.kind}` };
@@ -247,6 +251,7 @@ function escapeSourceText(text: string): string {
 function planManualEditChanges(doc: Document, source: string, patch: ManualEditPatch): (() => SourceChange[]) | null {
   if (!('id' in patch)) return null;
   if (manualEditRuntimeSelector(patch.id)) {
+    if (patch.id.startsWith('runtime:iframe#') && !doc.getElementById(NESTED_MANUAL_EDIT_APPLY_ID)) return null;
     return isManualEditFullHtmlDocument(source) ? planRuntimeOverrideChanges(doc) : null;
   }
   if (patch.kind !== 'set-text' && patch.kind !== 'set-style' && patch.kind !== 'set-link' && patch.kind !== 'set-image') return null;
@@ -679,6 +684,45 @@ function ensureRuntimeOverrideApplier(doc: Document): void {
   script.id = MANUAL_EDIT_RUNTIME_APPLY_ID;
   script.textContent = RUNTIME_OVERRIDE_APPLIER_SOURCE;
   (doc.body || doc.documentElement).appendChild(script);
+}
+
+function ensureNestedRuntimeOverrideApplier(doc: Document): void {
+  if (doc.getElementById(NESTED_MANUAL_EDIT_APPLY_ID)) return;
+  const script = doc.createElement('script');
+  script.id = NESTED_MANUAL_EDIT_APPLY_ID;
+  script.textContent = `(function(){
+    const __name = fn => fn;
+    const install = (${installNestedSrcdocTransform.toString()});
+    const childApplier = ${nestedScriptArgument(RUNTIME_OVERRIDE_APPLIER_SOURCE)};
+    install(function(frame, html) {
+      if (!/^[a-zA-Z_][a-zA-Z0-9_-]{0,100}$/.test(frame.id)) return html;
+      const prefix = 'iframe#' + frame.id + ' > ';
+      const idPrefix = 'runtime:' + prefix;
+      const source = document.getElementById('od-manual-edit-runtime-overrides');
+      let data = {};
+      try { data = JSON.parse(source?.textContent || '{}'); } catch (_) {}
+      const nested = {};
+      for (const kind of ['text', 'links', 'images', 'attrs', 'html']) {
+        const values = Object.entries(data[kind] || {}).filter(([id]) => id.startsWith(idPrefix));
+        if (values.length) nested[kind] = Object.fromEntries(values.map(([id, value]) => ['runtime:' + id.slice(idPrefix.length), value]));
+      }
+      const rules = document.querySelector('style[data-od-manual-edit-runtime-overrides]')?.sheet?.cssRules;
+      const css = Array.from(rules || []).filter(rule => rule.selectorText?.startsWith(prefix))
+        .map(rule => rule.cssText.slice(prefix.length)).join('\\n');
+      if (!css && !Object.keys(nested).length) return html;
+      const encode = value => JSON.stringify(value).replace(/</g, '\\\\u003c');
+      const content = '<scr' + 'ipt type="application/json" id="od-manual-edit-runtime-overrides">' + encode(nested) + '</scr' + 'ipt>';
+      const style = '<scr' + 'ipt>(()=>{const s=document.createElement("style");s.textContent=' + encode(css)
+        + ';document.head.append(s)})()</scr' + 'ipt>';
+      const apply = '<scr' + 'ipt>' + childApplier + '</scr' + 'ipt>';
+      const bodyEnd = html.toLowerCase().lastIndexOf('</body>');
+      html = bodyEnd < 0 ? html + apply : html.slice(0, bodyEnd) + apply + html.slice(bodyEnd);
+      const head = /<head\\b[^>]*>/i;
+      return head.test(html) ? html.replace(head, opening => opening + content + style)
+        : html.replace(/^(\\s*<!doctype[^>]*>)?/i, opening => opening + content + style);
+    });
+  })();`;
+  doc.head.prepend(script);
 }
 
 function ensureRecord(parent: Record<string, unknown>, key: string): Record<string, unknown> {

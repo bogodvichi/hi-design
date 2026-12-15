@@ -2,7 +2,7 @@ import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
 import { ModulePageHeader } from './ModulePageHeader';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type SetStateAction } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Button,
@@ -22,6 +22,7 @@ import type { Dict } from '../i18n/types';
 import { currentUserDirectoryEntry, useTeamMembers } from '../collab/useTeamMembers';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
 import { FolderCardMenu } from './FolderCardMenu';
+import { FolderCardTitle } from './FolderCardTitle';
 import { ShareFolderDialog } from './ShareFolderDialog';
 import { ProjectConfigDialog } from './ProjectConfigDialog';
 import { openIrdmsProject } from './irdmsLaunch';
@@ -46,11 +47,13 @@ import {
   subscribeTeamProjectCatalog,
   workspaceContextFromDirectoryItem,
 } from '../collab/useWorkspaceContext';
+import { useWorkspaceInvalidation } from '../collab/workspace-events';
 import { moveWorkspaceProject } from '../state/projects';
+import { invalidateProjectCoverSnapshots } from '../lib/project-cover-cache';
 import { projectCardCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
 import type { DesignSystemSummary, Project } from '../types';
 import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
-import { projectCollectionTitleHint } from './project-collection-context';
+import { projectCollectionTitleHint, useProjectCollectionNames } from './project-collection-context';
 import previewHeaderStyles from './FileViewerPresentHeader.module.css';
 import styles from './TeamSpaceView.module.css';
 
@@ -1029,27 +1032,90 @@ function teamProjectToProject(tp: TeamProject, teamId: string): Project {
   };
 }
 
-/** The scoped catalog already refreshes on metadata events. Reuse its covers
- * without reloading folder membership or changing the folder's project order. */
-function useTeamCatalogCovers(projects: Project[], context: WorkspaceCollabContext | null) {
+const TEAM_FOLDER_SYNC_POLL_MS = 15_000;
+
+/** Keep loaded folder cards in sync with catalog metadata and local readiness. */
+function useTeamCollectionProjects(
+  projects: Project[],
+  setProjects: Dispatch<SetStateAction<Project[]>>,
+  context: WorkspaceCollabContext | null,
+  folderId: string | undefined,
+) {
+  const workspaceId = context?.workspaceId;
+  const pendingIds = useMemo(() => new Set(projects
+    .filter((project) => project.metadata?.sharedProjectPlaceholderAt != null)
+    .map((project) => project.id)), [projects]);
+  const pendingIdsRef = useRef(pendingIds);
+  pendingIdsRef.current = pendingIds;
+  const awaitingSync = pendingIds.size > 0;
+  const refreshPending = useRef<(() => void) | null>(null);
+  useWorkspaceInvalidation({
+    'team-project-content-ready': (event) => {
+      if (event.workspaceId === workspaceId && pendingIds.has(event.projectId)) refreshPending.current?.();
+    },
+  }, { workspaceContext: context, enabled: awaitingSync });
+
+  useEffect(() => {
+    if (!awaitingSync || !workspaceId || !folderId) return;
+    let cancelled = false;
+    let inFlight = false;
+    const refresh = async () => {
+      if (inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        const rows = await fetchTeamProjects(workspaceId, folderId);
+        if (cancelled) return;
+        const readyIds = new Set(rows
+          .filter((row) => pendingIdsRef.current.has(row.projectId) && row.metadata?.sharedProjectPlaceholderAt == null)
+          .map((row) => row.projectId));
+        if (readyIds.size === 0) return;
+        for (const projectId of readyIds) invalidateProjectCoverSnapshots(projectId);
+        setProjects((current) => current.map((project) => {
+          if (project.metadata?.sharedProjectPlaceholderAt == null || !readyIds.has(project.id)) return project;
+          const metadata = { ...project.metadata };
+          delete metadata.sharedProjectPlaceholderAt;
+          return { ...project, metadata };
+        }));
+      } catch {
+        // Retain the pending marker when the catalog cannot confirm readiness.
+      } finally {
+        inFlight = false;
+      }
+    };
+    refreshPending.current = refresh;
+    // A folder may be open in a window that missed the content-ready event.
+    const timer = window.setInterval(refresh, TEAM_FOLDER_SYNC_POLL_MS);
+    window.addEventListener('focus', refresh);
+    return () => {
+      cancelled = true;
+      refreshPending.current = null;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [awaitingSync, folderId, setProjects, workspaceId]);
+
   const catalog = useSyncExternalStore(
     subscribeTeamProjectCatalog,
     () => lastResolvedTeamProjects(context),
     () => null,
   );
-  const covers = useMemo(
+  const catalogById = useMemo(
     () => new Map(catalog?.map((project) => [project.projectId, project])),
     [catalog],
   );
-  const displayProjects = useMemo(() => projects.map((project) => {
-    const current = covers.get(project.id);
-    if (current?.coverDigest === undefined || (current.updatedAt ?? 0) < project.updatedAt) {
-      return project;
+  const catalogProjects = useMemo(() => projects.map((project) => {
+    const current = catalogById.get(project.id);
+    if (!current || (current.updatedAt ?? 0) < project.updatedAt) return project;
+
+    const coverDigest = current.coverDigest === undefined ? project.coverDigest : current.coverDigest;
+    const name = current.name?.trim();
+    if (name && current.updatedAt !== undefined && current.updatedAt > project.updatedAt) {
+      return { ...project, name, updatedAt: current.updatedAt, coverDigest };
     }
-    const coverDigest = current.coverDigest ?? null;
     return project.coverDigest === coverDigest ? project : { ...project, coverDigest };
-  }), [covers, projects]);
-  return { covers, displayProjects };
+  }), [catalogById, projects]);
+  const displayProjects = useProjectCollectionNames(catalogProjects, context);
+  return { catalogById, displayProjects };
 }
 
 function ProjectsPanel({
@@ -1094,9 +1160,11 @@ function ProjectsPanel({
   useProjectCoverRefresh();
   const [folders, setFolders] = useState<TeamFolderItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
-  const { covers: catalogCovers, displayProjects } = useTeamCatalogCovers(
+  const { catalogById: catalogCovers, displayProjects } = useTeamCollectionProjects(
     projects,
+    setProjects,
     workspaceContext?.workspaceId === teamId ? workspaceContext : null,
+    'root',
   );
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -1524,26 +1592,11 @@ function ProjectsPanel({
                 );
               })}
              </div>
-             <div className={styles.folderCardInfo}>
-               <div className={styles.folderCardTitle}>
-                  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" className={styles.folderIcon} aria-hidden="true">
-                    <path d="M1.5 1L7.11362 1C7.75952 1 8.36567 1.31193 8.74109 1.83752L11 5L0 5L0 2.5C0 1.67157 0.671573 1 1.5 1Z" fill="rgb(253,153,52)" fillRule="evenodd" />
-                    <path d="M0 3L14 3C15.1046 3 16 3.89543 16 5L16 13C16 14.1046 15.1046 15 14 15L2 15C0.89543 15 0 14.1046 0 13L0 3Z" fill="rgb(255,197,15)" fillRule="evenodd" />
-                 </svg>
-                 <span className={styles.folderName}>{folder.folderName}</span>
-              </div>
-                <div className={styles.folderCardMeta}>
-                  <div className={styles.folderCounts}>
-                    <span className={styles.folderCount}>
-                      {t('teamSpace.subFolderCount', { n: folder.subfolderCount })}
-                    </span>
-                    <span className={styles.folderCountDot} aria-hidden />
-                    <span className={styles.folderCount}>
-                      {t('teamSpace.projectGroupCount', { n: folder.projectCount })}
-                    </span>
-                  </div>
-                </div>
-             </div>
+             <FolderCardTitle
+               folderName={folder.folderName}
+               subfolderCount={folder.subfolderCount}
+               projectCount={folder.projectCount}
+             />
           </article>
           );
          })}
@@ -1563,7 +1616,7 @@ function ProjectsPanel({
           homeWorkspaceId={teamId}
           workspaceContextOverride={workspaceContext}
           onOpen={(id) => {
-            const sourceProject = projects.find((project) => project.id === id);
+            const sourceProject = displayProjects.find((project) => project.id === id);
             onOpenProject?.(
               id,
               undefined,
@@ -1577,7 +1630,7 @@ function ProjectsPanel({
             return sourceProject ? onDeleteProject(id, { project: sourceProject, workspaceContext }) : false;
           } : undefined}
           onRename={async (id, name) => {
-            const sourceProject = projects.find((project) => project.id === id);
+            const sourceProject = displayProjects.find((project) => project.id === id);
             const persisted = await onRenameProject?.(
               id,
               name,
@@ -2292,9 +2345,11 @@ function FoldersPanel({
   useProjectCoverRefresh();
   const [folders, setFolders] = useState<TeamFolderItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
-  const { covers: catalogCovers, displayProjects } = useTeamCatalogCovers(
+  const { catalogById: catalogCovers, displayProjects } = useTeamCollectionProjects(
     projects,
+    setProjects,
     workspaceContext?.workspaceId === teamId ? workspaceContext : null,
+    folderId,
   );
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -2729,26 +2784,11 @@ function FoldersPanel({
                );
              })}
            </div>
-           <div className={styles.folderCardInfo}>
-             <div className={styles.folderCardTitle}>
-               <svg viewBox="0 0 16 16" width="16" height="16" fill="none" className={styles.folderIcon} aria-hidden="true">
-                 <path d="M1.5 1L7.11362 1C7.75952 1 8.36567 1.31193 8.74109 1.83752L11 5L0 5L0 2.5C0 1.67157 0.671573 1 1.5 1Z" fill="rgb(253,153,52)" fillRule="evenodd" />
-                <path d="M0 3L14 3C15.1046 3 16 3.89543 16 5L16 13C16 14.1046 15.1046 15 14 15L2 15C0.89543 15 0 14.1046 0 13L0 3Z" fill="rgb(255,197,15)" fillRule="evenodd" />
-              </svg>
-              <span className={styles.folderName}>{folder.folderName}</span>
-            </div>
-             <div className={styles.folderCardMeta}>
-                <div className={styles.folderCounts}>
-                  <span className={styles.folderCount}>
-                    {t('teamSpace.subFolderCount', { n: folder.subfolderCount })}
-                  </span>
-                  <span className={styles.folderCountDot} aria-hidden="true" />
-                  <span className={styles.folderCount}>
-                    {t('teamSpace.projectGroupCount', { n: folder.projectCount })}
-                  </span>
-                </div>
-              </div>
-           </div>
+           <FolderCardTitle
+             folderName={folder.folderName}
+             subfolderCount={folder.subfolderCount}
+             projectCount={folder.projectCount}
+           />
         </article>
           );
        })}
@@ -2768,7 +2808,7 @@ function FoldersPanel({
           homeWorkspaceId={teamId}
           workspaceContextOverride={workspaceContext}
           onOpen={(id) => {
-            const sourceProject = projects.find((project) => project.id === id);
+            const sourceProject = displayProjects.find((project) => project.id === id);
             onOpenProject?.(
               id,
               undefined,
@@ -2782,7 +2822,7 @@ function FoldersPanel({
             return sourceProject ? onDeleteProject(id, { project: sourceProject, workspaceContext }) : false;
           } : undefined}
           onRename={async (id, name) => {
-            const sourceProject = projects.find((project) => project.id === id);
+            const sourceProject = displayProjects.find((project) => project.id === id);
             const persisted = await onRenameProject?.(
               id,
               name,

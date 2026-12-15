@@ -40,13 +40,18 @@ export async function prepareTaskProcessDirectory(cwd: string, runId: string): P
 export async function allocateTaskCommandLogs(
   cwd: string,
   runId: string,
+  runtimeRoot?: string,
 ): Promise<TaskCommandLogScope> {
   const taskRoot = await realpath(cwd);
   const processRoot = await prepareTaskProcessDirectory(taskRoot, runId);
   if (await realpath(processRoot) !== processRoot) throw new Error('Invalid task process directory');
   const directory = await mkdtemp(path.join(processRoot, 'command-'));
   if (await realpath(directory) !== directory) throw new Error('Invalid command log directory');
-  return { taskRoot, logDirectory: path.relative(taskRoot, directory).split(path.sep).join('/') };
+  return {
+    taskRoot,
+    logDirectory: path.relative(taskRoot, directory).split(path.sep).join('/'),
+    ...(runtimeRoot ? { runtimeRoot } : {}),
+  };
 }
 
 export function taskProcessPrompt(): string {
@@ -61,8 +66,8 @@ export function taskProcessPrompt(): string {
     'For temporary command input/output, prefer stdin/stdout. If a temporary file is needed, use `OD_PROCESS_DIR` or the runtime `TMPDIR`/`TEMP` directory. Do not hardcode system-wide `/tmp` or `/var/tmp` paths; those are outside the authorized task.',
     'For disposable browser profiles and similar working directories, use the injected OD_NODE_BIN + OD_BIN wrapper with `dev-tools scratch-allocate --json`, then use the returned task-relative directory. After closing the browser or subprocess, use `dev-tools scratch-release --scratch-id <returned id> --json`. Keep logs and evidence outside that disposable directory. Leave any older unregistered profiles in place and allocate a fresh one. Do not use shell deletion for cleanup.',
     'If deleting an individual business file is necessary, use the same wrapper with `dev-tools request-file-delete --file <task-relative path> --json`. The call waits for a real user decision. Continue based on its outcome. Do not retry a denial or use shell deletion as a fallback. Do not create a question form to approve a file deletion.',
-    'To retain a command’s stdout and stderr, run `od dev-tools run-logged -- <executable> [args...]` using the injected OD_NODE_BIN + OD_BIN wrapper from the task or one of its subdirectories. Pass arguments separately. The platform saves both streams in this run’s process directory and returns their locations and the exit status.',
-    'Keep running verification from the task working directory so it can read business source. Process files are retained for diagnosis but are not application runtime dependencies or ordinary delivery files. Do not import them from business code or promise their inclusion in a shared/offline application.',
+    'To retain a command’s stdout and stderr, run `od dev-tools run-logged -- <executable> [args...]` using the injected OD_NODE_BIN + OD_BIN wrapper from the authorized working directory (the task directory, or the Git runtime directory when this task is linked to a Git branch) or one of its subdirectories. Pass arguments separately. The platform saves both streams in this run’s process directory and returns their locations and the exit status.',
+    'Keep running verification from the authorized working directory (the task directory, or the Git runtime directory for Git-linked tasks) so it can read business source. Process files are retained for diagnosis but are not application runtime dependencies or ordinary delivery files. Do not import them from business code or promise their inclusion in a shared/offline application.',
     'Do not move, delete or hide pre-existing files based on their name or extension. User-requested JSON, test suites and audit reports remain deliverables when they are the requested result.',
   ].join('\n');
 }

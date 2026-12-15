@@ -1,15 +1,46 @@
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { EnterpriseGitTaskDependencySource } from '@open-design/contracts';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createEnterpriseGitResources, validateEnterpriseGitSource, type EnterpriseGitRequest, type EnterpriseGitResponse } from '../../src/integrations/enterprise-git-resources.js';
+import { createEnterpriseGitResources, requestResourceBytes, validateEnterpriseGitSource, type EnterpriseGitRequest, type EnterpriseGitResponse } from '../../src/integrations/enterprise-git-resources.js';
+
+vi.mock('node:https', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:https')>(),
+  request: vi.fn(),
+}));
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const source: EnterpriseGitTaskDependencySource = { provider: 'enterprise-git', origin: 'https://iris.hikvision.com.cn', repository: 'group/nested/runtime', revision: 'a'.repeat(40) };
 const json = (value: unknown): EnterpriseGitResponse => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(value)) });
+
+it('uses the configured HTTPS proxy for a public CDN while keeping enterprise resources direct', async () => {
+  const proxy = 'http://proxy.example.test:8080';
+  vi.stubEnv('HTTPS_PROXY', proxy);
+  vi.stubEnv('https_proxy', proxy);
+  vi.stubEnv('NO_PROXY', '');
+  vi.stubEnv('no_proxy', '');
+  const request = vi.mocked(httpsRequest);
+  const stop = new Error('request intercepted');
+  request.mockImplementation(() => { throw stop; });
+  const agentOptions = (index: number) => {
+    const options = request.mock.calls[index]?.[1] as { agent?: { options?: { proxyEnv?: { HTTPS_PROXY?: string } } } };
+    return options?.agent?.options;
+  };
+  try {
+    await expect(requestResourceBytes('HEAD', 'https://cdn.jsdelivr.net/runtime.js')).rejects.toBe(stop);
+    await expect(requestResourceBytes('GET', source.origin)).rejects.toBe(stop);
+    expect(agentOptions(0)?.proxyEnv?.HTTPS_PROXY).toBe(proxy);
+    expect(agentOptions(1)?.proxyEnv).toBeUndefined();
+  } finally {
+    request.mockReset();
+    vi.unstubAllEnvs();
+  }
+});
+
 async function fixture() {
   const dir = await mkdtemp(path.join(tmpdir(), 'od-enterprise-runtime-'));
   roots.push(dir);

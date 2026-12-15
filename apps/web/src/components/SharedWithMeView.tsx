@@ -18,6 +18,7 @@ import { Icon, type IconName } from './Icon';
 import { CenteredLoader } from './Loading';
 import { RecentProjectsStrip } from './RecentProjectsStrip';
 import { FolderCardMenu } from './FolderCardMenu';
+import { FolderCardTitle } from './FolderCardTitle';
 import { CloudSkillList } from './CloudSkillList';
 import { CloudMcpList } from './CloudMcpList';
 import {
@@ -129,7 +130,7 @@ function parseFolderList(list: any[], counts: Record<string, number>): SharedFol
     folderId: f.folder_id || f.id || '',
     workspaceId: f.workspace_id || '',
     folderName: f.folder_name || f.name || '',
-    projectCount: counts[f.folder_id || f.id || ''] ?? Number(f.project_count) ?? 0,
+    projectCount: counts[f.folder_id || f.id || ''] ?? (Number(f.project_count) || 0),
     subfolderCount: Number(f.subfolder_count) || 0,
     subfolderPreview: Array.isArray(f.subfolder_preview)
       ? f.subfolder_preview.map((p: any) =>
@@ -201,26 +202,11 @@ function FolderCard({
           );
         })}
       </div>
-      <div className={styles.folderCardInfo}>
-        <div className={styles.folderCardTitle}>
-          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" className={styles.folderIcon} aria-hidden="true">
-            <path d="M1.5 1L7.11362 1C7.75952 1 8.36567 1.31193 8.74109 1.83752L11 5L0 5L0 2.5C0 1.67157 0.671573 1 1.5 1Z" fill="rgb(253,153,52)" fillRule="evenodd" />
-            <path d="M0 3L14 3C15.1046 3 16 3.89543 16 5L16 13C16 14.1046 15.1046 15 14 15L2 15C0.89543 15 0 14.1046 0 13L0 3Z" fill="rgb(255,197,15)" fillRule="evenodd" />
-          </svg>
-          <span className={styles.folderName}>{folder.folderName}</span>
-        </div>
-        <div className={styles.folderCardMeta}>
-          <div className={styles.folderCounts}>
-            <span className={styles.folderCount}>
-              {t('teamSpace.subFolderCount', { n: folder.subfolderCount })}
-            </span>
-            <span className={styles.folderCountDot} aria-hidden="true" />
-            <span className={styles.folderCount}>
-              {t('teamSpace.projectGroupCount', { n: folder.projectCount })}
-            </span>
-          </div>
-        </div>
-      </div>
+      <FolderCardTitle
+        folderName={folder.folderName}
+        subfolderCount={folder.subfolderCount}
+        projectCount={folder.projectCount}
+      />
     </article>
   );
 }

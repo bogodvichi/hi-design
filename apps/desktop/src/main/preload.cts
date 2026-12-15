@@ -96,7 +96,14 @@ function installWindowsCaptionControls(): void {
       svg { width:16px; height:16px; pointer-events:none; }
     `;
     const fallbackDrag = document.createElement('style');
-    fallbackDrag.textContent = 'html:not(:has(.workspace-tabs-chrome))::after { content:""; position:fixed; top:0; left:0; right:102px; height:52px; -webkit-app-region:drag; }';
+    // Only pages without a drag region need the fallback. A second region
+    // can cover a page's no-drag buttons in Electron's native hit test.
+    fallbackDrag.textContent = `
+      html:not(:has(.workspace-tabs-chrome, [data-od-window-drag-region]))::after {
+        content:""; position:fixed; top:0; left:0; right:var(--window-controls-right-inset, 102px);
+        height:52px; -webkit-app-region:drag;
+      }
+    `;
     document.head.appendChild(fallbackDrag);
     shadow.appendChild(style);
     const svg = (icon: string) => `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">${icon}</svg>`;

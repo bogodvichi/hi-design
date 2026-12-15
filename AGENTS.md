@@ -109,6 +109,27 @@ For tracker tasks, follow the [GitLab issue tracker guide](docs/agents/issue-tra
 - Build success is not packaged-client acceptance. Stable identity remains `Hi Design Team`; the co-installable beta channel is branded `Hi Design Team Beta` so both clients can run side by side with isolated install, data, shortcut, registry, and single-instance identities. Channel distinction lives in namespaces, appIds, registry keys, and updater feeds.
 - Windows beta updater validation must use `release-beta-win`. See `tools/pack/AGENTS.md` for acceptance.
 
+### Hi Design Actions release dispatch
+
+When the user asks for a Hi Design Team beta or stable package, use the release dispatcher instead of hand-writing a `gh workflow run` command:
+
+```bash
+pnpm exec tsx scripts/release-hidesign-actions.ts plan --channel beta --json
+pnpm exec tsx scripts/release-hidesign-actions.ts plan --channel stable --json
+pnpm exec tsx scripts/release-hidesign-actions.ts run --channel beta --version <confirmed-version> --ref dev --workflow-ref dev --yes
+pnpm exec tsx scripts/release-hidesign-actions.ts run --channel stable --version <confirmed-version> --ref dev --workflow-ref dev --yes
+```
+
+Agent workflow:
+
+1. Before any GitHub build, make the GitHub repository `bogodvichi/hi-design` branch `dev` match the Iris remote `origin/dev`. Compare them directly with `git ls-remote origin refs/heads/dev` and `git ls-remote https://github.com/bogodvichi/hi-design.git refs/heads/dev`; do not add a `bogodvichi` remote to Iris or create `refs/remotes/bogodvichi/dev` in Iris, do not infer state from a dirty or unpushed local working tree, and do not decide what Iris should contain. If the remote SHAs differ, synchronize the GitHub branch `refs/heads/dev` on `bogodvichi/hi-design` to the authoritative Iris `origin/dev` commit. On this user's machine, prefer the local mirror at `E:\workspace\proj\github\bogodvichi\hi-design-dev`; do not assume that path exists for other contributors, and resolve or create the appropriate mirror locally if it is absent. Do not dispatch while the remote SHAs differ.
+2. Run `plan` first and inspect the dispatch ref, latest beta/stable release, remote `package.json` version, suggested version, tag, and beta smoke inputs.
+3. Present the exact workflow, release version, tag, dispatch ref, and any risk (newer existing release, or existing tag). Ask the user for explicit confirmation; do not treat planning as permission to dispatch.
+4. Only after confirmation, run the matching `run` command with the confirmed version and `--ref dev --workflow-ref dev --yes`. The dispatcher requires `--version` whenever `--yes` is used; interactive TTY confirmation is the fallback for a human running the command directly.
+5. By default, watch the run and wait for release assets. Use `--no-watch` only when the user explicitly asks to dispatch without waiting.
+
+The dispatcher requires the ignored project-root `.config.json` and supports `--config <path>` or `HIDESIGN_RELEASE_CONFIG`; it does not fall back to another default config. Keep the existing release config shape, including `repo` and `token`, inside `.config.json`; never log or commit token material. For beta, override smoke coverage with `--mac-smoke <skip|core|full>` and `--win-smoke <skip|core|full>`. Stable does not accept smoke inputs. Dispatch only a ref that exists remotely; for releases, use the dev SHA preflight above before dispatching.
+
 ## Web conventions
 
 - Reuse `@open-design/components` primitives when available. Add a focused primitive to `packages/components` rather than expanding app-local raw classes.

@@ -44,9 +44,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// Session rename was removed by design — chats are not renamed. These tests
-// cover what the session switcher does keep: the icon-only history trigger
-// opens a menu listing conversations, and selecting / deleting one calls back.
 describe('ChatPane session switcher', () => {
   it('opens the conversation history menu from the icon trigger', () => {
     renderChatPane({
@@ -93,16 +90,39 @@ describe('ChatPane session switcher', () => {
     expect(screen.getByTestId('conversation-select-conv-1').textContent).toBe('chat.untitledConversation');
   });
 
-  it('does not expose any inline rename affordance', () => {
+  it('omits rename when the conversation list has no edit capability', () => {
     renderChatPane({
       conversations: [conversation({ id: 'conv-1', title: 'Contract review draft' })],
       activeConversationId: 'conv-1',
     });
 
     fireEvent.click(screen.getByTestId('conversation-history-trigger'));
-    // The select button is a plain selector now — no rename input is rendered.
-    expect(screen.queryByTestId('chat-active-conversation-rename-input')).toBeNull();
-    expect(screen.queryByDisplayValue('Contract review draft')).toBeNull();
+    expect(screen.queryByRole('button', { name: /chat\.renameConversationLabel/ })).toBeNull();
+  });
+
+  it('edits an inactive conversation without selecting it', async () => {
+    const onSelectConversation = vi.fn();
+    const onRenameConversation = vi.fn().mockResolvedValue(true);
+    renderChatPane({
+      conversations: [
+        conversation({ id: 'conv-1', title: 'Current' }),
+        conversation({ id: 'conv-2', title: 'Contract review' }),
+      ],
+      activeConversationId: 'conv-1',
+      onSelectConversation,
+      onRenameConversation,
+    });
+
+    fireEvent.click(screen.getByTestId('conversation-history-trigger'));
+    const rename = { name: 'chat.renameConversationLabel Contract review' };
+    fireEvent.click(screen.getByRole('button', rename));
+    const editor = screen.getByRole('textbox', rename);
+    fireEvent.change(editor, { target: { value: '  Contract sign-off  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+
+    expect(onRenameConversation).toHaveBeenCalledWith('conv-2', 'Contract sign-off');
+    await waitFor(() => expect(screen.queryByRole('textbox', rename)).toBeNull());
+    expect(onSelectConversation).not.toHaveBeenCalled();
   });
 
   it('tracks run_failed_toast exposure for AMR balance guidance', async () => {
@@ -243,6 +263,7 @@ function renderChatPane(props: {
   conversations: Conversation[];
   activeConversationId: string | null;
   onSelectConversation?: (id: string) => void;
+  onRenameConversation?: (id: string, title: string) => Promise<boolean>;
 }) {
   return render(chatPaneElement(props));
 }
@@ -251,10 +272,12 @@ function chatPaneElement({
   conversations,
   activeConversationId,
   onSelectConversation,
+  onRenameConversation,
 }: {
   conversations: Conversation[];
   activeConversationId: string | null;
   onSelectConversation?: (id: string) => void;
+  onRenameConversation?: (id: string, title: string) => Promise<boolean>;
 }) {
   return (
     <ChatPane
@@ -269,6 +292,7 @@ function chatPaneElement({
       conversations={conversations}
       activeConversationId={activeConversationId}
       onSelectConversation={onSelectConversation ?? vi.fn()}
+      onRenameConversation={onRenameConversation}
       onDeleteConversation={vi.fn()}
     />
   );

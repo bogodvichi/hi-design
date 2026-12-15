@@ -221,6 +221,7 @@ export async function inspectCompiledArtifactInventory(root: string): Promise<Co
       const full = path.join(dir, item.name);
       if (item.isSymbolicLink()) continue;
       if (item.isDirectory()) {
+        if (item.name === '.file-versions') continue;
         if (ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name)) await collectOutput(full, name, depth + 1);
         else if (!isIgnoredProjectDirName(item.name)) await walk(full, name, depth + 1);
         continue;
@@ -319,7 +320,8 @@ export async function beginCompiledArtifact(
   const captured = input ? await sourceDigest(root, input.file.replaceAll('\\', '/')) : null;
   return mutate(root, receipt => {
     const prior = receipt.builds[conversationId];
-    if (input?.buildId && (prior?.id !== input.buildId || prior.status !== 'building')) throw new Error('Build attempt is no longer current');
+    if (!input && prior?.status === 'building') return prior;
+    if (input?.buildId && prior?.id !== input.buildId) throw new Error('Build attempt is no longer current');
     const build: CompiledArtifactBuild = { id: input?.buildId ?? randomUUID(), status: 'building', sourceFile: input?.sourceFile ?? prior?.sourceFile ?? 'index.html',
       outputFile: input?.file ?? prior?.outputFile ?? 'preview-dist/index.html', sourceDigest: captured, outputDigest: null,
       ...(input ? { inputCaptured: true } : {}),
@@ -412,26 +414,6 @@ export async function readCompiledArtifact(root: string, conversationId: string)
     if (receipt.builds[conversationId]?.id !== build.id) throw new Error('Build changed during verification');
     receipt.builds[conversationId] = checked; return checked;
   });
-}
-
-/** The source mapping stays useful for editing after a save makes a delivery stale. */
-export async function findPagePilotBuild(root: string, target: { file: string } | { conversationId: string }) {
-  const { builds } = await records(root);
-  const hasSource = (build: CompiledArtifactBuild | undefined): build is CompiledArtifactBuild =>
-    !!build && !!(build.outputDigest || build.inputCaptured) && build.sourceFile !== build.outputFile;
-  if ('conversationId' in target) {
-    const build = builds[target.conversationId];
-    return hasSource(build) ? build : undefined;
-  }
-  const { file } = target;
-  return Object.values(builds)
-    .filter(build => hasSource(build) && (build.outputFile === file || build.sourceFile === file))
-    .sort((a, b) => Number(b.outputFile === file) - Number(a.outputFile === file)
-      || Number(Boolean(b.outputDigest)) - Number(Boolean(a.outputDigest)) || b.startedAt - a.startedAt)[0];
-}
-
-export async function findCompiledArtifactSource(root: string, file: string): Promise<string | undefined> {
-  return (await findPagePilotBuild(root, { file }))?.sourceFile;
 }
 
 /** Deliver a whitelisted output that has no conversation receipt. */

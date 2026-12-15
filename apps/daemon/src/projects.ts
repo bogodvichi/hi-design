@@ -36,6 +36,7 @@ import { normalizeArtifactRuntimeImports } from './artifacts/runtime-compat.js';
 import {
   isIgnoredProjectDirName,
   projectGitOutputPathspec,
+  projectGitStagePathspec,
 } from './project-ignored-dirs.js';
 import { resolveBuiltPreviewDocument, resolveBuiltPreviewHtml } from './artifacts/built-preview.js';
 import { bundleStandaloneHtml, StandaloneHtmlExportError } from './artifacts/standalone-html.js';
@@ -1632,7 +1633,7 @@ export async function stageProjectGitWorktreeOutput(
         // explicit daemon delete/rename APIs opt in.
         'add', '--sparse', options.includeDeletions ? '--all' : '--no-all',
         '--',
-        ...projectGitOutputPathspec(relativeOutputDir),
+        ...projectGitStagePathspec(relativeOutputDir),
       ],
       {
         cwd: worktreeRoot,
@@ -1944,6 +1945,37 @@ function normalizeManifestProjectRef(ref, ownerName) {
 export async function removeProjectDir(projectsRoot, projectId) {
   const dir = projectDir(projectsRoot, projectId);
   await rm(dir, { recursive: true, force: true });
+}
+
+export async function removeOrphanEmptyProjectGitWorktrees(projectsRoot, projectExists) {
+  const taskEntries = await readdir(projectsRoot, { withFileTypes: true }).catch(() => []);
+  for (const taskEntry of taskEntries) {
+    if (!taskEntry.isDirectory() || !isSafeId(taskEntry.name) || projectExists(taskEntry.name)) continue;
+
+    const taskRoot = path.join(projectsRoot, taskEntry.name);
+    const taskRootEntries = await readdir(taskRoot, { withFileTypes: true }).catch(() => []);
+    if (taskRootEntries.length === 0) {
+      await rm(taskRoot, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      }).catch(() => undefined);
+      continue;
+    }
+    if (taskRootEntries.length !== 1
+      || taskRootEntries[0].name !== PROJECT_GIT_WORKTREE_DIR_NAME) continue;
+
+    const worktreeRoot = path.join(taskRoot, PROJECT_GIT_WORKTREE_DIR_NAME);
+    const worktreeEntries = await readdir(worktreeRoot, { withFileTypes: true }).catch(() => null);
+    if (!worktreeEntries || worktreeEntries.length !== 0) continue;
+    await rm(taskRoot, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 100,
+    }).catch(() => undefined);
+  }
 }
 
 export async function stageProjectDirsForDelete(projectsRoot, projectIds, batchId) {

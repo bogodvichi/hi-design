@@ -9,12 +9,14 @@ export function projectSkillForTurn(input: {
   agentName: string | undefined;
 }): Pick<ChatRequest, 'skillId' | 'skillIdSource'> {
   const skillId = input.skillId ?? null;
-  if (!skillId || input.isRetry || (input.mode !== 'chat' && input.mode !== 'plan')) return { skillId };
+  if (!skillId) return { skillId };
+  const inline = { skillId, skillIdSource: 'project-inline' as const };
+  if (input.isRetry || (input.mode !== 'chat' && input.mode !== 'plan')) return inline;
   for (let i = input.history.length - 1; i >= 0; i--) {
     const prior = input.history[i];
     if (prior?.role !== 'assistant') continue;
     if (!input.agentId || !input.agentName || prior.agentId !== input.agentId || prior.agentName !== input.agentName) {
-      return { skillId };
+      return inline;
     }
     break;
   }

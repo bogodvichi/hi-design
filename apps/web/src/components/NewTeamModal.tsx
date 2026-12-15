@@ -69,6 +69,7 @@ interface Props {
   currentName?: string;
   operatorMemberId?: string;
   stacked?: boolean;
+  createAndSelect?: boolean;
 }
 
 function formatIrdmsProject(project: IrdmsProject): string {
@@ -130,6 +131,7 @@ export function NewTeamModal({
   currentName,
   operatorMemberId,
   stacked = false,
+  createAndSelect = false,
 }: Props) {
   return (
     <AnimatePresence>
@@ -142,6 +144,7 @@ export function NewTeamModal({
           currentName={currentName}
           operatorMemberId={operatorMemberId}
           stacked={stacked}
+          createAndSelect={createAndSelect}
         />
       ) : null}
     </AnimatePresence>
@@ -156,6 +159,7 @@ function NewTeamModalBody({
   currentName,
   operatorMemberId,
   stacked = false,
+  createAndSelect = false,
 }: Omit<Props, 'open'>) {
   const t = useT();
   const nameRef = useRef<HTMLInputElement | null>(null);
@@ -180,6 +184,7 @@ function NewTeamModalBody({
   const [memberDuplicate, setMemberDuplicate] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [createdProject, setCreatedProject] = useState<NewTeamCreatedResult | null>(null);
   const isMutation = mode !== 'create';
   const mutationReady = !isMutation || Boolean(workspaceId?.trim() && operatorMemberId?.trim());
 
@@ -204,11 +209,8 @@ function NewTeamModalBody({
       && sourceIdentityReady
     );
   const selectedProjectReady = mode === 'create' || Boolean(irdmsProject && selectedIrdmsRef);
-  const canSubmit = mutationReady
-    && selectedProjectReady
-    && trimmedName.length > 0
-    && sourceDetailsReady
-    && !submitting;
+  const canSubmit = !submitting && (createdProject !== null
+    || (mutationReady && selectedProjectReady && trimmedName.length > 0 && sourceDetailsReady));
 
   useEffect(() => {
     const currentWorkspaceId = workspaceId?.trim();
@@ -384,7 +386,7 @@ function NewTeamModalBody({
     if (!canSubmit) return;
 
     const ownerUsername = getStoredUsername();
-    if (!isMutation && !ownerUsername) {
+    if (!createdProject && !isMutation && !ownerUsername) {
       setError(t('newTeam.createError'));
       return;
     }
@@ -396,61 +398,67 @@ function NewTeamModalBody({
     setSubmitting(true);
     setError(null);
 
+    let result = createdProject;
     try {
-      const memberPayload = membersByTab[activeTab]
-        .filter((person) => !isOwnerPerson(person, owner))
-        .map((person) => ({
-          username:
-            (person.englishName as string | undefined)?.trim()
-            || (person.email as string | undefined)?.split('@')[0]
-            || person.name,
-          displayname:
-            (person.chineseName as string | undefined)?.trim() || person.name,
-          email: person.email || null,
-        }));
-      const endpoint = mode === 'change'
-        ? '/api/hdw/api/team/change-irdms'
-        : mode === 'link'
-          ? '/api/hdw/api/team/link-irdms'
-          : '/api/hdw/api/team/add';
-      const requestBody = isMutation
-        ? {
-            workspace_id: workspaceId?.trim(),
-            operator_member_id: operatorMemberId?.trim(),
-            workspace_name: trimmedName,
-            irdms_project_id: selectedIrdmsRef || null,
-            irdms_project_num: selectedIrdmsRef || null,
-            description: descriptions.irdms.trim(),
-            ...(irdmsMembersLoadFailed ? {} : { members: memberPayload }),
-          }
-        : {
-            workspace_name: trimmedName,
-            owner_username: ownerUsername,
-            owner_displayname: owner.displayname || undefined,
-            owner_email: owner.email || undefined,
-            irdms_project_id: selectedIrdmsRef || null,
-            irdms_project_num: selectedIrdmsRef || null,
-            description: descriptions[activeTab].trim(),
-            members: memberPayload,
-          };
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestBody),
-      });
+      if (!result) {
+        const memberPayload = membersByTab[activeTab]
+          .filter((person) => !isOwnerPerson(person, owner))
+          .map((person) => ({
+            username:
+              (person.englishName as string | undefined)?.trim()
+              || (person.email as string | undefined)?.split('@')[0]
+              || person.name,
+            displayname:
+              (person.chineseName as string | undefined)?.trim() || person.name,
+            email: person.email || null,
+          }));
+        const endpoint = mode === 'change'
+          ? '/api/hdw/api/team/change-irdms'
+          : mode === 'link'
+            ? '/api/hdw/api/team/link-irdms'
+            : '/api/hdw/api/team/add';
+        const requestBody = isMutation
+          ? {
+              workspace_id: workspaceId?.trim(),
+              operator_member_id: operatorMemberId?.trim(),
+              workspace_name: trimmedName,
+              irdms_project_id: selectedIrdmsRef || null,
+              irdms_project_num: selectedIrdmsRef || null,
+              description: descriptions.irdms.trim(),
+              ...(irdmsMembersLoadFailed ? {} : { members: memberPayload }),
+            }
+          : {
+              workspace_name: trimmedName,
+              owner_username: ownerUsername,
+              owner_displayname: owner.displayname || undefined,
+              owner_email: owner.email || undefined,
+              irdms_project_id: selectedIrdmsRef || null,
+              irdms_project_num: selectedIrdmsRef || null,
+              description: descriptions[activeTab].trim(),
+              members: memberPayload,
+            };
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        });
 
-      const data = await resp.json().catch(() => null);
-      if (!resp.ok || data?.code !== 0) {
-        setError(data?.error || data?.msg || `HTTP ${resp.status}`);
-        return;
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || data?.code !== 0) {
+          setError(data?.error || data?.msg || `HTTP ${resp.status}`);
+          return;
+        }
+
+        const savedProject: NewTeamCreatedResult = {
+          workspace_name: trimmedName,
+          irdms_project_id: selectedIrdmsRef || null,
+          workspace_kind: activeTab === 'irdms' && selectedIrdmsRef ? 'irdms' : 'normal',
+          ...(data?.data ?? {}),
+        };
+        result = savedProject;
       }
 
-      await onCreated?.({
-        workspace_name: trimmedName,
-        irdms_project_id: selectedIrdmsRef || null,
-        workspace_kind: activeTab === 'irdms' && selectedIrdmsRef ? 'irdms' : 'normal',
-        ...(data?.data ?? {}),
-      });
+      await onCreated?.(result);
 
       setIrdmsProject(null);
       setName('');
@@ -459,6 +467,12 @@ function NewTeamModalBody({
       setMemberDuplicate(false);
       onClose();
     } catch (err) {
+      if (createAndSelect && result) {
+        // Creation already committed. A retry should only select the project.
+        setCreatedProject(result);
+        setError(t('newTeam.selectError'));
+        return;
+      }
       setError(userFacingError(
         err,
         t,
@@ -513,7 +527,7 @@ function NewTeamModalBody({
               <Icon name="close" size={16} />
             </button>
           </div>
-          {mode === 'create' ? <div className={styles.tabs} role="tablist" aria-label={t('newTeam.tabsLabel')}>
+          {mode === 'create' && !createdProject ? <div className={styles.tabs} role="tablist" aria-label={t('newTeam.tabsLabel')}>
             <button
               type="button"
               className={activeTab === 'normal' ? styles.tabActive : styles.tab}
@@ -538,7 +552,12 @@ function NewTeamModalBody({
         </header>
 
         <form data-dialog-part="form" onSubmit={handleSubmit}>
-          <div data-dialog-part="body" className={styles.body}>
+          {createdProject ? (
+            <div data-dialog-part="body" className={styles.body}>
+              <p className={styles.label}>{createdProject.workspace_name}</p>
+              {error ? <p className={styles.error} role="alert">{error}</p> : null}
+            </div>
+          ) : <div data-dialog-part="body" className={styles.body}>
             {activeTab === 'irdms' ? (
               <div data-dialog-field="" className={styles.field}>
                 <label className={styles.label} htmlFor="new-team-irdms-project">
@@ -646,17 +665,19 @@ function NewTeamModalBody({
               </p>
             </div>
 
-            {error ? <p className={styles.error}>{error}</p> : null}
-          </div>
+            {error ? <p className={styles.error} role="alert">{error}</p> : null}
+          </div>}
 
           <div data-dialog-part="footer" className={styles.foot}>
-            {!isMutation ? <span className={styles.ownerHint}>{t('newTeam.ownerHint')}</span> : null}
+            {!isMutation && !createdProject ? <span className={styles.ownerHint}>{t('newTeam.ownerHint')}</span> : null}
             <div data-dialog-part="actions" className={styles.actions}>
               <button type="button" className={styles.cancel} onClick={onClose} disabled={submitting}>
-                {t('newTeam.cancel')}
+                {t(createdProject ? 'newTeam.close' : 'newTeam.cancel')}
               </button>
               <button type="submit" className={styles.submit} disabled={!canSubmit}>
-                {submitting
+                {createdProject
+                  ? t(submitting ? 'newTeam.selecting' : 'newTeam.retrySelect')
+                  : submitting
                   ? t(
                       mode === 'change'
                         ? 'newTeam.changing'
@@ -669,7 +690,7 @@ function NewTeamModalBody({
                         ? 'newTeam.change'
                         : mode === 'link'
                           ? 'newTeam.link'
-                          : 'newTeam.create',
+                          : createAndSelect ? 'newTeam.createAndSelect' : 'newTeam.create',
                     )}
               </button>
             </div>

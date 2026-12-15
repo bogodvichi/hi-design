@@ -78,6 +78,7 @@ import {
   projectCardCoverUrl,
   useProjectCoverRefresh,
 } from '../lib/project-cover-refresh';
+import { requestProjectCoverChecksIfNeeded } from '../lib/project-cover-repair';
 import { useInView } from './plugins-home/useInView';
 import { resolveFloatingMenuHorizontalAlign } from '../utils/floating-menu-placement';
 import { ellipsisTitleHoverProps } from '../utils/ellipsis-title';
@@ -1226,12 +1227,6 @@ const disabledKeys = useMemo(() => {
     requestWorkspaceContext: WorkspaceCollabContext | null,
     freshFiles = false,
   ): Promise<ProjectCoverOverride | null | undefined> => {
-    // Catalog-only Team projects intentionally have no local directory until
-    // the first open materializes them. Probing `/files` here can only produce
-    // a noisy 404. This is transient rather than an authoritative no-cover
-    // decision: hydration can clear the stamp without changing id/updatedAt,
-    // at which point coverFetchKey starts the first real scan.
-    if (project.metadata?.sharedProjectPlaceholderAt != null) return undefined;
     const designSystemProject = isDesignSystemProject(project);
     if (project.metadata?.entryFile && !designSystemProject) return null;
     let files: Awaited<ReturnType<typeof fetchProjectFiles>>;
@@ -1305,6 +1300,9 @@ const disabledKeys = useMemo(() => {
   ): Promise<void> => {
     if (!activeRef.current) return Promise.resolve();
     if (workspaceContextLoadingRef.current) return Promise.resolve();
+    // Leave the queue free for readable cards. Clearing the stamp changes
+    // coverFetchKey even when hydration preserves the task's updatedAt.
+    if (project.metadata?.sharedProjectPlaceholderAt != null) return Promise.resolve();
     const requestWorkspaceContext = workspaceContextRef.current;
     const snapshotKey = projectCoverSnapshotKey(
       workspaceIdentityCacheKey(requestWorkspaceContext),
@@ -1476,7 +1474,8 @@ const disabledKeys = useMemo(() => {
       return;
     }
     const staleRequests = [...coverInFlightRef.current.entries()]
-      .filter(([projectId]) => !visibleIds.has(projectId));
+      .filter(([projectId]) => !visibleIds.has(projectId)
+        || visibleProjectsRef.current.get(projectId)?.metadata?.sharedProjectPlaceholderAt != null);
     coverQueue.withoutDraining(() => {
       for (const [projectId, request] of staleRequests) {
         request.controller.abort();
@@ -1488,6 +1487,12 @@ const disabledKeys = useMemo(() => {
       setCoverByProject({});
       return;
     }
+    // Existing covers may be blank/single-color from older renders. Check each
+    // visible task once per session; daemon scheduling and SSE update cards.
+    void requestProjectCoverChecksIfNeeded(
+      visibleProjects.map(({ project }) => project),
+      workspaceContextRef.current,
+    );
     setCoverByProject((current) => {
       const entries = Object.entries(current).filter(([projectId]) => visibleIds.has(projectId));
       return entries.length === Object.keys(current).length

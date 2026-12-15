@@ -255,6 +255,7 @@ describe('Codex app-server manager', () => {
         PATH: '/bin',
         HOME: '/home/test',
         OD_TOOL_TOKEN: 'run-secret',
+        dsh_od_tool_token: 'shell-secret',
         OD_PROJECT_ID: 'project-secret',
         OD_PROCESS_DIR: '/task-a/.od-process/run-1',
         OD_PROCESS_RELATIVE_DIR: '.od-process/run-1',
@@ -277,6 +278,7 @@ describe('Codex app-server manager', () => {
 
     expect(capturedEnv).toMatchObject({ PATH: '/bin', HOME: '/home/test' });
     expect(capturedEnv).not.toHaveProperty('OD_TOOL_TOKEN');
+    expect(capturedEnv).not.toHaveProperty('dsh_od_tool_token');
     expect(capturedEnv).not.toHaveProperty('OD_PROJECT_ID');
     expect(capturedEnv).not.toHaveProperty('OD_PROCESS_DIR');
     expect(capturedEnv).not.toHaveProperty('OD_PROCESS_RELATIVE_DIR');

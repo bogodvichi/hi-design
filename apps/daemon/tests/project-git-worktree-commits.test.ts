@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectMetadata } from '@open-design/contracts';
 
 import {
@@ -199,6 +199,80 @@ describe('project file persistence and git worktrees', () => {
       'assets/shell-created.svg',
     ]);
     expect(await git(['rev-parse', 'HEAD'], worktreeRoot)).toBe(initialHead);
+  }, 120_000);
+
+  it('auto-stages task output when the worktree root holds ignored process storage', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/process-storage');
+
+    const projectId = 'git-process-storage-stage-task';
+    const metadata = branchMetadata('feature/process-storage', remoteDir);
+    const prepared = await prepareProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    const worktreeRoot = prepared!.worktreeRoot;
+    const initialHead = await git(['rev-parse', 'HEAD'], worktreeRoot);
+
+    await mkdir(path.join(worktreeRoot, '.od-process', 'run-1'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, '.od-process', 'run-1', 'command.json'), '{}\n', 'utf8');
+    await writeFile(path.join(worktreeRoot, 'index.html'), '<p>deliverable</p>', 'utf8');
+    expect(await git(['check-ignore', '-v', '.od-process/run-1/command.json'], worktreeRoot))
+      .toContain('.od-process');
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await stageProjectGitWorktreeOutput(projectsRoot, projectId, metadata);
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(await stagedPaths(worktreeRoot)).toEqual(['index.html']);
+    expect(await gitStatus(worktreeRoot)).toBe('A  index.html');
+    expect(await git(['rev-parse', 'HEAD'], worktreeRoot)).toBe(initialHead);
+    expect(errorSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining('auto-stage failed'),
+    );
+  }, 120_000);
+
+  it('commits task output when the worktree root holds ignored process storage', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/process-storage-commit');
+
+    const projectId = 'git-process-storage-commit-task';
+    const metadata = branchMetadata('feature/process-storage-commit', remoteDir);
+    const prepared = await prepareProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    const worktreeRoot = prepared!.worktreeRoot;
+
+    await mkdir(path.join(worktreeRoot, '.od-process', 'run-1'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, '.od-process', 'run-1', 'command.json'), '{}\n', 'utf8');
+    await writeFile(path.join(worktreeRoot, 'index.html'), '<p>deliverable</p>', 'utf8');
+
+    const committed = await createProjectGitCommit({
+      projectId,
+      metadata,
+      projectsRoot,
+      message: 'commit task output with process storage',
+    });
+
+    expect(committed.changedFiles).toBe(1);
+    expect(await git(['show', '--name-only', '--format=', 'HEAD'], worktreeRoot))
+      .toBe('index.html');
+    expect(await git(['ls-tree', '-r', '--name-only', 'HEAD'], worktreeRoot))
+      .not.toContain('.od-process');
   }, 120_000);
 
   it('does not git-initialize projects without selected branches', async () => {

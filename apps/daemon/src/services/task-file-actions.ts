@@ -6,6 +6,8 @@ import { prepareTaskProcessDirectory, taskProcessRelativeRoot } from '../runtime
 
 export interface TaskFileActionScope {
   cwd: string;
+  /** Present when the task runs against a Git repository runtime checkout. */
+  runtimeRoot?: string;
   projectId: string;
   conversationId: string;
   actorIdentity: string | null;

@@ -25,7 +25,7 @@ export function registerTaskProcessRoutes(app: Express, ctx: RegisterTaskProcess
       return ctx.http.sendApiError(res, 403, 'TOOL_OPERATION_DENIED', 'Command logging requires an active task Run with process storage');
     }
     try {
-      const logs = await allocateTaskCommandLogs(scope.cwd, grant.runId);
+      const logs = await allocateTaskCommandLogs(scope.cwd, grant.runId, scope.runtimeRoot);
       if (ctx.findActiveScope(grant.runId, grant.projectId) !== scope) {
         return ctx.http.sendApiError(res, 403, 'TOOL_OPERATION_DENIED', 'The task Run ended before logs could be allocated');
       }

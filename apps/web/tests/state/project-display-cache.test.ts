@@ -1,5 +1,5 @@
 import { buildWorkspacePermissions, type WorkspaceCollabContext } from '@open-design/contracts';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   MAX_PROJECT_DISPLAY_SNAPSHOTS,
@@ -7,7 +7,9 @@ import {
   patchProjectDisplaySnapshots,
   projectDisplaySnapshotCount,
   projectDisplaySnapshotKey,
+  publishSavedProjectName,
   readProjectDisplaySnapshot,
+  readSavedProjectNames,
   removeProjectFromDisplaySnapshots,
   resetProjectDisplaySnapshots,
   writeProjectDisplaySnapshot,
@@ -64,6 +66,47 @@ describe('project display snapshots', () => {
     ]);
 
     expect(keys.size).toBe(4);
+  });
+
+  it('keeps the newest saved name for the account and member that saved it', () => {
+    const scope = { accountGeneration: 1, context: context('member-a') };
+    const original = project('project-a');
+    publishSavedProjectName(scope, { ...original, name: 'Newer name', updatedAt: 3 });
+    publishSavedProjectName(scope, { ...original, name: 'Older name', updatedAt: 2 });
+
+    expect(readSavedProjectNames(scope)?.get(original.id)).toEqual({ name: 'Newer name', updatedAt: 3 });
+    publishSavedProjectName(scope, { ...original, name: 'Next save', updatedAt: 3 });
+    expect(readSavedProjectNames(scope)?.get(original.id)).toEqual({ name: 'Next save', updatedAt: 3 });
+    expect(readSavedProjectNames({ ...scope, accountGeneration: 2 })).toBeNull();
+    expect(readSavedProjectNames({ ...scope, context: context('member-b') })).toBeNull();
+  });
+
+  it('restores a confirmed name after reloading under the same signed-in account', async () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal('sessionStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+    });
+    const signInAs = (username: string) => {
+      sessionStorage.setItem('open-design:auth-session', JSON.stringify({ version: 1, username }));
+    };
+
+    try {
+      const scope = { accountGeneration: 2, context: context('member-a') };
+      const renamed = { ...project('project-a'), name: 'Saved title', updatedAt: 3 };
+      signInAs('test-account');
+      publishSavedProjectName(scope, renamed);
+
+      vi.resetModules();
+      const reloaded = await import('../../src/state/project-display-cache');
+      const reloadScope = { accountGeneration: 0, context: { ...scope.context, role: 'owner' as const } };
+      expect(reloaded.readSavedProjectNames(reloadScope)?.get(renamed.id))
+        .toEqual({ name: renamed.name, updatedAt: renamed.updatedAt });
+      signInAs('another-account');
+      expect(reloaded.readSavedProjectNames(reloadScope)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('marks only the exact principal dirty while retaining its last-good value', () => {

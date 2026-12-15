@@ -814,7 +814,7 @@ export async function streamViaDaemon({
     assistantMessageId: assistantMessageId ?? null,
     clientRequestId: clientRequestId ?? null,
     skillId: skillId ?? null,
-    ...(skillIdSource === 'project' ? { skillIdSource } : {}),
+    ...(skillIdSource ? { skillIdSource } : {}),
     skillIds: Array.isArray(skillIds) ? skillIds : [],
     designSystemId: designSystemId ?? null,
     attachments: attachments ?? [],

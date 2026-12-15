@@ -4,12 +4,84 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
+import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
+import type { Project } from '@open-design/contracts';
 import type { DesktopExportArtifactInput } from '@open-design/sidecar-proto';
+import { normalizeProjectCover } from '../../src/artifacts/project-cover.js';
 import * as projectFiles from '../../src/projects.js';
 import { registerProjectFileRoutes, registerProjectUploadRoutes } from '../../src/routes/project/index.js';
 
+async function coverPng(): Promise<Buffer> {
+  const pixels = Buffer.alloc(8 * 8 * 3);
+  for (let offset = 0; offset < pixels.length; offset += 3) {
+    const pixel = offset / 3;
+    const x = pixel % 8;
+    const y = Math.floor(pixel / 8);
+    pixels[offset] = 16 + y * 24;
+    pixels[offset + 1] = 32 + x * 24;
+    pixels[offset + 2] = (x + y) % 2 === 0 ? 48 : 224;
+  }
+  return normalizeProjectCover(await sharp(pixels, { raw: { width: 8, height: 8, channels: 3 } }).png().toBuffer());
+}
+
 describe('file project cover generation', () => {
+  it('normalizes a manual cover upload and notifies the project list', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-manual-cover-'));
+    const projectsDir = path.join(root, 'projects');
+    const id = 'manual-cover-project';
+    const dir = path.join(projectsDir, id);
+    await mkdir(dir, { recursive: true });
+    const rawCover = await sharp(Buffer.alloc(16 * 24 * 3, 128), {
+      raw: { width: 16, height: 24, channels: 3 },
+    }).png().toBuffer();
+    const normalizedCover = await normalizeProjectCover(rawCover);
+    const project = { id, name: 'Manual cover', metadata: {}, coverDigest: null as string | null };
+    const updateProject = vi.fn((_db: unknown, _id: string, patch: Record<string, unknown>) => Object.assign(project, patch));
+    const notifyProjectCoverChanged = vi.fn();
+    const app = express();
+    app.use(express.json());
+    registerProjectFileRoutes(app, {
+      db: {},
+      http: { sendApiError: (res: express.Response, status: number, code: string, message: string) => res.status(status).json({ code, message }) },
+      paths: { PROJECTS_DIR: projectsDir, RUNTIME_DATA_DIR: root, DESIGN_SYSTEMS_DIR: '', USER_DESIGN_SYSTEMS_DIR: '' },
+      uploads: { upload: { single: () => (_req: unknown, _res: unknown, next: () => void) => next() } }, node: { fs },
+      projectStore: {
+        getProject: () => project,
+        getWorkspaceProject: () => null,
+        getWorkspaceProjectByProjectId: () => ({ workspaceId: 'workspace-1' }),
+        updateProject,
+      },
+      projectFiles, documents: {}, artifacts: {},
+      authorizeProjectRequest: async () => true,
+      notifyProjectCoverChanged,
+      desktopArtifactExporter: vi.fn(),
+      daemonUrlRef: { current: 'http://127.0.0.1:1234' },
+    } as unknown as Parameters<typeof registerProjectFileRoutes>[1]);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('test server did not start');
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/projects/${id}/cover`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: rawCover.toString('base64') }),
+      });
+      expect(response.status, await response.clone().text()).toBe(200);
+      const { data } = await response.json() as { data?: { coverDigest?: string } };
+      const digest = data?.coverDigest;
+      expect(digest).toMatch(/^[a-f0-9]{64}$/);
+      expect(await readFile(path.join(dir, '.cover.png'))).toEqual(normalizedCover);
+      expect(updateProject).toHaveBeenCalledWith(expect.anything(), id, { coverDigest: digest });
+      expect(notifyProjectCoverChanged).toHaveBeenCalledWith('workspace-1', id, digest);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['text', 'image', 'empty', 'existing', 'missing-file', 'denied'])('repairs a historical cover on read: %s', async (kind) => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-historical-cover-'));
     const projectsDir = path.join(root, 'projects');
@@ -19,7 +91,7 @@ describe('file project cover generation', () => {
     const source = kind === 'image' ? 'picture.png' : 'notes.txt';
     const content = Buffer.from('Historical content <script>');
     if (kind !== 'empty') await writeFile(path.join(dir, source), content);
-    const png = Buffer.from('historical-cover-png');
+    const png = await coverPng();
     const project = { id, name: 'Historical project', metadata: {}, coverDigest: ['existing', 'missing-file'].includes(kind) ? 'old-digest' : null as string | null };
     if (kind === 'existing') await writeFile(path.join(dir, '.cover.png'), png);
     const exporter = vi.fn(async (input: DesktopExportArtifactInput) => {
@@ -86,11 +158,11 @@ describe('file project cover generation', () => {
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, 'index.html'), '<h1>OLD ENTRY CONTENT</h1>');
     await writeFile(path.join(dir, 'edited.html'), '<h1>ORIGINAL EDITED FILE</h1>');
-    const png = Buffer.from('edited-cover-png');
-    const project = {
+    const png = await coverPng();
+    const project: Pick<Project, 'id' | 'name' | 'metadata' | 'coverDigest'> = {
       id,
       name: 'Edited cover',
-      metadata: { entryFile: 'index.html' },
+      metadata: { kind: 'other', entryFile: 'index.html' },
       coverDigest: null as string | null,
     };
     let renderedHtml = '';
@@ -114,6 +186,20 @@ describe('file project cover generation', () => {
       },
       projectFiles, documents: {}, artifacts: {},
       authorizeProjectRequest: async () => true,
+      inspectProjectVueArtifacts: vi.fn(async ({ projectId }: { projectId: string }) => {
+        expect(projectId).toBe(id);
+        project.metadata = {
+          kind: 'other',
+          framework: 'other',
+          vueArtifactCheck: { status: 'not-applicable', checkedAt: Date.now(), source: 'daemon' },
+        };
+        return {
+          project,
+          detection: { framework: 'other', status: 'not-applicable', scanComplete: true },
+          inspected: true,
+          wasComplete: true,
+        };
+      }),
       desktopArtifactExporter: exporter,
       daemonUrlRef: { current: 'http://127.0.0.1:1234' },
     } as unknown as Parameters<typeof registerProjectFileRoutes>[1]);
@@ -158,9 +244,10 @@ describe('file project cover generation', () => {
     const dir = path.join(projectsDir, id);
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, 'index.html'), '<h1>ENTRY CONTENT</h1>');
-    const png = Buffer.from('entry-cover-png');
+    const png = await coverPng();
     let renderedHtml = '';
     const exporter = vi.fn(async (input: DesktopExportArtifactInput) => {
+      expect(input.sourceUrl).toBe(`http://127.0.0.1:1234/api/projects/${id}/raw/index.html`);
       renderedHtml = input.html;
       const output = path.join(root, 'rendered.png');
       await writeFile(output, png);
@@ -196,7 +283,159 @@ describe('file project cover generation', () => {
       });
       expect(response.status, await response.clone().text()).toBe(200);
       await vi.waitFor(() => expect(exporter).toHaveBeenCalledOnce());
+      await vi.waitFor(async () => {
+        await expect(readFile(path.join(dir, '.cover.png'))).resolves.toBeDefined();
+      });
       expect(renderedHtml).toContain('ENTRY CONTENT');
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('prefers the built Vue HTML for a confirmed Vue task', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-vue-cover-'));
+    const projectsDir = path.join(root, 'projects');
+    const id = 'vue-cover-project';
+    const dir = path.join(projectsDir, id);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'index.html'), '<script type="module" src="/src/main.ts"></script>SOURCE ENTRY');
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({
+      dependencies: { vue: '^3.0.0' },
+      devDependencies: { vite: '^6.0.0' },
+    }));
+    await mkdir(path.join(dir, 'dist'), { recursive: true });
+    await writeFile(path.join(dir, 'dist', 'index.html'), '<script type="module" src="./assets/main.js"></script>BUILT ENTRY');
+    const png = await coverPng();
+    let renderedHtml = '';
+    const exporter = vi.fn(async (input: DesktopExportArtifactInput) => {
+      expect(input.sourceUrl).toBe(`http://127.0.0.1:1234/api/projects/${id}/raw/dist/index.html`);
+      renderedHtml = input.html;
+      const output = path.join(root, 'rendered.png');
+      await writeFile(output, png);
+      return { ok: true, path: output };
+    });
+    const project = {
+      id,
+      name: 'Vue cover',
+      metadata: {
+        framework: 'vue',
+        vueArtifactCheck: { status: 'confirmed', checkedAt: 1, source: 'daemon' },
+      },
+      coverDigest: null as string | null,
+    };
+    const updateProject = vi.fn((_db: unknown, _id: string, patch: Record<string, unknown>) => Object.assign(project, patch));
+    const app = express();
+    app.use(express.json());
+    registerProjectFileRoutes(app, {
+      db: {},
+      http: { sendApiError: (res: express.Response, status: number, code: string, message: string) => res.status(status).json({ code, message }) },
+      paths: { PROJECTS_DIR: projectsDir, RUNTIME_DATA_DIR: root, DESIGN_SYSTEMS_DIR: '', USER_DESIGN_SYSTEMS_DIR: '' },
+      uploads: { upload: { single: () => (_req: unknown, _res: unknown, next: () => void) => next() } },
+      node: { fs },
+      projectStore: {
+        getProject: () => project,
+        getWorkspaceProject: () => null,
+        getWorkspaceProjectByProjectId: () => null,
+        updateProject,
+      },
+      projectFiles, documents: {}, artifacts: {},
+      authorizeProjectRequest: async () => true,
+      desktopArtifactExporter: exporter,
+      daemonUrlRef: { current: 'http://127.0.0.1:1234' },
+    } as unknown as Parameters<typeof registerProjectFileRoutes>[1]);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('test server did not start');
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/projects/${id}/cover/generate?file=index.html`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      expect(response.status, await response.clone().text()).toBe(200);
+      await vi.waitFor(() => expect(project.coverDigest).toMatch(/^[a-f0-9]{64}$/));
+      expect(renderedHtml).toContain('BUILT ENTRY');
+      expect(renderedHtml).not.toContain('SOURCE ENTRY');
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refreshes a stale Vue classification on the view-open cover check', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'od-stale-vue-cover-'));
+    const projectsDir = path.join(root, 'projects');
+    const id = 'stale-vue-cover-project';
+    const dir = path.join(projectsDir, id);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'index.html'), '<h1>PLAIN HTML OUTPUT</h1>');
+    const png = await coverPng();
+    const project: Pick<Project, 'id' | 'name' | 'metadata' | 'coverDigest'> = {
+      id,
+      name: 'Stale Vue cover',
+      metadata: {
+        kind: 'other',
+        framework: 'vue',
+        vueArtifactCheck: { status: 'confirmed', checkedAt: 1, source: 'daemon' },
+      },
+      coverDigest: null as string | null,
+    };
+    const updateProject = vi.fn((_db: unknown, _id: string, patch: Record<string, unknown>) => Object.assign(project, patch));
+    const exporter = vi.fn(async (input: DesktopExportArtifactInput) => {
+      expect(input.sourceUrl).toBe(`http://127.0.0.1:1234/api/projects/${id}/raw/index.html`);
+      const output = path.join(root, 'rendered.png');
+      await writeFile(output, png);
+      return { ok: true, path: output };
+    });
+    const app = express();
+    app.use(express.json());
+    registerProjectFileRoutes(app, {
+      db: {},
+      http: { sendApiError: (res: express.Response, status: number, code: string, message: string) => res.status(status).json({ code, message }) },
+      paths: { PROJECTS_DIR: projectsDir, RUNTIME_DATA_DIR: root, DESIGN_SYSTEMS_DIR: '', USER_DESIGN_SYSTEMS_DIR: '' },
+      uploads: { upload: { single: () => (_req: unknown, _res: unknown, next: () => void) => next() } },
+      node: { fs },
+      projectStore: {
+        getProject: () => project,
+        getWorkspaceProject: () => null,
+        getWorkspaceProjectByProjectId: () => null,
+        updateProject,
+      },
+      projectFiles, documents: {}, artifacts: {},
+      authorizeProjectRequest: async () => true,
+      inspectProjectVueArtifacts: vi.fn(async () => {
+        project.metadata = {
+          kind: 'other',
+          framework: 'other',
+          vueArtifactCheck: { status: 'not-applicable', checkedAt: Date.now(), source: 'daemon' },
+        };
+        return {
+          project,
+          detection: { framework: 'other', status: 'not-applicable', scanComplete: true },
+          inspected: true,
+          wasComplete: true,
+        };
+      }),
+      desktopArtifactExporter: exporter,
+      daemonUrlRef: { current: 'http://127.0.0.1:1234' },
+    } as unknown as Parameters<typeof registerProjectFileRoutes>[1]);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('test server did not start');
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/projects/cover/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskIds: [id], refreshVueClassification: true }),
+      });
+      expect(response.status, await response.clone().text()).toBe(200);
+      await vi.waitFor(() => expect(project.coverDigest).toMatch(/^[a-f0-9]{64}$/));
+      expect(project.metadata?.framework).toBe('other');
+      expect(project.metadata?.vueArtifactCheck).toMatchObject({ status: 'not-applicable' });
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -214,7 +453,7 @@ describe('file project cover generation', () => {
     zip.file('word/document.xml', '<w:document><w:p><w:r><w:t>Document cover content</w:t></w:r></w:p></w:document>');
     const document = await zip.generateAsync({ type: 'nodebuffer' });
     await writeFile(path.join(dir, 'guide.docx'), document);
-    const png = Buffer.from('rendered-cover-png');
+    const png = await coverPng();
     const exporter = vi.fn(async (input: DesktopExportArtifactInput) => {
       expect(input.html).toContain('Document cover content');
       expect(input.viewportOnly).toBe(true);
@@ -262,7 +501,10 @@ describe('file project cover generation', () => {
       if (!scenario.endsWith('upload')) {
         expect(await response.json()).toMatchObject({ code: 0, data: { coverDigest: expect.stringMatching(/^[a-f0-9]{64}$/) } });
       }
-      await vi.waitFor(() => expect(updateProject).toHaveBeenCalledWith(expect.anything(), id, expect.objectContaining({ coverDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })));
+      await vi.waitFor(
+        () => expect(updateProject).toHaveBeenCalledWith(expect.anything(), id, expect.objectContaining({ coverDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })),
+        { timeout: 5000 },
+      );
       expect(exporter).toHaveBeenCalledOnce();
       expect(await readFile(path.join(dir, '.cover.png'))).toEqual(png);
       expect(await readFile(path.join(dir, 'guide.docx'))).toEqual(document);

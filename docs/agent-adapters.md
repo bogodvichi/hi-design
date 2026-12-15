@@ -400,7 +400,7 @@ the active-run staging implementation is in
   ```sh
   pnpm --filter @open-design/dsh-runtime build
   pnpm -C packages/dsh-runtime pack --pack-destination <temporary-directory>
-  dsh plugin --profile open-design add <temporary-directory>/open-design-dsh-runtime-0.1.2.tgz
+  dsh plugin --profile open-design add <temporary-directory>/open-design-dsh-runtime-0.1.3.tgz
   dsh --profile open-design --probe
   dsh --profile open-design --models
   ```

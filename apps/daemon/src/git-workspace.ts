@@ -20,9 +20,14 @@ import {
   resolveProjectWorktreeRoot,
   usesProjectGitWorktree,
 } from './projects.js';
-import { projectGitOutputPathspec } from './project-ignored-dirs.js';
 import {
+  projectGitOutputPathspec,
+  projectGitStagePathspec,
+} from './project-ignored-dirs.js';
+import {
+  GIT_CONTEXT_CACHE_DIR_NAME,
   GIT_OBJECT_CACHE_DIR_NAME,
+  GIT_CONTEXT_RUNNERS_DIR_NAME,
   gitContextCheckoutPath,
   gitContextRunnerPath,
   repositoryCacheKey,
@@ -234,6 +239,35 @@ interface ProjectGitWorktreeInput {
   projectId: string;
   projectsRoot: string;
   dataDir: string;
+}
+
+interface RemoveProjectGitWorktreeInput extends ProjectGitWorktreeInput {
+  /** Stop task-owned previews and runtime mirroring before deleting the worktree. */
+  releaseRuntimeRoot?: ((runtimeRoot: string) => Promise<void>) | undefined;
+}
+
+interface RemoveProjectGitRuntimeRunnerInput extends ProjectGitWorktreeInput {
+  /** Stop task-owned previews and runtime mirroring before deleting the runner. */
+  releaseRuntimeRoot?: ((runtimeRoot: string) => Promise<void>) | undefined;
+}
+
+function resolveProjectGitRuntimeRunnerPath(
+  input: ProjectGitWorktreeInput,
+): string | null {
+  if (!hasGitWorktreeMetadata(input.metadata)) return null;
+  const repositoryUrl = input.metadata!.defaultGitBranch!.repositoryUrl.trim();
+  const branch = input.metadata!.defaultGitBranch!.branch.trim();
+  try {
+    return gitContextRunnerPath(input.dataDir, repositoryUrl, branch, input.projectId);
+  } catch {
+    return null;
+  }
+}
+
+interface RemoveOrphanProjectGitRuntimeRunnersInput {
+  dataDir: string;
+  /** Runner directories are deleted only when their task no longer exists. */
+  projectExists: (projectId: string) => boolean;
 }
 
 function messageFromGitError(error: unknown, fallback: string): string {
@@ -1591,6 +1625,9 @@ export async function createProjectGitCommit(input: {
   const pathspec = projectGitOutputPathspec(
     input.all ? '' : workspace.relativeOutputDir,
   );
+  const stagePathspec = projectGitStagePathspec(
+    input.all ? '' : workspace.relativeOutputDir,
+  );
   const branch = input.metadata!.defaultGitBranch!.branch.trim();
   await assertLinkedProjectGitBranchIntegrated(
     workspace.worktreeRoot,
@@ -1598,7 +1635,7 @@ export async function createProjectGitCommit(input: {
     'commit',
   );
   await runGit(
-    ['add', '--sparse', '--all', '--', ...pathspec],
+    ['add', '--sparse', '--all', '--', ...stagePathspec],
     workspace.worktreeRoot,
   );
   const stagedNames = (await runGit(
@@ -1788,10 +1825,11 @@ export async function settlePulledProjectGitWorktree(
 /**
  * Remove a task worktree and its deliverable root, then prune the shared
  * repository registration. Imported folders and legacy local clones remain
- * direct filesystem removals.
+ * direct filesystem removals. The task-private runtime runner is removed
+ * separately so its dependency install does not block task deletion.
  */
 export async function removeProjectGitWorktree(
-  input: ProjectGitWorktreeInput,
+  input: RemoveProjectGitWorktreeInput,
 ): Promise<boolean> {
   if (!usesProjectGitWorktree(input.metadata)) return false;
   const worktreeRoot = resolveProjectWorktreeRoot(
@@ -1799,6 +1837,10 @@ export async function removeProjectGitWorktree(
     input.projectId,
     input.metadata,
   );
+  const runtimeRoot = resolveProjectGitRuntimeRunnerPath(input);
+  if (runtimeRoot) {
+    await input.releaseRuntimeRoot?.(runtimeRoot).catch(() => undefined);
+  }
   const repositoryUrl = typeof input.metadata?.defaultGitBranch?.repositoryUrl === 'string'
     ? input.metadata.defaultGitBranch.repositoryUrl.trim()
     : '';
@@ -1812,6 +1854,12 @@ export async function removeProjectGitWorktree(
     } catch {
       await rm(worktreeRoot, { recursive: true, force: true });
     }
+    await rm(worktreeRoot, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 100,
+    }).catch(() => undefined);
     await runGit(
       ['worktree', 'prune'],
       cachePath,
@@ -1820,4 +1868,82 @@ export async function removeProjectGitWorktree(
     await rm(worktreeRoot, { recursive: true, force: true });
   }
   return true;
+}
+
+/**
+ * Delete only the task-private runtime runner. This may contain dependency
+ * installs, so deletion is safe to schedule in the background after a task
+ * delete response while the task worktree remains a synchronous cleanup step.
+ */
+export async function removeProjectGitRuntimeRunner(
+  input: RemoveProjectGitRuntimeRunnerInput,
+): Promise<void> {
+  if (!hasGitWorktreeMetadata(input.metadata)) return;
+  const repositoryUrl = input.metadata!.defaultGitBranch!.repositoryUrl.trim();
+  const runtimeRoot = resolveProjectGitRuntimeRunnerPath(input);
+  if (!runtimeRoot || !await stat(runtimeRoot).catch(() => null)) return;
+  await input.releaseRuntimeRoot?.(runtimeRoot).catch(() => undefined);
+  const cachePath = await resolveRepositoryObjectCachePath(input.dataDir, repositoryUrl);
+  try {
+    await runGit(
+      ['worktree', 'remove', '--force', runtimeRoot],
+      cachePath,
+    );
+  } catch {
+    await rm(runtimeRoot, { recursive: true, force: true }).catch(() => undefined);
+  }
+  await runGit(
+    ['worktree', 'prune'],
+    cachePath,
+  ).catch(() => undefined);
+  await rm(runtimeRoot, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 100,
+  }).catch(() => undefined);
+}
+
+/**
+ * Repair runners left behind when the daemon stopped before asynchronous task
+ * deletion finished. Only exact per-task directories below
+ * `git-context-cache/<repo>/runners/<branch>/<taskId>` are candidates.
+ */
+export async function removeOrphanProjectGitRuntimeRunners(
+  input: RemoveOrphanProjectGitRuntimeRunnersInput,
+): Promise<void> {
+  const contextRoot = path.join(input.dataDir, GIT_CONTEXT_CACHE_DIR_NAME);
+  const repositoryEntries = await readdir(contextRoot, { withFileTypes: true }).catch(() => []);
+  for (const repositoryEntry of repositoryEntries) {
+    if (!repositoryEntry.isDirectory()) continue;
+    const runnersRoot = path.join(
+      contextRoot,
+      repositoryEntry.name,
+      GIT_CONTEXT_RUNNERS_DIR_NAME,
+    );
+    const branchEntries = await readdir(runnersRoot, { withFileTypes: true }).catch(() => []);
+    const orphanPaths: string[] = [];
+    for (const branchEntry of branchEntries) {
+      if (!branchEntry.isDirectory()) continue;
+      const runnerRoot = path.join(runnersRoot, branchEntry.name);
+      const runnerEntries = await readdir(runnerRoot, { withFileTypes: true }).catch(() => []);
+      for (const runnerEntry of runnerEntries) {
+        if (!runnerEntry.isDirectory()) continue;
+        if (!isSafeId(runnerEntry.name)) continue;
+        if (input.projectExists(runnerEntry.name)) continue;
+        orphanPaths.push(path.join(runnerRoot, runnerEntry.name));
+      }
+    }
+    if (orphanPaths.length === 0) continue;
+    await Promise.all(orphanPaths.map(orphanPath => rm(orphanPath, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 100,
+    }).catch(() => undefined)));
+    await runGit(
+      ['worktree', 'prune'],
+      path.join(input.dataDir, GIT_OBJECT_CACHE_DIR_NAME, `${repositoryEntry.name}.git`),
+    ).catch(() => undefined);
+  }
 }

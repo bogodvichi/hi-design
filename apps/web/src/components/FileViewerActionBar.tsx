@@ -18,7 +18,6 @@ interface ToolbarAction {
 }
 
 export interface FileViewerActionBarProps {
-  inPlaceEdit?: ToolbarAction;
   edit?: ToolbarAction;
   present?: ToolbarAction;
   comments?: ToolbarAction & { count: number; ref?: RefObject<HTMLButtonElement> };
@@ -26,7 +25,6 @@ export interface FileViewerActionBarProps {
   openWith?: (onComplete: () => void) => ReactNode;
   groups: ActionMenuEntry[][];
   moreLabel?: string;
-  moreDisabled?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   submenuId?: string | null;
@@ -34,7 +32,7 @@ export interface FileViewerActionBarProps {
   triggerRef?: RefObject<HTMLButtonElement>;
 }
 
-export function FileViewerActionBar({ inPlaceEdit, edit, present, comments, share, openWith, groups, moreLabel, moreDisabled, open: controlledOpen, onOpenChange: controlledOnOpenChange, submenuId: controlledSubmenuId, onSubmenuChange: controlledOnSubmenuChange, triggerRef }: FileViewerActionBarProps) {
+export function FileViewerActionBar({ edit, present, comments, share, openWith, groups, moreLabel, open: controlledOpen, onOpenChange: controlledOnOpenChange, submenuId: controlledSubmenuId, onSubmenuChange: controlledOnSubmenuChange, triggerRef }: FileViewerActionBarProps) {
   const t = useT();
   const menuLabel = moreLabel ?? t('nextStep.more');
   const active = useContext(FileViewerActionsActiveContext);
@@ -66,11 +64,6 @@ export function FileViewerActionBar({ inPlaceEdit, edit, present, comments, shar
       aria-label={t('fileViewer.presentInCurrentTab')} disabled={present.disabled}
       data-tooltip={present.title ?? t('fileViewer.presentInCurrentTab')} data-tooltip-placement="bottom"
       onClick={event => { close(); present.onClick(event.currentTarget); }}><RemixIcon name="slideshow-3-line" size={16} /></button> : null}
-    {inPlaceEdit ? <button type="button" data-testid="page-pilot-mode-toggle"
-      className={`viewer-action viewer-action-icon od-tooltip${inPlaceEdit.active ? ' active' : ''}`}
-      aria-label={t('pagePilot.title')} aria-pressed={Boolean(inPlaceEdit.active)} disabled={inPlaceEdit.disabled}
-      data-tooltip={inPlaceEdit.active ? t('pagePilot.exit') : inPlaceEdit.title ?? t('pagePilot.title')} data-tooltip-placement="bottom"
-      onClick={event => { close(); inPlaceEdit.onClick(event.currentTarget); }}><RemixIcon name="layout-line" size={16} /></button> : null}
     {edit ? <button type="button" data-testid="manual-edit-mode-toggle"
       className={`viewer-action viewer-action-icon od-tooltip${edit.active ? ' active' : ''}`}
       aria-label={t('fileViewer.edit')} aria-pressed={Boolean(edit.active)} disabled={edit.disabled}
@@ -82,7 +75,7 @@ export function FileViewerActionBar({ inPlaceEdit, edit, present, comments, shar
       active={comments.active} disabled={comments.disabled} tooltip={comments.title}
       onClick={event => { close(); comments.onClick(event.currentTarget); }} /> : null}
     <button type="button" ref={anchorRef} className={`viewer-action viewer-action-icon od-tooltip${open ? ' active' : ''}`}
-      aria-label={menuLabel} aria-haspopup="menu" aria-expanded={open} disabled={moreDisabled}
+      aria-label={menuLabel} aria-haspopup="menu" aria-expanded={open}
       data-tooltip={menuLabel} data-tooltip-placement="bottom"
       onClick={event => { event.currentTarget.focus(); onSubmenuChange(null); onOpenChange(!open); }}
       onKeyDown={event => {

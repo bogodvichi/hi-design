@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type {
   WorkspaceDirectoryItem,
   WorkspaceDirectoryResponse,
@@ -6,12 +7,21 @@ import type {
 import { useT } from '../i18n';
 import {
   activateDefaultWorkspace,
+  currentWorkspaceAccountGeneration,
+  invalidateWorkspaceDirectory,
+  notifyTeamProjectsChanged,
+  notifyWorkspaceBillingRefresh,
+  notifyWorkspaceContextRefresh,
   readWorkspaceDirectoryForCurrentGeneration,
+  requestWorkspaceActivation,
+  resolveBoundProjectWorkspaceContext,
   useSharedSpaceTeamId,
 } from '../collab/useWorkspaceContext';
 import { Icon } from './Icon';
 import { Modal } from './Modal';
+import { NewTeamModal, type NewTeamCreatedResult } from './NewTeamModal';
 import { WORKSPACE_DELETED_EVENT } from '../lib/project-events';
+import { notifyToast } from './toast-context';
 import styles from './WorkingDirPicker.module.css';
 
 interface Props {
@@ -21,10 +31,9 @@ interface Props {
    * the bottom of the viewport, so a downward panel would be clipped.
    */
   placement?: 'down' | 'up';
-  /** Opens the existing create-team / new-project dialog; omit to hide the entry. */
-  onOpenNewTeam?: () => void;
   /** Project that opened the draft, when switching projects needs confirmation. */
   taskDraftWorkspaceId?: string | null;
+  taskDraft?: boolean;
   /** Reports that a selected project was cleared, so linked composer state can reset. */
   onClearProjectSelection?: () => void;
   /** Initial project for a task draft, before the user chooses a destination. */
@@ -52,8 +61,8 @@ interface ProjectLocation extends HomeFolderContext {
 
 export function ProjectLocationPicker({
   placement = 'down',
-  onOpenNewTeam,
   taskDraftWorkspaceId = null,
+  taskDraft = Boolean(taskDraftWorkspaceId),
   defaultSelectedProject = null,
   onClearProjectSelection,
 }: Props) {
@@ -65,6 +74,7 @@ export function ProjectLocationPicker({
   const [spacesError, setSpacesError] = useState(false);
   const [selectedSpace, setSelectedSpace] = useState<HomeFolderContext | null>(null);
   const [pendingLocation, setPendingLocation] = useState<ProjectLocation | null>(null);
+  const [newProjectAccount, setNewProjectAccount] = useState<number | null>(null);
   const [query, setQuery] = useState('');
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -267,9 +277,46 @@ export function ProjectLocationPicker({
     setOpen(false);
   }
 
+  const closeNewProject = useCallback(() => {
+    setNewProjectAccount(null);
+    triggerRef.current?.focus();
+  }, []);
+
+  async function selectCreatedProject(result: NewTeamCreatedResult) {
+    const isCurrent = () => triggerRef.current !== null
+      && newProjectAccount === currentWorkspaceAccountGeneration();
+    if (!isCurrent()) return;
+
+    const workspaceId = result.workspace_id;
+    if (!workspaceId) throw new Error('Missing created workspace ID');
+    invalidateWorkspaceDirectory();
+    const workspaceMemberId = result.workspace_member_id
+      || (await resolveBoundProjectWorkspaceContext(workspaceId, { fresh: true }))?.workspaceMemberId;
+    if (!isCurrent()) return;
+    if (!workspaceMemberId) throw new Error('Missing created workspace membership');
+
+    const context = await requestWorkspaceActivation(workspaceId, workspaceMemberId);
+    if (!isCurrent()) return;
+    if (!context) throw new Error('Could not verify created workspace');
+
+    const workspaceName = context.workspaceName?.trim() || result.workspace_name;
+    notifyWorkspaceContextRefresh({
+      context: {
+        ...context,
+        workspaceName,
+        workspaceKind: context.workspaceKind ?? result.workspace_kind,
+      },
+      createdWorkspace: true,
+    });
+    notifyWorkspaceBillingRefresh();
+    notifyTeamProjectsChanged();
+    applyLocation(projectRootLocation(workspaceId, workspaceName));
+    notifyToast({ message: t('newTeam.createSuccess'), tone: 'success' });
+  }
+
   function selectProjectLocation(location: ProjectLocation) {
-    const currentWorkspaceId = selectedSpace?.workspaceId ?? taskDraftWorkspaceId;
-    if (taskDraftWorkspaceId && location.workspaceId !== currentWorkspaceId) {
+    const currentWorkspaceId = selectedSpace ? selectedSpace.workspaceId : taskDraftWorkspaceId;
+    if (taskDraft && currentWorkspaceId && location.workspaceId !== currentWorkspaceId) {
       // Return focus to the picker when the native modal closes.
       triggerRef.current?.focus();
       setPendingLocation(location);
@@ -281,13 +328,7 @@ export function ProjectLocationPicker({
 
   function selectSpace(item: WorkspaceDirectoryItem) {
     if (selectedSpace?.workspaceId === item.workspaceId && !selectedSpace.folderId) return;
-    selectProjectLocation({
-      workspaceId: item.workspaceId,
-      workspaceName: item.workspaceName,
-      folderId: null,
-      folderPath: item.workspaceName,
-      suppressFolderTag: true,
-    });
+    selectProjectLocation(projectRootLocation(item.workspaceId, item.workspaceName));
   }
 
   const visibleSpaces = useMemo(() => (spaces ?? []).filter((item) => (
@@ -383,21 +424,19 @@ export function ProjectLocationPicker({
           </div>
 
           <div className={styles.divider} role="separator" />
-          {onOpenNewTeam ? (
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              data-testid="project-location-new-project"
-              onClick={() => {
-                setOpen(false);
-                onOpenNewTeam();
-              }}
-            >
-              <Icon name="plus" size={14} className={styles.itemIcon} />
-              <span>{t('homeWorkingDir.newProject')}</span>
-            </button>
-          ) : null}
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.item}
+            data-testid="project-location-new-project"
+            onClick={() => {
+              setOpen(false);
+              setNewProjectAccount(currentWorkspaceAccountGeneration());
+            }}
+          >
+            <Icon name="plus" size={14} className={styles.itemIcon} />
+            <span>{t('homeWorkingDir.newProject')}</span>
+          </button>
 
           <button
             type="button"
@@ -426,6 +465,20 @@ export function ProjectLocationPicker({
           }}
         />
       ) : null}
+      {typeof document !== 'undefined' ? createPortal(
+        <NewTeamModal
+          open={newProjectAccount !== null}
+          onClose={closeNewProject}
+          onCreated={selectCreatedProject}
+          createAndSelect
+          stacked
+        />,
+        document.body,
+      ) : null}
     </div>
   );
+}
+
+function projectRootLocation(workspaceId: string, workspaceName: string): ProjectLocation {
+  return { workspaceId, workspaceName, folderId: null, folderPath: workspaceName, suppressFolderTag: true };
 }

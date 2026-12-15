@@ -10,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   useLayoutEffect,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -19,6 +20,7 @@ import {
 import { AnimatePresence } from 'motion/react';
 import { DesignFilesToggle } from './DesignFilesToggle';
 import { TaskHeaderTitle } from './TaskHeaderTitle';
+import { createTaskReplyReminders, TaskReplyRemindersContext } from './TaskReplyReminders';
 import { WorkspaceFullViewToggle } from './WorkspaceFullViewToggle';
 import splitStyles from './ProjectView.module.css';
 import { Button } from '@open-design/components';
@@ -215,17 +217,13 @@ import { InlineModelSwitcher } from './InlineModelSwitcher';
 import type { ProviderModelsCache } from './providerModelsCache';
 import { Icon } from './Icon';
 import { isProjectHtmlFile } from './project-file-html';
-import { PresenceBar } from '../collab/PresenceBar';
 import { useProjectCollab, type ProjectCollab } from '../collab/useProjectCollab';
-import {
-  currentUserDirectoryEntry,
-  useTeamMembers,
-} from '../collab/useTeamMembers';
 import {
   workspaceIdentityCacheKey,
   workspaceProjectHeaders,
 } from '../collab/workspace-identity';
 import { captureAndUploadCover, captureCoverForEditedHtml } from '../lib/capture-cover';
+import { requestProjectCoverChecksIfNeeded } from '../lib/project-cover-repair';
 import { updateRecentlyOpenedProjectCover } from '../lib/recently-opened-projects';
 import {
   currentWorkspaceAccountGeneration,
@@ -1915,6 +1913,10 @@ function isConfirmedVueProject(project: Project): boolean {
     && project.metadata.vueArtifactCheck?.status === 'confirmed';
 }
 
+function projectRenameKey(project: Project, workspaceIdentity: string): string {
+  return JSON.stringify([project.id, project.workspaceId ?? null, workspaceIdentity]);
+}
+
 const recentTaskWorkspaces = new Map<string, {
   files: ProjectFile[];
   tabs: OpenTabsState;
@@ -2083,6 +2085,13 @@ export function ProjectView({
   projectResourceAuthorityRef.current = projectResourceAuthority;
   const projectRunWorkspaceContextRef = useRef(projectRunWorkspaceContext);
   projectRunWorkspaceContextRef.current = projectRunWorkspaceContext;
+  useEffect(() => {
+    void requestProjectCoverChecksIfNeeded(
+      [{ id: project.id, metadata: project.metadata }],
+      projectRunWorkspaceContext,
+      { refreshVueClassification: true },
+    ).catch(() => {});
+  }, [project.id, project.metadata, projectRunWorkspaceContext]);
   const taskWorkspaceCacheKey = projectRunWorkspaceContext
     && projectRunWorkspaceContext.role !== 'guest'
     && !initialSharedWithMe
@@ -2213,10 +2222,6 @@ export function ProjectView({
         || projectWorkspaceScopeState.scope?.kind === 'personal'),
   );
   const projectViewerOnlyPresentation = projectReadOnlyPresentationRef.current.readOnly;
-  const { resolve: resolvePresenceMember } = useTeamMembers(
-    currentUserDirectoryEntry(projectRunWorkspaceContext),
-    projectRunWorkspaceContext,
-  );
   // Tab layout is private browser state for a read-only Team viewer. Keep its
   // identity-partitioned local cache working, but only let a positively proven
   // project writer update the daemon's shared project row. Personal and legacy
@@ -2397,6 +2402,20 @@ export function ProjectView({
   }, [analytics.track, project.id]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const conversationsRef = useRef<Conversation[]>([]);
+  const manuallyNamedConversationsRef = useRef(new Set<string>());
+  const conversationTitleWritesRef = useRef(new Map<string, Promise<Conversation | null>>());
+  const saveConversationTitle = useCallback((id: string, title: string) => {
+    const writes = conversationTitleWritesRef.current;
+    const previous = writes.get(id) ?? Promise.resolve();
+    const write = previous.then(() => patchConversation(
+      project.id, id, { title }, projectRunWorkspaceContext,
+    ));
+    writes.set(id, write);
+    void write.then(() => {
+      if (writes.get(id) === write) writes.delete(id);
+    });
+    return write;
+  }, [project.id, projectRunWorkspaceContext]);
   useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
@@ -2405,6 +2424,28 @@ export function ProjectView({
   );
   const conversationReadKey = JSON.stringify([project.id, projectRunAuthorityKey]);
   const conversationsLoadedKeyRef = useRef<string | null>(null);
+  const sharedTaskReplyReminders = useContext(TaskReplyRemindersContext);
+  const [localTaskReplyReminders] = useState(createTaskReplyReminders);
+  const taskReplyReminders = sharedTaskReplyReminders ?? localTaskReplyReminders;
+  const getReplyReminders = useCallback(
+    () => taskReplyReminders.snapshot(conversationReadKey),
+    [conversationReadKey, taskReplyReminders],
+  );
+  const { unread: unreadConversationIds, completed: completedReplies } = useSyncExternalStore(
+    taskReplyReminders.subscribe, getReplyReminders, getReplyReminders,
+  );
+  const displayedConversations = useMemo(() => conversations.map((conversation) => {
+    const completed = completedReplies.get(conversation.id);
+    if (!completed || !isActiveRunStatus(conversation.latestRun?.status)
+      || (conversation.latestRun?.startedAt ?? 0) > (completed.latestRun.endedAt ?? completed.updatedAt)) {
+      return conversation;
+    }
+    return {
+      ...conversation,
+      updatedAt: Math.max(conversation.updatedAt, completed.updatedAt),
+      latestRun: completed.latestRun,
+    };
+  }), [completedReplies, conversations]);
   // Restore the composer for the last verified conversation immediately; the
   // send gate stays closed until the conversation list and messages settle.
   const restoringConversation = Boolean(
@@ -3038,6 +3079,13 @@ export function ProjectView({
   useEffect(() => {
     projectRef.current = project;
   }, [project]);
+  const projectRenameStatesRef = useRef<Map<string, {
+    key: string;
+    generation: number;
+    confirmed: Project;
+    pending: number;
+    tail: Promise<void>;
+  }>>(new Map());
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
@@ -3272,6 +3320,7 @@ export function ProjectView({
       if (projectRunAuthorityKeyRef.current !== recovery.authorityKey) return;
 
       conversationMaterializationRecoveryRef.current = null;
+      conversationsLoadedKeyRef.current = JSON.stringify([recovery.projectId, recovery.authorityKey]);
       setConversationLoadError(null);
       setError((current) => (
         current === recovery.errorMessage ? null : current
@@ -3672,7 +3721,7 @@ export function ProjectView({
         : last.runStatus;
     if (status !== 'succeeded' && status !== 'failed') return;
 
-    dispatchWorkspaceProjectCompleted({ projectId: project.id, status });
+    dispatchWorkspaceProjectCompleted({ projectId: project.id, status, completedAt: last.endedAt });
 
     // A Git selection is activated during the run, but the project detail
     // snapshot was fetched before activation. Refresh it once the run settles
@@ -3743,6 +3792,60 @@ export function ProjectView({
 
     for (const message of completedMessages) notifyCompletedRun(message);
   }, [messages, notifyCompletedRun]);
+
+  // The current transcript can know about a run before the list does, or
+  // settle sooner when the user returns before the next list refresh.
+  const activeReply = useMemo(() => {
+    if (!activeConversationId || messagesConversationId !== activeConversationId) return undefined;
+    return [...messages].reverse().find(
+      (message) => message.role === 'assistant' && message.runStatus,
+    );
+  }, [activeConversationId, messages, messagesConversationId]);
+  useEffect(() => {
+    if (!activeConversationId || !activeReply?.runStatus) return;
+    const { runStatus, endedAt } = activeReply;
+    const messageStartedAt = activeReply.startedAt ?? activeReply.createdAt;
+    setConversations((current) => {
+      const conversation = current.find((item) => item.id === activeConversationId);
+      if (!conversation) return current;
+      const previous = conversation.latestRun;
+      const startedAt = messageStartedAt ?? previous?.startedAt ?? conversation.updatedAt;
+      if ((runStatus === previous?.status && startedAt <= (previous?.startedAt ?? startedAt))
+        || (endedAt ?? startedAt) < (previous?.startedAt ?? 0)
+        || (isActiveRunStatus(runStatus) && isTerminalRunStatus(previous?.status)
+          && startedAt <= (previous?.endedAt ?? previous?.startedAt ?? conversation.updatedAt))) {
+        return current;
+      }
+      return current.map((item) => item === conversation ? {
+        ...item,
+        updatedAt: Math.max(item.updatedAt, endedAt ?? startedAt),
+        latestRun: {
+          status: runStatus,
+          startedAt,
+          endedAt,
+          durationMs: endedAt !== undefined && messageStartedAt !== undefined
+            ? Math.max(0, endedAt - messageStartedAt)
+            : undefined,
+        },
+      } : item);
+    });
+  }, [activeConversationId, activeReply]);
+
+  const activeReplyRunId = isActiveRunStatus(activeReply?.runStatus) ? activeReply?.runId : undefined;
+  useEffect(() => {
+    if (!daemonLive || conversationsLoadedKeyRef.current !== conversationReadKey) return;
+    taskReplyReminders.observe(
+      conversationReadKey, project.id, projectRunWorkspaceContext,
+      activeConversationId, conversations, activeReplyRunId,
+    );
+  }, [
+    activeConversationId, activeReplyRunId, conversationReadKey, conversations,
+    daemonLive, project.id, projectRunWorkspaceContext, taskReplyReminders,
+  ]);
+  useEffect(() => () => {
+    if (sharedTaskReplyReminders) sharedTaskReplyReminders.leave(conversationReadKey);
+    else localTaskReplyReminders.clear();
+  }, [conversationReadKey, localTaskReplyReminders, sharedTaskReplyReminders]);
 
   // Hydrate the open-tabs state once per project. After this initial
   // load, every mutation flows through saveTabsState() which keeps DB +
@@ -7534,45 +7637,41 @@ const coalescedCoverRefresh = useCoalescedCallback(
         ? DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE
         : summarizeProjectNameFromPrompt(prompt) || prompt.slice(0, 60).trim();
       const fallbackProjectName = summarizeProjectNameFromPrompt(prompt);
+      const renameKey = projectRenameKey(project, projectRunAuthorityKey);
+      const applyAutomaticProjectName = (name: string, nameSource: 'prompt' | 'agent') => {
+        const latestProject = projectRef.current;
+        // A manual save starts before its optimistic name reaches projectRef.
+        if (
+          !name || name === latestProject.name ||
+          projectRenameKey(latestProject, projectRunAuthorityKeyRef.current) !== renameKey ||
+          projectRenameStatesRef.current.has(renameKey) ||
+          (latestProject.name !== project.name && latestProject.name !== fallbackProjectName) ||
+          !canAutoRenameProjectFromPrompt(latestProject, prompt)
+        ) return;
+
+        const metadata = latestProject.metadata
+          ? { ...latestProject.metadata, nameSource }
+          : undefined;
+        onProjectChange({ ...latestProject, name, metadata, updatedAt: Date.now() });
+        void patchProject(latestProject.id, { name, metadata }, projectRunWorkspaceContext);
+      };
       // If this is the first turn, derive a working title from the prompt
       // so the conversation is identifiable in the dropdown without a
       // round-trip through the agent.
+      const needsAutomaticConversationTitle = isFirstTurn
+        && !manuallyNamedConversationsRef.current.has(runConversationId)
+        && !conversationsRef.current.find((item) => item.id === runConversationId)?.title?.trim();
       if (isFirstTurn) {
         const title = fallbackFirstTurnTitle;
-        if (title) {
+        if (title && needsAutomaticConversationTitle) {
           setConversations((curr) =>
             curr.map((c) =>
               c.id === runConversationId ? { ...c, title } : c,
             ),
           );
-          void patchConversation(
-            project.id,
-            runConversationId,
-            { title },
-            projectRunWorkspaceContext,
-          );
+          void saveConversationTitle(runConversationId, title);
         }
-        const projectName = fallbackProjectName;
-        if (
-          projectName &&
-          projectName !== project.name &&
-          canAutoRenameProjectFromPrompt(project, prompt)
-        ) {
-          const metadata = project.metadata
-            ? { ...project.metadata, nameSource: 'prompt' as const }
-            : undefined;
-          const updated: Project = {
-            ...project,
-            name: projectName,
-            ...(metadata ? { metadata } : {}),
-            updatedAt: Date.now(),
-          };
-          onProjectChange(updated);
-          void patchProject(project.id, {
-            name: projectName,
-            ...(metadata ? { metadata } : {}),
-          }, projectRunWorkspaceContext);
-        }
+        applyAutomaticProjectName(fallbackProjectName, 'prompt');
       }
       const canReplaceConversationTitle = (title: string | null | undefined) => {
         const trimmed = (title ?? '').trim();
@@ -7589,41 +7688,21 @@ const coalescedCoverRefresh = useCoalescedCallback(
         const currentConversationTitle = conversationsRef.current.find(
           (conversation) => conversation.id === runConversationId,
         )?.title;
-        const shouldPatchConversation = canReplaceConversationTitle(currentConversationTitle);
-        setConversations((curr) =>
-          curr.map((conversation) => {
-            if (conversation.id !== runConversationId) return conversation;
-            if (!canReplaceConversationTitle(conversation.title)) return conversation;
-            return { ...conversation, title: agentTitle };
-          }),
-        );
-        if (shouldPatchConversation) {
-          void patchConversation(
-            project.id,
-            runConversationId,
-            { title: agentTitle },
-            projectRunWorkspaceContext,
-          );
-        }
         if (
-          agentTitle !== project.name &&
-          canAutoRenameProjectFromPrompt(project, prompt)
+          needsAutomaticConversationTitle
+          && !manuallyNamedConversationsRef.current.has(runConversationId)
+          && canReplaceConversationTitle(currentConversationTitle)
         ) {
-          const metadata = project.metadata
-            ? { ...project.metadata, nameSource: 'agent' as const }
-            : undefined;
-          const updated: Project = {
-            ...project,
-            name: agentTitle,
-            ...(metadata ? { metadata } : {}),
-            updatedAt: Date.now(),
-          };
-          onProjectChange(updated);
-          void patchProject(project.id, {
-            name: agentTitle,
-            ...(metadata ? { metadata } : {}),
-          }, projectRunWorkspaceContext);
+          setConversations((curr) =>
+            curr.map((conversation) => {
+              if (conversation.id !== runConversationId) return conversation;
+              if (!canReplaceConversationTitle(conversation.title)) return conversation;
+              return { ...conversation, title: agentTitle };
+            }),
+          );
+          void saveConversationTitle(runConversationId, agentTitle);
         }
+        applyAutomaticProjectName(agentTitle, 'agent');
       };
 
       // Snapshot the file list at turn-start so we can diff after the
@@ -8930,10 +9009,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
       byokVideoModelOptionsPV,
       byokSpeechModelOptionsPV,
       projectRunPreflightContext,
+      projectRunAuthorityKey,
       projectRunWorkspaceContext,
       projectRunHasBillableAmrPrincipal,
       projectMutationReadOnly,
       projectWorkspaceScopeState.scope,
+      saveConversationTitle,
     ],
   );
 
@@ -9984,19 +10065,27 @@ const coalescedCoverRefresh = useCoalescedCallback(
 
   const handleRenameConversation = useCallback(
     async (id: string, title: string) => {
-      if (projectMutationReadOnly) return;
-      const trimmed = title.trim() || null;
+      const trimmed = title.trim();
+      if (projectMutationReadOnly || !trimmed) return false;
+      manuallyNamedConversationsRef.current.add(id);
+      const saved = await saveConversationTitle(id, trimmed);
+      if (projectIdRef.current !== project.id || projectRunAuthorityKeyRef.current !== projectRunAuthorityKey) {
+        return false;
+      }
+      if (!saved) {
+        notifyToast({ message: t('chat.renameConversationFailed'), tone: 'error' });
+        return false;
+      }
       setConversations((curr) =>
-        curr.map((c) => (c.id === id ? { ...c, title: trimmed } : c)),
+        curr.map((c) => c.id === id ? {
+          ...c,
+          title: saved.title,
+          updatedAt: Math.max(c.updatedAt, saved.updatedAt),
+        } : c),
       );
-      await patchConversation(
-        project.id,
-        id,
-        { title: trimmed },
-        projectRunWorkspaceContext,
-      );
+      return true;
     },
-    [project.id, projectRunWorkspaceContext, projectMutationReadOnly],
+    [project.id, projectMutationReadOnly, projectRunAuthorityKey, saveConversationTitle, t],
   );
 
   const handleForkFromMessage = useCallback(
@@ -10120,13 +10209,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
     ],
   );
 
-  const projectRenameStatesRef = useRef<Map<string, {
-    key: string;
-    generation: number;
-    confirmed: Project;
-    pending: number;
-    tail: Promise<void>;
-  }>>(new Map());
   const handleProjectRename = useCallback(
     (newName: string) => {
       if (projectMutationReadOnly) return;
@@ -10135,11 +10217,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       const previousName = project.name;
       const renameContext = projectRunWorkspaceContextRef.current;
       const renameWorkspaceIdentity = workspaceIdentityCacheKey(renameContext);
-      const renameKey = JSON.stringify([
-        project.id,
-        project.workspaceId ?? null,
-        renameWorkspaceIdentity,
-      ]);
+      const renameKey = projectRenameKey(project, renameWorkspaceIdentity);
       let renameState = projectRenameStatesRef.current.get(renameKey);
       if (!renameState || renameState.pending === 0) {
         renameState = {
@@ -11399,11 +11477,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
               onNativeCommandComplete={handleNativeCommandComplete}
               onNewConversation={handleNewConversation}
               newConversationDisabled={newConversationDisabled}
-              conversations={conversations}
+              conversations={displayedConversations}
               activeConversationId={activeConversationId}
               messagesConversationId={messagesConversationId}
+              unreadConversationIds={unreadConversationIds}
               onSelectConversation={handleSelectConversation}
-              onDeleteConversation={handleDeleteConversation}
+              onRenameConversation={projectMutationReadOnly ? undefined : handleRenameConversation}
+              onDeleteConversation={projectMutationReadOnly ? undefined : handleDeleteConversation}
               config={config}
               onOpenSettings={onOpenSettings}
               showByokRecoveryAction={
@@ -11479,7 +11559,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                     key={`${project.id}:${activeConversationId}:${projectRunAuthorityKey}`}
                     taskId={project.id}
                     conversationId={activeConversationId}
-                    assumedCapabilities={isConfirmedVueProject(currentProject)}
+                    assumedCapabilities={currentProject.metadata?.framework === 'vue'}
                     refreshKey={JSON.stringify([
                       committedFilesRefreshKey,
                       project.metadata?.defaultGitBranch,
@@ -11627,7 +11707,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           })}
           developmentPreviewEditing={{
             disabled: currentConversationQueueDisabled,
-            conversationId: activeConversationId,
             canEditPage: canEditDevelopmentPreviewPage,
             send: sendDevelopmentPreviewEdit,
           }}
@@ -11653,14 +11732,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           githubConnected={githubConnected}
           commentPortalId={commentInspectorPortalId}
           onCommentModeChange={setCommentInspectorActive}
-          fileActionsBefore={projectCollab.enabled ? (
-            <PresenceBar
-              members={projectCollab.present}
-              selfMember={projectCollab.member}
-              resolveMember={resolvePresenceMember}
-              {...(projectCollab.member ? { selfMemberId: projectCollab.member.memberId } : {})}
-            />
-          ) : null}
           chatConfig={config}
           chatAgentsById={agentsById}
           handoffAgents={agents}
@@ -11669,11 +11740,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
           metricsConsent={config.telemetry?.metrics === true}
           installationId={config.installationId}
           chatLocale={locale}
-          conversations={conversations}
+          conversations={displayedConversations}
           activeConversationId={activeConversationId}
+          unreadConversationIds={unreadConversationIds}
           onSelectConversation={handleSelectConversation}
-          onDeleteConversation={handleDeleteConversation}
-          onRenameConversation={handleRenameConversation}
+          onDeleteConversation={projectMutationReadOnly ? undefined : handleDeleteConversation}
+          onRenameConversation={projectMutationReadOnly ? undefined : handleRenameConversation}
           onNewConversation={handleNewConversation}
           activeConversationChat={activeConversationChatState}
           onActiveContextChange={handleActiveWorkspaceContextChange}

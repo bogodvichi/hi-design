@@ -17,6 +17,7 @@ import { Icon } from './Icon';
 import { ModulePageHeader } from './ModulePageHeader';
 import { CenteredLoader } from './Loading';
 import { FolderCardMenu } from './FolderCardMenu';
+import { FolderCardTitle } from './FolderCardTitle';
 import { FolderSelectionCheck } from './FolderSelectionCheck';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import { ShareFolderDialog } from './ShareFolderDialog';
@@ -29,7 +30,7 @@ import {
 } from '../collab/useWorkspaceContext';
 import type { DesignSystemSummary, Project } from '../types';
 import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
-import { projectCollectionTitleHint } from './project-collection-context';
+import { projectCollectionTitleHint, useProjectCollectionNames } from './project-collection-context';
 import { useT } from '../i18n';
 import { projectCardCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
 import styles from './TeamSpaceView.module.css';
@@ -84,6 +85,7 @@ function PersonalProjectsPanel({
   useProjectCoverRefresh();
   const [folders, setFolders] = useState<PersonalFolderItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const displayProjects = useProjectCollectionNames(projects, workspaceContext);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
@@ -474,26 +476,11 @@ function handleFolderClick(folder: PersonalFolderItem) {
                 );
               })}
             </div>
-            <div className={styles.folderCardInfo}>
-              <div className={styles.folderCardTitle}>
-                <svg viewBox="0 0 16 16" width="16" height="16" fill="none" className={styles.folderIcon} aria-hidden="true">
-                  <path d="M1.5 1L7.11362 1C7.75952 1 8.36567 1.31193 8.74109 1.83752L11 5L0 5L0 2.5C0 1.67157 0.671573 1 1.5 1Z" fill="rgb(253,153,52)" fillRule="evenodd" />
-                  <path d="M0 3L14 3C15.1046 3 16 3.89543 16 5L16 13C16 14.1046 15.1046 15 14 15L2 15C0.89543 15 0 14.1046 0 13L0 3Z" fill="rgb(255,197,15)" fillRule="evenodd" />
-              </svg>
-               <span className={styles.folderName}>{folder.folderName}</span>
-            </div>
-             <div className={styles.folderCardMeta}>
-                <div className={styles.folderCounts}>
-                  <span className={styles.folderCount}>
-                    {t('teamSpace.subFolderCount', { n: folder.subfolderCount })}
-                  </span>
-                  <span className={styles.folderCountDot} aria-hidden />
-                  <span className={styles.folderCount}>
-                    {t('teamSpace.projectGroupCount', { n: folder.projectCount })}
-                  </span>
-                </div>
-              </div>
-            </div>
+            <FolderCardTitle
+              folderName={folder.folderName}
+              subfolderCount={folder.subfolderCount}
+              projectCount={folder.projectCount}
+            />
          </article>
          );
        })}
@@ -504,7 +491,7 @@ function handleFolderClick(folder: PersonalFolderItem) {
        <RecentProjectsStrip
           loading={projectsLoading}
           emptyContent={folders.length > 0 || loading ? null : undefined}
-         projects={projects}
+         projects={displayProjects}
          designSystems={designSystems}
          limit={1000}
          heading={t('entry.navDrafts')}
@@ -512,7 +499,7 @@ function handleFolderClick(folder: PersonalFolderItem) {
          homeWorkspaceId={workspaceId}
           workspaceContextOverride={workspaceContext}
         onOpen={(id) => {
-          const sourceProject = projects.find((project) => project.id === id);
+          const sourceProject = displayProjects.find((project) => project.id === id);
           onOpenProject(
             id,
             undefined,
@@ -529,7 +516,7 @@ function handleFolderClick(folder: PersonalFolderItem) {
             ? (id) => onCopyProject(id, { sourceWorkspaceId: workspaceId ?? undefined })
             : onDuplicateProject}
         onRename={async (id, name) => {
-          const sourceProject = projects.find((project) => project.id === id);
+          const sourceProject = displayProjects.find((project) => project.id === id);
           const persisted = await onRenameProject?.(
             id,
             name,

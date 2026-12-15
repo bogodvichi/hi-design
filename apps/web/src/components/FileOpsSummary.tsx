@@ -1,221 +1,219 @@
-/**
- * "Files this turn" disclosure pinned to the top of an assistant message.
- *
- * The first four files stay visible so artifacts are presented as results,
- * not hidden inside execution history. Every result set keeps the same framed
- * surface so even a single artifact reads as a primary deliverable. A single
- * artifact is still rendered as one direct row without a redundant group
- * header; larger batches collapse only the rows after the fourth. Openable
- * artifacts use the whole row as the target instead of repeating an Open
- * button on every line.
- *
- * The component is read-only over `events` — derivation lives in
- * `runtime/file-ops.ts` so the same logic is reachable from tests and
- * future surfaces (sidebar, log export, etc.) without coupling to
- * AssistantMessage's render shape.
- */
-import { useState } from 'react';
+import { useId, useMemo, useState } from 'react';
+import { Button } from '@open-design/components';
+import { isOpenDesignHostAvailable } from '@open-design/host';
+import { useProjectCollabContext } from '../collab/collab-context';
 import { useT } from '../i18n';
-import type { Dict } from '../i18n/types';
-import {
-  countArtifactFileOps,
-  type FileOpEntry,
-  type FileOpKind,
-} from '../runtime/file-ops';
+import { projectFileUrl } from '../providers/registry';
+import type { FileOpEntry } from '../runtime/file-ops';
+import { inferProjectFileKind } from '../utils/project-file-kind';
 import { Icon, type IconName } from './Icon';
+import { notifyToast } from './toast-context';
+import type { ProjectFile } from '../types';
+import styles from './FileOpsSummary.module.css';
+
+export type TurnFile = { operation: FileOpEntry; file?: ProjectFile }
+  | { operation?: undefined; file: ProjectFile };
 
 interface Props {
-  entries: FileOpEntry[];
-  /** Names that exist in the project folder. When set, the open button
-   *  only shows for entries whose basename is in the set. Pass undefined
-   *  to opt out of the existence check (button always shown). */
+  entries: TurnFile[];
+  preTurnFileNames?: readonly string[] | undefined;
+  traceObjectFiles?: readonly ProjectFile[] | undefined;
+  projectId?: string | null;
+  /** Names in the project folder, used to validate entries with tool history. */
   projectFileNames?: Set<string> | undefined;
   onRequestOpenFile?: ((name: string) => void) | undefined;
 }
 
-type ArtifactOpKind = Extract<FileOpKind, 'write' | 'edit'>;
-
-const OP_LABEL_KEY: Record<ArtifactOpKind, keyof Dict> = {
-  write: 'tool.write',
-  edit: 'tool.edit',
-};
-
-const ARTIFACT_OP_ICON: Record<ArtifactOpKind, IconName> = {
-  write: 'file-code',
-  edit: 'pencil',
-};
-
-const COLLAPSE_AFTER_ENTRY_COUNT = 4;
+const VISIBLE_FILE_COUNT = 3;
 
 export function FileOpsSummary({
   entries,
+  preTurnFileNames,
+  traceObjectFiles,
+  projectId,
   projectFileNames,
   onRequestOpenFile,
 }: Props) {
   const t = useT();
+  const { workspaceContext } = useProjectCollabContext();
   const [expanded, setExpanded] = useState(false);
+  const listId = useId();
+  const orderedEntries = useMemo(
+    () => orderTurnFiles(entries, preTurnFileNames, traceObjectFiles),
+    [entries, preTurnFileNames, traceObjectFiles],
+  );
 
   if (entries.length === 0) return null;
 
-  // Keep the first four results immediately legible. Once a run touches more
-  // files, only rows after the fourth start hidden; expanding reveals the
-  // remainder without making the entire result set disappear by default.
-  const isCollapsible = entries.length > COLLAPSE_AFTER_ENTRY_COUNT;
-  const hiddenEntryCount = Math.max(0, entries.length - COLLAPSE_AFTER_ENTRY_COUNT);
-  const visibleEntries = isCollapsible && !expanded
-    ? entries.slice(0, COLLAPSE_AFTER_ENTRY_COUNT)
-    : entries;
-
-  // Count unique produced files (one row per file), not write operations — a
-  // file touched several times must count once in a "Files from this turn"
-  // header (#5909).
-  const counts = countArtifactFileOps(entries);
-  const summaryParts: string[] = [];
-  if (counts.write > 0) summaryParts.push(`${t('tool.write')} ${counts.write}`);
-  if (counts.edit > 0) summaryParts.push(`${t('tool.edit')} ${counts.edit}`);
-
-  const header = (
-    <>
-      <span className="file-ops-icon" aria-hidden>
-        <Icon name="file" size={14} />
-      </span>
-      <span className="file-ops-label">{t('assistant.producedFiles')}</span>
-      <span className="file-ops-summary-line">{summaryParts.join(' · ')}</span>
-      {isCollapsible ? (
-        <>
-          <span className="file-ops-more">
-            {expanded
-              ? entries.length
-              : t('assistant.unfinishedMore', { n: hiddenEntryCount })}
-          </span>
-          <span className={`file-ops-chev${expanded ? ' is-expanded' : ''}`} aria-hidden>
-            <Icon name="chevron-down" size={14} />
-          </span>
-        </>
-      ) : null}
-    </>
-  );
-
-  if (entries.length === 1) {
-    const onlyEntry = entries[0];
-    if (!onlyEntry) return null;
-    return (
-      <div
-        className="file-ops"
-        data-testid="file-ops-summary"
-      >
-        <ul className="file-ops-list file-ops-list--single" role="list">
-          <FileOpRow
-            entry={onlyEntry}
-            projectFileNames={projectFileNames}
-            onRequestOpenFile={onRequestOpenFile}
-          />
-        </ul>
-      </div>
-    );
-  }
+  const single = entries.length === 1;
+  const hiddenFileCount = entries.length - VISIBLE_FILE_COUNT;
+  const visibleEntries = expanded ? orderedEntries : orderedEntries.slice(0, VISIBLE_FILE_COUNT);
 
   return (
     <div
       className="file-ops"
       data-testid="file-ops-summary"
     >
-      <div className="file-ops-head">
-        {isCollapsible ? (
-          <button
-            type="button"
-            className="file-ops-toggle"
-            onClick={() => setExpanded((value) => !value)}
-            aria-expanded={expanded}
-            data-testid="file-ops-toggle"
-          >
-            {header}
-          </button>
-        ) : (
-          <div
-            className="file-ops-toggle file-ops-toggle--static"
-            data-testid="file-ops-toggle"
-          >
-            {header}
-          </div>
-        )}
-      </div>
-      <ul className="file-ops-list" role="list">
-        {visibleEntries.map((entry) => (
-          <FileOpRow
-            key={entry.fullPath}
-            entry={entry}
-            projectFileNames={projectFileNames}
-            onRequestOpenFile={onRequestOpenFile}
-          />
-        ))}
+      {!single ? (
+        <div className="file-ops-head">
+          <span className="file-ops-icon" aria-hidden>
+            <Icon name="file-diff" size={20} strokeWidth={1.8} />
+          </span>
+          <span className={styles.heading}>
+            <span className="file-ops-label">{t('assistant.producedFiles')}</span>
+            <span className="file-ops-count">{entries.length}</span>
+          </span>
+        </div>
+      ) : null}
+      <ul
+        className={`file-ops-list${single ? ' file-ops-list--single' : ''}${expanded ? '' : ` ${styles.collapsed}`}`}
+        id={listId}
+        role="list"
+        aria-label={t('assistant.producedFiles')}
+      >
+        {visibleEntries.map(({ entry, kind }) => {
+          const { file, operation } = entry;
+          const name = file?.name ?? operation?.path;
+          if (!name) return null;
+          const available = !operation || (projectFileNames?.has(name) ?? true);
+          const openFile = available && !operation?.ops.includes('delete') && onRequestOpenFile
+            ? () => onRequestOpenFile(name)
+            : undefined;
+          return (
+            <FileRow
+              key={file?.path || file?.name || operation?.fullPath || name}
+              entry={entry}
+              name={name}
+              kind={kind}
+              openFile={openFile}
+              downloadUrl={file && projectId ? projectFileUrl(projectId, name, workspaceContext) : undefined}
+            />
+          );
+        })}
       </ul>
+      {hiddenFileCount > 0 ? (
+        <button
+          type="button"
+          className="file-ops-toggle"
+          onClick={() => setExpanded((value) => !value)}
+          aria-controls={listId}
+          aria-expanded={expanded}
+          data-testid="file-ops-toggle"
+        >
+          {expanded ? t('common.showLess') : t('assistant.showMoreProducedFiles', { n: hiddenFileCount })}
+          <span className={`file-ops-chev${expanded ? ' is-expanded' : ''}`} aria-hidden>
+            <Icon name="chevron-down" size={14} />
+          </span>
+        </button>
+      ) : null}
     </div>
   );
 }
 
-function FileOpRow({
+function FileRow({
   entry,
-  projectFileNames,
-  onRequestOpenFile,
+  name,
+  kind,
+  openFile,
+  downloadUrl,
 }: {
-  entry: FileOpEntry;
-  projectFileNames?: Set<string> | undefined;
-  onRequestOpenFile?: ((name: string) => void) | undefined;
+  entry: TurnFile;
+  name: string;
+  kind: ProjectFile['kind'];
+  openFile?: (() => void) | undefined;
+  downloadUrl?: string | undefined;
 }) {
   const t = useT();
-  const canOpen =
-    !!onRequestOpenFile &&
-    !entry.ops.includes('delete') &&
-    (projectFileNames ? projectFileNames.has(entry.path) : true);
-  // Artifact rows describe the delivered file, not the execution history.
-  // A file that was read and then edited therefore gets one Edit category;
-  // read/run/error detail stays in the execution disclosure above.
-  const artifactOp: ArtifactOpKind | null = entry.ops.includes('edit')
-    ? 'edit'
-    : entry.ops.includes('write')
-      ? 'write'
-      : null;
+  const { file, operation } = entry;
+  const editLabelId = useId();
+  const edited = operation?.ops.includes('edit');
   const content = (
     <>
-      {artifactOp ? (
-        <span
-          className={`file-ops-badge file-ops-badge--${artifactOp}`}
-          title={t(OP_LABEL_KEY[artifactOp])}
-          aria-hidden
-        >
-          <Icon name={ARTIFACT_OP_ICON[artifactOp]} size={14} />
-        </span>
-      ) : null}
-      <code className="file-ops-row-path" title={entry.fullPath}>
-        {entry.path}
-      </code>
-      {canOpen ? (
-        <span className="file-ops-row-open-icon" aria-hidden>
-          <Icon name="chevron-right" size={12} />
-        </span>
-      ) : null}
+      <span className="file-ops-badge" aria-hidden>
+        <Icon name={kindIconName(kind)} size={14} />
+      </span>
+      <span className={styles.fileName}>
+        <code className="file-ops-row-path" title={file?.path || operation?.fullPath || name}>
+          {name}
+        </code>
+        {edited ? <span id={editLabelId} className={styles.editLabel}>{t('tool.edit')}</span> : null}
+      </span>
+      {file ? <span className={styles.size}>{humanBytes(file.size)}</span> : null}
     </>
   );
 
   return (
     <li
-      className="file-ops-row"
-      data-testid={`file-ops-row-${entry.path}`}
+      className={`file-ops-row ${styles.row}`}
+      data-testid={`file-ops-row-${name}`}
     >
-      {canOpen ? (
+      {openFile ? (
         <button
           type="button"
           className="file-ops-row-main file-ops-row-main--action"
-          onClick={() => onRequestOpenFile?.(entry.path)}
-          title={t('tool.openInTab', { name: entry.path })}
-          data-testid={`file-ops-row-open-${entry.path}`}
+          onClick={openFile}
+          aria-label={name}
+          aria-describedby={edited ? editLabelId : undefined}
+          title={t('tool.openInTab', { name })}
+          data-testid={`file-ops-row-open-${name}`}
         >
           {content}
         </button>
       ) : (
         <div className="file-ops-row-main">{content}</div>
       )}
+      {openFile || downloadUrl ? (
+        <div className={styles.actions}>
+          {openFile ? (
+            <Button className={styles.action} onClick={openFile} aria-label={`${t('assistant.openFile')}: ${name}`}>
+              {t('assistant.openFile')}
+            </Button>
+          ) : null}
+          {downloadUrl ? (
+            <a
+              className={styles.action}
+              href={downloadUrl}
+              download={name}
+              onClick={() => notifyToast({
+                key: 'assistant-produced-file-download',
+                message: t(isOpenDesignHostAvailable() ? 'assistant.openingSaveDialog' : 'assistant.startingDownload'),
+                tone: 'loading',
+              })}
+            >
+              {t('assistant.downloadFile')}
+            </a>
+          ) : null}
+        </div>
+      ) : null}
     </li>
   );
+}
+
+function orderTurnFiles(
+  entries: TurnFile[],
+  preTurnFileNames: readonly string[] | undefined,
+  traceObjectFiles: readonly ProjectFile[] = [],
+) {
+  const before = preTurnFileNames && new Set(preTurnFileNames);
+  const recordedNewFiles = new Set(traceObjectFiles.filter((file) => file.traceObjectReason === 'new').map((file) => file.name));
+  return entries.map((entry) => {
+    const { file, operation } = entry;
+    const kind = file?.kind ?? inferProjectFileKind(operation?.path ?? '');
+    const isNew = file && (before ? !before.has(file.name) : recordedNewFiles.has(file.name));
+    const priority = (kind === 'html' ? 0 : 2) + (isNew ? 0 : 1);
+    return { entry, kind, priority };
+  }).sort((a, b) => a.priority - b.priority);
+}
+
+function kindIconName(kind: ProjectFile['kind']): IconName {
+  if (kind === 'image') return 'image';
+  if (kind === 'sketch') return 'pencil';
+  if (kind === 'html' || kind === 'code' || kind === 'vue') return 'file-code';
+  return 'file';
+}
+
+function humanBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }

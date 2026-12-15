@@ -1,5 +1,5 @@
 import { developerToolsApiPath, parseFormAnswers } from '@open-design/contracts';
-import { developerToolsCliEntry } from './developer-tools.js';
+import { agentOdCliEntry } from './developer-tools.js';
 
 // Limit automatic browser observation to explicit new multi-page preview requests.
 export function shouldObserveFirstPreview(currentRequest: string, previousRequest?: string): boolean {
@@ -19,19 +19,32 @@ export function shouldObserveFirstPreview(currentRequest: string, previousReques
 
 /** Discoverable on resumed turns and in frozen strategy prompts. Action prompts own preparation and acceptance. */
 export function renderDevelopmentContract(input: { taskId: string; conversationId: string; daemonUrl: string }): string {
-  const cli = `${developerToolsCliEntry()} --task ${JSON.stringify(input.taskId)} --conversation ${JSON.stringify(input.conversationId)} --daemon-url ${JSON.stringify(input.daemonUrl)} --json`;
+  const od = agentOdCliEntry();
+  const daemonArgs = `--daemon-url ${JSON.stringify(input.daemonUrl)} --json`;
+  const preview = `${od} files preview ${JSON.stringify(input.taskId)} "<task-relative.html>" ${daemonArgs}`;
+  const tools = `${od} dev-tools --task ${JSON.stringify(input.taskId)} --conversation ${JSON.stringify(input.conversationId)} ${daemonArgs}`;
   const browserApi = `${input.daemonUrl}${developerToolsApiPath(input.taskId, input.conversationId)}`;
-  return `## Managed application preview and compiled HTML
+  return `## Built-in artifact preview and development tools
 
-When the request or active Skill needs a running application preview or compiled HTML delivery, follow the platform action for that outcome. If this turn already supplies action instructions, use them directly and preserve any supplied build ID. Otherwise invoke \`${cli}\` with \`prompt-preview\` or \`prompt-build\` once, adapting quoting to your shell. Follow the returned instructions. If preview status includes representativePage, inspect that browser observation for rendering failures. Static HTML, decks and media use their usual delivery flow unless this capability is requested.
+Use the client's built-in artifact preview by default for generated or edited HTML, including pages with interactive scripts and local assets. To resolve its preview URL for verification, run \`${preview}\` with the actual file path and add \`--workspace\` and \`--workspace-member\` for a workspace-bound task. When browser access is available, open the returned preview, resolving relative URLs against the daemon URL. Browser automation being unavailable is not a reason to start a server. Use available checks and report what you could not verify.
+
+Start or attach a separate preview service only when the built-in preview cannot provide a required runtime capability, such as server-side routes, a development proxy, or hot reload, or when the user explicitly asks to start a service. When the need is explicit, call \`prompt-preview\` immediately and do not ask the user to confirm it. This also applies to static HTTP servers started from the shell. Static HTML, decks and media use their usual delivery flow unless this capability is requested.
+
+Preview actions never run build, compile, bundle, or export commands. Serve the existing development or static surface, verify that the UI renders and responds normally, and use the separate compiled-artifact flow when an artifact is actually requested.
+
+If the preview only needs to serve static files over HTTP, use the daemon's built-in static preview instead of adding a bundler or dev server just to preview. Write \`{"static":true,"cwd":".","path":"/"}\` to \`preview.config.json\` and run \`${tools} prompt-preview\`. Set \`cwd\` to the directory containing the actual entry HTML, relative to the task's runtime directory when one is linked and to the task directory otherwise, and add \`"spa":true\` only when history fallback is required. The daemon serves the files itself; prompt-preview, stop and restart all manage that same preview.
+
+If this turn already supplies action instructions for a user-triggered development action, use them directly and preserve any supplied build ID. Otherwise use \`${tools} prompt-preview\` when a separate preview service is required, adapting quoting to your shell. If preview status includes representativePage, inspect that browser observation for rendering failures.
+
+Compiled HTML delivery through Developer tools uses the same build attempt and build ID workflow as the client's "Compile artifact" or "Recompile" action. If a request or Skill explicitly asks for compiled HTML delivery, call \`${tools} prompt-build\` immediately instead of asking the user to confirm the action. Follow the returned instructions and continue only the build identified by that ID.
 
 ### Browser for this Run
 
-For browser work during generation, use the client-provided task browser. The daemon runs Chromium on the host and keeps the same tab between operations. Keep the Skill's assertions, interactions and evidence requirements. Do not launch Chrome, Edge or Playwright inside the tool shell when this browser is available.
+For browser work during generation, use the client-provided task browser. The daemon runs Chromium on the host and keeps the same tab between operations. Keep the Skill's assertions, interactions and evidence requirements. If a Skill's verification script launches its own browser, run its browser checks through the task browser and report any checks you could not reproduce. Do not launch Chrome, Edge or Playwright inside the tool shell when this browser is available.
 
-Send one JSON operation per call with \`${cli} browser --config-file <task-process-json-or-stdin>\`. Open with \`{"operation":"open","target":{"kind":"preview"}}\` for the managed preview, \`{"operation":"open","target":{"kind":"file","file":"index.html"}}\` for offline file://, or \`{"operation":"open","target":{"kind":"iframe","file":"index.html"}}\` for the sandboxed document. The iframe uses the client document sandbox flags and its own origin. Use the real task-relative output file for each check.
+Send one JSON operation per call with \`${tools} browser --config-file <task-process-json-or-stdin>\`. Open with \`{"operation":"open","target":{"kind":"preview"}}\` for the managed preview, \`{"operation":"open","target":{"kind":"file","file":"index.html"}}\` for offline file://, or \`{"operation":"open","target":{"kind":"iframe","file":"index.html"}}\` for the sandboxed document. The iframe uses the client document sandbox flags and its own origin. Use the real task-relative output file for each check.
 
-Production scripts can POST \`{"action":"browser","command":<operation>}\` to \`${browserApi}\` with \`Content-Type: application/json\` and the Bearer token from \`OD_TOOL_TOKEN\`. Keep the token in the environment. This lets a single script run all of its checks without starting a separate browser or subprocess for each step.
+Production scripts can POST \`{"action":"browser","command":<operation>}\` to \`${browserApi}\` with \`Content-Type: application/json\` and the Bearer token from \`OD_TOOL_TOKEN\` or, in a DeepSeek Harness tool shell, \`DSH_OD_TOOL_TOKEN\`. The wrapper accepts either. Check both names before reporting that authorization is unavailable. Keep the token in the environment. This lets a single script run all of its checks without starting a separate browser or subprocess for each step.
 
 After \`navigate\` (\`path\` on the managed preview), wait for the UI state needed by the next action, for example \`{"operation":"waitFor","selector":"#search","state":"enabled","timeoutMs":5000}\`. Wait states are visible (default), attached, enabled, and hidden. Drive the tab with \`click\` or \`hover\` (\`selector\`), \`fill\` (\`selector\`, \`value\`, empty string clears), and \`press\` (\`key\` such as Enter, Tab, Escape, Space, or ArrowDown on the focused control). \`{"operation":"evaluate","expression":"document.body.innerText"}\` reads visible text in the active document or its sandboxed frame. Use \`viewport\` (\`width\`, \`height\`) and \`logs\` for responsive checks and diagnostics.
 

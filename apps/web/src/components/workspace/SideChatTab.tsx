@@ -86,8 +86,9 @@ interface Props {
    *  side chat is just another conversation the user can browse/switch. */
   conversations: Conversation[];
   onSelectConversation: (id: string) => void;
-  onDeleteConversation: (id: string) => void;
-  onRenameConversation?: (id: string, title: string) => void;
+  onDeleteConversation?: (id: string) => void;
+  onRenameConversation?: (id: string, title: string) => Promise<boolean>;
+  unreadConversationIds?: ReadonlySet<string>;
   onNewConversation?: () => void;
   /** Live ProjectView state for the primary conversation when this tab mirrors it. */
   activeConversationChat?: ActiveConversationChatState;
@@ -113,6 +114,7 @@ export function SideChatTab({
   onSelectConversation,
   onDeleteConversation,
   onRenameConversation,
+  unreadConversationIds,
   onNewConversation,
   activeConversationChat,
   onRequestOpenFile,
@@ -169,6 +171,8 @@ export function SideChatTab({
           messagesConversationId={controlledChat ? controlledChat.messagesConversationId : chat.messagesConversationId}
           onSelectConversation={onSelectConversation}
           onDeleteConversation={onDeleteConversation}
+          onRenameConversation={onRenameConversation}
+          unreadConversationIds={unreadConversationIds}
           onNativeCommandComplete={controlledChat?.onNativeCommandComplete ?? chat.onNativeCommandComplete}
           onNewConversation={onNewConversation}
           researchAvailable={config.mode === 'daemon'}

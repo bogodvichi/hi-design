@@ -154,10 +154,19 @@
 }
 
 .od-login-input:focus {
+  --od-login-input-focus-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: var(--od-login-input-focus-shadow);
   background: color-mix(in srgb, var(--bg-app) 80%, transparent);
+}
+
+/* The browser's autofill background takes precedence over author backgrounds. */
+.od-login-input:is(:autofill, :-webkit-autofill) {
+  box-shadow:
+    inset 0 0 0 100px var(--bg-app),
+    var(--od-login-input-focus-shadow, 0 0 transparent);
+  -webkit-text-fill-color: var(--text);
 }
 
 .od-login-icon-button {

@@ -116,6 +116,7 @@ import {
   activateProjectGitWorktreeSelection,
   ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
+  removeOrphanProjectGitRuntimeRunners,
   renderProjectGitWorktreeHint,
 } from './git-workspace.js';
 import {
@@ -622,6 +623,7 @@ import {
   readProjectFile,
   renameProjectFile,
   removeProjectDir,
+  removeOrphanEmptyProjectGitWorktrees,
   resolveProjectDir,
   resolveProjectWorktreeRoot,
   usesProjectGitWorktree,
@@ -797,7 +799,7 @@ import { registerBrowserSessionRoutes } from './routes/browser-sessions.js';
 import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
 import { createBrowserSessionService } from './browser-sessions.js';
-import { observeRepresentativePage } from './browser/representative-page.js';
+import { capturePreviewCover, observeRepresentativePage } from './browser/representative-page.js';
 import { createTaskBrowserService } from './browser/task-browser.js';
 import { registerSocialShareRoutes } from './routes/social-share.js';
 import { registerOpenDesignPublicMetadataRoutes } from './routes/open-design-public-metadata.js';
@@ -811,6 +813,7 @@ import {
   registerCollabSyncRoutes,
   type TeamMirrorPullScope,
 } from './routes/collab-sync.js';
+import { waitForProjectContentSync as waitUntilProjectContentSynced } from './collab/project-content-sync-waiter.js';
 import {
   emitWorkspaceEventToAllScopes,
   emitWorkspaceEventToScope,
@@ -1699,7 +1702,7 @@ export function createAgentRuntimeEnv(
   // children receive only their run-scoped tool capability, never that broad
   // credential inherited from the daemon process (including Windows casing).
   for (const key of Object.keys(env)) {
-    if (key.toUpperCase() === 'OD_API_TOKEN') delete env[key];
+    if (key.toUpperCase() === 'OD_API_TOKEN' || isRunToolTokenEnvKey(key)) delete env[key];
   }
   // A GUI-launched daemon can inherit a broken PATHEXT such as `.CPL` (issue
   // #6934). Nested native commands then lose stdout/stderr or fail with
@@ -1755,8 +1758,6 @@ export function createAgentRuntimeEnv(
 
   if (toolTokenGrant?.token) {
     env.OD_TOOL_TOKEN = toolTokenGrant.token;
-  } else {
-    delete env.OD_TOOL_TOKEN;
   }
 
   return env;
@@ -1767,7 +1768,7 @@ export function createAgentRuntimeToolPrompt(
   toolTokenGrant: { token?: string } | null = null,
 ): string {
   const tokenLine = toolTokenGrant?.token
-    ? '- `OD_TOOL_TOKEN` is available in your environment for this run. Use it only through project wrapper commands; do not print, persist, or override it.'
+    ? '- Use the current Run token through project wrapper commands. The environment variable is `OD_TOOL_TOKEN` or `DSH_OD_TOOL_TOKEN` in a DeepSeek Harness tool shell. Do not print, persist, or override it.'
     : '- `OD_TOOL_TOKEN` is not available for this run, so `/api/tools/*` wrapper commands may be unavailable.';
 
   return [
@@ -1817,9 +1818,14 @@ export function createDaemonDataDirConfiguredAgentEnv(
   configuredAgentEnv: Record<string, string> = {},
 ): Record<string, string> {
   return {
-    ...configuredAgentEnv,
+    ...Object.fromEntries(Object.entries(configuredAgentEnv).filter(([key]) => !isRunToolTokenEnvKey(key))),
     OD_DATA_DIR: RUNTIME_DATA_DIR,
   };
+}
+
+function isRunToolTokenEnvKey(key: string): boolean {
+  const normalized = key.toUpperCase();
+  return normalized === 'OD_TOOL_TOKEN' || normalized === 'DSH_OD_TOOL_TOKEN';
 }
 
 export function normalizeProjectDisplayStatus(status) {
@@ -8432,6 +8438,24 @@ const teamResourceListByKind = {
     console.warn('[runs] terminal reconciliation failed', error);
   });
 
+  // Deleted tasks may have scheduled runner cleanup just before shutdown.
+  // Reconcile those orphan directories without blocking startup readiness.
+  void removeOrphanProjectGitRuntimeRunners({
+    dataDir: RUNTIME_DATA_DIR,
+    projectExists: projectId => Boolean(getProject(db, projectId)),
+  }).catch((error) => {
+    console.warn('[git] runtime runner orphan sweep failed', error);
+  });
+
+  // A task-directory delete can lose a race with runtime file watchers on
+  // Windows. Repair only the empty `<taskId>/.worktree` shells it may leave.
+  void removeOrphanEmptyProjectGitWorktrees(
+    PROJECTS_DIR,
+    projectId => Boolean(getProject(db, projectId)),
+  ).catch((error) => {
+    console.warn('[projects] empty orphan worktree sweep failed', error);
+  });
+
   // Interactive Terminal sessions (node-pty). In-memory, process-local, and
   // killed on daemon shutdown — see shutdownDaemonRuns below.
   const terminalService = createTerminalService();
@@ -9293,6 +9317,53 @@ const resolveShareAccess = async (projectId: string, _req: any) => {
     return null;
   }
 };
+// Cover screenshots must render the fully synchronized task tree: settle any
+// in-flight pull first, then compare the published head against the
+// materialized version evidence. A hung dependency or version mismatch fails
+// the capture instead of screenshotting stale content.
+const waitForProjectContentSync = (projectId: string) =>
+  waitUntilProjectContentSynced(projectId, {
+    waitForInFlightContentPull: (id) =>
+      collabSyncRoutes.waitForProjectContentTransfer(id),
+    readScope: async (id) => {
+      const shared = await resolveShareAccess(id, null);
+      if (shared) return shared;
+      const wp = getWorkspaceProjectByProjectId(db, id);
+      if (!wp || wp.visibility !== 'team' || !wp.workspaceId) return null;
+      const { getSharedSpaceMemberId } = await import('./ids.js');
+      const { readSsoUsername } = await import('./http/hik_logins/hicoo.js');
+      const viewerMemberId = getSharedSpaceMemberId(readSsoUsername(RUNTIME_DATA_DIR));
+      return {
+        workspaceId: wp.workspaceId,
+        resourceTeamId: wp.workspaceId,
+        viewerMemberId: viewerMemberId || '',
+        ownerMemberId: wp.createdByWorkspaceMemberId || '',
+      };
+    },
+    readContentTransferState: (id, scope) =>
+      projectContentTransferStates.read({ projectId: id, ...scope }),
+    readPublishedVersion: (id, scope) =>
+      collab.publishedHead(id, {
+        teamId: scope.resourceTeamId,
+        memberId: scope.ownerMemberId,
+        role: 'member',
+        lifecycleState: 'active',
+        workspaceType: 'team',
+      }),
+    readMaterializedVersion: (id, scope) => {
+      const authorized = getTeamProjectMaterialization(db, scope.workspaceId, id);
+      return latestTeamProjectMaterializationVersion(
+        authorized,
+        teamResourceVersions.get(
+          scope.workspaceId,
+          'project-content',
+          teamProjectContentResourceId(id, scope),
+        ),
+        id,
+        scope,
+      );
+    },
+  });
 const projectRouteResult = registerProjectRoutes(app, {
     db,
     onLocalCommentsChanged: (projectId) => {
@@ -9314,6 +9385,15 @@ const projectRouteResult = registerProjectRoutes(app, {
        projectId,
        kind: 'metadata',
      }),
+   notifyProjectCoverChanged: (workspaceId, projectId, coverDigest) => {
+     emitWorkspaceEvent(workspaceId, {
+       type: 'project-cover-changed',
+       projectId,
+       coverDigest,
+       at: Date.now(),
+     });
+   },
+   waitForProjectContentSync,
    // Same provider `collab` was built with (collab.workspaceContext ===
     // workspaceContext) — see the mutation-gate cross-check note above.
     verifyWorkspaceReadAuthority,
@@ -9324,6 +9404,7 @@ const projectRouteResult = registerProjectRoutes(app, {
       revokedTeamProjectMirrors.has(projectId),
     isProjectUnmaterializedPlaceholder: (projectId) =>
       projectIsUnmaterializedSharedPlaceholder(projectId),
+    releaseGitRuntimeRoot: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
     fetchWorkspaceDirectory,
     configuredEnv: configuredAmrEnv,
     fetchProjectCreationWorkspaceDirectory,
@@ -9560,6 +9641,19 @@ const projectRouteResult = registerProjectRoutes(app, {
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, taskBrowser, authorizeProjectRequest,
+    observePreviewPage: url => observeRepresentativePage(browserSessionService, url),
+    capturePreviewPage: url => capturePreviewCover(browserSessionService, url),
+    syncPreviewCoverToHdw: projectRouteResult.coverHelpers.syncCoverToHdw,
+    notifyPreviewCoverChanged: (projectId, coverDigest) => {
+      const wp = getWorkspaceProjectByProjectId(db, projectId);
+      if (!wp?.workspaceId) return;
+      emitWorkspaceEvent(wp.workspaceId, {
+        type: 'project-cover-changed',
+        projectId,
+        coverDigest,
+        at: Date.now(),
+      });
+    },
     gitRuntimeSync,
     authorizeProjectToolRequest, auth: authDeps, isApiTokenAuthorization,
     findRunConversation: (runId) => {
@@ -9568,7 +9662,7 @@ const projectRouteResult = registerProjectRoutes(app, {
         ? { projectId: run.projectId, conversationId: run.conversationId }
         : null;
     },
-    onBuildCompleted: (projectId) => {
+    onBuildCompleted: (projectId, build) => {
       void ensureProjectVueClassificationBeforePublication({
         db,
         projectId,
@@ -9583,6 +9677,20 @@ const projectRouteResult = registerProjectRoutes(app, {
           // build may change what members should receive.
           collab.scheduler.notifyChanged(projectId, 'build');
           collab.scheduler.runBoundary(projectId);
+          if (build.status !== 'ready' || !/\.html?$/i.test(build.outputFile)) return;
+          void (async () => {
+            try {
+              const project = getProject(db, projectId);
+              if (!project) return;
+              const file = await readProjectFile(PROJECTS_DIR, projectId, build.outputFile, project.metadata);
+              await projectRouteResult.generateProjectCover(projectId, build.outputFile, file.buffer, {
+                name: project.name,
+                metadata: project.metadata,
+              });
+            } catch (error) {
+              console.warn(`[project-cover] regeneration after build failed (${projectId}):`, error);
+            }
+          })();
         })
     },
   });
@@ -9745,6 +9853,7 @@ const projectRouteResult = registerProjectRoutes(app, {
   daemonUrlRef,
   hdwCloudClient,
   collabSync: { resolveShareAccess },
+  waitForProjectContentSync,
   notifyProjectFileChange: (projectId) =>
     collab.scheduler.notifyChanged(projectId, 'file-change'),
 });
@@ -10051,16 +10160,18 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               ...(exportInput.baseHref ? { baseHref: exportInput.baseHref } : {}),
               exporter: desktopArtifactExporter,
             });
-            const { promises: fsp } = await import('node:fs');
-            const tmpCoverPath = `${folder}.cover.png`;
-            try {
-              await fsp.writeFile(tmpCoverPath, coverBuffer);
-              const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, RUNTIME_DATA_DIR);
-              if (coverBlob) {
-                cliArgs.push('--cover-digest', coverBlob.digest);
-                capturedCoverDigest = coverBlob.digest;
+            if (coverBuffer) {
+              const { promises: fsp } = await import('node:fs');
+              const tmpCoverPath = `${folder}.cover.png`;
+              try {
+                await fsp.writeFile(tmpCoverPath, coverBuffer);
+                const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, RUNTIME_DATA_DIR);
+                if (coverBlob) {
+                  cliArgs.push('--cover-digest', coverBlob.digest);
+                  capturedCoverDigest = coverBlob.digest;
+                }
+              } finally { await fsp.unlink(tmpCoverPath).catch(() => {}); }
               }
-            } finally { await fsp.unlink(tmpCoverPath).catch(() => {}); }
           }
         } catch (error) { console.warn('[community] cover generation failed:', (error as Error).message); }
       }
@@ -10070,9 +10181,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         try {
           const { uploadHdwCommunityBlob } = await import('./http/hdw.js');
           const { promises: fsp } = await import('node:fs');
+          const { normalizeProjectCover } = await import('./artifacts/project-cover.js');
           const base64Match = body.coverImage.match(/^data:image\/[\w+]+;base64,(.+)$/);
           if (base64Match) {
-            const coverBuffer = Buffer.from(base64Match[1], 'base64');
+            const rawCoverBuffer = Buffer.from(base64Match[1], 'base64');
+            const coverBuffer = await normalizeProjectCover(rawCoverBuffer);
             const tmpCoverPath = folder + '.cover.png';
             await fsp.writeFile(tmpCoverPath, coverBuffer);
             const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, RUNTIME_DATA_DIR);
@@ -10434,6 +10547,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     desktopArtifactExporter,
     daemonUrlRef,
     hdwCloudClient,
+    waitForProjectContentSync,
+    notifyTeamProjectCoverChanged: (workspaceId, projectId) =>
+      emitTeamProjectsChanged(workspaceId, {
+        projectId,
+        kind: 'metadata',
+      }),
+    notifyProjectCoverChanged: (workspaceId, projectId, coverDigest) => {
+      emitWorkspaceEvent(workspaceId, {
+        type: 'project-cover-changed',
+        projectId,
+        coverDigest,
+        at: Date.now(),
+      });
+    },
     projectStore: projectStoreDeps,
     authorizeProjectRequest,
     authorizeProjectToolRequest,
@@ -10508,9 +10635,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         console.warn('[app-config] readAppConfig failed', err);
       }
     }
-    const effectiveSkillId = frozenSkillPackage
+    const requestedSkillId = typeof skillId === 'string' && skillId ? skillId : null;
+    const selectedSkillId = frozenSkillPackage
       ? null
-      : typeof skillId === 'string' && skillId ? skillId : project?.skillId;
+      : requestedSkillId ?? project?.skillId;
     // Website Clone runs reproduce someone else's site: the fidelity target
     // is the original page. Treating a project/app design system as
     // authoritative would overwrite the cloned site's palette/typography
@@ -10539,13 +10667,24 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       return await allSkillsPromise;
     };
 
+    // A stale project default must not block a new turn. An explicit selection
+    // still fails when unavailable, including an @-mention of the same ID.
+    const primarySkill = selectedSkillId
+      ? findSkillById(await loadAllSkills(), selectedSkillId)
+      : undefined;
+    if (selectedSkillId && !primarySkill) {
+      const inherited = requestedSkillId === null || (
+        (skillIdSource === 'project' || skillIdSource === 'project-inline')
+        && requestedSkillId === project?.skillId
+      );
+      if (!inherited) throw new Error(`Skill "${selectedSkillId}" is not installed for this account. Add it from Community before using it.`);
+      console.warn('[chat] ignoring unavailable project Skill', { projectId, skillId: selectedSkillId });
+    }
+
     // Per-turn skills picked via the composer's @-mention popover. They
     // never persist on the project — we just append their bodies after the
     // primary skill so the agent sees one combined block this turn.
-    const effectiveCanonicalSkillId =
-      typeof effectiveSkillId === 'string' && effectiveSkillId
-        ? resolveSkillId(effectiveSkillId)
-        : null;
+    const effectiveCanonicalSkillId = primarySkill?.id ?? null;
     const adHocSkillIds = frozenSkillPackage
       ? []
       : Array.isArray(skillIds)
@@ -10597,25 +10736,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }
       return current;
     };
-    if (effectiveSkillId) {
-      // Span both functional skills and design templates so a project
-      // saved against either surface keeps its system prompt after the
-      // skills/design-templates split. See specs/current/skills-and-design-templates.md.
-      const allSkills = await loadAllSkills();
-      const skill = findSkillById(allSkills, effectiveSkillId);
-      if (!skill) throw new Error(`Skill "${effectiveSkillId}" is not installed for this account. Add it from Community before using it.`);
-      if (skill) {
-        skillBody = skill.body;
-        skillName = skill.name;
-        registerPrimarySkillMode(skill.mode);
-        registerSkillDir(skill.dir);
-        skillCritiquePolicy = mergeSkillCritiquePolicy(
-          skillCritiquePolicy,
-          skill.critiquePolicy,
-        );
-        if (Array.isArray(skill.craftRequires))
-          skillCraftRequires = skill.craftRequires;
-      }
+    if (primarySkill) {
+      skillBody = primarySkill.body;
+      skillName = primarySkill.name;
+      registerPrimarySkillMode(primarySkill.mode);
+      registerSkillDir(primarySkill.dir);
+      skillCritiquePolicy = mergeSkillCritiquePolicy(skillCritiquePolicy, primarySkill.critiquePolicy);
+      if (Array.isArray(primarySkill.craftRequires)) skillCraftRequires = primarySkill.craftRequires;
     }
     let composedSkillBlocks = '';
     if (adHocSkillIds.length > 0) {
@@ -10749,6 +10876,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       };
       return {
         prompt: composeSystemPrompt(systemPromptInputs),
+        effectiveSkillId: effectiveCanonicalSkillId,
         activeSkillDir,
         activeSkillDirs,
         critiqueShouldRun: false,
@@ -11185,6 +11313,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       odNextStableContextPrompt: odNextStableRequestContext
         ? composeOdNextStrategyStableRequestContextV2(odNextStableRequestContext)
         : '',
+      effectiveSkillId: effectiveCanonicalSkillId,
       activeSkillDir,
       activeSkillDirs: odNextStrategyRecipe ? [] : activeSkillDirs,
       critiqueShouldRun: odNextStrategyRecipe ? false : critiqueShouldRun,
@@ -11974,11 +12103,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           projectGitRuntimeRoot ?? undefined,
         )
       : '';
-    const effectiveRunSkillId = resolveSkillId(
-      typeof skillId === 'string' && skillId
-        ? skillId
-        : projectRecord?.skillId,
-    );
     let runContextPrompt = nativePromptCore
       ? renderSelectedMcpRunContextPrompt(context, projectRecord?.metadata)
       : renderRunContextPrompt(context, projectRecord?.metadata);
@@ -12060,6 +12184,21 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         activeChatRunHandles.delete(sinkRunId);
       };
     }
+    // A stopped run must not leave its compiled-artifact receipt in `building`.
+    // The build command itself is owned by the agent process tree, which the
+    // run cancellation tears down; this retires the receipt so the UI stops
+    // showing an in-progress build and later runtime-root rebuilds unblock.
+    const retirePendingBuild = run.onFinalize;
+    run.onFinalize = () => {
+      retirePendingBuild?.();
+      if (cwd && typeof run.conversationId === 'string' && run.conversationId) {
+        void developerTools.abandonBuild(
+          run.conversationId,
+          cwd,
+          'Run ended before the build completed',
+        ).catch(() => { /* best-effort */ });
+      }
+    };
     const runtimeToolPrompt = nativePromptCore
       ? ''
       : createAgentRuntimeToolPrompt(daemonUrl, toolTokenGrant);
@@ -12297,6 +12436,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const promptContext = strategyTaskAtStart
       ? {
           prompt: '',
+          effectiveSkillId: null,
           activeSkillDirs: [],
           critiqueShouldRun: false,
           designSystemSelection: {
@@ -12340,6 +12480,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         frozenSkillPackage: undefined,
       });
     const {
+      effectiveSkillId: effectiveRunSkillId,
       activeSkillDirs,
       critiqueShouldRun,
       designSystemSelection,
@@ -13378,8 +13519,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }
       if (previewStartBlocked && !reason) {
         send('error', createSseErrorPayload('DEVELOPER_TOOLS_FAILED', chinese
-          ? 'Codex 执行策略拒绝了预览启动命令。请在开发工具中点击“启动预览服务”使用项目的标准 Vite 配置。'
-          : 'Codex execution policy blocked the preview launch. Use Start preview service in Developer tools for a standard Vite configuration.'));
+          ? 'Codex 执行策略拒绝了预览启动命令。请执行开发工具的 prompt-preview。'
+          : 'Codex execution policy blocked the preview launch. Run Developer tools prompt-preview.'));
         return 'failed';
       }
       const missing = developmentAction === 'preview'
@@ -13396,7 +13537,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       && byokProvider.baseUrl?.trim().replace(/\/+$/, '') === LANZ_OPENAI_BASE_URL
       && byokProvider.apiKey && model === LANZ_DEFAULT_MODEL
       && !strategyTaskAtStart && !pendingNativeSessionContinue
-      && runSessionMode !== 'plan' && !effectiveRunSkillId
+      && runSessionMode !== 'plan' && !effectiveRunSkillId && activeSkillDirs.length === 0
       && byokImagePaths.length === 1 && safeAttachments.length <= 1 && safeCommentAttachments.length === 0
       && run.projectId && run.statePath && typeof currentPrompt === 'string' && isPlainImageExtraction(currentPrompt)) {
       const abort = new AbortController();
@@ -15005,6 +15146,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const processScopeIsActive = () => !run.cancelRequested && !design.runs.isTerminal(run.status)
       && activeChatRunHandles.get(toolTokenGrant?.runId)?.processScope?.isActive === processScopeIsActive;
     if (toolTokenGrant?.runId) {
+      const processRuntimeRoot = developerToolsGitContext({
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+        projectId,
+        metadata: getProject(db, projectId)?.metadata,
+      })?.runtimeRoot;
       activeChatAgentEventSinks.set(toolTokenGrant.runId, (payload) => {
         lastAgentEventPhase = summarizeAgentEventForInactivity(payload);
         noteAgentActivity();
@@ -15016,6 +15163,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ...(taskProcessEnabled && cwd ? {
           processScope: {
             projectId, conversationId: run.conversationId ?? conversationId, cwd, actorIdentity: toolActorIdentity,
+            ...(processRuntimeRoot ? { runtimeRoot: processRuntimeRoot } : {}),
             isActive: processScopeIsActive,
             onApprovalWait: (expiresAt: number | null) => {
               if (!processScopeIsActive()) return;
@@ -15639,8 +15787,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             artifactId: critiqueRunId,
             artifactDir: critiqueArtifactDir,
             adapter: typeof agentId === 'string' ? agentId : 'unknown',
-            // startChatRun resolves this once after loading the project:
-            // request-level skill first, persisted project skill second.
             skill: typeof effectiveRunSkillId === 'string' && effectiveRunSkillId
               ? effectiveRunSkillId
               : undefined,
@@ -17504,59 +17650,26 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           // Saves to the local database and syncs to HDW cloud for team
           // projects.  Best-effort: a failure leaves the project without
           // a cover, not without a completed run.
-          if (deliverable.valid && deliverable.entryFile && typeof run.projectId === 'string' && projectRecord) {
-           void (async () => {
-             try {
-               if (typeof desktopArtifactExporter !== 'function') return;
-               const { readProjectFile: readProjFile } = await import('./projects.js');
-                const { buildDesktopArtifactExportInput: buildExportInput } = await import('./pdf-export.js');
-                const fileResult = await readProjFile(PROJECTS_DIR, run.projectId, deliverable.entryFile, projectRecord.metadata);
-                const htmlContent = fileResult.buffer.toString('utf8');
-                const exportInput = await buildExportInput({
-                  daemonUrl: daemonUrlRef.current,
-                  fileName: deliverable.entryFile,
-                  format: 'image',
-                  imageFormat: 'png',
-                  width: 1200,
-                  height: 800,
-                  sourceHtml: htmlContent,
-                  projectId: run.projectId,
-                  projectsRoot: PROJECTS_DIR,
-                  title: projectRecord.name || deliverable.entryFile,
-                });
-                const coverResult = await desktopArtifactExporter(exportInput);
-                if (!coverResult?.ok || !coverResult.path) return;
-                const { promises: fsp } = await import('node:fs');
-                const { createHash: hash } = await import('node:crypto');
-                const coverBuffer = await fsp.readFile(coverResult.path);
-                const digest = hash('sha256').update(coverBuffer).digest('hex');
-                const { ensureProject: ensureProj } = await import('./projects.js');
-                const dir = await ensureProj(PROJECTS_DIR, run.projectId, projectRecord.metadata);
-                const coverFile = path.join(dir, '.cover.png');
-                await fsp.writeFile(coverFile, coverBuffer);
-                updateProject(db, run.projectId, { coverDigest: digest });
-                // Sync to HDW cloud for team projects.
-                const wp = getWorkspaceProjectByProjectId(db, run.projectId);
-                if (wp && wp.visibility === 'team' && wp.resourceHubResourceId) {
-                  try {
-                    const { uploadHdwCommunityBlob } = await import('./http/hdw.js');
-                    const tmpPath = path.join(dir, '.cover.tmp.png');
-                    await fsp.writeFile(tmpPath, coverBuffer);
-                    const blob = await uploadHdwCommunityBlob(tmpPath, RUNTIME_DATA_DIR);
-                    await fsp.unlink(tmpPath).catch(() => {});
-                    if (blob && hdwCloudClient?.upsertTeamProject) {
-                      await hdwCloudClient.upsertTeamProject(
-                        wp.workspaceId,
-                        run.projectId,
-                        {
-                          resourceId: wp.resourceHubResourceId,
-                          coverDigest: blob.digest,
-                          ownerMemberId: wp.createdByWorkspaceMemberId || undefined,
-                        },
-                      );
-                    }
-                  } catch { /* best-effort: local cover is still set */ }
-                }
+          const coverProjectId = run.projectId;
+          if (deliverable.valid && deliverable.entryFile && typeof coverProjectId === 'string' && projectRecord) {
+            void (async () => {
+              try {
+                const { readProjectFile: readProjFile } = await import('./projects.js');
+                const fileResult = await readProjFile(
+                  PROJECTS_DIR,
+                  coverProjectId,
+                  deliverable.entryFile,
+                  projectRecord.metadata,
+                );
+                await projectRouteResult.generateProjectCover(
+                  coverProjectId,
+                  deliverable.entryFile,
+                  fileResult.buffer,
+                  {
+                    name: projectRecord.name || deliverable.entryFile,
+                    metadata: projectRecord.metadata,
+                  },
+                );
               } catch { /* best-effort: no cover */ }
             })();
           }

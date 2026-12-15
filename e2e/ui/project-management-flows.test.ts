@@ -2577,12 +2577,16 @@ test('[P1] read-only project viewers do not see conversation fork actions', asyn
   await expect(page.getByTestId('assistant-fork-button')).toHaveCount(0);
 });
 
-test('[P1] project detail conversations menu supports new chat, search, counts, and run duration metadata', async ({ page }) => {
+test('[P1] project detail conversations menu supports activity, rename, and background reply reminders', async ({ page }, testInfo) => {
   await page.addInitScript(() => {
     localStorage.setItem('open-design:locale', 'zh-CN');
     localStorage.setItem('open-design:locale-source', 'manual');
   });
   const { projectId, conversations } = await seedProjectConversationHistory(page);
+  await page.clock.setFixedTime(new Date());
+  const originalConversation = conversations[0]!;
+  const otherConversation = conversations[1]!;
+  originalConversation.latestRun = { status: 'running', startedAt: originalConversation.updatedAt };
   await routeConversationHistoryFixtures(page, projectId, conversations);
 
   await page.goto(`/projects/${projectId}/conversations/${conversations[0]!.id}`, { waitUntil: 'domcontentloaded' });
@@ -2593,10 +2597,11 @@ test('[P1] project detail conversations menu supports new chat, search, counts, 
   await expect(menu).toBeVisible();
   await expect(page.getByTestId('conversation-history-count')).toHaveText('3');
 
-  await expect(page.getByTestId(`conversation-select-${conversations[0]!.id}`)).toContainText('Runway final polish');
-  await expect(page.getByTestId(`conversation-meta-${conversations[0]!.id}`)).toHaveText('2次聊天 · 5m 42s');
-  await expect(page.getByTestId(`conversation-meta-${conversations[1]!.id}`)).toHaveText('1次聊天 · 19m 00s');
-  await expect(page.getByTestId(`conversation-meta-${conversations[2]!.id}`)).toContainText('3次聊天 ·');
+  const originalRow = menu.getByTestId(`conversation-item-${originalConversation.id}`);
+  await expect(originalRow).toContainText('Runway final polish');
+  await expect(originalRow.getByRole('img', { name: '正在回复' })).toBeVisible();
+  await expect(originalRow).toHaveCSS('border-top-width', '0px');
+  await expect(page.getByTestId(`conversation-meta-${otherConversation.id}`)).toHaveText('2m');
 
   const search = menu.getByRole('searchbox', { name: '搜索对话' });
   await expect(search).toHaveAttribute('placeholder', '搜索对话');
@@ -2615,6 +2620,52 @@ test('[P1] project detail conversations menu supports new chat, search, counts, 
   await expect(clearSearch).toHaveCount(0);
   await expect(page.getByTestId('conversation-history-count')).toHaveText('3');
 
+  await menu.getByTestId(`conversation-select-${otherConversation.id}`).click();
+  await expect(page).toHaveURL(new RegExp(`/conversations/${otherConversation.id}$`));
+  const endedAt = Date.now();
+  originalConversation.latestRun = {
+    ...originalConversation.latestRun,
+    status: 'succeeded',
+    endedAt,
+  };
+  originalConversation.updatedAt = endedAt;
+
+  const historyTrigger = page.getByTestId('conversation-history-trigger');
+  const unreadIndicator = historyTrigger.getByTestId('conversation-history-unread');
+  await expect(unreadIndicator).toBeVisible();
+  await historyTrigger.click();
+  await expect(originalRow.getByRole('img', { name: '有新回复待查看' })).toBeVisible();
+  await expect(unreadIndicator).toBeVisible();
+  const activityTime = originalRow.getByTestId(`conversation-meta-${originalConversation.id}`);
+  await expect(activityTime).toBeVisible();
+  const rowHeight = await originalRow.evaluate((row) => getComputedStyle(row).height);
+  await originalRow.hover();
+  await expect(activityTime).toBeHidden();
+  await expect(originalRow.getByRole('img', { name: '有新回复待查看' })).toBeVisible();
+  await expect(originalRow).toHaveCSS('height', rowHeight);
+  await testInfo.attach('conversation-history-unread', {
+    body: await page.locator('.chat-project-header').locator('..').screenshot(),
+    contentType: 'image/png',
+  });
+
+  await originalRow.getByRole('button', { name: '重命名「Runway final polish」' }).click();
+  const renameInput = originalRow.getByRole('textbox', { name: '重命名「Runway final polish」' });
+  await expect(renameInput).toBeVisible();
+  await expect(originalRow).toHaveCSS('height', rowHeight);
+  const renameResponse = page.waitForResponse((response) =>
+    response.request().method() === 'PATCH'
+    && response.url().endsWith(`/api/projects/${projectId}/conversations/${originalConversation.id}`),
+  );
+  await renameInput.fill('Runway hand-off');
+  await renameInput.press('Enter');
+  expect((await renameResponse).ok()).toBe(true);
+  await expect(originalRow).toContainText('Runway hand-off');
+  await expect(unreadIndicator).toBeVisible();
+  await originalRow.getByRole('button', { name: 'Runway hand-off', exact: true }).click();
+  await expect(unreadIndicator).toHaveCount(0);
+  await historyTrigger.click();
+  await expect(originalRow.getByRole('img', { name: '有新回复待查看' })).toHaveCount(0);
+
   const newConversationRequestPromise = page.waitForRequest((request) => {
     return request.method() === 'POST'
       && request.url().endsWith(`/api/projects/${projectId}/conversations`);
@@ -2626,7 +2677,7 @@ test('[P1] project detail conversations menu supports new chat, search, counts, 
   await page.getByTestId('conversation-history-trigger').click();
   await expect(page.getByTestId('conversation-history-count')).toHaveText('4');
   await expect(page.getByTestId('conversation-select-conv-new-history')).toHaveText('未命名对话');
-  await expect(page.getByTestId('conversation-meta-conv-new-history')).toHaveText('0次聊天 · 刚刚');
+  await expect(page.getByTestId('conversation-meta-conv-new-history')).toHaveText('刚刚');
 });
 
 test('[P1] task owner can revoke a public link from the artifact preview', async ({ page }) => {
@@ -3684,7 +3735,9 @@ type ConversationHistoryFixture = {
   updatedAt: number;
   totalDurationMs?: number;
   latestRun?: {
-    status: 'succeeded' | 'failed' | 'canceled';
+    status: 'running' | 'succeeded' | 'failed' | 'canceled';
+    startedAt?: number;
+    endedAt?: number;
     durationMs?: number;
   };
 };
@@ -3738,7 +3791,7 @@ async function seedProjectConversationHistory(
         messageCount: 6,
         userMessageCount: 1,
         createdAt: now - 80 * 60_000,
-        updatedAt: now - 2 * 60_000,
+        updatedAt: now - 2 * 60_000 - 10_000,
         latestRun: {
           status: 'succeeded',
           durationMs: 1_140_000,
@@ -3764,6 +3817,15 @@ async function routeConversationHistoryFixtures(
   initialConversations: ConversationHistoryFixture[],
 ) {
   const conversations = [...initialConversations];
+  await page.route(`**/api/projects/${projectId}/conversations/*`, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1)!);
+    const conversation = conversations.find((item) => item.id === id);
+    if (!conversation) return route.continue();
+    const { title } = route.request().postDataJSON() as { title: string };
+    Object.assign(conversation, { title, updatedAt: Date.now() });
+    await route.fulfill({ json: { conversation } });
+  });
   await page.route(`**/api/projects/${projectId}/conversations`, async (route) => {
     if (route.request().method() === 'GET') {
       await route.fulfill({ json: { conversations } });

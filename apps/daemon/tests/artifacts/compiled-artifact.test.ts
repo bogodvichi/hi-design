@@ -30,6 +30,29 @@ it('captures build inputs at preparation, supports an existing custom HTML path 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it('restarts a retired build attempt with the same id and rejects a different active attempt', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-retry-'));
+  try {
+    await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>');
+    const pending = await beginCompiledArtifact(root, 'conversation');
+    const input = { file: 'review.html', sourceFile: 'source.html', buildId: pending.id };
+    await failCompiledArtifact(root, 'conversation', pending.id, 'Compiler reported an error');
+    const restarted = await beginCompiledArtifact(root, 'conversation', input);
+    expect(restarted).toMatchObject({ id: pending.id, status: 'building', inputCaptured: true, error: null });
+    await expect(beginCompiledArtifact(root, 'conversation', { ...input, buildId: 'different-build' }))
+      .rejects.toThrow('Build attempt is no longer current');
+    await writeFile(path.join(root, 'review.html'), '<!doctype html><button onclick="this.textContent=1">0</button>');
+    expect((await completeCompiledArtifact(root, 'conversation', restarted.id, 'review.html', 'source.html')).status).toBe('ready');
+
+    await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>\n<!-- changed -->');
+    expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('stale');
+    const retry = await beginCompiledArtifact(root, 'conversation', input);
+    expect(retry.id).toBe(pending.id);
+    await writeFile(path.join(root, 'review.html'), '<!doctype html><button>Compiled again</button>');
+    expect((await completeCompiledArtifact(root, 'conversation', retry.id, 'review.html', 'source.html')).status).toBe('ready');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it('persists build status/path/version across daemon restarts and makes HTML reviews consume the compiled bytes', async () => {
   const parent = await mkdtemp(path.join(tmpdir(), 'compiled-artifact-')), root = path.join(parent, 'task');
   await mkdir(path.join(root, 'preview-dist'), { recursive: true });
@@ -136,6 +159,11 @@ it('derives compiled status from whitelisted output directories and source fresh
     await utimes(path.join(root, 'index.html'), new Date(past), new Date(past));
     await utimes(path.join(root, 'main.ts'), new Date(past), new Date(past));
     await utimes(output, new Date(built), new Date(built));
+    const versions = path.join(root, '.file-versions');
+    await mkdir(versions);
+    const snapshot = path.join(versions, 'manifest.json');
+    await writeFile(snapshot, '{}');
+    await utimes(snapshot, new Date(edited), new Date(edited));
     expect(await resolveCompiledArtifactStatus(root, 'conversation'))
       .toMatchObject({ status: 'ready', outputFile: 'preview-dist/index.html', completedAt: built });
     await utimes(path.join(root, 'main.ts'), new Date(edited), new Date(edited));
