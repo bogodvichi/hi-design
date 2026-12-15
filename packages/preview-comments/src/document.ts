@@ -1440,6 +1440,12 @@ export function buildPreviewCommentDocument(
           });
           activeCommentId = newest ? newest.id : null;
         }
+        // The save response can beat the first projection for this new ID.
+        // Carry the draft's viewport point forward until the bridge updates it.
+        if (shareAnchorBridge && activeCommentId && !sharePositions.has(activeCommentId)) {
+          var point = visibleShareMarkerPoint(anchorPoint(target));
+          if (point) sharePositions.set(activeCommentId, point);
+        }
         currentTarget = null;
         newDraft = "";
         setStatus(CONFIG.labels.saved, false);
