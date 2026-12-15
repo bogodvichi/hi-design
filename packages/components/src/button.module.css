@@ -117,6 +117,9 @@
 
 .linkTextUnderlined {
   display: inline;
+}
+
+.linkTextUnderlined:hover:not(:disabled) {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
