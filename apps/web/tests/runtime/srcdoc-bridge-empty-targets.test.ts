@@ -1036,9 +1036,11 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
-  it.each(['unique', 'duplicate', 'wrong image', 'different revision'])('checks a legacy image against a sibling preview on first focus (%s)', async kind => {
+  it.each(['unique', 'duplicate', 'wrong image', 'different revision', 'from detail', 'edited detail'])('checks a legacy image against a sibling preview on first focus (%s)', async kind => {
     const button = '<button aria-label="预览Violet"><img src="violet.jpg"></button>';
-    const body = '<button aria-label="预览Blue"><img src="blue.jpg"></button>' + button
+    const fromDetail = kind.endsWith('detail');
+    const body = (fromDetail ? '<main><h1>Gallery</h1><a href="#styles">Styles</a><input></main>' : '')
+      + '<button aria-label="预览Blue"><img src="blue.jpg"></button>' + button
       + (kind === 'duplicate' ? button : '') + '<dialog><h2></h2><img></dialog>';
     const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['dialog', 'dialog img'], body);
     try {
@@ -1055,7 +1057,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         markVisible(win, 'button:nth-of-type(' + (i + 1) + ')');
         if (i) b.onclick = open;
       });
-      const view = { hash: '', tabs: [] };
+      const view = { hash: '', tabs: [], ...(fromDetail ? { landmark: 'Gallery' } : {}) };
       const selector = 'body > dialog:nth-of-type(1)';
       const target = { tag: 'img', text: 'img', selector: selector + ' > img:nth-of-type(1)' };
       const sibling = { id: 'blue', position: { anchorId: 'auto_1111111111111111', artifactAnchor: {
@@ -1069,11 +1071,38 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         reference: { view, ancestorChain: [{ identity: { tag: 'dialog', selector, text: '×Violet' } }] } } };
       const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
       send({ type: 'od:comment-watch-anchors', comments: [sibling, legacy] });
+      if (fromDetail) {
+        for (const selector of ['h1', 'a']) markVisible(win, selector);
+        win.addEventListener('hashchange', () => {
+          win.document.querySelector('h1')!.textContent = win.location.hash ? 'Detail' : 'Gallery';
+        });
+        const detail = { hash: '#styles', tabs: [], landmark: 'Detail' };
+        send({ type: 'od:comment-focus', requestId: 'detail', position: {
+          anchorId: 'auto_2222222222222222', homePoint: { x: 30, y: 32, view },
+          artifactAnchor: { sourceRevision: previewCommentSourceRevision(body), view: detail,
+            target: { tag: 'h1', text: 'Detail', selector: 'main > h1' },
+            display: { view: detail, steps: [{ kind: 'view', action: 'click', view: detail,
+              trigger: { tag: 'a', text: 'Styles', selector: 'main > a' } }] } },
+        } });
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+          .toMatchObject({ locationKind: 'exact', text: 'Detail' });
+        parentPostMessage.mockClear();
+        if (kind === 'edited detail') {
+          const input = win.document.querySelector('input')!;
+          input.value = 'unsaved';
+          input.dispatchEvent(new win.Event('input', { bubbles: true }));
+        }
+      }
       expect(open).not.toHaveBeenCalled();
       send({ ...legacy, type: 'od:comment-focus', commentId: legacy.id, requestId: 'first' });
       const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
-      if (kind === 'unique') {
-        expect(result).toMatchObject({ outcome: 'located', locationKind: 'exact' });
+      if (kind === 'edited detail') {
+        expect(result).toMatchObject({ homeRequired: true });
+        expect(win.location.hash).toBe('#styles');
+        expect(open).not.toHaveBeenCalled();
+      } else if (kind === 'unique' || kind === 'from detail') {
+        expect(result).toMatchObject({ outcome: 'located', locationKind: 'exact', homeRequired: false });
+        expect(win.location.hash).toBe('');
         expect(open).toHaveBeenCalledOnce();
         expect(postedMessages(parentPostMessage, 'od:comment-display-recovered').at(-1)).toMatchObject({ commentId: 'violet' });
       } else {

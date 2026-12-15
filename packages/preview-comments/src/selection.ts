@@ -1286,6 +1286,7 @@ function meaningfulDomFallbackTarget(el) {
   var displayGesture = null;
   var displayReplayControl = null;
   var commentHomeView = null;
+  var replayedFragment = null;
   var commentRenderWait = 1800;
   function displayRoute(){
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return undefined;
@@ -2084,6 +2085,8 @@ function meaningfulDomFallbackTarget(el) {
   }
   async function restoreDisplaySteps(display, signal){
     var scope = null, resolved = [], steps = activeDisplayChain(display), control;
+    var fromHome = location.protocol === 'about:' && !location.hash && display.view.hash
+      && commentHomeView?.landmark && displayViewMatches(commentHomeView);
     while (steps.length) {
       if (signal.aborted) return false;
       // A preceding step can mount a tablist that was absent when replay started.
@@ -2103,7 +2106,10 @@ function meaningfulDomFallbackTarget(el) {
         if (step.kind === 'view') {
           if (!await activateDisplayView(control, step.action, step.view, signal, display.view)) return false;
           // A mounted page can already remember the destination tab.
-          if (displayViewMatches(display.view)) steps = activeDisplayChain(display);
+          if (displayViewMatches(display.view)) {
+            if (fromHome) replayedFragment = readDisplayView();
+            steps = activeDisplayChain(display);
+          }
           scope = null;
           resolved = [];
           continue;
@@ -2752,6 +2758,22 @@ function meaningfulDomFallbackTarget(el) {
       post(area || null, 'markerConflict', area ? 'reference' : undefined);
       return;
     }
+    // Undo only a fragment change made by this preview's own replay. The
+    // original router must restore the saved home before we look for images.
+    var homeView = position.homePoint?.view;
+    var destination = position.artifactAnchor?.display?.view || position.artifactAnchor?.view || position.reference?.view;
+    if (replayedFragment && !signal.aborted && !data.homeOnly && !position.presentation
+      && homeView?.hash === '' && homeView.landmark === commentHomeView.landmark && destination?.hash === ''
+      && (!destination.landmark || destination.landmark === homeView.landmark)
+      && displayViewMatches(replayedFragment) && !activeCommentModal()) {
+      replayedFragment = null;
+      await waitForDeclaredOperation(new Promise(function(resolve){
+        window.addEventListener('hashchange', resolve, { once:true, signal:signal });
+        location.hash = '';
+      }), signal);
+      if (signal.aborted || request !== commentFocusRequest) return;
+      if (!displayViewMatches(homeView)) { post(null, 'notVisible'); return; }
+    }
     var preview = legacyImagePreview(data);
     if (preview && !signal.aborted && !blockingCommentModal(preview.control, new Set())) {
       var popup = await beginArtifactOpening(preview.step, preview.control, null, signal, preview.revision);
@@ -2854,7 +2876,6 @@ function meaningfulDomFallbackTarget(el) {
     var evidence = platformAnchor && artifactAnchors.get(anchorId);
     var display = evidence?.display;
     var hasPopupSteps = display?.steps.some(function(step){ return step.kind !== 'view'; });
-    var homeView = position.homePoint?.view;
     if (position.homePoint || position.artifactAnchor) {
       // An already open, verified calendar can still require a different month.
       var open = !found.el && display && readArtifactDisplays(display);
@@ -3781,7 +3802,8 @@ function meaningfulDomFallbackTarget(el) {
     if (active()) setTimeout(postTargets, 0);
   }
   var runtimeStateRestoreSequence = 0;
-  function cancelScheduledRuntimeStateRestore(){
+  function cancelScheduledRuntimeStateRestore(event){
+    if (event.type !== 'scroll' && !displayReplayControl) replayedFragment = null;
     runtimeStateRestoreSequence += 1;
   }
   // Retried restores help state survive an asynchronous artifact boot, but

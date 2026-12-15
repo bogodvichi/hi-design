@@ -14988,9 +14988,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       goToSlide(comment.slideIndex);
     }
     setMode('preview');
+    // A recovered image has the same revision and dialog checks as a saved
+    // image. Let the active bridge try it before mounting a clean preview.
+    const image = recovered?.artifactAnchor;
+    const reuseImage = !applicationPreview && image?.target.tag === 'img' && image.imageRevision
+      && image.display?.steps.length === 1 && image.display.steps[0]?.kind === 'dialog';
+    const replay = commentReplay || (recovered && !reuseImage) ? 'locate' as const : undefined;
     const focus = commentReplay || !useUrlLoadPreview || commentsUseUrlFrame || inTabPresent
       || comment.position.homePoint || comment.position.artifactAnchor
-      ? { id: commentFocusPrefix + '-' + ++commentFocusSerial.current, comment, replay: commentReplay || recovered ? 'locate' as const : undefined }
+      ? { id: commentFocusPrefix + '-' + ++commentFocusSerial.current, comment, replay }
       : null;
     if (focus?.replay && !commentReplay) setCommentReplay({ id: focus.id, visible: false });
     if (!focus) setUnlocatedCommentId(comment.id);

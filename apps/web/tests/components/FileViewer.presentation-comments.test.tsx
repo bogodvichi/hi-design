@@ -366,6 +366,45 @@ describe('FileViewer presentation comments', () => {
     expect(card).not.toHaveAttribute('aria-current', 'true');
   });
 
+  it('uses the current preview for a recovered image on the first click after reopening', async () => {
+    const projectId = 'project-comment-recovered-image';
+    installFetchMock(projectId);
+    const comment = savedComment();
+    const view = { hash: '', tabs: [], landmark: 'Gallery' };
+    const container = { tag: 'dialog', selector: 'body > dialog:nth-of-type(1)', text: 'Violet' };
+    comment.selector = container.selector + ' > img:nth-of-type(1)';
+    comment.position.homePoint = { x: 30, y: 32, view };
+    comment.position.reference = { view, viewportOffset: { x: 0.5, y: 0.5 },
+      ancestorChain: [{ identity: container, anchorOffset: { x: 0.5, y: 0.5 } }] };
+    const open = () => render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          liveHtml={PAGE_HTML} previewComments={[comment]} />
+      </Wrap>,
+    );
+    const viewer = open();
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow;
+    const display = { view, steps: [{ kind: 'dialog', action: 'click', container,
+      trigger: { selector: 'button', tag: 'button', text: 'Preview Violet' } }] };
+    fireEvent(window, new MessageEvent('message', { source, data: {
+      type: 'od:comment-display-recovered', commentId: comment.id, anchorId: 'auto_0123456789abcdef',
+      sourceRevision: previewCommentSourceRevision(PAGE_HTML), imageRevision: '10:abc', display,
+    } }));
+    viewer.unmount();
+    open();
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.click(await screen.findByTestId('comment-side-item'));
+    expect(screen.queryByTestId('artifact-comment-replay-frame')).toBeNull();
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'od:comment-focus', position: expect.objectContaining({
+        artifactAnchor: expect.objectContaining({ imageRevision: '10:abc', display }),
+      }),
+    }), '*');
+  });
+
   it.each(['reference', 'automatic'])('replays the verified drawer root after reopening the viewer (%s)', async kind => {
     const projectId = 'project-comment-drawer-root-' + kind;
     installFetchMock(projectId);
