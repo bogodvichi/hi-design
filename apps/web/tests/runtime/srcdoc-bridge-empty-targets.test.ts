@@ -122,6 +122,13 @@ async function waitForPostedMessages(
   return messages;
 }
 
+async function advanceGeometryFrames(win: Pick<Window, 'requestAnimationFrame'>) {
+  // An unchanged rectangle can pass the three-frame stability check before content is ready.
+  for (let frame = 0; frame < 6; frame++) {
+    await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
+  }
+}
+
 function setupBridgeDom(
   bodyHtml: string,
   mode: 'inspect' | 'comment',
@@ -705,6 +712,100 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it.each([
+    ['hover', 'mouseenter'], ['focus', 'focus'], ['pointerdown', 'pointerdown'],
+    ['Enter', 'keydown'], ['ArrowDown', 'keydown'],
+  ])('replays a %s opener before locating a lazily mounted popup target', async (action, eventType) => {
+    const body = '<button aria-controls="popup">Details</button><div role="dialog" id="popup" hidden></div>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['button', '#popup'], body);
+    try {
+      const popup = win.document.getElementById('popup')!;
+      Object.defineProperty(popup, 'getClientRects', { value: () => popup.hidden ? [] : [popup.getBoundingClientRect()] });
+      const open = vi.fn((event: Event) => {
+        if (eventType === 'keydown' && (event as KeyboardEvent).key !== action) return;
+        win.requestAnimationFrame(() => {
+          popup.hidden = false;
+          popup.innerHTML = '<p>Current photo</p>';
+          markVisible(win, 'p');
+        });
+      });
+      win.document.querySelector('button')!.addEventListener(eventType, open);
+      const view = { hash: '' };
+      const position = normalizePreviewCommentMarker({ anchorId: 'auto_0123456789abcdef', artifactAnchor: {
+        sourceRevision: previewCommentSourceRevision(body), view,
+        target: { selector: '#popup > p', tag: 'p', text: 'Current photo' },
+        display: { view, steps: [{ kind: 'dialog', action,
+          trigger: { selector: 'button', tag: 'button', text: 'Details' },
+          container: { selector: '#popup', tag: 'div', key: { attribute: 'id', value: 'popup' } },
+        }] },
+      } });
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: action, position,
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ requestId: action, outcome: 'located', text: 'Current photo' });
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally { win.close(); }
+  });
+
+  it('waits through a delayed drawer transform before reporting a stable comment point', async () => {
+    const body = '<aside role="dialog"><p data-comment-anchor="caption">Photo</p></aside>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['aside', 'p']);
+    try {
+      const drawer = win.document.querySelector('aside')!;
+      const caption = win.document.querySelector('p')!;
+      Object.defineProperty(drawer, 'getClientRects', { value: () => [drawer.getBoundingClientRect()] });
+      const effect = {
+        target: drawer, getComputedTiming: () => ({ endTime: 450 }),
+        getKeyframes: () => [{ transform: 'translateX(250px)' }, { transform: 'none' }],
+      };
+      let moving = true;
+      Object.defineProperty(drawer, 'getAnimations', { value: () => moving ? [{ playState: 'running', playbackRate: 1, effect }] : [] });
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'drawer', position: { anchorId: 'caption' },
+      } }));
+      await advanceGeometryFrames(win);
+      expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(0);
+      moving = false;
+      const rect = caption.getBoundingClientRect();
+      Object.defineProperty(caption, 'getBoundingClientRect', { value: () => ({ ...rect, x: 260, left: 260, right: 380 }) });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ requestId: 'drawer', outcome: 'located', position: { x: 260 } });
+    } finally { win.close(); }
+  });
+
+  it('rejects a stale image in a reopened dialog until the saved source has loaded', async () => {
+    const body = '<button aria-controls="photo">View</button><dialog id="photo" open><img src="blue.jpg"></dialog>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['button', 'dialog', 'img'], body);
+    try {
+      const dialog = win.document.querySelector('dialog')!;
+      const image = dialog.querySelector('img')!;
+      let loaded = true;
+      Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.open ? [dialog.getBoundingClientRect()] : [] });
+      Object.defineProperties(image, { complete: { get: () => loaded }, naturalWidth: { get: () => loaded ? 120 : 0 } });
+      image.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 40, clientY: 36 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.artifactAnchor?.display?.steps.at(-1)?.kind).toBe('dialog');
+      dialog.open = false;
+      image.src = 'dusk.jpg';
+      win.document.querySelector('button')!.onclick = () => { dialog.open = true; };
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-watch-anchors', comments: [{ id: 'saved', position }] });
+      send({ type: 'od:comment-focus', requestId: 'blue', position });
+      await vi.waitFor(() => expect(dialog.open).toBe(true));
+      await advanceGeometryFrames(win);
+      expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(0);
+      loaded = false;
+      image.src = 'blue.jpg';
+      await advanceGeometryFrames(win);
+      expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(0);
+      loaded = true;
+      image.dispatchEvent(new win.Event('load'));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ requestId: 'blue', outcome: 'located', position: { anchorId: position.anchorId } });
+    } finally { win.close(); }
+  });
+
   it('switches image comments in a reused dialog without retrying in a fresh preview', async () => {
     const body = '<button id="dusk">Dusk</button><button id="blue">Blue</button><dialog><h2></h2><img></dialog>';
     const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['#dusk', '#blue', 'dialog', 'img'], body);
@@ -713,10 +814,12 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       const image = dialog.querySelector('img')!;
       Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.open ? [dialog.getBoundingClientRect()] : [] });
       dialog.close = () => { dialog.open = false; };
+      Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 120 } });
+      let deferSwap = true;
       const comments = Array.from(win.document.querySelectorAll('button'), (button, index) => {
         button.onclick = () => {
           dialog.querySelector('h2')!.textContent = button.textContent;
-          image.src = button.id + '.jpg';
+          if (!deferSwap || index === 0) image.src = button.id + '.jpg';
           dialog.open = true;
         };
         const view = { hash: '', tabs: [] };
@@ -739,12 +842,42 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       for (const [index, comment] of [comments[0]!, comments[1]!, comments[0]!].entries()) {
         const requestId = 'image-' + index;
         send({ ...comment, type: 'od:comment-focus', requestId });
+        if (index === 1) {
+          await vi.waitFor(() => expect(dialog.querySelector('h2')!.textContent).toBe('Blue'));
+          await advanceGeometryFrames(win);
+          expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(1);
+          deferSwap = false;
+          image.src = 'blue.jpg';
+          image.dispatchEvent(new win.Event('load'));
+        }
         const results = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', index + 1);
         expect(image.getAttribute('src')).toBe(comment.id + '.jpg');
         expect(results.at(-1)).toMatchObject({ requestId, outcome: 'located', homeRequired: false });
         expect(image.getAttribute('data-comment-anchor')).toBe(comment.position.anchorId);
         if (index === 1) dialog.close();
       }
+      dialog.close();
+      dialog.dispatchEvent(new win.Event('close'));
+      dialog.id = 'preview';
+      const blue = win.document.getElementById('blue')!;
+      blue.setAttribute('aria-controls', 'preview');
+      blue.click();
+      await vi.waitFor(() => expect(image.getAttribute('data-comment-anchor')).toBe(comments[1]!.position.anchorId));
+
+      dialog.close();
+      const replacement = win.document.createElement('img');
+      replacement.src = 'placeholder.jpg';
+      Object.defineProperties(replacement, { complete: { value: true }, naturalWidth: { value: 120 } });
+      image.replaceWith(replacement);
+      markVisible(win, 'img');
+      send({ ...comments[1], type: 'od:comment-focus', requestId: 'replacement' });
+      await vi.waitFor(() => expect(dialog.open).toBe(true));
+      await advanceGeometryFrames(win);
+      expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(3);
+      replacement.src = 'blue.jpg';
+      replacement.dispatchEvent(new win.Event('load'));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 4)).at(-1))
+        .toMatchObject({ requestId: 'replacement', outcome: 'located' });
     } finally { win.close(); }
   });
 

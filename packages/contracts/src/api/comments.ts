@@ -420,6 +420,7 @@ export interface PreviewCommentDisplayStep {
 export interface PreviewCommentArtifactAnchor {
   sourceRevision: string;
   target: PreviewCommentFingerprint;
+  imageRevision?: string;
   scope?: PreviewCommentFingerprint;
   sourceMarked?: true;
   display?: {
@@ -528,7 +529,7 @@ function normalizeCommentDisplay(input: unknown): PreviewCommentArtifactAnchor['
 
 function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentArtifactAnchor | undefined {
   if (!input || typeof input !== 'object') return undefined;
-  const { sourceRevision, target, scope, sourceMarked, display, row, view } = input as PreviewCommentArtifactAnchor;
+  const { sourceRevision, target, imageRevision, scope, sourceMarked, display, row, view } = input as PreviewCommentArtifactAnchor;
   const identity = normalizeCommentFingerprint(target);
   const owner = normalizeCommentFingerprint(scope);
   const displayChain = normalizeCommentDisplay(display);
@@ -544,6 +545,8 @@ function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentAr
     || !Number.isInteger(row.column) || row.column < 0 || row.column >= row.cells.length)) return undefined;
   return {
     sourceRevision, target: identity,
+    ...(identity.tag === 'img' && typeof imageRevision === 'string' && /^\d{1,12}:[0-9a-f]{1,8}$/.test(imageRevision)
+      ? { imageRevision } : {}),
     ...(owner ? { scope: owner } : {}),
     ...(displayChain ? { display: displayChain } : {}),
     ...(sourceMarked === true ? { sourceMarked: true } : {}),

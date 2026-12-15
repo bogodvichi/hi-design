@@ -1096,6 +1096,20 @@ function meaningfulDomFallbackTarget(el) {
     }
     await scrollPoint(root, 0, 0, root.clientWidth || window.innerWidth, root.clientHeight || window.innerHeight);
   }
+  function commentGeometryAnimating(target){
+    for (var node = target; node; node = node.parentElement) {
+      for (var animation of node.getAnimations?.() || []) {
+        var effect = animation.effect;
+        if ((!animation.pending && animation.playState !== 'running') || !animation.playbackRate
+          || !Number.isFinite(effect?.getComputedTiming().endTime)) continue;
+        if (effect.getKeyframes().some(function(frame){
+          return ['transform','translate','rotate','scale','top','left','right','bottom','width','height']
+            .some(function(property){ return property in frame; });
+        })) return true;
+      }
+    }
+    return false;
+  }
   async function waitForCommentGeometry(target, findTarget, position, request, deadline){
     var baseline = null;
     var stableFrames = 0;
@@ -1125,7 +1139,7 @@ function meaningfulDomFallbackTarget(el) {
       var point = declaredViewportPoint(target, markerPreferredPoint(target, position));
       var values = [rect.left, rect.top, rect.width, rect.height,
         point?.x, point?.y, window.innerWidth, window.innerHeight];
-      var ready = Boolean(point);
+      var ready = Boolean(point) && !commentGeometryAnimating(target);
       if (!ready) { baseline = null; stableFrames = 0; continue; }
       if (!baseline || values.some(function(value, index){
         return Math.abs(value - baseline.values[index]) > 1;
@@ -1733,6 +1747,32 @@ function meaningfulDomFallbackTarget(el) {
     }
     return { scope:scope, containers:containers, calendarMonth:calendarReplayMonth(control, scope, display.optionValue) };
   }
+  var popupImageRevisions = new WeakMap();
+  var lastFocusedImages = new WeakMap();
+  var recoveredPopupImages = new WeakMap();
+  function popupImageRevision(image){
+    var source = image.getAttribute('src');
+    if (!source || source.startsWith('blob:') || image.hasAttribute('srcset') || image.closest('picture')) return;
+    var cached = popupImageRevisions.get(image);
+    if (cached?.source === source) return cached.revision;
+    var hash = 2166136261;
+    for (var index = 0; index < source.length; index++) {
+      hash = Math.imul(hash ^ source.charCodeAt(index), 16777619);
+    }
+    var revision = source.length + ':' + (hash >>> 0).toString(16);
+    popupImageRevisions.set(image, { source:source, revision:revision });
+    return revision;
+  }
+  function popupImageMatches(image, evidence){
+    var revision = evidence.imageRevision || recoveredPopupImages.get(evidence);
+    if (revision) {
+      return image.complete && image.naturalWidth > 0 && popupImageRevision(image) === revision;
+    }
+    // A reused image can still show the previous opener's pixels before the next request starts.
+    var previous = lastFocusedImages.get(image);
+    if (!previous || previous.trigger === JSON.stringify(evidence.display.steps.at(-1).trigger)) return true;
+    return image.complete && image.naturalWidth > 0 && previous.source !== image.getAttribute('src');
+  }
   function findDisplayedArtifactTarget(evidence){
     var open = readArtifactDisplays(evidence.display);
     if (!open || open.calendarMonth && !calendarShowsMonth(open.calendarMonth)) return null;
@@ -1747,6 +1787,7 @@ function meaningfulDomFallbackTarget(el) {
         if (commentElementHidden(el) || owningDisplayPopup(el) !== scope) return false;
         if (value !== undefined) return displayOptionValue(el) === value;
         if (el.localName !== evidence.target.tag) return false;
+        if (el.localName === 'img' && !popupImageMatches(el, evidence)) return false;
         return key ? el.getAttribute(key.attribute) === key.value
           : commentTargetText(el) === evidence.target.text || displayCaption(el) === evidence.target.text;
       });
@@ -2140,6 +2181,7 @@ function meaningfulDomFallbackTarget(el) {
       || !rowEvidence.cells[rowEvidence.column] && !target.key)) return null;
     var view = reference.view;
     var evidence = { sourceRevision:artifactSourceRevision, target:target, view:view };
+    if (el.localName === 'img' && display && owningDisplayPopup(el)) evidence.imageRevision = popupImageRevision(el);
     if (display) evidence.display = display;
     if (scope) evidence.scope = scope;
     if (rowEvidence) evidence.row = rowEvidence;
@@ -2715,6 +2757,13 @@ function meaningfulDomFallbackTarget(el) {
     });
     var point = declaredViewportPoint(element, markerPreferredPoint(element, position));
     var payload = point && targetFrom(element, true, null, null, activeCommentPage());
+    if (payload && element.localName === 'img' && artifactDisplay && owningDisplayPopup(element)
+      && element.complete && element.naturalWidth && popupImageRevision(element)) {
+      if (!evidence.imageRevision) recoveredPopupImages.set(evidence, popupImageRevision(element));
+      lastFocusedImages.set(element, {
+        evidence:evidence, trigger:JSON.stringify(artifactDisplay.steps.at(-1).trigger), source:element.getAttribute('src')
+      });
+    }
     if (payload) Object.assign(payload.position, { contentPoint:commentContentPointFromClick(element, point) });
     if (payload) payload.hoverPoint = point;
     if (payload) followCommentDisplay(data.commentId, element, position);
@@ -3960,7 +4009,12 @@ function meaningfulDomFallbackTarget(el) {
   document.addEventListener('transitionend', rememberDisplayGesture, true);
   document.addEventListener('change', schedulePostTargets, true);
   document.addEventListener('toggle', schedulePostTargets, true);
-  document.addEventListener('close', schedulePostTargets, true);
+  document.addEventListener('close', function(event){
+    if (event.target?.matches?.('dialog:not([open])') && displayOpenings.delete(event.target)) {
+      artifactProjectionDirty = true;
+    }
+    schedulePostTargets();
+  }, true);
   document.addEventListener('toggle', scheduleCommentVisibility, true);
   document.addEventListener('close', scheduleCommentVisibility, true);
   document.addEventListener('animationstart', trackCommentMotion, true);
@@ -3969,6 +4023,18 @@ function meaningfulDomFallbackTarget(el) {
     if (ev.target?.matches?.(commentStateSelector)) schedulePostTargets();
   }, true);
   var artifactProjectionFrame = null;
+  document.addEventListener('load', function(event){
+    var image = event.target;
+    if (image?.localName !== 'img' || !artifactAnchors.size || !owningDisplayPopup(image)) return;
+    var previous = lastFocusedImages.get(image);
+    if (previous && !previous.evidence.imageRevision && image.naturalWidth
+      && readArtifactDisplays(previous.evidence.display)?.scope === owningDisplayPopup(image)) {
+      recoveredPopupImages.set(previous.evidence, popupImageRevision(image));
+    }
+    lastFocusedImages.delete(image);
+    artifactProjectionDirty = true;
+    schedulePostTargets();
+  }, true);
   var mo = new MutationObserver(function(){
     if (!window.document?.documentElement) return;
     rememberDisplayGesture();
@@ -3990,7 +4056,7 @@ function meaningfulDomFallbackTarget(el) {
   });
   mo.observe(document.documentElement, {
     subtree:true, childList:true, characterData:true, attributes:true,
-    attributeFilter:['class', 'style', ...fingerprintKeyAttributes, 'hidden', 'inert', 'role', 'aria-hidden', 'aria-modal', 'aria-selected',
+    attributeFilter:['class', 'style', 'src', 'srcset', ...fingerprintKeyAttributes, 'hidden', 'inert', 'role', 'aria-hidden', 'aria-modal', 'aria-selected',
       'aria-expanded', 'aria-current', 'aria-controls', 'aria-owns', 'aria-describedby', 'data-state', 'open',
       'data-comment-anchor', 'data-comment-container', 'data-comment-backdrop', 'data-comment-project-anchor',
       ...semanticAttributes.map(function(entry){ return entry[1]; }), 'data-od-page-active']
