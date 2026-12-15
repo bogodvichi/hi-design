@@ -45,6 +45,127 @@
 }
 .form :global(.qf-chip-desc) { font-size: inherit; }
 
+.form .optionRows {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+
+.form.form .optionRows > :global(.qf-chip) {
+  justify-content: flex-start;
+  height: auto;
+  min-width: 0;
+  padding: 6px 12px;
+  border-radius: var(--radius-md);
+  text-align: start;
+}
+
+.form.form .optionRows > :global(.qf-chip:not(.qf-chip-on)) {
+  border-color: transparent;
+  background: transparent;
+}
+
+.form .optionRows :global(.qf-chip-copy) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.form .optionRows :global(.qf-chip-copy > span) { overflow: visible; }
+
+.optionMarker {
+  display: inline-grid;
+  place-items: center;
+  align-self: flex-start;
+  flex: 0 0 16px;
+  height: 16px;
+  color: var(--text-muted);
+  line-height: 1;
+}
+
+.optionNumber {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.optionTitle { font-weight: 600; }
+.form .optionRows :global(.qf-chip-desc) { opacity: 0.7; }
+.form .optionRows :global(.qf-chip-on .qf-chip-desc) { opacity: calc(0.72 * 0.7); }
+
+.form.form .optionRows > .otherRow {
+  display: grid;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  cursor: default;
+}
+
+.form .optionRows > .otherRow:global(.qf-chip-on):focus-within { border-color: var(--border-strong); }
+
+.form .otherRow .otherToggle {
+  justify-content: flex-start;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--qf-answer-height);
+  height: auto;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.otherRow :global(.qf-custom-collapsible:not(.open)) { margin-top: 0; }
+
+.otherAnswer {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding-block-end: 6px;
+  padding-inline: 34px 12px;
+  color: var(--text-muted);
+  font-weight: 400;
+  line-height: 18px;
+  cursor: text;
+}
+
+.expandingAnswer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.expandingAnswer::after,
+.form .expandingAnswer textarea {
+  grid-area: 1 / 1;
+  min-width: 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Mirror the wrapped text in the same grid cell to size the native textarea. */
+.expandingAnswer::after {
+  content: attr(data-text) ' ';
+  visibility: hidden;
+}
+
+.form .expandingAnswer textarea {
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  overflow: hidden;
+  resize: none;
+}
+
 /* This field occupies its own accordion row: let the outer label own the
    single border and use all available width instead of sizing to the text. */
 .form.form :global(.qf-custom) {

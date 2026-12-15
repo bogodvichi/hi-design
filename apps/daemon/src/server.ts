@@ -122,6 +122,7 @@ import {
   activateProjectGitWorktreeSelection,
   ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
+  removeOrphanProjectGitRuntimeRunners,
   renderProjectGitWorktreeHint,
 } from './git-workspace.js';
 import {
@@ -628,6 +629,7 @@ import {
   readProjectFile,
   renameProjectFile,
   removeProjectDir,
+  removeOrphanEmptyProjectGitWorktrees,
   resolveProjectDir,
   resolveProjectWorktreeRoot,
   usesProjectGitWorktree,
@@ -713,7 +715,6 @@ import {
   setTabs,
   SYNC_KEEPS_UPDATED_AT,
   updateConversation,
-  updatePreviewCommentAnchor,
   updatePreviewCommentStatus,
   updateProject,
   updateWorkspaceProject,
@@ -8443,6 +8444,24 @@ const teamResourceListByKind = {
     console.warn('[runs] terminal reconciliation failed', error);
   });
 
+  // Deleted tasks may have scheduled runner cleanup just before shutdown.
+  // Reconcile those orphan directories without blocking startup readiness.
+  void removeOrphanProjectGitRuntimeRunners({
+    dataDir: RUNTIME_DATA_DIR,
+    projectExists: projectId => Boolean(getProject(db, projectId)),
+  }).catch((error) => {
+    console.warn('[git] runtime runner orphan sweep failed', error);
+  });
+
+  // A task-directory delete can lose a race with runtime file watchers on
+  // Windows. Repair only the empty `<taskId>/.worktree` shells it may leave.
+  void removeOrphanEmptyProjectGitWorktrees(
+    PROJECTS_DIR,
+    projectId => Boolean(getProject(db, projectId)),
+  ).catch((error) => {
+    console.warn('[projects] empty orphan worktree sweep failed', error);
+  });
+
   // Interactive Terminal sessions (node-pty). In-memory, process-local, and
   // killed on daemon shutdown — see shutdownDaemonRuns below.
   const terminalService = createTerminalService();
@@ -8990,7 +9009,6 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     getPreviewComment,
     getProjectPreviewComment,
     updatePreviewCommentStatus,
-    updatePreviewCommentAnchor,
     deletePreviewComment,
     reorderPreviewComment,
   };
@@ -9392,6 +9410,7 @@ const projectRouteResult = registerProjectRoutes(app, {
       revokedTeamProjectMirrors.has(projectId),
     isProjectUnmaterializedPlaceholder: (projectId) =>
       projectIsUnmaterializedSharedPlaceholder(projectId),
+    releaseGitRuntimeRoot: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
     fetchWorkspaceDirectory,
     configuredEnv: configuredAmrEnv,
     fetchProjectCreationWorkspaceDirectory,

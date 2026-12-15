@@ -5,11 +5,28 @@ const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
+const { previewCommentSourceRevision } = require('../../../../../packages/contracts/src/api/comments.ts');
 const blobStore = require('../../../../app/utils/blob-store.js');
 const ShareLinkController = require('../../../../app/controller/api/share_link');
 const { workspaceOverviewPreparedHtmlPath } = require('../../../../../packages/contracts/src/api/workspace-overview.ts');
 
 describe('test/app/controller/api/share_link_static.test.js', () => {
+  it('uses the original page revision for comment capture on each shared page', async () => {
+    const controller = Object.create(ShareLinkController.prototype);
+    controller.app = { baseDir: path.join(__dirname, '../../../..') };
+    const html = await controller._livePreview({ files: [] });
+    const context = { doctype: '', parsed: { documentElement: { outerHTML: '<html></html>' } } };
+    vm.runInNewContext(html.slice(html.indexOf('var annotateCommentElements ='), html.indexOf('var PREVIEW_TITLE =')), context);
+    const assemble = html.match(/observedDocument = doctype [^;]+;/)[0];
+    for (const source of [ '<main>Room 1</main>', '<main>Room 2</main>' ]) {
+      context.source = source;
+      vm.runInNewContext(assemble, context);
+      assert(context.observedDocument.includes(previewCommentSourceRevision(source)));
+      assert(!context.observedDocument.includes(source));
+    }
+  });
+
   function digest(content) {
     return crypto.createHash('sha256').update(content).digest('hex');
   }

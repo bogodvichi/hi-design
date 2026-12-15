@@ -115,7 +115,11 @@ import {
   writeProjectManifest,
 } from '../../project-locations.js';
 import { parseOrchestratorWorkspace } from '../../workspace-contract.js';
-import { prepareProjectGitWorktree, removeProjectGitWorktree } from '../../git-workspace.js';
+import {
+  prepareProjectGitWorktree,
+  removeProjectGitRuntimeRunner,
+  removeProjectGitWorktree,
+} from '../../git-workspace.js';
 import { registerProjectConversationRoutes } from './conversations.js';
 import { registerProjectDependencyRoutes, sendDependencyAccessFailure } from './dependencies.js';
 import { PROJECT_CONTEXT_TOOL_ENDPOINT, PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT } from '../../tool-tokens.js';
@@ -315,6 +319,8 @@ export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | '
   isProjectRevoked?: (projectId: string) => boolean;
   /** Durable first-open placeholder stamp lookup. */
   isProjectUnmaterializedPlaceholder?: (projectId: string) => boolean;
+  /** Stop previews and runtime mirroring before a task's Git runner is deleted. */
+  releaseGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
   /** Membership directory used by Workspace account and cloud boundaries. */
   fetchWorkspaceDirectory?: () => Promise<WorkspaceDirectoryFetchResult>;
   /** Current settings-backed AMR environment for synthesized project contexts. */
@@ -2284,6 +2290,20 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
   const { randomId } = ctx.ids;
   const { validateProjectDesignSystemId, validateProjectSkillId } = ctx.validation;
  const { collabSync, teamProjectCatalog, workspaceTypes } = ctx;
+  // The task worktree is part of the delete response; its runner may contain
+  // installed dependencies and is removed without blocking the HTTP response.
+  const removeGitRuntimeRunnerInBackground = (
+    projectId: string,
+    metadata: ProjectMetadata | null | undefined,
+  ) => {
+    void removeProjectGitRuntimeRunner({
+      metadata,
+      projectId,
+      projectsRoot: PROJECTS_DIR,
+      dataDir: RUNTIME_DATA_DIR,
+      releaseRuntimeRoot: ctx.releaseGitRuntimeRoot,
+    }).catch(() => {});
+  };
  const coverHelpers = createProjectCoverHelpers({
    revokePreviewScope: ctx.projectFiles.revokePreviewScope,
    checkTaskDependencyAccess: ctx.projectFiles.checkTaskDependencyAccess,
@@ -7245,8 +7265,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
                 projectId: req.params.id,
                 projectsRoot: PROJECTS_DIR,
                 dataDir: RUNTIME_DATA_DIR,
+                releaseRuntimeRoot: ctx.releaseGitRuntimeRoot,
               }).catch(() => {});
               await removeProjectDir(PROJECTS_DIR, req.params.id).catch(() => {});
+              removeGitRuntimeRunnerInBackground(req.params.id, project.metadata);
             }
             collabSync.invalidateTeamProjectCatalog?.();
             return res.json({ ok: true });
@@ -7344,8 +7366,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         projectId: req.params.id,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
+        releaseRuntimeRoot: ctx.releaseGitRuntimeRoot,
       }).catch(() => {});
       await removeProjectDir(PROJECTS_DIR, req.params.id).catch(() => {});
+      removeGitRuntimeRunnerInBackground(req.params.id, project.metadata);
       /** @type {import('@open-design/contracts').OkResponse} */
       const body = { ok: true };
       res.json(body);
@@ -9357,7 +9381,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         }
         const application = legacyTransport ? null : ctx.applicationPreviews.prepare(
           project.id, scope, built?.root ?? '.', built?.entry ?? meta.name,
-          previewHtmlNeedsDocumentUrl(originalHtml) || built?.requiresDocumentUrl === true,
+          previewHtmlNeedsDocumentUrl(originalHtml, { vueCommentSrcdoc: !built }) || built?.requiresDocumentUrl === true,
         );
         if (application) {
           Object.assign(body, { application });

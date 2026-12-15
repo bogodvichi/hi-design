@@ -277,7 +277,7 @@
 }
 
 /* "Files this turn" summary — derived from file operation tool_use events.
-   Show up to four files as part of the answer; larger batches stay compact
+   Show up to three files as part of the answer; larger batches stay compact
    until the user opens the disclosure. */
 .file-ops {
   display: flex;
@@ -297,59 +297,50 @@
   display: flex;
   align-items: center;
   min-width: 0;
+  gap: 10px;
+  padding: 9px 14px 9px 9px;
 }
 .file-ops-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  flex: 1 1 auto;
-  padding: 7px 10px;
-  background: transparent;
+  justify-content: flex-start;
+  gap: 6px;
   border: 0;
-  cursor: pointer;
-  text-align: left;
+  margin: 0 6px 6px;
+  padding: 0 8px;
+  height: 32px;
   font-size: 12px;
-  color: var(--text);
-  min-width: 0;
-}
-.file-ops-toggle:hover { background: var(--bg-subtle); }
-.file-ops-toggle--static { cursor: default; }
-.file-ops-toggle--static:hover { background: transparent; }
-.file-ops-icon { display: inline-flex; color: var(--text-muted); }
-.file-ops-label {
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   color: var(--text-muted);
-  font-weight: 600;
 }
-.file-ops-summary-line {
-  flex: 1;
+.file-ops-icon {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+.file-ops-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text);
+  font-weight: 600;
 }
 .file-ops-count {
-  font-size: 12px;
+  flex-shrink: 0;
+  font-size: 11px;
   font-weight: 600;
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   padding: 1px 6px;
   border-radius: var(--radius);
   background: var(--bg-subtle);
   border: 1px solid var(--border-soft);
-}
-.file-ops-more {
-  font-size: 10.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-  white-space: nowrap;
 }
 .file-ops-chev {
   display: inline-flex;
@@ -372,6 +363,16 @@
   padding: 0;
   border-top: 0;
   overflow: visible;
+}
+.file-ops-list--single .file-ops-row-main {
+  height: auto;
+  padding: 9px 14px;
+  gap: 10px;
+}
+.file-ops-list--single .file-ops-row-path {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
 }
 .file-ops-row {
   display: block;
@@ -409,17 +410,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
+  flex-shrink: 0;
   gap: 2px;
-  min-width: 18px;
+  width: 18px;
   height: 18px;
-  padding: 0 4px;
-  border-radius: var(--radius-xs);
   font-size: 12px;
   font-weight: 700;
   font-family: var(--mono);
   letter-spacing: 0;
-  border: 1px solid var(--border-soft);
-  background: var(--bg-subtle);
   color: var(--text-muted);
 }
 .file-ops-badge-count {
@@ -427,25 +426,6 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   opacity: 0.85;
-}
-.file-ops-badge--read {
-  color: color-mix(in oklab, var(--accent) 80%, var(--text));
-  border-color: color-mix(in oklab, var(--accent) 30%, var(--border));
-}
-.file-ops-badge--write {
-  color: #2e7d32;
-  border-color: color-mix(in oklab, #2e7d32 35%, var(--border));
-  background: color-mix(in oklab, #2e7d32 8%, var(--bg-subtle));
-}
-.file-ops-badge--edit {
-  color: #b26500;
-  border-color: color-mix(in oklab, #b26500 35%, var(--border));
-  background: color-mix(in oklab, #b26500 8%, var(--bg-subtle));
-}
-.file-ops-badge--delete {
-  color: #b42318;
-  border-color: color-mix(in oklab, #b42318 35%, var(--border));
-  background: color-mix(in oklab, #b42318 8%, var(--bg-subtle));
 }
 .file-ops-row-path {
   flex: 1;
@@ -491,26 +471,9 @@
   cursor: pointer;
   flex-shrink: 0;
 }
-.file-ops-row-open-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  color: var(--text-faint);
-  opacity: 0;
-  transform: translateX(-2px);
-  transition:
-    opacity 140ms cubic-bezier(0.23, 1, 0.32, 1),
-    transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
-}
 .file-ops-row-open:hover {
   border-color: var(--border);
   color: var(--accent);
-}
-.file-ops-row-main--action:hover .file-ops-row-open-icon,
-.file-ops-row-main--action:focus-visible .file-ops-row-open-icon {
-  opacity: 1;
-  transform: translateX(0);
 }
 
 .op-bash .op-command,

@@ -43,7 +43,6 @@ import {
   openDatabase,
   repairTeamProjectCommentAnchorConversations,
   reorderPreviewComment,
-  updatePreviewCommentAnchor,
   updatePreviewCommentStatus,
   updateProject,
   upsertPreviewComment,
@@ -182,7 +181,6 @@ async function startServer(
       getPreviewComment,
       getProjectPreviewComment,
       updatePreviewCommentStatus,
-      updatePreviewCommentAnchor,
       deletePreviewComment,
       reorderPreviewComment,
     } as any,
@@ -695,7 +693,7 @@ describe('project comments — workspace mutation gate', () => {
     expect(listPreviewComments(database!, TEAM_PROJECT, 'conv-team')).toEqual([]);
   });
 
-  it('fails closed before derived anchor or reorder writes when scope authority is unavailable', async () => {
+  it('fails closed before reorder writes when scope authority is unavailable', async () => {
     const baseUrl = await startServer({
       resolveWorkspaceContext: async () => ({
         ok: false,
@@ -713,7 +711,7 @@ describe('project comments — workspace mutation gate', () => {
       {
         id: 'comment-derived-write',
         target: COMMENT_TARGET,
-        note: 'keep the original derived state',
+        note: 'keep the original sort order',
       },
     );
     expect(seeded).not.toBeNull();
@@ -725,20 +723,6 @@ describe('project comments — workspace mutation gate', () => {
       seeded.id,
     );
 
-    const anchor = await fetch(
-      `${baseUrl}/api/projects/${TEAM_PROJECT}/conversations/conv-team/comments/${seeded.id}/anchor`,
-      {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          ...workspaceHeaders(OWNER_MEMBER_ID, 'owner'),
-        },
-        body: JSON.stringify({
-          selector: '[data-od-id="different"]',
-          position: { x: 99, y: 99, width: 10, height: 10 },
-        }),
-      },
-    );
     const reorder = await fetch(
       `${baseUrl}/api/projects/${TEAM_PROJECT}/conversations/conv-team/comments/${seeded.id}/reorder`,
       {
@@ -751,7 +735,6 @@ describe('project comments — workspace mutation gate', () => {
       },
     );
 
-    expect(anchor.status).toBe(503);
     expect(reorder.status).toBe(503);
     expect(
       getPreviewComment(
@@ -976,32 +959,6 @@ describe('project comments — workspace mutation gate', () => {
         id: teamComment.id,
         conversationId: 'conv-team-mirror',
         note: 'edited from the active local conversation',
-      }),
-    });
-
-    const teamAnchor = await fetch(
-      `${baseUrl}/api/projects/${TEAM_MIRROR_PROJECT}/conversations/conv-team-active/comments/${teamComment.id}/anchor`,
-      {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          ...workspaceHeaders(OTHER_MEMBER_ID, 'member'),
-        },
-        body: JSON.stringify({
-          anchorState: 'reanchored',
-          anchoredVersion: 3,
-          lastGoodPosition: { x: 11, y: 22, width: 33, height: 44 },
-        }),
-      },
-    );
-    expect(teamAnchor.status).toBe(200);
-    expect((await teamAnchor.json()) as unknown).toEqual({
-      comment: expect.objectContaining({
-        id: teamComment.id,
-        conversationId: 'conv-team-mirror',
-        anchorState: 'reanchored',
-        anchoredVersion: 3,
-        lastGoodPosition: { x: 11, y: 22, width: 33, height: 44 },
       }),
     });
 

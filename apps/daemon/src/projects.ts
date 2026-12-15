@@ -1266,7 +1266,7 @@ export async function writeProjectFile(
   projectId,
   name,
   body,
-  { overwrite = true, artifactManifest = null } = {},
+  { overwrite = true, artifactManifest = null, preserveArtifactSource = false } = {},
   metadata?,
 ) {
   assertDependencyWritable(name, metadata?.runtimeDependencies);
@@ -1275,7 +1275,7 @@ export async function writeProjectFile(
   const safeName = sanitizePath(name);
   const target = await resolveSafeReal(dir, safeName);
   await assertResolvedDependencyWritable(dir, target, metadata);
-  body = normalizeArtifactRuntimeImports(safeName, body);
+  if (!preserveArtifactSource) body = normalizeArtifactRuntimeImports(safeName, body);
   if (!overwrite) {
     try {
       await stat(target);
@@ -1341,7 +1341,19 @@ export async function writeProjectFile(
       }
     }
   }
-  await writeFile(target, body);
+  if (preserveArtifactSource) {
+    const mode = (await stat(target)).mode & 0o777;
+    const stagingDir = await mkdtemp(path.join(path.dirname(target), '.od-comment-write-'));
+    try {
+      const staged = path.join(stagingDir, 'artifact');
+      await writeFile(staged, body, { mode });
+      await rename(staged, target);
+    } finally {
+      await rm(stagingDir, { recursive: true, force: true });
+    }
+  } else {
+    await writeFile(target, body);
+  }
   await projectFileWriteTestHooks.afterCommit?.({ safeName, target, body });
   if (validatedManifest) {
     const manifestFileName = artifactManifestNameFor(safeName);
@@ -1933,6 +1945,37 @@ function normalizeManifestProjectRef(ref, ownerName) {
 export async function removeProjectDir(projectsRoot, projectId) {
   const dir = projectDir(projectsRoot, projectId);
   await rm(dir, { recursive: true, force: true });
+}
+
+export async function removeOrphanEmptyProjectGitWorktrees(projectsRoot, projectExists) {
+  const taskEntries = await readdir(projectsRoot, { withFileTypes: true }).catch(() => []);
+  for (const taskEntry of taskEntries) {
+    if (!taskEntry.isDirectory() || !isSafeId(taskEntry.name) || projectExists(taskEntry.name)) continue;
+
+    const taskRoot = path.join(projectsRoot, taskEntry.name);
+    const taskRootEntries = await readdir(taskRoot, { withFileTypes: true }).catch(() => []);
+    if (taskRootEntries.length === 0) {
+      await rm(taskRoot, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      }).catch(() => undefined);
+      continue;
+    }
+    if (taskRootEntries.length !== 1
+      || taskRootEntries[0].name !== PROJECT_GIT_WORKTREE_DIR_NAME) continue;
+
+    const worktreeRoot = path.join(taskRoot, PROJECT_GIT_WORKTREE_DIR_NAME);
+    const worktreeEntries = await readdir(worktreeRoot, { withFileTypes: true }).catch(() => null);
+    if (!worktreeEntries || worktreeEntries.length !== 0) continue;
+    await rm(taskRoot, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 100,
+    }).catch(() => undefined);
+  }
 }
 
 export async function stageProjectDirsForDelete(projectsRoot, projectIds, batchId) {

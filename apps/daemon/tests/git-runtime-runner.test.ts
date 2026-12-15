@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -11,8 +11,16 @@ import {
   ensureProjectGitRuntimeCheckout,
   fetchSelectedProjectGitBranch,
   prepareProjectGitWorktree,
+  removeOrphanProjectGitRuntimeRunners,
+  removeProjectGitRuntimeRunner,
+  removeProjectGitWorktree,
 } from '../src/git-workspace.js';
-import { gitContextRunnerPath, gitContextRunnersDir } from '../src/git-cache-paths.js';
+import {
+  gitContextRunnerPath,
+  gitContextRunnersDir,
+  repositoryObjectCachePath,
+} from '../src/git-cache-paths.js';
+import { removeOrphanEmptyProjectGitWorktrees } from '../src/projects.js';
 
 const execFileAsync = promisify(execFile);
 const temporaryRoots: string[] = [];
@@ -148,6 +156,102 @@ describe('ensureProjectGitRuntimeCheckout', () => {
     expect((await readFile(path.join(runnerA!, 'local.txt'), 'utf8')).replace(/\r\n/gu, '\n')).toBe('local\n');
     expect(await git(['rev-parse', 'HEAD'], runnerB!)).toBe(runnerBHead);
     expect(await git(['rev-parse', 'HEAD'], baseline)).toBe(baselineHead);
+  });
+
+  it('keeps runner deletion off the task-worktree delete path', { timeout: 120_000 }, async () => {
+    const dataDir = await makeDataRoot();
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir, 'feature/delete');
+    const projectId = 'runner-delete';
+    const metadata = branchMetadata('feature/delete', remoteDir);
+    const prepared = await prepareProjectGitWorktree({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+    const runner = await ensureProjectGitRuntimeCheckout({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+    const released: string[] = [];
+
+    const removed = await removeProjectGitWorktree({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+
+    expect(removed).toBe(true);
+    expect(released).toEqual([]);
+    await expect(stat(runner!)).resolves.toBeTruthy();
+    await expect(stat(prepared!.worktreeRoot)).rejects.toThrow();
+
+    await removeProjectGitRuntimeRunner({
+      metadata, projectId, projectsRoot, dataDir,
+      releaseRuntimeRoot: async runtimeRoot => {
+        released.push(runtimeRoot);
+      },
+    });
+
+    expect(released).toEqual([runner]);
+    await expect(stat(runner!)).rejects.toThrow();
+    const worktreeList = await git(
+      ['worktree', 'list', '--porcelain'],
+      repositoryObjectCachePath(dataDir, remoteDir),
+    );
+    expect(worktreeList).not.toContain(runner!);
+    expect(worktreeList).not.toContain(prepared!.worktreeRoot);
+  });
+
+  it('sweeps only orphan task runners on startup', { timeout: 120_000 }, async () => {
+    const dataDir = await makeDataRoot();
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { remoteDir } = await makeBareRemote(dataDir, 'feature/orphan-sweep');
+    const projectId = 'runner-orphan-live';
+    const orphanProjectId = 'runner-orphan-deleted';
+    const metadata = branchMetadata('feature/orphan-sweep', remoteDir);
+    const runner = await ensureProjectGitRuntimeCheckout({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+    const orphanRunner = await ensureProjectGitRuntimeCheckout({
+      metadata, projectId: orphanProjectId, projectsRoot, dataDir,
+    });
+
+    await removeOrphanProjectGitRuntimeRunners({
+      dataDir,
+      projectExists: candidateProjectId => candidateProjectId === projectId,
+    });
+
+    await expect(stat(runner!)).resolves.toBeTruthy();
+    await expect(stat(orphanRunner!)).rejects.toThrow();
+    const worktreeList = (await git(
+      ['worktree', 'list', '--porcelain'],
+      repositoryObjectCachePath(dataDir, remoteDir),
+    )).replace(/\\/gu, '/');
+    expect(worktreeList).toContain(runner!.replace(/\\/gu, '/'));
+    expect(worktreeList).not.toContain(orphanRunner!.replace(/\\/gu, '/'));
+  });
+
+  it('sweeps only empty orphan task worktree shells on startup', async () => {
+    const dataDir = await makeDataRoot();
+    const projectsRoot = path.join(dataDir, 'projects');
+    const emptyProjectRoot = path.join(projectsRoot, 'orphan-empty');
+    const shellProjectRoot = path.join(projectsRoot, 'orphan-shell');
+    const shellWorktreeRoot = path.join(shellProjectRoot, '.worktree');
+    const guardedProjectRoot = path.join(projectsRoot, 'orphan-guarded');
+    const guardedWorktreeRoot = path.join(guardedProjectRoot, '.worktree');
+    const liveProjectRoot = path.join(projectsRoot, 'live-task');
+    await mkdir(emptyProjectRoot, { recursive: true });
+    await mkdir(shellWorktreeRoot, { recursive: true });
+    await mkdir(guardedWorktreeRoot, { recursive: true });
+    await mkdir(liveProjectRoot, { recursive: true });
+    await writeFile(path.join(guardedWorktreeRoot, 'work.txt'), 'keep\n', 'utf8');
+
+    await removeOrphanEmptyProjectGitWorktrees(
+      projectsRoot,
+      (projectId: string) => projectId === 'live-task',
+    );
+
+    await expect(stat(emptyProjectRoot)).rejects.toThrow();
+    await expect(stat(shellProjectRoot)).rejects.toThrow();
+    await expect(stat(guardedProjectRoot)).resolves.toBeTruthy();
+    await expect(stat(path.join(guardedWorktreeRoot, 'work.txt'))).resolves.toBeTruthy();
+    await expect(stat(liveProjectRoot)).resolves.toBeTruthy();
   });
 
   it('keeps the runner on the task HEAD until fetched commits are integrated', { timeout: 120_000 }, async () => {

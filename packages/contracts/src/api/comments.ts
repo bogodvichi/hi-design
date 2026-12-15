@@ -31,6 +31,26 @@ export interface PreviewCommentInteractionStep {
   hoverDisplay?: typeof hoverDisplays[number];
   /** Verified receiving element for a native HTML drag. No transfer data is stored. */
   dropTarget?: { selector: string; key: string };
+  /** Identity of a hidden layer observed moving from its original container. */
+  portalOrigin?: { selector: string; key: string };
+  /** Layer identity independent of its mutable body. */
+  surfaceKey?: string;
+  /** The visible layer was identified, but its opener was not. */
+  missingEntry?: true;
+  /** Collection and item containing the observed opener. */
+  triggerRow?: { scopeKey: string; itemKey: string; selector?: string; schemaKey?: string; tabId?: string; pager?: { selector: string; page: number } };
+  /** Version of the trusted adapter that observed this row opening this surface. */
+  confirmationAdapter?: string;
+  /** A trusted Tab transition replaced a collection rendered outside its panel. */
+  sharedCollectionTab?: true;
+  /** Stable identity of a preview-managed row confirmation, scoped to this document. */
+  managedConfirmation?: {
+    adapter: 'native-confirmation-v1';
+    viewKey: string;
+    tableKey: string;
+    actionKey: string;
+    dialogKey: string;
+  };
   /** Identifies the active content of a reused dialog, popover or view. */
   contentKey?: string;
   /** The same popover with its recorded inline child layers visible. */
@@ -51,7 +71,7 @@ export function normalizePreviewCommentInteractionSteps(input: unknown): Preview
   for (const item of input) {
     if (!item || typeof item !== 'object') return undefined;
     const { kind, selector, trigger, triggerLabel, triggerAction, triggerKey, triggerPoint, triggerPointer, observedSurface, hoverDisplay, dropTarget,
-      contentKey, nestedContentKey, routeHash, routePageKey, dismiss, pager } = item as Partial<PreviewCommentInteractionStep>;
+      portalOrigin, surfaceKey, missingEntry, triggerRow, confirmationAdapter, sharedCollectionTab, managedConfirmation, contentKey, nestedContentKey, routeHash, routePageKey, dismiss, pager } = item as Partial<PreviewCommentInteractionStep>;
     if (kind !== 'tab' && kind !== 'dialog' && kind !== 'details' && kind !== 'popover' && kind !== 'view') return undefined;
     if (typeof selector !== 'string' || !selector.trim() || selector.length > 1024) return undefined;
     if (trigger !== undefined && (typeof trigger !== 'string' || !trigger.trim() || trigger.length > 1024)) return undefined;
@@ -60,6 +80,7 @@ export function normalizePreviewCommentInteractionSteps(input: unknown): Preview
     if (triggerAction !== undefined && (!triggerLabel || (kind !== 'tab' && kind !== 'dialog' && kind !== 'popover')
       || (kind === 'tab' && triggerAction !== 'click')
       || !['click', 'focus', 'pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'contextmenu', 'keydown', 'pointerdown', 'drop'].includes(triggerAction))) return undefined;
+    if (sharedCollectionTab !== undefined && (sharedCollectionTab !== true || kind !== 'tab' || triggerAction !== 'click')) return undefined;
     const passive = triggerAction && triggerAction !== 'click' && triggerAction !== 'focus';
     if (passive && !contentKey) return undefined;
     if (observedSurface !== undefined && (observedSurface !== true || kind !== 'popover' || triggerAction !== 'click' || !contentKey)) return undefined;
@@ -75,8 +96,30 @@ export function normalizePreviewCommentInteractionSteps(input: unknown): Preview
     if (triggerPoint !== undefined && (!pointer || !triggerPoint
       || ![triggerPoint.x, triggerPoint.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1))) return undefined;
     if (triggerPointer !== undefined && (!pointer || !['mouse', 'touch', 'pen'].includes(triggerPointer))) return undefined;
+    if (portalOrigin !== undefined && ((kind !== 'dialog' && kind !== 'popover') || !triggerAction
+      || typeof portalOrigin?.selector !== 'string' || !portalOrigin.selector.trim() || portalOrigin.selector.length > 1024
+      || typeof portalOrigin.key !== 'string' || !/^[0-9a-z]{1,7}$/.test(portalOrigin.key))) return undefined;
+    const isLayer = kind === 'dialog' || kind === 'popover';
+    if (surfaceKey !== undefined && (!isLayer || typeof surfaceKey !== 'string' || !/^[0-9a-z]{1,7}$/.test(surfaceKey))) return undefined;
+    if (missingEntry !== undefined && (missingEntry !== true || !isLayer || !surfaceKey || trigger || triggerAction)) return undefined;
+    if (triggerRow !== undefined && (kind !== 'dialog' || triggerAction !== 'click' || !triggerRow
+      || ![triggerRow.scopeKey, triggerRow.itemKey, ...(triggerRow.schemaKey === undefined ? [] : [triggerRow.schemaKey])]
+        .every(value => typeof value === 'string' && /^[a-f0-9]{16}$/.test(value))
+      || (triggerRow.tabId !== undefined && (!triggerRow.schemaKey || typeof triggerRow.tabId !== 'string'
+        || !/^[a-zA-Z0-9_-]{1,120}$/.test(triggerRow.tabId)))
+      || (triggerRow.selector !== undefined && (typeof triggerRow.selector !== 'string' || !triggerRow.selector.trim() || triggerRow.selector.length > 1024))
+      || (triggerRow.pager !== undefined && (!triggerRow.selector || typeof triggerRow.pager?.selector !== 'string'
+        || !triggerRow.pager.selector.trim() || triggerRow.pager.selector.length > 1024
+        || !Number.isSafeInteger(triggerRow.pager.page) || triggerRow.pager.page < 1)))) return undefined;
     if (contentKey !== undefined && ((kind !== 'dialog' && kind !== 'view' && kind !== 'popover' && kind !== 'details')
       || typeof contentKey !== 'string' || !/^[0-9a-z]{1,7}$/.test(contentKey))) return undefined;
+    if (confirmationAdapter !== undefined && (!triggerRow?.schemaKey || !surfaceKey
+      || typeof confirmationAdapter !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(confirmationAdapter))) return undefined;
+    if (managedConfirmation !== undefined && (!managedConfirmation || kind !== 'dialog' || triggerAction !== 'click'
+      || !triggerRow?.schemaKey || triggerRow.tabId || confirmationAdapter || !surfaceKey
+      || managedConfirmation.adapter !== 'native-confirmation-v1'
+      || ![managedConfirmation.viewKey, managedConfirmation.tableKey, managedConfirmation.actionKey, managedConfirmation.dialogKey]
+        .every(value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(value)))) return undefined;
     const expansion = kind === 'details' && triggerLabel && /^hui-row-expand(?::[0-9a-z]{1,7})?$/.test(triggerLabel) && trigger && contentKey;
     if ((kind === 'details' && (triggerLabel || contentKey) && !expansion) || (pager !== undefined && (!expansion
       || typeof pager?.selector !== 'string' || !pager.selector.trim() || pager.selector.length > 1024
@@ -98,6 +141,17 @@ export function normalizePreviewCommentInteractionSteps(input: unknown): Preview
       ...(triggerPoint ? { triggerPoint: { x: triggerPoint.x, y: triggerPoint.y } } : {}),
       ...(triggerPointer ? { triggerPointer } : {}), ...(observedSurface ? { observedSurface } : {}), ...(contentKey ? { contentKey } : {}),
       ...(hoverDisplay ? { hoverDisplay } : {}), ...(dropTarget ? { dropTarget: { selector: dropTarget.selector, key: dropTarget.key } } : {}),
+      ...(portalOrigin ? { portalOrigin: { selector: portalOrigin.selector, key: portalOrigin.key } } : {}),
+      ...(surfaceKey ? { surfaceKey } : {}), ...(missingEntry ? { missingEntry } : {}),
+      ...(confirmationAdapter ? { confirmationAdapter } : {}),
+      ...(sharedCollectionTab ? { sharedCollectionTab } : {}),
+      ...(managedConfirmation ? { managedConfirmation: { adapter: managedConfirmation.adapter, viewKey: managedConfirmation.viewKey,
+        tableKey: managedConfirmation.tableKey, actionKey: managedConfirmation.actionKey, dialogKey: managedConfirmation.dialogKey } } : {}),
+      ...(triggerRow ? { triggerRow: { scopeKey: triggerRow.scopeKey, itemKey: triggerRow.itemKey,
+        ...(triggerRow.selector ? { selector: triggerRow.selector } : {}),
+        ...(triggerRow.schemaKey ? { schemaKey: triggerRow.schemaKey } : {}),
+        ...(triggerRow.tabId ? { tabId: triggerRow.tabId } : {}),
+        ...(triggerRow.pager ? { pager: { selector: triggerRow.pager.selector, page: triggerRow.pager.page } } : {}) } } : {}),
       ...(nestedContentKey ? { nestedContentKey } : {}),
       ...(dismiss ? { dismiss: { selector: dismiss.selector, label: dismiss.label, contentKey: dismiss.contentKey } } : {}),
       ...(routePageKey ? { routePageKey } : {}),
@@ -111,6 +165,12 @@ export function normalizePreviewCommentInteractionSteps(input: unknown): Preview
 }
 
 export const PREVIEW_COMMENT_PAGE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+// Validate records already written by clients that stored interaction steps.
+function isOuterRoute(step: PreviewCommentInteractionStep | undefined): step is PreviewCommentInteractionStep {
+  return Boolean(step?.kind === 'view' && !step.contentKey && step.routeHash?.startsWith('#/')
+    && ((step.trigger && step.triggerLabel) || (step.routePageKey && !step.trigger)));
+}
 
 export function normalizePreviewCommentPageId(value: unknown): string | undefined {
   return typeof value === 'string' && PREVIEW_COMMENT_PAGE_ID_PATTERN.test(value) ? value : undefined;
@@ -152,17 +212,29 @@ export function normalizePreviewCommentContentPoint(input: unknown): PreviewComm
   };
 }
 
+export type PreviewCommentViewContext = { verified: false } | {
+  verified: true;
+  groupKey: string;
+  viewKey: string;
+  source: 'panel' | 'dataBinding' | 'observedTransition';
+  /** Committed business row identities, for previews without a data-binding marker. */
+  bindingKey?: string;
+};
+
 export interface PreviewCommentCollectionAnchor {
   selector: string;
   scopeKey: string;
   itemKey: string;
   itemPath: string;
+  schemaKey?: string;
   columnKey?: string;
+  viewContext?: PreviewCommentViewContext;
   ambiguous?: true;
   pager?: { selector: string; page: number };
   scroll?: { selector: string; top: number; left: number };
   appliedFilters?: {
     action: { selector: string; key: string };
+    observed?: { version: 1; scopeKey: string; itemKey: string; columnKey?: string; page?: number; fingerprint: string };
     choices: {
       selector: string;
       key: string;
@@ -176,10 +248,19 @@ export interface PreviewCommentCollectionAnchor {
 
 export function normalizePreviewCommentCollectionAnchor(input: unknown): PreviewCommentCollectionAnchor | undefined {
   if (!input || typeof input !== 'object') return undefined;
-  const { selector, scopeKey, itemKey, itemPath, columnKey, ambiguous, pager, scroll, appliedFilters } = input as PreviewCommentCollectionAnchor;
+  const { selector, scopeKey, itemKey, itemPath, schemaKey, columnKey, viewContext, ambiguous, pager, scroll, appliedFilters } = input as PreviewCommentCollectionAnchor;
   const validSelector = (value: unknown): value is string =>
     typeof value === 'string' && Boolean(value.trim()) && value.length <= 1024;
   const validKey = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{16}$/.test(value);
+  const validViewKey = (value: unknown): value is string =>
+    typeof value === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(value);
+  const normalizedView: PreviewCommentViewContext | undefined = viewContext === undefined ? undefined
+    : viewContext?.verified === true && validViewKey(viewContext.groupKey) && validViewKey(viewContext.viewKey)
+      && (viewContext.source === 'panel' || viewContext.source === 'dataBinding'
+        || (viewContext.source === 'observedTransition' && validKey(viewContext.bindingKey)))
+      ? { verified: true, groupKey: viewContext.groupKey, viewKey: viewContext.viewKey, source: viewContext.source,
+          ...(viewContext.source === 'observedTransition' ? { bindingKey: viewContext.bindingKey } : {}) }
+      : { verified: false };
   const validOffset = (value: unknown): value is number =>
     typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1_000_000;
   if (!validSelector(selector) || !validKey(scopeKey) || !validKey(itemKey)
@@ -187,6 +268,9 @@ export function normalizePreviewCommentCollectionAnchor(input: unknown): Preview
     || !/^(?: > [a-z][a-z0-9-]*:nth-of-type\([1-9]\d*\))*$/.test(itemPath)) return undefined;
   const action = appliedFilters?.action;
   const choices = appliedFilters?.choices;
+  const observed = appliedFilters?.observed;
+  const validObservation = observed?.version === 1 && observed.scopeKey === scopeKey && observed.itemKey === itemKey
+    && observed.columnKey === columnKey && observed.page === pager?.page && validKey(observed.fingerprint);
   const validAppliedFilters = action && validSelector(action.selector) && validKey(action.key)
     && Array.isArray(choices) && choices.length >= 1 && choices.length <= 4
     && choices.every((choice) => choice && validSelector(choice.selector) && validKey(choice.key)
@@ -195,7 +279,9 @@ export function normalizePreviewCommentCollectionAnchor(input: unknown): Preview
       && (choice.triggerAction === 'click' || choice.triggerAction === 'focus'));
   return {
     selector, scopeKey, itemKey, itemPath,
+    ...(validKey(schemaKey) ? { schemaKey } : {}),
     ...(validKey(columnKey) ? { columnKey } : {}),
+    ...(normalizedView ? { viewContext: normalizedView } : {}),
     ...(ambiguous === true ? { ambiguous: true } : {}),
     ...(pager && validSelector(pager.selector) && Number.isSafeInteger(pager.page) && pager.page > 0
       ? { pager: { selector: pager.selector, page: pager.page } } : {}),
@@ -203,6 +289,11 @@ export function normalizePreviewCommentCollectionAnchor(input: unknown): Preview
       ? { scroll: { selector: scroll.selector, top: scroll.top, left: scroll.left } } : {}),
     ...(validAppliedFilters ? { appliedFilters: {
       action: { selector: action.selector, key: action.key },
+      ...(validObservation ? { observed: {
+        version: 1, scopeKey, itemKey, fingerprint: observed.fingerprint,
+        ...(validKey(columnKey) ? { columnKey } : {}),
+        ...(pager ? { page: pager.page } : {}),
+      } } : {}),
       choices: choices.map(({ selector, key, valueKey, optionKey, popupKey, triggerAction }) =>
         ({ selector, key, valueKey, optionKey, popupKey, triggerAction })),
     } } : {}),
@@ -212,17 +303,322 @@ export function normalizePreviewCommentCollectionAnchor(input: unknown): Preview
 export interface PreviewCommentNoticePresentation {
   markup: string;
   top?: number;
+  feedbackKind?: 'success' | 'error' | 'warning' | 'info';
+  placement?: { containerKey?: string; stackIndex: number; x: number; y: number };
+  geometry?: { width: number; height: number };
   /** Relative target for old anchors placed on the message inside the notice. */
   anchorPath?: string;
 }
 
 export function normalizePreviewCommentNoticePresentation(input: unknown): PreviewCommentNoticePresentation | undefined {
   if (!input || typeof input !== 'object') return undefined;
-  const { markup, top, anchorPath } = input as Partial<PreviewCommentNoticePresentation>;
+  const { markup, top, anchorPath, feedbackKind, placement, geometry } = input as Partial<PreviewCommentNoticePresentation>;
   if (typeof markup !== 'string' || !markup.trim() || markup.length > 12000) return undefined;
   if (top !== undefined && (!Number.isFinite(top) || Math.abs(top) > 10000)) return undefined;
   if (anchorPath !== undefined && (typeof anchorPath !== 'string' || anchorPath.length > 1024 || !anchorPath.startsWith(':scope > '))) return undefined;
-  return { markup, ...(top === undefined ? {} : { top }), ...(anchorPath ? { anchorPath } : {}) };
+  return { markup, ...(top === undefined ? {} : { top }), ...(anchorPath ? { anchorPath } : {}),
+    ...(feedbackKind && ['success', 'error', 'warning', 'info'].includes(feedbackKind) ? { feedbackKind } : {}),
+    ...(placement && [placement.x, placement.y].every(value => Number.isFinite(value) && Math.abs(value) <= 10000)
+      && Number.isInteger(placement.stackIndex) && placement.stackIndex >= 0 && placement.stackIndex <= 100
+      ? { placement: { x: placement.x, y: placement.y, stackIndex: placement.stackIndex,
+        ...(validMarkerKey(placement.containerKey) ? { containerKey: placement.containerKey } : {}) } } : {}),
+    ...(geometry && [geometry.width, geometry.height].every(value => Number.isFinite(value) && value > 0 && value <= 10000)
+      ? { geometry: { width: geometry.width, height: geometry.height } } : {}),
+  };
+}
+
+const commentAnchorKinds = ['element', 'control', 'row', 'field', 'text'] as const;
+const commentIdentityAttributes = [
+  'id', 'data-od-id', 'data-screen-label', 'data-testid', 'data-key', 'data-id',
+  'data-section', 'data-category', 'name', 'aria-label', 'role', 'type',
+] as const;
+
+export interface PreviewCommentIdentity {
+  tag: string;
+  attributes: Partial<Record<(typeof commentIdentityAttributes)[number], string>>;
+  quote?: string;
+  scopeRoot?: true;
+  classes?: string[];
+  unverified?: true;
+  owner?: { tag: string; attribute: (typeof commentIdentityAttributes)[number]; value: string };
+}
+
+export function normalizePreviewCommentIdentity(input: unknown): Pick<PreviewCommentPosition, 'schemaVersion' | 'anchorKind' | 'identity'> {
+  if (!input || typeof input !== 'object') return {};
+  const { schemaVersion, anchorKind, identity } = input as PreviewCommentPosition;
+  // Preserve versioned records even if their identity cannot be decoded here.
+  const version = schemaVersion === undefined ? {} : { schemaVersion: Number.isSafeInteger(schemaVersion) ? schemaVersion : 0 };
+  if (!anchorKind || !commentAnchorKinds.includes(anchorKind) || !identity
+    || typeof identity.tag !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(identity.tag)
+    || !identity.attributes || typeof identity.attributes !== 'object') return version;
+  const attributes: PreviewCommentIdentity['attributes'] = {};
+  for (const name of commentIdentityAttributes) {
+    const value = identity.attributes[name];
+    if (typeof value === 'string' && value.length > 0 && value.length <= 240) attributes[name] = value;
+  }
+  const quote = identity.quote;
+  if (anchorKind === 'text' && (typeof quote !== 'string' || !quote.trim() || quote.length > 512)) return version;
+  const owner = identity.owner;
+  const classes = identity.classes;
+  return { ...version, anchorKind, identity: { tag: identity.tag, attributes,
+    ...(anchorKind === 'text' && typeof quote === 'string' ? { quote } : {}),
+    ...(identity.scopeRoot === true ? { scopeRoot: true } : {}),
+    ...(identity.unverified === true ? { unverified: true } : {}),
+    ...(Array.isArray(classes) && classes.length >= 1 && classes.length <= 8
+      && classes.every(value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value)) ? { classes: [...classes] } : {}),
+    ...(owner && typeof owner.tag === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(owner.tag)
+      && commentIdentityAttributes.includes(owner.attribute)
+      && typeof owner.value === 'string' && owner.value.length > 0 && owner.value.length <= 240
+      ? { owner: { tag: owner.tag, attribute: owner.attribute, value: owner.value } } : {}),
+  } };
+}
+
+export const PREVIEW_COMMENT_MARKER_KEY = /^[a-zA-Z0-9_:.~-]{1,180}$/;
+export type PreviewCommentLocationKind = 'exact' | 'historical' | 'reference' | 'text';
+export type PreviewCommentLocationReason = 'targetRemoved' | 'markerConflict' | 'missingEntry' | 'blockedByOverlay' | 'notVisible';
+
+const anchorSemanticKeys = ['tabGroupKey', 'tabKey', 'tableKey', 'rowKey', 'colKey', 'fieldKey'] as const;
+export type PreviewCommentSemantics = Partial<Record<(typeof anchorSemanticKeys)[number], string>>;
+
+export interface PreviewCommentPresentation {
+  entry: string;
+  pageKey?: string;
+  tabKey?: string;
+  expectedOverlay?: string;
+  /** Ordered, target-specific display or query state values. */
+  dependencies?: Array<{ key: string; value: string | number | boolean }>;
+}
+
+export interface PreviewCommentFingerprint {
+  selector: string;
+  tag: string;
+  key?: { attribute: 'id' | 'data-od-page-id' | 'data-comment-key' | 'data-testid' | 'data-key' | 'data-row-key' | 'data-device-id' | 'name' | 'aria-label'; value: string };
+  text?: string;
+}
+
+export interface PreviewCommentReference {
+  /** The authored active page and URL fragment at creation. */
+  view: { pageId?: string; hash: string; tabs?: string[] };
+  fingerprint?: PreviewCommentFingerprint;
+  ancestorChain: Array<{ identity: PreviewCommentFingerprint; anchorOffset: { x: number; y: number } }>;
+  viewportOffset: { x: number; y: number };
+}
+
+type PreviewCommentDisplayView = PreviewCommentReference['view'] & { route?: string; landmark?: string };
+
+export interface PreviewCommentDisplayStep {
+  kind: 'view' | 'menu' | 'dialog' | 'popover';
+  action: 'click' | 'pointerdown' | 'hover' | 'focus' | 'ArrowDown' | 'ArrowRight' | 'Enter' | ' ';
+  trigger: PreviewCommentFingerprint;
+  owner?: PreviewCommentFingerprint;
+  ownerRegion?: 'main' | 'left' | 'right';
+  container?: PreviewCommentFingerprint;
+  view?: PreviewCommentDisplayView;
+}
+
+/** Platform-captured evidence. The revision identifies the HTML seen at the click. */
+export interface PreviewCommentArtifactAnchor {
+  sourceRevision: string;
+  target: PreviewCommentFingerprint;
+  imageRevision?: string;
+  scope?: PreviewCommentFingerprint;
+  sourceMarked?: true;
+  display?: {
+    steps: PreviewCommentDisplayStep[];
+    view: PreviewCommentDisplayView;
+    optionValue?: string;
+  };
+  row?: {
+    cells: string[];
+    column: number;
+    tableKey?: string;
+    key?: { property: string; value: string };
+    columnKey?: string;
+    page?: number;
+  };
+  view: PreviewCommentReference['view'];
+}
+
+export const PREVIEW_COMMENT_EVIDENCE_ATTRIBUTE = 'data-od-comment-evidence';
+const commentEvidenceStart = `\n<script type="application/json" ${PREVIEW_COMMENT_EVIDENCE_ATTRIBUTE}>`;
+const commentEvidenceEnd = '</script>\n';
+
+/** Reads evidence written into the artifact by older preview clients. */
+export function splitPreviewCommentEvidence(html: string): {
+  source: string;
+  anchors: Record<string, PreviewCommentArtifactAnchor>;
+} {
+  const start = html.lastIndexOf(commentEvidenceStart);
+  if (start >= 0 && html.endsWith(commentEvidenceEnd)) {
+    try {
+      const data = JSON.parse(html.slice(start + commentEvidenceStart.length, -commentEvidenceEnd.length));
+      if (data.version === 1 && data.anchors && typeof data.anchors === 'object' && !Array.isArray(data.anchors)) {
+        const anchors = Object.fromEntries(Object.entries(data.anchors).flatMap(([id, value]) => {
+          const evidence = normalizePreviewCommentArtifactAnchor(value);
+          return /^auto_[0-9a-f]{16}$/.test(id) && evidence ? [[id, evidence]] : [];
+        }));
+        return { source: html.slice(0, start), anchors };
+      }
+    } catch {
+      // An invalid block is part of the original source.
+    }
+  }
+  return { source: html, anchors: {} };
+}
+
+export function previewCommentSourceRevision(source: string): string {
+  // Older clients wrote automatic markers into the source without changing its revision.
+  source = source.replace(/ data-comment-anchor="auto_[0-9a-f]{16}"/g, '');
+  let hash = 2166136261;
+  for (let index = 0; index < source.length; index += 1) {
+    hash = Math.imul(hash ^ source.charCodeAt(index), 16777619);
+  }
+  return `${source.length}:${(hash >>> 0).toString(16)}`;
+}
+
+function validMarkerKey(value: unknown): value is string {
+  return typeof value === 'string' && PREVIEW_COMMENT_MARKER_KEY.test(value);
+}
+
+function normalizeCommentFingerprint(input: unknown): PreviewCommentFingerprint | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const { selector, tag, key, text } = input as PreviewCommentFingerprint;
+  if (typeof selector !== 'string' || !selector || selector.length > 1024
+    || typeof tag !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(tag)) return undefined;
+  const stableKey = key && ['id', 'data-od-page-id', 'data-comment-key', 'data-testid', 'data-key', 'data-row-key', 'data-device-id', 'name', 'aria-label'].includes(key.attribute)
+    && typeof key.value === 'string' && key.value.length > 0 && key.value.length <= 180 ? key : undefined;
+  const excerpt = typeof text === 'string' && text.trim() && text.length <= 160 ? text : undefined;
+  return stableKey || excerpt ? { selector, tag, ...(stableKey ? { key: { ...stableKey } } : {}), ...(excerpt ? { text: excerpt } : {}) } : undefined;
+}
+
+function normalizeCommentDisplayView(view: unknown): PreviewCommentDisplayView | undefined {
+  if (!view || typeof view !== 'object') return undefined;
+  const { hash, tabs, pageId, route, landmark } = view as PreviewCommentDisplayView;
+  if (typeof hash !== 'string' || hash.length > 1024
+    || (pageId !== undefined && !validMarkerKey(pageId))
+    || (tabs !== undefined && (!Array.isArray(tabs) || tabs.length > 24 || !tabs.every(validMarkerKey)))
+    || (route !== undefined && (typeof route !== 'string' || route.length > 1024 || !/^\/(?![\/\\])/.test(route)))
+    || (landmark !== undefined && (typeof landmark !== 'string' || landmark.length > 160))) return undefined;
+  return { hash, ...(pageId ? { pageId } : {}), ...(tabs ? { tabs: [...tabs] } : {}),
+    ...(route ? { route } : {}), ...(landmark ? { landmark } : {}) };
+}
+
+function normalizeCommentDisplay(input: unknown): PreviewCommentArtifactAnchor['display'] {
+  if (!input || typeof input !== 'object') return undefined;
+  const { steps, view, optionValue } = input as NonNullable<PreviewCommentArtifactAnchor['display']>;
+  const destination = normalizeCommentDisplayView(view);
+  if (!destination || !Array.isArray(steps) || steps.length === 0 || steps.length > 16) return undefined;
+  const normalized: PreviewCommentDisplayStep[] = [];
+  for (const step of steps) {
+    if (!step || !['view', 'menu', 'dialog', 'popover'].includes(step.kind)
+      || !['click', 'pointerdown', 'hover', 'focus', 'ArrowDown', 'ArrowRight', 'Enter', ' '].includes(step.action)) return undefined;
+    const trigger = normalizeCommentFingerprint(step.trigger);
+    const owner = normalizeCommentFingerprint(step.owner);
+    const container = normalizeCommentFingerprint(step.container);
+    const nextView = normalizeCommentDisplayView(step.view);
+    if (!trigger || (step.owner && !owner) || (step.kind === 'view' ? !nextView : !container)) return undefined;
+    normalized.push({ kind: step.kind, action: step.action, trigger,
+      ...(owner ? { owner } : {}),
+      ...(owner && (step.ownerRegion === 'main' || step.ownerRegion === 'left' || step.ownerRegion === 'right')
+        ? { ownerRegion: step.ownerRegion } : {}),
+      ...(container ? { container } : {}), ...(nextView ? { view: nextView } : {}) });
+  }
+  return { steps: normalized, view: destination,
+    ...(typeof optionValue === 'string' && optionValue.length <= 160 ? { optionValue } : {}) };
+}
+
+function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentArtifactAnchor | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const { sourceRevision, target, imageRevision, scope, sourceMarked, display, row, view } = input as PreviewCommentArtifactAnchor;
+  const identity = normalizeCommentFingerprint(target);
+  const owner = normalizeCommentFingerprint(scope);
+  const displayChain = normalizeCommentDisplay(display);
+  if (!identity || (scope !== undefined && !owner)
+    || typeof sourceRevision !== 'string' || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(sourceRevision)
+    || !view || typeof view.hash !== 'string' || view.hash.length > 1024
+    || (view.pageId !== undefined && !validMarkerKey(view.pageId))
+    || (view.tabs !== undefined && (!Array.isArray(view.tabs) || view.tabs.length > 24 || !view.tabs.every(validMarkerKey)))) {
+    return undefined;
+  }
+  if (row !== undefined && (!row || !Array.isArray(row.cells) || row.cells.length > 64
+    || !row.cells.every(cell => typeof cell === 'string' && cell.length <= 160)
+    || !Number.isInteger(row.column) || row.column < 0 || row.column >= row.cells.length)) return undefined;
+  return {
+    sourceRevision, target: identity,
+    ...(identity.tag === 'img' && typeof imageRevision === 'string' && /^\d{1,12}:[0-9a-f]{1,8}$/.test(imageRevision)
+      ? { imageRevision } : {}),
+    ...(owner ? { scope: owner } : {}),
+    ...(displayChain ? { display: displayChain } : {}),
+    ...(sourceMarked === true ? { sourceMarked: true } : {}),
+    ...(row ? { row: {
+      cells: [...row.cells], column: row.column,
+      ...(validMarkerKey(row.tableKey) ? { tableKey: row.tableKey } : {}),
+      ...(row.key && validMarkerKey(row.key.property) && typeof row.key.value === 'string'
+        && row.key.value.length > 0 && row.key.value.length <= 160
+        ? { key: { property: row.key.property, value: row.key.value } } : {}),
+      ...(validMarkerKey(row.columnKey) ? { columnKey: row.columnKey } : {}),
+      ...(Number.isSafeInteger(row.page) && row.page! > 0 ? { page: row.page } : {}),
+    } } : {}),
+    view: { hash: view.hash, ...(view.pageId ? { pageId: view.pageId } : {}), ...(view.tabs ? { tabs: [...view.tabs] } : {}) },
+  };
+}
+
+function referenceOffset(value: unknown): { x: number; y: number } | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { x, y } = value as { x: number; y: number };
+  return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : undefined;
+}
+
+export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewCommentPosition,
+  'anchorId' | 'artifactAnchor' | 'containerId' | 'containerPath' | 'semantics' | 'presentation' | 'reference' | 'homePoint'> {
+  if (!input || typeof input !== 'object') return {};
+  const { anchorId, artifactAnchor, containerId, containerPath, semantics, presentation, reference, homePoint } = input as PreviewCommentPosition;
+  const automatic = typeof anchorId === 'string' && /^auto_[0-9a-f]{16}$/.test(anchorId)
+    ? normalizePreviewCommentArtifactAnchor(artifactAnchor) : undefined;
+  const semanticKeys: PreviewCommentSemantics = {};
+  for (const key of anchorSemanticKeys) {
+    const value = semantics?.[key];
+    if (validMarkerKey(value)) semanticKeys[key] = value;
+  }
+  const dependencies = Array.isArray(presentation?.dependencies) && presentation.dependencies.length <= 24
+    && presentation.dependencies.every(step => step && validMarkerKey(step.key)
+      && (typeof step.value === 'string' && step.value.length <= 240 || typeof step.value === 'boolean' || Number.isFinite(step.value)))
+    && new Set(presentation.dependencies.map(step => step.key)).size === presentation.dependencies.length
+    ? presentation.dependencies.map(({ key, value }) => ({ key, value })) : undefined;
+  const viewportOffset = referenceOffset(reference?.viewportOffset);
+  const view = reference?.view;
+  const fingerprint = normalizeCommentFingerprint(reference?.fingerprint);
+  const homeView = normalizeCommentDisplayView(homePoint?.view);
+  return {
+    ...(homePoint && [homePoint.x, homePoint.y].every(value => Number.isFinite(value) && value >= 0 && value <= 10_000_000)
+      ? { homePoint: { x: homePoint.x, y: homePoint.y, ...(homeView ? { view: homeView } : {}) } } : {}),
+    ...(validMarkerKey(anchorId) ? { anchorId } : {}),
+    ...(automatic ? { artifactAnchor: automatic } : {}),
+    ...(validMarkerKey(containerId) ? { containerId } : {}),
+    ...(Array.isArray(containerPath) && containerPath.length > 1 && containerPath.length <= 24
+      && containerPath.at(-1) === containerId && new Set(containerPath).size === containerPath.length
+      && containerPath.every(key => typeof key === 'string' && PREVIEW_COMMENT_MARKER_KEY.test(key))
+      ? { containerPath: [...containerPath] } : {}),
+    ...(Object.keys(semanticKeys).length ? { semantics: semanticKeys } : {}),
+    ...(presentation && validMarkerKey(presentation.entry) ? { presentation: {
+      entry: presentation.entry,
+      ...(validMarkerKey(presentation.pageKey) ? { pageKey: presentation.pageKey } : {}),
+      ...(validMarkerKey(presentation.tabKey) ? { tabKey: presentation.tabKey } : {}),
+      ...(validMarkerKey(presentation.expectedOverlay) ? { expectedOverlay: presentation.expectedOverlay } : {}),
+      ...(dependencies ? { dependencies } : {}),
+    } } : {}),
+    ...(view && typeof view.hash === 'string' && view.hash.length <= 1024 && viewportOffset ? { reference: {
+      view: { hash: view.hash, ...(validMarkerKey(view.pageId) ? { pageId: view.pageId } : {}),
+        ...(Array.isArray(view.tabs) && view.tabs.length <= 24 && view.tabs.every(validMarkerKey) ? { tabs: [...view.tabs] } : {}) },
+      ...(fingerprint ? { fingerprint } : {}),
+      viewportOffset,
+      ancestorChain: Array.isArray(reference?.ancestorChain) ? reference.ancestorChain.slice(0, 24).flatMap(item => {
+        const identity = normalizeCommentFingerprint(item?.identity);
+        const anchorOffset = referenceOffset(item?.anchorOffset);
+        return identity && anchorOffset ? [{ identity, anchorOffset }] : [];
+      }) : [],
+    } } : {}),
+  };
 }
 
 export interface PreviewCommentPosition {
@@ -230,6 +626,21 @@ export interface PreviewCommentPosition {
   y: number;
   width: number;
   height: number;
+  /** Stable target in the artifact. Many comments can refer to one target. */
+  anchorId?: string;
+  artifactAnchor?: PreviewCommentArtifactAnchor;
+  /** Original unscaled document coordinate, used on the artifact's entry view. */
+  homePoint?: { x: number; y: number; view?: PreviewCommentDisplayView };
+  /** Identity of the presentation instance, including its owning record when applicable. */
+  containerId?: string;
+  /** Containing presentation instances from outermost to innermost. */
+  containerPath?: string[];
+  semantics?: PreviewCommentSemantics;
+  presentation?: PreviewCommentPresentation;
+  reference?: PreviewCommentReference;
+  schemaVersion?: number;
+  anchorKind?: (typeof commentAnchorKinds)[number];
+  identity?: PreviewCommentIdentity;
   /**
    * Pointer offset from the target DOM element's top-left corner when the
    * comment was created. Stored alongside the DOM bounds in the existing
@@ -280,17 +691,7 @@ export interface PreviewAnnotationStyle {
 export type PreviewCommentSelectionKind = 'element' | 'pod';
 export type PreviewVisualMarkKind = 'click' | 'stroke' | 'click+stroke';
 
-/**
- * Team-collaboration comment anchor state.
- * Resolved each render from the live DOM — this is an anchor state, not a
- * processing state. Ladder (strong → weak): exact selector/xpath hit →
- * `anchored`; content changed but re-found via htmlHint → `reanchored`
- * (shows a "based on older v{anchoredVersion}" badge); fuzzy match on
- * selector + htmlHint + position → `stale` (dashed warning); nothing found →
- * `lost` (ghost pin at `lastGoodPosition` + explicit "anchor lost" badge).
- * The explicit `stale`/`lost` marking is load-bearing: with no injected id,
- * drift must be surfaced, never silently mis-pointed.
- */
+/** Previously recorded anchor state, retained when reading or syncing stored comments. */
 export type PreviewCommentAnchorState =
   | 'anchored'
   | 'reanchored'
@@ -376,12 +777,10 @@ export interface PreviewComment {
    */
   sortKey?: number;
   /**
-   * Team-collaboration anchor fields (all optional; single-user comments omit
-   * them). See {@link PreviewCommentAnchorState}. Resolved/updated at render or
-   * sync time by the drift ladder; persisted as the last-known values.
+   * Historic anchor state from earlier records and sync payloads.
    */
   anchorState?: PreviewCommentAnchorState;
-  /** Content version the comment was anchored to; drives the "based on older vN" badge. */
+  /** Content version when the comment was authored. */
   anchoredVersion?: number;
   /** Comment author's workspaceMemberId (for cross-member attribution/display). */
   authorMemberId?: string;
@@ -404,171 +803,8 @@ export interface PreviewComment {
    * are added later.
    */
   rootCommentId?: string;
-  /**
-   * Bbox written back on each successful anchor. The `lost` ghost pin renders
-   * here (last known-good position), NOT the creation-time `position`, which
-   * may point somewhere unrelated after the author restructures the HTML.
-   */
+  /** Historical anchor position from earlier records, retained for sync and import. */
   lastGoodPosition?: PreviewCommentPosition;
-}
-
-function sameReplayStep(previous: PreviewCommentInteractionStep, next: PreviewCommentInteractionStep | undefined): boolean {
-  return Boolean(next && next.kind === previous.kind && next.selector === previous.selector
-    && next.contentKey === previous.contentKey && next.trigger === previous.trigger
-    && next.triggerLabel === previous.triggerLabel && next.triggerAction === previous.triggerAction
-    && next.triggerKey === previous.triggerKey && next.triggerPointer === previous.triggerPointer
-    && next.observedSurface === previous.observedSurface
-    && next.hoverDisplay === previous.hoverDisplay
-    && next.dropTarget?.selector === previous.dropTarget?.selector && next.dropTarget?.key === previous.dropTarget?.key
-    && next.triggerPoint?.x === previous.triggerPoint?.x && next.triggerPoint?.y === previous.triggerPoint?.y
-    && next.nestedContentKey === previous.nestedContentKey && next.routeHash === previous.routeHash
-    && next.routePageKey === previous.routePageKey
-    && next.pager?.selector === previous.pager?.selector && next.pager?.page === previous.pager?.page);
-}
-
-function isOuterRoute(step: PreviewCommentInteractionStep | undefined): step is PreviewCommentInteractionStep {
-  return Boolean(step?.kind === 'view' && !step.contentKey && step.routeHash?.startsWith('#/')
-    && ((step.trigger && step.triggerLabel) || (step.routePageKey && !step.trigger)));
-}
-
-export function mergeObservedCommentRecovery(
-  position: PreviewCommentPosition,
-  evidence: unknown,
-): PreviewCommentPosition {
-  return mergeCommentRecovery(position, evidence, false);
-}
-
-/** Read previously persisted route evidence before validating any new observation. */
-export function mergeSavedCommentRecovery(position: PreviewCommentPosition, evidence: unknown): PreviewCommentPosition {
-  return mergeCommentRecovery(position, evidence, true);
-}
-
-function mergeCommentRecovery(
-  position: PreviewCommentPosition,
-  evidence: unknown,
-  fromStorage: boolean,
-): PreviewCommentPosition {
-  if (!evidence || typeof evidence !== 'object') return position;
-  const candidate = evidence as Partial<PreviewCommentPosition>;
-  const notice = fromStorage && !position.noticePresentation
-    && normalizePreviewCommentNoticePresentation(candidate.noticePresentation);
-  if (notice) position = { ...position, noticePresentation: notice };
-  const previousSteps = position.interactionSteps ?? [];
-  const steps = normalizePreviewCommentInteractionSteps(candidate.interactionSteps);
-  if (steps && steps.length === previousSteps.length && steps.some((step, index) => step.dismiss && !previousSteps[index]?.dismiss)
-    && previousSteps.every((step, index) => sameReplayStep(step, steps[index]))) {
-    return { ...position, interactionSteps: previousSteps.map((step, index) => (
-      step.dismiss || !steps[index]?.dismiss ? step : { ...step, dismiss: steps[index].dismiss }
-    )) };
-  }
-  if (steps && steps.length === previousSteps.length) {
-    const popup = previousSteps.findIndex((saved, index) => {
-      const observed = steps[index];
-      if (saved.hoverDisplay && saved.triggerLabel && saved.trigger === saved.selector
-        && observed?.trigger && observed.trigger !== observed.selector) {
-        return sameReplayStep(saved, { ...observed, trigger: saved.trigger, triggerLabel: saved.triggerLabel });
-      }
-      return saved.kind === 'popover' && !saved.trigger && observed?.kind === 'popover'
-        && observed.trigger && observed.triggerAction === 'click' && observed.triggerLabel === '每页条数'
-        && observed.selector === saved.selector && observed.contentKey && observed.contentKey === saved.contentKey;
-    });
-    if (popup >= 0 && previousSteps.every((step, index) => index === popup || sameReplayStep(step, steps[index]))) {
-      return { ...position, interactionSteps: previousSteps.map((step, index) => index === popup ? steps[index]! : step) };
-    }
-  }
-
-  const collection = position.collectionAnchor;
-  const observedCollection = normalizePreviewCommentCollectionAnchor(candidate.collectionAnchor);
-  const sameCollection = collection && observedCollection && !collection.ambiguous && !observedCollection.ambiguous
-    && collection.selector === observedCollection.selector && collection.scopeKey === observedCollection.scopeKey
-    && collection.itemKey === observedCollection.itemKey && collection.itemPath === observedCollection.itemPath
-    && collection.columnKey === observedCollection.columnKey;
-
-  const route = steps?.[0];
-  const savedRoute = previousSteps[0];
-  if (!previousSteps.length && !collection && !observedCollection && !position.contentPoint
-    && steps?.length === 1 && route?.kind === 'view' && route.contentKey
-    && route.trigger && route.triggerLabel && route.routeHash === undefined) {
-    return { ...position, interactionSteps: steps };
-  }
-  if (isOuterRoute(route) && steps) {
-    if (isOuterRoute(savedRoute)) {
-      const { routePageKey: savedKey, ...savedEntry } = savedRoute;
-      const { routePageKey: observedKey, ...observedEntry } = route;
-      if (!sameReplayStep(savedEntry, observedEntry) || (savedKey && observedKey && savedKey !== observedKey)) return position;
-      const confirmedRoute = !savedKey && observedKey ? route : savedRoute;
-      const base = { ...position, interactionSteps: previousSteps.slice(1) };
-      const inner = mergeCommentRecovery(base, { ...candidate, interactionSteps: steps.slice(1) }, fromStorage);
-      return inner === base && confirmedRoute === savedRoute ? position
-        : { ...inner, interactionSteps: [confirmedRoute, ...(inner.interactionSteps ?? [])] };
-    }
-    if (previousSteps.some(isOuterRoute)) return position;
-    const knownRoutes = new Set(previousSteps.map(step => step.routeHash).filter(hash => hash?.startsWith('#/')));
-    if (knownRoutes.size ? knownRoutes.size !== 1 || !knownRoutes.has(route.routeHash) : !fromStorage) return position;
-    const inner = mergeCommentRecovery(position, { ...candidate, interactionSteps: steps.slice(1) }, fromStorage);
-    const innerSteps = inner.interactionSteps ?? [];
-    const savedLayer = !collection && innerSteps.some(step =>
-      (step.kind === 'dialog' || step.kind === 'popover') && step.triggerLabel && step.triggerAction);
-    // A separately verified legacy shell can have no inner steps or collection.
-    // Read its persisted recovery without accepting new route guesses from a write-back.
-    const savedDirectTarget = fromStorage && knownRoutes.size === 0 && previousSteps.length === 0 && !collection
-      && route.routePageKey && !route.trigger;
-    if ((sameCollection || savedLayer || savedDirectTarget) && steps.length === innerSteps.length + 1
-      && innerSteps.every((step, index) => sameReplayStep(step, steps[index + 1]))) {
-      return { ...inner, interactionSteps: [route, ...innerSteps] };
-    }
-  }
-
-  const last = steps?.at(-1);
-  if (steps && steps.length === previousSteps.length + 1 && last
-    && (last.hoverDisplay || last.dropTarget)
-    && !previousSteps.some(step => step.selector === last.selector)
-    && previousSteps.every((step, index) => sameReplayStep(step, steps[index]))) {
-    return { ...position, interactionSteps: steps };
-  }
-  if (!sameCollection) return position;
-  if (steps?.length === previousSteps.length + 1 && !previousSteps.some(step => step.kind === 'details' && step.triggerLabel)
-    && last?.kind === 'details' && (last.triggerLabel?.startsWith('hui-row-expand:') || (fromStorage && last.triggerLabel === 'hui-row-expand'))
-    && previousSteps.every((step, index) => sameReplayStep(step, steps[index]))) {
-    return { ...position, interactionSteps: steps };
-  }
-  if (steps?.length === previousSteps.length) {
-    const index = previousSteps.findIndex((step, i) => {
-      const next = steps[i]!;
-      const { pager, ...withoutPager } = next;
-      if (step.kind === 'details' && step.triggerLabel?.startsWith('hui-row-expand:')
-        && !step.pager && pager && sameReplayStep(step, withoutPager)) return true;
-      return step.kind === 'details' && step.triggerLabel === 'hui-row-expand' && next?.triggerLabel?.startsWith('hui-row-expand:')
-        && sameReplayStep(step, { ...next, trigger: step.trigger!, triggerLabel: step.triggerLabel });
-    });
-    if (index >= 0 && previousSteps.every((step, i) => i === index || sameReplayStep(step, steps[i]))) {
-      return { ...position, interactionSteps: steps };
-    }
-  }
-  const pager = collection.pager ?? observedCollection.pager;
-  if (pager && !collection.pager && previousSteps.length === (steps?.length ?? 0)
-    && previousSteps.every((step, index) => sameReplayStep(step, steps?.[index]))) {
-    return { ...position, collectionAnchor: { ...collection, pager } };
-  }
-
-  if (!steps || steps.length !== Math.max(1, previousSteps.length)) return position;
-  const viewIndex = previousSteps.length ? previousSteps.findIndex((saved, index) => !sameReplayStep(saved, steps[index])) : 0;
-  const saved = previousSteps[viewIndex];
-  const observed = steps[viewIndex];
-  if (observed?.kind !== 'view' || !observed.trigger || !observed.triggerLabel || !observed.contentKey
-    || !previousSteps.every((step, index) => index === viewIndex || sameReplayStep(step, steps[index]))) return position;
-  if (saved ? saved.kind !== 'view' || saved.trigger || observed.selector !== saved.selector
-    || observed.contentKey !== saved.contentKey || (saved.routeHash !== undefined && observed.routeHash !== saved.routeHash)
-    : !observed.triggerLabel.startsWith('ability:')) return position;
-
-  const updated = previousSteps.slice();
-  updated[viewIndex] = saved ? { ...saved, trigger: observed.trigger, triggerLabel: observed.triggerLabel,
-    ...(observed.routeHash === undefined ? {} : { routeHash: observed.routeHash }) } : observed;
-  return {
-    ...position,
-    interactionSteps: updated,
-    collectionAnchor: { ...collection, ...(pager ? { pager } : {}) },
-  };
 }
 
 export interface PreviewCommentUpsertRequest {
@@ -590,19 +826,6 @@ export interface PreviewCommentUpsertRequest {
    * identity (B token → member context); clients do not supply it.
    */
   authorMemberId?: string;
-}
-
-/**
- * Team collaboration: drift-ladder write-back. The anchoring engine reports where a
- * comment resolved this render so the resolved state persists across sessions
- * (see {@link PreviewCommentAnchorState}).
- */
-export interface PreviewCommentAnchorUpdateRequest {
-  anchorState: PreviewCommentAnchorState;
-  /** Written back on a successful (anchored/reanchored) resolve; the `lost` ghost pin renders here. */
-  lastGoodPosition?: PreviewCommentPosition;
-  /** Optional: refresh the anchored content version. */
-  anchoredVersion?: number;
 }
 
 export interface PreviewCommentStatusRequest {

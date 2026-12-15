@@ -3684,7 +3684,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.comments.pin': string;
   'chat.comments.addNote': string;
   'chat.comments.anchorUnavailable': string;
-  'chat.comments.historicalNotice': string;
+  'chat.comments.anchorMissingEntry': string;
+  'chat.comments.anchorMarkerConflict': string;
+  'chat.comments.anchorTargetRemoved': string;
+  'chat.comments.anchorReferenceArea': string;
+  'chat.comments.anchorObscured': string;
   'chat.comments.altClickHint': string;
   'chat.comments.savedToast': string;
   'chat.comments.pinSavedToast': string;
@@ -5113,6 +5117,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.resumeRunCta': string;
   'assistant.outTokens': string;
   'assistant.producedFiles': string;
+  'assistant.showMoreProducedFiles': string;
   'assistant.openFile': string;
   'assistant.downloadFile': string;
   'assistant.openingSaveDialog': string;

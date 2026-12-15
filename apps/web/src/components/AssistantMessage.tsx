@@ -1,11 +1,10 @@
 import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@open-design/components";
-import { isOpenDesignHostAvailable } from "@open-design/host";
 import { TodoCard, ToolCard, TOOL_CATEGORY_ICON, summarizeToolActivity } from "./ToolCard";
 import { ChatDisclosure } from "./ChatDisclosure";
 import { useTaskActivityExpansion } from "./TaskActivityExpansion";
 import questionFormStyles from "./QuestionForm.module.css";
-import { FileOpsSummary } from "./FileOpsSummary";
+import { FileOpsSummary, type TurnFile } from "./FileOpsSummary";
 import {
   renderMarkdown,
   type MarkdownLinkClickHandler,
@@ -16,7 +15,7 @@ import {
   resolveChatFileLink,
 } from "../runtime/in-project-link";
 import { navigate } from "../router";
-import { deleteProjectFile, projectFileUrl, uploadProjectFiles } from "../providers/registry";
+import { deleteProjectFile, uploadProjectFiles } from "../providers/registry";
 import { useProjectCollabContext } from "../collab/collab-context";
 import { workspaceProjectHeaders } from "../collab/workspace-identity";
 import { useAnalytics } from "../analytics/provider";
@@ -559,14 +558,14 @@ function AssistantMessageImpl({
     () => mergeProducedFilesIntoFileOps(fileOps, displayedProduced),
     [displayedProduced, fileOps],
   );
-  // The result section must contain artifacts, not inputs the agent merely
-  // inspected. Read/delete history remains available in the execution record.
-  // the daemon has attached an authoritative produced-file list, the result
-  // card must describe that delivered set rather than every attempted tool
-  // path. Failed attempts remain visible in the execution disclosure.
-  const summaryArtifactOps = useMemo(
-    () => summaryArtifactOpsForProducedFiles(fileOps, produced),
-    [fileOps, produced],
+  const turnFiles = useMemo(
+    () => summarizeTurnFiles(
+      fileOps,
+      produced,
+      !streaming && projectId ? displayedProduced : [],
+      Boolean(message.startedAt && message.endedAt),
+    ),
+    [displayedProduced, fileOps, message.endedAt, message.startedAt, produced, projectId, streaming],
   );
   const pluginActionFolders = useMemo(
     () =>
@@ -855,34 +854,13 @@ function AssistantMessageImpl({
           }
           return null;
         })}
-        {/* #5517 shape: the collapsible tool-op summary lists only the ops the
-            turn actually emitted, and the produced-files list stays its own
-            flat block below it (name / size / Open / Download). Folding the
-            produced files into the summary would hide Download behind a
-            disclosure, so `fileOps` — not `turnFileOps` — feeds this row.
-            Read-only entries are filtered out (they stay in the execution
-            record); the summary lists artifacts, not inspected inputs. */}
-        {summaryArtifactOps.length > 0 ? (
+        {turnFiles.length > 0 ? (
           <FileOpsSummary
-            entries={summaryArtifactOps}
-            projectFileNames={projectFileNames}
-            onRequestOpenFile={onRequestOpenFile}
-          />
-        ) : null}
-        {/* Exactly one "files from this turn" panel per message. When the
-            turn tracked explicit write/edit tool calls, FileOpsSummary above
-            already covers it; ProducedFiles is the fallback surface (with
-            Download) for turns that produced/recovered files without any
-            tracked tool call. Rendering both at once — which happened when a
-            message had real tool ops AND additional recovered files from its
-            prose — showed two panels with the identical "Files from this
-            turn" header and different file counts, reported as a P0 (Feishu
-            recvqaerXd82bE). See AssistantMessage.test.tsx "never shows the
-            tool-op summary and the produced-files block at once". */}
-        {summaryArtifactOps.length === 0 && !streaming && displayedProduced.length > 0 && projectId ? (
-          <ProducedFiles
-            files={displayedProduced}
+            entries={turnFiles}
+            preTurnFileNames={message.preTurnFileNames}
+            traceObjectFiles={message.traceObjectFiles}
             projectId={projectId}
+            projectFileNames={projectFileNames}
             onRequestOpenFile={onRequestOpenFile}
           />
         ) : null}
@@ -1036,17 +1014,26 @@ function mergeProducedFilesIntoFileOps(
   return merged;
 }
 
-function summaryArtifactOpsForProducedFiles(
+function summarizeTurnFiles(
   fileOps: FileOpEntry[],
   produced: ProjectFile[],
-): FileOpEntry[] {
+  displayedProduced: ProjectFile[],
+  hasRunWindow: boolean,
+): TurnFile[] {
   const artifactOps = fileOps.filter(
     (entry) => entry.ops.includes('write') || entry.ops.includes('edit'),
   );
-  if (artifactOps.length === 0 || produced.length === 0) return artifactOps;
+  if (artifactOps.length === 0) return displayedProduced.map((file) => ({ file }));
 
+  // When tool history is present, only merge prose-derived files whose
+  // modification times were checked against the run window.
+  const files = hasRunWindow ? mergeProjectFiles(produced, displayedProduced) : produced;
   const unused = new Set(artifactOps);
-  return produced.map((file) => {
+  const matchedOperations = new Map<ProjectFile, FileOpEntry>();
+  // Match the most specific paths first so a root file cannot claim an
+  // operation for a nested file with the same basename.
+  const matchOrder = [...files].sort((a, b) => (b.path || b.name).length - (a.path || a.name).length);
+  for (const file of matchOrder) {
     const candidates = [...unused]
       .map((entry) => ({ entry, score: producedFileOpMatchScore(entry, file) }))
       .filter(({ score }) => score > 0)
@@ -1056,25 +1043,18 @@ function summaryArtifactOpsForProducedFiles(
         return statusDelta || right.score - left.score;
       });
     const matched = candidates[0]?.entry;
-    if (matched) {
-      unused.delete(matched);
-      return {
-        ...matched,
-        path: file.name,
-        status: 'done' as const,
-      };
-    }
-
-    const fullPath = file.path || file.localPath || file.name;
-    return {
-      path: file.name,
-      fullPath,
-      ops: ['write'],
-      opCounts: { read: 0, write: 1, edit: 0, delete: 0 },
-      total: 1,
-      status: 'done',
-    };
+    if (!matched) continue;
+    unused.delete(matched);
+    matchedOperations.set(file, matched);
+  }
+  const rows = files.map((file): TurnFile => {
+    const operation = matchedOperations.get(file);
+    return operation ? { file, operation } : { file };
   });
+
+  // An authoritative list describes the delivered files, even if earlier tool
+  // calls targeted other paths.
+  return produced.length > 0 ? rows : [...Array.from(unused, (operation) => ({ operation })), ...rows];
 }
 
 function producedFileOpMatchScore(entry: FileOpEntry, file: ProjectFile): number {
@@ -1922,79 +1902,6 @@ function feedbackReasonLabel(
   return code;
 }
 
-function ProducedFiles({
-  files,
-  projectId,
-  onRequestOpenFile,
-}: {
-  files: ProjectFile[];
-  projectId: string;
-  onRequestOpenFile?: (name: string) => void;
-}) {
-  const t = useT();
-  const { workspaceContext } = useProjectCollabContext();
-  return (
-    <div className={`produced-files ${styles.framedRegion} ${styles.producedFiles}`}>
-      <div className="produced-files-label">{t("assistant.producedFiles")}</div>
-      <div className="produced-files-list">
-        {files.map((f) => (
-          <div
-            key={f.name}
-            className={`produced-file${onRequestOpenFile ? " produced-file-openable" : ""}`}
-            role={onRequestOpenFile ? "button" : undefined}
-            tabIndex={onRequestOpenFile ? 0 : undefined}
-            aria-label={onRequestOpenFile ? `${t("assistant.openFile")}: ${f.name}` : undefined}
-            onClick={onRequestOpenFile ? () => onRequestOpenFile(f.name) : undefined}
-            onKeyDown={onRequestOpenFile ? (event) => {
-              if (event.target !== event.currentTarget) return;
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
-              onRequestOpenFile(f.name);
-            } : undefined}
-          >
-            <span className="produced-file-icon" aria-hidden>
-              <Icon name={kindIconName(f.kind)} size={14} />
-            </span>
-            <span className="produced-file-name" title={f.name}>
-              {f.name}
-            </span>
-            <span className="produced-file-size">{humanBytes(f.size)}</span>
-            <div className="produced-file-actions">
-              {onRequestOpenFile ? (
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onRequestOpenFile(f.name);
-                  }}
-                >
-                  {t("assistant.openFile")}
-                </button>
-              ) : null}
-              <a
-                className="ghost-link"
-                href={projectFileUrl(projectId, f.name, workspaceContext)}
-                download={f.name}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  notifyToast({
-                    key: "assistant-produced-file-download",
-                    message: t(isOpenDesignHostAvailable() ? "assistant.openingSaveDialog" : "assistant.startingDownload"),
-                    tone: "loading",
-                  });
-                }}
-              >
-                {t("assistant.downloadFile")}
-              </a>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 // Pure renderer. State (busyKey, notices) and the action runner live in the
 // AssistantMessage parent so they survive the panel's unmount/remount cycle
 // during install (issue #2876).
@@ -2126,22 +2033,6 @@ function PluginActionPanel({
       </div>
     </div>
   );
-}
-
-function kindIconName(
-  kind: ProjectFile["kind"]
-): "file-code" | "image" | "pencil" | "file" {
-  if (kind === "html") return "file-code";
-  if (kind === "image") return "image";
-  if (kind === "sketch") return "pencil";
-  if (kind === "code" || kind === "vue") return "file-code";
-  return "file";
-}
-
-function humanBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function pluginFoldersTouchedThisTurn(

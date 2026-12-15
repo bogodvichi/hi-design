@@ -262,6 +262,48 @@ function installSandboxedPreviewWindow(frame: HTMLIFrameElement): Window {
   return previewWindow;
 }
 
+function freePinPosition(x: number, y: number): PreviewComment['position'] {
+  return { x, y, width: 1, height: 1, contentPoint: { x, y }, homePoint: { x, y, view: { hash: '', tabs: [] } } };
+}
+
+function reportCommentTargets(...comments: PreviewComment[]) {
+  const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow!;
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', { source, data: {
+      type: 'od:comment-content-origins', origins: [{ selector: '', x: 0, y: 0, scaleX: 1, scaleY: 1 }],
+    } }));
+    window.dispatchEvent(new MessageEvent('message', { source, data: {
+      type: 'od:comment-targets', hiddenCommentIds: [],
+      targets: comments.map(({ id, elementId, selector, label, text, position, slideIndex }) => ({
+        commentId: id, elementId, selector, label, text, position, slideIndex, locationKind: 'exact',
+      })),
+    } }));
+  });
+}
+
+function expectCommentNumber(comment: PreviewComment, number: number) {
+  const marker = screen.getByTestId(`comment-saved-marker-${comment.elementId}`);
+  expect(within(marker).getByRole('button').title).toContain(comment.note);
+  const card = screen.getAllByTestId('comment-side-item').find(item => item.dataset.commentId === comment.id);
+  expect(within(card!).getByTestId('comment-side-pin-number').textContent).toBe(`#${number}`);
+}
+
+async function focusSavedComment(trigger: Element, comment: PreviewComment) {
+  const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow!;
+  const post = vi.spyOn(source, 'postMessage');
+  const start = post.mock.calls.length;
+  fireEvent.click(trigger);
+  const request = await waitFor(() => {
+    const focus = post.mock.calls.slice(start).find(([message]) =>
+      message?.type === 'od:comment-focus' && message.commentId === comment.id)?.[0];
+    expect(focus?.requestId).toBeTypeOf('string');
+    return focus;
+  });
+  act(() => window.dispatchEvent(new MessageEvent('message', { source, data: {
+    ...request, type: 'od:comment-focus-result', locationKind: 'exact', outcome: 'located', hidden: false,
+  } })));
+}
+
 function latestPreviewContentSizeRequest(source: Window) {
   const postMessage = source.postMessage as ReturnType<typeof vi.fn>;
   const request = previewContentSizeRequests(source)
@@ -3605,14 +3647,14 @@ describe('FileViewer SVG artifacts', () => {
       }));
     });
 
-    const urlFrameAfter = container.querySelector('iframe[data-od-render-mode="url-load"]') as HTMLIFrameElement | null;
     const srcDocFrameAfter = await waitFor(() => {
       const frame = container.querySelector('iframe[data-od-render-mode="srcdoc"]') as HTMLIFrameElement | null;
       expect(frame?.getAttribute('data-od-active')).toBe('true');
       return frame;
     });
 
-    expect(urlFrameAfter).toBe(urlFrame);
+    const urlFrameAfter = container.querySelector('iframe[data-od-render-mode="url-load"]') as HTMLIFrameElement | null;
+    expect(container.querySelectorAll('iframe[data-od-active="true"]')).toHaveLength(1);
     expect(urlFrameAfter?.getAttribute('data-od-active')).toBe('false');
     expect(urlFrameAfter?.getAttribute('src')).toBe('about:blank');
     expect(srcDocFrameAfter).toBe(srcDocFrame);
@@ -9510,7 +9552,7 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByTestId('comment-side-item'));
 
     await waitFor(() => expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'od:comment-focus', commentId: comment.id, interactionSteps: comment.position.interactionSteps,
+      type: 'od:comment-focus', commentId: comment.id, position: comment.position,
     }), '*'));
     expect(screen.getByTestId('artifact-preview-frame')).toBe(srcDocFrame);
   });
@@ -10678,7 +10720,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'pin-older',
       text: '',
       htmlHint: '',
-      position: { x: 24, y: 32, width: 18, height: 18 },
+      position: freePinPosition(24, 32),
       note: 'Older comment',
       authorDisplayName: 'Alex',
       status: 'open',
@@ -10691,7 +10733,7 @@ describe('FileViewer tweaks toolbar', () => {
       elementId: 'pin-newer',
       selector: '[data-od-pin="pin-newer"]',
       label: 'pin-newer',
-      position: { x: 72, y: 32, width: 18, height: 18 },
+      position: freePinPosition(72, 32),
       note: 'Newer comment',
       authorDisplayName: 'Mei',
       authorAvatarUrl: '/avatars/mei.png',
@@ -10710,19 +10752,20 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    reportCommentTargets(olderComment, newerComment);
 
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     const olderPin = within(screen.getByTestId('comment-saved-marker-pin-older')).getByRole('button');
     const newerPin = within(screen.getByTestId('comment-saved-marker-pin-newer')).getByRole('button');
-    expect(olderPin.title).toMatch(/^1\./);
-    expect(newerPin.title).toMatch(/^2\./);
+    expectCommentNumber(olderComment, 1);
+    expectCommentNumber(newerComment, 2);
     expect(olderPin.textContent).toBe('A');
     const avatar = newerPin.querySelector('img')!;
     expect(avatar.getAttribute('src')).toBe('/avatars/mei.png');
     fireEvent.load(avatar);
     expect(avatar.hidden).toBe(false);
     fireEvent.error(avatar);
-    expect(avatar.hidden).toBe(true);
+    expect(newerPin.querySelector('img')).toBeNull();
     expect(newerPin.textContent).toBe('M');
 
     const newerCard = document.querySelector('[data-comment-card][data-comment-id="comment-newer"]')!;
@@ -10744,6 +10787,7 @@ describe('FileViewer tweaks toolbar', () => {
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
+    reportCommentTargets(olderComment, newerComment);
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
@@ -10767,7 +10811,7 @@ describe('FileViewer tweaks toolbar', () => {
     const activeCard = document.querySelector('[data-comment-card][data-comment-id="comment-newer"]')!;
     const scrollIntoView = vi.fn();
     Object.defineProperty(activeCard, 'scrollIntoView', { value: scrollIntoView });
-    fireEvent.click(activePin);
+    await focusSavedComment(activePin, newerComment);
     await waitFor(() => {
       const activeItem = document.querySelector('[data-comment-id="comment-newer"]');
       expect(activeItem?.className).toContain('active');
@@ -10785,14 +10829,14 @@ describe('FileViewer tweaks toolbar', () => {
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     expect(document.querySelector('[data-comment-id="comment-newer"]')?.hasAttribute('aria-current')).toBe(false);
 
-    fireEvent.click(activePin);
+    await focusSavedComment(activePin, newerComment);
     fireEvent.click(screen.getByTestId('comment-popover'));
     expect(activePin.getAttribute('aria-expanded')).toBe('true');
     fireEvent.click(screen.getByTestId('comment-preview-canvas'));
     expect(screen.queryByTestId('comment-popover')).toBeNull();
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
 
-    fireEvent.click(activePin);
+    await focusSavedComment(activePin, newerComment);
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
         source: frame.contentWindow,
@@ -10815,7 +10859,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'Hero',
       text: 'Hero',
       htmlHint: '<main data-od-id="hero">Hero</main>',
-      position: { x: 8, y: 12, width: 120, height: 48, mx: 24, my: 20 },
+      position: { anchorId: 'hero', x: 8, y: 12, width: 120, height: 48, mx: 24, my: 20 },
       note: 'Existing note',
       status: 'open',
       createdAt: 10,
@@ -10835,7 +10879,7 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    window.dispatchEvent(new MessageEvent('message', {
+    act(() => window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
       data: {
         type: 'od:comment-targets',
@@ -10848,10 +10892,12 @@ describe('FileViewer tweaks toolbar', () => {
           htmlHint: '<main data-od-id="hero">Hero</main>',
         }],
       },
-    }));
+    })));
+    expect(screen.queryByTestId('comment-saved-marker-hero')).toBeNull();
+    reportCommentTargets(savedComment);
 
     await waitFor(() => {
-      expect(screen.getByTestId('comment-saved-marker-hero').querySelector('button')?.title).toMatch(/^1\./);
+      expectCommentNumber(savedComment, 1);
     });
 
     window.dispatchEvent(new MessageEvent('message', {
@@ -10870,18 +10916,18 @@ describe('FileViewer tweaks toolbar', () => {
 
     expect((await screen.findByTestId('comment-active-pin')).textContent).toBe('');
 
-    fireEvent.click(screen.getByTestId('comment-saved-marker-hero'));
+    await focusSavedComment(screen.getByTestId('comment-saved-marker-hero'), savedComment);
     await waitFor(() => {
       expect(document.querySelector('[data-comment-id="comment-saved"]')?.className).toContain('active');
     });
     expect(screen.queryByTestId('comment-active-pin')).toBeNull();
 
-    const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
+    const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage').mockClear();
     fireEvent.click(screen.getByTestId('comment-side-item'));
     expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'od:comment-focus',
       elementId: 'hero',
-      anchorOffset: { x: 24, y: 20 },
+      position: expect.objectContaining({ anchorId: 'hero', mx: 24, my: 20 }),
     }), '*');
     expect(screen.queryByTestId('comment-popover')).toBeNull();
     const focus = postMessage.mock.calls.find(([message]) => message?.type === 'od:comment-focus')?.[0];
@@ -10907,18 +10953,20 @@ describe('FileViewer tweaks toolbar', () => {
       note: 'Review this section', status: 'open', createdAt: 10, updatedAt: 10,
     };
     const nextComment = {
-      ...comment, id: 'next-comment', elementId: 'pin-next', selector: '[data-od-pin="pin-next"]', note: 'Keep this open',
+      ...comment, position: freePinPosition(60, 72), id: 'next-comment',
+      elementId: 'pin-next', selector: '[data-od-pin="pin-next"]', note: 'Keep this open',
     };
     render(<FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
       liveHtml='<html><body><main data-od-id="hero">Destination</main></body></html>'
       previewComments={[comment, nextComment]} />);
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    reportCommentTargets(nextComment);
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     const post = vi.spyOn(frame.contentWindow!, 'postMessage');
     fireEvent.click(screen.getByRole('button', { name: /Review this section/ }));
     const focus = post.mock.calls.find(([message]) => message?.type === 'od:comment-focus')?.[0];
     expect(focus).toBeTruthy();
-    fireEvent.click(within(screen.getByTestId('comment-saved-marker-pin-next')).getByRole('button'));
+    await focusSavedComment(within(screen.getByTestId('comment-saved-marker-pin-next')).getByRole('button'), nextComment);
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
         source: frame.contentWindow,
@@ -10943,7 +10991,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'Hero',
       text: 'Hero',
       htmlHint: '<main data-od-id="hero">Hero</main>',
-      position: { x: 8, y: 12, width: 120, height: 48 },
+      position: { anchorId: 'hero', x: 8, y: 12, width: 120, height: 48 },
       note: 'Surviving note',
       status: 'open',
       createdAt: 10,
@@ -10964,23 +11012,10 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    window.dispatchEvent(new MessageEvent('message', {
-      source: frame.contentWindow,
-      data: {
-        type: 'od:comment-targets',
-        targets: [{
-          elementId: 'hero',
-          selector: '[data-od-id="hero"]',
-          label: 'Hero',
-          text: 'Hero',
-          position: { x: 8, y: 12, width: 120, height: 48 },
-          htmlHint: '<main data-od-id="hero">Hero</main>',
-        }],
-      },
-    }));
+    reportCommentTargets(survivingComment);
 
     await waitFor(() => {
-      expect(screen.getByTestId('comment-saved-marker-hero').querySelector('button')?.title).toMatch(/^2\./);
+      expectCommentNumber(survivingComment, 2);
     });
 
     window.dispatchEvent(new MessageEvent('message', {
@@ -10999,7 +11034,7 @@ describe('FileViewer tweaks toolbar', () => {
 
     expect((await screen.findByTestId('comment-active-pin')).textContent).toBe('');
     // The surviving marker keeps its permanent number.
-    expect(screen.getByTestId('comment-saved-marker-hero').querySelector('button')?.title).toMatch(/^2\./);
+    expectCommentNumber(survivingComment, 2);
   });
 
   it('does not reuse a retired pin number held by a non-open comment', async () => {
@@ -11065,7 +11100,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'Slide one title',
       text: 'Slide one',
       htmlHint: '<h1 data-od-id="slide-one-title">Slide one</h1>',
-      position: { x: 8, y: 12, width: 120, height: 48 },
+      position: { anchorId: 'slide-one-title', x: 8, y: 12, width: 120, height: 48 },
       note: 'First slide note',
       status: 'open',
       createdAt: 10,
@@ -11080,7 +11115,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'Slide four title',
       text: 'Slide four',
       htmlHint: '<h1 data-od-id="slide-four-title">Slide four</h1>',
-      position: { x: 24, y: 32, width: 140, height: 52 },
+      position: { anchorId: 'slide-four-title', x: 24, y: 32, width: 140, height: 52 },
       note: 'Fourth slide note',
       createdAt: 20,
       updatedAt: 20,
@@ -11117,24 +11152,10 @@ describe('FileViewer tweaks toolbar', () => {
       source: frame.contentWindow,
       data: { type: 'od:slide-state', active: 3, count: 18 },
     }));
-    window.dispatchEvent(new MessageEvent('message', {
-      source: frame.contentWindow,
-      data: {
-        type: 'od:comment-targets',
-        targets: [{
-          elementId: 'slide-four-title',
-          selector: '[data-od-id="slide-four-title"]',
-          label: 'Slide four title',
-          text: 'Slide four',
-          position: { x: 24, y: 32, width: 140, height: 52 },
-          htmlHint: '<h1 data-od-id="slide-four-title">Slide four</h1>',
-          slideIndex: 3,
-        }],
-      },
-    }));
+    reportCommentTargets(slideOneComment, slideFourComment);
 
     await waitFor(() => {
-      expect(screen.getByTestId('comment-saved-marker-slide-four-title').querySelector('button')?.title).toMatch(/^2\./);
+      expectCommentNumber(slideFourComment, 2);
     });
     expect(screen.queryByTestId('comment-saved-marker-slide-one-title')).toBeNull();
   });
@@ -11150,7 +11171,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'Alpha note',
       text: 'Alpha',
       htmlHint: '<p data-od-id="alpha-note">Alpha</p>',
-      position: { x: 8, y: 12, width: 120, height: 40 },
+      position: { anchorId: 'alpha-note', x: 8, y: 12, width: 120, height: 40 },
       note: 'Alpha feedback',
       status: 'open',
       createdAt: 10,
@@ -11165,7 +11186,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'Beta note',
       text: 'Beta',
       htmlHint: '<p data-od-id="beta-note">Beta</p>',
-      position: { x: 8, y: 72, width: 120, height: 40 },
+      position: { anchorId: 'beta-note', x: 8, y: 72, width: 120, height: 40 },
       note: 'Beta feedback',
       createdAt: 20,
       updatedAt: 20,
@@ -11183,31 +11204,7 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    window.dispatchEvent(new MessageEvent('message', {
-      source: frame.contentWindow,
-      data: {
-        type: 'od:comment-targets',
-        targets: [
-          {
-            elementId: 'alpha-note',
-            selector: '[data-od-id="alpha-note"]',
-            label: 'Alpha note',
-            text: 'Alpha',
-            position: { x: 8, y: 12, width: 120, height: 40 },
-            htmlHint: '<p data-od-id="alpha-note">Alpha</p>',
-          },
-          {
-            elementId: 'beta-note',
-            selector: '[data-od-id="beta-note"]',
-            label: 'Beta note',
-            text: 'Beta',
-            position: { x: 8, y: 72, width: 120, height: 40 },
-            htmlHint: '<p data-od-id="beta-note">Beta</p>',
-          },
-        ],
-      },
-    }));
+    reportCommentTargets(olderComment, newerComment);
 
     await waitFor(() => {
       expect(screen.getByTestId('comment-saved-marker-alpha-note')).toBeTruthy();
@@ -11408,7 +11405,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'pin-with-image',
       text: '',
       htmlHint: '',
-      position: { x: 40, y: 52, width: 18, height: 18 },
+      position: freePinPosition(40, 52),
       note: 'Use this screenshot',
       attachments: [{ path: 'uploads/ref-a.png', name: 'ref-a.png' }],
       status: 'open',
@@ -11427,11 +11424,12 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    reportCommentTargets(openComment);
     const sideImageLink = await screen.findByTestId('comment-side-attachment');
     expect(sideImageLink.getAttribute('href')).toBe('/api/projects/project-1/raw/uploads/ref-a.png');
     expect(sideImageLink.querySelector('img')?.getAttribute('src')).toBe('/api/projects/project-1/raw/uploads/ref-a.png');
 
-    fireEvent.click(screen.getByText('Use this screenshot').closest('[data-testid="comment-side-item"]')!);
+    await focusSavedComment(screen.getByTestId('comment-side-item'), openComment);
 
     const imageLink = await screen.findByTestId('comment-popover-existing-image');
     expect(imageLink.getAttribute('href')).toBe('/api/projects/project-1/raw/uploads/ref-a.png');
@@ -11573,7 +11571,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'pin-older',
       text: '',
       htmlHint: '',
-      position: { x: 24, y: 32, width: 18, height: 18 },
+      position: freePinPosition(24, 32),
       note: 'Older comment',
       status: 'open',
       createdAt: 10,
@@ -11586,13 +11584,14 @@ describe('FileViewer tweaks toolbar', () => {
       elementId: 'pin-newer',
       selector: '[data-od-pin="pin-newer"]',
       label: 'pin-newer',
-      position: { x: 72, y: 32, width: 18, height: 18 },
+      position: freePinPosition(72, 32),
       note: 'Newer comment',
       createdAt: 20,
       updatedAt: 20,
       taskPinNumber: 2,
     };
 
+    let thirdComment: PreviewComment;
     function Harness() {
       const [comments, setComments] = useState<PreviewComment[]>([olderComment, newerComment]);
       return (
@@ -11624,6 +11623,7 @@ describe('FileViewer tweaks toolbar', () => {
               updatedAt: 30,
               taskPinNumber: 3,
             };
+            thirdComment = saved;
             setComments((current) => [saved, ...current]);
             return saved;
           }}
@@ -11634,9 +11634,10 @@ describe('FileViewer tweaks toolbar', () => {
     render(<Harness />);
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    reportCommentTargets(olderComment, newerComment);
 
-    expect(screen.getByTestId('comment-saved-marker-pin-older').querySelector('button')?.title).toMatch(/^1\./);
-    expect(screen.getByTestId('comment-saved-marker-pin-newer').querySelector('button')?.title).toMatch(/^2\./);
+    expectCommentNumber(olderComment, 1);
+    expectCommentNumber(newerComment, 2);
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     window.dispatchEvent(new MessageEvent('message', {
@@ -11647,7 +11648,7 @@ describe('FileViewer tweaks toolbar', () => {
         selector: '[data-od-id="hero"]',
         label: 'Hero',
         text: 'Hero',
-        position: { x: 8, y: 12, width: 120, height: 48 },
+        position: { anchorId: 'hero', x: 8, y: 12, width: 120, height: 48 },
         hoverPoint: { x: 12, y: 16 },
         htmlHint: '<main data-od-id="hero">Hero</main>',
       },
@@ -11657,14 +11658,16 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.change(input, { target: { value: 'Third comment' } });
     fireEvent.click(screen.getByTestId('comment-popover-save'));
 
+    await within(screen.getByTestId('comment-side-panel')).findByText('Third comment');
+    reportCommentTargets(olderComment, newerComment, thirdComment!);
     await waitFor(() => {
-      expect(screen.getByTestId('comment-saved-marker-pin-older').querySelector('button')?.title).toMatch(/^1\./);
-      expect(screen.getByTestId('comment-saved-marker-pin-newer').querySelector('button')?.title).toMatch(/^2\./);
-      expect(screen.getByTestId('comment-saved-marker-hero').querySelector('button')?.title).toMatch(/^3\./);
+      expectCommentNumber(olderComment, 1);
+      expectCommentNumber(newerComment, 2);
+      expectCommentNumber(thirdComment, 3);
     });
   });
 
-  it('positions saved pins from the DOM-relative mouse offset with an origin fallback', () => {
+  it('positions saved pins from the verified mouse point with an origin fallback', () => {
     const pointedComment: PreviewComment = {
       id: 'comment-pointed',
       projectId: 'project-1',
@@ -11675,7 +11678,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'pin-pointed',
       text: '',
       htmlHint: '',
-      position: { x: 8, y: 12, width: 120, height: 48, mx: 192, my: 88 },
+      position: { anchorId: 'pointed', x: 8, y: 12, width: 120, height: 48, mx: 192, my: 88 },
       note: 'Pointed comment',
       status: 'open',
       createdAt: 10,
@@ -11688,7 +11691,7 @@ describe('FileViewer tweaks toolbar', () => {
       elementId: 'pin-legacy',
       selector: '[data-od-pin="pin-legacy"]',
       label: 'pin-legacy',
-      position: { x: 8, y: 12, width: 120, height: 48 },
+      position: { anchorId: 'legacy', x: 8, y: 12, width: 120, height: 48 },
       note: 'Legacy comment',
       taskPinNumber: 2,
     };
@@ -11705,6 +11708,13 @@ describe('FileViewer tweaks toolbar', () => {
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
+    const source = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame').contentWindow;
+    act(() => window.dispatchEvent(new MessageEvent('message', { source, data: {
+      type: 'od:comment-targets', targets: [
+        { ...pointedComment, commentId: pointedComment.id, hoverPoint: { x: 200, y: 100 } },
+        { ...legacyComment, commentId: legacyComment.id },
+      ],
+    } })));
     const pointedPin = screen
       .getByTestId('comment-saved-marker-pin-pointed')
       .querySelector('.comment-saved-pin') as HTMLElement | null;
@@ -11724,12 +11734,13 @@ describe('FileViewer tweaks toolbar', () => {
     const comment: PreviewComment = {
       id: 'loading-avatar', projectId: 'project-1', conversationId: 'conversation-1', filePath: 'preview.html',
       elementId: 'pin-loading-avatar', selector: '', label: 'Pinned point', text: '', htmlHint: '',
-      position: { x: 10, y: 10, width: 1, height: 1 }, note: 'Saved comment', status: 'open', createdAt: 1, updatedAt: 1,
+      position: freePinPosition(10, 10), note: 'Saved comment', status: 'open', createdAt: 1, updatedAt: 1,
       authorDisplayName: 'Alice', authorAvatarUrl: 'https://example.test/avatar.png',
     };
     render(<FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
       liveHtml="<main>Preview</main>" previewComments={[comment]} />);
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    reportCommentTargets(comment);
     const marker = screen.getByTestId('comment-saved-marker-pin-loading-avatar');
     const image = marker.querySelector('img')!;
     expect(image.hidden).toBe(true);
@@ -11766,20 +11777,22 @@ describe('FileViewer tweaks toolbar', () => {
     fetchAvatar.mockImplementation((input, init) => input === requestUrl
       ? Promise.resolve(new Response(png, { headers: { 'Content-Type': 'image/png' } }))
       : originalFetch!(input, init));
+    const comment: PreviewComment = {
+      id: 'avatar-pin', elementId: 'pin-avatar', selector: '', label: 'Pinned point',
+      text: '', htmlHint: '', note: 'Saved comment', status: 'open', createdAt: 1, updatedAt: 1,
+      projectId: 'comment-avatar-thumbnail', conversationId: 'conversation-1', filePath: 'preview.html',
+      position: freePinPosition(10, 10),
+      authorAvatarUrl: avatarUrl,
+    };
     try {
       render(<FileViewer projectId="comment-avatar-thumbnail" projectKind="prototype"
         file={htmlPreviewFile()} liveHtml="<main>Preview</main>"
-        previewComments={[{
-          id: 'avatar-pin', elementId: 'pin-avatar', selector: '', label: 'Pinned point',
-          text: '', htmlHint: '', note: 'Saved comment', status: 'open', createdAt: 1, updatedAt: 1,
-          projectId: 'comment-avatar-thumbnail', conversationId: 'conversation-1', filePath: 'preview.html',
-          position: { x: 10, y: 10, width: 1, height: 1, contentPoint: { x: 10, y: 10 } },
-          authorAvatarUrl: avatarUrl,
-        }]} />);
+        previewComments={[comment]} />);
       fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
       const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
       const previewWindow = installSandboxedPreviewWindow(frame);
       const postMessage = vi.spyOn(previewWindow, 'postMessage');
+      reportCommentTargets(comment);
       act(() => window.dispatchEvent(new MessageEvent('message', { source: previewWindow, data: {
         type: 'od:comment-content-origins', pinSession: 'avatar-pin-session',
         origins: [{ selector: '', x: 0, y: 0, scaleX: 1, scaleY: 1 }],
@@ -11787,7 +11800,7 @@ describe('FileViewer tweaks toolbar', () => {
 
       expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
         type: 'od:comment-pin-layer',
-        markers: [expect.objectContaining({ id: 'avatar-pin', avatar: '', avatarPending: true })],
+        markers: [expect.objectContaining({ id: 'avatar-pin', avatarPending: true })],
       }), '*');
       await waitFor(() => expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
         type: 'od:comment-pin-layer',
@@ -11808,7 +11821,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'Hero',
       text: 'Hero',
       htmlHint: '<main data-od-id="hero">Hero</main>',
-      position: { x: 120, y: 240, width: 200, height: 96 },
+      position: { anchorId: 'hero', x: 120, y: 240, width: 200, height: 96 },
     };
     const comment: PreviewComment = {
       ...target,
@@ -11833,7 +11846,10 @@ describe('FileViewer tweaks toolbar', () => {
     const postTarget = (x: number, y: number) => act(() => {
       window.dispatchEvent(new MessageEvent('message', {
         source: previewWindow,
-        data: { type: 'od:comment-targets', targets: [{ ...target, position: { ...target.position, x, y } }], hiddenCommentIds: [] },
+        data: {
+          type: 'od:comment-targets', hiddenCommentIds: [],
+          targets: [{ ...target, commentId: comment.id, position: { ...comment.position, x, y } }],
+        },
       }));
     });
     const postOrigin = (x: number, y: number) => act(() => {
@@ -12071,12 +12087,20 @@ describe('FileViewer tweaks toolbar', () => {
     });
 
     changeZoom(125);
+    const marker = {
+      anchorId: 'auto_0123456789abcdef',
+      homePoint: { x: 420, y: 300 },
+      artifactAnchor: {
+        sourceRevision: '42:12345678', view: { hash: '' },
+        target: { selector: 'body > p:nth-of-type(1)', tag: 'p', text: 'Mood' },
+      },
+    };
     const moodTarget = {
       elementId: 'mood',
       selector: '[data-od-id="mood"]',
       label: 'Mood',
       text: 'Mood',
-      position: { x: 80, y: 240, width: 200, height: 60, contentPoint: { x: 420, y: 300 } },
+      position: { ...marker, x: 80, y: 240, width: 200, height: 60, contentPoint: { x: 420, y: 300 } },
       hoverPoint: { x: 420, y: 300 },
       htmlHint: '<p data-od-id="mood">Mood</p>',
     };
@@ -12117,10 +12141,17 @@ describe('FileViewer tweaks toolbar', () => {
     expect(frame.parentElement?.closest('[style*="scale(0.75)"]')).toBeTruthy();
     expect(screen.getByTestId('comment-active-pin').style.left).toBe('315px');
     expect(screen.getByTestId('comment-active-pin').style.top).toBe('150px');
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      source: previewWindow,
+      data: {
+        ...refreshedMoodTarget, type: 'od:comment-active-target-update', text: 'Another record',
+        position: { ...refreshedMoodTarget.position, anchorId: 'auto_fedcba9876543210' },
+      },
+    })));
     fireEvent.change(screen.getByTestId('comment-popover-input'), { target: { value: 'Fixed point' } });
     fireEvent.click(screen.getByTestId('comment-popover-save'));
     expect(onSavePreviewComment).toHaveBeenCalledWith(
-      expect.objectContaining({ position: expect.objectContaining({ contentPoint: { x: 420, y: 300 } }) }),
+      expect.objectContaining({ text: 'Mood', position: expect.objectContaining({ ...marker, contentPoint: { x: 420, y: 300 } }) }),
       'Fixed point',
       false,
       undefined,
@@ -12180,7 +12211,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'pin-transition',
       text: '',
       htmlHint: '',
-      position: { x: 40, y: 52, width: 18, height: 18 },
+      position: freePinPosition(40, 52),
       note: 'Do not recreate this stale comment',
       status: 'open',
       createdAt: Date.now(),
@@ -12200,12 +12231,13 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    reportCommentTargets(openComment);
     const openCard = screen.getByTestId('comment-side-item');
     const resolveButton = within(openCard).getByRole('button', { name: 'Mark as resolved' });
     const checkmark = resolveButton.querySelector('svg')?.outerHTML;
     const actionIndex = [...resolveButton.parentElement!.children].indexOf(resolveButton);
     expect(resolveButton).not.toHaveAttribute('data-comment-resolved');
-    fireEvent.click(screen.getByRole('button', { name: 'Open comment for pin-transition' }));
+    await focusSavedComment(screen.getByRole('button', { name: 'Open comment for pin-transition' }), openComment);
 
     expect((await screen.findByTestId('comment-popover-existing-note')).textContent)
       .toBe('Do not recreate this stale comment');
@@ -12243,7 +12275,7 @@ describe('FileViewer tweaks toolbar', () => {
     expect(within(card).queryByText('Resolved')).toBeNull();
     fireEvent.click(reopenButton);
     expect(onChangePreviewCommentStatus).toHaveBeenCalledWith(openComment.id, 'open');
-    fireEvent.click(card);
+    await focusSavedComment(card, openComment);
     expect(await screen.findByTestId('comment-popover-existing-note')).toHaveTextContent(openComment.note);
   });
 
@@ -12306,7 +12338,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'pin-delete-rejected',
       text: '',
       htmlHint: '',
-      position: { x: 40, y: 52, width: 18, height: 18 },
+      position: freePinPosition(40, 52),
       note: 'Retain me',
       status: 'open',
       createdAt: Date.now(),
@@ -12326,9 +12358,10 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
-    fireEvent.click(screen.getByRole('button', {
+    reportCommentTargets(comment);
+    await focusSavedComment(screen.getByRole('button', {
       name: 'Open comment for pin-delete-rejected',
-    }));
+    }), comment);
     const popover = within(await screen.findByTestId('comment-popover'));
     const deleteButton = popover.getByRole('button', { name: 'Delete comment' });
     fireEvent.click(deleteButton);
@@ -12358,7 +12391,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'pin-send-result',
       text: '',
       htmlHint: '',
-      position: { x: 40, y: 52, width: 18, height: 18 },
+      position: freePinPosition(40, 52),
       note: 'Send me safely',
       status: 'open',
       createdAt: Date.now(),
@@ -12382,9 +12415,10 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
-    fireEvent.click(screen.getByRole('button', {
+    reportCommentTargets(comment);
+    await focusSavedComment(screen.getByRole('button', {
       name: 'Open comment for pin-send-result',
-    }));
+    }), comment);
     fireEvent.click(screen.getByTestId('comment-popover-send-current'));
 
     await waitFor(() => expect(onSendBoardCommentAttachments).toHaveBeenCalledTimes(1));
@@ -12415,7 +12449,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'pin-send-without-removal',
       text: '',
       htmlHint: '',
-      position: { x: 40, y: 52, width: 18, height: 18 },
+      position: freePinPosition(40, 52),
       note: 'Keep until persistence can remove me',
       status: 'open',
       createdAt: Date.now(),
@@ -12438,9 +12472,10 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
-    fireEvent.click(screen.getByRole('button', {
+    reportCommentTargets(comment);
+    await focusSavedComment(screen.getByRole('button', {
       name: 'Open comment for pin-send-without-removal',
-    }));
+    }), comment);
     fireEvent.click(screen.getByTestId('comment-popover-send-current'));
 
     await waitFor(() => expect(onSendBoardCommentAttachments).toHaveBeenCalledTimes(1));

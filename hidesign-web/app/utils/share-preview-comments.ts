@@ -4,13 +4,17 @@ import {
 } from '../../../packages/preview-comments/src/document.ts';
 import { buildNativeScrollbarsScript } from '../../../packages/components/src/overlay-scrollbars-runtime.ts';
 import { PREVIEW_OVERLAY_BUTTON_CSS } from '../../../packages/components/src/preview-overlay-css.ts';
-import { PREVIEW_COMMENT_PAGE_ID_PATTERN } from '../../../packages/contracts/src/api/comments.ts';
+import { PREVIEW_COMMENT_PAGE_ID_PATTERN, previewCommentSourceRevision } from '../../../packages/contracts/src/api/comments.ts';
 import { buildPreviewSandboxShim } from '../../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
 import { buildPreviewSelectionBridge, DEFAULT_COMMENT_ALT_HINT } from '../../../packages/preview-comments/src/selection.ts';
 export { COMMENT_ELEMENT_ANNOTATOR, COMMENT_POINTER_FACTORY } from '../../../packages/preview-comments/src/selection.ts';
 
+export const COMMENT_SOURCE_REVISION = previewCommentSourceRevision.toString();
+
 export function buildShareCommentSelection() {
-  const { style, script } = buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, { shareReview: true });
+  const { style, script } = buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, {
+    shareReview: true, artifactSourceRevision: '__OD_SHARE_SOURCE_REVISION__',
+  });
   return style + script;
 }
 
@@ -57,7 +61,11 @@ export function makeShareCommentDocument() {
       hoursAgo: '{n} 小时前',
       daysAgo: '{n} 天前',
       anchorUnavailable: '无法在预览中定位这条评论',
-      historicalNotice: '评论时的提示',
+      anchorMissingEntry: '无法确认弹层入口',
+      anchorMarkerConflict: '多个元素使用了同一个评论锚点',
+      anchorTargetRemoved: '原评论目标已移除',
+      anchorObscured: '当前弹层遮挡了评论目标',
+      referenceArea: '参考区域 · 原位置已变',
     },
   }, {
     overlayButtonCss: PREVIEW_OVERLAY_BUTTON_CSS,

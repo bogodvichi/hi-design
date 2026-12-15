@@ -8,6 +8,7 @@ import {
   htmlNeedsApplicationPreview,
   htmlNeedsRedirectGuard,
   htmlNeedsSandboxShim,
+  htmlNeedsVueCommentProjection,
   parseForceInline,
   shouldUrlLoadHtmlPreview,
 } from '../../src/components/file-viewer-render-mode';
@@ -28,6 +29,12 @@ describe('shouldUrlLoadHtmlPreview', () => {
 
   it('URL-loads a plain HTML preview by default', () => {
     expect(shouldUrlLoadHtmlPreview(base)).toBe(true);
+  });
+
+  it('keeps marked local Vue templates on srcDoc before comment mode opens', () => {
+    const html = '<script src="./vue.min.js"></script><span :data-comment-row-key="row.key"></span>';
+    expect(shouldUrlLoadHtmlPreview({ ...base, vueCommentProjection: htmlNeedsVueCommentProjection(html) })).toBe(false);
+    expect(htmlNeedsVueCommentProjection(html.replace('./', 'https://example.com/'))).toBe(false);
   });
 
   it('falls back to srcDoc when the file is a deck (deck bridge required)', () => {

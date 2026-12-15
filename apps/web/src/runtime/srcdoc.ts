@@ -22,9 +22,9 @@ import {
   DECK_STRUCTURED_SLIDE_SELECTOR,
   injectDeckStageFallback,
 } from '@open-design/contracts/runtime/deck-stage-fallback';
-import { annotatePreviewCommentElements, buildPreviewSelectionBridge, sourcePathForElement } from '@open-design/preview-comments/selection';
+import { annotatePreviewCommentElements, buildPreviewSelectionBridge, projectStablePreviewCommentMarkers, sourcePathForElement } from '@open-design/preview-comments/selection';
 import { buildNativeScrollbarsScript } from '@open-design/components';
-import { PREVIEW_COMMENT_PAGE_ID_PATTERN, type ProjectPreviewUrlResponse } from '@open-design/contracts';
+import { PREVIEW_COMMENT_PAGE_ID_PATTERN, previewCommentSourceRevision, splitPreviewCommentEvidence, type ProjectPreviewUrlResponse } from '@open-design/contracts';
 import {
   buildPreviewBaseHrefBridge,
   buildPreviewObservabilityBridge,
@@ -54,6 +54,7 @@ import { isApprovedFontStylesheetHref } from './deck-thumbnail-parser';
 import { buildScopedModulePreloadLinks } from './preview-module-preloads';
 import { buildNestedPreviewTools } from './nested-preview-tools';
 import { findHtmlInjectionPoints } from './html-injection-points';
+import { bindVue2PreviewComments } from './vue2-comment-projection';
 
 export type SrcdocOptions = {
   /** Product preview scrollbars, executed inside the existing opaque sandbox. */
@@ -67,6 +68,8 @@ export type SrcdocOptions = {
   commentBridge?: boolean;
   inspectBridge?: boolean;
   selectionBridge?: boolean;
+  /** Original file bytes before inlining or transforming the preview. */
+  commentArtifactSource?: string;
   editBridge?: boolean;
   paletteBridge?: boolean;
   initialPalette?: string | null;
@@ -392,6 +395,8 @@ export function buildSrcdoc(
   html: string,
   options: SrcdocOptions = {}
 ): string {
+  const originalHtml = html;
+  html = splitPreviewCommentEvidence(html).source;
   const head = html.trimStart().slice(0, 64).toLowerCase();
   const isFullDoc = head.startsWith("<!doctype") || head.startsWith("<html");
   const wrapped = isFullDoc
@@ -416,7 +421,7 @@ export function buildSrcdoc(
   const withScrollbars = options.previewScrollbars
     ? injectAfterHeadOpen(withModulePreloads, `<script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>`)
     : withModulePreloads;
-  const withOdIds = annotateMissingOdIds(withScrollbars);
+  const withOdIds = annotateMissingOdIds(withScrollbars, !!(options.selectionBridge || options.commentBridge));
   const withSourcePaths = options.editBridge ? annotateManualEditSourcePaths(withOdIds) : withOdIds;
   const withBase = options.baseHref ? injectBaseHref(withSourcePaths, options.baseHref) : withSourcePaths;
   const withPreviewBaseBridge = options.baseHref
@@ -467,7 +472,8 @@ export function buildSrcdoc(
     ? injectSelectionBridge(withDeck, {
         initialCommentMode: !!options.commentBridge,
         initialInspectMode: !!options.inspectBridge,
-      })
+        commentArtifactSource: options.commentArtifactSource,
+      }, originalHtml)
     : withDeck;
   const withPalette = options.paletteBridge
     ? injectPaletteBridge(withSelection, { initialPalette: options.initialPalette ?? null })
@@ -516,7 +522,7 @@ export function buildApplicationBridgeSrcdoc(html: string, options: SrcdocOption
   if (options.previewScrollbars) {
     bridges = injectAfterHeadOpen(bridges, `<script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>`);
   }
-  bridges = injectSelectionBridge(bridges);
+  bridges = injectSelectionBridge(bridges, { ...options, applicationDocument: true });
   bridges = injectManualEditBridge(bridges);
   bridges = injectTweaksBridge(bridges);
   bridges = injectSnapshotBridge(bridges);
@@ -1376,11 +1382,13 @@ function serializeHtmlDocument(doc: Document): string {
   return `${doctype}${doc.documentElement.outerHTML}`;
 }
 
-function annotateMissingOdIds(doc: string): string {
+function annotateMissingOdIds(doc: string, vueCommentProjection = false): string {
   if (typeof DOMParser === 'undefined') return doc;
   try {
     const parsed = new DOMParser().parseFromString(doc, 'text/html');
     annotatePreviewCommentElements(parsed);
+    if (vueCommentProjection) bindVue2PreviewComments(parsed);
+    projectStablePreviewCommentMarkers(parsed);
     return serializeHtmlDocument(parsed);
   } catch {
     return doc;
@@ -1867,9 +1875,22 @@ function injectPreviewRedirectGuard(
 
 function injectSelectionBridge(
   doc: string,
-  options?: { initialCommentMode?: boolean; initialInspectMode?: boolean },
+  options?: {
+    initialCommentMode?: boolean;
+    initialInspectMode?: boolean;
+    commentArtifactSource?: string;
+    applicationDocument?: boolean;
+  },
+  originalHtml = doc,
 ): string {
-  const selection = buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, options);
+  const { anchors, source } = splitPreviewCommentEvidence(options?.commentArtifactSource ?? originalHtml);
+  const selection = buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, {
+    initialCommentMode: options?.initialCommentMode,
+    initialInspectMode: options?.initialInspectMode,
+    applicationDocument: options?.applicationDocument,
+    artifactSourceRevision: options?.commentArtifactSource === undefined ? undefined : previewCommentSourceRevision(source),
+    artifactAnchors: anchors,
+  });
   return injectBeforeBodyEnd(injectBeforeHeadEnd(doc, selection.style), selection.script);
 }
 

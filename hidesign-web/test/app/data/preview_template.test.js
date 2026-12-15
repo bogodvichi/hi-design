@@ -203,65 +203,45 @@ describe('test/app/data/preview_template.test.js', () => {
     assert(template.includes("return c.status === 'open' && isTopLevelComment(c);"));
   });
 
-  it('positions page anchors from the current target DOM plus the saved hover offset', () => {
-    const templatePath = path.join(__dirname, '../../../app/data/preview_template.html');
-    const template = fs.readFileSync(templatePath, 'utf8');
+  it('positions a unique visible mark using current geometry and rejects duplicate or legacy targets', () => {
+    const template = fs.readFileSync(path.join(__dirname, '../../../app/data/preview_template.html'), 'utf8');
     const start = template.indexOf('// pin-point:start');
     const end = template.indexOf('// pin-point:end');
-
-    assert(start >= 0, 'pin point block should exist');
-    assert(end > start, 'pin point block should have a stable end marker');
-
-    let rect = { left: 100, top: 50 };
-    let selectedSelector = '';
-    const target = {
-      getBoundingClientRect: () => ({ left: rect.left, top: rect.top }),
-    };
-    const doc = {
-      defaultView: { pageXOffset: 8, pageYOffset: 20 },
-      documentElement: { scrollLeft: 0, scrollTop: 0 },
-      querySelector: (selector) => {
-        selectedSelector = selector;
-        return target;
-      },
-    };
+    assert(start >= 0 && end > start);
     const context = {};
     vm.runInNewContext(template.slice(start, end), context);
 
-    const comment = {
-      selector: '#hero',
-      position: { x: 999, y: 888, mx: 12, my: -4 },
+    let left = 100;
+    let duplicates = false;
+    let obscured = false;
+    const target = {
+      closest: () => null,
+      getBoundingClientRect: () => ({ left, top: 50, width: 50, height: 60 }),
+      contains: hit => hit === target,
     };
-    const offsetPoint = context.commentPinPoint(comment, doc);
-    assert.strictEqual(selectedSelector, '#hero');
-    assert.strictEqual(offsetPoint.x, 120);
-    assert.strictEqual(offsetPoint.y, 66);
-
-    rect = { left: 140, top: 75 };
-    const movedPoint = context.commentPinPoint(comment, doc);
-    assert.strictEqual(movedPoint.x, 160);
-    assert.strictEqual(movedPoint.y, 91);
-
-    const invalidSelectorDoc = {
-      querySelector: () => {
-        throw new Error('invalid selector');
+    const doc = {
+      defaultView: {
+        innerWidth: 800, innerHeight: 600, scrollX: 8, scrollY: 20,
+        getComputedStyle: () => ({ visibility: 'visible', display: 'block', opacity: '1' }),
       },
+      querySelectorAll(selector) {
+        assert.equal(selector, '[data-comment-anchor="hero"]');
+        return duplicates ? [target, target] : [target];
+      },
+      elementFromPoint: () => obscured ? null : target,
     };
-    const fallbackPoint = context.commentPinPoint(comment, invalidSelectorDoc);
-    assert.strictEqual(fallbackPoint.x, 1011);
-    assert.strictEqual(fallbackPoint.y, 884);
-
-    const savedPoint = context.commentPinPoint({
-      ...comment,
-      position: { ...comment.position, contentPoint: { x: 20, y: 36, documentPoint: { x: 60, y: 180 } } },
-    }, invalidSelectorDoc);
-    assert.strictEqual(savedPoint.x, 60);
-    assert.strictEqual(savedPoint.y, 180);
-
-    const basePoint = context.commentPinPoint({ position: { x: 24, y: 18 } }, doc);
-    assert.strictEqual(basePoint.x, 24);
-    assert.strictEqual(basePoint.y, 18);
-    assert.strictEqual(context.commentPinPoint({}), null);
+    const comment = { position: { anchorId: 'hero', width: 100, height: 120, mx: 20, my: 40 } };
+    const point = context.commentPinPoint(comment, doc);
+    assert.equal(point.x, 118);
+    assert.equal(point.y, 90);
+    left = 140;
+    assert.equal(context.commentPinPoint(comment, doc).x, 158);
+    obscured = true;
+    assert.equal(context.commentPinPoint(comment, doc), null);
+    obscured = false;
+    duplicates = true;
+    assert.equal(context.commentPinPoint(comment, doc), null);
+    assert.equal(context.commentPinPoint({ selector: '#hero', position: { x: 10, y: 50 } }, doc), null);
   });
 
   it('resynchronizes comment anchors when the iframe or window size changes', () => {

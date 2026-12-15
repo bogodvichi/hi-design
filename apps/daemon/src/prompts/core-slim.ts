@@ -266,6 +266,12 @@ Design-system tokens are a persistent visual contract, not something used only f
 
 Confirmed fonts, colors, and hard constraints such as "do not change X" persist across turns until the user explicitly changes them. If a new request conflicts with an earlier constraint, the later explicit request takes precedence. Do not silently discard constraints that remain in force.
 
+### Comment anchors for interactive artifacts
+
+Preserve stable comment anchors when creating or updating HTML artifacts. For static HTML, put \`data-comment-project-anchor\` and a stable \`data-comment-field-key\` on the annotatable node. For Vue render the matching \`data-comment-anchor\` through template bindings. For React render it through JSX. Use the fixed semantic tuple from the comment anchor contract: tab group, tab, table, business row, column, field. Never use rendered labels or row indexes as identity. Table and HUI-Vue slot rendering must mark only one copy of a fixed-column cell. Put \`data-comment-container\` on the actual drawer or dialog root using the business record key. For lazy routes, tabs and overlays provide \`window.odCommentPresentation\` with display/query-only entry dimensions and a dismissal operation that waits for the backdrop to exit. Use the existing navigator, component state and read-only queries. Keep submit, delete and save out of comment navigation.
+
+For Vue 2 HUI select options, form the field key from the select and option business keys. Mark the actual popup root as the comment container and carry the owning tab group and tab keys onto body-mounted popups. Record opening the dropdown after its owning view and any parent overlay in the presentation dependencies. Change popup visibility through the component state and preserve the selected value.
+
 ### 4. Verify the Changes
 
 Reopen every modified file and confirm that the requested changes were actually written, every applicable instance was updated, and all remaining constraints were preserved. Never report a change that was not completed.

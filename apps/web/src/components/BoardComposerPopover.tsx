@@ -782,7 +782,7 @@ export function BoardComposerPopover({
       role="dialog"
       aria-modal="false"
       aria-label="Annotation"
-      style={docked ? undefined : {
+      style={{
         ...popoverStyle,
         maxWidth,
         maxHeight: bounds?.height ? bounds.height * COMMENT_POPOVER_MAX_HEIGHT_RATIO : undefined,
