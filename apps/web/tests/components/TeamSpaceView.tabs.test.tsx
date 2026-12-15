@@ -445,7 +445,8 @@ describe('team space tab navigation', () => {
     expect(screen.queryByRole('dialog', { name: dialogTitle })).toBeNull();
   });
 
-  it('requires owner confirmation to revoke the existing overview share', async () => {
+  it.each(['owner', 'admin'] as const)('requires %s confirmation to revoke the existing overview share', async role => {
+    overviewRole = role;
     currentLink = shareLink;
     window.history.replaceState(null, '', '/team/team-1/deliverables');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);

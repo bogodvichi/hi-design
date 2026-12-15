@@ -28,7 +28,7 @@ export function WorkspaceOverviewShare({ workspaceId, workspaceName, role, porta
       }}>
       <RemixIcon name="share-forward-line" size={16} />
     </Button>
-    {open && canShare && <ShareDialog workspaceId={workspaceId} workspaceName={workspaceName} canRevoke={role === 'owner'} portalHost={portalHost} onClose={() => {
+    {open && canShare && <ShareDialog workspaceId={workspaceId} workspaceName={workspaceName} canRevoke={role === 'owner' || role === 'admin'} portalHost={portalHost} onClose={() => {
       setOpen(false);
       trigger.current?.focus();
     }} />}
