@@ -416,7 +416,7 @@ describe('FileViewer presentation comments', () => {
     });
   });
 
-  it('replays the saved view once when a dialog blocks the next comment in a reused preview', async () => {
+  it.each([true, false])('replays the saved view once when a dialog blocks the next comment (home point %s)', async hasHome => {
     const projectId = 'project-comment-dialog-to-view';
     installFetchMock(projectId);
     const dialog = savedComment();
@@ -425,7 +425,7 @@ describe('FileViewer presentation comments', () => {
     const category: PreviewComment = {
       ...dialog, id: 'category', elementId: 'category-title', note: 'Category title',
       position: {
-        ...dialog.position, anchorId: 'auto_0123456789abcdef',
+        ...dialog.position, homePoint: hasHome ? dialog.position.homePoint : undefined, anchorId: 'auto_0123456789abcdef',
         artifactAnchor: {
           sourceRevision: '1:12345678', target: { selector: 'h1', tag: 'h1', text: 'Category' }, view,
           display: { view, steps: [{ kind: 'view', action: 'click', trigger: { selector: '#category', tag: 'button' }, view }] },
@@ -464,11 +464,14 @@ describe('FileViewer presentation comments', () => {
     opened.reply(commentTarget(dialog.elementId));
     const next = await focusIn(replay(), category, true);
     next.reply(blocked);
-    const retry = await focusIn(replay(), category);
+    const retryFrame = replay();
+    const retry = await focusIn(retryFrame, category);
+    expect(retry.focus.requestId).not.toBe(next.focus.requestId);
     expect(retry.focus.homeOnly).toBe(false);
     expect(retry.focus.position.artifactAnchor.display).toEqual(category.position.artifactAnchor?.display);
     retry.reply(blocked);
-    expect((await focusIn(replay(), category)).focus.homeOnly).toBe(true);
+    if (hasHome) expect((await focusIn(replay(), category)).focus.homeOnly).toBe(true);
+    else expect(replay()).toBe(retryFrame);
   });
 
   it('keeps the comments dock fixed and stacks it on narrow previews', () => {

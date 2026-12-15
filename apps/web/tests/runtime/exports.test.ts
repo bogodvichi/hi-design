@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMockOpenDesignHost } from '@open-design/host/testing';
+import { previewCommentSourceRevision } from '@open-design/contracts';
 import {
   archiveFilenameFrom,
   archiveRootFromFilePath,
@@ -1274,8 +1275,9 @@ describe('sandboxed preview Blob exports', () => {
   });
 
   it('adds comment controls without changing the Blob URL opening transport', async () => {
+    const source = '<main data-comment-target>Review artifact</main>';
     openSandboxedPreviewInNewTab(
-      '<main data-comment-target>Review artifact</main>',
+      source,
       'Review preview',
       { selectionBridge: true },
       {
@@ -1329,6 +1331,7 @@ describe('sandboxed preview Blob exports', () => {
     expect(wrapper).toContain('"token":"comment-token"');
     expect(wrapper).toContain('"channelName":"hi-design:new-tab-comments:comment-token"');
     expect(wrapper).toContain('"filePath":"pages/review.html"');
+    expect(wrapper).toContain(previewCommentSourceRevision(source));
     expect(wrapper).toContain('sandbox="allow-scripts"');
     expect(wrapper).not.toContain('allow-same-origin');
     expect(wrapper).toContain('od:comment-target');

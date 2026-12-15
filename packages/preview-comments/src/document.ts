@@ -930,10 +930,14 @@ export function buildPreviewCommentDocument(
         && new Set(path).size === path.length && path.every(function(key){ return typeof key === "string" && /^[a-zA-Z0-9_:.~-]{1,180}$/.test(key); })) {
         position.containerPath = path.slice();
       }
-      ["semantics", "presentation", "reference"].forEach(function(key) {
+      ["semantics", "presentation", "reference", "homePoint"].forEach(function(key) {
         var field = value[key];
         if (field && typeof field === "object" && JSON.stringify(field).length <= 36000) position[key] = field;
       });
+      var evidence = value.artifactAnchor;
+      if (/^auto_[0-9a-f]{16}$/.test(position.anchorId) && evidence?.target && evidence.view
+        && (!evidence.display || Array.isArray(evidence.display.steps))
+        && JSON.stringify(evidence).length <= 256000) position.artifactAnchor = evidence;
       var notice = value.noticePresentation;
       if (cleanString(notice?.markup, 12000) && (notice.top === undefined || (finite(notice.top) && Math.abs(notice.top) <= 10000))) {
         position.noticePresentation = { markup:notice.markup, top:notice.top,

@@ -455,6 +455,7 @@
     var DESKTOP_REVIEW_BRIDGE = /*DESKTOP_REVIEW_BRIDGE*/'';
     var OVERVIEW = /*OVERVIEW_DATA*/null;
     var annotateCommentElements = /*SHARE_COMMENT_ANNOTATOR*/null;
+    var commentSourceRevision = /*SHARE_COMMENT_REVISION*/null;
     var SHARED_COMMENTS = /*SHARED_COMMENTS*/null;
     var createShareCommentPointer = /*SHARE_COMMENT_POINTER*/null;
     var PREVIEW_TITLE = /*PREVIEW_TITLE*/'';
@@ -928,7 +929,7 @@
               parsed.head.prepend(policy);
             }
             var doctype = parsed.doctype ? new XMLSerializer().serializeToString(parsed.doctype) : '';
-            observedDocument = doctype + parsed.documentElement.outerHTML + SHARED_COMMENTS.selectionBridge;
+            observedDocument = doctype + parsed.documentElement.outerHTML + SHARED_COMMENTS.selectionBridge.replace('__OD_SHARE_SOURCE_REVISION__', commentSourceRevision(source));
           } catch (error) {
             // The URL preview can still render if its HTML could not be fetched.
           }

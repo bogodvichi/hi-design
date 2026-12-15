@@ -1028,7 +1028,7 @@ function meaningfulDomFallbackTarget(el) {
     historicalCommentNotice = null;
   }
   function followCommentDisplay(id, element, position){
-    if (!id || !element || !position?.homePoint) return;
+    if (!id || !element || !(position?.homePoint || position?.artifactAnchor)) return;
     var popup = owningDisplayPopup(element) || declaredContainerChain(element)[0]?.element;
     var display = artifactAnchors.get(position.anchorId)?.display;
     if (display && displayViewMatches(display.view)) {
@@ -1198,13 +1198,14 @@ function meaningfulDomFallbackTarget(el) {
     }
     draftArtifactAnchor = null;
   }
-  var fingerprintKeyAttributes = ['id', 'data-od-page-id', 'data-comment-key', 'data-testid', 'data-key', 'data-row-key', 'data-device-id', 'name'];
+  var fingerprintKeyAttributes = ['id', 'data-od-page-id', 'data-comment-key', 'data-testid', 'data-key', 'data-row-key', 'data-device-id', 'name', 'aria-label'];
   function commentFingerprint(element){
+    var text = commentTargetText(element);
     var key = fingerprintKeyAttributes.flatMap(function(attribute){
+      if (text && attribute === 'aria-label') return [];
       var value = element.getAttribute(attribute);
       return value && value.length <= 180 ? [{ attribute:attribute, value:value }] : [];
     })[0];
-    var text = commentTargetText(element);
     var selector = domSelectorFor(element);
     return selector && (key || text) ? { selector:selector, tag:element.localName, key:key, text:text } : null;
   }
@@ -2132,7 +2133,8 @@ function meaningfulDomFallbackTarget(el) {
     var cell = el.closest('td, th, [role="cell"], [role="gridcell"]');
     var row = display?.optionValue === undefined ? cell?.closest('tr, [role="row"]') : null;
     var rowEvidence = row ? { cells:artifactRowCells(row), column:Array.from(row.children).indexOf(cell) } : null;
-    if (rowEvidence && (rowEvidence.cells.length > 64 || rowEvidence.column < 0 || !rowEvidence.cells[rowEvidence.column])) return null;
+    if (rowEvidence && (rowEvidence.cells.length > 64 || rowEvidence.column < 0 || rowEvidence.column >= rowEvidence.cells.length
+      || !rowEvidence.cells[rowEvidence.column] && !target.key)) return null;
     var view = reference.view;
     var evidence = { sourceRevision:artifactSourceRevision, target:target, view:view };
     if (display) evidence.display = display;
@@ -2582,7 +2584,7 @@ function meaningfulDomFallbackTarget(el) {
     var display = evidence?.display;
     var hasPopupSteps = display?.steps.some(function(step){ return step.kind !== 'view'; });
     var homeView = position.homePoint?.view;
-    if (position.homePoint) {
+    if (position.homePoint || position.artifactAnchor) {
       // An already open, verified calendar can still require a different month.
       var open = !found.el && display && readArtifactDisplays(display);
       var wanted = new Set(open?.calendarMonth ? open.containers : []);
@@ -2618,7 +2620,7 @@ function meaningfulDomFallbackTarget(el) {
           checkRow = false;
           continue;
         }
-        if (!position.homePoint || Date.now() >= targetDeadline) break;
+        if (!(position.homePoint || position.artifactAnchor) || Date.now() >= targetDeadline) break;
         await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
         if (!signal.aborted && !artifactProjectionDirty && evidence && findArtifactAnchor(evidence, activeCommentPage())) {
           artifactProjectionDirty = true;
@@ -2720,7 +2722,7 @@ function meaningfulDomFallbackTarget(el) {
     clearCommentReveal();
     var controller = new AbortController();
     declaredFocus = controller;
-    if (data.position?.homePoint) rememberSavedArtifactAnchor(data.position.anchorId, data.position.artifactAnchor, true);
+    rememberSavedArtifactAnchor(data.position?.anchorId, data.position?.artifactAnchor, true);
     var displaySteps = artifactAnchors.get(data.position?.anchorId)?.display?.steps.length || 0;
     var timeout = window.setTimeout(function(){ controller.abort(); }, data.position?.homePoint
       ? 5400 + 2400 * displaySteps : 2600 + 1800 * displaySteps);
@@ -3513,9 +3515,10 @@ function meaningfulDomFallbackTarget(el) {
       watchedComments = Array.isArray(data.comments) ? data.comments : [];
       if (window.__odNestedCommentTargets) watchedComments = watchedComments.filter(comment => !comment.elementId?.startsWith('nested-frame:'));
       var retained = new Set(watchedComments.map(function(comment){ return comment.position?.anchorId; }));
-      var watchedIds = new Set(watchedComments.map(function(comment){ return comment.id; }));
+      watchedCommentsById = new Map(watchedComments.map(function(comment){ return [comment.id, comment]; }));
       for (var previous of previouslyWatched) {
-        if (!previous.position?.homePoint || watchedIds.has(previous.id)) continue;
+        var updated = watchedCommentsById.get(previous.id);
+        if (!previous.position || updated && updated.position?.anchorId === previous.position.anchorId) continue;
         if (activeReferenceComment?.id === previous.id || historicalCommentNotice?.id === previous.id) clearCommentReveal();
         var removed = previous.position?.anchorId;
         if (!removed || retained.has(removed)
@@ -3527,9 +3530,8 @@ function meaningfulDomFallbackTarget(el) {
         for (var node of declaredNodes('data-comment-anchor', removed)) node.removeAttribute('data-comment-anchor');
       }
       for (var comment of watchedComments) {
-        if (comment.position?.homePoint) rememberSavedArtifactAnchor(comment.position.anchorId, comment.position.artifactAnchor);
+        rememberSavedArtifactAnchor(comment.position?.anchorId, comment.position?.artifactAnchor);
       }
-      watchedCommentsById = new Map(watchedComments.map(function(comment){ return [comment.id, comment]; }));
       draftContentContainer = typeof data.draftContentContainer === 'string' ? data.draftContentContainer : '';
       syncCommentResizeTargets();
       trackCommentMotion();
@@ -3550,6 +3552,7 @@ function meaningfulDomFallbackTarget(el) {
     if (data.type === 'od:comment-focus' && ev.source === window.parent) {
       if (data.elementId?.startsWith('nested-frame:') && document.querySelector('[data-od-nested-preview-tools]')) return;
       if (data.readOnly === true) {
+        rememberSavedArtifactAnchor(data.position?.anchorId, data.position?.artifactAnchor, true);
         var found = liveMarkedPayload(data, activeCommentPage());
         window.parent.postMessage(Object.assign({}, found, {
           type:'od:comment-focus-result', requestId:data.requestId, hidden:!found,
@@ -3636,7 +3639,7 @@ function meaningfulDomFallbackTarget(el) {
       if (focusedCommentDisplay?.id !== activeSavedCommentId) {
         focusedCommentDisplay = null;
         var position = watchedCommentsById.get(activeSavedCommentId)?.position;
-        if (position?.homePoint && position.anchorId) followCommentDisplay(activeSavedCommentId, declaredCommentTarget(position).el, position);
+        if (position?.anchorId) followCommentDisplay(activeSavedCommentId, declaredCommentTarget(position).el, position);
       }
       schedulePostActiveCommentTarget();
       return;
@@ -3963,10 +3966,10 @@ function meaningfulDomFallbackTarget(el) {
   });
   mo.observe(document.documentElement, {
     subtree:true, childList:true, characterData:true, attributes:true,
-    attributeFilter:['class', 'style', 'id', 'hidden', 'inert', 'role', 'aria-hidden', 'aria-modal', 'aria-selected',
+    attributeFilter:['class', 'style', ...fingerprintKeyAttributes, 'hidden', 'inert', 'role', 'aria-hidden', 'aria-modal', 'aria-selected',
       'aria-expanded', 'aria-current', 'aria-controls', 'aria-owns', 'aria-describedby', 'data-state', 'open',
       'data-comment-anchor', 'data-comment-container', 'data-comment-backdrop', 'data-comment-project-anchor',
-      ...semanticAttributes.map(function(entry){ return entry[1]; }), 'data-od-page-id', 'data-od-page-active']
+      ...semanticAttributes.map(function(entry){ return entry[1]; }), 'data-od-page-active']
   });
   // Reflect the host-requested initial modes on the documentElement so
   // the cursor/hover styles match what the bridge picks up on click.

@@ -4234,6 +4234,7 @@ function sameCommentDraftTarget(
 ): boolean {
   return current?.filePath === target.filePath
     && current.elementId === target.elementId
+    && current.position.anchorId === target.position.anchorId
     && current.position.pageId === target.position.pageId
     && current.position.collectionAnchor?.itemKey === target.position.collectionAnchor?.itemKey
     && current.slideIndex === target.slideIndex
@@ -6249,6 +6250,7 @@ function retainCommentHoverPoint(
   refreshed: PreviewCommentSnapshot,
 ): PreviewCommentSnapshot {
   if (current.elementId !== refreshed.elementId || current.position.pageId !== refreshed.position.pageId) return refreshed;
+  if (refreshed.position.anchorId && current.position.anchorId !== refreshed.position.anchorId) return refreshed;
   const contentPoint = refreshed.position.contentPoint ?? current.position.contentPoint;
   const reference = refreshed.position.reference ?? current.position.reference;
   const presentation = refreshed.position.presentation ?? current.position.presentation;
@@ -6264,6 +6266,17 @@ function retainCommentHoverPoint(
       x: current.hoverPoint.x + refreshed.position.x - current.position.x,
       y: current.hoverPoint.y + refreshed.position.y - current.position.y,
     },
+  };
+}
+
+function refreshCommentSelection(current: PreviewCommentSnapshot, updated: PreviewCommentSnapshot): PreviewCommentSnapshot {
+  if (!current.position.anchorId) return retainCommentHoverPoint(current, updated);
+  if (updated.position.anchorId && updated.position.anchorId !== current.position.anchorId) return current;
+  const refreshed = retainCommentHoverPoint(current, updated);
+  return {
+    ...refreshed,
+    selector: current.selector,
+    position: { ...refreshed.position, ...normalizePreviewCommentMarker(current.position) },
   };
 }
 
@@ -12881,7 +12894,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!commentFocus || !workspaceActive || !boardMode) return;
     if (commentFocus.replay && !commentReplayFrame) return;
-    if (!commentFocus.replay && !commentFocus.comment.position.homePoint
+    if (!commentFocus.replay && !commentFocus.comment.position.homePoint && !commentFocus.comment.position.artifactAnchor
       && !inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame) return;
     const { id, comment } = commentFocus;
     const nativeReplay = Boolean(commentFocus.replay && applicationPreview);
@@ -13105,14 +13118,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (data.type === 'od:comment-focus-result') {
         const focus = commentFocusRef.current;
         if (!focus || focus.id !== data.requestId || activePreviewCommentIdRef.current !== focus.comment.id) return;
-        if (focus.comment.position.homePoint && focus.replay !== 'home') {
+        if ((focus.comment.position.homePoint || focus.comment.position.artifactAnchor) && focus.replay !== 'home') {
           // A reused preview can still show the previous comment's dialog.
           // Only a frame created for this request has tried a clean replay.
           if (data.locationReason === 'blockedByOverlay' && commentReplay?.id !== focus.id) {
             retryCommentInPreview(focus, 'locate');
             return;
           }
-          if (data.homeRequired || data.hidden) {
+          if (focus.comment.position.homePoint && (data.homeRequired || data.hidden)) {
             retryCommentInPreview(focus, 'home');
             return;
           }
@@ -13182,7 +13195,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           if (!updated || !isValidCommentOverlayPosition(updated.position)) {
             return nested || commentFocusRef.current || (activeId && current.position.contentPoint) ? current : null;
           }
-          const retained = retainCommentHoverPoint(current, updated);
+          const retained = activeId ? retainCommentHoverPoint(current, updated) : refreshCommentSelection(current, updated);
           return commentSnapshotEqual(current, retained) ? current : retained;
         });
         setHoveredCommentTarget((current) => {
@@ -13212,7 +13225,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           if (!current || current.elementId !== snapshot.elementId
             || current.position.pageId !== snapshot.position.pageId) return current;
           if (activePreviewCommentIdRef.current && current.position.anchorId !== snapshot.position.anchorId) return current;
-          const retained = retainCommentHoverPoint(current, snapshot);
+          const retained = activePreviewCommentIdRef.current
+            ? retainCommentHoverPoint(current, snapshot) : refreshCommentSelection(current, snapshot);
           return commentSnapshotEqual(current, retained) ? current : retained;
         });
         setHoveredCommentTarget((current) => {
@@ -15049,7 +15063,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       goToSlide(comment.slideIndex);
     }
     setMode('preview');
-    const focus = commentReplay || !useUrlLoadPreview || commentsUseUrlFrame || inTabPresent || comment.position.homePoint
+    const focus = commentReplay || !useUrlLoadPreview || commentsUseUrlFrame || inTabPresent
+      || comment.position.homePoint || comment.position.artifactAnchor
       ? { id: commentFocusPrefix + '-' + ++commentFocusSerial.current, comment, replay: commentReplay || recovered ? 'locate' as const : undefined }
       : null;
     if (focus?.replay && !commentReplay) setCommentReplay({ id: focus.id, visible: false });

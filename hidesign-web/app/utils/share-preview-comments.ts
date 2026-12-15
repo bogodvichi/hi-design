@@ -4,13 +4,17 @@ import {
 } from '../../../packages/preview-comments/src/document.ts';
 import { buildNativeScrollbarsScript } from '../../../packages/components/src/overlay-scrollbars-runtime.ts';
 import { PREVIEW_OVERLAY_BUTTON_CSS } from '../../../packages/components/src/preview-overlay-css.ts';
-import { PREVIEW_COMMENT_PAGE_ID_PATTERN } from '../../../packages/contracts/src/api/comments.ts';
+import { PREVIEW_COMMENT_PAGE_ID_PATTERN, previewCommentSourceRevision } from '../../../packages/contracts/src/api/comments.ts';
 import { buildPreviewSandboxShim } from '../../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
 import { buildPreviewSelectionBridge, DEFAULT_COMMENT_ALT_HINT } from '../../../packages/preview-comments/src/selection.ts';
 export { COMMENT_ELEMENT_ANNOTATOR, COMMENT_POINTER_FACTORY } from '../../../packages/preview-comments/src/selection.ts';
 
+export const COMMENT_SOURCE_REVISION = previewCommentSourceRevision.toString();
+
 export function buildShareCommentSelection() {
-  const { style, script } = buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, { shareReview: true });
+  const { style, script } = buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, {
+    shareReview: true, artifactSourceRevision: '__OD_SHARE_SOURCE_REVISION__',
+  });
   return style + script;
 }
 

@@ -12071,12 +12071,20 @@ describe('FileViewer tweaks toolbar', () => {
     });
 
     changeZoom(125);
+    const marker = {
+      anchorId: 'auto_0123456789abcdef',
+      homePoint: { x: 420, y: 300 },
+      artifactAnchor: {
+        sourceRevision: '42:12345678', view: { hash: '' },
+        target: { selector: 'body > p:nth-of-type(1)', tag: 'p', text: 'Mood' },
+      },
+    };
     const moodTarget = {
       elementId: 'mood',
       selector: '[data-od-id="mood"]',
       label: 'Mood',
       text: 'Mood',
-      position: { x: 80, y: 240, width: 200, height: 60, contentPoint: { x: 420, y: 300 } },
+      position: { ...marker, x: 80, y: 240, width: 200, height: 60, contentPoint: { x: 420, y: 300 } },
       hoverPoint: { x: 420, y: 300 },
       htmlHint: '<p data-od-id="mood">Mood</p>',
     };
@@ -12117,10 +12125,17 @@ describe('FileViewer tweaks toolbar', () => {
     expect(frame.parentElement?.closest('[style*="scale(0.75)"]')).toBeTruthy();
     expect(screen.getByTestId('comment-active-pin').style.left).toBe('315px');
     expect(screen.getByTestId('comment-active-pin').style.top).toBe('150px');
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      source: previewWindow,
+      data: {
+        ...refreshedMoodTarget, type: 'od:comment-active-target-update', text: 'Another record',
+        position: { ...refreshedMoodTarget.position, anchorId: 'auto_fedcba9876543210' },
+      },
+    })));
     fireEvent.change(screen.getByTestId('comment-popover-input'), { target: { value: 'Fixed point' } });
     fireEvent.click(screen.getByTestId('comment-popover-save'));
     expect(onSavePreviewComment).toHaveBeenCalledWith(
-      expect.objectContaining({ position: expect.objectContaining({ contentPoint: { x: 420, y: 300 } }) }),
+      expect.objectContaining({ text: 'Mood', position: expect.objectContaining({ ...marker, contentPoint: { x: 420, y: 300 } }) }),
       'Fixed point',
       false,
       undefined,

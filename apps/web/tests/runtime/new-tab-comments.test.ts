@@ -606,6 +606,55 @@ describe('new-tab comment protocol', () => {
 });
 
 describe('new-tab comments wrapper', () => {
+  it('keeps row and display evidence through creation, snapshot, watch and focus', () => {
+    const token = 'row-evidence';
+    const channelName = NEW_TAB_COMMENT_CHANNEL_PREFIX + token;
+    const channel = new FakeBroadcastChannel(channelName);
+    const html = buildNewTabCommentsPreviewDocumentV2('<main>Records</main>', 'Review', {
+      token, channelName, filePath: FILE_PATH, labels: LABELS,
+    });
+    const { window } = new JSDOM(html, { url: ORIGIN, runScripts: 'outside-only', pretendToBeVisual: true });
+    try {
+      Object.defineProperty(window, 'BroadcastChannel', { value: class { constructor() { return channel; } } });
+      const { document } = window;
+      window.eval(document.querySelector('script[data-od-new-tab-comments]')!.textContent!);
+      const frame = document.querySelector<HTMLIFrameElement>('#preview')!;
+      const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+      const view = { hash: '', pageId: 'records', tabs: [] };
+      const position: PreviewComment['position'] = {
+        ...makeTarget().position, anchorId: 'auto_0123456789abcdef', homePoint: { x: 20, y: 35, view },
+        artifactAnchor: {
+          sourceRevision: '42:12345678', view, target: { tag: 'td', selector: 'td', text: 'Sep 1' },
+          row: { tableKey: 'records', cells: ['Room 6', 'Sep 1'], column: 1, columnKey: 'date',
+            key: { property: 'data-comment-row-key', value: 'r6' }, page: 2 },
+          display: { view, steps: [{ kind: 'dialog', action: 'click',
+            container: { tag: 'aside', selector: 'aside', text: 'Records' },
+            trigger: { tag: 'button', selector: 'button', text: 'Show' } }] },
+        },
+        presentation: { entry: 'app', dependencies: [{ key: 'page', value: 'records' }, { key: 'record', value: 'r6' }] },
+      };
+      const snapshot = (comments: PreviewComment[]) => channel.emit({
+        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN, capabilities: { canCreate: true }, comments,
+      });
+      snapshot([]);
+      document.querySelector<HTMLElement>('#comments-toggle')!.click();
+      window.dispatchEvent(new window.MessageEvent('message', {
+        source: frame.contentWindow, data: { type: 'od:comment-target', ...makeTarget({ position }) },
+      }));
+      const input = document.querySelector<HTMLTextAreaElement>('#new-comment-input')!;
+      input.value = 'Check date';
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(channel.posted.find(message => message.type === 'save-comment')).toMatchObject({ target: { position } });
+      snapshot([makeComment('date', { position })]);
+      document.querySelector<HTMLElement>('[data-comment-card]')!.click();
+      expect(post).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'od:comment-watch-anchors', comments: [expect.objectContaining({ position })],
+      }), '*');
+      expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'od:comment-focus', position }), '*');
+    } finally { window.close(); }
+  });
+
   it('opens each comment on a shared anchor with only its own replies', () => {
     const token = 'shared-anchor';
     const channelName = `${NEW_TAB_COMMENT_CHANNEL_PREFIX}${token}`;

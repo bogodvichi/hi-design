@@ -356,6 +356,41 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { reopened.win.close(); }
   });
 
+  it.each(['aria-label', 'data-key'])('tracks an icon button by %s when its DOM node is reused', async attribute => {
+    const body = '<button ' + attribute + '="Details"></button><button ' + attribute + '="Other"></button>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['button', 'button:last-child'], body);
+    try {
+      const [first, second] = win.document.querySelectorAll('button');
+      first!.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.artifactAnchor?.target.key).toEqual({ attribute, value: 'Details' });
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-artifact-anchor-saved', anchorId: position.anchorId, evidence: position.artifactAnchor,
+      } }));
+      await new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()));
+      second!.setAttribute(attribute, 'Details');
+      await vi.waitFor(() => expect(first!.hasAttribute('data-comment-anchor')).toBe(false));
+      expect(second!.hasAttribute('data-comment-anchor')).toBe(false);
+      first!.setAttribute(attribute, 'Other');
+      await vi.waitFor(() => expect(second!.getAttribute('data-comment-anchor')).toBe(position.anchorId));
+    } finally { win.close(); }
+  });
+
+  it('captures an icon-only action in a table cell with no text', () => {
+    const body = '<table><tbody><tr><td>Room 6</td><td><button aria-label="Details"></button></td></tr></tbody></table>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['button'], body);
+    try {
+      win.document.querySelector('button')!.dispatchEvent(new win.MouseEvent('click', {
+        altKey: true, bubbles: true, clientX: 30, clientY: 32,
+      }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.artifactAnchor).toMatchObject({
+        target: { tag: 'button', key: { attribute: 'aria-label', value: 'Details' } },
+        row: { cells: ['Room 6', ''], column: 1 },
+      });
+    } finally { win.close(); }
+  });
+
   it('projects a unique stable key and restores the same anchor on a replacement node', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
       '<p data-comment-project-anchor data-comment-field-key="heading">Before</p>', 'comment', ['p'],
@@ -887,7 +922,28 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
-  it('locates a late-mounted target and clears its marker after the last comment is deleted', async () => {
+  it('replaces a corrected comment anchor without leaving the old marker behind', async () => {
+    const body = '<h2 id="first">First</h2><h2 id="second">Second</h2>';
+    const { win } = setupBridgeDom(body, 'comment', ['#first', '#second'], body);
+    try {
+      const watch = (id: string, anchorId: string) => {
+        const position = { anchorId, homePoint: { x: 20, y: 30 }, artifactAnchor: {
+          sourceRevision: previewCommentSourceRevision(body), view: { hash: '' },
+          target: { selector: '#' + id, tag: 'h2', key: { attribute: 'id', value: id } },
+        } };
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+          type: 'od:comment-watch-anchors', comments: [{ id: 'same-comment', position }],
+        } }));
+      };
+      const marked = () => [...win.document.querySelectorAll('[data-comment-anchor]')].map(node => node.id);
+      watch('first', 'auto_0123456789abcdef');
+      await vi.waitFor(() => expect(marked()).toEqual(['first']));
+      watch('second', 'auto_fedcba9876543210');
+      await vi.waitFor(() => expect(marked()).toEqual(['second']));
+    } finally { win.close(); }
+  });
+
+  it.each([true, false])('locates a late-mounted target and clears its last marker (home point %s)', async hasHome => {
     const body = '<main></main>';
     const html = '<!doctype html><html><body>' + body + '</body></html>';
     const { win, parentPostMessage } = setupBridgeDom(body, 'comment', [], html);
@@ -898,7 +954,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         target: { selector: '#device', tag: 'h2', text: 'Device name', key: { attribute: 'id', value: 'device' } },
         view: { hash: '' },
       };
-      const position = { anchorId, artifactAnchor, homePoint: { x: 20, y: 30 } };
+      const position = { anchorId, artifactAnchor, ...(hasHome ? { homePoint: { x: 20, y: 30 } } : {}) };
       const comments = [{ id: 'one', position }, { id: 'two', position }];
       const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
       send({ type: 'od:comment-watch-anchors', comments });
