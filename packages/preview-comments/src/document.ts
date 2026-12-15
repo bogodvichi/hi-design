@@ -1871,7 +1871,9 @@ export function buildPreviewCommentDocument(
       var target = comment || currentTarget;
       var missingAnchor = !comment && ((!CONFIG.sharePreview || shareAnchorBridge) && target?.position.pageId
         && target.position.pageId !== currentPageId);
-      if (!commentMode || !target || missingAnchor) {
+      // A pending share focus has no final position yet. Reserve the corner
+      // fallback for a completed lookup that really has no visible target.
+      if (!commentMode || !target || missingAnchor || (CONFIG.sharePreview && comment && focusRequest)) {
         popover.hidden = true;
         return;
       }
@@ -2475,6 +2477,10 @@ export function buildPreviewCommentDocument(
         if (focused) {
           liveTargets[focused.elementId] = focused;
           verifiedCommentTargets[activeComment.id] = focused;
+          // The bridge may deliver its next pin projection after the focus result.
+          if (shareAnchorBridge && !data.hidden && focused.hoverPoint) {
+            sharePositions.set(activeComment.id, { ...focused.hoverPoint, locationKind:focused.locationKind });
+          }
         }
         render();
         return;

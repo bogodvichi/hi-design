@@ -368,13 +368,28 @@ for (const overview of [false, true]) {
       body.append(dialog);
       dialog.showModal();
     });
-    await cardFor('marked-dates').click();
+    // The first painted frame must already be at the restored target, even
+    // when the bridge has to switch previews to preserve an open form.
+    const [firstPosition] = await Promise.all([
+      popover.evaluate(async node => {
+        do {
+          await new Promise(requestAnimationFrame);
+        } while (!node.getClientRects().length);
+        const { x, y } = node.getBoundingClientRect();
+        return [x, y];
+      }),
+      cardFor('marked-dates').click(),
+    ]);
     await expect(popover).toContainText('Marked dates discussion');
     await expect(artifact.getByRole('heading', { name: 'Review settings' })).toBeVisible();
     await expect(artifact.getByRole('tab', { name: 'Date filters' })).toHaveAttribute('aria-selected', 'true');
     await expect(artifact.getByText('Date range information')).toBeVisible();
     const pin = surface.locator('button[data-comment-id="marked-dates"]');
     await expect(pin.locator('img')).toBeVisible();
+    expect(await popover.evaluate(node => {
+      const { x, y } = node.getBoundingClientRect();
+      return [x, y];
+    })).toEqual(firstPosition);
     await expect(pin).not.toHaveText(/^#\d+$/);
     await expect(artifact.locator('body')).not.toHaveAttribute('data-selected');
     await page.getByRole('button', { name: '关闭评论', exact: true }).first().click();
