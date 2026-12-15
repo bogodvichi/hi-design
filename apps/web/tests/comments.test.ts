@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createCommentPreviewLifecycle } from '@open-design/preview-comments';
 import {
   buildBoardCommentAttachments,
   buildVisualAnnotationAttachment,
@@ -18,6 +19,50 @@ import {
 } from '../src/comments';
 import type { PreviewCommentSnapshot } from '../src/comments';
 import type { ChatCommentAttachment, ChatMessage, PreviewComment } from '../src/types';
+
+it('keeps the last confirmed preview across superseded requests, late replies and timeouts', () => {
+  vi.useFakeTimers();
+  try {
+    const render = vi.fn();
+    const abort = vi.fn();
+    const timedOut = vi.fn();
+    let serial = 0;
+    const preview = createCommentPreviewLifecycle<PreviewComment>({
+      requestId: () => String(++serial), canReplay: () => true, render, abort, timedOut,
+    });
+    const target = comment({ position: { ...comment({}).position, homePoint: { x: 12, y: 32 } } });
+    const focus = () => {
+      preview.start(target, { recovered: false });
+      return preview.focus!.id;
+    };
+    preview.result(focus(), target.id, { hidden: true }, false);
+    const visible = preview.focus!.id;
+    expect(preview.result(visible, target.id, { locationKind: 'exact' }, true)).toBe(true);
+    const replaced = focus();
+    const active = focus();
+    expect(abort).toHaveBeenCalledWith(replaced);
+    expect(preview.result(replaced, target.id, {}, true)).toBe(false);
+    expect(preview.result(active, 'another', {}, true)).toBe(false);
+    vi.advanceTimersByTime(7199);
+    expect(preview.focus?.id).toBe(active);
+    vi.advanceTimersByTime(1);
+    const pending = preview.focus!.id;
+    expect(preview.focus?.homeOnly).toBe(true);
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible, pending }));
+    vi.advanceTimersByTime(7199);
+    expect(timedOut).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(timedOut).toHaveBeenCalledWith(target);
+    expect(preview.result(pending, target.id, {}, true)).toBe(false);
+    expect(render).toHaveBeenLastCalledWith({ visible, pending: null, focus: null });
+    focus();
+    preview.reset();
+    expect(render).toHaveBeenLastCalledWith({ visible: null, pending: null, focus: null });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('uses one task number for the same marked target within an artifact', () => {
   const position = { x: 10, y: 20, width: 120, height: 48, anchorId: 'anc_device-name' };

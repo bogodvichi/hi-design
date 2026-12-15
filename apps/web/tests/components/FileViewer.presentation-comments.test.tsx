@@ -504,20 +504,31 @@ describe('FileViewer presentation comments', () => {
     const blocked = { hidden: true, locationReason: 'blockedByOverlay' };
     const initial = await focusIn(screen.getByTestId('artifact-preview-frame'), dialog, true);
     initial.reply(blocked);
-    const opened = await focusIn(replay(), dialog);
+    const visible = replay();
+    const opened = await focusIn(visible, dialog);
     opened.reply(commentTarget(dialog.elementId));
     expect(screen.queryByTestId('comment-popover-reply-bar')).toBeNull();
     expect(screen.queryByTestId('comment-popover-edit')).toBeNull();
     const next = await focusIn(replay(), category, true);
     next.reply(blocked);
     const retryFrame = replay();
+    expect(visible.isConnected).toBe(true);
+    expect(visible.style.opacity).toBe('1');
+    expect(retryFrame.style.opacity).toBe('0');
     const retry = await focusIn(retryFrame, category);
     expect(retry.focus.requestId).not.toBe(next.focus.requestId);
     expect(retry.focus.homeOnly).toBe(false);
     expect(retry.focus.position.artifactAnchor.display).toEqual(category.position.artifactAnchor?.display);
     retry.reply(blocked);
-    if (hasHome) expect((await focusIn(replay(), category)).focus.homeOnly).toBe(true);
-    else expect(replay()).toBe(retryFrame);
+    if (hasHome) {
+      const home = await focusIn(replay(), category);
+      expect(home.focus.homeOnly).toBe(true);
+      expect(visible.style.opacity).toBe('1');
+      home.reply({ hidden: true });
+    }
+    expect(retryFrame.isConnected).toBe(false);
+    expect(replay()).toBe(visible);
+    expect(visible.style.opacity).toBe('1');
   });
 
   it('keeps the comments dock fixed and stacks it on narrow previews', () => {

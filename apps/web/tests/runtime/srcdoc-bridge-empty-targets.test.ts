@@ -288,6 +288,257 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it.each(['replayed', 'already open', 'veto'])('only dismisses the HUI Vue 3 dialog opened by replay (%s)', async mode => {
+    const html = '<main data-v-app><button id="import" aria-controls="panel">Import</button>'
+      + '<p data-comment-anchor="outside">Outside</p></main>'
+      + '<div class="h-overlay-dialog" id="panel" role="dialog"><div class="h-dialog"><header class="h-dialog__header">'
+      + '<span role="heading">Import</span><button type="button" class="h-dialog__headerbtn">Close</button></header></div></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['span', 'p', '#import'], html);
+    try {
+      const doc = win.document;
+      const panel = doc.querySelector<HTMLElement>('#panel')!;
+      const beforeClose = vi.fn(() => mode !== 'veto');
+      const content = { type: { name: 'HDialogContent' }, vnode: { el: panel.firstElementChild },
+        parent: { type: { name: 'HDialog' }, props: { modelValue: true, beforeClose },
+          exposed: { visible: { get value() { return !panel.hidden; } } } } };
+      Object.assign(doc.querySelector('main')!, { _vnode: { component: content } });
+      Object.defineProperty(panel, 'getClientRects', { value: () => panel.hidden ? [] : [panel.getBoundingClientRect()] });
+      const close = vi.fn(() => { if (beforeClose()) panel.hidden = true; });
+      panel.querySelector('button')!.addEventListener('click', close);
+      doc.querySelector('#import')!.addEventListener('click', () => { panel.hidden = false; });
+      panel.querySelector('span')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-artifact-anchor-saved', anchorId: position.anchorId, evidence: position.artifactAnchor });
+      panel.hidden = mode !== 'already open';
+      send({ type: 'od:comment-focus', requestId: 'open', position });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ locationKind: 'exact', text: 'Import' });
+      send({ type: 'od:comment-focus', requestId: 'leave', position: { anchorId: 'outside' } });
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(-1);
+      expect(beforeClose).toHaveBeenCalledTimes(mode === 'already open' ? 0 : 1);
+      if (mode === 'replayed') expect(result).toMatchObject({ locationKind: 'exact', text: 'Outside' });
+      else expect(panel.hidden).toBe(false);
+    } finally { win.close(); }
+  });
+
+  it.each([2, 3])('restores the HUI Vue %i page size option by value after reordering without selecting it', async version => {
+    const next = version === 3;
+    const html = '<main data-v-app><div class="' + (next ? 'h-select' : 'el-select') + '" aria-label="Page size">'
+      + '<div class="h-select__wrapper h-tooltip__trigger">20</div></div></main>'
+      + '<div class="' + (next ? 'h-popper h-select__popper' : 'el-select-dropdown') + '" hidden>'
+      + '<ul role="listbox"><li role="option" id="h-id-21-4">100</li><li role="option">100</li></ul></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['li', 'main > div'], html);
+    try {
+      const doc = win.document;
+      const field = doc.querySelector('main > div')!;
+      const trigger = doc.querySelector<HTMLElement>('.h-select__wrapper')!;
+      const menu = doc.querySelector<HTMLElement>('body > div')!;
+      const item = doc.querySelector('li')!;
+      const select = vi.fn();
+      menu.addEventListener('click', select);
+      Object.defineProperty(menu, 'getClientRects', { value: () => menu.hidden ? [] : [menu.getBoundingClientRect()] });
+      const toggle = () => { menu.hidden = !menu.hidden; };
+      trigger.addEventListener('click', toggle);
+      if (next) {
+        const fieldVm = { type: { name: 'HSelect' }, vnode: { el: field } };
+        const popper = { type: { name: 'HPopper' }, parent: { type: { name: 'HTooltip' }, parent: fieldVm,
+          props: { get visible() { return !menu.hidden; } } },
+          exposed: { triggerRef: { value: trigger }, contentRef: { value: menu } } };
+        const options = Array.from(menu.querySelectorAll('li'), (el, i) => ({
+          component: { type: { name: 'HOption' }, vnode: { el }, props: { value: i ? 200 : 100 } },
+        }));
+        Object.assign(doc.querySelector('main')!, {
+          _vnode: { children: [{ component: fieldVm }, { component: popper }, ...options] },
+        });
+      } else {
+        Object.assign(field, { __vue__: { $el: field, $options: { name: 'ElSelect' },
+          $refs: { popper: { $el: menu } }, get visible() { return !menu.hidden; }, toggleMenu: toggle, hiddenMenu: toggle } });
+        menu.querySelectorAll('li').forEach((el, i) => Object.assign(el, {
+          __vue__: { $options: { name: 'ElOption' }, value: i ? 200 : 100 },
+        }));
+      }
+      trigger.click();
+      item.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.artifactAnchor?.display).toMatchObject({
+        optionValue: '100', steps: [{ kind: 'menu', trigger: { text: 'Page size' } }],
+      });
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-artifact-anchor-saved', anchorId: position.anchorId, evidence: position.artifactAnchor });
+      menu.hidden = true;
+      item.id = 'h-id-82-1';
+      item.parentElement!.append(item);
+      send({ type: 'od:comment-focus', requestId: 'size', position });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ locationKind: 'exact', text: '100' });
+      expect(item.getAttribute('data-comment-anchor')).toBe(position.anchorId);
+      expect(menu.hidden).toBe(false);
+      expect(select).not.toHaveBeenCalled();
+      expect(trigger.textContent).toBe('20');
+    } finally { win.close(); }
+  });
+
+  it.each([false, true])('checks the whole menu before recovering a legacy HUI option (ambiguous: %s)', async ambiguous => {
+    const html = '<main data-v-app><div class="h-select"><div class="h-select__wrapper">20</div></div></main>'
+      + '<div class="h-select__popper" hidden><ul role="listbox"><li role="option" id="h-id-2-4">100</li>'
+      + '<li role="option">' + (ambiguous ? '100' : '50') + '</li></ul></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['li', '.h-select'], html);
+    try {
+      const doc = win.document;
+      const field = doc.querySelector('.h-select')!;
+      const trigger = doc.querySelector('.h-select__wrapper')!;
+      const menu = doc.querySelector<HTMLElement>('.h-select__popper')!;
+      const open = vi.fn(() => { menu.hidden = false; });
+      trigger.addEventListener('click', open);
+      Object.defineProperty(menu, 'getClientRects', { value: () => menu.hidden ? [] : [menu.getBoundingClientRect()] });
+      const popper = { type: { name: 'HPopper' }, parent: { parent: { type: { name: 'HSelect' }, vnode: { el: field } },
+        props: { get visible() { return !menu.hidden; } } },
+        exposed: { triggerRef: { value: trigger }, contentRef: { value: menu } } };
+      const option = { type: { name: 'HOption' }, vnode: { el: doc.querySelector('li') }, props: { value: 100 } };
+      Object.assign(doc.querySelector('main')!, { _vnode: { children: [{ component: popper }, { component: option }] } });
+      const position = { homePoint: { x: 30, y: 32 }, reference: {
+        view: { hash: '', tabs: [] },
+        fingerprint: { tag: 'li', key: { attribute: 'id', value: 'h-id-1-4' }, text: '100', selector: 'ul > li:first-child' },
+        ancestorChain: [{ identity: { tag: 'ul', text: menu.textContent, selector: 'ul' } }],
+      } };
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'legacy', position,
+      } }));
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      if (ambiguous) {
+        expect(open).not.toHaveBeenCalled();
+        expect(result?.locationKind).not.toBe('exact');
+      } else {
+        expect(result).toMatchObject({ locationKind: 'exact', text: '100' });
+        expect(open).toHaveBeenCalledOnce();
+      }
+    } finally { win.close(); }
+  });
+
+  it('uses the declared Vue 2 HUI row key for slot columns with repeated text', async () => {
+    const html = '<div class="el-table"><div class="el-table__body-wrapper"><table><tbody>'
+      + '<tr><td class="code">E1</td><td class="state">Open</td></tr>'
+      + '<tr><td class="code">E2</td><td class="state">Open</td></tr></tbody></table></div></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['tr:last-child .state'], html);
+    try {
+      const host = win.document.querySelector('.el-table')!;
+      const cell = host.querySelector('tr:last-child .state')!;
+      Object.assign(host, { __vue__: {
+        $el: host, $options: { name: 'ElTable' }, rowKey: 'code', data: [{ code: 'E1' }, { code: 'E2' }],
+        store: { states: { columns: [{ id: 'code' }, { id: 'state', property: 'state' }] } },
+      } });
+      cell.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.artifactAnchor?.row).toMatchObject({
+        key: { property: 'code', value: 'E2' }, columnKey: 'state',
+      });
+    } finally { win.close(); }
+  });
+
+  it.each(['saved', 'legacy', 'saved distant', 'legacy distant', 'other pager'])('restores a Vue 3 HUI slot cell by its rendered row key (%s)', async kind => {
+    const html = '<main data-v-app><div class="h-table"><table class="h-table__body"><tbody>'
+      + '<tr><td class="name">Fault</td><td class="event"><span>E6</span></td></tr></tbody></table></div>'
+      + '<div class="h-pagination"><ul class="h-pager"><li class="number">1</li><li class="number">6</li></ul>'
+      + '<span class="h-pagination__jump"><input type="number" min="1" max="44"></span></div></main>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['td span'], html);
+    try {
+      const doc = win.document;
+      const cell = doc.querySelector('span')!;
+      const parent = {};
+      const table = { type: { name: 'HTable' }, parent, vnode: { el: doc.querySelector('.h-table') },
+        props: { rowKey: 'code', data: [{ code: 'E6' }] },
+        setupState: { store: { states: { columns: { value: [{ id: 'name' }, { id: 'event' }] } } } } };
+      const pager = { type: { name: 'HPagination' }, parent: kind === 'other pager' ? {} : parent,
+        vnode: { el: doc.querySelector('.h-pagination') }, props: { currentPage: 6 } };
+      Object.assign(doc.querySelector('main')!, { _vnode: { children: [{ component: table }, { component: pager }] } });
+      const jump = doc.querySelector('input')!;
+      const last = doc.querySelector('li:last-child')!;
+      function show(page: number) {
+        jump.value = String(page);
+        last.textContent = page === 44 ? '44' : '6';
+        pager.props.currentPage = page;
+        table.props.data = [{ code: 'E' + page }];
+        cell.textContent = 'E' + page;
+      }
+      const turn = vi.fn(() => show(6));
+      last.addEventListener('click', () => { if (last.textContent === '6') turn(); });
+      doc.querySelector('li:first-child')!.addEventListener('click', () => show(1));
+      jump.addEventListener('change', () => { if (jump.value === '6') turn(); });
+      cell.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      const evidence = position.artifactAnchor!;
+      if (kind === 'other pager') {
+        expect(evidence.row!.page).toBeUndefined();
+        return;
+      }
+      if (kind.startsWith('legacy')) evidence.row = { column: 1, cells: ['Fault', 'E6'] };
+      else expect(evidence.row).toMatchObject({ page: 6, key: { property: 'code', value: 'E6' }, columnKey: 'code' });
+      show(kind.endsWith('distant') ? 44 : 1);
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-artifact-anchor-saved', anchorId: position.anchorId, evidence });
+      send({ type: 'od:comment-focus', requestId: 'six', position });
+      await vi.waitFor(() => expect(turn).toHaveBeenCalledOnce());
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ locationKind: 'exact', text: 'E6' });
+      expect(cell.getAttribute('data-comment-anchor')).toBe(position.anchorId);
+    } finally { win.close(); }
+  });
+
+  it.each(['saved', 'legacy', 'ambiguous'])('binds a Vue 3 HUI teleported popover root to its own header (%s)', async kind => {
+    const filter = '<button type="button" class="h-tooltip__trigger" title="Filter"></button>';
+    const html = '<main data-v-app><table class="h-table__header"><thead><tr><th>Name' + filter
+      + '</th><th>Resources' + filter + '</th></tr></thead></table></main>'
+      + '<div class="h-popper h-popover" hidden>Reset</div><div class="h-popper h-popover">All Reset</div>';
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(html, 'comment', ['div:last-child'], html);
+    try {
+      const doc = win.document;
+      const controls = Array.from(doc.querySelectorAll('button'));
+      const panels = Array.from(doc.querySelectorAll('div'));
+      const popup = panels[1]!;
+      Object.defineProperty(popup, 'getClientRects', { value: () => popup.hidden ? [] : [popup.getBoundingClientRect()] });
+      const wrong = vi.fn();
+      controls[0]!.addEventListener('click', wrong);
+      const toggle = vi.fn(() => { popup.hidden = !popup.hidden; });
+      controls[1]!.addEventListener('click', toggle);
+      const children = controls.map((button, i) => ({ component: {
+        type: { name: 'HPopper' }, parent: { parent: { type: { name: 'HPopover' }, props: { trigger: 'click' } } },
+        exposed: { triggerRef: { value: button }, contentRef: { value: panels[i] } },
+      } }));
+      Object.assign(doc.querySelector('main')!, { _vnode: { children } });
+      popup.hidden = true;
+      clickAsUser(controls[1]!);
+      popup.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      if (kind === 'saved') {
+        expect(position.artifactAnchor?.display?.steps).toMatchObject([{
+          kind: 'popover', owner: { tag: 'th', text: 'Resources' }, trigger: { text: 'Filter' }, container: { text: 'All Reset' },
+        }]);
+        send({ type: 'od:comment-artifact-anchor-saved', anchorId: position.anchorId, evidence: position.artifactAnchor });
+        doc.querySelector('tr')!.prepend(controls[1]!.closest('th')!);
+      } else {
+        delete position.anchorId;
+        delete position.artifactAnchor;
+        popup.removeAttribute('data-comment-anchor');
+        if (kind === 'ambiguous') panels[0]!.textContent = popup.textContent;
+      }
+      popup.hidden = true;
+      toggle.mockClear();
+      send({ type: 'od:comment-focus', requestId: 'filter', position });
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      expect(wrong).not.toHaveBeenCalled();
+      if (kind === 'ambiguous') {
+        expect(toggle).not.toHaveBeenCalled();
+        expect(result?.locationKind).not.toBe('exact');
+      } else {
+        expect(result).toMatchObject({ locationKind: 'exact', text: 'All Reset' });
+        expect(toggle).toHaveBeenCalledOnce();
+        expect(popup.hidden).toBe(false);
+      }
+    } finally { win.close(); }
+  });
+
   it('opens a HUI page and locates the marked column of the correct device', async () => {
     const html = '<div class="el-table"><div class="el-table__body-wrapper"><table><tbody>'
       + '<tr><td class="code">CP-001</td><td class="type">Fast charge</td></tr>'
@@ -1405,7 +1656,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
-  it.each(['new', 'legacy', 'ambiguous', 'wrong detail'])('restores a detail view with repeated button labels (%s)', async kind => {
+  it.each(['new', 'legacy', 'hidden navigation', 'ambiguous', 'wrong detail'])('restores a detail view with repeated button labels (%s)', async kind => {
     const card = '<a href="#/styles/geo" aria-label="View Geometry"><span>Geometry</span><p>Angular forms</p></a>';
     const home = '<h1>Gallery</h1><a href="#styles">Styles</a><section id="styles">' + card + '</section>';
     const body = '<main>' + home + '</main>';
@@ -1464,6 +1715,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       main.innerHTML = home;
       dom.reconfigure({ url: 'about:blank' });
       replaying = true;
+      if (kind === 'hidden navigation') main.querySelector('a')!.hidden = true;
       if (kind === 'ambiguous') main.querySelector('section')!.insertAdjacentHTML('beforeend', card);
       for (const selector of ['h1', 'a', 'section a']) markVisible(win, selector);
       const result = await focus('from-home');

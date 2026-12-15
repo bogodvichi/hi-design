@@ -1,6 +1,10 @@
-// These pure functions also run inside the standalone document. Keep them closure-free.
-type WithDisplay = { display?: { steps: unknown[] } };
-type Position = { homePoint?: unknown; artifactAnchor?: WithDisplay; reference?: { unresolved?: WithDisplay } };
+// These functions also run inside the standalone document. Keep them closure-free.
+type WithDisplay = { display?: { steps: { kind?: string }[] } };
+type Position = {
+  homePoint?: unknown;
+  artifactAnchor?: WithDisplay & { target?: { tag: string }; imageRevision?: string };
+  reference?: { unresolved?: WithDisplay };
+};
 type FocusResult = {
   locationReason?: string;
   locationKind?: string;
@@ -9,15 +13,91 @@ type FocusResult = {
   hidden?: boolean;
 };
 
-export function commentReplayAction(position: Position, result: FocusResult, clean: boolean, home: boolean) {
-  if (home || !(position.homePoint || position.artifactAnchor)) return;
-  if (!clean && result.locationReason === 'blockedByOverlay') return 'locate';
-  if (position.homePoint && (result.homeRequired || result.hidden)) return 'home';
-}
+export type CommentPreviewState<T> = {
+  visible: string | null;
+  pending: string | null;
+  focus: { id: string; comment: T; homeOnly: boolean } | null;
+};
 
-export function commentFocusTimeout(position: Position) {
-  const display = position.artifactAnchor?.display ?? position.reference?.unresolved?.display;
-  return (position.homePoint ? 7200 : 4400) + 2400 * (display?.steps.length ?? 0);
+// Serialized into the standalone preview too. A null visible id means the
+// original document, which stays mounted even while a replay is visible.
+export function createCommentPreviewLifecycle<T extends { id: string; position: Position }>(host: {
+  requestId(): string;
+  canReplay(comment: T): boolean;
+  render(state: CommentPreviewState<T>): void;
+  abort(id: string): void;
+  timedOut(comment: T): void;
+}) {
+  let state: CommentPreviewState<T> = { visible: null, pending: null, focus: null };
+  let timer: ReturnType<typeof setTimeout>;
+
+  function publish(next: CommentPreviewState<T>) {
+    state = next;
+    host.render(next);
+  }
+
+  function stop() {
+    clearTimeout(timer);
+    if (state.focus) host.abort(state.focus.id);
+  }
+
+  function request(comment: T, stage?: 'locate' | 'home') {
+    stop();
+    const id = host.requestId();
+    const { position } = comment;
+    const display = position.artifactAnchor?.display ?? position.reference?.unresolved?.display;
+    const timeout = (position.homePoint ? 7200 : 4400) + 2400 * (display?.steps.length ?? 0);
+    timer = setTimeout(() => {
+      if (state.focus?.id !== id) return;
+      if (host.canReplay(comment) && position.homePoint && stage !== 'home') return request(comment, 'home');
+      cancel();
+      host.timedOut(comment);
+    }, timeout);
+    publish({ visible: state.visible, pending: stage ? id : null, focus: { id, comment, homeOnly: stage === 'home' } });
+  }
+
+  function cancel() {
+    if (!state.focus) return;
+    stop();
+    publish({ visible: state.visible, pending: null, focus: null });
+  }
+
+  return {
+    get focus() { return state.focus; },
+    start(comment: T, options: { recovered: boolean; native?: boolean }) {
+      const image = comment.position.artifactAnchor;
+      const steps = image?.display?.steps;
+      const reuseImage = !options.native && image?.target?.tag === 'img' && image.imageRevision
+        && steps?.length === 1 && steps[0]?.kind === 'dialog';
+      const clean = !state.visible && options.recovered && !reuseImage && host.canReplay(comment);
+      request(comment, clean ? 'locate' : undefined);
+    },
+    result(id: string | undefined, commentId: string | null, data: FocusResult, valid: boolean) {
+      const { focus, pending, visible } = state;
+      if (!focus || focus.id !== id || focus.comment.id !== commentId) return false;
+      const { comment, homeOnly } = focus;
+      const { position } = comment;
+      if (!homeOnly && host.canReplay(comment) && (position.homePoint || position.artifactAnchor)) {
+        if (!pending && data.locationReason === 'blockedByOverlay') {
+          request(comment, 'locate');
+          return false;
+        }
+        if (position.homePoint && (data.homeRequired || data.hidden)) {
+          request(comment, 'home');
+          return false;
+        }
+      }
+      clearTimeout(timer);
+      publish({ visible: pending && valid && !data.hidden ? pending : visible, pending: null, focus: null });
+      return true;
+    },
+    cancel,
+    reset(keepFocus = false) {
+      if (!state.visible && !state.focus) return;
+      if (!keepFocus) stop();
+      publish({ visible: null, pending: null, focus: keepFocus ? state.focus : null });
+    },
+  };
 }
 
 export function commentFocusLabel(result: FocusResult) {
