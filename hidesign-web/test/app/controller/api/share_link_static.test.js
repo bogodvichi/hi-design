@@ -18,11 +18,12 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
     const html = await controller._livePreview({ files: [] });
     const context = { doctype: '', parsed: { documentElement: { outerHTML: '<html></html>' } } };
     vm.runInNewContext(html.slice(html.indexOf('var annotateCommentElements ='), html.indexOf('var PREVIEW_TITLE =')), context);
-    const assemble = html.match(/observedDocument = doctype [^;]+;/)[0];
+    const assemble = html.match(/var sourceRevision = [^;]+;\s+observedDocument = doctype [^;]+;/)[0];
     for (const source of [ '<main>Room 1</main>', '<main>Room 2</main>' ]) {
       context.source = source;
       vm.runInNewContext(assemble, context);
-      assert(context.observedDocument.includes(previewCommentSourceRevision(source)));
+      assert.equal(context.sourceRevision, previewCommentSourceRevision(source));
+      assert(context.observedDocument.includes(context.sourceRevision));
       assert(!context.observedDocument.includes(source));
     }
   });

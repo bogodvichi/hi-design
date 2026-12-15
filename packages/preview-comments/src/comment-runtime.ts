@@ -1,0 +1,147 @@
+// These pure functions also run inside the standalone document. Keep them closure-free.
+type Position = { homePoint?: unknown; artifactAnchor?: { display?: { steps: unknown[] } } };
+type FocusResult = {
+  locationReason?: string;
+  locationKind?: string;
+  anchorUnavailable?: boolean;
+  homeRequired?: boolean;
+  hidden?: boolean;
+};
+
+export function commentReplayAction(position: Position, result: FocusResult, clean: boolean, home: boolean) {
+  if (home || !(position.homePoint || position.artifactAnchor)) return;
+  if (!clean && result.locationReason === 'blockedByOverlay') return 'locate';
+  if (position.homePoint && (result.homeRequired || result.hidden)) return 'home';
+}
+
+export function commentFocusTimeout(position: Position) {
+  return (position.homePoint ? 7200 : 4400) + 2400 * (position.artifactAnchor?.display?.steps.length ?? 0);
+}
+
+export function commentFocusLabel(result: FocusResult) {
+  switch (result.locationReason) {
+    case 'targetRemoved': return 'anchorTargetRemoved';
+    case 'markerConflict': return 'anchorMarkerConflict';
+    case 'missingEntry': return 'anchorMissingEntry';
+    case 'blockedByOverlay': return 'anchorObscured';
+  }
+  if (result.locationKind === 'reference') return 'anchorReferenceArea';
+  return result.anchorUnavailable ? 'anchorUnavailable' : null;
+}
+
+type Fingerprint = { tag: string; selector: string; text?: string };
+type SavedPosition = {
+  anchorId?: string;
+  artifactAnchor?: { target: Fingerprint; scope?: unknown; display?: unknown; sourceRevision: string };
+  reference?: { fingerprint?: Fingerprint; view: unknown; ancestorChain?: { identity: Fingerprint }[] };
+  homePoint?: unknown;
+};
+
+export function recoveredCommentDisplayKey(previewKey: string, comment: { id: string; position: SavedPosition }) {
+  const { anchorId, reference } = comment.position;
+  return `od-comment-display:${JSON.stringify([previewKey, anchorId ?? [comment.id, reference?.fingerprint]])}`;
+}
+
+export function recoveredCommentEvidence(comment: { position: SavedPosition; selector: string }, recovery: {
+  anchorId?: string; sourceRevision?: string; imageRevision?: string; display?: unknown;
+}) {
+  const { anchorId, artifactAnchor, reference } = comment.position;
+  if (!recovery || !/^auto_[0-9a-f]{16}$/.test(recovery.anchorId ?? '')
+    || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(recovery.sourceRevision ?? '')) return;
+  if (anchorId ? !artifactAnchor || artifactAnchor.display || anchorId !== recovery.anchorId
+    || artifactAnchor.sourceRevision !== recovery.sourceRevision : !comment.position.homePoint || !reference) return;
+  const saved = anchorId ? artifactAnchor : {
+    target: reference?.fingerprint, view: reference?.view, sourceRevision: recovery.sourceRevision,
+  };
+  const display = recovery.display as { steps?: { kind: string; container?: Fingerprint }[]; view?: { hash?: string } };
+  const steps = display?.steps;
+  if (!Array.isArray(steps) || steps.length > 16 || typeof display.view?.hash !== 'string'
+    || !steps.some(step => step?.kind === 'dialog')) return;
+  const last = steps.at(-1);
+  if (!anchorId && !reference?.fingerprint) {
+    const scope = reference?.ancestorChain?.find(entry => entry.identity?.selector === last?.container?.selector)?.identity;
+    if (!scope?.text || scope.tag !== last?.container?.tag || last?.kind !== 'dialog'
+      || !comment.selector.startsWith(scope.selector + ' > ') || !/ > img:nth-of-type\(\d+\)$/.test(comment.selector)
+      || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(recovery.imageRevision ?? '')) return;
+    return { anchorId: recovery.anchorId, artifactAnchor: {
+      ...saved, target: { tag: 'img', selector: comment.selector, text: 'img' }, scope, imageRevision: recovery.imageRevision, display,
+    } };
+  }
+  if (!artifactAnchor?.scope && (last?.kind !== 'dialog' || last.container?.selector !== saved?.target?.selector
+    || last.container?.tag !== saved?.target?.tag)) return;
+  return { anchorId: recovery.anchorId, artifactAnchor: { ...saved, display } };
+}
+
+type Thread = {
+  id: string; parentId?: string; rootCommentId?: string; filePath: string;
+  status: string; note: string; authorMemberId?: string;
+  createdAt: number; updatedAt: number; sortKey?: number;
+};
+
+export function visibleCommentThreads<T extends Thread>(
+  comments: readonly T[], replies: readonly T[],
+  options: {
+    searchQuery: string; sortMode: 'newest' | 'oldest'; resolvedOnly: boolean;
+    relatedMemberId?: string | null; author: (comment: T) => string;
+    number: (comment: T) => number | undefined; target: (comment: T) => string;
+  },
+) {
+  const query = options.searchQuery.trim().toLowerCase();
+  const member = options.relatedMemberId?.trim().toLowerCase();
+  const related = new Set<string>();
+  if (member) {
+    for (const reply of replies) {
+      if (reply.parentId && reply.authorMemberId?.trim().toLowerCase() === member) {
+        related.add(reply.rootCommentId || reply.parentId);
+      }
+    }
+  }
+  const visible = comments.filter(comment => {
+    if (comment.parentId || (comment.status === 'resolved') !== options.resolvedOnly) return false;
+    if (member && !related.has(comment.id) && comment.authorMemberId?.trim().toLowerCase() !== member) return false;
+    if (!query) return true;
+    const number = options.number(comment);
+    const location = [number === undefined ? '' : '#' + number, comment.filePath, options.target(comment)].filter(Boolean).join(' · ');
+    return [comment.note, options.author(comment), location].some(value => value?.toLowerCase().includes(query));
+  });
+  return visible.sort((a, b) => {
+    const left = a.sortKey ?? Math.max(a.createdAt || 0, a.updatedAt || 0);
+    const right = b.sortKey ?? Math.max(b.createdAt || 0, b.updatedAt || 0);
+    return options.sortMode === 'oldest' ? left - right : right - left;
+  });
+}
+
+export function formatCommentTime(ts: number): string {
+  const date = new Date(ts);
+  if (!Number.isFinite(date.getTime())) return '';
+  const parts = [date.getMonth() + 1, date.getDate(), date.getHours(), date.getMinutes()]
+    .map(value => String(value).padStart(2, '0'));
+  return `${date.getFullYear()}/${parts[0]}/${parts[1]} ${parts[2]}:${parts[3]}`;
+}
+
+type CommentPermissions = {
+  readOnly?: boolean;
+  canCreate?: boolean;
+  canReply?: boolean;
+  canEdit?: boolean;
+  canDelete?: boolean;
+  canChangeStatus?: boolean;
+  canSend?: boolean;
+  canReorder?: boolean;
+  multipleFiles?: boolean;
+};
+
+// A per-comment grant can narrow the host's capabilities, never expand them.
+export function commentCapabilities(host: CommentPermissions, grant?: CommentPermissions) {
+  const writable = !host.readOnly;
+  return {
+    canCreate: writable && !!host.canCreate,
+    canReply: writable && !!host.canReply,
+    canEdit: writable && !!host.canEdit && (!grant || !!grant.canEdit),
+    canDelete: writable && !!host.canDelete && (!grant || !!grant.canDelete),
+    canChangeStatus: writable && !!host.canChangeStatus && (!grant || !!grant.canChangeStatus),
+    canSend: writable && !!host.canSend && (!grant || !!grant.canSend),
+    canReorder: writable && !!host.canReorder,
+    multipleFiles: !!host.multipleFiles,
+  };
+}

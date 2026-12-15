@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { clusterTest as test, expect } from '@/playwright/suite';
 import { SHARE_REVIEW_LOOPBACK } from '@open-design/contracts';
-const { makeShareCommentDocument, COMMENT_POINTER_FACTORY } = createRequire(import.meta.url)('../../hidesign-web/app/utils/share-preview-comments.ts') as
+const { makeShareCommentDocument, COMMENT_POINTER_FACTORY, COMMENT_ELEMENT_ANNOTATOR, COMMENT_SOURCE_REVISION } = createRequire(import.meta.url)('../../hidesign-web/app/utils/share-preview-comments.ts') as
   typeof import('../../hidesign-web/app/utils/share-preview-comments.ts');
 
 const { OVERVIEW_SHARE_PAGE_CSP, overviewShareArtifactPolicy } =
@@ -12,8 +12,15 @@ const { OVERVIEW_SHARE_PAGE_CSP, overviewShareArtifactPolicy } =
 const { previewNavigation } = createRequire(import.meta.url)('../../packages/components/src/preview-navigation.ts') as
   typeof import('../../packages/components/src/preview-navigation.ts');
 
+async function shareTemplate() {
+  return (await readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8'))
+    .replace('/*SHARE_COMMENT_POINTER*/null', () => COMMENT_POINTER_FACTORY)
+    .replace('/*SHARE_COMMENT_ANNOTATOR*/null', () => COMMENT_ELEMENT_ANNOTATOR)
+    .replace('/*SHARE_COMMENT_REVISION*/null', () => COMMENT_SOURCE_REVISION);
+}
+
 test('marked share pins follow responsive layout and scroll', async ({ page }) => {
-  const shell = await readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8');
+  const shell = await shareTemplate();
   const token = 'responsiveshare0001';
   const url = 'http://localhost/share/' + token;
   const json = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
@@ -29,6 +36,11 @@ test('marked share pins follow responsive layout and scroll', async ({ page }) =
     position: { x: 40, y: 80, width: 1020, height: 200, mx: 510, my: 150, anchorId: 'banner' },
     filePath: 'index.html', elementId: 'marker:banner', note: 'Comment on banner',
     memberId: 'reviewer', displayName: 'Reviewer', status: 'open', createdAt: Date.now(),
+  }, {
+    id: 'free', filePath: 'index.html', elementId: 'pin-free', note: 'Free pin in the scrolling area',
+    memberId: 'reviewer', displayName: 'Reviewer', status: 'open', createdAt: Date.now(),
+    position: { x: 320, y: 340, width: 0, height: 0, contentPoint: { x: 320, y: 340, containerSelector: '#content' },
+      homePoint: { x: 320, y: 340, view: { hash: '', tabs: [] } } },
   }];
   await page.route('http://localhost/**', async route => {
     if (route.request().url() === url + '/review') {
@@ -68,6 +80,7 @@ test('marked share pins follow responsive layout and scroll', async ({ page }) =
   };
   await expect(banner).toHaveCSS('height', '200px');
   await expect.poll(() => markerBox('banner')).not.toBeNull();
+  await expect.poll(() => markerBox('free')).not.toBeNull();
   await page.setViewportSize({ width: 690, height: 760 });
   await expect(banner).toHaveCSS('height', '120px');
   await expect.poll(async () => {
@@ -75,8 +88,10 @@ test('marked share pins follow responsive layout and scroll', async ({ page }) =
     return pin && section ? Math.round(pin.y + pin.height / 2 - section.y) : null;
   }).toBe(90);
   const beforeScroll = (await markerBox('banner'))!.y;
+  const beforePinScroll = (await markerBox('free'))!.y;
   await artifact.locator('#content').evaluate(node => { node.scrollTop = 70; });
   await expect.poll(async () => Math.round(beforeScroll - ((await markerBox('banner'))?.y ?? beforeScroll))).toBe(70);
+  await expect.poll(async () => Math.round(beforePinScroll - ((await markerBox('free'))?.y ?? beforePinScroll))).toBe(70);
   await banner.evaluate(node => node.remove());
   await expect.poll(() => markerBox('banner')).toBeNull();
   await surface.locator('[data-comment-card][data-comment-id="banner"]').click();
@@ -85,7 +100,7 @@ test('marked share pins follow responsive layout and scroll', async ({ page }) =
 });
 
 test('share URL fallback shows an unmarked discussion without creating a pin', async ({ page }) => {
-  const shell = await readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8');
+  const shell = await shareTemplate();
   const url = 'http://localhost/share/fallbacksidebar0001';
   const json = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
   const html = shell
@@ -141,7 +156,7 @@ for (const overview of [false, true]) {
     const review = share + '/review' + (overview ? '?reference=reference' : '');
     const assetPath = overview ? '/references/reference/content' : '/public/webresources/projects/fixture';
     const json = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
-    const shell = (await readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8'))
+    const shell = (await shareTemplate())
       .replace('<!-- PREVIEW_NAV_OPEN -->', () => previewNavigation.openButton)
       .replace('<!-- PREVIEW_NAV_SIDEBAR -->', () => previewNavigation.sidebar)
       .replace('/* PREVIEW_NAV_SCRIPT */', () => previewNavigation.script)
@@ -176,14 +191,16 @@ for (const overview of [false, true]) {
       <div id="framework-mount"></div>
       </div></section>
       <section id="home-controls"><div id="help"><button type="button" id="help-trigger">Help</button><span id="tip" role="tooltip">Original hint</span></div>
+      <button id="show-image" aria-controls="image-dialog">View image</button>
       </section>
-      </main></body>`;
+      </main><dialog id="image-dialog">Image details<img alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" width="60" height="40"></dialog></body>`;
     const css = `body { font: 16px sans-serif }
       main { padding: 36px; display: grid; gap: 64px; justify-items: start }
       #menu { position: absolute; top: 240px; left: 44px }
       #tip { display: none; background: rgb(91, 60, 173); color: white; padding: 12px }
       #help:hover #tip { display: inline-block }`;
     const module = `
+      document.querySelector('#show-image').onclick = () => document.querySelector('#image-dialog').showModal();
       const trigger = document.querySelector('#menu-button');
       const tab = document.querySelector('#dates-tab');
       const panel = document.querySelector('#dates-panel');
@@ -325,10 +342,32 @@ for (const overview of [false, true]) {
       selector: '[data-comment-anchor="dates:description"]', note: 'Marked dates discussion', status: 'open',
       createdAt: Date.now(), taskPinNumber: 9,
       authorAvatarUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=',
-      position: { x: 17, y: 26, width: 120, height: 18, anchorId: 'dates:description', containerId: 'dates' },
+      position: { x: 17, y: 26, width: 120, height: 18, anchorId: 'dates:description', containerId: 'dates', homePoint: { x: 17, y: 26 } },
+    });
+    const view = { hash: '', tabs: [] };
+    const fingerprint = { tag: 'dialog', text: 'Image details', selector: 'body > dialog:nth-of-type(1)', key: { attribute: 'id', value: 'image-dialog' } };
+    comments.push({
+      id: 'legacy-image', filePath: 'index.html', elementId: 'image', selector: '#image-dialog',
+      note: 'Legacy image', status: 'open', createdAt: Date.now(),
+      position: { x: 20, y: 30, width: 90, height: 30, homePoint: { x: 20, y: 30, view },
+        reference: { fingerprint, view, ancestorChain: [], viewportOffset: { x: 0.5, y: 0.5 } } },
+    });
+    comments.push({
+      id: 'legacy-child', filePath: 'index.html', elementId: 'dom:img',
+      selector: fingerprint.selector + ' > img:nth-of-type(1)', note: 'Legacy child image', status: 'open', createdAt: Date.now(),
+      position: { x: 20, y: 30, width: 60, height: 40, homePoint: { x: 20, y: 30, view },
+        reference: { view, ancestorChain: [{ identity: fingerprint, anchorOffset: { x: 0.5, y: 0.5 } }],
+          viewportOffset: { x: 0.5, y: 0.5 } } },
     });
     await page.reload();
     await open.click();
+    // A previous discussion left an unrelated modal that cannot safely be dismissed.
+    await artifact.locator('body[data-ready="true"]').evaluate(body => {
+      const dialog = body.ownerDocument.createElement('dialog');
+      dialog.innerHTML = '<input value="unsaved">';
+      body.append(dialog);
+      dialog.showModal();
+    });
     await cardFor('marked-dates').click();
     await expect(popover).toContainText('Marked dates discussion');
     await expect(artifact.getByRole('heading', { name: 'Review settings' })).toBeVisible();
@@ -338,6 +377,24 @@ for (const overview of [false, true]) {
     await expect(pin.locator('img')).toBeVisible();
     await expect(pin).not.toHaveText(/^#\d+$/);
     await expect(artifact.locator('body')).not.toHaveAttribute('data-selected');
+    await page.getByRole('button', { name: '关闭评论', exact: true }).first().click();
+    await expect(artifact.locator('dialog[open] input')).toHaveValue('unsaved');
+    await artifact.locator('dialog[open]').evaluate(dialog => (dialog as HTMLDialogElement).close());
+    await open.click();
+    await expect(cardFor('legacy-image')).toBeVisible();
+    await artifact.getByRole('button', { name: 'View image' }).click();
+    await expect(artifact.locator('#image-dialog')).toBeVisible();
+    await page.reload();
+    await open.click();
+    await cardFor('legacy-image').click();
+    await expect(artifact.locator('#image-dialog')).toBeVisible();
+    await expect(popover).toContainText('Legacy image');
+    await artifact.locator('#image-dialog').evaluate(dialog => (dialog as HTMLDialogElement).close());
+    await expect(popover).toBeHidden();
+    await expect(cardFor('legacy-image')).not.toHaveAttribute('aria-current', 'true');
+    await cardFor('legacy-child').click();
+    await expect(artifact.locator('#image-dialog img')).toBeVisible();
+    await expect(surface.locator('button[data-comment-id="legacy-child"]')).toBeVisible();
   });
 
   test(title + ' links comments and pins, saves replies, and stacks the narrow dock', async ({ page }) => {
@@ -351,7 +408,7 @@ for (const overview of [false, true]) {
       }
     }, overview);
     const [shellTemplate, loginCss, primaryCss, sidebarCss, tooltipCss, toastCss] = await Promise.all([
-      readFile(new URL('../../hidesign-web/app/data/preview_template.html', import.meta.url), 'utf8'),
+      shareTemplate(),
       readFile(new URL('../../packages/components/src/login-card.css', import.meta.url), 'utf8'),
       readFile(new URL('../../packages/components/src/primary-button.css', import.meta.url), 'utf8'),
       readFile(new URL('../../packages/components/src/preview-page-sidebar.css', import.meta.url), 'utf8'),
@@ -396,7 +453,6 @@ for (const overview of [false, true]) {
       .replace('/*LIVE_REVIEW*/false', 'true')
       .replace("/*DESKTOP_REVIEW_BRIDGE*/''", () => scriptJson(SHARE_REVIEW_LOOPBACK))
       .replace('/*SHARED_COMMENTS*/null', () => scriptJson(makeShareCommentDocument()))
-      .replace('/*SHARE_COMMENT_POINTER*/null', () => COMMENT_POINTER_FACTORY)
       .replace('/*HTML_FILES_DATA*/[]', () => scriptJson([{
         name: 'index.html', filePath: 'index.html', url: '/asset', referenceId: 'reference', interactive: overview,
       }, ...(overview ? [{
@@ -602,6 +658,15 @@ for (const overview of [false, true]) {
     } else {
       await expect(actions.getByRole('button', { name: 'Alice', exact: true })).toBeVisible();
     }
+    const search = panel.getByRole('searchbox');
+    await search.fill('index.html');
+    await expect(card).toBeVisible();
+    await expect(card.locator('.comment-card-time')).toContainText('#1');
+    await search.fill('#1');
+    await expect(card).toBeVisible();
+    await search.fill('#999');
+    await expect(card).toBeHidden();
+    await search.clear();
     const sortAndFilter = panel.getByRole('button', { name: '排序与筛选' });
     await sortAndFilter.click();
     await expect(panel.getByRole('menuitemradio', { name: '按时间倒序排列' })).toBeChecked();
@@ -784,6 +849,8 @@ for (const overview of [false, true]) {
       await identity.getByRole('button', { name: '通过游客登录' }).click();
       await expect(identity.getByRole('textbox', { name: '游客用户名' })).toHaveValue(renamedGuest);
       await identity.getByRole('button', { name: '关闭登录弹窗' }).click();
+      // A read-only review must override any remaining actor and per-comment grants.
+      actor = member;
       reviewReadOnly = true;
       await page.reload();
       await expect(page.getByText('此分享链接仅供查看。请使用当前项目生成的分享链接参与评论。')).toBeVisible();
@@ -792,6 +859,8 @@ for (const overview of [false, true]) {
       await card.click();
       await expect(popover.getByText('Existing thread')).toBeVisible();
       await expect(popover.getByRole('button', { name: '回复' })).toHaveCount(0);
+      await expect(popover.getByRole('button', { name: /编辑|删除|解决/ })).toHaveCount(0);
+      await expect(card.getByRole('button', { name: /删除|解决/ })).toHaveCount(0);
     }
   });
 }

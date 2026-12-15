@@ -33,6 +33,10 @@ import {
   commentSendSucceeded,
   type CommentSendResult,
 } from './comment-send-result';
+import {
+  commentCapabilities, commentFocusLabel, commentFocusTimeout, commentReplayAction, formatCommentTime,
+  recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
+} from '@open-design/preview-comments';
 import { applyProjectFileTextEdits, normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, previewCommentSourceRevision, splitPreviewCommentEvidence, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
 import { PREVIEW_URL_GUARD_MAX_HTML_BYTES } from '@open-design/contracts/runtime/preview-guards';
@@ -4206,17 +4210,6 @@ function FileVersionManagerModal({
   );
 }
 
-function formatCommentTime(ts: number): string {
-  const date = new Date(ts);
-  if (!Number.isFinite(date.getTime())) return '';
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return [
-    date.getFullYear(),
-    pad(date.getMonth() + 1),
-    pad(date.getDate()),
-  ].join('/') + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
-}
-
 function commentActivityAt(comment: PreviewComment): number {
   return Math.max(
     Number.isFinite(comment.updatedAt) ? comment.updatedAt : 0,
@@ -4306,19 +4299,6 @@ function CommentAuthorAvatarImage({ src, fallback }: { src?: string | null; fall
   );
 }
 
-function commentMatchesSearch(
-  comment: PreviewComment,
-  query: string,
-  resolveAuthor: (memberId: string | null | undefined) => CollabCloudMemberDirectoryEntry | null,
-  location: string,
-): boolean {
-  if (!query) return true;
-  const authorDisplayName = comment.authorDisplayName?.trim()
-    || resolveAuthor(comment.authorMemberId)?.displayName
-    || '';
-  return [comment.note, authorDisplayName, location].some((value) => value?.toLowerCase().includes(query));
-}
-
 function commentAuthorRoleLabel(role: CollabMemberRole): string {
   return role.charAt(0).toUpperCase() + role.slice(1);
 }
@@ -4357,30 +4337,9 @@ function readCommentPageScope(): CommentPageScope {
   }
 }
 
-function recoveredCommentDisplayKey(previewKey: string, comment: PreviewComment): string {
-  const { anchorId, reference } = comment.position;
-  return `od-comment-display:${JSON.stringify([previewKey, anchorId ?? [comment.id, reference?.fingerprint]])}`;
-}
-
-function recoveredCommentMarker(position: PreviewComment['position'], recovery: {
-  anchorId?: string;
-  sourceRevision?: string;
-  display?: unknown;
-}) {
-  const { anchorId, artifactAnchor, reference } = position;
-  if (anchorId && (!artifactAnchor || artifactAnchor.display || artifactAnchor.sourceRevision !== recovery.sourceRevision)) return;
-  const saved = anchorId ? artifactAnchor : {
-    target: reference?.fingerprint, view: reference?.view, sourceRevision: recovery.sourceRevision,
-  };
-  const marker = normalizePreviewCommentMarker({
-    anchorId: anchorId ?? recovery.anchorId, artifactAnchor: { ...saved, display: recovery.display },
-  });
-  const steps = marker.artifactAnchor?.display?.steps;
-  if (!steps?.some(step => step.kind === 'dialog')) return;
-  const last = steps.at(-1);
-  if (!artifactAnchor?.scope && (last?.kind !== 'dialog' || last.container?.selector !== saved?.target?.selector
-    || last.container?.tag !== saved?.target?.tag)) return;
-  return { anchorId: marker.anchorId, artifactAnchor: marker.artifactAnchor };
+function recoveredCommentMarker(comment: PreviewComment, recovery: Parameters<typeof recoveredCommentEvidence>[1]) {
+  const marker = normalizePreviewCommentMarker(recoveredCommentEvidence(comment, recovery));
+  if (marker.artifactAnchor?.display) return { anchorId: marker.anchorId, artifactAnchor: marker.artifactAnchor };
 }
 
 export function CommentSidePanel({
@@ -4510,45 +4469,13 @@ export function CommentSidePanel({
     }
   }
 
-  // Derived: filter by search query + filter mode, then sort.
-  const filteredComments = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const currentMemberId = currentUser?.memberId?.trim().toLowerCase();
-    let list = scopedComments;
-    if (q) {
-      list = list.filter((comment) => {
-        const number = commentNumbers.get(comment.id);
-        const location = [
-          number === undefined ? undefined : `#${number}`,
-          comment.filePath,
-          commentDisplayLabel(comment, t),
-        ].filter(Boolean).join(' · ');
-        return commentMatchesSearch(comment, q, resolveCommentAuthor, location);
-      });
-    }
-    list = list.filter((comment) => (comment.status === 'resolved') === resolvedOnly);
-    // "Related to me": author is the current user, or the current user has
-    // replied to this comment thread.
-    if (filterRelatedToMe && currentMemberId) {
-      const myReplyParentIds = new Set<string>();
-      for (const reply of replySource) {
-        if (reply.parentId && reply.authorMemberId === currentMemberId) {
-          myReplyParentIds.add(reply.parentId);
-        }
-      }
-      list = list.filter((c) =>
-        c.authorMemberId === currentMemberId ||
-        myReplyParentIds.has(c.id),
-      );
-    }
-   const sortedList = [...list];
-   if (sortMode === 'newest') {
-     sortedList.sort((a, b) => commentActivityAt(b) - commentActivityAt(a));
-   } else if (sortMode === 'oldest') {
-     sortedList.sort((a, b) => commentActivityAt(a) - commentActivityAt(b));
-   }
-   return sortedList;
-  }, [
+  const filteredComments = useMemo(() => visibleCommentThreads(scopedComments, replySource, {
+    searchQuery, sortMode, resolvedOnly,
+    relatedMemberId: filterRelatedToMe ? currentUser?.memberId : null,
+    number: comment => commentNumbers.get(comment.id),
+    author: comment => comment.authorDisplayName?.trim() || resolveCommentAuthor(comment.authorMemberId)?.displayName || '',
+    target: comment => commentDisplayLabel(comment, t),
+  }), [
     scopedComments,
     commentNumbers,
     t,
@@ -4816,6 +4743,7 @@ export function CommentSidePanel({
                 type="button"
                 role="menuitemcheckbox"
                 aria-checked={filterRelatedToMe}
+                disabled={!currentUser?.memberId}
                 onClick={() => {
                   setFilterRelatedToMe((v) => !v);
                   setSortMenuOpen(false);
@@ -12856,13 +12784,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     for (const comment of previewComments) {
       if (comment.filePath !== file.name || comment.parentId) continue;
       const { anchorId, artifactAnchor, homePoint, reference } = comment.position;
-      if (anchorId ? !artifactAnchor || artifactAnchor.display : !homePoint || !reference?.fingerprint) continue;
+      if (anchorId ? !artifactAnchor || artifactAnchor.display : !homePoint || !reference) continue;
       const key = recoveredCommentDisplayKey(previewStateKey, comment);
       let recovered = recoveredCommentAnchors.get(key);
       if (!recovered) {
         try {
           const stored = window.localStorage.getItem(key);
-          if (stored) recovered = recoveredCommentMarker(comment.position, JSON.parse(stored));
+          if (stored) recovered = recoveredCommentMarker(comment, JSON.parse(stored));
         } catch {
           continue;
         }
@@ -12953,7 +12881,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const timer = window.setInterval(sendFocus, 240);
     const timeout = window.setTimeout(() => {
       if (commentFocusRef.current?.id !== id) return;
-      if (comment.position.homePoint && commentFocus.replay !== 'home') {
+      if (commentReplayAction(comment.position, { hidden: true }, true, commentFocus.replay === 'home')) {
         retryCommentInPreview(commentFocus, 'home');
         return;
       }
@@ -12961,7 +12889,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       setUnlocatedCommentId(comment.id);
       if (comment.position.anchorId) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
       setCommentFocus(null);
-    }, (comment.position.homePoint ? 7200 : 4400) + 2400 * (comment.position.artifactAnchor?.display?.steps.length ?? 0));
+    }, commentFocusTimeout(comment.position));
     const cancelFocus = (abort = true) => {
       if (nativeReplay) window.removeEventListener('message', onReplayReady);
       window.clearInterval(timer);
@@ -13051,6 +12979,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         commentId?: string;
         anchorId?: string;
         sourceRevision?: string;
+        imageRevision?: string;
         display?: unknown;
         origins?: CommentContentOrigin[];
         pinSession?: string;
@@ -13065,13 +12994,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         const saved = previewComments.find(comment => comment.filePath === file.name && !comment.parentId
           && (data.commentId ? !comment.position.anchorId && comment.id === data.commentId : comment.position.anchorId === data.anchorId));
         if (!saved) return;
-        const marker = recoveredCommentMarker(saved.position, data);
+        const marker = recoveredCommentMarker(saved, data);
         if (marker?.artifactAnchor) {
           const key = recoveredCommentDisplayKey(previewStateKey, saved);
           setRecoveredCommentAnchors(current => new Map(current).set(key, marker));
           try {
             window.localStorage.setItem(key, JSON.stringify({
-              anchorId: marker.anchorId, sourceRevision: marker.artifactAnchor.sourceRevision, display: marker.artifactAnchor.display,
+              anchorId: marker.anchorId, sourceRevision: marker.artifactAnchor.sourceRevision,
+              imageRevision: marker.artifactAnchor.imageRevision, display: marker.artifactAnchor.display,
             }));
           } catch {
             // The current viewer can still use the in-memory evidence.
@@ -13120,28 +13050,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (data.type === 'od:comment-focus-result') {
         const focus = commentFocusRef.current;
         if (!focus || focus.id !== data.requestId || activePreviewCommentIdRef.current !== focus.comment.id) return;
-        if ((focus.comment.position.homePoint || focus.comment.position.artifactAnchor) && focus.replay !== 'home') {
-          // A reused preview can still show the previous comment's dialog.
-          // Only a frame created for this request has tried a clean replay.
-          if (data.locationReason === 'blockedByOverlay' && commentReplay?.id !== focus.id) {
-            retryCommentInPreview(focus, 'locate');
-            return;
-          }
-          if (focus.comment.position.homePoint && (data.homeRequired || data.hidden)) {
-            retryCommentInPreview(focus, 'home');
-            return;
-          }
+        const action = commentReplayAction(focus.comment.position, data, commentReplay?.id === focus.id, focus.replay === 'home');
+        if (action) {
+          retryCommentInPreview(focus, action);
+          return;
         }
         commentFocusRef.current = null;
         setCommentFocus(null);
         if (fromReplay) setCommentReplay(current => current && !current.visible ? { ...current, visible: true } : current);
-        const anchorMessage = data.locationReason === 'targetRemoved' ? t('chat.comments.anchorTargetRemoved')
-          : data.locationReason === 'markerConflict' ? t('chat.comments.anchorMarkerConflict')
-          : data.locationReason === 'missingEntry' ? t('chat.comments.anchorMissingEntry')
-          : data.locationReason === 'blockedByOverlay' ? t('chat.comments.anchorObscured')
-          : data.locationKind === 'reference' ? t('chat.comments.anchorReferenceArea')
-          : data.anchorUnavailable ? t('chat.comments.anchorUnavailable') : null;
-        setCommentSavedToast(anchorMessage);
+        const label = commentFocusLabel(data);
+        setCommentSavedToast(label ? t(`chat.comments.${label}`) : null);
         const target = snapshotFromData(data);
         if (!target.elementId || !isValidCommentOverlayPosition(target.position)) {
           setActiveCommentTarget(null);
@@ -15199,7 +15117,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     closeCommentMode();
   }
 
-  const enableOverviewComments = Boolean(overviewComments);
   const openOverviewCommentsOnEntry = overviewComments?.openOnEntry === true;
   const overviewCommentEntryHandled = useRef(false);
   useEffect(() => {
@@ -16386,12 +16303,27 @@ async function openReviewListModal() {
     activeComposerComment?.attachments ?? activeCommentExistingAttachments;
   const myMemberId = previewCommentAuthorId(workspaceContext, collab.member?.memberId);
   const sharedComments = collab.enabled || workspaceContext?.isSharedSpace === true;
-  const iAmProjectOwner = collab.isOwner;
-  const canDeleteComment = (comment: PreviewComment | null): boolean =>
-    Boolean(comment && isPreviewCommentAuthor(comment, myMemberId, sharedComments));
-  const commentAuthoredByMe = (comment: PreviewComment | null): boolean =>
-    !comment || canDeleteComment(comment);
-  const allowCommentSend = Boolean(onSendBoardCommentAttachments) && (!viewerOnly || Boolean(overviewComments));
+  const permissions = commentCapabilities({
+    canCreate: Boolean(onSavePreviewComment),
+    canReply: Boolean(onReplyPreviewComment),
+    canEdit: Boolean(onSavePreviewComment),
+    canDelete: Boolean(onRemovePreviewComment),
+    canChangeStatus: Boolean(onChangeCommentStatus),
+    canSend: Boolean(onSendBoardCommentAttachments) && (!viewerOnly || Boolean(overviewComments)),
+    canReorder: Boolean(onReorderPreviewComment),
+    multipleFiles: Boolean(onOpenFile && commentPagePaths && commentPagePaths.size > 1),
+  });
+  const permissionsFor = (comment: PreviewComment | null) => {
+    const author = Boolean(comment && isPreviewCommentAuthor(comment, myMemberId, sharedComments));
+    return commentCapabilities(permissions, {
+      canEdit: author,
+      canDelete: author,
+      canChangeStatus: Boolean(comment && !comment.parentId && (author || collab.isOwner)),
+      canSend: true,
+    });
+  };
+  const canDeleteComment = (comment: PreviewComment | null) => permissionsFor(comment).canDelete;
+  const allowCommentSend = permissions.canSend;
   const sendSingleCommentToChat = async (comment: PreviewComment) => {
     if (!allowCommentSend || commentSendDisabled || !onSendBoardCommentAttachments) return;
     fireCommentPopoverClick('send_to_chat');
@@ -16421,9 +16353,8 @@ async function openReviewListModal() {
         return onSavePreviewComment(target, note, false, comment.id, comment.parentId);
       }
     : undefined;
-  const canEditActiveComment = commentAuthoredByMe(activeComposerComment);
-  const canChangeCommentStatus = (comment: PreviewComment | null): boolean =>
-    Boolean(comment && (commentAuthoredByMe(comment) || iAmProjectOwner));
+  const canEditActiveComment = activeComposerComment ? permissionsFor(activeComposerComment).canEdit : permissions.canCreate;
+  const canChangeCommentStatus = (comment: PreviewComment | null) => permissionsFor(comment).canChangeStatus;
 
   async function deleteOwnedComment(commentId: string) {
     const comment = allProjectComments.find((item) => item.id === commentId);
@@ -16519,9 +16450,9 @@ async function openReviewListModal() {
       canSendToAgent={allowCommentSend}
       canChangeCommentStatus={canChangeCommentStatus(activeComposerComment)}
       onChangeCommentStatus={onChangeCommentStatus ? (id, status) => onChangeCommentStatus?.(id, status) : undefined}
-      canReplyComment
+      canReplyComment={permissions.canReply}
       onReplyComment={onReplyPreviewComment}
-      canEditReplyComment={commentAuthoredByMe}
+      canEditReplyComment={comment => permissionsFor(comment).canEdit}
       canDeleteReplyComment={canDeleteComment}
       onSendComment={sendSingleCommentToChat}
       onEditReplyComment={saveCommentEdit}
@@ -16598,7 +16529,7 @@ async function openReviewListModal() {
      replyComments={allProjectComments}
     projectId={projectId}
      currentFilePath={file.name}
-     commentPagePaths={enableOverviewComments ? undefined : commentPagePaths}
+     commentPagePaths={permissions.multipleFiles ? commentPagePaths : undefined}
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
@@ -16620,10 +16551,10 @@ async function openReviewListModal() {
         setSelectedSideCommentIds(allSelected ? new Set() : new Set(sendableIds));
       }}
       onClearSelection={() => setSelectedSideCommentIds(new Set())}
-      onReorder={(orderedIds, draggedId) => {
+      onReorder={permissions.canReorder ? (orderedIds, draggedId) => {
         const sortKey = computeReorderedSortKey(allProjectComments, orderedIds, draggedId);
         void onReorderPreviewComment?.(draggedId, sortKey);
-      }}
+      } : undefined}
       onReply={(comment) => {
         if (comment.filePath !== file.name) {
           if (inTabPresent && document.fullscreenElement === presentOverlayRef.current) {
@@ -16659,7 +16590,7 @@ async function openReviewListModal() {
           setSendingBoardBatch(false);
         }
       }}
-      onCreateComment={savePanelComment}
+      onCreateComment={permissions.canCreate ? savePanelComment : undefined}
       currentUser={commentAuthorSelf}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}

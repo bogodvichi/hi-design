@@ -12409,6 +12409,7 @@ describe('FileViewer tweaks toolbar', () => {
         file={htmlPreviewFile()}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
         previewComments={[comment]}
+        onSavePreviewComment={vi.fn()}
         onSendBoardCommentAttachments={onSendBoardCommentAttachments}
         onRemovePreviewComment={onRemovePreviewComment}
       />,

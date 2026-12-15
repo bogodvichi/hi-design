@@ -331,9 +331,10 @@ class CommentController extends Controller {
           Number.isFinite(value) && value >= 0 && value <= 10000000);
       const pageAnchor = parent ? {} : normalizePreviewCommentPageAnchor(anchor);
       const noticePresentation = !parent && anchored && normalizePreviewCommentNoticePresentation(anchor.noticePresentation);
+      const marker = normalizePreviewCommentMarker(anchor);
       const positionMetadata = {
         ...pageAnchor,
-        ...(anchored ? normalizePreviewCommentMarker(anchor) : {}),
+        ...(anchored ? marker : marker.homePoint ? { homePoint: marker.homePoint } : {}),
         ...(contentPoint ? { contentPoint } : {}),
         ...(noticePresentation ? { noticePresentation } : {}),
       };

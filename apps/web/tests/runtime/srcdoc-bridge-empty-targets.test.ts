@@ -806,6 +806,54 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it.each(['unique', 'duplicate', 'wrong image', 'different revision'])('checks a legacy image against a sibling preview on first focus (%s)', async kind => {
+    const button = '<button aria-label="预览Violet"><img src="violet.jpg"></button>';
+    const body = '<button aria-label="预览Blue"><img src="blue.jpg"></button>' + button
+      + (kind === 'duplicate' ? button : '') + '<dialog><h2></h2><img></dialog>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['dialog', 'dialog img'], body);
+    try {
+      const dialog = win.document.querySelector('dialog')!;
+      const image = dialog.querySelector('img')!;
+      Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.open ? [dialog.getBoundingClientRect()] : [] });
+      Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 120 } });
+      const open = vi.fn(() => {
+        dialog.querySelector('h2')!.outerHTML = '×<h2>Violet</h2>';
+        image.src = kind === 'wrong image' ? 'other.jpg' : 'violet.jpg';
+        dialog.open = true;
+      });
+      Array.from(win.document.querySelectorAll('button')).forEach((b, i) => {
+        markVisible(win, 'button:nth-of-type(' + (i + 1) + ')');
+        if (i) b.onclick = open;
+      });
+      const view = { hash: '', tabs: [] };
+      const selector = 'body > dialog:nth-of-type(1)';
+      const target = { tag: 'img', text: 'img', selector: selector + ' > img:nth-of-type(1)' };
+      const sibling = { id: 'blue', position: { anchorId: 'auto_1111111111111111', artifactAnchor: {
+        sourceRevision: previewCommentSourceRevision(kind === 'different revision' ? 'old' : body), view, target,
+        scope: { tag: 'dialog', text: '×Blue', selector },
+        display: { view, steps: [{ kind: 'dialog', action: 'click',
+          trigger: { tag: 'button', key: { attribute: 'aria-label', value: '预览Blue' }, text: '预览Blue' },
+          container: { tag: 'dialog', selector, text: 'Blue' } }] },
+      } } };
+      const legacy = { id: 'violet', selector: target.selector, position: { homePoint: { x: 30, y: 32, view },
+        reference: { view, ancestorChain: [{ identity: { tag: 'dialog', selector, text: '×Violet' } }] } } };
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      send({ type: 'od:comment-watch-anchors', comments: [sibling, legacy] });
+      expect(open).not.toHaveBeenCalled();
+      send({ ...legacy, type: 'od:comment-focus', commentId: legacy.id, requestId: 'first' });
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      if (kind === 'unique') {
+        expect(result).toMatchObject({ outcome: 'located', locationKind: 'exact' });
+        expect(open).toHaveBeenCalledOnce();
+        expect(postedMessages(parentPostMessage, 'od:comment-display-recovered').at(-1)).toMatchObject({ commentId: 'violet' });
+      } else {
+        expect(result?.outcome).not.toBe('located');
+        expect(postedMessages(parentPostMessage, 'od:comment-display-recovered')).toHaveLength(0);
+        if (kind !== 'wrong image') expect(open).not.toHaveBeenCalled();
+      }
+    } finally { win.close(); }
+  });
+
   it('switches image comments in a reused dialog without retrying in a fresh preview', async () => {
     const body = '<button id="dusk">Dusk</button><button id="blue">Blue</button><dialog><h2></h2><img></dialog>';
     const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['#dusk', '#blue', 'dialog', 'img'], body);

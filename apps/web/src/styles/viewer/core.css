@@ -2679,66 +2679,6 @@ button.comment-saved-pin:hover:not(:disabled) {
 .studio-comment-list .comment-card-drop-after::after {
   bottom: -2px;
 }
-.comment-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  flex-wrap: nowrap;
-}
-.comment-card-meta-stack {
-  min-width: 0;
-  flex: 1 1 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.comment-card-meta-lines {
-  min-width: 0;
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 1px;
-}
-.comment-card-avatar {
-  position: relative;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  color: #fff;
-  font-size: 11px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  overflow: hidden;
-}
-.comment-card-header > .comment-card-meta-stack > .comment-card-meta-lines > .comment-card-author {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-strong);
-  line-height: 1.2;
-}
-.comment-card-header > .comment-card-meta-stack > .comment-card-meta-lines > .comment-card-time {
-  display: block;
-  min-width: 0;
-  max-width: 116px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  line-height: 1.25;
-  color: var(--text-muted);
-}
 .studio-comment-list .comment-card-copy {
   line-height: 1.55;
 }
