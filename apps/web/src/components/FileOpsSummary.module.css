@@ -33,9 +33,10 @@
 
 .editLabel {
   flex-shrink: 0;
+  border: 1px solid var(--green-border);
   border-radius: var(--radius-xs);
   padding: 1px 4px;
-  background: var(--green-bg);
+  background: transparent;
   color: color-mix(in srgb, var(--green) 62%, var(--text));
   font-size: 10px;
   white-space: nowrap;
