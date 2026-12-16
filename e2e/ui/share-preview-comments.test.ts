@@ -498,10 +498,11 @@ for (const overview of [false, true]) {
     let manualDesktopRequested = false;
     let releaseArtifact = () => {};
     const artifactReady = new Promise<void>(resolve => { releaseArtifact = resolve; });
+    const longNote = 'Existing thread\n第二行\n' + '温湿度传感器说明 <文本> '.repeat(90);
     const comments = [{
       id: 'thread', filePath: 'index.html', selector: '[data-comment-anchor="detail-target"]', elementId: 'marker:detail-target',
       position: { x: 70, y: 720, width: 100, height: 45, mx: 12, my: 12, pageId: 'detail', anchorId: 'detail-target' },
-      note: 'Existing thread', createdAt: Date.now(), memberId: 'reviewer', displayName: 'Alice',
+      note: longNote, createdAt: Date.now(), memberId: 'reviewer', displayName: 'Alice',
       status: 'open', authoredByViewer: true, canChangeStatus: true, parentId: undefined as string | undefined,
     }];
     if (!overview) {
@@ -537,6 +538,7 @@ for (const overview of [false, true]) {
         onclick="this.dataset.activated = Number(this.dataset.activated || 0) + 1"><span>Target</span></button>
     </div>`;
     const asset = `
+      <style>@media (max-width: 780px) { #target { transform:translateX(-200%); } }</style>
       <nav><button type="button" data-od-page-link="home" onclick="odShowPage('home')">Go home</button></nav>
       <main data-od-page-id="home" data-od-page-active>Home</main>
       <main data-od-page-id="detail" hidden>${target}</main>
@@ -709,6 +711,24 @@ for (const overview of [false, true]) {
     await assertTip(closeComments, '关闭评论');
     await expect(panel.locator('[data-comment-list]')).toHaveCSS('scrollbar-width', 'thin');
     await expect(panel.locator('.panel-head')).toHaveCSS('cursor', 'auto');
+    const copy = card.locator('.comment-card-copy');
+    await expect.poll(() => copy.evaluate(node =>
+      node.clientHeight / parseFloat(getComputedStyle(node).lineHeight),
+    )).toBeCloseTo(2, 1);
+    await copy.hover();
+    const fullNote = surface.getByRole('tooltip');
+    await expect(fullNote).toHaveText(longNote);
+    expect(await readAppearance(fullNote)).toEqual(await readAppearance(closeComments, '::after'));
+    await expect(fullNote).toBeInViewport({ ratio: 1 });
+    await panel.getByRole('searchbox').hover();
+    await expect(fullNote).toHaveCount(0);
+    const count = panel.locator('#visible-comment-count');
+    const countRightGap = () => count.evaluate(node => {
+      const row = node.parentElement!;
+      return row.getBoundingClientRect().right - node.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight);
+    });
+    await expect(count).toHaveText(/\d+ 条评论/);
+    await expect.poll(countRightGap).toBeCloseTo(0, 0);
     await expect(panel.getByRole('separator')).toHaveCount(0);
     await expect(panel.getByText('点击预览中的位置添加批注', { exact: true })).toHaveCount(0);
     await expect(identity).toBeHidden();
@@ -729,7 +749,9 @@ for (const overview of [false, true]) {
     const search = panel.getByRole('searchbox');
     await search.fill('index.html');
     await expect(card).toBeVisible();
-    await expect(card.locator('.comment-card-time')).toContainText('#1');
+    const timestamp = card.locator('.comment-card-time');
+    await expect(timestamp.locator('time')).toHaveText(/\d/);
+    await expect(timestamp).not.toContainText(/#\d+|·/);
     await search.fill('#1');
     await expect(card).toBeVisible();
     await search.fill('#999');
@@ -761,6 +783,7 @@ for (const overview of [false, true]) {
       await currentPage.click();
       await expect(otherPage).toBeHidden();
     }
+    if (overview) await expect(page.getByRole('button', { name: '展开菜单', exact: true })).toBeVisible();
     await card.click();
     const artifact = surface.frameLocator('iframe#preview');
     await expect(surface.locator('iframe#preview')).toHaveAttribute('sandbox', 'allow-scripts');
@@ -837,15 +860,25 @@ for (const overview of [false, true]) {
     expect((await created).ok()).toBe(true);
     const savedComment = panel.locator('[data-comment-card][data-comment-id="new"]');
     await expect(savedComment).toBeVisible();
+    await savedComment.locator('.comment-card-copy').hover();
+    await expect(fullNote).toHaveCount(0);
     const [draftPosition, savedPosition] = await handoff;
     expect(savedPosition).toEqual(draftPosition);
     await artifact.getByRole('button', { name: 'Go home' }).click();
     await expect(surface.locator('.comment-saved-pin[data-comment-id="new"]')).toHaveCount(0);
+    // With enough room for the tree, keep the responsive target in view as well.
+    if (overview) {
+      await page.setViewportSize({ width: 1280, height: 740 });
+      await page.getByRole('button', { name: '展开菜单', exact: true }).click();
+      await expect(page.getByRole('button', { name: '收起菜单', exact: true })).toBeVisible();
+    }
     await savedComment.click();
     await expect(popover.getByText('New detail comment')).toBeVisible();
+    await expect(targetButton).toBeInViewport();
 
     await page.setViewportSize({ width: 500, height: 740 });
     await expect(panel).toHaveCSS('position', 'relative');
+    await expect.poll(countRightGap).toBeCloseTo(0, 0);
     await expect.poll(async () => {
       const stageBox = await surface.locator('#stage').boundingBox();
       const panelBox = await panel.boundingBox();
@@ -924,6 +957,7 @@ for (const overview of [false, true]) {
       await expect(page).toHaveURL(share + '?reference=reference');
       expect((await marked).ok()).toBe(true);
       await expect(identity).toBeHidden();
+      await page.getByRole('button', { name: '展开菜单', exact: true }).click();
       await page.getByRole('button', { name: 'Read-only notes', exact: true }).click();
       await expect(page).toHaveURL(share + '?reference=notes');
       await expect(panel).toBeVisible();
@@ -942,7 +976,7 @@ for (const overview of [false, true]) {
       await openComments.click();
       await expect(signIn).toBeHidden();
       await card.click();
-      await expect(popover.getByText('Existing thread')).toBeVisible();
+      await expect(popover.getByText('Existing thread')).toHaveText(longNote);
       await expect(popover.getByRole('button', { name: '回复' })).toHaveCount(0);
       await expect(popover.getByRole('button', { name: /编辑|删除|解决/ })).toHaveCount(0);
       await expect(card.getByRole('button', { name: /删除|解决/ })).toHaveCount(0);

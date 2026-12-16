@@ -5,7 +5,6 @@ export const HUI_ADAPTERS = String.raw`
     // Compatibility hints narrow DOM searches. Vue ownership and the
     // rendered result are verified separately before replay.
     var selectors = {
-      datePanel:'.el-date-picker.el-picker-panel',
       triggerRoots:'.h-select, .h-tooltip__trigger',
       fieldRoot:'.h-select',
       attachedPanels:'.h-popover, .h-select__popper',
@@ -13,9 +12,6 @@ export const HUI_ADAPTERS = String.raw`
       bodyRows:'.el-table__body-wrapper tbody > tr, .h-table__body tbody > tr',
       pager:'.el-pagination, .h-pagination',
       overlay:'.h-overlay-dialog[role="dialog"]',
-      dialogContent:':scope > .h-dialog',
-      closeButton:':scope > .h-dialog__header > button.h-dialog__headerbtn[type="button"]',
-      messageBox:'.el-message-box__wrapper',
       backdrop:'.v-modal',
       notifications:'.h-message, .el-message',
       notificationBody:'.el-message__group, .el-message__content, .h-message__content',
@@ -27,11 +23,7 @@ export const HUI_ADAPTERS = String.raw`
       popupOwners:'.el-select, .el-date-editor, .el-cascader, .el-dropdown',
       choice:'.el-select-dropdown__item',
       tables:'.el-table, .h-table',
-      disabled:'.is-disabled, .disabled, [aria-disabled="true"], :disabled',
-      pages:'.el-pager li.number, .h-pager li.number',
-      jump:'.h-pagination__jump input[type="number"], .el-pagination__jump input[type="number"]',
-      dateField:'.el-date-editor',
-      dialogWrapper:'.el-dialog__wrapper',
+      disabled:'.is-disabled, [aria-disabled="true"], :disabled',
       fields:'.h-select, .el-select, .el-date-editor',
       selects:'.el-select, .h-select',
       selectMenus:'.el-select-dropdown, .h-select__popper',
@@ -39,7 +31,6 @@ export const HUI_ADAPTERS = String.raw`
       popovers:'.el-popover, .h-popover, .el-tooltip__popper',
       hovers:'.el-submenu__title, .el-dropdown-link, .el-tooltip, .el-popover__reference',
       options:'.el-select-dropdown__item, .el-dropdown-menu__item',
-      days:'.el-date-table__calendar td:is(.normal, .today, .prev-month, .next-month)',
       dialogs:'.el-dialog__wrapper, .el-message-box__wrapper',
     };
 
@@ -52,13 +43,27 @@ export const HUI_ADAPTERS = String.raw`
     function optionBinding(vm, node){
       return vm.vnode?.el === node && vm.props && 'value' in vm.props;
     }
+    var mountedRoots = new Set();
     function vue3Instance(node, accepts){
+      if (!node) return null;
       function matches(vm){
         return vm && !vm.isUnmounted && accepts(vm, node);
       }
       var cached = vue3Instances.get(node);
       if (matches(cached)) return cached;
-      var stack = Array.from(document.querySelectorAll('[data-v-app]'), function(app){ return app._vnode; });
+      var stack = [];
+      for (var ancestor = node; ancestor; ancestor = ancestor.parentElement) {
+        if (ancestor._vnode) { mountedRoots.add(ancestor); stack.push(ancestor._vnode); }
+      }
+      // A teleported subtree can be outside its application root.
+      if (!stack.length) {
+        for (var app of mountedRoots) if (!app.isConnected || !app._vnode) mountedRoots.delete(app);
+        for (var app of document.querySelectorAll('[data-v-app]')) if (app._vnode) mountedRoots.add(app);
+        if (!mountedRoots.size && node.matches('[role="dialog"], [role="alertdialog"]')) {
+          for (var app of document.body.querySelectorAll('*')) if (app._vnode) mountedRoots.add(app);
+        }
+        for (var app of mountedRoots) stack.push(app._vnode);
+      }
       var seen = new Set();
       while (stack.length) {
         var vnode = stack.pop();
@@ -78,17 +83,20 @@ export const HUI_ADAPTERS = String.raw`
       }
       return null;
     }
+    var confirmedOpen = new WeakSet();
     function popupExpanded(popup, hint){
-      // A closing transition can leave a dismissed menu on screen.
-      if (hint === false) return false;
-      return popup ? displayPopupVisible(popup) : hint;
+      if (!popup?.isConnected) return hint;
+      if (!displayPopupVisible(popup)) { confirmedOpen.delete(popup); return false; }
+      // During leave, HUI can keep the last frame mounted. An unchanged
+      // false hint on a visibly open layer is not a close transition.
+      if (hint === true) confirmedOpen.add(popup);
+      return hint !== false || !confirmedOpen.has(popup);
     }
     function vue2Control(control){
       var vm = control?.__vue__;
       if (!vm || vm.$el !== control) return null;
-      if (control.matches(selectors.dateField)) {
-        var picker = vm.picker ? vm : vm.$parent;
-        if (picker?.$el !== control || picker.type !== 'date' || typeof picker.pickerVisible !== 'boolean') return null;
+      var picker = vm.picker ? vm : vm.$parent;
+      if (picker?.$el === control && picker.picker?.$el && typeof picker.pickerVisible === 'boolean') {
         return { kind:'date', popup:picker.picker?.$el, calendar:picker.picker, expanded:picker.pickerVisible,
           setOpen:function(open){ picker.pickerVisible = open; } };
       }
@@ -100,12 +108,34 @@ export const HUI_ADAPTERS = String.raw`
         if (!open && expanded) vm.hiddenMenu?.();
       } };
     }
+    var boundFields = new WeakMap();
+    function fieldFor(target){
+      for (var node = target; node && node !== document.body; node = node.parentElement) {
+        if (node.__vue__ && vue2Control(node)?.setOpen) return node;
+        if (boundFields.has(node) && vue3Control(node)?.setOpen) return node;
+      }
+      if (!target?.closest || target.closest('a, button, [role="option"], [contenteditable]')) return null;
+      var binding = vue3Instance(target, function(vm){
+        return vm.exposed?.triggerRef?.value?.contains?.(target)
+          && vm.exposed?.contentRef?.value?.querySelector?.('[role="option"]');
+      });
+      for (var owner = binding?.parent; owner; owner = owner.parent) {
+        var field = owner.vnode?.el;
+        if (!field?.contains?.(target) || field.contains(binding.exposed.contentRef.value)) continue;
+        boundFields.set(field, binding);
+        return field;
+      }
+      return null;
+    }
     function vue3Control(control){
-      if (!control?.matches(selectors.triggerRoots + ', [role="combobox"], :is(th, [role="columnheader"]) button')) return null;
-      var select = control.matches(selectors.fieldRoot + ', [role="combobox"]');
+      if (!control) return null;
+      var select = boundFields.has(control) || control.matches(selectors.fieldRoot + ', [role="combobox"]');
+      var triggerOnly = !select && control.matches(selectors.triggerRoots + ', :is(th, [role="columnheader"]) button');
+      if (!select && !triggerOnly && !control.matches('[aria-label], [id]')) return null;
       var popper = vue3Instance(control, function(vm){
         var trigger = vm.exposed?.triggerRef?.value;
-        if (!trigger || !select) return trigger === control;
+        if (!trigger || triggerOnly) return trigger === control;
+        if (!select && !vm.exposed.contentRef?.value?.querySelector?.('[role="option"]')) return false;
         if (!control.contains(trigger)) return false;
         for (var owner = vm.parent; owner; owner = owner.parent) {
           if (owner.vnode?.el === control) return true;
@@ -115,10 +145,12 @@ export const HUI_ADAPTERS = String.raw`
       if (!popper) return null;
       var trigger = popper.exposed.triggerRef.value;
       var popup = popper.exposed.contentRef?.value;
-      if (select) {
-        var expanded = popupExpanded(popup, popper.parent.props?.visible);
+      if (!triggerOnly) {
+        var expanded = popupExpanded(popup, popper.parent?.props?.visible);
         return { kind:'select', popup:popup, expanded:expanded, setOpen:function(open){
-          if (open !== expanded && !control.matches(selectors.disabled)) trigger.click();
+          if (open !== expanded && !control.matches(selectors.disabled)
+            && !trigger.closest('a, [inert], [download], :disabled, [aria-disabled="true"]')
+            && !trigger.form && !commentElementHidden(trigger)) trigger.click();
         } };
       }
       if (popup?.isConnected && popup.matches(selectors.popovers + ', [role="tooltip"]')) {
@@ -129,7 +161,18 @@ export const HUI_ADAPTERS = String.raw`
       return null;
     }
     function control(node){
-      return vue2Control(node) || vue3Control(node);
+      var binding = vue2Control(node) || vue3Control(node);
+      if (binding || !node?.onclick || node.closest('form,a,button,[role="option"]')) return binding;
+      // Some fields expose only the popup reference. Keep the exact clicked
+      // element as the trigger, without searching for a clickable descendant.
+      for (var owner = node.parentElement; owner; owner = owner.parentElement) {
+        var field = vue2Control(owner);
+        if (!field) continue;
+        if (!field.setOpen && field.popup?.querySelector?.('[role="option"]') && !field.popup.contains(node))
+          return { popup:field.popup, directTrigger:true };
+        break;
+      }
+      return null;
     }
     function triggerFor(popup){
       if (!popup.matches(selectors.attachedPanels + ', [role="listbox"], [role="tooltip"]')) return null;
@@ -170,23 +213,30 @@ export const HUI_ADAPTERS = String.raw`
     // heading before treating siblings as navigation controls.
     function tableCategory(host){
       var section = host.closest('section, [role="region"]');
-      var layout = section?.closest('main, [role="main"]')?.parentElement;
+      var layout = section;
+      while (layout && !layout.querySelector('aside, nav, [role="navigation"]')) layout = layout.parentElement;
       if (!layout) return null;
       function identity(item){
-        if (!item.hasAttribute('title') || item.children.length !== 2
+        if (!item.hasAttribute('title')
           || item.closest('a, button, form, [role="button"]')
           || item.querySelector('a, button, input, select, textarea, [role="button"]')) return null;
-        var name = commentTargetText(item.firstElementChild), code = commentTargetText(item.lastElementChild);
+        var parts = Array.from(item.querySelectorAll('*')).filter(node => !node.children.length)
+          .map(commentTargetText).filter(text => text && item.title.includes(text));
+        if (parts.length !== 2) return null;
+        var name = parts[0], code = parts[1];
         return name && declaredMarkerKey.test(code) && item.title.includes(name) && item.title.includes(code)
           ? { label:name, key:code } : null;
       }
       var headings = Array.from(section.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')).filter(function(heading){
-        return heading.nextElementSibling && !host.contains(heading) && !commentElementHidden(heading);
+        return !host.contains(heading) && !commentElementHidden(heading);
       });
-      var active = Array.from(layout.querySelectorAll(':scope > :is(aside,nav,[role="navigation"]) [title]')).filter(function(item){
+      var active = Array.from(layout.querySelectorAll(':is(aside,nav,[role="navigation"]) [title]')).filter(function(item){
         var value = identity(item);
         return value && headings.some(function(heading){
-          return commentTargetText(heading) === value.label && commentTargetText(heading.nextElementSibling) === value.key;
+          if (commentTargetText(heading) !== value.label) return false;
+          var keys = Array.from(section.querySelectorAll('*')).filter(node => !node.children.length && !host.contains(node)
+            && node !== heading && commentTargetText(node) === value.key && !commentElementHidden(node));
+          return keys.length === 1;
         }) && !commentElementHidden(item);
       });
       if (active.length !== 1) return null;
@@ -206,6 +256,17 @@ export const HUI_ADAPTERS = String.raw`
       }
       return { section:section, current:identity(active[0]), match:match };
     }
+    function tableColumns(store){
+      if (!store) return;
+      function columns(state){
+        var list = state?.columns;
+        return Array.isArray(list) ? list : Array.isArray(list?.value) ? list.value : null;
+      }
+      var declared = columns(store.states);
+      if (declared) return declared;
+      var candidates = Object.values(Object.getOwnPropertyDescriptors(store)).map(entry => columns(entry.value)).filter(Boolean);
+      return candidates.length === 1 ? candidates[0] : null;
+    }
     function tableHost(element){
       var grid = element?.closest('table, [role="grid"], [role="table"]');
       if (!grid) return null;
@@ -213,10 +274,10 @@ export const HUI_ADAPTERS = String.raw`
       if (known) return known;
       for (var node = grid; node; node = node.parentElement) {
         var vm = node.__vue__;
-        if (vm?.$el === node && Array.isArray(vm.store?.states?.columns)) return node;
+        if (vm?.$el === node && tableColumns(vm.store)) return node;
       }
       return vue3Instance(grid, function(vm){
-        return Array.isArray(vm.setupState?.store?.states?.columns?.value) && vm.vnode?.el?.contains?.(grid);
+        return tableColumns(vm.setupState?.store) && vm.vnode?.el?.contains?.(grid);
       })?.vnode.el || null;
     }
     function tableHosts(owner){
@@ -235,35 +296,64 @@ export const HUI_ADAPTERS = String.raw`
       var current = root.querySelectorAll('[aria-current="page"]');
       return current.length === 1 && Number.isSafeInteger(Number(current[0].textContent)) ? current[0] : null;
     }
+    function numericPeers(item){
+      var peers = Array.from(item.parentElement.children).filter(function(node){
+        return node.localName === item.localName && /^[1-9][0-9]*$/.test(node.textContent.trim())
+          && !node.closest('form, a, [download], [contenteditable]') && !node.querySelector('button, a, input');
+      });
+      return peers.length > 1 && peers.every(function(node, i){
+        return !i || Number(node.textContent) > Number(peers[i-1].textContent);
+      }) ? peers : [];
+    }
     function pageControls(root){
       var current = currentPageControl(root);
-      if (!current) return Array.from(root.querySelectorAll(selectors.pages));
-      return Array.from(current.parentElement.children).filter(function(item){
-        return item.localName === current.localName && item.matches('li, button, [role="button"]')
-          && !item.closest('form, a, [download]') && !item.querySelector('button, a, input');
-      });
+      if (current) return numericPeers(current);
+      var groups = new Map();
+      for (var node of root.querySelectorAll('li, button, [role="button"]')) {
+        if (!groups.has(node.parentElement) && numericPeers(node).length) groups.set(node.parentElement, numericPeers(node));
+      }
+      return groups.size === 1 ? groups.values().next().value : [];
     }
     function pagerRoots(owner, parent, vue3){
+      // Page labels alone are not permission to click. Require a pagination
+      // binding belonging to the same owner as the table.
       var roots = new Set(owner.querySelectorAll(selectors.pager));
-      for (var item of owner.querySelectorAll('[aria-current="page"]')) {
-        if (item.closest(selectors.pager) || !Number.isSafeInteger(Number(item.textContent))) continue;
+      var seen = new Set();
+      for (var item of owner.querySelectorAll('li, button, [role="button"], [aria-current]')) {
+        if (item.closest(selectors.pager) || seen.has(item.parentElement)
+          || !/^[1-9][0-9]*$/.test(item.textContent.trim()) || !numericPeers(item).length) continue;
+        seen.add(item.parentElement);
         if (vue3) {
           var page = vue3Instance(item, function(vm){
-            return vm.parent === parent && vm.vnode?.el?.contains?.(item);
+            return vm.parent === parent && vm.vnode?.el?.contains?.(item)
+              && (currentPageControl(vm.vnode.el) || Number.isSafeInteger(vm.props?.currentPage));
           });
           if (page) roots.add(page.vnode.el);
         } else {
           for (var node = item.parentElement; node && node !== owner; node = node.parentElement) {
-            if (node.__vue__?.$parent === parent) { roots.add(node); break; }
+            if (node.__vue__?.$parent === parent && (currentPageControl(node)
+              || Number.isSafeInteger(node.__vue__.internalCurrentPage))) { roots.add(node); break; }
           }
         }
       }
       return Array.from(roots);
     }
+    function pageNumber(node, state, declared){
+      var current = currentPageControl(node);
+      if (current) return Number(current.textContent);
+      if (Number.isSafeInteger(declared)) return declared;
+      // Compatibility with renamed bindings on an independently identified
+      // pager. Ignore arbitrary getters and never pick among competing values.
+      if (!state || !node.matches(selectors.pager)) return;
+      var labels = pageControls(node).map(item => Number(item.textContent));
+      var values = Object.values(Object.getOwnPropertyDescriptors(state))
+        .filter(entry => entry.enumerable && labels.includes(entry.value));
+      if (values.length === 1) return values[0].value;
+    }
     function table(host){
       var vm = host.__vue__;
-      if (vm?.$el === host && Array.isArray(vm.store?.states?.columns)) return {
-        columns:vm.store?.states?.columns, rowKey:vm.rowKey,
+      if (vm?.$el === host && tableColumns(vm.store)) return {
+        columns:tableColumns(vm.store), rowKey:vm.rowKey,
         fixedRow:function(side, rows, row){
           var mirrors = tableRows(host, side);
           return mirrors.length === rows.length ? mirrors[rows.indexOf(row)] : null;
@@ -274,27 +364,27 @@ export const HUI_ADAPTERS = String.raw`
             var page = node.__vue__;
             if (page?.$el !== node || typeof page.$nextTick !== 'function' || !page.$parent
               || page.$parent !== vm.$parent || commentElementHidden(node)) return null;
-            return { root:node, get page(){ return Number(currentPageControl(node)?.textContent ?? page.internalCurrentPage); },
+            return { root:node, get page(){ return pageNumber(node, page.$data || page, page.internalCurrentPage); },
               afterChange:function(){ return new Promise(function(resolve){ page.$nextTick(resolve); }); } };
           }).filter(Boolean);
           return singlePager(matches);
         }
       };
       var next = vue3Instance(host, function(instance){
-        return instance.vnode?.el === host && Array.isArray(instance.setupState?.store?.states?.columns?.value);
+        return instance.vnode?.el === host && tableColumns(instance.setupState?.store);
       });
       if (!next) return null;
       return {
-        columns:next.setupState?.store?.states?.columns?.value, rowKey:next.props?.rowKey,
+        columns:tableColumns(next.setupState?.store), rowKey:next.props?.rowKey,
         get data(){ return next.props?.data; },
         pager:function(owner){
           var matches = pagerRoots(owner, next.parent, true).map(function(node){
             var page = vue3Instance(node, function(instance){
               return instance.vnode?.el === node && instance.parent === next.parent
-                && (currentPageControl(node) || Number.isSafeInteger(instance.props?.currentPage));
+                && Number.isSafeInteger(pageNumber(node, instance.props, instance.props?.currentPage));
             });
             if (!page?.parent || page.parent !== next.parent || commentElementHidden(node)) return null;
-            return { root:node, get page(){ return Number(currentPageControl(node)?.textContent ?? page.props?.currentPage); } };
+            return { root:node, get page(){ return pageNumber(node, page.props, page.props?.currentPage); } };
           }).filter(Boolean);
           return singlePager(matches);
         }
@@ -305,15 +395,20 @@ export const HUI_ADAPTERS = String.raw`
     }
     function calendarDay(option){
       var table = option.closest('table');
-      var calendar = table.parentElement.__vue__;
-      if (!option.closest(selectors.datePanel) || calendar?.$el !== table.parentElement
-        || typeof calendar.getDateOfCell !== 'function') return undefined;
+      var calendar;
+      for (var owner = table; owner; owner = owner.parentElement) {
+        if (owner.__vue__?.$el === owner && typeof owner.__vue__.getDateOfCell === 'function') {
+          calendar = owner.__vue__;
+          break;
+        }
+      }
+      if (!calendar) return undefined;
       var date = calendar.getDateOfCell(option.parentElement.sectionRowIndex, option.cellIndex);
       if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return undefined;
       return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(function(part){ return String(part).padStart(2, '0'); }).join('-');
     }
     function calendarReplayMonth(control, popup, value){
-      if (!popup?.matches(selectors.datePanel) || typeof value !== 'string') return null;
+      if (!popup || typeof value !== 'string') return null;
       var component = vue2Control(control);
       var panel = component?.calendar;
       if (!panel || panel.$el !== popup || !(panel.date instanceof Date)) return null;
@@ -325,30 +420,36 @@ export const HUI_ADAPTERS = String.raw`
       return date instanceof Date && date.getFullYear() === target.year && date.getMonth() === target.month;
     }
     function closeDialog(popup){
-      if (popup.matches(selectors.overlay)) {
-        var content = popup.querySelector(selectors.dialogContent);
-        var owner = content && vue3Instance(content, function(instance){ return instance.vnode?.el === content; })?.parent;
-        while (owner && !(owner.exposed?.visible && owner.props && 'modelValue' in owner.props)) owner = owner.parent;
-        var close = content?.querySelector(selectors.closeButton);
-        if (!owner?.props?.modelValue || !owner.exposed?.visible?.value || !validDisplayTrigger(close)
-          || commentElementHidden(close)) return false;
-        // Respect beforeClose. Wait for the overlay only if HUI accepted the close.
-        close.click();
-        return owner.exposed.visible.value === false;
+      // Never infer a close action from a header, icon or button style.
+      // Only ask the owning dialog to close. A veto leaves the layer intact.
+      if (popup.matches('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
+        var content = vue3Instance(popup, function(vm){
+          var root = vm.vnode?.el;
+          return root === popup || root?.nodeType === 1 && popup.contains(root)
+            && Array.from(popup.children).every(child => child === root || child.contains(root));
+        });
+        if (content) {
+          var owner = content.vnode.el === popup ? content : content.parent;
+          var api = owner?.exposed;
+          var close = api?.requestClose || api?.handleClose;
+          if (typeof close !== 'function') return null;
+          close.call(api);
+          return !displayPopupVisible(popup) || api.visible?.value === false ? true : null;
+        }
       }
-      var dialog = popup.matches(selectors.dialogs) ? popup.__vue__ : null;
-      // HUI's transition can be the Vue instance exposed on the dialog root.
-      if (dialog?.$parent?.$el === popup && !dialog.handleAction) dialog = dialog.$parent;
-      if (popup.matches(selectors.dialogWrapper) && dialog?.$el === popup && typeof dialog.$emit === 'function') dialog.$emit('update:visible', false);
-      else if (popup.matches(selectors.messageBox) && dialog?.$el === popup
-        && typeof dialog.handleAction === 'function' && (dialog.showCancelButton || dialog.showClose)) {
-        dialog.handleAction(dialog.showCancelButton ? 'cancel' : 'close');
-      }
-      else return false;
-      return true;
+      var dialog = popup.__vue__;
+      if (dialog?.$el !== popup) return false;
+      // A transition can share the Vue 2 root. Never emit a model update,
+      // choose cancel or invoke a business callback to dismiss a message.
+      while (dialog.$parent?.$el === popup && !dialog.handleClose && !dialog.handleAction) dialog = dialog.$parent;
+      if (dialog.handleAction) return null;
+      var close = dialog.requestClose || dialog.handleClose;
+      if (typeof close !== 'function') return null;
+      close.call(dialog);
+      return !displayPopupVisible(popup) || dialog.visible === false ? true : null;
     }
     return {
-      control, triggerFor, optionValue, closeDialog,
+      control, fieldFor, triggerFor, optionValue, closeDialog,
       table, tableHost, tableHosts, tableRows, tableCategory, pageControls, displayRowRegion, displayPrimaryRow, navigationPageKey,
       calendarDay, calendarReplayMonth, calendarShowsMonth,
       selectors,

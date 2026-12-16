@@ -18,6 +18,7 @@ import {
   type WorkspaceOverviewSource,
   type WorkspaceOverviewSourceNode,
 } from '../../../packages/contracts/src/api/workspace-overview.ts';
+import { previewCommentSourceRevision, splitPreviewCommentEvidence } from '../../../packages/contracts/src/api/comments.ts';
 import { validWorkspaceLibraryName, workspaceLibraryNameKey } from '../../../packages/contracts/src/api/workspace-library.ts';
 import type { LibraryActor } from './workspace-library.ts';
 import { WorkspaceTaskFileUnavailableError, workspaceTaskFileCatalog, type Entry, type TaskRow, type WorkspaceTaskFileBinding as Binding } from './workspace-task-files.ts';
@@ -215,7 +216,9 @@ async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, k
         return (await blobs.readBlob(sheet.digest)).toString('utf8');
       });
       ctx.type = 'application/json';
-      ctx.body = { html: content, fonts };
+      // Asset signatures belong to the share, not the underlying preview revision.
+      const sourceRevision = previewCommentSourceRevision(splitPreviewCommentEvidence(source).source);
+      ctx.body = { html: content, fonts, sourceRevision };
     } else {
       ctx.body = ctx.query.preview_fonts === 'defer' && rewritable === 'css' ? splitOverviewFonts(content).css : content;
     }

@@ -109,8 +109,7 @@ describe('test/app/data/preview_template.test.js', () => {
     assert(template.includes('.comment-avatar > img'));
     assert(template.includes('.comment-card-reply-count'));
     assert(template.includes('replies.length + \' 条回复\''));
-    assert(template.includes('var number = taskPinNumbers.get(comment.id);'));
-    assert(template.includes('location.textContent = [number ?'));
+    assert(template.includes('location.textContent = [comment.filePath, commentTargetType(comment)]'));
     assert(!template.includes('.comment-replies-container'));
   });
 
@@ -252,6 +251,24 @@ describe('test/app/data/preview_template.test.js', () => {
     assert(template.includes("iframe.contentWindow.addEventListener('resize', scheduleCommentPinSync);"));
     assert(template.includes('new ResizeObserver(scheduleCommentPinSync)'));
     assert(template.includes('syncCommentPinPositions(doc, currentFilePath ? getCommentsForPage(currentFilePath) : []);'));
+  });
+
+  it('refreshes fallback pins for custom visibility attributes', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../../../app/data/preview_template.html'), 'utf8');
+    const start = source.indexOf('commentStateObserver = new MutationObserver');
+    let updates = 0;
+    vm.runInNewContext(source.slice(start, source.indexOf("doc.addEventListener('click'", start)), {
+      doc: { body: {} },
+      scheduleCommentPinSync() { updates++; },
+      MutationObserver: class {
+        constructor(callback) { this.callback = callback; }
+        observe(_, options) {
+          assert(options.attributes && options.subtree && !options.attributeFilter);
+          this.callback([{ type: 'attributes', attributeName: 'data-custom' }]);
+        }
+      },
+    });
+    assert.strictEqual(updates, 1);
   });
 
   it('isolates page comment pins and popup styles in a closed shadow root', () => {

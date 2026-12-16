@@ -4705,6 +4705,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.bindVariable': string;
   'manualEdit.detachVariable': string;
   'manualEdit.searchVariables': string;
+  'manualEdit.clearSearch': string;
   'manualEdit.pageVariables': string;
   'manualEdit.fixedValues': string;
   'manualEdit.referenceValues': string;

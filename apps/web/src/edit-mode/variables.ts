@@ -41,20 +41,60 @@ export function tableName(item: EditVariable) {
   return [item.source, item.scope].filter(Boolean).join(' · ');
 }
 
+// JSON paths and CSS custom properties have separate reference syntax. CSS
+// declarations can also share a selector across stylesheets and inline styles.
+export function isJsonVariable(item: EditVariable) {
+  return /\.json$/i.test(item.source ?? '');
+}
+
+function referenceScope(item: EditVariable) {
+  if (isJsonVariable(item)) return null;
+  return !item.source || /^(?:html|:root)$/i.test(item.scope ?? '') ? ':root' : item.scope;
+}
+
 export function variableGraph(items: EditVariable[]) {
   const tables = new Map<string, Map<string, EditVariable>>();
-  const defaults = new Map<string, EditVariable>();
+  const scopes = new Map<ReturnType<typeof referenceScope>, Map<string, EditVariable | null>>();
   for (const item of items) {
     const key = tableName(item);
     if (!tables.has(key)) tables.set(key, new Map());
     tables.get(key)!.set(item.name, item);
-    if (item.scope === ':root' || !item.source) defaults.set(item.name, item);
+    const scope = referenceScope(item);
+    if (!scopes.has(scope)) scopes.set(scope, new Map());
+    const shared = scopes.get(scope)!;
+    // A bare reference cannot choose between conflicting external definitions.
+    shared.set(item.name, shared.has(item.name) ? null : item);
+  }
+  function sources(item: EditVariable) {
+    const scope = referenceScope(item);
+    const result: ReadonlyMap<string, EditVariable | null>[] = [];
+    const local = tables.get(tableName(item));
+    const shared = scopes.get(scope);
+    const globals = scopes.get(':root');
+    if (local) result.push(local);
+    if (shared) result.push(shared);
+    if (scope !== null && scope !== ':root' && globals) result.push(globals);
+    return result;
+  }
+  function referenceGroups(item: EditVariable) {
+    const groups = new Map<string, string[]>();
+    const seen = new Set([item.name]);
+    for (const source of sources(item)) {
+      for (const [name, row] of source) {
+        if (seen.has(name)) continue;
+        seen.add(name);
+        if (!row || row.ambiguous) continue;
+        const table = tableName(row);
+        if (!groups.has(table)) groups.set(table, []);
+        groups.get(table)!.push(name);
+      }
+    }
+    return groups;
   }
   function references(item: EditVariable) {
-    const local = tables.get(tableName(item));
-    const json = /\.json$/i.test(item.source ?? '');
-    const names = [...item.value.matchAll(json ? /\{([^{}]+)\}/g : /var\(\s*(--[\w\u0080-\uFFFF-]+)/gu)];
-    return names.map(match => local?.get(match[1]!) ?? (json ? undefined : defaults.get(match[1]!)));
+    const names = [...item.value.matchAll(isJsonVariable(item) ? /\{([^{}]+)\}/g : /var\(\s*(--[\w\u0080-\uFFFF-]+)/gu)];
+    const order = sources(item);
+    return names.map(([, name]) => order.find(source => source.has(name!))?.get(name!) ?? undefined);
   }
   function trace(item: EditVariable) {
     const path: EditVariable[] = [];
@@ -72,7 +112,7 @@ export function variableGraph(items: EditVariable[]) {
   }
   function invalid(item: EditVariable, value: string) {
     if (!value || value.length > 256 || item.ambiguous || !item.source) return true;
-    const json = /\.json$/i.test(item.source);
+    const json = isJsonVariable(item);
     if (!json && !safeCssVariableValue(value)) return true;
     if (json && /[{}]/.test(value) && !/^\{[^{}]+\}$/.test(value)) return true;
     const visiting = new Set([item]);
@@ -88,5 +128,5 @@ export function variableGraph(items: EditVariable[]) {
     }
     return references({ ...item, value }).some(unsafe);
   }
-  return { tables, trace, invalid };
+  return { tables, trace, invalid, referenceGroups };
 }

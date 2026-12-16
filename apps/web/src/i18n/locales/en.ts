@@ -3889,6 +3889,7 @@ export const en: Dict = {
   'manualEdit.bindVariable': 'Bind variable',
   'manualEdit.detachVariable': 'Use fixed value',
   'manualEdit.searchVariables': 'Search variables',
+  'manualEdit.clearSearch': 'Clear search',
   'manualEdit.pageVariables': 'Page variables',
   'manualEdit.fixedValues': 'Fixed values',
   'manualEdit.referenceValues': 'Reference values',

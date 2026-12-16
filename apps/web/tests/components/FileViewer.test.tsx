@@ -281,11 +281,13 @@ function reportCommentTargets(...comments: PreviewComment[]) {
   });
 }
 
-function expectCommentNumber(comment: PreviewComment, number: number) {
+function expectCommentPin(comment: PreviewComment) {
   const marker = screen.getByTestId(`comment-saved-marker-${comment.elementId}`);
   expect(within(marker).getByRole('button').title).toContain(comment.note);
   const card = screen.getAllByTestId('comment-side-item').find(item => item.dataset.commentId === comment.id);
-  expect(within(card!).getByTestId('comment-side-pin-number').textContent).toBe(`#${number}`);
+  const time = card!.querySelector('.comment-card-time')!;
+  expect(time.querySelector('time')).toHaveAttribute('datetime');
+  expect(time.textContent).toBe(time.querySelector('time')!.textContent);
 }
 
 async function focusSavedComment(trigger: Element, comment: PreviewComment) {
@@ -10762,8 +10764,8 @@ describe('FileViewer tweaks toolbar', () => {
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     const olderPin = within(screen.getByTestId('comment-saved-marker-pin-older')).getByRole('button');
     const newerPin = within(screen.getByTestId('comment-saved-marker-pin-newer')).getByRole('button');
-    expectCommentNumber(olderComment, 1);
-    expectCommentNumber(newerComment, 2);
+    expectCommentPin(olderComment);
+    expectCommentPin(newerComment);
     expect(olderPin.textContent).toBe('A');
     const avatar = newerPin.querySelector('img')!;
     expect(avatar.getAttribute('src')).toBe('/avatars/mei.png');
@@ -10902,7 +10904,7 @@ describe('FileViewer tweaks toolbar', () => {
     reportCommentTargets(savedComment);
 
     await waitFor(() => {
-      expectCommentNumber(savedComment, 1);
+      expectCommentPin(savedComment);
     });
 
     window.dispatchEvent(new MessageEvent('message', {
@@ -11020,7 +11022,7 @@ describe('FileViewer tweaks toolbar', () => {
     reportCommentTargets(survivingComment);
 
     await waitFor(() => {
-      expectCommentNumber(survivingComment, 2);
+      expectCommentPin(survivingComment);
     });
 
     window.dispatchEvent(new MessageEvent('message', {
@@ -11038,8 +11040,8 @@ describe('FileViewer tweaks toolbar', () => {
     }));
 
     expect((await screen.findByTestId('comment-active-pin')).textContent).toBe('');
-    // The surviving marker keeps its permanent number.
-    expectCommentNumber(survivingComment, 2);
+    fireEvent.change(screen.getByPlaceholderText('Search comments'), { target: { value: '#2' } });
+    expectCommentPin(survivingComment);
   });
 
   it('does not reuse a retired pin number held by a non-open comment', async () => {
@@ -11158,9 +11160,10 @@ describe('FileViewer tweaks toolbar', () => {
       data: { type: 'od:slide-state', active: 3, count: 18 },
     }));
     reportCommentTargets(slideOneComment, slideFourComment);
+    fireEvent.change(screen.getByPlaceholderText('Search comments'), { target: { value: '#2' } });
 
     await waitFor(() => {
-      expectCommentNumber(slideFourComment, 2);
+      expectCommentPin(slideFourComment);
     });
     expect(screen.queryByTestId('comment-saved-marker-slide-one-title')).toBeNull();
   });
@@ -11641,8 +11644,8 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     reportCommentTargets(olderComment, newerComment);
 
-    expectCommentNumber(olderComment, 1);
-    expectCommentNumber(newerComment, 2);
+    expectCommentPin(olderComment);
+    expectCommentPin(newerComment);
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     window.dispatchEvent(new MessageEvent('message', {
@@ -11666,10 +11669,15 @@ describe('FileViewer tweaks toolbar', () => {
     await within(screen.getByTestId('comment-side-panel')).findByText('Third comment');
     reportCommentTargets(olderComment, newerComment, thirdComment!);
     await waitFor(() => {
-      expectCommentNumber(olderComment, 1);
-      expectCommentNumber(newerComment, 2);
-      expectCommentNumber(thirdComment, 3);
+      expectCommentPin(olderComment);
+      expectCommentPin(newerComment);
+      expectCommentPin(thirdComment);
     });
+    const search = screen.getByPlaceholderText('Search comments');
+    for (const [index, saved] of [olderComment, newerComment, thirdComment!].entries()) {
+      fireEvent.change(search, { target: { value: `#${index + 1}` } });
+      expect(screen.getByTestId('comment-side-item')).toHaveAttribute('data-comment-id', saved.id);
+    }
   });
 
   it('positions saved pins from the verified mouse point with an origin fallback', () => {

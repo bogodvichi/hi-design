@@ -53,6 +53,41 @@ describe('manual edit variable tables', () => {
     }
   });
 
+  it('offers cross-file CSS references using the same scopes and precedence as the saved chain', () => {
+    const local = fileVariables('theme.css', '.card{--ink:var(--accent);--local:blue}');
+    const palette = fileVariables('colors.css', ':root{--base:red;--local:black}.card{--accent:var(--base);--loop:var(--ink)}.other{--hidden:red}');
+    const inline = fileVariables('index.html', '<style>:root{--page:teal}</style>');
+    const graph = variableGraph([...local, ...palette, ...inline, { name: '--live', value: 'green' },
+      ...fileVariables('tokens.json', '{"other":"purple"}')]);
+    const ink = local[0]!;
+    const groups = graph.referenceGroups(ink);
+    expect(groups.get('theme.css · .card')).toEqual(['--local']);
+    expect(groups.get('colors.css · .card')).toContain('--accent');
+    expect(groups.get('colors.css · :root')).toEqual(['--base']);
+    expect(groups.get('index.html · :root')).toEqual(['--page']);
+    expect(groups.get('')).toEqual(['--live']);
+    expect(groups.has('colors.css · .other')).toBe(false);
+    expect(groups.has('tokens.json')).toBe(false);
+    expect(graph.trace(ink).resolved).toBe('red');
+    expect(graph.trace({ ...ink, value: 'var(--local)' }).resolved).toBe('blue');
+    expect(graph.invalid(ink, 'var(--page)')).toBe(false);
+    expect(graph.invalid(ink, 'var(--loop)')).toBe(true);
+  });
+
+  it('resolves unique JSON token paths across files and refuses ambiguous or cyclic aliases', () => {
+    const [brand] = fileVariables('theme.json', '{"brand":"{palette.blue}"}');
+    const graph = variableGraph([brand!, ...fileVariables('colors.json', '{"palette":{"blue":"{base}"},"shared":"red"}'),
+      ...fileVariables('tokens.json', '{"base":"#134","loop":"{brand}","shared":"blue"}'),
+      ...fileVariables('global.css', ':root{--css:red}')]);
+    const groups = graph.referenceGroups(brand!);
+    expect(groups.get('colors.json')).toEqual(['palette.blue']);
+    expect(groups.has('global.css · :root')).toBe(false);
+    expect(graph.trace(brand!).resolved).toBe('#134');
+    expect(graph.invalid(brand!, '{palette.blue}')).toBe(false);
+    expect(graph.invalid(brand!, '{loop}')).toBe(true);
+    expect(graph.invalid(brand!, '{shared}')).toBe(true);
+  });
+
   it('keeps duplicate source declarations read-only and handles recursive references', () => {
     const text = ':root{--a:red; --a:var(--b); --b:var(--a)}';
     const items = fileVariables('theme.css', text);

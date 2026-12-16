@@ -12,9 +12,9 @@ import {
 } from '../../src/edit-mode/bridge';
 
 describe('manual edit bridge target normalization', () => {
-  it('opens the local hierarchy from the label and selects an obscured descendant without clicking through', () => {
+  it('includes the direct parent, siblings and descendants in the local hierarchy', () => {
     const dom = new JSDOM(
-      `<main><section data-od-id="back"><span data-od-id="item">Hidden behind</span></section><div data-od-id="front">Top</div></main><footer>Unrelated</footer>${buildManualEditBridge(true)}`,
+      `<main data-od-id="cards"><section data-od-id="back"><span data-od-id="item">Hidden behind</span></section><div data-od-id="front">Top</div></main><footer>Unrelated</footer>${buildManualEditBridge(true)}`,
       { runScripts: 'dangerously', url: 'http://localhost' },
     );
     try {
@@ -26,7 +26,7 @@ describe('manual edit bridge target normalization', () => {
       trigger.click();
       const tree = post.mock.calls.find(([message]) => message.type === 'od-edit-tree')?.[0];
       expect(tree.nodes.map(({ id, depth }: { id: string; depth: number }) => [id, depth]))
-        .toEqual([['back', 0], ['item', 1], ['front', 0]]);
+        .toEqual([['cards', 0], ['back', 1], ['item', 2], ['front', 1]]);
       dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'od-edit-pick', id: 'item' } }));
       expect(document.querySelector('[data-od-edit-selected]')?.getAttribute('data-od-id')).toBe('item');
       expect(post).toHaveBeenCalledWith({ type: 'od-edit-select', target: expect.objectContaining({ id: 'item' }) }, '*');
@@ -716,6 +716,32 @@ describe('manual edit bridge target normalization', () => {
     });
 
     dom.window.close();
+  });
+
+  it('only offers a grab cursor at the edge of a draggable selection', () => {
+    const dom = new JSDOM(
+      `<main data-od-id="list"><div data-od-id="card">Card</div></main>${buildManualEditBridge(true)}`,
+      { runScripts: 'dangerously', url: 'http://localhost' },
+    );
+    try {
+      const doc = dom.window.document;
+      const card = doc.querySelector('div')!;
+      card.getBoundingClientRect = () => new dom.window.DOMRect(10, 20, 160, 40);
+      dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'od-edit-selected-target', id: 'card' } }));
+      function hover(x: number, y: number) {
+        card.dispatchEvent(new dom.window.MouseEvent('pointermove', { clientX: x, clientY: y, bubbles: true }));
+        return doc.documentElement.hasAttribute('data-od-layout-grab');
+      }
+      expect(hover(10, 40)).toBe(true);
+      expect(hover(80, 40)).toBe(false);
+      expect(hover(80, 20)).toBe(true);
+      doc.dispatchEvent(new dom.window.Event('pointerleave'));
+      expect(doc.documentElement.hasAttribute('data-od-layout-grab')).toBe(false);
+      card.style.position = 'absolute';
+      expect(hover(10, 40)).toBe(false);
+    } finally {
+      dom.window.close();
+    }
   });
 
   it('previews an insertion and commits the sibling order without mutating inline styles', () => {

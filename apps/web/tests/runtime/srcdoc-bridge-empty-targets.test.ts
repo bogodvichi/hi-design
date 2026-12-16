@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { PREVIEW_COMMENT_EVIDENCE_ATTRIBUTE, normalizePreviewCommentMarker, previewCommentSourceRevision, type PreviewCommentArtifactAnchor, type PreviewCommentPosition } from '@open-design/contracts';
+import { recoveredCommentEvidence } from '@open-design/preview-comments';
 import { annotatePreviewCommentElements, COMMENT_ELEMENT_ANNOTATOR, semanticAnchorId } from '@open-design/preview-comments/selection';
 import { buildSrcdoc } from '../../src/runtime/srcdoc';
 
@@ -288,7 +289,31 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
-  it.each(['replayed', 'already open', 'veto'])('only dismisses the HUI Vue 3 dialog opened by replay (%s)', async mode => {
+  it('does not replay the business cancel action of a Vue 2 message box', async () => {
+    const html = '<button aria-controls="box">Open</button><p data-comment-anchor="other">Other</p>'
+      + '<div id="box" class="el-message-box__wrapper"><span>Confirm</span></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['span', 'button', 'p'], html);
+    try {
+      const box = win.document.getElementById('box')!;
+      const handleAction = vi.fn(() => { box.hidden = true; });
+      Object.assign(box, { __vue__: { $el: box, showCancelButton: true, handleAction } });
+      Object.defineProperty(box, 'getClientRects', { value: () => box.hidden ? [] : [box.getBoundingClientRect()] });
+      win.document.querySelector('button')!.onclick = () => { box.hidden = false; };
+      box.querySelector('span')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      const send = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      box.hidden = true;
+      send({ type: 'od:comment-focus', requestId: 'open', position });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+        .toMatchObject({ locationKind: 'exact', text: 'Confirm' });
+      send({ type: 'od:comment-focus', requestId: 'leave', position: { anchorId: 'other' } });
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(-1);
+      expect(handleAction).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ locationReason: 'blockedByOverlay' });
+    } finally { win.close(); }
+  });
+
+  it.each(['replayed', 'already open', 'veto', 'renamed', 'decoy'])('only dismisses the HUI Vue 3 dialog opened by replay (%s)', async mode => {
     const html = '<main data-v-app><button id="import" aria-controls="panel">Import</button>'
       + '<p data-comment-anchor="outside">Outside</p></main>'
       + '<div class="h-overlay-dialog" id="panel" role="dialog"><div class="h-dialog"><header class="h-dialog__header">'
@@ -298,12 +323,18 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       const doc = win.document;
       const panel = doc.querySelector<HTMLElement>('#panel')!;
       const beforeClose = vi.fn(() => mode !== 'veto');
+      const requestClose = vi.fn(() => { if (beforeClose()) panel.hidden = true; });
+      if (mode === 'renamed') {
+        for (const element of [panel, ...panel.querySelectorAll('[class]')]) element.className = 'custom';
+        panel.firstElementChild!.prepend(doc.createElement('section'));
+        doc.querySelector('main')!.removeAttribute('data-v-app');
+      }
       const content = { type: { name: 'HDialogContent' }, vnode: { el: panel.firstElementChild },
         parent: { type: { name: 'HDialog' }, props: { modelValue: true, beforeClose },
-          exposed: { visible: { get value() { return !panel.hidden; } } } } };
+          exposed: { requestClose: mode === 'decoy' ? undefined : requestClose } } };
       Object.assign(doc.querySelector('main')!, { _vnode: { component: content } });
       Object.defineProperty(panel, 'getClientRects', { value: () => panel.hidden ? [] : [panel.getBoundingClientRect()] });
-      const close = vi.fn(() => { if (beforeClose()) panel.hidden = true; });
+      const close = vi.fn();
       panel.querySelector('button')!.addEventListener('click', close);
       doc.querySelector('#import')!.addEventListener('click', () => { panel.hidden = false; });
       panel.querySelector('span')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 30, clientY: 32 }));
@@ -316,20 +347,22 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         .toMatchObject({ locationKind: 'exact', text: 'Import' });
       send({ type: 'od:comment-focus', requestId: 'leave', position: { anchorId: 'outside' } });
       const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(-1);
-      expect(beforeClose).toHaveBeenCalledTimes(mode === 'already open' ? 0 : 1);
-      if (mode === 'replayed') expect(result).toMatchObject({ locationKind: 'exact', text: 'Outside' });
+      expect(close).not.toHaveBeenCalled();
+      expect(beforeClose).toHaveBeenCalledTimes(mode === 'already open' || mode === 'decoy' ? 0 : 1);
+      if (mode === 'decoy' || mode === 'veto') expect(result).toMatchObject({ locationReason: 'blockedByOverlay' });
+      if (mode === 'replayed' || mode === 'renamed') expect(result).toMatchObject({ locationKind: 'exact', text: 'Outside' });
       else expect(panel.hidden).toBe(false);
     } finally { win.close(); }
   });
 
-  it.each([2, 3].flatMap(version => [false, true].map(renamed => ({ version, renamed }))))(
+  it.each([2, 3].flatMap(version => [false, true, 'binding only'].map(renamed => ({ version, renamed }))))(
     'restores the HUI Vue $version page size option by value after reordering without selecting it (renamed=$renamed)', async ({ version, renamed }) => {
     const next = version === 3;
     const html = '<main data-v-app><div class="' + (next ? 'h-select' : 'el-select') + '" aria-label="Page size">'
       + '<div class="h-select__wrapper h-tooltip__trigger">20</div></div></main>'
       + '<div class="' + (next ? 'h-popper h-select__popper' : 'el-select-dropdown') + '" hidden>'
       + '<ul role="listbox"><li role="option" id="h-id-21-4">100</li><li role="option">100</li></ul></div>';
-    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['li', 'main > div'], html);
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(html, 'comment', ['li', 'main > div', 'ul'], html);
     try {
       const doc = win.document;
       const field = doc.querySelector('main > div')!;
@@ -340,9 +373,11 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         field.id = 'random-controller-73';
         menu.id = 'random-menu-35';
         field.className = trigger.className = menu.className = 'custom-layout';
-        field.setAttribute('role', 'combobox');
-        menu.setAttribute('role', 'listbox');
-        menu.querySelector('ul')!.removeAttribute('role');
+        if (renamed !== 'binding only') {
+          field.setAttribute('role', 'combobox');
+          menu.setAttribute('role', 'listbox');
+          menu.querySelector('ul')!.removeAttribute('role');
+        }
       }
       const select = vi.fn();
       menu.addEventListener('click', select);
@@ -368,7 +403,11 @@ describe('selection bridge — empty annotation surface (#890)', () => {
           __vue__: { $options: { name: renamed ? 'Custom' : 'ElOption' }, value: i ? 200 : 100 },
         }));
       }
-      trigger.click();
+      if (renamed === 'binding only') {
+        Object.defineProperty(menu.querySelector('ul')!, 'getClientRects', { value: () => menu.getClientRects() });
+        clickAsUser(trigger);
+      }
+      else trigger.click();
       item.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
       const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
       expect(position.artifactAnchor?.display).toMatchObject({
@@ -470,7 +509,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
-  it.each(['saved', 'legacy', 'saved distant', 'legacy distant', 'other pager'])('restores a Vue 3 HUI slot cell by its rendered row key (%s)', async kind => {
+  it.each(['saved', 'legacy', 'saved distant', 'legacy distant', 'other pager', 'renamed cells', 'renamed pager', 'renamed root'])('restores a Vue 3 HUI slot cell by its rendered row key (%s)', async kind => {
     const html = '<main data-v-app><div class="h-table"><table class="h-table__body"><tbody>'
       + '<tr><td class="name">Fault</td><td class="event"><span>E6</span></td></tr></tbody></table></div>'
       + '<div class="h-pagination"><ul class="h-pager"><li class="number">1</li><li class="number">6</li></ul>'
@@ -486,6 +525,12 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       const pager = { type: { name: 'HPagination' }, parent: kind === 'other pager' ? {} : parent,
         vnode: { el: doc.querySelector('.h-pagination') }, props: { currentPage: 6 } };
       Object.assign(doc.querySelector('main')!, { _vnode: { children: [{ component: table }, { component: pager }] } });
+      if (kind === 'renamed cells') doc.querySelectorAll('td').forEach(td => { td.className = 'random'; });
+      if (kind === 'renamed root') doc.querySelector('main')!.removeAttribute('data-v-app');
+      if (kind === 'renamed pager') {
+        pager.vnode.el!.removeAttribute('class');
+        doc.querySelectorAll('ul,li').forEach(el => el.removeAttribute('class'));
+      }
       const jump = doc.querySelector('input')!;
       const last = doc.querySelector('li:last-child')!;
       function show(page: number) {
@@ -624,7 +669,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         table.querySelector('.actions')!.textContent = 'Open';
       }
       if (trigger === 'renamed') {
-        for (const el of [table, ...table.querySelectorAll('[class]:not(td)'), pager, ...pager.querySelectorAll('[class]')]) {
+        for (const el of [table, ...table.querySelectorAll('[class]'), pager, ...pager.querySelectorAll('[class]')]) {
           el.className = 'custom-layout';
         }
       }
@@ -635,7 +680,9 @@ describe('selection bridge — empty annotation surface (#890)', () => {
           rowKey: 'code', store: { states: { columns } } } });
         Object.assign(pager, { __vue__: pagination });
       } else {
-        Object.assign(doc.querySelector('[data-v-app]')!, { _vnode: { children: [{ component: {
+        const root = doc.querySelector('[data-v-app]')!;
+        if (trigger === 'renamed') root.removeAttribute('data-v-app');
+        Object.assign(root, { _vnode: { children: [{ component: {
           type: { name: trigger === 'renamed' ? 'Custom' : 'HTable' }, parent, vnode: { el: table }, props: { rowKey: 'code' },
           setupState: { store: { states: { columns: { value: columns } } } },
         } }, { component: pagination }] } });
@@ -655,7 +702,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         if (trigger === 'renamed') {
           pager.querySelectorAll('li').forEach(el => el.setAttribute('aria-current', el.textContent === String(page) ? 'page' : 'false'));
         } else pagination.props.currentPage = pagination.internalCurrentPage = page;
-        doc.querySelector('.code')!.textContent = 'R' + page;
+        table.querySelector('td')!.textContent = 'R' + page;
       }
       show('second', 2);
       Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.hidden ? [] : [dialog.getBoundingClientRect()] });
@@ -665,7 +712,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       control.onclick = () => {
         dialog.hidden = !dialog.hidden;
         control.setAttribute('aria-expanded', String(!dialog.hidden));
-        transitions.push(dialog.hidden ? 'close' : group() + ':' + doc.querySelector('.code')!.textContent);
+        transitions.push(dialog.hidden ? 'close' : group() + ':' + table.querySelector('td')!.textContent);
       };
       const menu = doc.getElementById('options')!;
       const more = dialog.querySelector('button')!;
@@ -1992,6 +2039,46 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it('recovers an unresolved drawer child only when its saved record and source match', async () => {
+    const body = '<button>View image</button>';
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['button'], body);
+    try {
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      const button = win.document.querySelector('button')!;
+      button.onclick = () => {
+        win.document.body.insertAdjacentHTML('beforeend', '<aside role="dialog"><h2>Image</h2><p>Details</p></aside>');
+        markVisible(win, 'aside');
+        markVisible(win, 'p');
+        const drawer = win.document.querySelector('aside')!;
+        Object.defineProperty(drawer, 'getClientRects', { value: () => [drawer.getBoundingClientRect()] });
+      };
+      const view = { hash: '', tabs: [] };
+      const selector = 'body > aside:nth-of-type(1)';
+      const fingerprint = { tag: 'p', selector: selector + ' > p:nth-of-type(1)', text: 'Details' };
+      const comment = (id: string, title: string, source = body) => ({
+        id, selector: fingerprint.selector, position: { homePoint: { x: 30, y: 32, view }, reference: {
+          view, fingerprint, unresolved: { sourceRevision: previewCommentSourceRevision(source) },
+          ancestorChain: [{ identity: { tag: 'aside', selector, text: title + 'Details' } }],
+        } },
+      });
+      const saved = comment('child', 'Image');
+      send({ type: 'od:comment-watch-anchors', comments: [
+        saved, comment('other', 'Folder'), comment('stale', 'Image', 'previous version'),
+      ] });
+      clickAsUser(button);
+      const messages = await waitForPostedMessages(win, parentPostMessage, 'od:comment-display-recovered');
+      expect(messages).toMatchObject([{ commentId: 'child' }]);
+      const { anchorId, sourceRevision, display } = messages[0]!;
+      if (typeof anchorId !== 'string' || typeof sourceRevision !== 'string') throw new Error('Missing recovered anchor');
+      const marker = normalizePreviewCommentMarker(recoveredCommentEvidence(saved, { anchorId, sourceRevision, display }));
+      expect(marker.artifactAnchor?.target).toEqual(fingerprint);
+      win.document.querySelector('aside')!.remove();
+      send({ type: 'od:comment-focus', requestId: 'reopen', position: { ...saved.position, ...marker } });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ locationKind: 'exact', text: 'Details' });
+    } finally { win.close(); }
+  });
+
   it.each(['reference', 'automatic', 'late reference', 'late automatic'])('recovers a legacy drawer root only after observing the matching record and its opener (%s)', async kind => {
     const body = '<button>View folder</button><button>View image</button>';
     const { win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['button', 'button:last-child'], body);
@@ -2318,6 +2405,11 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       const editor = dialog.querySelector('.el-date-editor')!;
       const picker = document.querySelector<HTMLElement>('.el-date-picker')!;
       const calendar = document.querySelector('.calendar')!;
+      if (!ambiguousField) {
+        const wrapper = document.createElement('div');
+        wrapper.append(calendar.querySelector('table')!);
+        calendar.append(wrapper);
+      }
       const originalDate = new win.Date(2025, 8, 18);
       const panel = { $el: picker, date: new win.Date(2026, 11, 4), value: originalDate };
       Object.defineProperty(calendar, '__vue__', { value: {
@@ -2332,6 +2424,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         Object.defineProperty(layer, 'getClientRects', { value: () => layer.hidden ? [] : [layer.getBoundingClientRect()] });
       }
       const cell = calendar.querySelector('td.normal')!;
+      if (!ambiguousField) for (const day of calendar.querySelectorAll('td')) day.className = 'unrelated';
       cell.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 30, clientY: 32 }));
       const captured = postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
       expect(captured.position).toMatchObject({
@@ -2530,7 +2623,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       }
       Object.defineProperty(dialog, '__vue__', { value: {
         $el: dialog, $options: { name: 'ElDialog' },
-        $emit() { dialog.hidden = true; transitions.push('close camera dialog'); },
+        handleClose() { dialog.hidden = true; transitions.push('close camera dialog'); },
       } });
       document.querySelector('#add')!.addEventListener('click', () => { dialog.hidden = false; });
       for (const name of tabs) {
@@ -2593,7 +2686,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         queueMicrotask(() => focus('after-close-started', 'device-row'));
       });
       Object.defineProperty(popup, '__vue__', { value: {
-        $el: popup, $options: { name: 'ElDialog' }, $emit: close,
+        $el: popup, $options: { name: 'ElDialog' }, handleClose: close,
       } });
       const focus = (requestId: string, id: string) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
         type: 'od:comment-focus', requestId, position: { anchorId: id },
@@ -2615,6 +2708,115 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       expect(popup.hidden).toBe(true);
     } finally { win.close(); }
   });
+
+  it.each(['direct', 'direct home', 'direct legacy', 'new', 'wrapped', 'before', 'separated', 'remounted', 'moved after save', 'already open', 'custom', 'legacy', 'new link', 'replaced action', 'recapture', 'ambiguous', 'no peer', 'changed group', 'unrelated'])(
+    'restores an inline disclosure independently of navigation (%s)', async kind => {
+      const legacy = ['legacy', 'new link', 'replaced action', 'ambiguous', 'no peer', 'changed group'].includes(kind);
+      const toggle = kind === 'custom' || legacy ? '<span style="cursor:pointer" title="More"></span>' : '<button aria-label="More"></button>';
+      const peer = '<aside><div><button>Recent</button>' + toggle.replace('More', 'Less')
+        + '</div><section><button>Previous</button></section></aside>';
+      const html = '<article>' + (kind === 'no peer' ? '' : peer)
+        + '<aside><div><button>Library</button>' + (kind === 'wrapped' ? '<em>' + toggle + '</em>' : toggle)
+        + '</div>' + (kind === 'separated' ? '<hr>' : '') + '</aside></article><main><h1>Home</h1><p>Other</p></main>';
+      function preview(source = html) {
+        const bridge = setupBridgeDom(source, 'comment', ['aside:last-child', 'article', 'p'], source);
+        const doc = bridge.win.document;
+        const nav = doc.querySelector<HTMLButtonElement>('aside:last-child button')!;
+        nav.onclick = () => { doc.querySelector('h1')!.textContent = 'Library'; };
+        const expand = (kind === 'wrapped' ? nav.nextElementSibling!.firstElementChild : nav.nextElementSibling) as HTMLElement;
+        const show = vi.fn(() => {
+          const group = doc.querySelector('aside:last-child')!;
+          group.insertAdjacentHTML(kind === 'before' ? 'afterbegin' : 'beforeend', '<section><button>Item</button></section>');
+          markVisible(bridge.win, 'aside:last-child section');
+          markVisible(bridge.win, 'aside:last-child section button');
+          expand.setAttribute('aria-label', 'Less');
+          if (kind === 'remounted') {
+            group.replaceWith(group.cloneNode(true));
+            markVisible(bridge.win, 'aside:last-child section');
+            markVisible(bridge.win, 'aside:last-child section button');
+          } else group.replaceChild(nav.parentElement!.cloneNode(true), nav.parentElement!);
+        });
+        expand.onclick = show;
+        return { ...bridge, nav, expand, show, doc };
+      }
+      const first = preview();
+      try {
+        const direct = kind.startsWith('direct');
+        if (!direct) first.clickAsUser(first.nav);
+        first.clickAsUser(first.expand);
+        const target = first.doc.querySelector(kind === 'unrelated' ? 'p' : 'aside:last-child section button')!;
+        target.dispatchEvent(new first.win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 30, clientY: 32 }));
+        const position = normalizePreviewCommentMarker(postedMessages(first.parentPostMessage, 'od:comment-target').at(-1)?.position);
+        const steps = position.artifactAnchor!.display!.steps;
+        if (direct) expect(steps).toHaveLength(1);
+        else expect(steps[0]?.trigger.text).toBe('Library');
+        if (kind === 'unrelated') {
+          expect(steps).toHaveLength(1);
+          return;
+        }
+        if (legacy || kind === 'recapture') steps.splice(1);
+        else expect(steps.at(-1)).toMatchObject({ trigger: { text: 'More' }, container: { text: 'Item' } });
+        if (kind === 'direct legacy') delete position.artifactAnchor!.display;
+        const next = preview(kind === 'new link' ? html + '<footer></footer>'
+          : kind === 'changed group' ? html.replace('Recent', 'Archived') : html);
+        try {
+          if (kind === 'moved after save') {
+            // Keep the view, then move the entire disclosure, including its control.
+            next.nav.click();
+            const group = next.nav.closest('aside')!;
+            const wrapper = next.doc.createElement('div');
+            group.before(wrapper);
+            wrapper.append(group);
+          }
+          if (kind === 'recapture') {
+            next.clickAsUser(next.nav);
+            next.clickAsUser(next.expand);
+            next.win.dispatchEvent(new next.win.MessageEvent('message', { source: next.win.parent, data: {
+              type: 'od:comment-watch-anchors', comments: [{ id: 'saved', position }],
+            } }));
+            const item = next.doc.querySelector('aside:last-child section button')!;
+            await advanceGeometryFrames(next.win);
+            expect(item.getAttribute('data-comment-anchor')).toBe(position.anchorId);
+            item.dispatchEvent(new next.win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 30, clientY: 32 }));
+            const fresh = normalizePreviewCommentMarker(postedMessages(next.parentPostMessage, 'od:comment-target').at(-1)?.position);
+            expect(fresh.artifactAnchor?.display?.steps[1]?.container?.text).toBe('Item');
+            return;
+          }
+          if (kind === 'legacy' || kind === 'new link' || kind === 'direct legacy') {
+            // An actual opening in this document is independent evidence.
+            if (!direct) next.clickAsUser(next.nav);
+            next.clickAsUser(next.expand);
+            await advanceGeometryFrames(next.win);
+            const row = next.doc.querySelector('aside:last-child div')!;
+            row.nextElementSibling!.remove();
+            row.replaceWith(next.nav.parentElement!);
+            if (direct) next.expand.setAttribute('aria-label', 'More');
+            else next.expand.removeAttribute('aria-label');
+            next.show.mockClear();
+          }
+          if (kind === 'replaced action') {
+            next.expand.title = 'Other action';
+            next.expand.onclick = vi.fn();
+          }
+          if (kind === 'ambiguous') next.expand.after(next.expand.cloneNode(true));
+          if (kind === 'already open') { next.nav.click(); next.expand.click(); next.show.mockClear(); }
+          next.win.dispatchEvent(new next.win.MessageEvent('message', { source: next.win.parent, data: {
+            type: 'od:comment-focus', requestId: 'expand', homeOnly: kind === 'direct home', position,
+          } }));
+          const result = (await waitForPostedMessages(next.win, next.parentPostMessage, 'od:comment-focus-result')).at(-1);
+          if (kind === 'replaced action') {
+            expect(next.expand.onclick).not.toHaveBeenCalled();
+            return;
+          }
+          expect(next.show).toHaveBeenCalledTimes(['direct', 'direct home', 'direct legacy', 'new', 'wrapped', 'before', 'separated', 'remounted', 'moved after save', 'custom', 'legacy', 'new link'].includes(kind) ? 1 : 0);
+          if (['ambiguous', 'no peer', 'changed group'].includes(kind)) expect(result?.locationKind).not.toBe('exact');
+          else {
+            expect(result?.locationKind).toBe('exact');
+            expect(next.doc.querySelector('aside:last-child section button')?.getAttribute('data-comment-anchor')).toBe(position.anchorId);
+          }
+        } finally { next.win.close(); }
+      } finally { first.win.close(); }
+    });
 
   it.each(['keys', 'observed', 'declared', 'stale', 'plain', 'changed', 'conflict', 'ambiguous'])(
     'replays the visible panel across reload without component or state names (%s)', async kind => {

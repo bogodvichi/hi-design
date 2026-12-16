@@ -4009,6 +4009,7 @@ export const zhCN: Dict = {
   'manualEdit.bindVariable': '绑定变量',
   'manualEdit.detachVariable': '转为固定值',
   'manualEdit.searchVariables': '搜索变量',
+  'manualEdit.clearSearch': '清空搜索',
   'manualEdit.pageVariables': '页面变量',
   'manualEdit.fixedValues': '固定值',
   "manualEdit.referenceValues": "参考值",

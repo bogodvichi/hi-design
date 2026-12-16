@@ -35,7 +35,7 @@ import {
 } from './comment-send-result';
 import {
   commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, type CommentPreviewState, formatCommentTime,
-  pendingCommentPreviewMask, recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
+  installCommentCardTooltips, pendingCommentPreviewMask, recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
 } from '@open-design/preview-comments';
 import { applyProjectFileTextEdits, normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, previewCommentSourceRevision, splitPreviewCommentEvidence, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
@@ -4441,6 +4441,10 @@ export function CommentSidePanel({
     onVisibleCommentIdsChange?.(filteredCommentIds);
   }, [filteredCommentIds, onVisibleCommentIdsChange]);
 
+  useEffect(() => {
+    if (!collapsed && panelRef.current) return installCommentCardTooltips(panelRef.current);
+  }, [collapsed]);
+
   const activeCardVisible = activeCommentId !== null && filteredCommentIds.has(activeCommentId);
   useLayoutEffect(() => {
     if (collapsed || !activeCardVisible) return;
@@ -4761,7 +4765,6 @@ export function CommentSidePanel({
            : t('chat.comments.resolved');
           const persistedReplies = replyCommentsById.get(comment.id) ?? [];
           const replyCount = persistedReplies.length;
-          const pinNumber = commentNumbers.get(comment.id);
           const dropClass = dragState?.overId === comment.id &&
             dragState.draggingId !== comment.id &&
             dragState.edge
@@ -4813,7 +4816,6 @@ export function CommentSidePanel({
                    {authorDisplayName}
                  </strong>
                    <span className="comment-card-time">
-                     {pinNumber !== undefined ? <><span data-testid="comment-side-pin-number">#{pinNumber}</span>{' · '}</> : null}
                      <time dateTime={new Date(commentCreatedAt(comment)).toISOString()}>
                        {formatCommentTime(commentCreatedAt(comment))}
                      </time>

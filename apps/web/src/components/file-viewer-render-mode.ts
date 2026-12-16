@@ -156,7 +156,7 @@ export function hasUrlModeBridge(source: string | null | undefined): boolean {
 export function htmlNeedsVueCommentProjection(source: string | null | undefined): boolean {
   if (!source || !previewHtmlHasVueCommentBindings(source)) return false;
   return [...source.matchAll(/<script\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)]
-    .some(([, quoted, singleQuoted, unquoted]) => isLocalVue2Script(quoted ?? singleQuoted ?? unquoted!));
+    .some(([, quoted, singleQuoted, unquoted]) => isLocalVue2Script(quoted ?? singleQuoted ?? unquoted!, source));
 }
 
 /**

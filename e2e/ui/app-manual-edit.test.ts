@@ -430,7 +430,7 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
   // Separate cards for the same anchor must both select the same visible pin.
   await select('Also check name A');
   await expect(page.getByTestId('comment-side-item').filter({ hasText: 'Also check name A' })
-    .getByTestId('comment-side-pin-number')).toHaveText('#1');
+    .locator('.comment-card-time')).toHaveText(/^[^#·]*\d[^#·]*$/);
   await expect(namePin).toHaveCount(1);
   await expect(frame.locator('#transitions')).toHaveText('open A;');
   await select('Comment on name A');
@@ -662,13 +662,22 @@ test('[P1] manual edit reorders flow children and moves them between containers 
   await expect(frame.locator('#one')).toBeVisible();
   await page.getByTestId('manual-edit-mode-toggle').click();
   await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
+  await page.getByRole('button', { name: 'Nearby layers' }).click();
+  await page.getByRole('dialog', { name: 'Nearby layers' }).getByText('One', { exact: true }).click();
+  const one = frame.locator('#one');
+  await expect(one).toHaveAttribute('data-od-edit-selected', 'true');
+  await one.hover({ position: { x: 2, y: 20 } });
+  await expect(one).toHaveCSS('cursor', 'grab');
+  await one.hover();
+  await expect(one).toHaveCSS('cursor', 'pointer');
   async function moveTo(target: string, fraction: number) {
     const source = (await frame.locator('#one').boundingBox())!;
     const dest = (await frame.locator(target).boundingBox())!;
-    await page.mouse.move(source.x + 40, source.y + source.height / 2);
+    await page.mouse.move(source.x + 2, source.y + source.height / 2);
     await page.mouse.down();
     await page.mouse.move(dest.x + 60, dest.y + dest.height * fraction, { steps: 8 });
     await expect(frame.locator('.od-edit-drop-line')).toBeVisible();
+    await expect(one).toHaveCSS('cursor', 'grabbing');
     if (target === '#three') await page.screenshot({ path: testInfo.outputPath('layout-insertion.png') });
     await page.mouse.up();
   }
@@ -749,7 +758,8 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   const projectId = await createProjectViaApi(page, 'Manual edit variables');
   const conversationId = await latestConversationId(page, projectId);
   for (const [name, content] of [
-    ['globals.css', ':root { --base: #3555cc; --primary: var(--base); --brand: var(--primary); --accent: #ad2876; --title-size: 28px; } section h2 { color: var(--primary) }'],
+    ['palette.css', ':root { --accent: #ad2876; --ocean: #3555cc; }'],
+    ['globals.css', ':root { --base: var(--ocean); --primary: var(--base); --brand: var(--primary); --title-size: 28px; } section h2 { color: var(--primary) }'],
     ['tokens.json', JSON.stringify({ colors: { ocean: { $value: '#147d83' } } })],
   ]) {
     const created = await page.request.post(`/api/projects/${projectId}/files`, { data: { name, content } });
@@ -757,6 +767,7 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   }
   const file = 'layers.html';
   await seedHtmlArtifact(page, projectId, file, `<!doctype html><html><head>
+    <link rel="stylesheet" href="palette.css">
     <link rel="stylesheet" href="globals.css">
     <style>:root{${Array.from({ length: 24 }, (_, i) => '--sample-' + i + ':#3555cc;').join('')}}body{padding:48px;font:16px system-ui}main{display:grid;width:300px}
     section,article{grid-area:1/1;padding:20px}article{background:#edf1fa;border-radius:12px}
@@ -764,7 +775,7 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
     @media screen { h2{font-size:var(--title-size);padding:0 var(--title-size)} }
     @media print { h2{font-size:12px} }
     h2{color:#3555cc;background:var(--base)} section h2{background-color:#3555cc}</style>
-    </head><body><main><section data-od-label="Back card"><h2 data-od-id="heading">Covered title</h2></section>
+    </head><body><main data-od-label="Cards"><section data-od-label="Back card"><h2 data-od-id="heading">Covered title</h2></section>
     <article data-od-label="Top card">Monthly overview</article></main></body></html>`);
   await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
   await openDesignFile(page, file);
@@ -781,10 +792,18 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await expect(color).toHaveAttribute('data-bound', 'false');
   await frame.locator('.od-edit-guide-label button').click();
   const tree = page.getByRole('dialog', { name: 'Nearby layers' });
+  await expect(tree.getByRole('button', { name: 'Cards', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(tree.getByRole('button', { name: 'Back card', exact: true })).toHaveAttribute('aria-expanded', 'false');
   await tree.getByRole('button', { name: 'Back card', exact: true }).click();
   await page.screenshot({ path: testInfo.outputPath('local-layers.png') });
   await tree.getByText('Covered title', { exact: true }).click();
   const heading = frame.locator('h2');
+  await expect(heading).toHaveAttribute('data-od-edit-selected', 'true');
+  await page.getByRole('button', { name: 'Nearby layers' }).click();
+  await tree.getByText('Back card', { exact: true }).click();
+  await expect(frame.locator('section[data-od-edit-selected]')).toBeVisible();
+  await frame.locator('.od-edit-guide-label button').click();
+  await tree.getByText('Covered title', { exact: true }).click();
   await expect(heading).toHaveAttribute('data-od-edit-selected', 'true');
   await expect(inspectorRow(page, 'Text color').locator('input').first()).toHaveValue('var(--primary)');
   await expect(inspectorRow(page, 'Font size').locator('input')).toHaveValue('var(--title-size)');
@@ -858,6 +877,21 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await expect(picker.getByRole('button', { pressed: true })).toContainText('--primary');
   await expect(picker.getByText('colors.ocean')).toBeVisible();
   await expect(picker.getByText('--title-size')).toHaveCount(0);
+  async function checkPickerClear(dialog: Locator, screenshot: string) {
+    const input = dialog.getByRole('textbox');
+    const clear = dialog.getByRole('button', { name: 'Clear search', exact: true });
+    await expect(clear).toHaveCount(0);
+    await input.fill('--accent');
+    await expect(dialog.getByText('--primary', { exact: true })).toHaveCount(0);
+    await expect(clear).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(screenshot) });
+    await clear.click();
+    await expect(input).toHaveValue('');
+    await expect(input).toBeFocused();
+    await expect(clear).toHaveCount(0);
+    await expect(dialog.getByRole('button', { pressed: true })).toContainText('--primary');
+  }
+  await checkPickerClear(picker, 'style-search.png');
   const search = picker.getByRole('textbox');
   const searchTop = (await search.boundingBox())!.y;
   const list = picker.locator(':scope > div').last();
@@ -882,18 +916,47 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   const panel = page.locator('.manual-edit-right');
   const table = panel.getByRole('combobox', { name: 'Variable table' });
   await expect(table).toHaveValue('globals.css · :root');
-  await expect(panel.locator('[data-active=true]')).toContainText('--primary → --base → #3555cc');
-  const reference = panel.getByRole('combobox', { name: 'Reference another variable' });
+  await expect(panel.locator('[data-active=true]')).toContainText('--primary → --base → --ocean → #3555cc');
+  const reference = panel.getByRole('button', { name: 'Reference another variable' });
+  const references = page.getByRole('dialog', { name: 'Reference another variable' });
+  const globalSearch = panel.getByPlaceholder('Search variables');
+  const clearSearch = panel.getByRole('button', { name: 'Clear search', exact: true });
+  await expect(clearSearch).toHaveCount(0);
+  await globalSearch.fill('OCEAN');
+  await expect(panel.getByRole('heading', { name: 'globals.css · :root' })).toBeVisible();
+  await expect(panel.getByRole('heading', { name: 'palette.css · :root' })).toBeVisible();
+  await expect(panel.getByRole('heading', { name: 'tokens.json' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '--title-size', exact: true })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('global-search.png') });
+  await panel.getByRole('button', { name: '--ocean', exact: true }).click();
+  await expect(panel.getByRole('button', { name: 'Pick Variable value' })).toBeVisible();
+  await globalSearch.fill('no-matches');
+  await expect(panel.getByText('No matching reference values')).toBeVisible();
+  await clearSearch.click();
+  await expect(globalSearch).toHaveValue('');
+  await expect(globalSearch).toBeFocused();
+  await expect(clearSearch).toHaveCount(0);
+  await expect(table).toHaveValue('globals.css · :root');
+  await expect(panel.getByRole('button', { name: '--ocean', exact: true })).toHaveCount(0);
   const card = panel.locator('.manual-edit-scroll > [data-active=false]').first();
   await expect(card).toHaveCSS('border-top-style', 'solid');
   expect((await card.boundingBox())!.height).toBeLessThanOrEqual(54);
-  await expect(panel.locator('select + svg')).toHaveCount(2);
-  await expect(reference).toHaveCSS('appearance', 'none');
+  await panel.getByRole('button', { name: '--brand', exact: true }).click();
+  await expect(reference).toHaveText('--primary');
+  await reference.click();
+  await checkPickerClear(references, 'reference-search.png');
+  await expect(references.getByRole('button', { pressed: true })).toContainText('#3555cc');
+  await references.getByRole('textbox').press('Escape');
+  await expect(references).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath('variable-configuration.png') });
   await panel.getByRole('button', { name: '--title-size', exact: true }).click();
   await panel.getByRole('button', { name: 'Variable value increase' }).click();
   await expect(panel.getByLabel('Variable value', { exact: true })).toHaveValue('29px');
   await panel.getByRole('button', { name: '--base', exact: true }).click();
+  await expect(reference).toHaveText('--ocean');
+  await reference.click();
+  await expect(references.getByText('palette.css · :root')).toBeVisible();
+  await references.getByText('Use fixed value').click();
   await expect(panel.getByRole('button', { name: 'Pick Variable value' })).toBeVisible();
   for (const name of ['--base', '--brand']) {
     const swatch = panel.getByRole('button', { name, exact: true }).locator('i');
@@ -906,10 +969,18 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await expect(header).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(expanded.locator('form')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await page.screenshot({ path: testInfo.outputPath('variable-color-field.png') });
-  await reference.selectOption('--brand');
+  await reference.click();
+  await references.getByText('--brand', { exact: true }).click();
   await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await panel.getByRole('button', { name: '--brand', exact: true }).click();
-  await reference.selectOption('--accent');
+  await reference.click();
+  await references.getByRole('textbox').fill('AD2876');
+  await expect(references.getByText('--ocean', { exact: true })).toHaveCount(0);
+  const accent = references.getByRole('button').filter({ hasText: '--accent' });
+  await expect(accent.locator('small')).toHaveText('#ad2876');
+  await expect(accent.locator('i')).toHaveCSS('background-color', 'rgb(173, 40, 118)');
+  await page.screenshot({ path: testInfo.outputPath('reference-picker.png') });
+  await accent.click();
   await panel.getByRole('button', { name: 'Save', exact: true }).click();
   await expectFileSource(page, projectId, 'globals.css', ['--brand: var(--accent)']);
   await expect(heading).toHaveCSS('color', 'rgb(173, 40, 118)');

@@ -524,7 +524,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       }
       for (var child = el.firstElementChild; child; child = child.nextElementSibling) visit(child, depth);
     }
-    for (var sibling of selected.parentElement.children) visit(sibling, 0);
+    visit(selected.parentElement, 0);
     window.parent.postMessage({ type:'od-edit-tree', id:id, nodes:nodes, anchor:anchor }, '*');
   }
   function postVariables(el, id){
@@ -568,6 +568,8 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     return layer;
   }
   function clearGuidesLayer(){
+    dragOutline = null;
+    clearGrabCursor();
     var layer = document.querySelector('[data-od-edit-guides-layer]');
     if (layer) layer.replaceChildren();
   }
@@ -589,8 +591,9 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       height: rect.height + 'px'
     });
   }
-  function renderSelectedChrome(layer, target){
-    if (!target || !target.rect) return;
+  function renderSelectedChrome(layer, el){
+    var target = targetFrom(el, false);
+    dragOutline = { el: el, rect: target.rect };
     renderBox(layer, target, 'selected');
     var label = addGuideNode(layer, 'od-edit-guide-label', {
       left: Math.max(2, target.rect.x) + 'px',
@@ -637,7 +640,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     }
     var layer = ensureGuidesLayer();
     layer.replaceChildren();
-    renderSelectedChrome(layer, targetFrom(selectedEl, false));
+    renderSelectedChrome(layer, selectedEl);
   }
   function rectCenter(rect){
     return {
@@ -744,7 +747,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     layer.replaceChildren();
     renderReferenceGuides(layer, hoverTarget.rect);
     if (selectedEl) {
-      renderSelectedChrome(layer, targetFrom(selectedEl, false));
+      renderSelectedChrome(layer, selectedEl);
     }
     renderBox(layer, hoverTarget, 'hover');
     if (selectedEl) {
@@ -779,7 +782,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     for (var i = 0; i < selected.length; i++) selected[i].removeAttribute('data-od-edit-selected');
   }
   function setSelectedTarget(id){
-    if (id !== selectedTargetId) restoreInteraction();
+    if (id !== selectedTargetId) { clearGrabCursor(); restoreInteraction(); }
     clearSelectedTarget();
     selectedTargetId = id || null;
     if (!id) return;
@@ -901,6 +904,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       window.parent.postMessage({ type: 'od-edit-text-draft', id: stableId(el), value: el.textContent || '' }, '*');
       renderSelectedChromeForCurrent();
     }
+    clearGrabCursor();
     activeTextEdit = { el: el, originalText: originalText, onKey: onKey, onInput: onInput, drafted: false };
     el.addEventListener('keydown', onKey);
     el.addEventListener('input', onInput);
@@ -1230,6 +1234,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   document.addEventListener('pointermove', function(ev){
     if (!enabled) return;
     if (dragPending) { trackLayoutDrag(ev); return; }
+    document.documentElement.toggleAttribute('data-od-layout-grab', !!edgeDragSource(ev));
     if (ev.target.closest?.('[data-od-edit-guides-layer]')) return;
     var hoveredEl = closestTarget(ev);
     if (activeTextEdit) {
@@ -1345,7 +1350,10 @@ html[data-od-edit-mode] [data-od-editing="true"] {
   pointer-events: none;
   font: 11px/1.2 Inter, system-ui, sans-serif;
 }
-html[data-od-layout-drag] body * {
+html[data-od-layout-grab], html[data-od-layout-grab] body, html[data-od-layout-grab] body * {
+  cursor: grab !important;
+}
+html[data-od-layout-drag], html[data-od-layout-drag] body, html[data-od-layout-drag] body * {
   cursor: grabbing !important;
   user-select: none !important;
 }
