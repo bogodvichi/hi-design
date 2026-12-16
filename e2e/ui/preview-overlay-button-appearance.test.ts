@@ -672,6 +672,51 @@ test('background comments keep their scroll coordinates when a viewport narrows 
   await expect.poll(() => point('old-right')).toEqual([470, 210]);
 });
 
+for (const action of ['click', 'focus'] as const) {
+  test(`[P1] comments reopen a fading dialog triggered by ${action} despite focus moving inside`, async ({ page }) => {
+    const { script, style } = buildPreviewSelectionBridge(/^[a-z0-9-]+$/, {
+      initialCommentMode: true, artifactSourceRevision: '100:abcd',
+    });
+    await page.setContent('<iframe width="500" height="320"></iframe><output></output>');
+    await page.locator('iframe').evaluate((frame: HTMLIFrameElement, doc) => {
+      window.addEventListener('message', ({ source, data }) => {
+        if (source !== frame.contentWindow) return;
+        const output = document.querySelector('output')!;
+        if (data?.type === 'od:comment-target') {
+          const step = data.position.artifactAnchor?.display?.steps[0];
+          output.value = step ? step.action + ':' + step.trigger.text : 'missing opener';
+          frame.addEventListener('load', () => {
+            frame.contentWindow!.postMessage({ ...data, type: 'od:comment-focus', requestId: 'reopen' }, '*');
+          }, { once: true });
+          frame.srcdoc = doc;
+        } else if (data?.type === 'od:comment-focus-result') {
+          output.value += ':' + data.locationKind;
+        }
+      });
+      frame.srcdoc = doc;
+    }, `<!doctype html><body><button>Details</button><main></main>${style}
+      <script>
+        document.querySelector('button').on${action} = () => {
+          const main = document.querySelector('main');
+          main.style.opacity = '0';
+          main.innerHTML = '<aside role="dialog"><button>Close</button><p>Asset description</p></aside>';
+          main.querySelector('button').focus();
+          requestAnimationFrame(() => main.style.opacity = '1');
+        };
+      </script>${script}</body>`);
+    const frame = page.frameLocator('iframe');
+    const entry = frame.getByRole('button', { name: 'Details' });
+    await expect(entry).toBeVisible();
+    if (action === 'click') await entry.click();
+    else await page.keyboard.press('Tab');
+    await expect(frame.getByRole('button', { name: 'Close' })).toBeFocused();
+    await expect(frame.locator('main')).toHaveCSS('opacity', '1');
+    await frame.locator('p').click({ modifiers: ['Alt'] });
+    await expect(page.locator('output')).toHaveText(action + ':Details:exact');
+    await expect(frame.locator('p')).toHaveAttribute('data-comment-anchor', /^auto_/);
+  });
+}
+
 test('a free comment records its scroll area before that area overflows', async ({ page }) => {
   const { script, style } = buildPreviewSelectionBridge(/^[a-z0-9-]+$/);
   await page.setContent('<iframe width="500" height="320"></iframe><output></output>');

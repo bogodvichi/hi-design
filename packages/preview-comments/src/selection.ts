@@ -1759,6 +1759,10 @@ function meaningfulDomFallbackTarget(el) {
     var popup = linked && opened.includes(linked) ? linked : opened.length === 1 ? opened[0] : null;
     if (!popup) { observeInlineOpening(gesture); return; }
     displayGesture = null;
+    // Focus inside a fading popup can open another layer, but cannot open its own parent.
+    if (popup === gesture.parent && gesture.pendingOpener && Date.now() <= gesture.pendingOpener.deadline) {
+      gesture = gesture.pendingOpener;
+    }
     var container = displayIdentity(popup, gesture.control);
     if (container && (!gesture.parent || gesture.parentPath.length)) {
       var step = Object.assign({ kind:displayPopupKind(popup), action:gesture.action, trigger:gesture.trigger, container:container },
@@ -1802,7 +1806,13 @@ function meaningfulDomFallbackTarget(el) {
       return [popup, record ? commentTargetText(popup) : undefined];
     }));
     var group = action === 'click' && panelGroup(control);
+    var pendingOpener = null;
+    if (action === 'focus' && parent && displayGesture && !before.has(parent) && !displayGesture.before.has(parent)) {
+      if (displayGesture.parent === parent) pendingOpener = displayGesture.pendingOpener;
+      else if (!parent.contains(displayGesture.control)) pendingOpener = displayGesture;
+    }
     displayGesture = { control:control, trigger:trigger, owner:displayTriggerOwner(control, trigger), action:action, viewKey:viewKey, viewPath:viewPath, parent:parent,
+      pendingOpener:pendingOpener,
       panels:action === 'click' && (!group || !visiblePeer(group)) && !parent && inlineControl(control)
         ? visibleBranches(control) : null,
       previousPanel:group && visiblePeer(group),
@@ -2019,19 +2029,25 @@ function meaningfulDomFallbackTarget(el) {
       var reference = position?.reference;
       if (position?.anchorId || !position?.homePoint || !commentViewMatches(reference, page)) continue;
       var target = resolveCommentFingerprint(reference.fingerprint);
-      if (!reference.fingerprint) {
-        // A legacy image has no text fingerprint. Its path alone cannot distinguish
-        // two records using the same dialog, so also require the saved dialog text.
+      if (target !== popup) {
+        if (reference.fingerprint && (!target || !popup.contains(target) || reference.unresolved?.display
+          || reference.unresolved?.sourceRevision !== artifactSourceRevision)) continue;
+        // Different records can reuse the same dialog and child selector.
         var owner = reference.ancestorChain?.find(function(entry){
           return entry.identity?.text && entry.identity.text === commentTargetText(popup)
             && resolveCommentFingerprint(entry.identity) === popup;
         });
-        if (!owner || popup.querySelectorAll('img').length !== 1) continue;
-        target = popup.querySelector('img');
-        if (previewRevision && popupImageRevision(target) !== previewRevision) continue;
-        if (domSelectorFor(target) !== comment.selector || !target.complete || !target.naturalWidth
-          || !popupImageRevision(target) || displayCaption(target) !== 'img') continue;
-      } else if (target !== popup) continue;
+        if (!owner) continue;
+        if (reference.fingerprint) {
+          if (uniqueScopeTarget(popup, reference.fingerprint) !== target) continue;
+        } else {
+          if (popup.querySelectorAll('img').length !== 1) continue;
+          target = popup.querySelector('img');
+          if (previewRevision && popupImageRevision(target) !== previewRevision) continue;
+          if (domSelectorFor(target) !== comment.selector || !target.complete || !target.naturalWidth
+            || !popupImageRevision(target) || displayCaption(target) !== 'img') continue;
+        }
+      }
       var recovered = verifiedArtifactAnchor(target, reference);
       if (!recovered || recovered.evidence.display?.steps.at(-1)?.kind !== 'dialog') continue;
       window.parent.postMessage({ type:'od:comment-display-recovered', commentId:comment.id, anchorId:recovered.id,

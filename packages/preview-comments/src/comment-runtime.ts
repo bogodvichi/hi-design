@@ -123,7 +123,12 @@ type Fingerprint = { tag: string; selector: string; text?: string };
 type SavedPosition = {
   anchorId?: string;
   artifactAnchor?: { target: Fingerprint; scope?: unknown; display?: unknown; sourceRevision: string };
-  reference?: { fingerprint?: Fingerprint; view: unknown; ancestorChain?: { identity: Fingerprint }[] };
+  reference?: {
+    fingerprint?: Fingerprint;
+    view: unknown;
+    ancestorChain?: { identity: Fingerprint }[];
+    unresolved?: { sourceRevision: string; display?: unknown };
+  };
   homePoint?: unknown;
 };
 
@@ -206,10 +211,16 @@ export function recoveredCommentEvidence(comment: { position: SavedPosition; sel
   if (!Array.isArray(steps) || steps.length > 16 || typeof display.view?.hash !== 'string'
     || !steps.some(step => step?.kind === 'dialog')) return;
   const last = steps.at(-1);
-  if (!anchorId && !reference?.fingerprint) {
+  if (!anchorId && (!reference?.fingerprint || reference.fingerprint.selector !== last?.container?.selector)) {
     const scope = reference?.ancestorChain?.find(entry => entry.identity?.selector === last?.container?.selector)?.identity;
     if (!scope?.text || scope.tag !== last?.container?.tag || last?.kind !== 'dialog'
-      || !comment.selector.startsWith(scope.selector + ' > ') || !/ > img:nth-of-type\(\d+\)$/.test(comment.selector)
+      || !comment.selector.startsWith(scope.selector + ' > ')) return;
+    if (reference?.fingerprint) {
+      if (reference.unresolved?.display || reference.unresolved?.sourceRevision !== recovery.sourceRevision
+        || reference.fingerprint.selector !== comment.selector) return;
+      return { anchorId: recovery.anchorId, artifactAnchor: { ...saved, scope, display } };
+    }
+    if (!/ > img:nth-of-type\(\d+\)$/.test(comment.selector)
       || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(recovery.imageRevision ?? '')) return;
     return { anchorId: recovery.anchorId, artifactAnchor: {
       ...saved, target: { tag: 'img', selector: comment.selector, text: 'img' }, scope, imageRevision: recovery.imageRevision, display,

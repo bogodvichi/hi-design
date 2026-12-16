@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { PREVIEW_COMMENT_EVIDENCE_ATTRIBUTE, normalizePreviewCommentMarker, previewCommentSourceRevision, type PreviewCommentArtifactAnchor, type PreviewCommentPosition } from '@open-design/contracts';
+import { recoveredCommentEvidence } from '@open-design/preview-comments';
 import { annotatePreviewCommentElements, COMMENT_ELEMENT_ANNOTATOR, semanticAnchorId } from '@open-design/preview-comments/selection';
 import { buildSrcdoc } from '../../src/runtime/srcdoc';
 
@@ -2035,6 +2036,46 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       home();
       expect(await focus(first, 'home-replay', true)).toMatchObject({ locationKind: 'exact', position: { anchorId: first.position.anchorId } });
       expect(document.querySelector('aside')?.textContent).toBe('Image information');
+    } finally { win.close(); }
+  });
+
+  it('recovers an unresolved drawer child only when its saved record and source match', async () => {
+    const body = '<button>View image</button>';
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(body, 'comment', ['button'], body);
+    try {
+      const send = (data: PostedMessage) => win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data }));
+      const button = win.document.querySelector('button')!;
+      button.onclick = () => {
+        win.document.body.insertAdjacentHTML('beforeend', '<aside role="dialog"><h2>Image</h2><p>Details</p></aside>');
+        markVisible(win, 'aside');
+        markVisible(win, 'p');
+        const drawer = win.document.querySelector('aside')!;
+        Object.defineProperty(drawer, 'getClientRects', { value: () => [drawer.getBoundingClientRect()] });
+      };
+      const view = { hash: '', tabs: [] };
+      const selector = 'body > aside:nth-of-type(1)';
+      const fingerprint = { tag: 'p', selector: selector + ' > p:nth-of-type(1)', text: 'Details' };
+      const comment = (id: string, title: string, source = body) => ({
+        id, selector: fingerprint.selector, position: { homePoint: { x: 30, y: 32, view }, reference: {
+          view, fingerprint, unresolved: { sourceRevision: previewCommentSourceRevision(source) },
+          ancestorChain: [{ identity: { tag: 'aside', selector, text: title + 'Details' } }],
+        } },
+      });
+      const saved = comment('child', 'Image');
+      send({ type: 'od:comment-watch-anchors', comments: [
+        saved, comment('other', 'Folder'), comment('stale', 'Image', 'previous version'),
+      ] });
+      clickAsUser(button);
+      const messages = await waitForPostedMessages(win, parentPostMessage, 'od:comment-display-recovered');
+      expect(messages).toMatchObject([{ commentId: 'child' }]);
+      const { anchorId, sourceRevision, display } = messages[0]!;
+      if (typeof anchorId !== 'string' || typeof sourceRevision !== 'string') throw new Error('Missing recovered anchor');
+      const marker = normalizePreviewCommentMarker(recoveredCommentEvidence(saved, { anchorId, sourceRevision, display }));
+      expect(marker.artifactAnchor?.target).toEqual(fingerprint);
+      win.document.querySelector('aside')!.remove();
+      send({ type: 'od:comment-focus', requestId: 'reopen', position: { ...saved.position, ...marker } });
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ locationKind: 'exact', text: 'Details' });
     } finally { win.close(); }
   });
 
