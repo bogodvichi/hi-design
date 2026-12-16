@@ -8,6 +8,7 @@ import { isIgnoredProjectDirName } from '../project-ignored-dirs.js';
 type Capabilities = NonNullable<DeveloperToolsStatus['capabilities']>;
 type Actions = Pick<Capabilities, 'preview' | 'build'>;
 const generated = new Set(['dist', 'build', 'out', 'output', 'coverage', 'preview-dist', 'vendor', 'target', 'storybook-static']);
+const compiledOutputDirs = new Set(['.output', 'build', 'dist', 'output', 'preview-dist']);
 const preferred = new Set(['source', 'apps', 'web', 'frontend', 'client', 'packages']);
 const configFile = /^(?:vite|webpack|next|nuxt|svelte|astro)\.config\.[cm]?[jt]s$/;
 const browserFrameworks = ['vue', 'react-dom', 'preact', 'svelte', 'solid-js', '@angular/core'];
@@ -49,7 +50,10 @@ async function isLocalModule(root: string, directory: string, value: unknown): P
 
 async function browserModuleActions(root: string, directory: string): Promise<Actions> {
   const html = await readPrefix(root, path.join(directory, 'index.html'));
-  if (!/<script\b[^>]*\btype\s*=\s*["']?module\b/i.test(html)) return { preview: false, build: false };
+  if (!html) return { preview: false, build: false };
+  // A checked-out artifact branch can be entirely static. It may be previewed
+  // as a website, but an HTML file by itself does not prove a build pipeline.
+  if (!/<script\b[^>]*\btype\s*=\s*["']?module\b/i.test(html)) return { preview: true, build: false };
   const $ = load(html);
   const entries = $('script[type="module" i][src]').toArray().slice(0, 8);
   const localEntries = await Promise.all(entries.map(script => isLocalModule(root, directory, $(script).attr('src'))));
@@ -110,6 +114,18 @@ async function packageActions(root: string, directory: string, files: Set<string
   return { preview: dev || builtIn, build: build || builtIn };
 }
 
+/** Compiled output directories are preview evidence only, not build evidence. */
+async function artifactPreviewActions(root: string): Promise<Actions> {
+  const entries = await directoryEntries(root);
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !compiledOutputDirs.has(entry.name.toLowerCase())) continue;
+    if ((await stat(path.join(root, entry.name, 'index.html')).catch(() => null))?.isFile()) {
+      return { preview: true, build: false };
+    }
+  }
+  return { preview: false, build: false };
+}
+
 async function inspectTree(directory: string, actions: Actions) {
   const root = await realpath(directory).catch(() => null);
   if (!root) return;
@@ -140,8 +156,14 @@ async function inspectTree(directory: string, actions: Actions) {
   }
 }
 
-export async function frontendCapabilities(root: string, git: { directory: string; preparing: boolean } | null): Promise<Capabilities> {
-  const cacheKey = path.resolve(root);
+export async function frontendCapabilities(
+  root: string,
+  git: { directory: string; preparing: boolean } | null,
+  runtimeRoot?: string,
+): Promise<Capabilities> {
+  const canonicalRoot = path.resolve(root);
+  const canonicalRuntime = runtimeRoot ? path.resolve(runtimeRoot) : undefined;
+  const cacheKey = [canonicalRoot, canonicalRuntime].filter(Boolean).join('\0');
   const confirmed = confirmedCapabilities.get(cacheKey);
   const result = {
     preview: confirmed?.preview ?? false,
@@ -149,8 +171,18 @@ export async function frontendCapabilities(root: string, git: { directory: strin
     checkoutPending: git?.preparing ?? false,
   };
   if (!(confirmed?.preview && confirmed?.build)) {
-    await inspectTree(root, result);
-    if (git && !(result.preview && result.build)) await inspectTree(git.directory, result);
+    await inspectTree(canonicalRoot, result);
+    result.preview ||= (await artifactPreviewActions(canonicalRoot)).preview;
+    const runtime = canonicalRuntime && (await stat(canonicalRuntime).catch(() => null))?.isDirectory()
+      ? canonicalRuntime
+      : null;
+    if (runtime) {
+      await inspectTree(runtime, result);
+      result.preview ||= (await artifactPreviewActions(runtime)).preview;
+    } else if (git && !(result.preview && result.build)) {
+      await inspectTree(git.directory, result);
+      result.preview ||= (await artifactPreviewActions(git.directory)).preview;
+    }
   }
   if (result.preview || result.build) {
     confirmedCapabilities.set(cacheKey, { preview: result.preview, build: result.build });

@@ -8,6 +8,7 @@ import {
   type CompiledArtifactBuild,
   type DeveloperToolsAction,
   type DeveloperToolsStatus,
+  type ProjectMetadata,
   type TaskCommandLogScope,
 } from '@open-design/contracts';
 import type { RouteDeps } from '../server-context.js';
@@ -20,10 +21,14 @@ import type { DeveloperToolsService } from '../services/developer-tools.js';
 import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
+import { previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
 import {
-  compiledArtifactPath, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact,
-} from '../artifacts/compiled-artifact.js';
-import { developerToolsGitContext, ensureProjectGitRuntimeCheckout } from '../git-workspace.js';
+  developerToolsGitContext,
+  getSharedProjectGitContextCheckout,
+  ensureProjectGitRuntimeCheckout,
+  projectWorktreePreparationState,
+  projectWorktreePreparations,
+} from '../git-workspace.js';
 import type { GitRuntimeSync } from '../git-runtime-sync.js';
 import { frontendCapabilities } from '../services/frontend-capabilities.js';
 import { parseTaskBrowserCommand, type TaskBrowserService } from '../browser/task-browser.js';
@@ -36,6 +41,59 @@ import { updateProject } from '../db.js';
 const manualBuildRequired = 'Click "Compile artifact" in the client to start a build.';
 /** Keep the Run watchdog fed while a daemon-owned compile command owns the turn. */
 const BUILD_COMMAND_KEEPALIVE_INTERVAL_MS = 60_000;
+const sharedCapabilityCheckouts = new Map<string, Promise<void>>();
+const failedCapabilityCheckouts = new Set<string>();
+const completedCapabilityCheckouts = new Set<string>();
+
+function selectedCapabilityBranch(metadata: ProjectMetadata | null | undefined) {
+  const selection = metadata?.defaultGitBranch;
+  const repositoryUrl = typeof selection?.repositoryUrl === 'string'
+    ? selection.repositoryUrl.trim()
+    : '';
+  const branch = typeof selection?.branch === 'string'
+    ? selection.branch.trim()
+    : '';
+  return repositoryUrl && branch ? { repositoryUrl, branch } : null;
+}
+
+/** Warm a read-only branch checkout without blocking a capability status read. */
+function warmSharedCapabilityCheckout(input: {
+  repositoryUrl: string;
+  branch: string;
+  dataDir: string;
+  afterCheckout?: (checkoutPath: string) => Promise<unknown>;
+}): boolean {
+  const cacheKey = `${input.repositoryUrl}\0${input.branch}`;
+  if (sharedCapabilityCheckouts.has(cacheKey) || completedCapabilityCheckouts.has(cacheKey)) {
+    return sharedCapabilityCheckouts.has(cacheKey);
+  }
+  if (failedCapabilityCheckouts.has(cacheKey)) return false;
+
+  const operation = getSharedProjectGitContextCheckout({
+    repositoryUrl: input.repositoryUrl,
+    branch: input.branch,
+    dataDir: input.dataDir,
+    preferLocalReference: true,
+  }).then(async checkoutPath => {
+    completedCapabilityCheckouts.add(cacheKey);
+    try {
+      await input.afterCheckout?.(checkoutPath);
+    } catch (error) {
+      console.warn('[developer-tools] capability scan failed:',
+        error instanceof Error ? error.message : error);
+    }
+  }).catch((error: unknown) => {
+    console.warn('[developer-tools] capability checkout failed:',
+      error instanceof Error ? error.message : error);
+    failedCapabilityCheckouts.add(cacheKey);
+  }).finally(() => {
+    if (sharedCapabilityCheckouts.get(cacheKey) === operation) {
+      sharedCapabilityCheckouts.delete(cacheKey);
+    }
+  });
+  sharedCapabilityCheckouts.set(cacheKey, operation);
+  return true;
+}
 
 function validRunLoggedScope(scope: TaskCommandLogScope | undefined): scope is TaskCommandLogScope {
   return Boolean(scope && typeof scope.taskRoot === 'string' && scope.taskRoot
@@ -302,14 +360,36 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           const git = developerToolsGitContext({ projectsRoot: ctx.paths.PROJECTS_DIR, dataDir: ctx.paths.RUNTIME_DATA_DIR,
             projectId: project.id, metadata: project.metadata });
           if (project.metadata?.framework === 'vue') {
-            status.capabilities = { preview: true, build: true, checkoutPending: git?.preparing ?? false };
+            status.capabilities = {
+              preview: true,
+              build: true,
+              checkoutPending: projectWorktreePreparationState(projectWorktreePreparations, {
+                projectsRoot: ctx.paths.PROJECTS_DIR,
+                dataDir: ctx.paths.RUNTIME_DATA_DIR,
+                projectId: project.id,
+                metadata: project.metadata,
+              }),
+            };
           } else {
-            status.capabilities = await frontendCapabilities(root, git);
-            if (status.artifactPresent === true) {
-              // An existing compiled output proves the project can compile; an
-              // HTML output page can also serve as the preview.
-              status.capabilities.build = true;
-              if (/\.html?$/i.test(status.build?.outputFile ?? '')) status.capabilities.preview = true;
+            // Existing artifact records remain openable, but capability buttons
+            // describe the code on the currently selected branch, not history.
+            status.capabilities = await frontendCapabilities(root, git, runtimeRoot ?? undefined);
+            if (/\.html?$/i.test(status.build?.outputFile ?? '')) status.capabilities.preview = true;
+            // The first capability read has no runner yet. Kick off a read-only
+            // shared checkout in the background; the next poll can inspect it.
+            if (!runtimeRoot && git && !(status.capabilities.preview && status.capabilities.build)) {
+              const selection = selectedCapabilityBranch(project.metadata);
+              if (selection) {
+                const warming = warmSharedCapabilityCheckout({
+                  ...selection,
+                  dataDir: ctx.paths.RUNTIME_DATA_DIR,
+                  afterCheckout: checkoutPath => frontendCapabilities(root, {
+                    directory: checkoutPath,
+                    preparing: false,
+                  }),
+                });
+                status.capabilities.checkoutPending ||= warming;
+              }
             }
           }
           // Entering a conversation is cheap: keep a healthy existing cover.
@@ -318,10 +398,6 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             watchPreviewFiles(project.id, key, root, runtimeRoot ?? undefined);
           } else {
             void closePreviewWatcher(key);
-          }
-          const build = status.build;
-          if (!status.capabilities.build && build?.sourceDigest && build.sourceFile !== build.outputFile) {
-            status.capabilities.build = Boolean(await compiledArtifactPath(root, build.sourceFile).catch(() => null));
           }
         }
         return res.json({ status });

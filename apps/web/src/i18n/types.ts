@@ -20,6 +20,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileApproval.deny': string;
   'fileApproval.failed': string;
   'developerTools.label': string;
+  'developerTools.detecting': string;
   'developerTools.readOnly': string;
   'developerTools.checkoutPending': string;
   'developerTools.chatBusy': string;

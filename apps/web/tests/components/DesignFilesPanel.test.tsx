@@ -162,6 +162,24 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.getByText('app/main')).toBeTruthy();
   });
 
+  it("shows compiled artifact pages while hiding their referenced resources", () => {
+    renderPanel([
+      file({ name: 'preview-dist/index.html' }),
+      file({ name: 'dist/detail.html' }),
+      file({ name: 'dist/vendor/app.js', kind: 'code', mime: 'text/javascript' }),
+      file({ name: 'dist/images/logo.png', kind: 'image', mime: 'image/png' }),
+      file({ name: 'source/logo.png', kind: 'image', mime: 'image/png' }),
+    ]);
+
+    expect(screen.getByTestId('design-file-row-preview-dist/index.html')).toBeTruthy();
+    expect(screen.getByTestId('design-file-row-dist/detail.html')).toBeTruthy();
+    expect(tabLabels().join(' ')).not.toContain('Scripts');
+    expect(screen.queryByTestId('design-file-row-dist/vendor/app.js')).toBeNull();
+    clickTab('cat:image');
+    expect(screen.getByTestId('design-file-row-source/logo.png')).toBeTruthy();
+    expect(screen.queryByTestId('design-file-row-dist/images/logo.png')).toBeNull();
+  });
+
   it("shows the running preview service first with a screenshot cover and current URL", () => {
     const onOpenPreviewService = vi.fn();
     const onCapturePreviewCover = vi.fn();

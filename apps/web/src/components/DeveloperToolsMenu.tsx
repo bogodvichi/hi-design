@@ -212,6 +212,8 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const locked = preparingKind ? t(`developerTools.preparing.${preparingKind}`) : undefined;
   const canStart = assumed || (capabilities?.preview ?? Boolean(status));
   const canBuild = assumed || (capabilities?.build ?? Boolean(status));
+  const detecting = capabilities?.checkoutPending === true;
+  const triggerLabel = detecting ? t('developerTools.detecting') : t('developerTools.label');
   const building = build?.status === 'building';
   const artifactPresent = status ? vueArtifactPresentFromBuild(status) : false;
   const showBuildRecord = build && (canBuild || building || artifactPresent);
@@ -263,10 +265,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   return <span className={styles.root}>
     {/* A pending preparation locks the entries, never the popup itself. */}
     <Button ref={anchor} variant="ghost" data-composer-directory-trigger aria-haspopup="menu" aria-expanded={open}
-      disabled={!hasActions} aria-label={t('developerTools.label')}
+      disabled={!hasActions} aria-label={triggerLabel}
       title={writeReason ?? localizeDeveloperToolsError(preview?.error, t) ?? t('developerTools.label')}
       onClick={() => setOpen(value => !value)}>
-      <Icon name="terminal" size={14} /><span>{t('developerTools.label')}</span>
+      <Icon name="terminal" size={14} /><span>{triggerLabel}</span>
       {canBuild || build ? <span className={styles.buildDot} data-status={buildState} aria-hidden /> : null}
       <Icon name="chevron-down" size={12} />
     </Button>

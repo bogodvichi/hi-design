@@ -88,17 +88,53 @@ it('offers compilation for a vendored Vue project even when preview was detected
   expect(await frontendCapabilities(root, null)).toMatchObject({ preview: true, build: true });
 });
 
-it('ignores standalone HTML, dependencies and generated output, and checks an existing Git reference read-only', async () => {
+it('treats standalone HTML and generated output as preview-only evidence', async () => {
   await file('task/index.html', '<h1>Design</h1>');
   await file('task/guide.md');
   for (const dir of ['dist', 'node_modules', '.git', 'preview-dist']) await file('task/' + dir + '/preview.config.json');
   await file('task/dist/index.html', '<script type="module" src="./app.js"></script>');
   const task = path.join(root, 'task');
-  expect(await frontendCapabilities(task, null)).toMatchObject({ preview: false, build: false });
+  expect(await frontendCapabilities(task, null)).toMatchObject({ preview: true, build: false });
   await file('reference/source/package.json', JSON.stringify({ dependencies: { 'react-dom': '*' }, scripts: { build: 'company-export' } }));
   await file('reference/source/src/main.tsx');
   expect(await frontendCapabilities(task, { directory: path.join(root, 'reference'), preparing: true }))
-    .toEqual({ preview: false, build: true, checkoutPending: true });
+    .toEqual({ preview: true, build: true, checkoutPending: true });
   await file('task/preview.config.json', '{}');
   expect(await frontendCapabilities(task, null)).toMatchObject({ preview: true, build: true });
+});
+
+it('reports an artifact-only branch as previewable but not buildable', async () => {
+  const runtime = await mkdtemp(path.join(tmpdir(), 'frontend-capabilities-artifact-'));
+  try {
+    await file('preview-dist/index.html', '<html><body>Compiled output</body></html>');
+    await writeFile(path.join(runtime, 'output', 'index.html'), '<html><body>Compiled output</body></html>')
+      .catch(async () => {
+        await mkdir(path.join(runtime, 'output'), { recursive: true });
+        await writeFile(path.join(runtime, 'output', 'index.html'), '<html><body>Compiled output</body></html>');
+      });
+    expect(await frontendCapabilities(root, {
+      directory: path.join(runtime, 'missing-reference'),
+      preparing: false,
+    }, runtime)).toEqual({ preview: true, build: false, checkoutPending: false });
+  } finally {
+    await rm(runtime, { recursive: true, force: true });
+  }
+});
+
+it('discovers build capability from the selected branch runtime', async () => {
+  const runtime = await mkdtemp(path.join(tmpdir(), 'frontend-capabilities-runtime-'));
+  try {
+    await mkdir(path.join(runtime, 'src'), { recursive: true });
+    await writeFile(path.join(runtime, 'package.json'), JSON.stringify({
+      dependencies: { react: '*', 'react-dom': '*', vite: '*' },
+      scripts: { dev: 'vite', build: 'vite build' },
+    }));
+    await writeFile(path.join(runtime, 'src', 'main.tsx'), 'export default () => null;');
+    expect(await frontendCapabilities(root, {
+      directory: path.join(runtime, 'missing-reference'),
+      preparing: false,
+    }, runtime)).toEqual({ preview: true, build: true, checkoutPending: false });
+  } finally {
+    await rm(runtime, { recursive: true, force: true });
+  }
 });

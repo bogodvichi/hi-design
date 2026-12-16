@@ -4,11 +4,15 @@ import { applyAgentLaunchEnv, resolveAgentLaunch, spawnEnvForAgent } from '../..
 import { agentCliEnvForAgent } from '../../app-config.js';
 import { getAgentSessionRecord, upsertAgentSession } from '../../db.js';
 import { resolveAgentResumeContext } from '../../agent-session-resume.js';
-import { resolveProjectDir } from '../../projects.js';
+import { resolveProjectDir, usesProjectGitWorktree } from '../../projects.js';
+import {
+  ensureProjectGitRuntimeCheckout,
+  prepareProjectGitWorktree,
+} from '../../git-workspace.js';
 import { loadMmdRouteLaunchEnv } from '../../runtimes/mmd-routes.js';
 import { activeClaudeCompactions, runClaudeCompact } from '../../runtimes/claude-compact.js';
 import type { CompactConversationResponse } from '@open-design/contracts';
-import { type ChatSessionMode } from '@open-design/contracts';
+import { type ChatSessionMode, type ProjectMetadata } from '@open-design/contracts';
 import { readAnalyticsContext } from '../../analytics.js';
 import { backfillBrandExtractionTranscriptForProject } from '../../brands/index.js';
 import type { RouteDeps } from '../../server-context.js';
@@ -49,6 +53,8 @@ export interface RegisterProjectConversationRoutesDeps extends RouteDeps<'db' | 
   sendApiError?: (res: any, status: number, code: string, message: string) => unknown;
   /** Runtime data root threaded to comment writes for the current SSO fallback. */
   runtimeDataDir?: string;
+  /** The first Git-backed conversation can warm the task workspace off the request path. */
+  releaseGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
 }
 
 function normalizeChatSessionMode(value: unknown): ChatSessionMode {
@@ -74,6 +80,7 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
   } = ctx.conversations;
   const { randomId } = ctx.ids;
   const { BRANDS_DIR, PROJECTS_DIR } = ctx.paths;
+  const runtimeDataDir = ctx.runtimeDataDir;
   const { readAppConfig } = ctx.appConfig;
   const { getAgentDef } = ctx.agents;
   // Production registration always injects the shared project authority gate.
@@ -86,6 +93,44 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
     const conversation = getConversation(db, conversationId);
     return conversation?.projectId === projectId ? conversation : null;
   };
+
+  /**
+   * Capability buttons should not wait for a separate checkout action. Warm the
+   * first conversation in the background, and let the status endpoint report
+   * `checkoutPending` while Git work is still running.
+   */
+  function prepareFirstConversationWorkspace(project: {
+    id: string;
+    metadata?: ProjectMetadata | null;
+  }): void {
+    if (!runtimeDataDir || !usesProjectGitWorktree(project.metadata)) return;
+    if (listConversations(db, project.id).length !== 1) return;
+    void (async () => {
+      const prepared = await prepareProjectGitWorktree({
+        preferLocalReference: true,
+        metadata: project.metadata,
+        projectId: project.id,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: runtimeDataDir,
+        preserveExistingFiles: true,
+      });
+      if (!prepared?.contextCheckoutPath) return;
+      await ensureProjectGitRuntimeCheckout({
+        metadata: project.metadata,
+        projectId: project.id,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: runtimeDataDir,
+        ...(ctx.releaseGitRuntimeRoot
+          ? { onStale: runtimeRoot => ctx.releaseGitRuntimeRoot!(runtimeRoot) }
+          : {}),
+      });
+    })().catch((error: unknown) => {
+      console.warn(
+        '[project-git-worktree] first conversation preparation failed:',
+        error instanceof Error ? error.message : error,
+      );
+    });
+  }
 
   app.post('/api/projects/:id/conversations/:cid/compact', async (req, res) => {
     if (!await authorizeProjectRequest(req, res, req.params.id, { mode: 'write', capability: 'writeFiles' })) return;
@@ -283,6 +328,10 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
       sessionMode,
       createdAt: now,
       updatedAt: now,
+    });
+    prepareFirstConversationWorkspace({
+      id: req.params.id,
+      metadata: getProject(db, req.params.id)?.metadata,
     });
     // TODO(native-session-clone): Add a runtime-capability-gated adapter contract
     // that forks the source agent session at this exact message and persists the

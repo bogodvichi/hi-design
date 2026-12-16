@@ -638,7 +638,7 @@ describe('prepareProjectGitWorktree', () => {
       .toBe('<html></html>\n');
     expect(await readFile(path.join(worktreeRoot, '.cover.png'), 'utf8')).toBe('cover\n');
     const status = await git(['status', '--porcelain'], worktreeRoot);
-    expect(status).toContain('?? dist/');
+    expect(status).not.toContain('?? dist/');
     expect(status).toContain('?? .cover.png');
     expect((await readdir(outerRoot)).sort()).toEqual(['.worktree']);
   });
@@ -681,7 +681,7 @@ describe('prepareProjectGitWorktree', () => {
     expect(await readFile(path.join(worktreeRoot, '.cover.png'), 'utf8')).toBe('late cover\n');
     await expect(stat(lateCover)).rejects.toThrow();
     const status = await git(['status', '--porcelain'], worktreeRoot);
-    expect(status).toContain('?? dist/');
+    expect(status).not.toContain('?? dist/');
     expect(status).toContain('?? .cover.png');
     expect((await readdir(projectsRoot)).filter((name) => name.includes('.git-prepare-')))
       .toEqual([]);
@@ -955,6 +955,45 @@ describe('prepareProjectGitWorktree', () => {
     expect(await readFile(outputPath, 'utf8')).toBe('uncommitted output\n');
   });
 
+  it('upgrades legacy sparse patterns without deleting staged task outputs', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await writeFile(path.join(seedDir, '.gitignore'), 'node_modules\n', 'utf8');
+    await git(['add', '.gitignore'], seedDir);
+    await git(['commit', '-m', 'add ignore rules'], seedDir);
+    await pushBranch(seedDir, 'feature/legacy-sparse-upgrade');
+    const projectId = 'git-workspace-legacy-sparse-upgrade';
+    const input = {
+      metadata: branchMetadata('feature/legacy-sparse-upgrade', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    };
+    await prepareProjectGitWorktree(input);
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
+
+    // Simulate a worktree created before ignore files were materialized.
+    await git(['sparse-checkout', 'set', '/.od-no-checkout'], worktreeRoot);
+    await mkdir(path.join(worktreeRoot, '.od-skills', 'demo'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, '.od-skills', 'demo', 'SKILL.md'), 'skill\n', 'utf8');
+    await writeFile(path.join(worktreeRoot, 'index.html'), '<html></html>\n', 'utf8');
+    await git(['add', '--sparse', '--no-all', '--', '.'], worktreeRoot);
+    expect(await git(['ls-files', '--', '.od-skills', 'index.html'], worktreeRoot))
+      .toContain('index.html');
+
+    await expect(prepareProjectGitWorktree(input)).resolves.toMatchObject({
+      worktreeCreated: false,
+    });
+    expect(await readFile(path.join(worktreeRoot, 'index.html'), 'utf8'))
+      .toBe('<html></html>\n');
+    expect(await readFile(path.join(worktreeRoot, '.od-skills', 'demo', 'SKILL.md'), 'utf8'))
+      .toBe('skill\n');
+    expect((await stat(path.join(worktreeRoot, '.gitignore'))).isFile()).toBe(true);
+    expect(await git(['ls-files', '--', '.od-skills'], worktreeRoot)).toBe('');
+  });
+
   it('skips imported user folders and unusable branch settings', { timeout: 120_000 }, async () => {
     const dataDir = await makeDataRoot();
     const projectsRoot = path.join(dataDir, 'projects');
@@ -1097,7 +1136,8 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('mirrors task-directory changes into the runner automatically');
     expect(hint).toContain('tracked deletions are mirrored too');
     expect(hint).not.toContain('first copy every modified and untracked task file');
-    expect(hint).toContain('copy the final build outputs back into the task directory');
+    expect(hint).toContain('build registration mirrors the runner\'s root `preview-dist` directory into the task directory');
+    expect(hint).toContain('Compiled deliverables always live in `preview-dist/index.html` at the task root');
     expect(hint).toContain('never the delivery location');
     expect(hint).toContain('Never write to another task\'s runner');
     expect(hint).toContain('Pulling updates refreshes the shared read-only Git context');
