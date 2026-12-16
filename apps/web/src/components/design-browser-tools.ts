@@ -88,6 +88,28 @@ export interface DevelopmentPreviewEditing {
   send: (url: string, target: BrowserElementSnapshot, instruction: string) => Promise<boolean>;
 }
 
+export function browserLoadPreviewEntryScript(entryUrl: string, routeUrl: string): string {
+  return `(() => {
+    if (location.href !== ${JSON.stringify(routeUrl)}) return false;
+    // Replace the failed document so the bootstrap adds no history entry.
+    location.replace(${JSON.stringify(entryUrl)});
+    return true;
+  })()`;
+}
+
+export function browserRestorePreviewRouteScript(routeUrl: string): string {
+  return `(() => {
+    const route = new URL(${JSON.stringify(routeUrl)});
+    if (location.origin !== route.origin) return null;
+    if (location.href !== route.href) {
+      const state = history.state;
+      history.replaceState(state, '', route.href);
+      window.dispatchEvent(new PopStateEvent('popstate', { state }));
+    }
+    return location.href;
+  })()`;
+}
+
 export interface BrowserMeasureTargetRequest {
   elementId: string;
   key: string;

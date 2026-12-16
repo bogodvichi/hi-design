@@ -1,0 +1,74 @@
+.row {
+  --composer-picker-icon-size: 16px;
+  --picker-icon-inset: var(--home-hero__folder-chip-padding-inline-start, 6px);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.row > .clear {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  box-sizing: border-box;
+  width: calc(var(--picker-icon-inset) + var(--composer-picker-icon-size));
+  height: auto;
+  padding: 0;
+  padding-inline-start: var(--picker-icon-inset);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-soft, var(--text-muted));
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+
+.row [data-picker-leading-icon],
+.clear > svg {
+  width: var(--composer-picker-icon-size);
+  height: var(--composer-picker-icon-size);
+  flex: 0 0 auto;
+}
+
+.row > .clear:active {
+  transform: none;
+}
+
+.row > .clear:focus-visible {
+  background: transparent;
+  color: var(--text-strong, var(--text));
+  opacity: 1;
+  outline: 1px solid currentColor;
+  outline-offset: -2px;
+}
+
+.row:has(> .clear:focus-visible) [data-picker-leading-icon] {
+  visibility: hidden;
+}
+
+@media (hover: hover) {
+  .row:hover > .clear {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .row:hover:has(> .clear) [data-picker-leading-icon] {
+    visibility: hidden;
+  }
+
+  .row > .clear:hover {
+    background: transparent;
+    color: var(--text-strong, var(--text));
+  }
+
+  .row:has(> .clear:hover) > [data-composer-directory-trigger] {
+    background: var(--bg-subtle);
+  }
+}

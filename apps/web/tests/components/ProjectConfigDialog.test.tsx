@@ -13,7 +13,8 @@ vi.mock('../../src/components/irdmsLaunch', () => ({
 vi.mock('../../src/lib/copy-to-clipboard', () => ({
   copyToClipboard: copyToClipboardMock,
 }));
-vi.mock('../../src/components/toast-context', () => ({
+vi.mock('../../src/components/toast-context', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/components/toast-context')>(),
   notifyToast: notifyToastMock,
 }));
 
@@ -76,7 +77,7 @@ describe('ProjectConfigDialog', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
 
-    expect(await screen.findByTestId('project-config-git-empty')).toBeTruthy();
+    expect(await screen.findByTestId('git-repository-empty')).toBeTruthy();
     expect(screen.queryByText('普通项目')).toBeNull();
     expect(screen.queryByRole('button', { name: '关联项目' })).toBeNull();
   });
@@ -223,7 +224,7 @@ describe('ProjectConfigDialog', () => {
     expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
-    expect(await screen.findByTestId('project-config-git-empty')).toBeTruthy();
+    expect(await screen.findByTestId('git-repository-empty')).toBeTruthy();
     expect((screen.getByRole('button', { name: '添加仓库' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -292,7 +293,7 @@ describe('ProjectConfigDialog', () => {
     renderProjectConfig();
     await screen.findByDisplayValue('Loaded project');
     fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
-    await screen.findByTestId('project-config-git-empty');
+    await screen.findByTestId('git-repository-empty');
 
     fireEvent.click(screen.getByRole('button', { name: '添加仓库' }));
     fireEvent.change(screen.getByLabelText('仓库地址'), {
@@ -346,13 +347,13 @@ describe('ProjectConfigDialog', () => {
     renderProjectConfig();
     await screen.findByDisplayValue('Loaded project');
     fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
-    await screen.findByTestId('project-config-git-empty');
+    await screen.findByTestId('git-repository-empty');
     fireEvent.click(screen.getByRole('button', { name: '添加仓库' }));
     fireEvent.change(screen.getByLabelText('仓库地址'), {
       target: { value: 'https://gitlab.example.com/team/server.git' },
     });
     const branchSelect = await waitFor(() => {
-      const element = document.getElementById('project-config-git-branch') as HTMLSelectElement;
+      const element = document.getElementById('git-repository-branch-new') as HTMLSelectElement;
       expect(element.disabled).toBe(false);
       return element;
     });
@@ -385,7 +386,7 @@ describe('ProjectConfigDialog', () => {
     renderProjectConfig();
     await screen.findByDisplayValue('Loaded project');
     fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
-    await screen.findByTestId('project-config-git-empty');
+    await screen.findByTestId('git-repository-empty');
     fireEvent.click(screen.getByRole('button', { name: '添加仓库' }));
     vi.useFakeTimers();
     fireEvent.change(screen.getByLabelText('仓库地址'), {
@@ -479,7 +480,7 @@ describe('ProjectConfigDialog', () => {
     const editButtons = screen.getAllByRole('button', { name: '编辑仓库 team / server' });
     fireEvent.click(editButtons[0]!);
     const branchSelect = await waitFor(() => {
-      const element = document.getElementById('project-config-git-branch-f8bf7920-e2b5-49fa-8ef1-3d5ab87371f7') as HTMLSelectElement;
+      const element = document.getElementById('git-repository-branch-f8bf7920-e2b5-49fa-8ef1-3d5ab87371f7') as HTMLSelectElement;
       expect(element.value).toBe('main');
       expect(element.disabled).toBe(false);
       return element;
@@ -490,7 +491,7 @@ describe('ProjectConfigDialog', () => {
       fireEvent.click(screen.getByRole('button', { name: '保存' }));
     });
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true);
-    expect((document.getElementById('project-config-git-branch-f8bf7920-e2b5-49fa-8ef1-3d5ab87371f7') as HTMLSelectElement).value).toBe('main');
+    expect((document.getElementById('git-repository-branch-f8bf7920-e2b5-49fa-8ef1-3d5ab87371f7') as HTMLSelectElement).value).toBe('main');
 
     const deleteButtons = screen.getAllByRole('button', { name: '删除仓库 team / server' });
     await act(async () => {
@@ -580,8 +581,8 @@ describe('ProjectConfigDialog', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
 
     expect(await screen.findByText('已配置仓库（2个）')).toBeTruthy();
-    expect(document.getElementById('project-config-git-branch-a2b42a1a-a356-4c22-8bd7-b6f19a8494ba')).toBeTruthy();
-    expect(document.getElementById('project-config-git-branch-c46710cb-3a51-490f-847f-77b9a0e07855')).toBeTruthy();
+    expect(document.getElementById('git-repository-branch-a2b42a1a-a356-4c22-8bd7-b6f19a8494ba')).toBeTruthy();
+    expect(document.getElementById('git-repository-branch-c46710cb-3a51-490f-847f-77b9a0e07855')).toBeTruthy();
   });
 
   it('auto-saves a non-empty project name without duplicate-name validation and keeps the dialog open', async () => {

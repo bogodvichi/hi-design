@@ -74,7 +74,9 @@ import {
   browserApplyTextScript,
   browserCommentFilePath,
   browserElementPickerScript,
+  browserLoadPreviewEntryScript,
   browserMeasureTargetsScript,
+  browserRestorePreviewRouteScript,
   browserSnapshotFromUnknown,
   isBrowserFrameSelector,
   isProjectHtmlBrowserUrl,
@@ -253,6 +255,16 @@ type WebviewNavigationEvent = Event & {
   url?: string;
 };
 
+type WebviewFrameNavigationEvent = WebviewNavigationEvent & {
+  httpResponseCode: number;
+};
+
+interface PreviewRouteRecovery {
+  route: URL;
+  entryLoaded: boolean;
+  restoring: boolean;
+}
+
 type WebviewLoadFailureEvent = WebviewNavigationEvent & {
   errorCode?: number;
   errorDescription?: string;
@@ -294,6 +306,8 @@ interface DesignBrowserPanelProps {
   initialIconUrl?: string;
   initialTitle?: string;
   initialUrl?: string;
+  /** Service entry for the development preview tab. Null while unavailable. */
+  previewServiceUrl?: string | null | undefined;
   projectName?: string;
   projectFramework?: 'vue' | 'other' | null;
   activeConversationId?: string | null;
@@ -1019,6 +1033,7 @@ export function DesignBrowserPanel({
   initialIconUrl,
   initialTitle,
   initialUrl,
+  previewServiceUrl,
   projectName,
   projectFramework,
   activeConversationId,
@@ -1070,6 +1085,8 @@ export function DesignBrowserPanel({
   const [unifiedShareOpen, setUnifiedShareOpen] = useState(false);
   const [browserUseOpen, setBrowserUseOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [restoringPreviewRoute, setRestoringPreviewRoute] = useState(false);
+  const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
   const [webviewNode, setWebviewNode] = useState<WebviewElement | null>(null);
   const [drawOverlayOpen, setDrawOverlayOpen] = useState(false);
   const [viewport, setViewportState] = useState<BrowserViewportId>(() => loadBrowserViewport(projectId));
@@ -1131,6 +1148,8 @@ export function DesignBrowserPanel({
   const navigationStackRef = useRef<BrowserNavigationEntry[]>(initialState.navigationStack);
   const navigationIndexRef = useRef(initialState.navigationIndex);
   const pendingLoadTargetRef = useRef<string | null>(null);
+  const recoverPreviewOnLoadRef = useRef(true);
+  const previewRouteRecoveryRef = useRef<PreviewRouteRecovery | null>(null);
   const lastNavigateRequestNonceRef = useRef<number | null>(null);
   const archiveRunIdRef = useRef(0);
   const archiveRunRef = useRef<{ controller: AbortController; id: number; startedAt: number } | null>(null);
@@ -1190,6 +1209,17 @@ export function DesignBrowserPanel({
     setWebviewNode(node as WebviewElement | null);
   }, []);
 
+  const finishPreviewRouteRecovery = useCallback(() => {
+    previewRouteRecoveryRef.current = null;
+    setFailedPreviewUrl(null);
+    setRestoringPreviewRoute(false);
+  }, []);
+
+  const resetPreviewRecovery = useCallback((enabled = false) => {
+    recoverPreviewOnLoadRef.current = enabled;
+    finishPreviewRouteRecovery();
+  }, [finishPreviewRouteRecovery]);
+
   useEffect(() => {
     setViewportState(loadBrowserViewport(projectId));
     setHistory(loadHistory(projectId));
@@ -1203,6 +1233,7 @@ export function DesignBrowserPanel({
     navigationStackRef.current = nextInitialState.navigationStack;
     navigationIndexRef.current = nextInitialState.navigationIndex;
     pendingLoadTargetRef.current = null;
+    resetPreviewRecovery(true);
     if (isHistoryUrl(nextInitialState.url)) {
       commitHistory(
         nextInitialState.url,
@@ -1405,6 +1436,7 @@ export function DesignBrowserPanel({
   }, [loadUrl, webviewNode]);
 
   const navigateTo = useCallback((rawAddress: string) => {
+    resetPreviewRecovery();
     const nextUrl = normalizeBrowserAddress(rawAddress);
     warmBrowserOrigin(nextUrl);
     pendingLoadTargetRef.current = isHistoryUrl(nextUrl) ? nextUrl : null;
@@ -1422,7 +1454,7 @@ export function DesignBrowserPanel({
       recordNavigation(nextUrl);
     }
     if (nextUrl !== EMPTY_URL) loadWebviewUrl(nextUrl);
-  }, [commitHistory, loadWebviewUrl, recordNavigation]);
+  }, [commitHistory, loadWebviewUrl, recordNavigation, resetPreviewRecovery]);
 
   useEffect(() => {
     if (!navigateRequest) return;
@@ -1430,6 +1462,29 @@ export function DesignBrowserPanel({
     lastNavigateRequestNonceRef.current = navigateRequest.nonce;
     navigateTo(navigateRequest.url);
   }, [navigateRequest, navigateTo]);
+
+  useEffect(() => {
+    if (!webviewNode || !previewServiceUrl || !failedPreviewUrl || currentUrl !== failedPreviewUrl) return;
+    if (previewRouteRecoveryRef.current) return;
+    const entry = URL.parse(previewServiceUrl);
+    const failed = URL.parse(failedPreviewUrl);
+    if (!entry || !failed || entry.origin !== failed.origin) return;
+    if (entry.pathname === failed.pathname && entry.search === failed.search) return;
+    // Bootstrap the app without committing the temporary entry to the tab.
+    const recovery = { route: failed, entryLoaded: false, restoring: false };
+    previewRouteRecoveryRef.current = recovery;
+    setRestoringPreviewRoute(true);
+    void (async () => {
+      try {
+        if (await webviewNode.executeJavaScript<boolean>(browserLoadPreviewEntryScript(entry.href, failed.href))) return;
+      } catch (error) {
+        if (isBenignWebviewLoadAbort(error)) return;
+      }
+      if (previewRouteRecoveryRef.current === recovery && !recovery.entryLoaded) finishPreviewRouteRecovery();
+    })();
+  }, [currentUrl, failedPreviewUrl, finishPreviewRouteRecovery, previewServiceUrl, webviewNode]);
+
+  useEffect(() => () => { previewRouteRecoveryRef.current = null; }, [webviewNode]);
 
   useEffect(() => {
     if (!attentionRequest || attentionRequest.action !== 'download-page') return;
@@ -1484,6 +1539,7 @@ export function DesignBrowserPanel({
       title?: string,
       options?: { iconUrl?: string; recordNavigation?: boolean; recordVisit?: boolean },
     ) => {
+      if (previewRouteRecoveryRef.current) return;
       const nextUrl = url || safeGetWebviewUrl(node);
       if (nextUrl) {
         setCurrentUrl(nextUrl);
@@ -1510,6 +1566,39 @@ export function DesignBrowserPanel({
       setIsLoading(false);
       syncFromWebview(undefined, undefined, { recordVisit: false });
     };
+    const onFrameNavigate = (event: Event) => {
+      const frame = event as WebviewFrameNavigationEvent;
+      if (!frame.isMainFrame || previewServiceUrl === undefined) return;
+      const recovery = previewRouteRecoveryRef.current;
+      if (recovery) {
+        const url = frame.url && URL.parse(frame.url);
+        if (!url || url.origin !== recovery.route.origin || frame.httpResponseCode >= 400 || recovery.entryLoaded) {
+          finishPreviewRouteRecovery();
+        } else {
+          recovery.entryLoaded = true;
+        }
+        return;
+      }
+      const shouldRecover = recoverPreviewOnLoadRef.current && frame.httpResponseCode >= 400;
+      recoverPreviewOnLoadRef.current = false;
+      setFailedPreviewUrl(shouldRecover ? frame.url ?? null : null);
+    };
+    const onFinishLoad = () => {
+      const recovery = previewRouteRecoveryRef.current;
+      if (!recovery?.entryLoaded || recovery.restoring) return;
+      recovery.restoring = true;
+      void (async () => {
+        let url: string | null = null;
+        try {
+          url = await node.executeJavaScript<string | null>(browserRestorePreviewRouteScript(recovery.route.href));
+        } catch {
+          // A new navigation can destroy the guest's execution context.
+        }
+        if (previewRouteRecoveryRef.current !== recovery) return;
+        finishPreviewRouteRecovery();
+        syncFromWebview(url ?? undefined, undefined, { recordVisit: false });
+      })();
+    };
     const onNavigate = (event: Event) => {
       const navigationEvent = event as WebviewNavigationEvent;
       if (navigationEvent.isMainFrame === false) return;
@@ -1532,6 +1621,7 @@ export function DesignBrowserPanel({
       const failure = event as WebviewLoadFailureEvent;
       // Redirects, replacement navigations and Stop produce ERR_ABORTED.
       if (failure.isMainFrame === false || failure.errorCode === -3) return;
+      finishPreviewRouteRecovery();
       setIsLoading(false);
       pendingLoadTargetRef.current = null;
       if (!browserActive) return;
@@ -1547,6 +1637,8 @@ export function DesignBrowserPanel({
 
     node.addEventListener('did-start-loading', onStart);
     node.addEventListener('did-stop-loading', onStop);
+    node.addEventListener('did-finish-load', onFinishLoad);
+    node.addEventListener('did-frame-navigate', onFrameNavigate);
     node.addEventListener('did-navigate', onNavigate);
     node.addEventListener('did-navigate-in-page', onNavigate);
     node.addEventListener('page-title-updated', onTitle);
@@ -1557,6 +1649,8 @@ export function DesignBrowserPanel({
     return () => {
       node.removeEventListener('did-start-loading', onStart);
       node.removeEventListener('did-stop-loading', onStop);
+      node.removeEventListener('did-finish-load', onFinishLoad);
+      node.removeEventListener('did-frame-navigate', onFrameNavigate);
       node.removeEventListener('did-navigate', onNavigate);
       node.removeEventListener('did-navigate-in-page', onNavigate);
       node.removeEventListener('page-title-updated', onTitle);
@@ -1564,7 +1658,7 @@ export function DesignBrowserPanel({
       node.removeEventListener('did-fail-load', onFail);
       node.removeEventListener('dom-ready', onStop);
     };
-  }, [addressEditing, browserActive, browserTabId, commitHistory, projectId, recordNavigation, t,
+  }, [addressEditing, browserActive, browserTabId, commitHistory, finishPreviewRouteRecovery, previewServiceUrl, projectId, recordNavigation, t,
     updateCurrentNavigationTitle, updateLoadingState, webviewNode]);
 
   const suggestions = useMemo(() => {
@@ -1610,7 +1704,8 @@ export function DesignBrowserPanel({
   // URL, so a transient about:blank navigation event can't unmount the webview.
   const isBlank = loadUrl === EMPTY_URL;
   const browserFilePath = isBlank ? browserCommentFilePath(EMPTY_URL) : browserCommentFilePath(currentUrl, resolvedDir);
-  const canUseAiEdit = Boolean(browserActive && developmentPreviewEditing && !developmentPreviewEditing.disabled && webviewNode && !isBlank && !isLoading);
+  const navigating = isLoading || restoringPreviewRoute;
+  const canUseAiEdit = Boolean(browserActive && developmentPreviewEditing && !developmentPreviewEditing.disabled && webviewNode && !isBlank && !navigating);
   const aiEditTargetUrlRef = useRef<string | null>(null);
   const editableProjectHtml = !isBlank && isProjectHtmlBrowserUrl(currentUrl, resolvedDir);
   const browserUseContext = useMemo<BrowserUsePromptContext>(() => ({
@@ -2135,6 +2230,7 @@ export function DesignBrowserPanel({
           : t('designBrowser.status.browserDataClearFailed'),
     );
     if (storage) {
+      resetPreviewRecovery();
       setHistory([]);
       setLoadUrl(EMPTY_URL);
       setCurrentUrl(EMPTY_URL);
@@ -2158,6 +2254,7 @@ export function DesignBrowserPanel({
     const targetIndex = navigationIndex + delta;
     const entry = navigationStack[targetIndex];
     if (!entry) return;
+    resetPreviewRecovery();
     pendingLoadTargetRef.current = null;
     setNavigationState(navigationStack.slice(), targetIndex);
     setCurrentUrl(entry.url);
@@ -2180,6 +2277,7 @@ export function DesignBrowserPanel({
 
   function reload(hard = false) {
     if (isBlank) return;
+    resetPreviewRecovery(true);
     if (webviewNode) {
       // Reload is enabled as soon as a URL is set, which can be before the
       // <webview> emits dom-ready; reload()/reloadIgnoringCache() throw in that
@@ -2201,6 +2299,7 @@ export function DesignBrowserPanel({
   // acting on what already rendered — and can wedge the snapshot capture below.
   function stopLoading() {
     if (!webviewNode) return;
+    resetPreviewRecovery();
     try {
       // <webview>.stop() throws if the guest hasn't attached yet; guard like
       // reload() does.
@@ -2581,12 +2680,12 @@ export function DesignBrowserPanel({
             <Icon name="chevron-right" size={16} />
           </IconTooltipButton>
           <IconTooltipButton
-            label={isLoading ? t('designBrowser.stopLoading') : t('designBrowser.reload')}
-            className={isLoading ? 'is-spinning' : ''}
+            label={navigating ? t('designBrowser.stopLoading') : t('designBrowser.reload')}
+            className={navigating ? 'is-spinning' : ''}
             disabled={isBlank}
-            onClick={() => (isLoading ? stopLoading() : reload(false))}
+            onClick={() => (navigating ? stopLoading() : reload(false))}
           >
-            <Icon name={isLoading ? 'close' : 'reload'} size={isLoading ? 16 : 16} />
+            <Icon name={navigating ? 'close' : 'reload'} size={16} />
           </IconTooltipButton>
         </div>
         <form className="db-address-form" onSubmit={handleAddressSubmit}>
@@ -2831,7 +2930,7 @@ export function DesignBrowserPanel({
           sendDisabled={sendDisabled}
           sendDisabledReason={t('chat.annotationSendDisabledReason')}
         >
-          <div className="db-viewport-frame">
+          <div className="db-viewport-frame" aria-busy={restoringPreviewRoute || undefined}>
             {isBlank ? (
               <DesignBrowserStart
                 onNavigate={navigateTo}
@@ -2841,6 +2940,7 @@ export function DesignBrowserPanel({
               <webview
                 ref={assignWebviewNode}
                 className="db-webview"
+                style={restoringPreviewRoute ? { visibility: 'hidden' } : undefined}
                 src={loadUrl}
                 partition={DESIGN_BROWSER_PARTITION}
                 title={pageTitle}

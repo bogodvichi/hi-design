@@ -17,6 +17,7 @@ import {
   resolveBoundProjectWorkspaceContext,
   useSharedSpaceTeamId,
 } from '../collab/useWorkspaceContext';
+import { ComposerPickerTrigger } from './ComposerPickerTrigger';
 import { Icon } from './Icon';
 import { Modal } from './Modal';
 import { NewTeamModal, type NewTeamCreatedResult } from './NewTeamModal';
@@ -352,24 +353,26 @@ export function ProjectLocationPicker({
       className={`project-location-picker ${styles.wrap}`}
       data-testid="project-location-picker"
     >
-      <div className={styles.triggerRow}>
-        <button
-          ref={triggerRef}
-          type="button"
-          className={`project-location-picker-trigger ${styles.trigger}`}
-          data-testid="project-location-trigger"
-          data-composer-directory-trigger
-          aria-expanded={open}
-          title={triggerLabel}
-          onClick={() => setOpen((value) => !value)}
-        >
-          <Icon name="archive-2" size={14} className={styles.triggerIcon} />
-          <span className={`project-location-picker-label ${styles.triggerLabel}`}>
-            {triggerLabel}
-          </span>
-          <Icon name="chevron-down" size={14} className={styles.triggerChevron} />
-        </button>
-      </div>
+      <ComposerPickerTrigger
+        triggerRef={triggerRef}
+        icon="archive-2"
+        iconClassName={styles.triggerIcon}
+        className={`project-location-picker-trigger ${styles.trigger} od-tooltip`}
+        data-testid="project-location-trigger"
+        aria-expanded={open}
+        title={triggerLabel}
+        data-tooltip={selectedSpace?.workspaceId ? t('homeWorkingDir.changeProject') : undefined}
+        clearAction={selectedSpace?.workspaceId ? {
+          label: t('homeWorkingDir.stopProject'),
+          onClear: clearSelectedSpace,
+        } : undefined}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className={`project-location-picker-label ${styles.triggerLabel}`}>
+          {triggerLabel}
+        </span>
+        <Icon name="chevron-down" size={14} className={styles.triggerChevron} />
+      </ComposerPickerTrigger>
 
       {open ? (
         <div
@@ -379,7 +382,7 @@ export function ProjectLocationPicker({
           data-placement={placement}
         >
           <div className={styles.searchWrap}>
-            <Icon name="search" size={14} className={styles.searchIcon} />
+            <Icon name="search" size={16} className={styles.searchIcon} />
             <input
               type="search"
               className={styles.searchInput}
@@ -415,7 +418,7 @@ export function ProjectLocationPicker({
                     title={item.workspaceName}
                     onClick={() => (personal ? clearSelectedSpace() : selectSpace(item))}
                   >
-                    <Icon name={personal ? 'users' : 'archive-2'} size={14} className={styles.itemIcon} />
+                    <Icon name={personal ? 'users' : 'archive-2'} size={16} className={styles.itemIcon} />
                     <span>{item.workspaceName}</span>
                   </button>
                 );
@@ -434,21 +437,22 @@ export function ProjectLocationPicker({
               setNewProjectAccount(currentWorkspaceAccountGeneration());
             }}
           >
-            <Icon name="plus" size={14} className={styles.itemIcon} />
+            <Icon name="plus" size={16} className={styles.itemIcon} />
             <span>{t('homeWorkingDir.newProject')}</span>
           </button>
 
-          <button
-            type="button"
-            role="menuitem"
-            className={styles.item}
-            data-testid="project-location-stop-project"
-            disabled={!selectedSpace?.workspaceId && !selectedSpace?.folderId}
-            onClick={clearSelectedSpace}
-          >
-            <Icon name="close" size={14} className={styles.itemIcon} />
-            <span>{t('homeWorkingDir.stopProject')}</span>
-          </button>
+          {selectedSpace?.workspaceId ? (
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.item}
+              data-testid="project-location-stop-project"
+              onClick={clearSelectedSpace}
+            >
+              <Icon name="close" size={16} className={styles.itemIcon} />
+              <span>{t('homeWorkingDir.stopProject')}</span>
+            </button>
+          ) : null}
         </div>
       ) : null}
       {pendingLocation ? (

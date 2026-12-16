@@ -1141,16 +1141,22 @@
   transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
     color 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
+.home-hero__workdir-row button[data-composer-directory-trigger]:has(> [data-picker-leading-icon]) {
+  font-size: 13px;
+}
+.home-hero__workdir-row button[data-composer-directory-trigger] > [data-picker-leading-icon] + span {
+  margin-inline-start: 2px;
+}
 .home-hero__workdir-row button[data-composer-directory-trigger] > svg:first-child {
   flex-shrink: 0;
-  width: 14px;
-  height: 14px;
+  width: var(--composer-picker-icon-size, 14px);
+  height: var(--composer-picker-icon-size, 14px);
   opacity: 0.75;
 }
-.home-hero__workdir-row button[data-composer-directory-trigger] > svg:last-child {
+.home-hero__workdir-row button[data-composer-directory-trigger] > svg:last-child:not([data-picker-leading-icon]) {
   flex-shrink: 0;
-  width: 14px;
-  height: 14px;
+  width: var(--composer-picker-icon-size, 14px);
+  height: var(--composer-picker-icon-size, 14px);
   opacity: 0.55;
 }
 .home-hero__workdir-row button[data-composer-directory-trigger]:hover,

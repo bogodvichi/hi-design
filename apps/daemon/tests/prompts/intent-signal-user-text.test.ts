@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEVELOPMENT_PREVIEW_TAB_ID } from '@open-design/contracts';
 
 import {
   detectDeckIntentSignal,
@@ -7,6 +8,7 @@ import {
   detectPlatformIntentSignal,
   extractUserAuthoredSignalText,
 } from '../../src/prompts/system.js';
+import { shouldPrepareProjectGitWorkspace } from '../../src/runtimes/project-git-workspace-intent.js';
 
 describe('detectProjectGitWorkspaceIntent', () => {
   it('fires for explicit repository or file-deliverable work', () => {
@@ -39,6 +41,57 @@ describe('detectProjectGitWorkspaceIntent', () => {
       { role: 'assistant', body: '我可以修改文件并构建项目。' },
     ]);
     expect(detectProjectGitWorkspaceIntent(extractUserAuthoredSignalText(msg))).toBe(false);
+  });
+});
+
+describe('shouldPrepareProjectGitWorkspace', () => {
+  const preview = {
+    id: 'preview', kind: 'browser', label: '工程预览',
+    tabId: DEVELOPMENT_PREVIEW_TAB_ID, url: 'http://127.0.0.1:5173/',
+  };
+  const context = { workspaceItems: [preview] };
+
+  it.each([
+    '继续修改',
+    '把图片换成此区域通栏',
+    '我希望图形主图形放在右侧，文字在左侧，但是这个通栏都有背景',
+  ])('uses the engineering preview as the edit target for %s', (currentPrompt) => {
+    expect(shouldPrepareProjectGitWorkspace({ currentPrompt, context })).toBe(true);
+  });
+
+  it('uses the current project file as the edit target', () => {
+    expect(shouldPrepareProjectGitWorkspace({
+      currentPrompt: '继续修改', context: { currentFile: 'src/App.vue' },
+    })).toBe(true);
+  });
+
+  it.each([
+    undefined,
+    { workspaceItems: [{ ...preview, tabId: 'browser-1' }] },
+    { workspaceItems: [{ ...preview, url: 'https://example.test/' }] },
+    { currentFile: '/external/src/App.vue' },
+  ])('requires a project edit target for a contextual edit', (otherContext) => {
+    expect(shouldPrepareProjectGitWorkspace({ currentPrompt: '继续修改', context: otherContext })).toBe(false);
+  });
+
+  it.each([
+    '为什么没修改', '修改完了吗', '先别改，解释一下',
+    '怎么修改这个 Vue 组件', '我希望知道把图片放在哪里',
+  ])('keeps %s conversational after an earlier edit', (prompt) => {
+    const message = packTranscript([
+      { role: 'user', body: '修改当前 Vue 页面源码' },
+      { role: 'assistant', body: '已修改。' },
+      { role: 'user', body: prompt },
+    ]);
+    expect(shouldPrepareProjectGitWorkspace({ message, context })).toBe(false);
+    expect(shouldPrepareProjectGitWorkspace({ message, currentPrompt: prompt, context })).toBe(false);
+  });
+
+  it('gives a developer tool action precedence and skips title generation', () => {
+    expect(shouldPrepareProjectGitWorkspace({ currentPrompt: '', developmentAction: 'build' })).toBe(true);
+    expect(shouldPrepareProjectGitWorkspace({
+      currentPrompt: '继续修改', context, titleGeneration: true,
+    })).toBe(false);
   });
 });
 

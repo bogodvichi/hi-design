@@ -10,13 +10,6 @@
   flex: 0 0 auto;
 }
 
-.triggerRow {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-
 /* Borderless text trigger — no card chrome, just icon + label + chevron. */
 .trigger {
   appearance: none;
@@ -66,29 +59,6 @@
 .triggerChevron {
   flex: 0 0 auto;
   opacity: 0.55;
-}
-
-.clear {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--text-muted, var(--text));
-  cursor: pointer;
-  opacity: 0.6;
-  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-    opacity 140ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.clear:hover,
-.clear:focus-visible {
-  outline: none;
-  opacity: 1;
-  background: var(--bg-subtle);
 }
 
 /* Downward panel — anchored to the trigger. The -9px left offset cancels the

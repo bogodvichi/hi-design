@@ -19,6 +19,7 @@ export type IconName =
   | 'chevron-left'
   | 'chevron-right'
   | 'close'
+  | 'close-circle-fill'
   | 'copy'
   | 'crop'
   | 'comment'
@@ -154,6 +155,7 @@ const REMIX_ICON: Partial<Record<IconName, string>> = {
   'chevron-left': 'arrow-left-s-line',
   'chevron-right': 'arrow-right-s-line',
   close: 'close-line',
+  'close-circle-fill': 'close-circle-fill',
   comment: 'chat-1-line',
   copy: 'file-copy-line',
   dashboard: 'dashboard-line',

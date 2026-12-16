@@ -3746,6 +3746,7 @@ export function FileWorkspace({
               initialIconUrl={browserTab.iconUrl}
               initialTitle={browserTab.title}
               initialUrl={browserTab.url}
+              previewServiceUrl={browserTab.id === DEVELOPMENT_PREVIEW_TAB_ID ? previewServiceUrl ?? null : undefined}
               navigateRequest={browserNavigateRequests[browserTab.id]}
               attentionRequest={browserAttentionRequests[browserTab.id]}
               sendDisabled={Boolean(streaming)}

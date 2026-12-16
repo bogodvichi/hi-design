@@ -69,11 +69,13 @@ describe('ProjectLocationPicker spaces', () => {
     renderPicker();
     const trigger = screen.getByTestId('project-location-trigger');
     expect(trigger).toHaveTextContent('Choose project');
+    expect(screen.queryByRole('button', { name: 'Work outside a project' })).toBeNull();
     fireEvent.click(trigger);
     const panel = screen.getByTestId('project-location-panel');
     const search = within(panel).getByRole('searchbox', { name: 'Search projects' });
     expect(within(panel).getAllByRole('separator')).toHaveLength(2);
     expect(within(panel).getByRole('menuitem', { name: 'New project' })).toBeEnabled();
+    expect(within(panel).queryByRole('menuitem', { name: 'Work outside a project' })).toBeNull();
     expect(within(panel).queryByTestId('working-dir-pick')).toBeNull();
     const spaceList = await screen.findByTestId('project-location-space-list');
     fireEvent.change(search, { target: { value: 'Project B' } });
@@ -96,7 +98,7 @@ describe('ProjectLocationPicker spaces', () => {
     });
     expect(trigger).toHaveTextContent('Project B');
 
-    fireEvent.click(trigger);
+    fireEvent.click(within(trigger).getByText('Project B'));
     const reopenedSpaceList = await screen.findByTestId('project-location-space-list');
     const selectedButtonAfterReopen = within(reopenedSpaceList)
       .getByText('Project B')
@@ -108,14 +110,17 @@ describe('ProjectLocationPicker spaces', () => {
     expect(selectedButtonAfterReopen.lastElementChild).toHaveTextContent('Project B');
     expect(within(reopenedSpaceList).queryByRole('button')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('project-location-stop-project'));
+    expect(screen.getByRole('menuitem', { name: 'Work outside a project' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Work outside a project' }));
     await waitFor(() => {
       expect(screen.queryByTestId('project-location-panel')).toBeNull();
     });
     expect(mockedActivateDefaultWorkspace).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem('od:home-folder-context')).toBeNull();
     expect(screen.queryByText('Project B')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Work outside a project' })).toBeNull();
     fireEvent.click(trigger);
+    expect(screen.queryByRole('menuitem', { name: 'Work outside a project' })).toBeNull();
     fireEvent.click(screen.getByRole('menuitem', { name: 'New project' }));
     const dialog = await screen.findByRole('dialog', { name: 'Create project' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
@@ -124,8 +129,19 @@ describe('ProjectLocationPicker spaces', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('hides the action to leave a project when only a personal folder is selected', async () => {
+    localStorage.setItem('od:home-folder-context', JSON.stringify({ folderId: 'personal-folder' }));
+    mockedReadDirectory.mockResolvedValue({ activeWorkspaceId: null, items: [] });
+
+    renderPicker();
+    fireEvent.click(screen.getByRole('button', { name: 'Choose project' }));
+
+    expect(await screen.findByText('No available projects')).toBeVisible();
+    expect(screen.queryByRole('menuitem', { name: 'Work outside a project' })).toBeNull();
+  });
+
   it('reuses the cached project list while reopening updates in the background', async () => {
-    mockedReadDirectory.mockResolvedValueOnce({
+    mockedReadDirectory.mockResolvedValue({
       activeWorkspaceId: null,
       items: [
         {

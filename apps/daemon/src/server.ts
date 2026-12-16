@@ -75,7 +75,6 @@ import {
   composeSystemPrompt,
   detectDeckIntentSignal,
   detectMediaIntentSignal,
-  detectProjectGitWorkspaceIntent,
   detectPlatformIntentSignal,
   extractUserAuthoredSignalText,
   renderConnectedExternalMcpDirective,
@@ -83,6 +82,7 @@ import {
   resolvePromptCoreVariant,
   selectNativeSkillContext,
 } from './prompts/system.js';
+import { shouldPrepareProjectGitWorkspace } from './runtimes/project-git-workspace-intent.js';
 import {
   computeStableSectionHashes,
   serializeStableSections,
@@ -11698,14 +11698,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       sessionMode === 'chat' || sessionMode === 'design' || sessionMode === 'plan'
         ? normalizeConversationSessionMode(sessionMode)
         : normalizeConversationSessionMode(conversationSession?.sessionMode);
-    const projectGitWorkspaceIntent = titleGeneration !== true && (
-      chatBody.developmentAction === 'preview'
-      || chatBody.developmentAction === 'build'
-      || detectProjectGitWorkspaceIntent(
-        extractUserAuthoredSignalText(message),
-        extractUserAuthoredSignalText(currentPrompt),
-      )
-    );
+    const projectGitWorkspaceIntent = shouldPrepareProjectGitWorkspace(chatBody);
     const def = getAgentDef(agentId);
     if (!def)
       return failRun(

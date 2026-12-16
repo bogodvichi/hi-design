@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
+import { ComposerPickerTrigger } from './ComposerPickerTrigger';
 import { Icon } from './Icon';
 import styles from './WorkingDirPicker.module.css';
 
@@ -88,6 +89,11 @@ export function WorkingDirPicker({
       ? [label, selectedFolder].filter(Boolean).join(' · ')
       : selectedFolder ?? t('homeWorkingDir.hint');
 
+  function clearSelectedFolder() {
+    onClear?.();
+    setOpen(false);
+  }
+
   return (
     <div
       ref={wrapRef}
@@ -95,35 +101,36 @@ export function WorkingDirPicker({
       data-testid="working-dir-picker"
       data-compact={compact || undefined}
     >
-      <div className={styles.triggerRow}>
-        <button
-          type="button"
-          className={`working-dir-picker-trigger ${styles.trigger}${invalid ? ` ${styles.triggerInvalid}` : ''}`}
-          data-testid="working-dir-trigger"
-          data-composer-directory-trigger
-          aria-expanded={open}
-          title={title}
-          aria-label={compact ? label : undefined}
-          aria-description={compact ? selectedFolder ?? undefined : undefined}
-          data-tooltip={compact ? title : undefined}
-          data-folder-linked={(compact && !!selectedFolder) || undefined}
-          data-icon-only={iconOnly || undefined}
-          onClick={() =>
-            setOpen((v) => {
-              if (!v) onOpen?.();
-              return !v;
-            })
-          }
-        >
-          <Icon name="link" size={14} className={styles.triggerIcon} />
-          {!iconOnly && (
-            <span className={`working-dir-picker-label ${styles.triggerLabel}`}>
-              {selectedFolder ?? label}
-            </span>
-          )}
-          {!compact && <Icon name="chevron-down" size={14} className={styles.triggerChevron} />}
-        </button>
-      </div>
+      <ComposerPickerTrigger
+        icon="link"
+        iconClassName={styles.triggerIcon}
+        className={`working-dir-picker-trigger ${styles.trigger} od-tooltip${invalid ? ` ${styles.triggerInvalid}` : ''}`}
+        data-testid="working-dir-trigger"
+        aria-expanded={open}
+        title={title}
+        aria-label={compact ? label : undefined}
+        aria-description={compact ? selectedFolder ?? undefined : undefined}
+        data-tooltip={selectedFolder && !invalid ? t('homeWorkingDir.replace') : compact ? title : undefined}
+        data-folder-linked={(compact && !!selectedFolder) || undefined}
+        data-icon-only={iconOnly || undefined}
+        clearAction={workingDir && onClear ? {
+          label: t('homeWorkingDir.clear'),
+          onClear: clearSelectedFolder,
+        } : undefined}
+        onClick={() =>
+          setOpen((v) => {
+            if (!v) onOpen?.();
+            return !v;
+          })
+        }
+      >
+        {!iconOnly && (
+          <span className={`working-dir-picker-label ${styles.triggerLabel}`}>
+            {selectedFolder ?? label}
+          </span>
+        )}
+        {!compact && <Icon name="chevron-down" size={14} className={styles.triggerChevron} />}
+      </ComposerPickerTrigger>
 
       {open ? (
         <div
@@ -142,7 +149,7 @@ export function WorkingDirPicker({
               onPickDirectory();
             }}
           >
-            <Icon name="folder" size={14} className={styles.itemIcon} />
+            <Icon name="folder" size={16} className={styles.itemIcon} />
             <span>{workingDir && !compact ? t('homeWorkingDir.replace') : t('homeWorkingDir.pick')}</span>
           </button>
 
@@ -160,9 +167,9 @@ export function WorkingDirPicker({
               data-testid="working-dir-recent"
               onClick={() => setRecentOpen(true)}
             >
-              <Icon name="history" size={14} className={styles.itemIcon} />
+              <Icon name="history" size={16} className={styles.itemIcon} />
               <span>{t('homeWorkingDir.recent')}</span>
-              <Icon name="chevron-right" size={14} className={styles.itemChevron} />
+              <Icon name="chevron-right" size={16} className={styles.itemChevron} />
             </button>
             {recentOpen ? (
               <div
@@ -185,7 +192,7 @@ export function WorkingDirPicker({
                         setOpen(false);
                       }}
                     >
-                      <Icon name="folder" size={14} className={styles.itemIcon} />
+                      <Icon name="folder" size={16} className={styles.itemIcon} />
                       <span className={styles.recentName}>{basename(dir)}</span>
                       <span className={styles.recentPath}>{dir}</span>
                     </button>
@@ -201,12 +208,9 @@ export function WorkingDirPicker({
               role="menuitem"
               className={styles.item}
               data-testid="working-dir-clear"
-              onClick={() => {
-                onClear();
-                setOpen(false);
-              }}
+              onClick={clearSelectedFolder}
             >
-              <Icon name="close" size={14} className={styles.itemIcon} />
+              <Icon name="close" size={16} className={styles.itemIcon} />
               <span>{t('homeWorkingDir.clear')}</span>
             </button>
           ) : null}

@@ -5,10 +5,149 @@
   flex-shrink: 0;
 }
 
-.record { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; color: var(--text-muted); font-size: 12px; }
-.record code { overflow-wrap: anywhere; }
+.root > button[aria-expanded='true']:enabled {
+  background: var(--bg-subtle);
+  color: var(--text-strong);
+}
 
-.buildState { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.panel {
+  --action-menu-width: 300px;
+  --action-menu-row-height: 32px;
+}
+
+.section {
+  display: grid;
+  gap: 7px;
+  padding: 7px 0;
+  min-width: 0;
+}
+
+.groupStatus, .badge, .actions {
+  display: flex;
+  align-items: center;
+}
+
+.groupStatus { justify-content: space-between; gap: 6px 10px; flex-wrap: wrap; }
+.groupStatus h2 { margin: 0; font: inherit; font-weight: 600; }
+
+.badge {
+  gap: 6px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.badge:is([data-status='running'], [data-status='ready']) { --status-color: var(--green, #00aa54); }
+.badge:is([data-status='failed'], [data-status='missing'], [data-status='unavailable']) { --status-color: var(--danger, #d44545); }
+.badge:is([data-status='stale'], [data-status='checking'], [data-status='starting'], [data-status='restarting'],
+  [data-status='stopping'], [data-status='building']) { --status-color: var(--blue, #1a74ff); }
+.badge[data-status] {
+  background: color-mix(in srgb, var(--status-color, var(--text-soft)) 12%, var(--bg-panel));
+  color: color-mix(in srgb, var(--status-color, var(--text-muted)) 56%, var(--text));
+}
+
+.statusMark {
+  display: block;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--status-color, var(--text-soft));
+}
+
+.badge:is([data-status='checking'], [data-status='starting'], [data-status='restarting'],
+  [data-status='stopping'], [data-status='building']) .statusMark {
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--status-color);
+  border-inline-end-color: transparent;
+  background: transparent;
+  animation: rotate 800ms linear infinite;
+}
+
+@keyframes rotate { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .statusMark { animation-duration: 0s !important; } }
+
+.detail {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.detailText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detailIcon { margin-top: 1px; }
+.detail[data-error] .detailIcon { color: var(--danger, #d44545); }
+.actions {
+  --action-gap: 8px;
+  align-items: stretch;
+  gap: var(--action-gap);
+}
+
+.action + .action { position: relative; }
+.action + .action::before {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: calc(-0.5 * var(--action-gap));
+  width: 1px;
+  height: 14px;
+  transform: translateY(-50%);
+  background: var(--border);
+  content: '';
+  pointer-events: none;
+}
+
+.panel .action[role='menuitem'] {
+  width: auto;
+  height: auto;
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+  padding: 4px 7px;
+  white-space: normal;
+}
+
+.panel .result[role='menuitem'] {
+  height: auto;
+  padding: 5px 6px;
+  background: var(--bg-subtle);
+  white-space: normal;
+}
+
+.panel .result[role='menuitem']:hover { background: var(--bg-muted); }
+.resultText { display: grid; flex: 1; min-width: 0; }
+.resultTitle { font-weight: 600; }
+.resultDetail {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.resultDetail code {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  text-overflow: ellipsis;
+}
+.resultDetail > span { flex: none; }
 
 .buildDot {
   width: 6px;
@@ -20,4 +159,4 @@
 
 .buildDot[data-status='ready'] { background: var(--green, #00aa54); }
 .buildDot[data-status='stale'] { background: var(--blue, #1a74ff); }
-.buildDot[data-status='failed'] { background: var(--danger, #d44545); }
+.buildDot:is([data-status='failed'], [data-status='missing']) { background: var(--danger, #d44545); }
