@@ -672,19 +672,34 @@ test('background comments keep their scroll coordinates when a viewport narrows 
   await expect.poll(() => point('old-right')).toEqual([470, 210]);
 });
 
-for (const action of ['click', 'focus'] as const) {
-  test(`[P1] comments reopen a fading dialog triggered by ${action} despite focus moving inside`, async ({ page }) => {
+for (const [kind, action] of [
+  ['dialog', 'click'], ['dialog', 'focus'], ['menu', 'click'], ['inline', 'click'],
+  ['inline', 'focus'], ['page', 'click'], ['tab', 'click'], ['lazy tab', 'click'],
+  ['nested disclosure', 'click'], ['linked menu', 'focus'], ['linked inline', 'focus'], ['late page', 'click'],
+] as const) {
+  test(`[P1] comments reopen a fading ${kind} triggered by ${action} despite focus moving inside`, async ({ page }) => {
     const { script, style } = buildPreviewSelectionBridge(/^[a-z0-9-]+$/, {
       initialCommentMode: true, artifactSourceRevision: '100:abcd',
     });
+    const tab = kind === 'tab' || kind === 'lazy tab';
+    const linked = kind.startsWith('linked');
+    const trigger = '<button id="entry">Details</button>';
+    const controls = tab ? `<div role="tablist">
+        <button role="tab" id="first" aria-controls="home" aria-selected="true">Home</button>
+        <button role="tab" id="entry" aria-controls="panel">Details</button>
+      </div><div id="home" role="tabpanel">Welcome</div>`
+      : kind === 'nested disclosure' ? `<button id="open">Open</button>
+        <aside role="dialog" hidden>${trigger}<main></main></aside>`
+      : linked ? '<button id="shift">Move focus</button><button id="entry" aria-controls="panel">Details</button>'
+      : trigger;
     await page.setContent('<iframe width="500" height="320"></iframe><output></output>');
     await page.locator('iframe').evaluate((frame: HTMLIFrameElement, doc) => {
       window.addEventListener('message', ({ source, data }) => {
         if (source !== frame.contentWindow) return;
         const output = document.querySelector('output')!;
         if (data?.type === 'od:comment-target') {
-          const step = data.position.artifactAnchor?.display?.steps[0];
-          output.value = step ? step.action + ':' + step.trigger.text : 'missing opener';
+          const steps: { action: string; trigger: { text: string } }[] = data.position.artifactAnchor?.display?.steps || [];
+          output.value = steps.map(step => step.action + ':' + step.trigger.text).join('>') || 'missing opener';
           frame.addEventListener('load', () => {
             frame.contentWindow!.postMessage({ ...data, type: 'od:comment-focus', requestId: 'reopen' }, '*');
           }, { once: true });
@@ -694,25 +709,56 @@ for (const action of ['click', 'focus'] as const) {
         }
       });
       frame.srcdoc = doc;
-    }, `<!doctype html><body><button>Details</button><main></main>${style}
+    }, `<!doctype html><body>
+      ${controls}${kind === 'nested disclosure' ? '' : '<main></main>'}${style}
       <script>
-        document.querySelector('button').on${action} = () => {
-          const main = document.querySelector('main');
-          main.style.opacity = '0';
-          main.innerHTML = '<aside role="dialog"><button>Close</button><p>Asset description</p></aside>';
-          main.querySelector('button').focus();
-          requestAnimationFrame(() => main.style.opacity = '1');
+        const main = document.querySelector('main');
+        const entry = document.querySelector('#entry');
+        const kind = '${kind}';
+        if (kind === 'nested disclosure') document.querySelector('#open').onclick = () => document.querySelector('aside').hidden = false;
+        if (${linked}) document.querySelector('#shift').onclick = () => entry.focus();
+        const panel = document.createElement('section');
+        panel.id = 'panel';
+        panel.hidden = true;
+        panel.innerHTML = '<button>Close</button><button>Next</button><p>Asset description</p>';
+        if (${tab}) panel.role = 'tabpanel';
+        if (kind === 'dialog') panel.role = 'dialog';
+        if (kind.endsWith('menu')) panel.role = 'menu';
+        if (kind === 'tab') main.append(panel);
+        entry.on${action} = () => {
+          panel.style.opacity = kind === 'late page' ? '1' : '0';
+          panel.hidden = false;
+          if (!panel.isConnected) main.append(panel);
+          if (${tab}) {
+            document.querySelector('#home').hidden = true;
+            document.querySelector('#first').ariaSelected = 'false';
+            entry.ariaSelected = 'true';
+          }
+          panel.querySelector('button').focus();
+          panel.querySelectorAll('button')[1].focus();
+          requestAnimationFrame(() => {
+            panel.style.opacity = '1';
+            if (kind.endsWith('page')) {
+              panel.setAttribute('data-od-page-id', 'detail');
+              panel.setAttribute('data-od-page-active', '');
+              document.dispatchEvent(new Event('od:preview-page-change'));
+            }
+          });
         };
       </script>${script}</body>`);
     const frame = page.frameLocator('iframe');
-    const entry = frame.getByRole('button', { name: 'Details' });
+    if (kind === 'nested disclosure') await frame.getByRole('button', { name: 'Open' }).click();
+    const entry = frame.locator('#entry');
     await expect(entry).toBeVisible();
     if (action === 'click') await entry.click();
+    else if (linked) await frame.locator('#shift').click();
     else await page.keyboard.press('Tab');
-    await expect(frame.getByRole('button', { name: 'Close' })).toBeFocused();
-    await expect(frame.locator('main')).toHaveCSS('opacity', '1');
+    await expect(frame.getByRole('button', { name: 'Next' })).toBeFocused();
+    await expect(frame.locator('#panel')).toHaveCSS('opacity', '1');
+    if (kind.endsWith('page')) await expect(frame.locator('#panel')).toHaveAttribute('data-od-page-active', '');
     await frame.locator('p').click({ modifiers: ['Alt'] });
-    await expect(page.locator('output')).toHaveText(action + ':Details:exact');
+    const prefix = kind === 'nested disclosure' ? 'click:Open>' : '';
+    await expect(page.locator('output')).toHaveText(prefix + action + ':Details:exact');
     await expect(frame.locator('p')).toHaveAttribute('data-comment-anchor', /^auto_/);
   });
 }

@@ -1046,8 +1046,8 @@ function meaningfulDomFallbackTarget(el) {
     var popup = owningDisplayPopup(element) || declaredContainerChain(element)[0]?.element;
     var display = artifactAnchors.get(position.anchorId)?.display;
     if (display && displayViewMatches(display.view)) {
-      var lastView = display.steps.map(function(step){ return step.kind; }).lastIndexOf('view');
-      if (lastView >= 0) rememberDisplayPath(readDisplayView(), display.steps.slice(0, lastView + 1).filter(step => !inlinePanelStep(step)));
+      var lastView = display.steps.findLastIndex(function(step){ return step.kind === 'view' && !inlinePanelStep(step); });
+      if (lastView >= 0) rememberDisplayPath(readDisplayView(), display.steps.slice(0, lastView + 1));
     }
     if (popup || display) focusedCommentDisplay = { id:id, popup:popup, display:display, view:readDisplayView() };
   }
@@ -1388,7 +1388,7 @@ function meaningfulDomFallbackTarget(el) {
   function visibleStepPanel(step){
     var key = step.container.key;
     var panels = key?.attribute === 'id' && declaredNodes('id', key.value);
-    return panels?.length === 1 && !commentElementHidden(panels[0]);
+    return panels?.length === 1 && panels[0].localName === step.container.tag && !commentElementHidden(panels[0]);
   }
   function tabIdentity(control){
     return control.getAttribute('data-comment-tab-key') || control.id;
@@ -1402,6 +1402,9 @@ function meaningfulDomFallbackTarget(el) {
     if (panel) return panel.id === key.value && panel.localName === step.container.tag;
     // A rebuilt document must independently confirm the relationship.
     if (!sameSource) return false;
+    // A lazy tab mounts its declared panel only after activation.
+    if (control.matches(tabControl) && control.getAttribute('aria-controls') === key.value
+      && !declaredNodes('id', key.value).length) return true;
     var group = panelGroup(control);
     panel = group?.panels.find(function(node){ return node.id === key.value && node.localName === step.container.tag; });
     if (!panel || !compatiblePanel(control, panel) || !visiblePeer(group)) return false;
@@ -1445,7 +1448,7 @@ function meaningfulDomFallbackTarget(el) {
   var displayOpenings = new WeakMap();
   var displayViewPaths = new Map();
   var inlineOpenings = new Map();
-  var displayGesture = null;
+  var displayGestures = [];
   var displayReplayControl = null;
   var commentHomeView = null;
   var replayedFragment = null;
@@ -1676,18 +1679,18 @@ function meaningfulDomFallbackTarget(el) {
     }
     return { visible:visible, peers:peers };
   }
-  function inlineTrigger(identity){
-    var candidates = Array.from(document.getElementsByTagName(identity.tag)).filter(function(control){
+  function inlineTrigger(identity, scope){
+    var candidates = Array.from((scope || document).getElementsByTagName(identity.tag)).filter(function(control){
       if (identity.key && control.getAttribute(identity.key.attribute) !== identity.key.value) return false;
-      return inlineControl(control) && displayCaption(control) === identity.text;
+      return owningDisplayPopup(control) === scope && inlineControl(control) && displayCaption(control) === identity.text;
     });
     return candidates.length === 1 ? candidates[0] : null;
   }
   function inlineControl(control){
     return validDisplayTrigger(control, true) && !control.form && !control.matches(':any-link') && !commentElementHidden(control);
   }
-  function rememberInlineOpening(panel, control, trigger){
-    inlineOpenings.set(domSelectorFor(panel), { trigger:trigger, control:control, panel:panel, text:commentTargetText(panel), view:readDisplayView() });
+  function rememberInlineOpening(panel, control, trigger, action){
+    inlineOpenings.set(domSelectorFor(panel), { action:action, trigger:trigger, control:control, panel:panel, text:commentTargetText(panel), view:readDisplayView() });
     if (inlineOpenings.size > 32) inlineOpenings.delete(inlineOpenings.keys().next().value);
   }
   function observeInlineOpening(gesture){
@@ -1700,69 +1703,95 @@ function meaningfulDomFallbackTarget(el) {
       if (!snapshot.visible.has(node.parentElement)
         && (!node.parentElement.contains(control) || snapshot.peers.has(commentTargetText(node)))) continue;
       if (!commentTargetText(node)
-        || commentElementHidden(node) || owningDisplayPopup(node) || node.closest(transientNotice)
+        || commentElementHidden(node) || owningDisplayPopup(node) !== gesture.parent || node.closest(transientNotice)
         || node.closest('[data-od-comment-alt-hint], [data-od-comment-history], [data-od-comment-pin-layer]')) continue;
       opened.push(node);
     }
     if (!opened.length) return;
     gesture.panels = null;
-    if (opened.length === 1) rememberInlineOpening(opened[0], control, gesture.trigger);
+    if (opened.length !== 1) return;
+    var panel = opened[0];
+    var linked = uniqueDisplayId(panel) && displayGestures.find(function(candidate){
+      return candidate.parent === gesture.parent && snapshot.visible.has(candidate.control)
+        && candidate.control.getAttribute('aria-controls') === panel.id && inlineControl(candidate.control);
+    });
+    if (linked) { gesture = linked; control = linked.control; }
+    rememberInlineOpening(panel, control, gesture.trigger, gesture.action);
   }
   // Tab panels have a verified id. Inline panels use the observed path and
   // content because both the control caption and the subtree may be replaced.
   function inlinePanelStep(step){
     return step.kind === 'view' && step.container?.text && !step.container.key;
   }
-  function visibleInlinePanel(container){
+  function visibleInlinePanel(container, scope){
     // The old path may now refer to a different branch. A replacement
     // must have unique content, and its target is checked within it.
-    return uniqueScopeTarget(document, container);
+    return uniqueScopeTarget(scope || document, container);
   }
   function inlinePanelSteps(el, view){
     var steps = [];
     if (!inlineOpenings.size) return steps;
-    for (var panel = el; panel && panel !== document.body; panel = panel.parentElement) {
+    var scope = owningDisplayPopup(el);
+    for (var panel = el; panel && panel !== scope && panel !== document.body; panel = panel.parentElement) {
       var selector = domSelectorFor(panel), opening = inlineOpenings.get(selector);
       if (!opening) continue;
       var trigger = opening.trigger;
-      if (opening.panel !== panel || !opening.control.isConnected || !commentTargetText(panel)) continue;
-      steps.unshift({ kind:'view', action:'click', view:view, trigger:trigger,
+      // A branch can appear a frame before the same action finishes navigating.
+      if (opening.panel !== panel || !opening.control.isConnected || !displayViewMatches(opening.view) || !commentTargetText(panel)) continue;
+      steps.unshift({ kind:'view', action:opening.action, view:view, trigger:trigger,
         container:{ selector:selector, tag:panel.localName, text:commentTargetText(panel) } });
     }
     return steps;
   }
   function rememberDisplayGesture(){
-    var gesture = displayGesture;
+    if (!displayGestures.length) return;
+    var now = Date.now();
+    displayGestures = displayGestures.filter(function(candidate){ return now <= candidate.deadline; });
+    var gesture = displayGestures[0];
     if (!gesture) return;
-    if (Date.now() > gesture.deadline) { displayGesture = null; return; }
     observePanelSwitch(gesture);
     var view = readDisplayView();
-    var key = JSON.stringify(view);
-    if (key !== gesture.viewKey) {
+    if (JSON.stringify(view) !== JSON.stringify(gesture.view)) {
+      // A fading tab can briefly leave the group with no visible panel.
+      var panel = displayTabPanel(gesture.control);
+      if (panel && commentElementHidden(panel) && !commentElementHidden(gesture.control)
+        && view.hash === gesture.view.hash && view.pageId === gesture.view.pageId && view.route === gesture.view.route) return;
+      gesture = displayGestures.find(function(candidate){
+        var control = candidate.control;
+        var before = candidate.view;
+        return view.hash && view.hash !== before.hash && control.getAttribute('href') === view.hash
+          || view.pageId && view.pageId !== before.pageId && control.getAttribute('data-od-page-link') === view.pageId
+          || view.tabs.includes(tabIdentity(control)) && !before.tabs.includes(tabIdentity(control)) && panelEvidence(control);
+      }) || gesture;
       var path = compactDisplayTabSteps(gesture.viewPath.concat(gesture.parentPath, Object.assign({
         kind:'view', action:gesture.action, trigger:gesture.trigger, view:view, container:panelEvidence(gesture.control),
       }, gesture.owner)));
       rememberDisplayPath(view, path);
-      displayGesture = null;
+      displayGestures = [];
       return;
     }
-    var linked = linkedDisplayPopup(gesture.control);
     var opened = visibleDisplayPopups().filter(function(popup){
       if (!gesture.before.has(popup)) return true;
       var previous = displayOpenings.get(popup)?.control;
       var before = gesture.before.get(popup);
       if (!previous || previous === gesture.control || before === undefined || before === commentTargetText(popup)) return false;
-      if (linked === popup) return true;
+      if (linkedDisplayPopup(gesture.control) === popup) return true;
       displayOpenings.delete(popup);
       return false;
     });
-    var popup = linked && opened.includes(linked) ? linked : opened.length === 1 ? opened[0] : null;
+    // A verified binding wins. Otherwise the opener must precede the change
+    // and be outside the newly visible branch, even after several focus moves.
+    var linked = opened.length && displayGestures.find(function(candidate){
+      var target = linkedDisplayPopup(candidate.control);
+      return opened.includes(target) && (candidate === gesture || !target.contains(candidate.control));
+    });
+    var popup = linked ? linkedDisplayPopup(linked.control) : opened.length === 1 ? opened[0] : null;
     if (!popup) { observeInlineOpening(gesture); return; }
-    displayGesture = null;
-    // Focus inside a fading popup can open another layer, but cannot open its own parent.
-    if (popup === gesture.parent && gesture.pendingOpener && Date.now() <= gesture.pendingOpener.deadline) {
-      gesture = gesture.pendingOpener;
-    }
+    gesture = linked || displayGestures.find(function(candidate){
+      return !candidate.before.has(popup) && !popup.contains(candidate.control);
+    });
+    if (!gesture) return;
+    displayGestures = [];
     var container = displayIdentity(popup, gesture.control);
     if (container && (!gesture.parent || gesture.parentPath.length)) {
       var step = Object.assign({ kind:displayPopupKind(popup), action:gesture.action, trigger:gesture.trigger, container:container },
@@ -1777,6 +1806,11 @@ function meaningfulDomFallbackTarget(el) {
   function observeDisplayGesture(event){
     if (event.isTrusted && !commentHomeView) commentHomeView = readDisplayView();
     if (!artifactSourceRevision || !event.isTrusted || event.altKey || event.metaKey || event.ctrlKey || displayReplayControl) return;
+    if (event.type === 'keydown' && event.key === 'Tab') {
+      rememberDisplayGesture();
+      displayGestures = [];
+      return;
+    }
     var target = event.target;
     if (target?.closest?.('[role="option"], ' + hui.selectors.choice)) return;
     var control = target?.closest?.(displayTriggerSelector);
@@ -1796,7 +1830,8 @@ function meaningfulDomFallbackTarget(el) {
     rememberDisplayGesture();
     var trigger = displayIdentity(control);
     if (!trigger) return;
-    var viewKey = JSON.stringify(readDisplayView());
+    var view = readDisplayView();
+    var viewKey = JSON.stringify(view);
     var parent = owningDisplayPopup(control.parentElement);
     if (parent && parent === linkedDisplayPopup(control)) parent = owningDisplayPopup(parent.parentElement);
     var menu = control.closest('nav, [role="navigation"], ' + hui.selectors.navigation);
@@ -1805,18 +1840,16 @@ function meaningfulDomFallbackTarget(el) {
       var record = action === 'click' && displayPopupKind(popup) === 'dialog' && !popup.contains(control);
       return [popup, record ? commentTargetText(popup) : undefined];
     }));
-    var group = action === 'click' && panelGroup(control);
-    var pendingOpener = null;
-    if (action === 'focus' && parent && displayGesture && !before.has(parent) && !displayGesture.before.has(parent)) {
-      if (displayGesture.parent === parent) pendingOpener = displayGesture.pendingOpener;
-      else if (!parent.contains(displayGesture.control)) pendingOpener = displayGesture;
-    }
-    displayGesture = { control:control, trigger:trigger, owner:displayTriggerOwner(control, trigger), action:action, viewKey:viewKey, viewPath:viewPath, parent:parent,
-      pendingOpener:pendingOpener,
-      panels:action === 'click' && (!group || !visiblePeer(group)) && !parent && inlineControl(control)
-        ? visibleBranches(control) : null,
-      previousPanel:group && visiblePeer(group),
-      parentPath:displayPopupPath(parent), before:before, deadline:Date.now() + 1400 };
+    // A new input starts a gesture. Focus may be its effect or a trigger
+    // in its own right, so keep both until the UI supplies evidence.
+    if (action !== 'focus') displayGestures = [];
+    var previousPanel = visiblePeer(panelGroup(control));
+    var trackInline = action === 'click' || action === 'focus' && !displayGestures.length;
+    displayGestures.push({ control:control, trigger:trigger, owner:displayTriggerOwner(control, trigger), action:action, view:view, viewPath:viewPath, parent:parent,
+      panels:trackInline && !previousPanel && inlineControl(control) ? visibleBranches(control) : null,
+      previousPanel:previousPanel,
+      parentPath:displayPopupPath(parent), before:before, deadline:Date.now() + 1400 });
+    if (displayGestures.length > 16) displayGestures.splice(1, 1);
     if (action === 'hover' || action === 'focus') window.requestAnimationFrame(rememberDisplayGesture);
   }
   function displayOptionValue(element){
@@ -1842,11 +1875,13 @@ function meaningfulDomFallbackTarget(el) {
   function capturedArtifactDisplay(el){
     rememberDisplayGesture();
     var popup = owningDisplayPopup(el);
-    var popups = displayPopupPath(popup);
-    if (popup && !popups.length) return false;
     var view = readDisplayView();
-    var steps = (displayViewPaths.get(JSON.stringify(view)) || displayEntryForActiveView(view)).concat(popups);
-    if (!popup) steps = steps.concat(inlinePanelSteps(el, view));
+    var panels = inlinePanelSteps(el, view);
+    // An untitled popup's caption includes its text. Verify the outer step
+    // against its opening state, before the nested disclosure changed it.
+    var popups = panels.length && displayOpenings.get(popup)?.path || displayPopupPath(popup);
+    if (popup && !popups.length) return false;
+    var steps = (displayViewPaths.get(JSON.stringify(view)) || displayEntryForActiveView(view)).concat(popups, panels);
     if (steps.length > 16 || steps.some(function(step){ return step.table === null; })) return false;
     return steps.length ? { steps:steps, view:view, optionValue:displayOptionValue(el) } : null;
   }
@@ -2349,7 +2384,7 @@ function meaningfulDomFallbackTarget(el) {
   }
   function activateDisplayControl(control, action, open){
     var component = hui.control(control);
-    displayGesture = null;
+    displayGestures = [];
     displayReplayControl = control;
     try {
       if (component?.setOpen) {
@@ -2510,7 +2545,7 @@ function meaningfulDomFallbackTarget(el) {
       var opening = inlineOpenings.get(container?.selector);
       if (!opening || !displayViewMatches(opening.view) || !container.text || opening.text !== container.text
         || !evidence.target.selector.startsWith(container.selector + ' > ')) continue;
-      steps.unshift({ kind:'view', view:display.view, action:'click', container:container, trigger:opening.trigger });
+      steps.unshift({ kind:'view', view:display.view, action:opening.action, container:container, trigger:opening.trigger });
     }
     return steps;
   }
@@ -2532,26 +2567,31 @@ function meaningfulDomFallbackTarget(el) {
     // Older captures can lack the entire path when the first action opened a panel.
     var witnessed = observedInlineSteps(position, evidence, display || evidence);
     if (!panels.length) panels = witnessed;
+    var scope = null;
+    if (panels.length && display?.steps.some(function(step){ return step.kind !== 'view'; })) {
+      scope = readArtifactDisplays(display)?.scope;
+      if (!scope) return false;
+    }
     for (var step of panels) {
-      if (step.action && step.action !== 'click' || !evidence.target.selector.startsWith(step.container.selector + ' > ')
+      if (step.action !== 'click' && step.action !== 'focus' || !evidence.target.selector.startsWith(step.container.selector + ' > ')
         && evidence.target.selector !== step.container.selector) return false;
-      var panel = visibleInlinePanel(step.container);
+      var panel = visibleInlinePanel(step.container, scope);
       if (panel) continue;
       var previous = queryCommentElement(step.container.selector);
       if (previous && !commentElementHidden(previous)) return false;
-      var control = inlineTrigger(step.trigger);
+      var control = inlineTrigger(step.trigger, scope);
       if (!sameSource && !witnessed.includes(step) || !control
         || blockingCommentModal(control, new Set()) || signal.aborted) return false;
-      activateDisplayControl(control, 'click', true);
+      activateDisplayControl(control, step.action, true);
       var deadline = Date.now() + commentRenderWait;
       do {
         await new Promise(resolve => window.requestAnimationFrame(resolve));
         if (signal.aborted) return false;
-        panel = visibleInlinePanel(step.container);
+        panel = visibleInlinePanel(step.container, scope);
       } while ((!panel || commentElementHidden(panel)) && Date.now() < deadline);
       if (!panel || commentElementHidden(panel)) return false;
       var current = control.isConnected ? control : queryCommentElement(step.trigger.selector);
-      if (current) rememberInlineOpening(panel, current, step.trigger);
+      if (current) rememberInlineOpening(panel, current, step.trigger, step.action);
       artifactProjectionDirty = true;
     }
     return true;
@@ -2592,7 +2632,7 @@ function meaningfulDomFallbackTarget(el) {
             scope = null; resolved = []; continue;
           }
           if (!await activateDisplayView(control, step.action, step.view, signal, display.view)) return false;
-          if (step.container && !visibleStepPanel(step)) return false;
+          if (step.container && (!visibleStepPanel(step) || !verifyPanelStep(step, control, sameSource))) return false;
           // A mounted page can already remember the destination tab.
           if (displayViewMatches(display.view)) {
             if (fromHome) replayedFragment = readDisplayView();
@@ -2897,14 +2937,16 @@ function meaningfulDomFallbackTarget(el) {
       if (context && (evidence.row.key || context.navigation)) return null;
       return tableTargetByCells(evidence, popup, context?.host);
     }
-    if (popup) return findDisplayedArtifactTarget(evidence);
     var inline = evidence.display?.steps.filter(inlinePanelStep).at(-1);
     if (inline) {
-      var panel = visibleInlinePanel(inline.container);
+      var open = popup && readArtifactDisplays(evidence.display);
+      if (popup && !open?.scope) return null;
+      var panel = visibleInlinePanel(inline.container, open?.scope);
       if (!panel) return null;
       if (inline.container.selector === evidence.target.selector) return panel;
       return uniqueScopeTarget(panel, evidence.target);
     }
+    if (popup) return findDisplayedArtifactTarget(evidence);
     if (evidence.scope) {
       var group = uniqueScopeTarget(document, evidence.scope);
       return group && uniqueScopeTarget(group, evidence.target);
