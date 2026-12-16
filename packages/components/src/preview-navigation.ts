@@ -167,7 +167,7 @@ export const previewNavigation = {
       return selection && selection.file.referenceId === params.get('reference');
     }) || defaultSelection;
   } else if (liveReview && Number.isInteger(page) && page > 0 && pages[page - 1]) defaultSelection = pages[page - 1];
-  return { pages: pages.filter(Boolean), initial: defaultSelection };
+  return { pages: pages.filter(Boolean), initial: defaultSelection, collapse: function() { setExpanded(false); } };
 }`,
 };
 

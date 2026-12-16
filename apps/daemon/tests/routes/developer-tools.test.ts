@@ -83,7 +83,7 @@ it('registers a user-started build on the originating Run and invalidates change
     expect((await post({ action: 'use-build', runId: 'reuse' })).ok).toBe(true);
     const reused = await fetch(`${url}?runId=reuse`).then(read);
     expect(reused.status.build?.status).toBe('ready');
-    expect((await fetch(url).then(read)).status.capabilities?.build).toBe(true);
+    expect((await fetch(url).then(read)).status.capabilities).toEqual({ preview: true, build: false, checkoutPending: false });
     const prompt = await requestBuild();
     expect(prompt.status.build?.status).toBe('building');
     expect(prompt.status.build?.id).not.toBe(status.build!.id);
@@ -204,7 +204,7 @@ it('treats a dist output as an ordinary file, not a compiled artifact', async ()
     const { status } = await fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>);
     expect(status.artifactPresent).toBe(false);
     expect(status.build).toBeNull();
-    expect(status.capabilities).toEqual({ preview: false, build: false, checkoutPending: false });
+    expect(status.capabilities).toEqual({ preview: true, build: false, checkoutPending: false });
   } finally {
     await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
     closeDatabase(); await rm(root, { recursive: true, force: true });

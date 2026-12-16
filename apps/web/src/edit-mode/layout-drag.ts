@@ -22,6 +22,24 @@ export function layoutDragScript(runtimeOnly: boolean) {
       && parent.matches('ul,ol') === el.matches('li')
       && !Array.from(parent.childNodes).some(function(n){return n.nodeType === 3 && n.textContent.trim();});
   }
+  function canDrag(el) {
+    return el && sourceId(el) && accepts(el.parentElement, el) && inFlow(el)
+      && !el.matches('${RESTRICTED_CHILDREN}') && !el.querySelector('script,style,base,link');
+  }
+  var dragOutline = null;
+  function edgeDragSource(ev) {
+    if (${runtimeOnly} || !dragOutline || activeTextEdit || !dragOutline.el.isConnected) return null;
+    var r = dragOutline.rect;
+    var x = ev.clientX - r.x, y = ev.clientY - r.y;
+    // Match the radius of the selection handles on both sides of the outline.
+    if (Math.abs(Math.min(x, y, r.width - x, r.height - y)) > 5) return null;
+    if (ev.target.closest?.(hostNodeSelector) || ev.target.closest?.('[data-od-editing=true],[contenteditable=true]')) return null;
+    return canDrag(dragOutline.el) ? dragOutline.el : null;
+  }
+  function clearGrabCursor() {
+    document.documentElement.removeAttribute('data-od-layout-grab');
+  }
+  document.addEventListener('pointerleave', clearGrabCursor);
   function layoutAxis(parent) {
     var style = getComputedStyle(parent);
     var flex = style.display.includes('flex');
@@ -84,6 +102,7 @@ export function layoutDragScript(runtimeOnly: boolean) {
     return { parent: parent, before: before, line: line };
   }
   function cancelDrag() {
+    clearGrabCursor();
     var drag = dragPending;
     dragPending = null;
     if (!drag || !drag.started) return;
@@ -98,6 +117,7 @@ export function layoutDragScript(runtimeOnly: boolean) {
     if (!drag.started) {
       if (Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) <= 4) return;
       drag.started = true;
+      clearGrabCursor();
       document.documentElement.setAttribute('data-od-layout-drag','');
       if (ev.pointerId != null) {
         try { drag.el.setPointerCapture(ev.pointerId); } catch (e) {}
@@ -125,11 +145,13 @@ export function layoutDragScript(runtimeOnly: boolean) {
     window.parent.postMessage({ type:'od-edit-dismiss' }, '*');
     if (${runtimeOnly} || activeTextEdit || ev.button !== 0 || ev.isPrimary === false
       || ev.target.closest?.('[data-od-editing=true],[contenteditable=true]')) return;
-    var el = closestTarget(ev);
-    var selected = findById(selectedTargetId);
-    if (el && selected && selected.parentElement !== document.body && selected.contains(el)) el = selected;
-    if (!el || !sourceId(el) || !accepts(el.parentElement, el) || !inFlow(el)
-      || el.matches('${RESTRICTED_CHILDREN}') || el.querySelector('script,style,base,link')) return;
+    var el = edgeDragSource(ev);
+    if (!el) {
+      el = closestTarget(ev);
+      var selected = findById(selectedTargetId);
+      if (el && selected && selected.parentElement !== document.body && selected.contains(el)) el = selected;
+      if (!canDrag(el)) return;
+    }
     dragPending = { el: el, id: sourceId(el), startX: ev.clientX, startY: ev.clientY, pointer: ev.pointerId, started: false };
   }, true);
   document.addEventListener('dragstart', function(ev){

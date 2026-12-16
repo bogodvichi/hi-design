@@ -268,7 +268,7 @@ describe('GET /api/projects/:id/raw/* range request route', () => {
       Buffer.from('<!doctype html><html><head><script type="module" src="/src/main.tsx"></script></head><body><div id="root"></div></body></html>'),
     );
     await writeFile(
-      path.join(dir, 'dist', 'index.html'),
+      path.join(dir, 'dist', 'vite-entry.html'),
       Buffer.from(
         '<!doctype html><html><head>' +
           '<script type="module" crossorigin src="/assets/app.js"></script>' +
@@ -546,10 +546,14 @@ describe('GET /api/projects/:id/raw/* range request route', () => {
   });
 
   it('serves built dist HTML for Vite dev entries so previews do not load /src from daemon root', async () => {
-    const res = await fetch(rawUrl('vite-entry.html'));
+    const url = rawUrl('vite-entry.html');
+    expect(await (await fetch(url)).text()).toContain('/src/main.tsx');
+    const res = await fetch(url + '?odPreviewBridge=focus&odPreviewBridge=selection');
     expect(res.status).toBe(200);
     const html = await res.text();
 
+    expect(html).toContain('data-od-preview-focus-guard');
+    expect(html).toContain('od:comment-focus');
     expect(html).not.toContain('/src/main.tsx');
     expect(html).not.toContain('src="/assets/app.js"');
     expect(html).not.toContain('href="/assets/app.css"');

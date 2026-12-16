@@ -32,10 +32,20 @@ export interface DeveloperToolsMenuProps {
   aiDisabled?: boolean;
   streaming: boolean;
   onPrompt: (prompt: string, action: DevelopmentAction) => Promise<unknown> | unknown;
+  /**
+   * Locks the chat composer before a prompt is prepared. The returned release
+   * runs once the prompt has really been handed to the agent, or once the
+   * preparation ended without one.
+   */
+  onPrepare?: (action: DevelopmentAction) => () => void;
   onOpenPreview: (url: string) => void;
   onOpenBuild: (file: string) => Promise<void> | void;
   onError: (message: string) => void;
 }
+
+// Abort preparation if the daemon never answers so a late prompt cannot
+// reach the agent after the composer unlocks.
+const PREPARATION_REQUEST_TIMEOUT_MS = 3 * 60_000;
 
 function GroupStatus({ heading, label, state }: { heading: string; label: string; state: string }) {
   return <div className={styles.groupStatus}>
@@ -46,16 +56,18 @@ function GroupStatus({ heading, label, state }: { heading: string; label: string
   </div>;
 }
 
-function ResultButton({ label, detail, note, icon, onOpen }: {
+function ResultButton({ label, detail, note, icon, locked, onOpen }: {
   label: string;
   detail: string;
   note?: string;
   icon: string;
+  locked?: string;
   onOpen: () => void;
 }) {
   const detailId = useId();
   return <Button variant="subtle" className={styles.result} role="menuitem" aria-label={label}
-    aria-describedby={note ? `${detailId} ${detailId}-note` : detailId} title={detail} onClick={onOpen}>
+    aria-describedby={note ? `${detailId} ${detailId}-note` : detailId} disabled={Boolean(locked)}
+    title={locked ?? detail} onClick={onOpen}>
     <RemixIcon name={icon} size={16} />
     <span className={styles.resultText}>
       <span className={styles.resultTitle}>{label}</span>
@@ -95,11 +107,13 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     preview: null, build: false,
   });
   const [preparingPreview, setPreparingPreview] = useState(false);
+  const [preparingKind, setPreparingKind] = useState<DevelopmentAction | null>(null);
   const unavailable = snapshot.unavailable;
   const anchor = useRef<HTMLButtonElement>(null);
   const callbacks = useRef(props); callbacks.current = props;
   type Pending = { since: number; generation: number; buildId?: string };
   const pending = useRef(new Map<'preview' | 'build', Pending>());
+  const releasePreparation = useRef<(() => void) | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
   const acceptStatus = useRef<(next: DeveloperToolsStatus) => void>(() => {});
   acceptStatus.current = next => {
@@ -135,8 +149,14 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   };
   useEffect(() => {
     const controller = new AbortController(); lifecycle.current = controller;
+    setBusy({ preview: null, build: false });
     setPreparingPreview(false);
-    return () => { controller.abort(); pending.current.clear(); };
+    return () => {
+      controller.abort(); pending.current.clear();
+      // A conversation switch must never leave the chat locked by a
+      // preparation that can no longer reach the agent.
+      releasePreparation.current?.();
+    };
   }, [props.taskId, props.conversationId, props.workspaceContext]);
   useEffect(() => {
     if (status) acceptStatus.current(status);
@@ -147,15 +167,41 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
 
   async function run(action: DeveloperToolsAction) {
     const controller = lifecycle.current;
-    const kind = action.action === 'prompt-build' || action.action === 'stop-build' ? 'build' : 'preview';
-    if (!controller || busy[kind] || props.disabled) return;
+    const kind: DevelopmentAction = action.action === 'prompt-build' || action.action === 'stop-build' ? 'build' : 'preview';
+    const prepares = action.action === 'prompt-preview' || action.action === 'prompt-build';
+    if (!controller || controller.signal.aborted || busy[kind] || props.disabled) return;
+    // One preparation at a time: chat stays locked until the prompt has been
+    // handed to the agent, so a second preparation must not overtake it.
+    if (releasePreparation.current) return;
     setBusy(value => kind === 'build' ? { ...value, build: true } : { ...value, preview: action.action });
     if ((action.action === 'stop' || action.action === 'restart') && status?.preview.instanceId) {
       action = { ...action, instanceId: status.preview.instanceId };
     }
+    // The preparation request owns its own controller: a lifecycle abort and
+    // the safety timeout must both stop it.
+    const request = new AbortController();
+    const abortRequest = () => request.abort();
+    controller.signal.addEventListener('abort', abortRequest);
+    let unlock: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     try {
-      const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, action, controller.signal);
+      if (prepares) {
+        const release = props.onPrepare?.(kind);
+        unlock = () => {
+          if (releasePreparation.current !== unlock) return;
+          releasePreparation.current = null;
+          release?.();
+          setPreparingKind(null);
+        };
+        releasePreparation.current = unlock;
+        setPreparingKind(kind);
+        timer = setTimeout(() => { timedOut = true; request.abort(); }, PREPARATION_REQUEST_TIMEOUT_MS);
+      }
+      const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, action, request.signal);
+      clearTimeout(timer);
       if (controller.signal.aborted) return;
+      request.signal.throwIfAborted();
       adoptDeveloperToolsStatus(statusInput, result.status);
       acceptStatus.current(result.status);
       if (result.prompt) {
@@ -165,7 +211,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
         }
         pending.current.set(kind, { since: Date.now(), generation: result.status.preview.generation, buildId: result.status.build?.id });
         if (kind === 'preview') setPreparingPreview(true);
-        const outcome = await props.onPrompt(result.prompt, action.action === 'prompt-build' ? 'build' : 'preview');
+        const outcome = await props.onPrompt(result.prompt, kind);
         if (!controller.signal.aborted && outcome === 'restore-draft') {
           pending.current.delete(kind);
           if (kind === 'preview') setPreparingPreview(false);
@@ -178,13 +224,19 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       if (!controller.signal.aborted) {
         pending.current.delete(kind);
         if (kind === 'preview') setPreparingPreview(false);
-        markDeveloperToolsStatusUnavailable(statusInput);
-        props.onError(localizeDeveloperToolsError(error instanceof Error ? error.message : String(error), t, 'developerTools.requestFailed'));
+        if (timedOut) props.onError(t('developerTools.preparationTimeout'));
+        else {
+          markDeveloperToolsStatusUnavailable(statusInput);
+          props.onError(localizeDeveloperToolsError(error instanceof Error ? error.message : String(error), t, 'developerTools.requestFailed'));
+        }
       }
     } finally {
+      controller.signal.removeEventListener('abort', abortRequest);
+      clearTimeout(timer);
       if (!controller.signal.aborted) {
         setBusy(value => kind === 'build' ? { ...value, build: false } : { ...value, preview: null });
       }
+      unlock?.();
     }
   }
 
@@ -208,8 +260,11 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
 
   const build = status?.build;
   const assumed = Boolean(props.assumedCapabilities);
+  const locked = preparingKind ? t(`developerTools.preparing.${preparingKind}`) : undefined;
   const canStart = assumed || (capabilities?.preview ?? Boolean(status));
   const canBuild = assumed || (capabilities?.build ?? Boolean(status));
+  const detecting = capabilities?.checkoutPending === true;
+  const triggerLabel = detecting ? t('developerTools.detecting') : t('developerTools.label');
   const building = build?.status === 'building';
   const artifactFile = status && vueArtifactPresentFromBuild(status)
     ? (build?.status === 'ready' ? build.outputFile : status.artifactFile ?? build?.outputFile)
@@ -230,7 +285,9 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
 
   const canStartNow = !active && !preparingPreview && previewState !== 'stopping'
     && (canStart || preview?.canRestart);
-  const previewWritesDisabled = writesDisabled || Boolean(busy.preview);
+  const actionDisabledReason = writeReason ?? locked;
+  const previewWritesDisabled = writesDisabled || Boolean(busy.preview || locked);
+  const buildWritesDisabled = writesDisabled || busy.build || Boolean(locked);
   const previewEntries = showPreview ? [{
     id: 'preview-group', label: previewHeading,
     content: <section className={styles.section} aria-label={previewHeading}>
@@ -239,10 +296,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       {observation && observation.state !== 'observed' ? <PanelDetail
         message={t(`developerTools.pageObservation.${observation.state}`)}
         error={observation.state === 'render-error'} /> : null}
-      {previewUrl ? <ResultButton label={t('developerTools.open')} detail={previewUrl} icon="computer-line"
+      {previewUrl ? <ResultButton label={t('developerTools.open')} detail={previewUrl} icon="computer-line" locked={locked}
         onOpen={() => props.onOpenPreview(previewUrl)} /> : null}
       {active || canStartNow || preview?.canRestart ? <div className={styles.actions}>
-        {active ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={writeReason}
+        {active ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
           onClick={() => {
             pending.current.delete('preview');
             setPreparingPreview(false);
@@ -251,12 +308,12 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           <RemixIcon name={preview?.ownership === 'external' ? 'stop-line' : 'stop-circle-line'} size={16} />
           {t(preview?.ownership === 'external' ? 'developerTools.disconnect' : 'developerTools.stop')}
         </Button> : null}
-        {canStartNow ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={writeReason}
+        {canStartNow ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
           onClick={() => void run({ action: 'prompt-preview' })}>
           <RemixIcon name="play-line" size={16} />
           {t(previewState === 'failed' ? 'developerTools.preview.retry' : 'developerTools.start')}
         </Button> : null}
-        {preview?.canRestart ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={writeReason}
+        {preview?.canRestart ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
           onClick={() => void run({ action: 'restart' })}>
           <RemixIcon name="restart-line" size={16} />{t('developerTools.restart')}
         </Button> : null}
@@ -270,16 +327,16 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       {buildError ? <PanelDetail message={buildError} error={buildState === 'failed' || buildState === 'missing'} /> : null}
       {building && build.outputFile !== artifactFile ? <PanelDetail
         message={t('developerTools.build.outputPath', { path: build.outputFile })} /> : null}
-      {artifactFile ? <ResultButton label={t('developerTools.openBuild')} detail={artifactFile} icon="file-code-line"
+      {artifactFile ? <ResultButton label={t('developerTools.openBuild')} detail={artifactFile} icon="file-code-line" locked={locked}
         note={buildState !== 'ready' ? t('developerTools.build.previous') : undefined}
         onOpen={() => void Promise.resolve(props.onOpenBuild(artifactFile))
           .catch(error => props.onError(localizeDeveloperToolsError(String(error), t, 'developerTools.openBuildFailed')))} /> : null}
       {building || canBuild ? <div className={styles.actions}>
-        {building ? <Button role="menuitem" className={styles.action} disabled={writesDisabled || busy.build}
-          title={writeReason} onClick={() => void run({ action: 'stop-build' })}>
+        {building ? <Button role="menuitem" className={styles.action} disabled={buildWritesDisabled}
+          title={actionDisabledReason} onClick={() => void run({ action: 'stop-build' })}>
           <RemixIcon name="stop-circle-line" size={16} />{t('developerTools.build.stop')}
-        </Button> : <Button role="menuitem" className={styles.action} disabled={writesDisabled || busy.build || props.aiDisabled}
-          title={writeReason ?? (props.aiDisabled ? t('developerTools.chatUnavailable') : undefined)}
+        </Button> : <Button role="menuitem" className={styles.action} disabled={buildWritesDisabled || props.aiDisabled}
+          title={actionDisabledReason ?? (props.aiDisabled ? t('developerTools.chatUnavailable') : undefined)}
           onClick={() => void run({ action: 'prompt-build' })}>
           <RemixIcon name="hammer-line" size={16} />{buildActionLabel}
         </Button>}
@@ -291,7 +348,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     content: <div className={styles.section}>
       <PanelDetail message={t('developerTools.unavailable')} error />
       <div className={styles.actions}>
-        <Button role="menuitem" className={styles.action} onClick={event => {
+        <Button role="menuitem" className={styles.action} disabled={Boolean(locked)} title={locked} onClick={event => {
           event.preventDefault();
           refreshDeveloperToolsStatus(statusInput);
         }}>
@@ -302,11 +359,12 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   }] : [];
 
   return <span className={styles.root}>
+    {/* A pending preparation locks the entries, never the popup itself. */}
     <Button ref={anchor} variant="ghost" data-composer-directory-trigger aria-haspopup="menu" aria-expanded={open}
-      disabled={!hasActions} aria-label={t('developerTools.label')}
+      disabled={!hasActions} aria-label={triggerLabel}
       title={writeReason ?? localizeDeveloperToolsError(preview?.error, t) ?? t('developerTools.label')}
       onClick={() => setOpen(value => !value)}>
-      <Icon name="terminal" size={14} /><span>{t('developerTools.label')}</span>
+      <Icon name="terminal" size={14} /><span>{triggerLabel}</span>
       {canBuild || build ? <span className={styles.buildDot} data-status={buildState} aria-hidden /> : null}
       <Icon name="chevron-down" size={12} />
     </Button>

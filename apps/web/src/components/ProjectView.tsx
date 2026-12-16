@@ -9104,6 +9104,21 @@ const coalescedCoverRefresh = useCoalescedCallback(
     [handleComposerSend],
   );
 
+  // Preparing a developer-tools prompt (start preview / compile artifact) runs
+  // before the agent is contacted. The chat stays locked from the click until
+  // the prompt has really been sent, so an interleaved message cannot break the
+  // ownership the daemon derives from the latest user turn.
+  const [developmentPreparation, setDevelopmentPreparation] = useState<DevelopmentAction | null>(null);
+  const developmentPreparationToken = useRef(0);
+  const beginDevelopmentPreparation = useCallback((action: DevelopmentAction) => {
+    const token = ++developmentPreparationToken.current;
+    setDevelopmentPreparation(action);
+    return () => {
+      if (developmentPreparationToken.current !== token) return;
+      setDevelopmentPreparation(null);
+    };
+  }, []);
+
   // Cancel every in-flight run for the current conversation (the user's own
   // streaming turn plus any reattached runs), mark their assistant messages
   // canceled, and drop the streaming state. Defined here — ahead of the
@@ -11404,9 +11419,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
               loading={currentConversationLoading}
               // A read-only viewer of a team-shared project cannot drive artifact
               // changes through chat (comments go through the separate overlay).
-              sendDisabled={currentConversationSendDisabled || projectMutationReadOnly}
+              sendDisabled={currentConversationSendDisabled || projectMutationReadOnly || developmentPreparation !== null}
               viewerOnly={projectViewerOnlyPresentation}
               inputDisabled={projectCollab.materializationPending}
+              composerStatus={developmentPreparation ? t(`developerTools.preparing.${developmentPreparation}`) : undefined}
               composerPlaceholder={
                 readonlyNoticeText
                   ?? (projectCollab.materializationPending ? t('designFiles.syncing') : undefined)
@@ -11616,6 +11632,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                     aiDisabled={currentConversationSendDisabled}
                     streaming={currentConversationControlStreaming}
                     onPrompt={handleDevelopmentPrompt}
+                    onPrepare={beginDevelopmentPreparation}
                     onOpenPreview={requestOpenDevelopmentPreview}
                     onOpenBuild={requestOpenCompiledFile}
                     onError={message => setProjectActionsToast({

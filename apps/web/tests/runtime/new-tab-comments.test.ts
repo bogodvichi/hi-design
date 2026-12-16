@@ -866,6 +866,8 @@ describe('new-tab comments wrapper', () => {
       expect(button.title).toBe('Close comments');
       expect(button.getAttribute('aria-pressed')).toBe('true');
       const search = document.querySelector<HTMLInputElement>('#comment-search')!;
+      const timestamp = panel.querySelector('.comment-card-time')!;
+      expect(timestamp.textContent).toBe(timestamp.querySelector('time')!.textContent);
       for (const [query, count] of [['#7', 1], ['Mei', 1], [OTHER_FILE_PATH, 0], ['#8', 0], ['', 1]] as const) {
         search.value = query;
         search.dispatchEvent(new window.Event('input'));

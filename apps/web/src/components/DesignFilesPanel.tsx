@@ -161,6 +161,13 @@ const SECTION_ORDER: FileCategory[] = [
 ];
 
 const STYLESHEET_EXTENSIONS = new Set(['css', 'scss', 'sass', 'less']);
+const COMPILED_OUTPUT_DIRECTORY_NAMES = new Set([
+  'dist',
+  'build',
+  'out',
+  'output',
+  'preview-dist',
+]);
 const HTML_THUMBNAIL_INLINE_MAX_BYTES = 512 * 1024;
 const PAGE_CARD_NAME_LIMIT = 32;
 const pageCardNameSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -255,6 +262,15 @@ function fileCategory(file: ProjectFile): FileCategory {
   const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : '';
   if (STYLESHEET_EXTENSIONS.has(ext)) return 'stylesheet';
   return file.kind;
+}
+
+function isCompiledArtifactResource(file: ProjectFile): boolean {
+  if (file.kind === 'html') return false;
+  return file.name
+    .replace(/\\/g, '/')
+    .split('/')
+    .slice(0, -1)
+    .some((directory) => COMPILED_OUTPUT_DIRECTORY_NAMES.has(directory.toLowerCase()));
 }
 
 type FileSystemEntryWithReader = FileSystemEntry & {
@@ -589,6 +605,7 @@ export function DesignFilesPanel({
   const sections = useMemo(() => {
     const grouped = new Map<FileCategory, ProjectFile[]>();
     for (const f of filesAtCurrentDir) {
+      if (isCompiledArtifactResource(f)) continue;
       const category = fileCategory(f);
       const bucket = grouped.get(category) ?? [];
       bucket.push(f);

@@ -412,6 +412,30 @@ describe('buildSrcdoc', () => {
     dom.window.close();
   });
 
+  it('only grants the unique requested comment focus once, with scroll prevention', () => {
+    const { window } = new JSDOM(buildSrcdoc('<button id="field"></button><button id="other"></button>', {
+      previewFocusGuard: true,
+    }), { runScripts: 'outside-only' });
+    try {
+      const listener = vi.spyOn(window, 'addEventListener');
+      window.eval(window.document.querySelector('script[data-od-preview-focus-guard]')!.textContent!);
+      const receive = listener.mock.calls.find(([type]) => type === 'message')![1] as EventListener;
+      const data = { type: 'od:comment-focus', requestId: 'one',
+        position: { artifactAnchor: { display: { steps: [{ action: 'focus', trigger: { selector: '#field' } }] } } } };
+      const field = window.document.querySelector('button')!;
+      const options = { preventScroll: true };
+      receive({ isTrusted: true, source: window.parent, data } as unknown as Event);
+      window.document.getElementById('other')!.focus(options);
+      field.focus();
+      expect(window.document.activeElement).toBe(window.document.body);
+      field.focus(options);
+      expect(window.document.activeElement).toBe(field);
+      field.blur();
+      field.focus(options);
+      expect(window.document.activeElement).toBe(window.document.body);
+    } finally { window.close(); }
+  });
+
   it('can guard preview iframes against load-time focus stealing', () => {
     // This test would fail if injectPreviewFocusGuard were removed from
     // buildSrcdoc — the guard script would be absent, and the assertions

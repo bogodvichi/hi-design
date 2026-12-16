@@ -7,8 +7,9 @@
 // As a result, clicking Reload leaves stale content in the iframe srcdoc
 // attribute until something else forces a re-render.
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { reloadPreview } from '../helpers/preview-toolbar';
 import { FileViewer } from '../../src/components/FileViewer';
 import type { ProjectFile } from '../../src/types';
 
@@ -105,9 +106,7 @@ describe('FileViewer srcDoc-path Reload regression (#4650)', () => {
     }));
 
     // Click the Reload button.
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    });
+    reloadPreview();
 
     // ---- BUG ASSERTION ----
     // After the synchronous part of Reload completes (state updates + React
@@ -170,9 +169,7 @@ describe('FileViewer srcDoc-path Reload regression (#4650)', () => {
     const srcDocBeforeReload = frameBeforeReload.getAttribute('srcDoc') ?? '';
 
     // Click Reload; fetch returns byte-equal content.
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    });
+    reloadPreview();
 
     // Wait for the re-fetch to resolve (fetch mock still returns same html).
     await act(async () => {

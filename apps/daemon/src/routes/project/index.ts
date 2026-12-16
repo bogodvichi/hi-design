@@ -321,6 +321,17 @@ export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | '
   isProjectUnmaterializedPlaceholder?: (projectId: string) => boolean;
   /** Stop previews and runtime mirroring before a task's Git runner is deleted. */
   releaseGitRuntimeRoot?: (runtimeRoot: string) => Promise<void>;
+  /**
+   * Force-stop every process this daemon runs for a task before it is deleted:
+   * managed previews, daemon-owned compile/logged commands, in-flight
+   * application builds, and the task's terminals. It rejects only when a
+   * process survives SIGTERM-then-SIGKILL, and a rejection must block the
+   * delete — otherwise the survivor keeps writing into a removed directory.
+   */
+  stopTaskProcesses?: (input: {
+    projectId: string;
+    metadata: ProjectMetadata | null | undefined;
+  }) => Promise<void>;
   /** Membership directory used by Workspace account and cloud boundaries. */
   fetchWorkspaceDirectory?: () => Promise<WorkspaceDirectoryFetchResult>;
   /** Current settings-backed AMR environment for synthesized project contexts. */
@@ -2304,6 +2315,30 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
       releaseRuntimeRoot: ctx.releaseGitRuntimeRoot,
     }).catch(() => {});
   };
+  // Nothing may outlive a deleted task directory: a surviving preview, build,
+  // or terminal keeps writing into a path that is about to disappear. The
+  // stopper force-kills what it owns and rejects when something survives, and
+  // this helper turns that rejection into a refusal that leaves the task
+  // intact instead of deleting it out from under a live process.
+  const stopTaskProcessesOrRespond = async (
+    res: Response,
+    projectId: string,
+    metadata: ProjectMetadata | null | undefined,
+  ): Promise<boolean> => {
+    if (!ctx.stopTaskProcesses) return true;
+    try {
+      await ctx.stopTaskProcesses({ projectId, metadata });
+      return true;
+    } catch (error) {
+      sendApiError(
+        res,
+        409,
+        'TASK_PROCESSES_STILL_RUNNING',
+        error instanceof Error ? error.message : String(error),
+      );
+      return false;
+    }
+  };
  const coverHelpers = createProjectCoverHelpers({
    revokePreviewScope: ctx.projectFiles.revokePreviewScope,
    checkTaskDependencyAccess: ctx.projectFiles.checkTaskDependencyAccess,
@@ -2466,7 +2501,15 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
     }
     const verified = await verifyAuthority(req);
     if (!verified.ok) {
-      sendApiError(res, verified.status, verified.code, verified.message);
+      // A retryable authority outage must stay retryable on the wire: clients
+      // need both the flag and the daemon's outage-circuit window to decide
+      // whether waiting out the failure can still succeed.
+      sendApiError(res, verified.status, verified.code, verified.message, {
+        ...(verified.retryable ? { retryable: true } : {}),
+        ...(typeof verified.retryAfterMs === 'number'
+          ? { retryAfterMs: verified.retryAfterMs }
+          : {}),
+      });
       return null;
     }
     if (verified.context.workspaceId !== expectedWorkspaceId) {
@@ -5096,6 +5139,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         return sendApiError(res, 403, 'PROJECT_BATCH_CONTAINS_FORBIDDEN_ITEMS', 'batch contains forbidden projects');
       }
       const finalProjectIds = projectIds.filter((id: string) => countWorkspaceProjectRefs(db, id) <= 1);
+      // Same ordering rule as the single delete: every process this daemon
+      // runs for a task must be gone before its row and directory are removed,
+      // and a survivor refuses the whole batch rather than deleting part of it.
+      for (const id of finalProjectIds) {
+        if (!await stopTaskProcessesOrRespond(res, id, getProject(db, id)?.metadata)) return;
+      }
       const deleteMany = db.transaction((ids: string[], finalIds: string[]) => {
         for (const id of ids) deleteWorkspaceProject(db, ctx.workspaceId, id);
         for (const id of finalIds) {
@@ -7259,6 +7308,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             await hdwCloudClient.removeTeamProject(teamCtx.workspaceId, req.params.id, true);
             if (binding?.workspaceId === teamCtx.workspaceId && project) {
               await cancelRunsOwnedBy(design.runs, { projectId: req.params.id });
+              if (!await stopTaskProcessesOrRespond(res, req.params.id, project.metadata)) return;
               dbDeleteProject(db, req.params.id);
               await removeProjectGitWorktree({
                 metadata: project.metadata,
@@ -7360,6 +7410,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // are removed, otherwise the CLI subprocess is orphaned — it keeps
       // billing and writes into a directory that no longer exists (#5468).
       await cancelRunsOwnedBy(design.runs, { projectId: req.params.id });
+      if (!await stopTaskProcessesOrRespond(res, req.params.id, project.metadata)) return;
       dbDeleteProject(db, req.params.id);
       await removeProjectGitWorktree({
         metadata: project.metadata,

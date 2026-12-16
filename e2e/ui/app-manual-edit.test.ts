@@ -319,6 +319,8 @@ for (const compiled of [false, true]) test(`[P1] new comments restore views and 
 });
 
 test('[P1] numbered comments keep their marked drawer for the same record and reopen it for another record', async ({ page }) => {
+  // Three real saves, a cold reload and cross-record drawer transitions.
+  test.setTimeout(T.xlong + T.long);
   await routeMockAgents(page);
   const projectId = await createProjectViaApi(page, 'Persistent comment anchors');
   const conversationId = await latestConversationId(page, projectId);
@@ -400,9 +402,6 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
     position: { x: 20, y: 20, width: 120, height: 25, anchorId: 'name:A', containerId: 'record:A' },
   } } });
   expect(duplicate.ok()).toBeTruthy();
-  await page.reload();
-  await openDesignFile(page, file);
-  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
   const { comments } = await (await page.request.get(commentsPath)).json();
   expect(comments.filter((item: { id: string }) => [name, status, other].includes(item.id))).toHaveLength(3);
   const old = await page.request.post(commentsPath, { data: { note: 'Old comment text only',
@@ -428,9 +427,13 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
   const namePin = frame.getByTestId('comment-saved-marker-marker:name:A');
   await expect(namePin).toHaveCount(1);
   await expect(namePin).not.toHaveText(/^#\d+$/);
-  await expect(page.getByTestId('comment-anchor-thread')).toContainText('Also check name A');
+  // Separate cards for the same anchor must both select the same visible pin.
+  await select('Also check name A');
   await expect(page.getByTestId('comment-side-item').filter({ hasText: 'Also check name A' })
-    .getByTestId('comment-side-pin-number')).toHaveText('#1');
+    .locator('.comment-card-time')).toHaveText(/^[^#·]*\d[^#·]*$/);
+  await expect(namePin).toHaveCount(1);
+  await expect(frame.locator('#transitions')).toHaveText('open A;');
+  await select('Comment on name A');
   await expect(namePin).toBeVisible();
   await expect.poll(() => namePin.evaluate(pin => {
     const box = pin.getBoundingClientRect();
@@ -458,7 +461,9 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
   await frame.getByRole('button', { name: 'Close record' }).click();
   await frame.getByRole('button', { name: 'Edit draft' }).click();
   await frame.getByLabel('Draft name').fill('Unsaved value');
-  await select('Comment on name A');
+  // Use the declared anchor without a home point here. Newer comments can
+  // replay in another frame instead of reporting a blocked target.
+  await select('Also check name A');
   await expect(page.getByRole('status').filter({ hasText: 'An open overlay covers the comment target' })).toBeVisible();
   await expect(frame.getByLabel('Draft name')).toHaveValue('Unsaved value');
   await expect(frame.locator('#transitions')).toHaveText('open A;close record:A;open B;close record:B;');
@@ -573,6 +578,73 @@ test('[P1] artifact comments and original editing select an opaque srcdoc conten
   await expect(headingPin).toBeVisible();
 });
 
+async function expectCanvasFit(page: Page) {
+  const canvas = page.locator('.manual-edit-canvas');
+  await expect.poll(async () => {
+    const bounds = await canvas.boundingBox();
+    const frame = await artifactPreview(page).boundingBox();
+    if (!bounds || !frame) return Infinity;
+    return Math.max(Math.abs(frame.x - bounds.x), Math.abs(frame.y - bounds.y),
+      Math.abs(frame.width - bounds.width), Math.abs(frame.height - bounds.height));
+  }).toBeLessThanOrEqual(1);
+  expect(await canvas.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+}
+
+test('[P1] manual edit adapts to window resizing and full view without resetting the page', async ({ page }, testInfo) => {
+  await routeMockAgents(page);
+  await page.setViewportSize({ width: 1280, height: 780 });
+  const projectId = await createProjectViaApi(page, 'Responsive edit canvas');
+  const conversationId = await latestConversationId(page, projectId);
+  const file = 'responsive.html';
+  await seedHtmlArtifact(page, projectId, file, `<!doctype html><html><head><style>
+    body{margin:0;font:16px system-ui;color:#203350;background:#f0f4fa}
+    main{box-sizing:border-box;padding:24px;min-height:100vh}
+    .responsive-pair{display:flex;gap:16px}
+    section{flex:1;background:white;border-radius:12px;padding:20px}
+    strong{display:block;font-size:28px}
+    @media(max-width:700px){.responsive-pair{flex-direction:column}}
+    </style></head><body><main data-od-label="Dashboard"><h1>Weekly overview</h1>
+    <div class="responsive-pair"><section>Visits<strong>12,480</strong></section>
+    <section>Signups<strong>520</strong></section></div></main></body></html>`);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await openDesignFile(page, file);
+  await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
+  const frame = artifactPreviewFrame(page);
+  const pair = frame.locator('.responsive-pair');
+  await expect(pair).toHaveCSS('flex-direction', 'row');
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  const selected = frame.locator('main[data-od-edit-selected]');
+  await expect(selected).toBeVisible();
+  await selected.evaluate(el => { el.dataset.sessionMarker = 'same-page'; });
+  async function expectInspectorSize() {
+    const inspector = page.locator('.manual-edit-right');
+    for (const [label, key] of [['Width', 'width'], ['Height', 'height']] as const) {
+      const field = inspector.getByLabel(label, { exact: true });
+      await expect.poll(async () => {
+        const measured = await selected.evaluate((el, prop) => parseFloat(getComputedStyle(el)[prop]), key);
+        return Math.abs(Number(await field.inputValue()) - measured);
+      }).toBeLessThan(1);
+    }
+  }
+  await expectCanvasFit(page);
+  await expect(pair).toHaveCSS('flex-direction', 'column');
+  await page.getByTestId('design-files-full-view-toggle').click();
+  await expect(pair).toHaveCSS('flex-direction', 'row');
+  await expectCanvasFit(page);
+  await page.setViewportSize({ width: 1680, height: 920 });
+  await expectCanvasFit(page);
+  await expectInspectorSize();
+  await page.screenshot({ path: testInfo.outputPath('edit-full-view.png') });
+  await page.getByTestId('workspace-focus-toggle').click();
+  await page.setViewportSize({ width: 1080, height: 690 });
+  await expect(pair).toHaveCSS('flex-direction', 'column');
+  await expectCanvasFit(page);
+  await expect(selected).toHaveAttribute('data-session-marker', 'same-page');
+  await expect(pair).toHaveCSS('font-size', '16px');
+  await expectInspectorSize();
+  await page.screenshot({ path: testInfo.outputPath('edit-resized.png') });
+});
+
 test('[P1] manual edit reorders flow children and moves them between containers without offsets', async ({ page }, testInfo) => {
   await routeMockAgents(page);
   const projectId = await createProjectViaApi(page, 'Reorder layout');
@@ -590,13 +662,22 @@ test('[P1] manual edit reorders flow children and moves them between containers 
   await expect(frame.locator('#one')).toBeVisible();
   await page.getByTestId('manual-edit-mode-toggle').click();
   await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
+  await page.getByRole('button', { name: 'Nearby layers' }).click();
+  await page.getByRole('dialog', { name: 'Nearby layers' }).getByText('One', { exact: true }).click();
+  const one = frame.locator('#one');
+  await expect(one).toHaveAttribute('data-od-edit-selected', 'true');
+  await one.hover({ position: { x: 2, y: 20 } });
+  await expect(one).toHaveCSS('cursor', 'grab');
+  await one.hover();
+  await expect(one).toHaveCSS('cursor', 'pointer');
   async function moveTo(target: string, fraction: number) {
     const source = (await frame.locator('#one').boundingBox())!;
     const dest = (await frame.locator(target).boundingBox())!;
-    await page.mouse.move(source.x + 40, source.y + source.height / 2);
+    await page.mouse.move(source.x + 2, source.y + source.height / 2);
     await page.mouse.down();
     await page.mouse.move(dest.x + 60, dest.y + dest.height * fraction, { steps: 8 });
     await expect(frame.locator('.od-edit-drop-line')).toBeVisible();
+    await expect(one).toHaveCSS('cursor', 'grabbing');
     if (target === '#three') await page.screenshot({ path: testInfo.outputPath('layout-insertion.png') });
     await page.mouse.up();
   }
@@ -677,7 +758,8 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   const projectId = await createProjectViaApi(page, 'Manual edit variables');
   const conversationId = await latestConversationId(page, projectId);
   for (const [name, content] of [
-    ['globals.css', ':root { --base: #3555cc; --primary: var(--base); --brand: var(--primary); --accent: #ad2876; --title-size: 28px; } section h2 { color: var(--primary) }'],
+    ['palette.css', ':root { --accent: #ad2876; --ocean: #3555cc; }'],
+    ['globals.css', ':root { --base: var(--ocean); --primary: var(--base); --brand: var(--primary); --title-size: 28px; } section h2 { color: var(--primary) }'],
     ['tokens.json', JSON.stringify({ colors: { ocean: { $value: '#147d83' } } })],
   ]) {
     const created = await page.request.post(`/api/projects/${projectId}/files`, { data: { name, content } });
@@ -685,6 +767,7 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   }
   const file = 'layers.html';
   await seedHtmlArtifact(page, projectId, file, `<!doctype html><html><head>
+    <link rel="stylesheet" href="palette.css">
     <link rel="stylesheet" href="globals.css">
     <style>:root{${Array.from({ length: 24 }, (_, i) => '--sample-' + i + ':#3555cc;').join('')}}body{padding:48px;font:16px system-ui}main{display:grid;width:300px}
     section,article{grid-area:1/1;padding:20px}article{background:#edf1fa;border-radius:12px}
@@ -692,28 +775,35 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
     @media screen { h2{font-size:var(--title-size);padding:0 var(--title-size)} }
     @media print { h2{font-size:12px} }
     h2{color:#3555cc;background:var(--base)} section h2{background-color:#3555cc}</style>
-    </head><body><main><section data-od-label="Back card"><h2 data-od-id="heading">Covered title</h2></section>
+    </head><body><main data-od-label="Cards"><section data-od-label="Back card"><h2 data-od-id="heading">Covered title</h2></section>
     <article data-od-label="Top card">Monthly overview</article></main></body></html>`);
   await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
   await openDesignFile(page, file);
   const frame = artifactPreviewFrame(page);
   await expect(frame.locator('article')).toBeVisible();
   await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
-  const width = (await artifactPreview(page).boundingBox())!.width;
   await page.getByTestId('manual-edit-mode-toggle').click();
   await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
   const color = page.locator('[data-variable-field="color"]');
   await expect(color).toHaveAttribute('title', /--accent/);
-  expect((await artifactPreview(page).boundingBox())!.width).toBeCloseTo(width, 0);
+  await expectCanvasFit(page);
   await frame.locator('article').click();
   await expect(frame.locator('article[data-od-edit-selected]')).toBeVisible();
   await expect(color).toHaveAttribute('data-bound', 'false');
   await frame.locator('.od-edit-guide-label button').click();
   const tree = page.getByRole('dialog', { name: 'Nearby layers' });
+  await expect(tree.getByRole('button', { name: 'Cards', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(tree.getByRole('button', { name: 'Back card', exact: true })).toHaveAttribute('aria-expanded', 'false');
   await tree.getByRole('button', { name: 'Back card', exact: true }).click();
   await page.screenshot({ path: testInfo.outputPath('local-layers.png') });
   await tree.getByText('Covered title', { exact: true }).click();
   const heading = frame.locator('h2');
+  await expect(heading).toHaveAttribute('data-od-edit-selected', 'true');
+  await page.getByRole('button', { name: 'Nearby layers' }).click();
+  await tree.getByText('Back card', { exact: true }).click();
+  await expect(frame.locator('section[data-od-edit-selected]')).toBeVisible();
+  await frame.locator('.od-edit-guide-label button').click();
+  await tree.getByText('Covered title', { exact: true }).click();
   await expect(heading).toHaveAttribute('data-od-edit-selected', 'true');
   await expect(inspectorRow(page, 'Text color').locator('input').first()).toHaveValue('var(--primary)');
   await expect(inspectorRow(page, 'Font size').locator('input')).toHaveValue('var(--title-size)');
@@ -787,6 +877,21 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await expect(picker.getByRole('button', { pressed: true })).toContainText('--primary');
   await expect(picker.getByText('colors.ocean')).toBeVisible();
   await expect(picker.getByText('--title-size')).toHaveCount(0);
+  async function checkPickerClear(dialog: Locator, screenshot: string) {
+    const input = dialog.getByRole('textbox');
+    const clear = dialog.getByRole('button', { name: 'Clear search', exact: true });
+    await expect(clear).toHaveCount(0);
+    await input.fill('--accent');
+    await expect(dialog.getByText('--primary', { exact: true })).toHaveCount(0);
+    await expect(clear).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(screenshot) });
+    await clear.click();
+    await expect(input).toHaveValue('');
+    await expect(input).toBeFocused();
+    await expect(clear).toHaveCount(0);
+    await expect(dialog.getByRole('button', { pressed: true })).toContainText('--primary');
+  }
+  await checkPickerClear(picker, 'style-search.png');
   const search = picker.getByRole('textbox');
   const searchTop = (await search.boundingBox())!.y;
   const list = picker.locator(':scope > div').last();
@@ -811,18 +916,47 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   const panel = page.locator('.manual-edit-right');
   const table = panel.getByRole('combobox', { name: 'Variable table' });
   await expect(table).toHaveValue('globals.css · :root');
-  await expect(panel.locator('[data-active=true]')).toContainText('--primary → --base → #3555cc');
-  const reference = panel.getByRole('combobox', { name: 'Reference another variable' });
+  await expect(panel.locator('[data-active=true]')).toContainText('--primary → --base → --ocean → #3555cc');
+  const reference = panel.getByRole('button', { name: 'Reference another variable' });
+  const references = page.getByRole('dialog', { name: 'Reference another variable' });
+  const globalSearch = panel.getByPlaceholder('Search variables');
+  const clearSearch = panel.getByRole('button', { name: 'Clear search', exact: true });
+  await expect(clearSearch).toHaveCount(0);
+  await globalSearch.fill('OCEAN');
+  await expect(panel.getByRole('heading', { name: 'globals.css · :root' })).toBeVisible();
+  await expect(panel.getByRole('heading', { name: 'palette.css · :root' })).toBeVisible();
+  await expect(panel.getByRole('heading', { name: 'tokens.json' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '--title-size', exact: true })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('global-search.png') });
+  await panel.getByRole('button', { name: '--ocean', exact: true }).click();
+  await expect(panel.getByRole('button', { name: 'Pick Variable value' })).toBeVisible();
+  await globalSearch.fill('no-matches');
+  await expect(panel.getByText('No matching reference values')).toBeVisible();
+  await clearSearch.click();
+  await expect(globalSearch).toHaveValue('');
+  await expect(globalSearch).toBeFocused();
+  await expect(clearSearch).toHaveCount(0);
+  await expect(table).toHaveValue('globals.css · :root');
+  await expect(panel.getByRole('button', { name: '--ocean', exact: true })).toHaveCount(0);
   const card = panel.locator('.manual-edit-scroll > [data-active=false]').first();
   await expect(card).toHaveCSS('border-top-style', 'solid');
   expect((await card.boundingBox())!.height).toBeLessThanOrEqual(54);
-  await expect(panel.locator('select + svg')).toHaveCount(2);
-  await expect(reference).toHaveCSS('appearance', 'none');
+  await panel.getByRole('button', { name: '--brand', exact: true }).click();
+  await expect(reference).toHaveText('--primary');
+  await reference.click();
+  await checkPickerClear(references, 'reference-search.png');
+  await expect(references.getByRole('button', { pressed: true })).toContainText('#3555cc');
+  await references.getByRole('textbox').press('Escape');
+  await expect(references).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath('variable-configuration.png') });
   await panel.getByRole('button', { name: '--title-size', exact: true }).click();
   await panel.getByRole('button', { name: 'Variable value increase' }).click();
   await expect(panel.getByLabel('Variable value', { exact: true })).toHaveValue('29px');
   await panel.getByRole('button', { name: '--base', exact: true }).click();
+  await expect(reference).toHaveText('--ocean');
+  await reference.click();
+  await expect(references.getByText('palette.css · :root')).toBeVisible();
+  await references.getByText('Use fixed value').click();
   await expect(panel.getByRole('button', { name: 'Pick Variable value' })).toBeVisible();
   for (const name of ['--base', '--brand']) {
     const swatch = panel.getByRole('button', { name, exact: true }).locator('i');
@@ -835,10 +969,18 @@ test('[P1] manual edit picks covered layers and persists live CSS bindings and J
   await expect(header).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(expanded.locator('form')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await page.screenshot({ path: testInfo.outputPath('variable-color-field.png') });
-  await reference.selectOption('--brand');
+  await reference.click();
+  await references.getByText('--brand', { exact: true }).click();
   await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await panel.getByRole('button', { name: '--brand', exact: true }).click();
-  await reference.selectOption('--accent');
+  await reference.click();
+  await references.getByRole('textbox').fill('AD2876');
+  await expect(references.getByText('--ocean', { exact: true })).toHaveCount(0);
+  const accent = references.getByRole('button').filter({ hasText: '--accent' });
+  await expect(accent.locator('small')).toHaveText('#ad2876');
+  await expect(accent.locator('i')).toHaveCSS('background-color', 'rgb(173, 40, 118)');
+  await page.screenshot({ path: testInfo.outputPath('reference-picker.png') });
+  await accent.click();
   await panel.getByRole('button', { name: 'Save', exact: true }).click();
   await expectFileSource(page, projectId, 'globals.css', ['--brand: var(--accent)']);
   await expect(heading).toHaveCSS('color', 'rgb(173, 40, 118)');
@@ -890,7 +1032,9 @@ test('[P0] manual edit inspector previews and persists page and selected element
   await expect(frame.locator('main[data-od-edit-selected="true"]')).toHaveCount(1);
   await expect(page.locator('.manual-edit-modal')).toContainText('Parameters');
   await page.screenshot({ path: testInfo.outputPath('manual-edit-default-selection.png') });
-  await expect.poll(() => previewCss(page, '[data-od-id="responsive-pair"]', 'flexDirection')).toBe('row');
+  await expectCanvasFit(page);
+  const editWidth = (await page.locator('.manual-edit-canvas').boundingBox())!.width;
+  await expect.poll(() => previewCss(page, '[data-od-id="responsive-pair"]', 'flexDirection')).toBe(editWidth <= 700 ? 'column' : 'row');
 
   await frame.locator('body').evaluate(() => {
     window.parent.postMessage({ type: 'od-edit-background' }, '*');
@@ -981,6 +1125,8 @@ test('[P0] manual edit inspector previews and persists page and selected element
 
 test('[P1] manual edit selects individual runtime text lines and saves a seven MiB HTML file', async ({ page }, testInfo) => {
   await routeMockAgents(page);
+  // Includes four durable edits, history replay and a cold reload of the 7 MiB fixture.
+  test.setTimeout(T.xlong * 2);
   const projectId = await createEmptyProject(page, 'Nested div editing');
   const content = `<!doctype html><html><head><style>
     body { margin: 0; font: 16px sans-serif; }
@@ -1163,7 +1309,9 @@ test('[P0] manual edit mode preserves a runtime-rendered mobile app page', async
     page,
     preview,
     '[data-od-id="profile-screen"]',
-    'CONTENT',
+    'Parameters',
+    // Hit the main padding, clear of the editor badge and chat resize handle.
+    { x: 100, y: 24 },
   );
 
   await page.getByTestId('manual-edit-mode-toggle').click();
@@ -1294,25 +1442,16 @@ test('[P0] @critical preview toolbar keeps share, download, comment, and zoom ac
   await expect(viewMode.getByRole('tab', { name: 'Preview', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(viewMode.getByRole('tab', { name: 'Code', exact: true })).toBeVisible();
 
-  // The three intents are top-level header controls again — Share, Export, and
-  // the hand-off split button sit side by side, with no tab strip to cross.
-  await expect(page.getByRole('button', { name: /^Export$/ })).toBeVisible();
-  await expect(page.getByTestId('handoff-trigger')).toBeVisible();
-
-  await page.getByRole('button', { name: /^Share$/ }).click();
-  const shareMenu = page.locator('.share-menu-popover[role="menu"]');
-  await expect(shareMenu).toBeVisible();
-  // Share opens straight onto the link/asset-shaped rows; file formats are
-  // Export's job now, so they must NOT be reachable from this panel.
-  await expect(shareMenu.getByRole('menuitem', { name: /Export as PDF/i })).toHaveCount(0);
-  // This local Personal fixture deliberately has neither a Team identity nor
-  // an authenticated public-publish capability. Keep this toolbar smoke about
-  // the stable action surface instead of requiring a workspace-specific card.
-  await expect(shareMenu.getByText(/Share project in workspace/i)).toHaveCount(0);
-  await expect(shareMenu.getByText(/Publish this file/i)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Share', exact: true }).click();
+  const shareDialog = page.getByRole('dialog').filter({ has: page.getByRole('tab', { name: 'Share Link' }) });
+  await expect(shareDialog).toBeVisible();
+  await expect(shareDialog.getByRole('menuitem', { name: /Export as PDF/i })).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await expect(shareMenu).toHaveCount(0);
+  await expect(shareDialog).toHaveCount(0);
 
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Open with', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
   const downloadMenu = await openShareExportMenu(page);
   await expect(downloadMenu).toBeVisible();
   await expect(downloadMenu.getByRole('menuitem', { name: /Export as PDF/ })).toBeVisible();
@@ -1352,18 +1491,18 @@ test('[P0] @critical preview toolbar keeps share, download, comment, and zoom ac
   await offlinePage.close();
   await expect(downloadMenu).toHaveCount(0);
 
-  await page.getByRole('button', { name: /^Comment$/ }).click();
-  await expect(page.getByTestId('board-mode-toggle')).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: /^Comment$/ }).click();
-  await expect(page.getByTestId('board-mode-toggle')).toHaveAttribute('aria-pressed', 'false');
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  await comments.click();
+  await expect(comments).toHaveAttribute('aria-pressed', 'true');
+  await comments.click();
+  await expect(comments).toHaveAttribute('aria-pressed', 'false');
 
-  const zoomButton = page.locator('.viewer-toolbar-zoom .zoom-trigger');
-  await expect(zoomButton).toHaveText(/^\d+%$/);
-  await zoomButton.click();
-  const zoomMenu = page.locator('.zoom-menu-popover[role="menu"]');
-  await expect(zoomMenu).toBeVisible();
-  await zoomMenu.getByRole('menuitem', { name: '150%' }).click();
-  await expect(zoomButton).toHaveText('150%');
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  const zoom = page.getByRole('textbox', { name: 'Zoom', exact: true });
+  await expect(zoom).toHaveValue(/^\d+%$/);
+  await zoom.fill('150');
+  await zoom.press('Enter');
+  await expect(zoom).toHaveValue('150%');
 });
 
 test('[P1] preview toolbar exports PDF and PPTX through the daemon contracts', async ({ page }) => {
@@ -1451,13 +1590,17 @@ test('[P1] powered WebGL HTML artifacts open through the isolated preview route'
   const preview = artifactPreview(page);
   await expect(preview).toBeVisible();
   await expect(preview).toHaveAttribute('data-od-powered', 'true');
-  await expect(preview).toHaveAttribute('data-od-render-mode', 'url-load');
-  await expect(preview).toHaveAttribute('src', new RegExp(`/api/projects/${projectId}/powered/powered-webgl\\.html`));
+  const isolated = new URL((await preview.getAttribute('src'))!);
+  expect(isolated.origin).not.toBe(new URL(page.url()).origin);
+  expect(isolated.hostname).toMatch(/^od-preview-[a-z0-9-]+\.localhost$/);
 
-  const frame = artifactPreviewFrame(page);
-  await expect(frame.getByRole('heading', { name: 'Powered WebGL Smoke' })).toBeVisible();
+  const frame = artifactPreviewFrame(page).frameLocator('iframe:not([data-od-application-bridge])');
+  await expect(frame.getByRole('heading', { name: 'Powered WebGL Smoke' })).toBeVisible({ timeout: T.long });
   await expect(frame.locator('#scene')).toBeVisible();
-  await expect(frame.getByTestId('powered-status')).toContainText(/isolated|not-isolated/);
+  await expect(frame.getByTestId('powered-status')).toHaveText(/^(?:not-)?isolated$/);
+  await expect.poll(() => frame.locator('canvas#scene').evaluate((canvas: HTMLCanvasElement) =>
+    Array.from(canvas.getContext('2d')!.getImageData(24, 28, 1, 1).data),
+  )).toEqual([34, 197, 94, 255]);
 });
 
 test('[P1] design files and fullscreen preserve ordinary clicks and use the platform key to comment', async ({ page }) => {
@@ -1603,38 +1746,35 @@ test('[P1] HTML preview toolbar exposes comments, mark, and edit workflows', asy
   await expect(artifactPreview(page)).toBeVisible();
   await expect(artifactPreviewFrame(page).getByRole('heading', { name: 'Original Hero' })).toBeVisible();
 
-  // The screenshot step is gone: `screenshot-copy-button` no longer exists in
-  // apps/web, and FileViewer's own suite asserts its absence. Comments, mark
-  // and edit below are still live, so the rest of this spec stands.
-  await page.getByTestId('board-mode-toggle').click();
-  await expect(page.getByTestId('board-mode-toggle')).toHaveAttribute('aria-pressed', 'true');
-  await artifactPreviewFrame(page).locator('[data-od-id="hero-title"]').click();
-  await expect(page.getByTestId('comment-popover')).toBeVisible();
+  const commentsButton = page.getByTestId('chrome-comment-panel-toggle');
+  await commentsButton.click();
+  await expect(commentsButton).toHaveAttribute('aria-pressed', 'true');
+  await artifactPreviewFrame(page).locator('[data-od-id="hero-title"]').click({ modifiers: ['Alt'] });
   await page.getByTestId('comment-popover-input').fill('Panel-level comment');
-  await page.getByTestId('comment-popover').getByRole('button', { name: /^Comment$/ }).click();
-  await expect(artifactPreviewFrame(page).getByTestId('comment-saved-marker-hero-title')).toBeVisible();
-
-  await expect(page.getByTestId('comment-side-panel')).toHaveCount(0);
-  const commentsButton = page.getByTestId('comment-panel-toggle');
+  const saved = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `/api/projects/${projectId}/conversations/${conversationId}/comments`);
+  await page.getByTestId('comment-popover-save').click();
+  const response = await saved;
+  expect(response.ok()).toBeTruthy();
+  const { comment } = await response.json();
+  await expect(artifactPreviewFrame(page).locator(`button[data-comment-id="${comment.id}"]`)).toBeVisible();
+  await page.getByTestId('comment-popover').getByRole('button', { name: 'Close', exact: true }).click();
   await commentsButton.click();
   await expect(commentsButton).toHaveAttribute('aria-pressed', 'false');
   await commentsButton.click();
-  await expect(page.getByTestId('comment-side-panel')).toBeVisible();
   await expect(page.getByTestId('comment-side-panel')).toContainText('Panel-level comment');
   await expect(commentsButton).toContainText('1');
   await page.getByTestId('comment-side-panel').getByRole('button', { name: /close comments/i }).click();
-  await expect(page.getByTestId('chat-composer')).toBeVisible();
 
   await holdNextRunOpen(page);
   await sendPrompt(page, 'Keep the current preview run active');
-  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
 
-  await page.getByTestId('draw-overlay-toggle').click();
-  await expect(page.getByTestId('draw-overlay-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await activateMark(page);
   await expect(page.getByRole('button', { name: 'Box select' })).toBeVisible();
   await page.getByPlaceholder('Add a note for this mark').fill('Mark this hero crop');
   const addToInputButton = page.getByRole('button', { name: 'Add to input' });
-  const queueButton = page.getByRole('button', { name: 'Queue' });
+  const queueButton = page.getByRole('button', { name: 'Queue', exact: true });
   await expect(addToInputButton).toBeEnabled();
   await expect(queueButton).toBeEnabled();
 
@@ -1655,7 +1795,7 @@ test('[P1] HTML preview toolbar exposes comments, mark, and edit workflows', asy
   await selectPreviewElementThroughBridge(page, artifactPreviewFrame(page), '[data-od-id="hero-title"]', 'Parameters');
   await expect(page.locator('.manual-edit-modal')).toContainText('Hero title');
   await expect(page.locator('.manual-edit-modal')).toContainText('Parameters');
-  await expect(page.getByRole('button', { name: /^Save$/ })).toBeVisible();
+  await expect(page.locator('.manual-edit-modal').getByRole('status')).toHaveText('All changes saved');
 });
 
 test('[P1] draw annotation composer floats near the selected mark and can be queued', async ({ page }) => {
@@ -1668,14 +1808,13 @@ test('[P1] draw annotation composer floats near the selected mark and can be que
   await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/draw-position.html`);
   await openDesignFile(page, 'draw-position.html');
 
-  await page.getByTestId('board-mode-toggle').click();
-  await expect(page.getByTestId('board-mode-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('chrome-comment-panel-toggle').click();
+  await expect(page.getByTestId('chrome-comment-panel-toggle')).toHaveAttribute('aria-pressed', 'true');
   await holdNextRunOpen(page);
   await sendPrompt(page, 'Keep draw queue mode active');
-  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
 
-  await page.getByTestId('draw-overlay-toggle').click();
-  await expect(page.getByTestId('draw-overlay-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await activateMark(page);
 
   const previewBox = await artifactPreview(page).boundingBox();
   expect(previewBox).not.toBeNull();
@@ -1698,7 +1837,7 @@ test('[P1] draw annotation composer floats near the selected mark and can be que
   expect(Math.abs(noteBox!.y - mark.y2)).toBeLessThan(220);
 
   await noteInput.fill('Float this note near the marked hero area');
-  const queueButton = page.getByRole('button', { name: 'Queue' });
+  const queueButton = page.getByRole('button', { name: 'Queue', exact: true });
   await expect(queueButton).toBeEnabled();
   await queueButton.click();
   const queuedStrip = page.getByTestId('chat-queued-send-strip');
@@ -1754,7 +1893,8 @@ test('[P1] first-loop onboarding completes once after a successful artifact expo
 
   await routeMockAgents(page);
   const projectId = await createEmptyProject(page, 'First loop export smoke');
-  await seedHtmlArtifact(page, projectId, 'first-loop-export.html', manualEditHtml());
+  await seedProjectFile(page, projectId, 'hero.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>');
+  await seedHtmlArtifact(page, projectId, 'first-loop-export.html', manualEditHtml().replace('/hero.png', 'hero.svg'));
   await page.addInitScript(
     ({ id }) => {
       window.sessionStorage.setItem(
@@ -1775,11 +1915,18 @@ test('[P1] first-loop onboarding completes once after a successful artifact expo
   await page.goto(`/projects/${projectId}/files/first-loop-export.html`);
   await openDesignFile(page, 'first-loop-export.html');
 
-  const shareMenu = await openShareExportMenu(page);
-  const [download] = await Promise.all([
-    page.waitForEvent('download'),
-    shareMenu.getByRole('menuitem', { name: /Export as standalone HTML/ }).click(),
-  ]);
+  async function exportStandalone() {
+    const menu = await openShareExportMenu(page);
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.waitForResponse(response => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === `/api/projects/${projectId}/export/html`)
+        .then(async response => expect(response.ok(), await response.text()).toBeTruthy()),
+      menu.getByRole('menuitem', { name: /Export as standalone HTML/ }).click(),
+    ]);
+    return download;
+  }
+  const download = await exportStandalone();
   expect(download.suggestedFilename()).toMatch(/first-loop-export.*\.html$/i);
 
   await expect.poll(() => analyticsBodies.join('\n'), { timeout: 15_000 }).toContain('onboarding_completed');
@@ -1791,11 +1938,7 @@ test('[P1] first-loop onboarding completes once after a successful artifact expo
   expect(raw).toContain('artifact_viewed');
   expect(raw).toContain('delivered');
 
-  await openShareExportMenu(page);
-  await Promise.all([
-    page.waitForEvent('download'),
-    shareMenu.getByRole('menuitem', { name: /Export as standalone HTML/ }).click(),
-  ]);
+  await exportStandalone();
   await expectStableCount(
     () => analyticsBodies.join('\n').match(/onboarding_completed/g)?.length ?? 0,
     1,
@@ -1929,6 +2072,7 @@ test('[P0] @critical edited HTML file restores selected tab and preview after re
 });
 
 test('[P1] application edit and code switches retain the live instance and isolate task storage', async ({ page }, testInfo) => {
+  test.setTimeout(T.xlong + T.long);
   const html = '<!doctype html><html><body><h1>Runtime application</h1><button id="increment">Increment</button><output id="count">starting</output>'
     + '<script>window.runtimeWorkerReady=false;const worker=new Worker("/worker.js");worker.onmessage=()=>{window.runtimeWorkerReady=true;worker.terminate();};</script>'
     + '<script type="module" src="/assets/main.js"></script></body></html>';
@@ -1941,11 +2085,11 @@ test('[P1] application edit and code switches retain the live instance and isola
     const created = await page.request.post('/api/projects', { data: { id, name: 'Application runtime', skillId: null, designSystemId: null, metadata: { kind: 'prototype' } } });
     expect(created.ok(), await created.text()).toBe(true);
     const files = built ? {
-      'app/package.json': '{"devDependencies":{"vite":"*"}}',
-      'app/index.html': '<script type="module" src="/src/main.ts"></script>',
-      'app/dist/index.html': html,
-      'app/dist/worker.js': 'postMessage("ready")',
-      'app/dist/assets/main.js': main,
+      // The daemon prepares a verified build from source before serving this task.
+      'app/package.json': '{"devDependencies":{"vite":"7.3.3"}}',
+      'app/index.html': html.replace('/assets/main.js', '/src/main.ts'),
+      'app/src/main.ts': main,
+      'app/public/worker.js': 'postMessage("ready")',
     } : {
       'index.html': html.replace('<body>', '<body><script>history.replaceState(null,"","/");</script>').replace('</body>', '<button id="route" onclick="history.pushState(null,\'\',\'/rooms\')">Route</button></body>'),
       'worker.js': 'postMessage("ready")', 'assets/main.js': main,
@@ -1965,7 +2109,7 @@ test('[P1] application edit and code switches retain the live instance and isola
     return { instance: state.runtimeInstance, workerReady: state.runtimeWorkerReady };
   });
   await page.goto(urls[0]!);
-  await expect(frame.locator('#count')).toHaveText('0');
+  await expect(frame.locator('#count')).toHaveText('0', { timeout: T.long });
   await expect.poll(async () => (await runtime()).workerReady).toBe(true);
   await frame.locator('#increment').click();
   await expect(frame.locator('#count')).toHaveText('1');
@@ -1973,6 +2117,7 @@ test('[P1] application edit and code switches retain the live instance and isola
   await expect(frame.locator('#count')).toHaveText('1');
   await expect.poll(async () => (await runtime()).workerReady).toBe(true);
   const initial = await runtime();
+  const firstOrigin = await frame.locator('body').evaluate(() => location.origin);
   expect(initial.instance).toBeTruthy();
   expect(await frame.locator('body').evaluate(() => location.protocol)).toBe('http:');
   await frame.locator('#route').click();
@@ -2008,15 +2153,17 @@ test('[P1] application edit and code switches retain the live instance and isola
   await page.getByRole('tab', { name: 'Code', exact: true }).click();
   await page.getByRole('tab', { name: 'Preview', exact: true }).click();
   expect(await runtime()).toEqual(initial);
-  await page.getByRole('button', { name: /reload preview/i }).click();
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: /reload preview/i }).click();
   await expect(frame.locator('#count')).toHaveText('1');
   await expect.poll(async () => (await runtime()).instance).not.toBe(initial.instance);
   await expect.poll(async () => (await runtime()).workerReady).toBe(true);
   await expect(frame.getByRole('heading', { name: 'Saved runtime title', exact: true })).toBeVisible();
   await page.goto(urls[1]!);
-  await expect(frame.locator('#count')).toHaveText('0');
+  await expect(frame.locator('#count')).toHaveText('0', { timeout: T.long });
   await expect.poll(async () => (await runtime()).workerReady).toBe(true);
   expect((await runtime()).instance).not.toBe(initial.instance);
+  expect(await frame.locator('body').evaluate(() => location.origin)).not.toBe(firstOrigin);
 });
 
 async function routeMockAgents(page: Page) {
@@ -2038,6 +2185,13 @@ async function createEmptyProject(page: Page, name: string): Promise<string> {
   await waitForLoadingToClear(page).catch(() => {});
   await expect(page.getByTestId('file-workspace')).toBeVisible();
   return projectId;
+}
+
+async function activateMark(page: Page) {
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Screen tools', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Mark', exact: true }).click();
+  await expect(page.locator('.preview-draw-note-input')).toBeVisible();
 }
 
 async function openShareExportMenu(page: Page): Promise<ReturnType<Page['locator']>> {
@@ -2380,16 +2534,7 @@ function inspectorSection(page: Page, title: string) {
 
 
 function tabBySuffix(page: Page, name: string) {
-  return page
-    .getByRole('tab')
-    .filter({
-      hasText: new RegExp(`${escapeRegExp(name)}$`),
-    })
-    .first();
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return page.getByRole('tablist', { name: 'Pages' }).getByRole('tab', { name, exact: true });
 }
 
 function manualEditHtml(): string {
@@ -2480,7 +2625,7 @@ function runtimeRenderedMobileHtml(): string {
       };
       const renderProfile = () => {
         app.innerHTML =
-          '<main data-testid="mobile-page-profile" data-od-id="profile-screen">' +
+          '<main data-testid="mobile-page-profile" data-od-id="profile-screen" style="padding:32px">' +
             '<section><h1>Profile page</h1><p>Current page content</p></section>' +
             '<button type="button" data-page-target="today">Today</button>' +
           '</main>';

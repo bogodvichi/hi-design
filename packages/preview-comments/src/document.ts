@@ -1,6 +1,6 @@
 import {
   commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, formatCommentTime,
-  recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
+  installCommentCardTooltips, recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
 } from './comment-runtime.ts';
 export * from './comment-runtime.ts';
 
@@ -94,6 +94,28 @@ export const COMMENT_POPOVER_DISMISS_EXCLUSIONS =
   'dialog[open], .comment-popover, .comment-saved-marker, [data-comment-card], button, a, input, textarea, select, label, [role="button"], [contenteditable="true"]';
 
 export const COMMENT_POPOVER_MAX_HEIGHT_RATIO = 0.5;
+
+export const COMMENT_CARD_TEXT_CSS = `
+[data-comment-card] > .comment-card-copy {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.od-tooltip-layer.comment-full-text {
+  position: fixed;
+  z-index: 4000;
+  width: max-content;
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  white-space: pre-wrap;
+}
+`;
 
 // Embedded in both the React workspace and the standalone preview document.
 export const COMMENT_APPEARANCE_CSS = `
@@ -199,11 +221,7 @@ export const COMMENT_APPEARANCE_CSS = `
   min-width: 0;
   padding: 12px 12px 8px;
 }
-[data-comment-card] > .comment-card-copy {
-  margin: 0;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
+${COMMENT_CARD_TEXT_CSS}
 [data-comment-card] > .comment-card-copy + footer {
   margin-block-start: -4px;
 }
@@ -681,7 +699,7 @@ export function buildPreviewCommentDocument(
     }
     .panel-menu[hidden] { display: none; }
     .panel-menu-sep { display:block; block-size:0.5px; margin:4px 10px; background:var(--border-soft); }
-    .panel-summary { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:6px var(--comment-panel-inset); color:var(--text-muted); font-size:12px; }
+    .panel-summary { display:flex; flex:0 0 auto; align-items:center; justify-content:flex-end; padding:6px var(--comment-panel-inset); color:var(--text-muted); font-size:12px; }
     .panel-status { flex:0 0 auto; margin:8px var(--comment-panel-inset) 0; padding:6px 8px; border-radius:var(--radius-sm); background:var(--bg-subtle); font-size:12px; }
     .panel-status:empty { display:none; }
     .comment-save-toast { position:absolute; z-index:60; top:16px; left:50%; transform:translateX(-50%); max-width:min(480px,calc(100% - 32px)); padding:10px 14px; border-radius:999px; background:rgb(31 35 40 / 78%); color:#fff; font-size:13px; line-height:1.4; box-shadow:0 4px 12px rgb(0 0 0 / 18%); pointer-events:none; }
@@ -801,6 +819,13 @@ export function buildPreviewCommentDocument(
     .comment-popover-reply-send > svg { width:14px; height:14px; }
     ${COMMENT_APPEARANCE_CSS}
     ${assets.overlayButtonCss}
+    /* Standalone frames do not inherit the host's button tooltip stylesheet. */
+    .od-tooltip-layer {
+      max-width:min(260px, calc(100vw - 16px)); padding:5px 8px; border:1px solid var(--material-separator);
+      border-radius:var(--radius-sm); background:rgba(250,250,250,.85); backdrop-filter:blur(40px) saturate(1.6);
+      box-shadow:0 1px 2px rgb(28 27 26 / 5%), 0 1px 3px rgb(28 27 26 / 4%);
+      color:rgba(32,32,32,.92); font-size:12px; font-weight:500; line-height:1.2; overflow-wrap:anywhere;
+    }
     ${options.parentToolbar ? "" : assets.headerStyles ?? ""}
     .share-draft-pin {
       position:absolute; width:32px; height:32px; border:3px solid #fff;
@@ -811,7 +836,8 @@ export function buildPreviewCommentDocument(
     .comment-preview-attachments { display:flex; flex-wrap:wrap; gap:8px; padding:6px 0; }
     .comment-preview-attachments img { display:block; width:64px; height:48px; object-fit:cover; border-radius:var(--radius-sm); }
     .comment-popover .comment-preview-attachments { padding-inline-start:32px; }
-    @media (max-width: 720px) {
+    /* Keep 800px for a shared artifact before docking comments to its right. */
+    @media (max-width: ${options.sharePreview ? 'calc(800px + 320px)' : '720px'}) {
       .app { flex-direction:column; }
       .stage { height:auto; min-height:0; }
       .panel { flex:0 0 min(220px, 44vh); width:100%; height:auto; border-left:0; border-top:1px solid var(--content-divider); }
@@ -903,6 +929,7 @@ export function buildPreviewCommentDocument(
     var sortMenu = document.getElementById("sort-menu");
     var visibleCommentCount = document.getElementById("visible-comment-count");
     var listEl = document.getElementById("comment-list");
+    (${installCommentCardTooltips.toString()})(listEl);
     var selectionBar = document.getElementById("comment-selection");
     var statusEl = document.getElementById("status");
     var saveToast = document.getElementById("comment-save-toast");
@@ -1965,7 +1992,7 @@ export function buildPreviewCommentDocument(
         stack.appendChild(createAvatar(comment, "comment-card-avatar"));
         var meta = el("span", "comment-card-meta-lines");
         meta.appendChild(el("strong", "comment-card-author", commentAuthorName(comment)));
-        var time = el("span", "comment-card-time", comment.taskPinNumber ? "#" + comment.taskPinNumber + " · " : "");
+        var time = el("span", "comment-card-time");
         var created = comment.createdAt || comment.updatedAt;
         var stamp = el("time", "", cardTime(created));
         if (stamp.textContent) stamp.dateTime = new Date(created).toISOString();

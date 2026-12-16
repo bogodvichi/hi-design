@@ -632,6 +632,8 @@ interface Props {
   // starters — one-click composer replacements — instead of the generic set.
   onboardingStarterPath?: ProductType | null;
   composerPlaceholder?: string;
+  /** Transient status shown inside the composer, above the editor. */
+  composerStatus?: string;
   onSubmitQuestionForm?: QuestionFormSubmitHandler;
   questionFormSubmitDisabled?: boolean;
   onContinueRemainingTasks?: (
@@ -971,6 +973,7 @@ export function ChatPane({
   initialDraft,
   onboardingStarterPath = null,
   composerPlaceholder,
+  composerStatus,
   onSubmitQuestionForm,
   questionFormSubmitDisabled = false,
   onContinueRemainingTasks,
@@ -2365,6 +2368,7 @@ export function ChatPane({
       inputDisabled={viewerOnly || inputDisabled}
       initialDraft={initialDraft}
       composerPlaceholder={composerPlaceholder}
+      composerStatus={composerStatus}
       placeholderScenarios={composerPlaceholderScenarios}
       draftStorageKey={composerDraftStorageKey}
       onEnsureProject={onEnsureProject}

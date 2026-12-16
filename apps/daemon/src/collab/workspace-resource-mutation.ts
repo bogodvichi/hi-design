@@ -57,6 +57,7 @@ export type WorkspaceRequestAuthorityResult =
       code: string;
       message: string;
       retryable?: true;
+      retryAfterMs?: number;
     };
 
 export type VerifyWorkspaceRequestAuthority = (

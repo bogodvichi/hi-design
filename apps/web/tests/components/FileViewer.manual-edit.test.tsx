@@ -144,7 +144,7 @@ describe('FileViewer manual edit regressions', () => {
     }
   });
 
-  it('preserves the preview scale and allows the frozen-width canvas to scroll beside the dock', async () => {
+  it('keeps the preview scale and sizes the desktop frame relative to the docked canvas', async () => {
     const originalRect = Element.prototype.getBoundingClientRect;
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
       if (this.classList.contains('viewer-body')) {
@@ -167,7 +167,7 @@ describe('FileViewer manual edit regressions', () => {
     const workspace = document.querySelector<HTMLElement>('.manual-edit-workspace')!;
     const shell = workspace.querySelector<HTMLElement>('.manual-edit-canvas > div > div')!;
     expect(workspace.querySelector('.manual-edit-right')).not.toBeNull();
-    expect(shell.style.width).toBe('1200px');
+    expect(shell.style.width).toBe('100%');
 
     await selectManualEditTarget();
     const panel = workspace.querySelector<HTMLElement>('.manual-edit-right')!;
@@ -175,7 +175,8 @@ describe('FileViewer manual edit regressions', () => {
     expect(workspace.className).toContain('workspaceWithPanel');
     expect(panel.parentElement).toBe(workspace);
     expect(canvas.parentElement).toBe(workspace);
-    expect(shell.style.width).toBe('1200px'); // no responsive reflow
+    expect(shell.style.width).toBe('100%');
+    expect(shell.style.height).toBe('100%');
     const visualScale = Number(shell.style.transform.slice('scale('.length, -1));
     expect(visualScale).toBe(1);
   });

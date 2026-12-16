@@ -40,6 +40,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.build.previous': string;
   'developerTools.build.outputPath': string;
   'developerTools.recheck': string;
+  'developerTools.detecting': string;
   'developerTools.readOnly': string;
   'developerTools.checkoutPending': string;
   'developerTools.chatBusy': string;
@@ -138,6 +139,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.pageObservation.render-error': string;
   'developerTools.pageObservation.unverified': string;
   'developerTools.preparationTimeout': string;
+  'developerTools.preparing.preview': string;
+  'developerTools.preparing.build': string;
   'modelConnections.defaultModel': string;
   'modelConnections.reorderModel': string;
   'modelConnections.modelLimits': string;
@@ -4725,6 +4728,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.bindVariable': string;
   'manualEdit.detachVariable': string;
   'manualEdit.searchVariables': string;
+  'manualEdit.clearSearch': string;
   'manualEdit.pageVariables': string;
   'manualEdit.fixedValues': string;
   'manualEdit.referenceValues': string;

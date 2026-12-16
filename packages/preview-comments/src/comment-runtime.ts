@@ -123,9 +123,72 @@ type Fingerprint = { tag: string; selector: string; text?: string };
 type SavedPosition = {
   anchorId?: string;
   artifactAnchor?: { target: Fingerprint; scope?: unknown; display?: unknown; sourceRevision: string };
-  reference?: { fingerprint?: Fingerprint; view: unknown; ancestorChain?: { identity: Fingerprint }[] };
+  reference?: {
+    fingerprint?: Fingerprint;
+    view: unknown;
+    ancestorChain?: { identity: Fingerprint }[];
+    unresolved?: { sourceRevision: string; display?: unknown };
+  };
   homePoint?: unknown;
 };
+
+// Also runs in the self-contained preview document.
+export function installCommentCardTooltips(panel: HTMLElement) {
+  let dismiss: (() => void) | undefined;
+  function show(event: PointerEvent | FocusEvent) {
+    if ('pointerType' in event && event.pointerType === 'touch') return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest('button, a, input, label')) { dismiss?.(); return; }
+    const card = target.closest<HTMLElement>('[data-comment-card]');
+    const copy = card?.querySelector<HTMLElement>('.comment-card-copy');
+    if (!card || !copy || copy.scrollHeight <= copy.clientHeight) return;
+    if (event.type === 'focusin' && !card.matches(':focus-visible')) return;
+
+    dismiss?.();
+    const tip = document.createElement('div');
+    tip.className = 'od-tooltip-layer comment-full-text';
+    tip.setAttribute('role', 'tooltip');
+    tip.textContent = copy.textContent;
+    (document.fullscreenElement || document.body).appendChild(tip);
+    const rect = card.getBoundingClientRect();
+    const width = tip.offsetWidth;
+    const left = rect.left - width;
+    const above = rect.top > innerHeight - rect.bottom;
+    if (left < 8) tip.style.maxHeight = Math.max(0, (above ? rect.top : innerHeight - rect.bottom) - 8) + 'px';
+    const top = left >= 8 ? (rect.top + rect.bottom - tip.offsetHeight) / 2
+      : above ? rect.top - tip.offsetHeight : rect.bottom;
+    tip.style.left = (left >= 8 ? left : Math.max(8, Math.min(rect.left, innerWidth - width - 8))) + 'px';
+    tip.style.top = Math.max(8, Math.min(top, innerHeight - tip.offsetHeight - 8)) + 'px';
+
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    const hide = () => {
+      events.abort();
+      tip.remove();
+      dismiss = undefined;
+    };
+    dismiss = hide;
+    const leave = (e: MouseEvent) => {
+      if (e.relatedTarget instanceof Node && (card.contains(e.relatedTarget) || tip.contains(e.relatedTarget))) return;
+      hide();
+    };
+    card.addEventListener('pointerleave', leave, options);
+    tip.addEventListener('pointerleave', leave, options);
+    card.addEventListener('focusout', hide, options);
+    card.addEventListener('pointerdown', hide, options);
+    panel.addEventListener('scroll', hide, { ...options, capture: true });
+    window.addEventListener('resize', hide, options);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); }, options);
+  }
+  panel.addEventListener('pointerover', show);
+  panel.addEventListener('focusin', show);
+  return () => {
+    dismiss?.();
+    panel.removeEventListener('pointerover', show);
+    panel.removeEventListener('focusin', show);
+  };
+}
 
 export function recoveredCommentDisplayKey(previewKey: string, comment: { id: string; position: SavedPosition }) {
   const { anchorId, reference } = comment.position;
@@ -148,10 +211,16 @@ export function recoveredCommentEvidence(comment: { position: SavedPosition; sel
   if (!Array.isArray(steps) || steps.length > 16 || typeof display.view?.hash !== 'string'
     || !steps.some(step => step?.kind === 'dialog')) return;
   const last = steps.at(-1);
-  if (!anchorId && !reference?.fingerprint) {
+  if (!anchorId && (!reference?.fingerprint || reference.fingerprint.selector !== last?.container?.selector)) {
     const scope = reference?.ancestorChain?.find(entry => entry.identity?.selector === last?.container?.selector)?.identity;
     if (!scope?.text || scope.tag !== last?.container?.tag || last?.kind !== 'dialog'
-      || !comment.selector.startsWith(scope.selector + ' > ') || !/ > img:nth-of-type\(\d+\)$/.test(comment.selector)
+      || !comment.selector.startsWith(scope.selector + ' > ')) return;
+    if (reference?.fingerprint) {
+      if (reference.unresolved?.display || reference.unresolved?.sourceRevision !== recovery.sourceRevision
+        || reference.fingerprint.selector !== comment.selector) return;
+      return { anchorId: recovery.anchorId, artifactAnchor: { ...saved, scope, display } };
+    }
+    if (!/ > img:nth-of-type\(\d+\)$/.test(comment.selector)
       || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(recovery.imageRevision ?? '')) return;
     return { anchorId: recovery.anchorId, artifactAnchor: {
       ...saved, target: { tag: 'img', selector: comment.selector, text: 'img' }, scope, imageRevision: recovery.imageRevision, display,

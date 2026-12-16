@@ -22,6 +22,7 @@ import {
 } from './projects.js';
 import {
   isProjectGitExcludedPath,
+  isProjectGitPrivatePath,
   PROJECT_GIT_EXCLUDE_RULES,
   projectGitOutputPathspec,
   projectGitStagePathspec,
@@ -65,10 +66,12 @@ const DAEMON_PRIVATE_OUTER_ENTRIES = new Set([
 const execFileAsync = promisify(execFile);
 
 const gitObjectCacheOperations = new Map<string, Promise<unknown>>();
-const projectWorktreePreparations = new Map<
+export type ProjectWorktreePreparationMap = Map<
   string,
   Promise<PrepareProjectGitWorktreeResult | null>
->();
+>;
+
+export const projectWorktreePreparations: ProjectWorktreePreparationMap = new Map();
 
 export interface PrepareProjectGitWorktreeInput {
   metadata: ProjectMetadata | null | undefined;
@@ -568,6 +571,7 @@ async function ensureProjectGitExcludeRules(worktreeRoot: string): Promise<void>
       'utf8',
     );
   }
+  await unstageProjectGitPrivatePaths(worktreeRoot);
   await ensureTaskSparseCheckoutPatterns(worktreeRoot);
 }
 
@@ -581,8 +585,75 @@ async function ensureTaskSparseCheckoutPatterns(worktreeRoot: string): Promise<v
   const existingPatterns = new Set(
     current.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean),
   );
-  if (TASK_SPARSE_CHECKOUT_PATTERNS.every((pattern) => existingPatterns.has(pattern))) return;
-  await runGit(['sparse-checkout', 'set', ...TASK_SPARSE_CHECKOUT_PATTERNS], worktreeRoot);
+  const missingPatterns = TASK_SPARSE_CHECKOUT_PATTERNS.filter(
+    (pattern) => !existingPatterns.has(pattern),
+  );
+  if (!missingPatterns.length) return;
+  if (!current) {
+    await runGit(['sparse-checkout', 'init', '--no-cone'], worktreeRoot);
+  }
+
+  // Do not run `sparse-checkout set`: it re-applies every pattern and removes
+  // worktree files whose daemon-staged index entries are intentionally sparse.
+  // A file append only broadens the checkout; the next loop materializes the
+  // newly allowed ignore files without touching task outputs.
+  const separator = current && !current.endsWith('\n') ? '\n' : '';
+  const appended = missingPatterns.map((pattern) => `${pattern}\n`).join('');
+  await writeFile(
+    path.resolve(worktreeRoot, sparsePath),
+    `${current}${separator}# HiDesign managed task files\n${appended}`,
+    'utf8',
+  );
+  await materializeTaskSparseIgnoreFiles(worktreeRoot);
+}
+
+/** Un-hide repository ignore files newly allowed by the task sparse rules. */
+async function materializeTaskSparseIgnoreFiles(worktreeRoot: string): Promise<void> {
+  const entries = (await runGit(['ls-files', '-t', '-z'], worktreeRoot))
+    .split('\0')
+    .filter(Boolean);
+  const hidden = new Set<string>();
+  for (const entry of entries) {
+    if (entry.length < 2 || entry[1] !== ' ') continue;
+    const flag = entry[0];
+    const relative = entry.slice(2).replace(/\\/gu, '/');
+    if (flag === 'S' && (relative === '.gitignore' || relative.endsWith('/.gitignore'))) {
+      hidden.add(relative);
+    }
+  }
+  if (!hidden.size) return;
+  await runGitWithInput(
+    ['update-index', '--no-skip-worktree', '-z', '--stdin'],
+    [...hidden].map((relative) => `${relative}\0`).join(''),
+    worktreeRoot,
+  );
+  const missing: string[] = [];
+  for (const relative of hidden) {
+    if (!await stat(path.join(worktreeRoot, ...relative.split('/'))).catch(() => null)) {
+      missing.push(relative);
+    }
+  }
+  if (missing.length) {
+    await runGitWithInput(
+      ['checkout-index', '-f', '-z', '--stdin'],
+      missing.map((relative) => `${relative}\0`).join(''),
+      worktreeRoot,
+    );
+  }
+}
+
+/** Older auto-stagers could place agent namespaces in the Git index. */
+async function unstageProjectGitPrivatePaths(worktreeRoot: string): Promise<void> {
+  const staged = (await runGit(['diff', '--cached', '--name-only', '-z'], worktreeRoot))
+    .split('\0')
+    .filter(Boolean);
+  const privatePaths = staged.filter(isProjectGitPrivatePath);
+  if (!privatePaths.length) return;
+  await runGitWithInput(
+    ['restore', '--staged', '--pathspec-from-file=-', '--pathspec-file-nul'],
+    privatePaths.map((relative) => `${relative}\0`).join(''),
+    worktreeRoot,
+  );
 }
 
 /**
@@ -873,6 +944,20 @@ export function developerToolsGitContext(input: ProjectGitWorktreeInput) {
     ),
     preparing: projectWorktreePreparations.has(projectWorktreePreparationKey(root)),
   };
+}
+
+/** Report when an already-started Git workspace preparation is still active. */
+export function projectWorktreePreparationState(
+  preparations: ProjectWorktreePreparationMap,
+  input: ProjectGitWorktreeInput,
+): boolean {
+  if (!hasGitWorktreeMetadata(input.metadata)) return false;
+  const root = resolveProjectWorktreeRoot(
+    input.projectsRoot,
+    input.projectId,
+    input.metadata,
+  );
+  return preparations.has(projectWorktreePreparationKey(root));
 }
 
 export interface EnsureProjectGitRuntimeCheckoutInput {

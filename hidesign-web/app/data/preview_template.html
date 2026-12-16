@@ -482,6 +482,7 @@
       var commentPopup = document.getElementById('commentPopup');
       var closeCommentPopup = document.getElementById('closeCommentPopup');
      var commentList = document.getElementById('commentList');
+     if (!SHARED_COMMENTS) (/*COMMENT_CARD_TOOLTIPS*/null)?.(commentList);
       var previewReviewStatus = document.getElementById('previewReviewStatus');
       var reviewControls = document.getElementById('reviewControls');
       var reviewLogin = document.getElementById('reviewLogin');
@@ -533,10 +534,12 @@
       var sharedFocus = null;
       var sharedAnchorBridge = false;
       var sharedSourceRevision = null;
+      var signedSourceRevision = null;
       var fallbackCommentPointer = null;
       var previewLoadId = 0;
       var sharedPickReady = false;
       var sharedPreviewLoaded = false;
+      var pendingPreviewReady = null;
       var sharedRevision = '';
       var openSharedOnReady = false;
       var sharedReviewSettings = null;
@@ -827,6 +830,7 @@
 
       async function loadPage(file, item) {
         var loadId = ++previewLoadId;
+        pendingPreviewReady = null;
         fallbackCommentPointer?.setEnabled(false);
         fallbackCommentPointer = null;
         if (LIVE_REVIEW) {
@@ -870,6 +874,7 @@
         sharedPreviewLoaded = false;
         sharedAnchorBridge = false;
         sharedSourceRevision = null;
+        signedSourceRevision = null;
         if (activeItem) { activeItem.classList.remove('active'); }
         if (item) { item.classList.add('active'); activeItem = item; }
         if (sharedPreview) {
@@ -884,13 +889,19 @@
             var source = file.content || file.path || '';
             var documentUrl = null;
             var assetPolicy = '';
+            var deferredFonts = new Set();
             if (file.url) {
               var assetUrl = new URL(file.url, document.baseURI);
               if (assetUrl.origin !== location.origin) throw new Error('Cross-origin preview');
+              if (OVERVIEW) assetUrl.searchParams.set('preview_fonts', 'defer');
               var response = await fetch(assetUrl, { mode: 'same-origin' });
               if (!response.ok) throw new Error('Preview load failed');
-              source = await response.text();
+              if (OVERVIEW && response.headers.get('Content-Type')?.includes('application/json')) {
+                var bundle = await response.json();
+                source = bundle.html;
+              } else source = await response.text();
               documentUrl = new URL(response.url);
+              if (OVERVIEW) documentUrl.searchParams.delete('preview_fonts');
               assetPolicy = OVERVIEW ? response.headers.get('Content-Security-Policy') : '';
               if (OVERVIEW && !assetPolicy) throw new Error('Missing artifact policy');
             }
@@ -905,11 +916,23 @@
               }
               var depth = Math.max(0, file.filePath.split('/').length - 1);
               var scope = new URL('../'.repeat(depth) || './', documentUrl);
-              parsed.querySelectorAll('link[rel~="stylesheet" i][href]:not([crossorigin])').forEach(function(link) {
+              parsed.querySelectorAll('link[rel~="stylesheet" i][href]').forEach(function(link) {
                 try {
-                  var sheet = new URL(link.getAttribute('href'), new URL(base.getAttribute('href'), documentUrl));
+                  var href = link.getAttribute('href');
+                  var sheet = new URL(href, new URL(base.getAttribute('href'), documentUrl));
+                  var fonts = bundle?.fonts?.[href];
+                  if (Array.isArray(fonts) && !fonts.length && !link.matches('[integrity],[disabled],[media]')) {
+                    link.rel = 'preload';
+                    link.as = 'style';
+                    link.setAttribute('data-od-font-sheet', '');
+                  }
                   if (sheet.origin === scope.origin && sheet.pathname.startsWith(scope.pathname)) {
-                    link.crossOrigin = 'anonymous';
+                    if (!link.hasAttribute('crossorigin')) link.crossOrigin = 'anonymous';
+                    if (Array.isArray(fonts) && fonts.length && !link.matches('[integrity],[disabled],[media]')) {
+                      sheet.searchParams.set('preview_fonts', 'defer');
+                      link.href = sheet.href;
+                      fonts.forEach(function(url) { deferredFonts.add(url); });
+                    }
                   }
                 } catch (_) {}
               });
@@ -931,7 +954,8 @@
               parsed.head.prepend(policy);
             }
             var doctype = parsed.doctype ? new XMLSerializer().serializeToString(parsed.doctype) : '';
-            var sourceRevision = commentSourceRevision(source);
+            var servedRevision = commentSourceRevision(source);
+            var sourceRevision = bundle?.sourceRevision || servedRevision;
             observedDocument = doctype + parsed.documentElement.outerHTML + SHARED_COMMENTS.selectionBridge.replace('__OD_SHARE_SOURCE_REVISION__', sourceRevision);
           } catch (error) {
             // The URL preview can still render if its HTML could not be fetched.
@@ -942,14 +966,16 @@
           // URL fallback uses DOM access for comments and keeps scripts disabled.
           iframe.setAttribute('sandbox', 'allow-same-origin');
         }
-        iframe.addEventListener('load', function() {
-          if (iframe !== currentIframe || loadId !== previewLoadId) return;
+        function previewReady() {
+          if (iframe !== currentIframe || loadId !== previewLoadId || sharedPreviewLoaded) return;
+          pendingPreviewReady = null;
           sharedPreviewLoaded = true;
           if (commentStateObserver) commentStateObserver.disconnect();
           hideLoading();
           if (observedDocument !== null) {
             sharedAnchorBridge = true;
             sharedSourceRevision = sourceRevision;
+            if (servedRevision !== sourceRevision) signedSourceRevision = servedRevision;
             sharedPickReady = true;
             postSharedCommentState();
             continueSharedFocus();
@@ -965,15 +991,9 @@
             var doc = iframe.contentDocument;
             if (doc && doc.title) { document.title = doc.title; }
             if (doc && doc.body) {
-              commentStateObserver = new MutationObserver(function(records) {
-                if (records.some(function(record) {
-                  return record.type === 'childList' || record.attributeName === 'hidden'
-                    || record.attributeName === 'aria-selected' || record.target.matches(commentStateSelector);
-                })) scheduleCommentPinSync();
-              });
+              commentStateObserver = new MutationObserver(function() { scheduleCommentPinSync(); });
               commentStateObserver.observe(doc.body, {
-                subtree: true, childList: true, attributes: true,
-                attributeFilter: ['class', 'style', 'hidden', 'open', 'aria-hidden', 'aria-selected']
+                subtree: true, childList: true, attributes: true, characterData: true
               });
               doc.addEventListener('click', scheduleCommentPinSync, true);
               doc.addEventListener('toggle', scheduleCommentPinSync, true);
@@ -1023,8 +1043,23 @@
           renderPageComments(iframe);
           scheduleCommentPinSync();
           continueSharedFocus();
-        }, { once: true });
+        }
+        iframe.addEventListener('load', previewReady, { once: true });
         if (observedDocument !== null) {
+          // The bridge and deferred application scripts are ready at DOMContentLoaded.
+          // Unrelated images and fonts must not hold the whole comment panel behind the overlay.
+          var readyId = loadId;
+          pendingPreviewReady = { id: readyId, ready: previewReady };
+          observedDocument += '<script>document.addEventListener("DOMContentLoaded",function(){' +
+            'parent.parent.postMessage({type:"overview-preview-ready",id:' + JSON.stringify(readyId) + '},"*");' +
+            '},{once:true});<\/script>';
+          if (deferredFonts.size || parsed.querySelector('link[data-od-font-sheet]')) {
+            observedDocument += '<script>window.addEventListener("load",function(){' +
+              'document.querySelectorAll("link[data-od-font-sheet]").forEach(function(link){link.rel="stylesheet";});' +
+              JSON.stringify(Array.from(deferredFonts)).replace(/</g, '\\u003c') + '.forEach(function(url){' +
+              'var link=document.createElement("link");link.rel="stylesheet";link.href=url;document.head.appendChild(link);' +
+              '});},{once:true});<\/script>';
+          }
           // Artifact scripts need to run for prototype navigation. Keep the
           // document opaque to the share shell and its review session.
           iframe.setAttribute('sandbox', 'allow-scripts');
@@ -1103,6 +1138,8 @@
 
       function setCommentPanelOpen(open) {
         if (SHARED_COMMENTS) {
+          // Give the artifact the same minimum width as the shared comment dock.
+          if (open && OVERVIEW && iframeContainer.clientWidth < 800) navigation.collapse();
           if (sharedReady) postShared('share-comments-toggle', { open: open });
           else openSharedOnReady = open;
         } else commentPopup.classList.toggle('visible', open);
@@ -1469,7 +1506,16 @@
       }
 
       function sharedComment(comment) {
+        var position = comment.position;
+        var anchor = position?.artifactAnchor;
+        // Earlier shares fingerprinted the signed HTML. Only translate this exact response.
+        if (signedSourceRevision && anchor?.sourceRevision === signedSourceRevision) {
+          position = Object.assign({}, position, {
+            artifactAnchor: Object.assign({}, anchor, { sourceRevision: sharedSourceRevision })
+          });
+        }
         return Object.assign({}, comment, {
+          position: position,
           filePath: normalizePath(comment.filePath),
           targetType: commentTargetType(comment),
           authorMemberId: comment.authorMemberId || comment.memberId,
@@ -1664,6 +1710,11 @@
         sharedFrame.srcdoc = SHARED_COMMENTS.html;
         window.addEventListener('message', function(event) {
           var message = event.data;
+          if (pendingPreviewReady && event.source === sharedPreview?.contentWindow && event.origin === 'null'
+            && message?.type === 'overview-preview-ready' && message.id === pendingPreviewReady.id) {
+            pendingPreviewReady.ready();
+            return;
+          }
           if (event.source !== sharedFrame.contentWindow || event.origin !== location.origin
             || !message || message.token !== SHARED_COMMENTS.token || message.channel !== 'share-preview-comments') return;
           if (message.type === 'ready') {
@@ -2040,7 +2091,7 @@
           var bodyText = commentBodyText(comment);
           if (bodyText) {
             var textEl = document.createElement('div');
-            textEl.className = 'comment-card-text';
+            textEl.className = 'comment-card-text comment-card-copy';
             textEl.textContent = bodyText;
             card.appendChild(textEl);
           }
@@ -2055,8 +2106,7 @@
           footer.className = 'comment-card-footer';
           var location = document.createElement('span');
           location.className = 'comment-card-location';
-          var number = taskPinNumbers.get(comment.id);
-          location.textContent = [number ? '#' + number : '', comment.filePath, commentTargetType(comment)].filter(Boolean).join(' · ');
+          location.textContent = [comment.filePath, commentTargetType(comment)].filter(Boolean).join(' · ');
           location.title = location.textContent;
           footer.appendChild(location);
           var replies = getRepliesForComment(comment.id, comments);

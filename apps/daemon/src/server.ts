@@ -787,7 +787,7 @@ import { registerDeployRoutes, registerDeploymentCheckRoutes } from './routes/de
 import { registerMediaRoutes } from './routes/media.js';
 import { registerProjectRoutes, registerProjectArtifactRoutes, registerProjectFileRoutes, registerProjectUploadRoutes, createEnforceWorkspaceProjectMutation } from './routes/project/index.js';
 import { createApplicationPreviews } from './artifacts/application-preview.js';
-import { shutdownApplicationBuilds } from './artifacts/application-build.js';
+import { abortApplicationBuilds, shutdownApplicationBuilds } from './artifacts/application-build.js';
 import { registerVelaRoutes } from './routes/vela.js';
 import { registerVela2HideSignRoutes } from './routes/vela-hidesign.js';
 import { registerCollabContextHideSignRoutes } from './routes/collab-context-hidesign.js';
@@ -9411,6 +9411,44 @@ const projectRouteResult = registerProjectRoutes(app, {
     isProjectUnmaterializedPlaceholder: (projectId) =>
       projectIsUnmaterializedSharedPlaceholder(projectId),
     releaseGitRuntimeRoot: runtimeRoot => developerTools.releaseRuntimeRoot(runtimeRoot),
+    // A delete must not orphan a process that keeps writing into a directory
+    // that is about to disappear. Everything this daemon runs for the task is
+    // force-stopped first; a survivor rejects, and the route turns that into a
+    // 409 that leaves the task intact.
+    stopTaskProcesses: async ({ projectId, metadata }) => {
+      const conversationIds = listConversations(db, projectId)
+        .map((conversation: { id: string }) => conversation.id);
+      let root: string | undefined;
+      try {
+        root = resolveProjectDir(PROJECTS_DIR, projectId, metadata ?? undefined);
+      } catch {
+        // The task directory may already be gone; conversation ids still cover it.
+      }
+      const runtimeRoot = developerToolsGitContext({
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+        projectId,
+        metadata,
+      })?.runtimeRoot;
+      const failures: string[] = [];
+      const attempt = async (label: string, operation: () => Promise<void>) => {
+        try {
+          await operation();
+        } catch (error) {
+          failures.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      };
+      await attempt('preview and build commands', () => developerTools.stopForTask({
+        conversationIds,
+        ...(root ? { root } : {}),
+        ...(runtimeRoot ? { runtimeRoot } : {}),
+      }));
+      await attempt('preview watchers', () => developerToolsRoutes.closePreviewWatchers(conversationIds));
+      if (root) await attempt('application builds', () => abortApplicationBuilds(root));
+      if (runtimeRoot) await attempt('runtime application builds', () => abortApplicationBuilds(runtimeRoot));
+      await attempt('terminals', () => terminalService.killForProject(projectId));
+      if (failures.length) throw new Error(failures.join('; '));
+    },
     fetchWorkspaceDirectory,
     configuredEnv: configuredAmrEnv,
     fetchProjectCreationWorkspaceDirectory,
@@ -9644,7 +9682,7 @@ const projectRouteResult = registerProjectRoutes(app, {
     url => observeRepresentativePage(browserSessionService, url),
     runtimeRoot => gitRuntimeSync.release(runtimeRoot),
   );
-  registerDeveloperToolsRoutes(app, {
+  const developerToolsRoutes = registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, design,
     developerTools, taskBrowser, authorizeProjectRequest,

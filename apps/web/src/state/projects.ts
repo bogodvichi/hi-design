@@ -391,6 +391,37 @@ export async function listProjects(options?: {
   }
 }
 
+/** Wait before a failed workspace project list is retried once. */
+const PROJECT_LIST_RETRY_DELAY_MS = 1_200;
+/** Longest authority outage window a list refresh will sit out. */
+const PROJECT_LIST_MAX_RETRY_DELAY_MS = 30_000;
+
+/**
+ * How long to wait before re-listing workspace projects after a failed read,
+ * or `null` when a retry cannot succeed and should be skipped.
+ *
+ * The daemon answers a failed authority read from its outage circuit until the
+ * reported window closes, so a fixed short retry only spends a request to be
+ * told the same thing. Wait the window out while it stays short enough to keep
+ * a refresh responsive; past that, report the failure and keep the last-good
+ * list instead of holding the view in a loading state.
+ */
+export function projectListRetryDelayMs(error: unknown): number | null {
+  const value = error !== null && typeof error === 'object'
+    ? error as Record<string, unknown>
+    : {};
+  const retryAfterMs = value.retryAfterMs;
+  if (
+    value.retryable !== true
+    || typeof retryAfterMs !== 'number'
+    || !Number.isFinite(retryAfterMs)
+    || retryAfterMs <= 0
+  ) {
+    return PROJECT_LIST_RETRY_DELAY_MS;
+  }
+  return retryAfterMs <= PROJECT_LIST_MAX_RETRY_DELAY_MS ? retryAfterMs : null;
+}
+
 export async function listWorkspaceProjectSummaries(options: {
   context: WorkspaceCollabContext;
   throwOnError?: boolean;

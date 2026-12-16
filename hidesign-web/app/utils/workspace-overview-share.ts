@@ -1,9 +1,11 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { posix } from 'node:path';
 import { load } from 'cheerio';
+import postcss from 'postcss';
 import type { WorkspaceOverviewItem, WorkspaceOverviewSource } from '../../../packages/contracts/src/api/workspace-overview.ts';
 import { SHARE_REVIEW_LOOPBACK } from '../../../packages/contracts/src/api/auth.ts';
 import { isPreviewExecutableScriptType } from '../../../packages/contracts/src/runtime/preview-sandbox-shim.ts';
+import { isApprovedFontStylesheetHref } from '../../../packages/contracts/src/runtime/preview-fonts.ts';
 
 // The opaque artifact srcDoc inherits this policy. Its scoped asset policy
 // further restricts each document, including network access and the base URL.
@@ -104,6 +106,56 @@ function rewriteImportMaps(html: string, asset: (url: string) => string): string
     html = html.slice(0, startTag.endOffset) + rewritten + html.slice(endTag.startOffset);
   }
   return html;
+}
+
+// Keep layout rules, conditional imports and cascade layers in the original sheet.
+export function splitOverviewFonts(css: string) {
+  const fonts: string[] = [];
+  if (!/@(?:import|font-face)/i.test(css)) return { css, fonts };
+  try {
+    const sheet = postcss.parse(css);
+    const rules = sheet.nodes.filter(node => node.type !== 'comment');
+    if (rules.length && rules.every(node => node.type === 'atrule' && node.name.toLowerCase() === 'font-face')) {
+      return { css, fonts, fontOnly: true };
+    }
+    for (const node of [...sheet.nodes]) {
+      if (node.type === 'comment') continue;
+      if (node.type !== 'atrule' || node.nodes || !/^(charset|layer|import)$/i.test(node.name)) break;
+      if (node.name.toLowerCase() !== 'import') continue;
+      const match = /^(?:url\(\s*(?:"([^"]+)"|'([^']+)'|([^'"\s()]+))\s*\)|"([^"]+)"|'([^']+)')$/i.exec(node.params);
+      const ref = match?.slice(1).find(Boolean);
+      if (!ref || !isApprovedFontStylesheetHref(ref)) continue;
+      fonts.push(ref);
+      node.remove();
+    }
+    return { css: fonts.length ? sheet.toString() : css, fonts };
+  } catch {
+    return { css, fonts: [] };
+  }
+}
+
+export async function overviewFontImports(html: string, documentPath: string, readSheet: (path: string, key: string) => Promise<string | undefined>) {
+  const $ = load(html);
+  $('template').remove();
+  const base = new URL(overviewSharePath(documentPath), 'https://overview.invalid/');
+  // Empty lists mark a whole font sheet. Other entries defer only the listed imports.
+  const fonts: Record<string, string[]> = {};
+  for (const link of $('link[rel~="stylesheet" i][href]:not([integrity],[disabled],[media])').toArray()) {
+    const href = link.attribs.href;
+    if (!href || Object.hasOwn(fonts, href) || !URL.canParse(href, base)) continue;
+    if (isApprovedFontStylesheetHref(href)) {
+      fonts[href] = [];
+      continue;
+    }
+    const url = new URL(href, base);
+    const key = url.searchParams.get('asset_key');
+    if (!key || url.origin !== base.origin || !/\.css$/i.test(url.pathname)) continue;
+    const css = await readSheet(url.pathname.slice(1), key);
+    if (!css) continue;
+    const result = splitOverviewFonts(css);
+    if (result.fontOnly || result.fonts.length) fonts[href] = result.fonts;
+  }
+  return fonts;
 }
 
 /** Give static imports and assets URLs that authorize just the named file. */
