@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
   applyManualEditPatch,
+  prepareManualEditSource,
   isManualEditFullHtmlDocument,
   readManualEditAttributes,
   readManualEditFields,
@@ -51,6 +52,58 @@ describe('manual edit source patches', () => {
   afterEach(() => {
     Reflect.deleteProperty(globalThis, 'DOMParser');
     Reflect.deleteProperty(globalThis, 'CSS');
+  });
+
+  it('keeps interaction overrides on one element and replaces only the edited state field', async () => {
+    const id = 'button-cta';
+    const base = { kind: 'set-style', id, styles: { color: 'var(--brand)' } } as const;
+    const interaction = { scope: 's1', state: 'hover' as const, exclusions: { color: ['hover' as const] } };
+    const first = await prepareManualEditSource(baseSource, { ...base, interaction });
+    expect(first.ok).toBe(true);
+    expect(first.source).toContain('<button data-od-id="button-cta" data-od-state-key="s1">');
+    expect(first.source).toContain('[data-od-state-key="s1"]:hover { color: var(--brand) !important; }');
+    const normal = await prepareManualEditSource(first.source, {
+      ...base, interaction: { ...interaction, state: 'normal' }, styles: { color: '#ff0000', paddingTop: '8px' },
+    });
+    const next = await prepareManualEditSource(normal.source, { ...base, interaction, styles: { color: '#abcdef' } });
+    expect(next.source).toContain(':not(:where(:hover)) { color: #ff0000 !important; }');
+    expect(next.source).toContain('[data-od-state-key="s1"] { padding-top: 8px !important; }');
+    expect(next.source).toContain(':hover { color: #abcdef !important; }');
+    expect(next.source).not.toContain('var(--brand)');
+    expect(next.source.match(/<style data-od-state-styles/g)).toHaveLength(1);
+    expect((await prepareManualEditSource(next.source, { ...base, interaction, id: 'card' })).ok).toBe(false);
+    expect((await prepareManualEditSource(next.source, { ...base, interaction, styles: { color: '</style>' } })).ok).toBe(false);
+  });
+
+  it('moves the original HTML bytes between containers and computes the new selection path', async () => {
+    const source = `<main><div><p style='transform:rotate(1deg)'>&amp; A</p><p>B</p></div><div><p>C</p></div></main>`;
+    const move = await prepareManualEditSource(source, {
+      kind: 'move-element', id: 'path-0-0-0', from: 'path-0-0', parent: 'path-0-1', before: 'path-0-1-0',
+    });
+    expect(move.ok).toBe(true);
+    expect(move.movedId).toBe('path-0-1-0');
+    expect(move.source).toBe(`<main><div><p>B</p></div><div><p style='transform:rotate(1deg)'>&amp; A</p><p>C</p></div></main>`);
+    expect(move.edits).toHaveLength(2);
+  });
+
+  it('rejects stale, cyclic, ambiguous, invalid list and runtime insertions', async () => {
+    const source = '<main data-od-id="wrap"><div data-od-id="box"><p data-od-id="text">A</p></div><ul data-od-id="list"></ul><i data-od-id="dup"></i><i data-od-id="dup"></i></main>';
+    const move = { kind: 'move-element', id: 'box', from: 'wrap', parent: 'wrap', before: null } as const;
+    for (const patch of [{ from: 'list' }, { parent: 'box' }, { parent: 'text' }, { parent: 'list' },
+      { before: 'text' }, { before: 'dup' }, { id: 'runtime:body > main:nth-of-type(1)' }]) {
+      expect(await prepareManualEditSource(source, { ...move, ...patch })).toMatchObject({ ok: false, source });
+    }
+  });
+
+  it.each(['hero-title', 'runtime:body > div:nth-of-type(1)'])('saves and detaches variables on %s without changing the table', (id) => {
+    const bound = applyManualEditPatch(baseSource, {
+      kind: 'set-style', id, styles: { color: 'var(--brand)', fontSize: 'var(--TitleSize)' },
+    });
+    expect(bound.ok).toBe(true);
+    expect(readManualEditStyles(bound.source, id)).toMatchObject({ color: 'var(--brand)', fontSize: 'var(--TitleSize)' });
+    const fixed = applyManualEditPatch(bound.source, { kind: 'set-style', id, styles: { fontSize: '18px' } });
+    expect(readManualEditStyles(fixed.source, id)).toMatchObject({ color: 'var(--brand)', fontSize: '18px' });
+    expect(fixed.source).toContain(':root { --brand: #111; }');
   });
 
   it('persists independent styles for nested runtime divs across reloads and subsequent edits', () => {

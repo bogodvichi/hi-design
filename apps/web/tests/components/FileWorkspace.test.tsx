@@ -1790,12 +1790,7 @@ describe('FileWorkspace launcher tab creation', () => {
       act(() => {
         window.dispatchEvent(new MessageEvent('message', {
           source: frame.contentWindow,
-          data: {
-            type: 'od-edit-drag-commit',
-            id: 'copy',
-            transform: 'translate(12px, 8px)',
-            display: 'block',
-          },
+          data: { type: 'od-edit-text-draft', id: 'copy', value: 'Edited copy' },
         }));
       });
 
@@ -1877,12 +1872,7 @@ describe('FileWorkspace launcher tab creation', () => {
       act(() => {
         window.dispatchEvent(new MessageEvent('message', {
           source: frame.contentWindow,
-          data: {
-            type: 'od-edit-drag-commit',
-            id: 'copy',
-            transform: 'translate(12px, 8px)',
-            display: 'block',
-          },
+          data: { type: 'od-edit-text-draft', id: 'copy', value: 'Edited copy' },
         }));
       });
 
@@ -1992,12 +1982,7 @@ describe('FileWorkspace launcher tab creation', () => {
       act(() => {
         window.dispatchEvent(new MessageEvent('message', {
           source: frame.contentWindow,
-          data: {
-            type: 'od-edit-drag-commit',
-            id: 'copy',
-            transform: 'translate(12px, 8px)',
-            display: 'block',
-          },
+          data: { type: 'od-edit-text-draft', id: 'copy', value: 'Edited copy' },
         }));
       });
     }
@@ -2141,12 +2126,7 @@ describe('FileWorkspace launcher tab creation', () => {
       act(() => {
         window.dispatchEvent(new MessageEvent('message', {
           source: frame.contentWindow,
-          data: {
-            type: 'od-edit-drag-commit',
-            id: 'copy',
-            transform: 'translate(12px, 8px)',
-            display: 'block',
-          },
+          data: { type: 'od-edit-text-draft', id: 'copy', value: 'Edited copy' },
         }));
       });
 

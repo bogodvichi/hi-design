@@ -1,0 +1,140 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Button } from '@open-design/components';
+import { boundVariable, compatibleValue, tableName, variableGraph, type EditVariable } from '../edit-mode/variables';
+import { useT } from '../i18n';
+import { Icon } from './Icon';
+import { ColorRow, UnitRow } from './ManualEditFields';
+import { ManualEditSelect } from './ManualEditSelect';
+import css from './ManualEditControls.module.css';
+
+export type SaveVariable = (variable: EditVariable, value: string) => Promise<boolean>;
+
+export function ManualEditVariables({ files, live, name, pageName, source, onSave, back, busy }: {
+  files: EditVariable[];
+  live: EditVariable[];
+  name?: string;
+  pageName: string;
+  source: string;
+  onSave: SaveVariable;
+  back: () => void;
+  busy?: boolean;
+}) {
+  const t = useT();
+  const [query, setQuery] = useState('');
+  const [table, setTable] = useState<string>();
+  const [selected, setSelected] = useState<string>();
+  const [inline, setInline] = useState<EditVariable[]>([]);
+  const focus = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let active = true;
+    void import('../edit-mode/variable-source').then(({ fileVariables }) => {
+      if (active) setInline(fileVariables(pageName, source));
+    });
+    return () => { active = false; };
+  }, [pageName, source]);
+
+  const { graph, initial } = useMemo(() => {
+    const rows = [...inline, ...files];
+    const declared = new Set(rows.map(item => item.name));
+    const graph = variableGraph([...rows, ...live.filter(item => !declared.has(item.name))]);
+    const matches = rows.filter(item => item.name === name);
+    const resolved = live.find(item => item.name === name)?.value;
+    const initial = matches.find(item => graph.trace(item).resolved === resolved) ?? matches[0]
+      ?? live.find(item => item.name === name);
+    return { graph, initial };
+  }, [inline, files, live, name]);
+  const keys = [...graph.tables.keys()];
+  const active = table !== undefined && graph.tables.has(table) ? table : initial ? tableName(initial) : keys[0] ?? '';
+  const target = selected ?? (initial && tableName(initial) === active ? initial.name : undefined);
+  const search = query.trim().toLowerCase();
+  const rows = [...(graph.tables.get(active)?.values() ?? [])];
+  useLayoutEffect(() => {
+    if (!search) focus.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [active, target, search, inline]);
+  return <>
+    <div className="manual-edit-titlebar">
+      <Button variant="ghost" size="icon" aria-label={t('common.back')} onClick={back}><Icon name="arrow-left" size={16} /></Button>
+      <span>{t('manualEdit.configureVariables')}</span>
+    </div>
+    <div className={css.filters}>
+      <input className={css.search} placeholder={t('manualEdit.searchVariables')} value={query}
+        onChange={event => setQuery(event.currentTarget.value)} />
+      {keys.length > 1 ? <ManualEditSelect aria-label={t('manualEdit.variableTable')} value={active} onChange={event => {
+        setTable(event.currentTarget.value);
+        setSelected(undefined);
+        setQuery('');
+      }}>
+        {keys.map(key => <option key={key} value={key}>{key || t('manualEdit.pageVariables')}</option>)}
+      </ManualEditSelect> : <small>{active || t('manualEdit.pageVariables')}</small>}
+    </div>
+    <div className={`manual-edit-scroll ${css.definitions}`}>
+      {rows.map(item => {
+        const { path, resolved, cycle } = graph.trace(item);
+        const references = path.slice(1).map(row => row.name);
+        const finalValue = cycle ? '↻' : resolved ?? '';
+        const chain = [...references, finalValue].join(' → ');
+        if (search && ![item.name, item.value, chain].join(' ').toLowerCase().includes(search)) return null;
+        const open = item.name === target;
+        return <div key={active + ':' + item.name} ref={open ? focus : null} className={css.definition} data-active={open}>
+          <button type="button" aria-label={item.name} aria-expanded={open} onClick={() => setSelected(open ? '' : item.name)}>
+            <span className={css.summary}>
+              <strong>{item.name}</strong>
+              <span className={css.chain} title={item.value}>
+                {references.length > 0 && references.join(' → ') + ' → '}
+                {resolved && compatibleValue('color', resolved)
+                  ? <span className={css.colorValue}><i aria-hidden style={{ backgroundColor: resolved }} />{resolved}</span>
+                  : finalValue}
+              </span>
+            </span>
+            <Icon name={open ? 'chevron-down' : 'chevron-right'} size={18} />
+          </button>
+          {open && (item.source && !item.ambiguous
+            ? <VariableForm key={item.value} item={item} rows={rows} graph={graph} onSave={onSave} busy={busy} />
+            : <small>{t('manualEdit.variableReadOnly')}</small>)}
+        </div>;
+      })}
+      <p className={css.empty}>{t('manualEdit.referenceValuesEmpty')}</p>
+    </div>
+  </>;
+}
+
+function VariableForm({ item, rows, graph, onSave, busy }: {
+  item: EditVariable; rows: EditVariable[]; graph: ReturnType<typeof variableGraph>; onSave: SaveVariable; busy?: boolean;
+}) {
+  const t = useT();
+  const [value, setValue] = useState(item.value);
+  const json = /\.json$/i.test(item.source ?? '');
+  const alias = json ? /^\{([^{}]+)\}$/.exec(value)?.[1] : boundVariable(value);
+  const reference = (name: string) => json ? '{' + name + '}' : 'var(' + name + ')';
+  const invalid = graph.invalid(item, value.trim());
+  // Classify the saved value so typing an incomplete value never remounts the input.
+  const base = graph.trace(item).resolved ?? item.value;
+  const label = t('manualEdit.variableValue');
+  const numeric = /^-?\d+(?:\.\d+)?(?:[a-z]+|%)?$/i.test(base);
+  return <form className={css.editor} onSubmit={event => {
+    event.preventDefault();
+    if (!invalid && !busy && value.trim() !== item.value) void onSave(item, value.trim());
+  }}>
+    {!alias && (compatibleValue('color', base)
+      ? <ColorRow label={label} value={value} onChange={setValue} />
+      : numeric ? <UnitRow label={label} value={value} onChange={setValue} unit="raw" />
+      : <label className="cc-row">
+          <span className="cc-label">{label}</span>
+          <span className="cc-value"><input value={value} onChange={event => setValue(event.currentTarget.value)} /></span>
+        </label>)}
+    <label className="cc-row">
+      <span className="cc-label">{t('manualEdit.variableReference')}</span>
+      <ManualEditSelect inline aria-label={t('manualEdit.referenceVariable')} value={alias ?? ''} onChange={event => {
+        const next = event.currentTarget.value;
+        setValue(next ? reference(next) : graph.trace({ ...item, value }).resolved ?? '');
+      }}>
+        <option value="">{t('manualEdit.fixedValue')}</option>
+        {alias && !rows.some(row => row.name === alias) && <option value={alias}>{alias}</option>}
+        {rows.filter(row => row.name !== item.name).map(row =>
+          <option key={row.name} value={row.name}>{row.name}</option>)}
+      </ManualEditSelect>
+    </label>
+    <small role={invalid ? 'alert' : undefined}>{t(invalid ? 'manualEdit.invalidVariable' : 'manualEdit.variableScope')}</small>
+    <Button type="submit" variant="subtle" disabled={busy || invalid || item.value === value.trim()}>{t('common.save')}</Button>
+  </form>;
+}

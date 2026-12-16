@@ -133,19 +133,6 @@ describe('FileViewer manual edit regressions', () => {
 
   const FONT_SIZE_ROW = 'Font size';
 
-  // The bridge posts this once a free drag-to-reposition passes the 4px
-  // threshold and the pointer is released; the transform it carries is the
-  // element's new translate().
-  async function dropManualEditDrag(id: string, transform: string) {
-    const frame = await previewFrame();
-    act(() => {
-      window.dispatchEvent(new MessageEvent('message', {
-        data: { type: 'od-edit-drag-commit', id, transform },
-        source: frame.contentWindow,
-      }));
-    });
-  }
-
   it('uses a flush canvas and inspector without card borders', () => {
     const css = readFileSync('src/components/ManualEditPanel.module.css', 'utf-8');
     expect(css).toMatch(/padding: 0;\s+gap: 0;/);
@@ -153,10 +140,11 @@ describe('FileViewer manual edit regressions', () => {
       const rule = css.split(selector)[1]?.split('}')[0];
       expect(rule).toMatch(/border: 0;\s+border-radius: 0;/);
       expect(rule).toContain('box-shadow: none;');
+      if (selector === '.panel:global') expect(rule).toContain('border-left: 1px solid var(--border);');
     }
   });
 
-  it('docks the inspector without covering the frozen-width HTML preview', async () => {
+  it('preserves the preview scale and allows the frozen-width canvas to scroll beside the dock', async () => {
     const originalRect = Element.prototype.getBoundingClientRect;
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
       if (this.classList.contains('viewer-body')) {
@@ -189,8 +177,7 @@ describe('FileViewer manual edit regressions', () => {
     expect(canvas.parentElement).toBe(workspace);
     expect(shell.style.width).toBe('1200px'); // no responsive reflow
     const visualScale = Number(shell.style.transform.slice('scale('.length, -1));
-    const availableWidth = 1200 - 320;
-    expect(visualScale).toBeCloseTo(availableWidth / 1200);
+    expect(visualScale).toBe(1);
   });
 
   it('previews text immediately and autosaves without closing or remounting the inspector', async () => {
@@ -315,6 +302,36 @@ describe('FileViewer manual edit regressions', () => {
       styles: { fontSize: '4px' },
     };
     expect(cancelManualEditPendingStyleSnapshot(otherTargetPending, 'cta', ['fontSize'])).toBe(otherTargetPending);
+  });
+
+  it('filters variable choices by property and ignores messages for a previous selection', async () => {
+    const source = '<!doctype html><html><body><h1 data-od-id="hero">Hero</h1></body></html>';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(source, { headers: { 'Content-Type': 'text/html' } })));
+    vi.stubGlobal('CSS', { ...CSS, supports: (key: string, value: string) => key === 'color' && value.startsWith('#') });
+    render(<FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()} liveHtml={source} />);
+    await enterManualEditMode();
+    await selectManualEditTarget();
+    const frame = await previewFrame();
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    const broadcast = (id: string) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od-edit-variables', id, values: { '--Brand': '#003366', '--space': '8px' } },
+      }));
+    });
+    broadcast('other');
+    expect(screen.queryByTitle('Bind variable')).toBeNull();
+    broadcast('hero');
+    fireEvent.click(screen.getByTitle('Bind variable'));
+    expect(screen.queryByText('--space')).toBeNull();
+    fireEvent.click(screen.getByText('--Brand'));
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'od-edit-preview-style', id: 'hero', styles: { color: 'var(--Brand)' },
+    }), '*');
+    fireEvent.click(screen.getByTitle('Bind variable · --Brand'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Bind variable' })).toBeNull();
+    expect(screen.getByTestId('manual-edit-mode-toggle').getAttribute('aria-pressed')).toBe('true');
   });
 
   it('opens the inspector immediately and selects the first visible target once targets arrive', async () => {
@@ -794,8 +811,8 @@ describe('FileViewer manual edit regressions', () => {
     });
   });
 
-  it('automatically persists a dropped drag', async () => {
-    const source = '<!doctype html><html><body><main data-od-id="hero">Hero</main></body></html>';
+  it('persists the structural insertion on drop', async () => {
+    const source = '<!doctype html><html><body><main data-od-id="hero">Hero</main><aside>Side</aside></body></html>';
     const savedBodies: string[] = [];
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
@@ -819,27 +836,20 @@ describe('FileViewer manual edit regressions', () => {
     await enterManualEditMode();
     await selectManualEditTarget();
     await findStyleInput(FONT_SIZE_ROW);
-    // Nothing is dirty before the drag, so no Reset is offered.
-    expect(screen.queryByText('Reset')).toBeNull();
-
-    await dropManualEditDrag('hero', 'translate(12px, 8px)');
-
-    // The drop is a pending edit like any inspector change: nothing on disk yet,
-    // but the panel is dirty so Reset/Save act on it.
-    expect(fetchMock).not.toHaveBeenCalledWith(
-      '/api/projects/project-1/files',
-      expect.objectContaining({ method: 'POST' }),
-    );
-
-
-    await waitFor(() => {
-      expect(savedBodies.length).toBe(1);
+    const frame = await previewFrame();
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od-edit-drag-commit', id: 'hero', from: '__body__', parent: '__body__', before: null },
+      }));
     });
-    const payload = { content: projectFileWriteContent(savedBodies[0], source) };
-    expect(payload.content).toContain('translate(12px, 8px)');
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+    const updated = projectFileWriteContent(savedBodies[0], source);
+    expect(updated).toContain('<aside>Side</aside><main data-od-id="hero">Hero</main>');
+    expect(updated).not.toContain('translate(');
   });
 
-  it('keeps a drag on an unselected element out of the open panel draft', async () => {
+  it('ignores obsolete free-position drag messages', async () => {
     const source = '<!doctype html><html><body><main data-od-id="hero">Hero</main><aside data-od-id="side">Side</aside></body></html>';
     const fetchMock = vi.fn(async () =>
       new Response(source, { status: 200, headers: { 'Content-Type': 'text/html' } }),
@@ -856,12 +866,15 @@ describe('FileViewer manual edit regressions', () => {
     await selectManualEditTarget();
     await findStyleInput(FONT_SIZE_ROW);
 
-    // A drag commit for a different element must not dirty the panel that is
-    // showing `hero` — otherwise Save would write someone else's transform
-    // into this element's draft.
-    await dropManualEditDrag('side', 'translate(40px, 0px)');
-
-    expect(screen.queryByText('Reset')).toBeNull();
+    const frame = await previewFrame();
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od-edit-drag-commit', id: 'hero', transform: 'translate(40px, 0px)' },
+      }));
+    });
+    fireEvent.click(screen.getByTestId('manual-edit-mode-toggle'));
+    await waitFor(() => expect(screen.getByTestId('manual-edit-mode-toggle').getAttribute('aria-pressed')).toBe('false'));
     expect(fetchMock).not.toHaveBeenCalledWith(
       '/api/projects/project-1/files',
       expect.objectContaining({ method: 'POST' }),

@@ -1,0 +1,287 @@
+.variable, .layers {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  width: 22px;
+  height: 26px;
+  flex: 0 0 22px;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.variable {
+  align-self: center;
+  color: color-mix(in srgb, var(--text-muted) 55%, transparent);
+}
+
+.variable svg { display: block; }
+.variable[data-bound=true], .variable[aria-expanded=true] {
+  color: var(--text-muted);
+}
+
+.variable[data-bound=true]:hover {
+  background: transparent;
+}
+
+.layers:hover, .variable[data-bound=false]:hover, .option:hover, .option[aria-pressed=true] {
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+
+.menu {
+  position: fixed;
+  width: min(288px, calc(100vw - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
+  padding: 4px;
+  z-index: 1100;
+  color: var(--text);
+}
+
+.option, .row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.option {
+  width: 100%;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.option:focus-visible, .layers:focus-visible, .variable:focus-visible {
+  outline: 2px solid var(--text-soft);
+  outline-offset: -2px;
+}
+
+.option span, .option small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.option i {
+  flex: 0 0 15px;
+  height: 15px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.row > i { flex: 0 0 22px; }
+.option small {
+  margin-left: auto;
+  max-width: 45%;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.heading {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 8px 10px 4px;
+}
+
+.menu:has(> .toolbar) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.options {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-panel);
+  padding: 2px 4px 6px;
+}
+
+.search, .select > select {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: var(--radius);
+  height: 30px;
+  font-size: 13px;
+}
+
+.select {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.select > select {
+  appearance: none;
+  padding-right: 30px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.select > svg {
+  position: absolute;
+  right: 7px;
+  pointer-events: none;
+  color: var(--text-muted);
+}
+
+.select.inline > select {
+  height: 26px;
+  padding: 0 24px 0 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: right;
+  text-align-last: right;
+}
+
+.select.inline option {
+  text-align: left;
+  color: var(--text);
+  background: var(--bg-panel);
+}
+
+.select.inline > svg { right: 2px; }
+.select > select:disabled { cursor: default; }
+.select > select:disabled + svg { color: var(--text-faint); }
+.search:hover, .select:not(.inline) > select:hover { border-color: var(--border-strong); }
+.search:focus, .select:not(.inline) > select:focus {
+  outline: none;
+  border-color: var(--blue);
+}
+
+.filters, .editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.filters {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.definitions:global(.manual-edit-scroll) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: 6px;
+  padding: 10px 12px;
+  scroll-padding-block: 10px;
+}
+
+.definition {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.definition:hover {
+  border-color: var(--border-strong);
+}
+
+.definition[data-active=true] {
+  background: color-mix(in srgb, var(--blue) 4%, var(--bg-panel));
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--border));
+}
+
+.definition > button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: auto;
+  gap: 8px;
+  text-align: left;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* Let the expanded card paint one background, including under the hovered header. */
+.definition > button[aria-expanded=true]:hover {
+  background: transparent;
+  transition: none;
+}
+
+.summary {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+  white-space: normal;
+}
+
+.summary strong {
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.chain, .filters small, .definition small, .empty {
+  line-height: 16px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.chain { font-family: inherit; }
+.colorValue { white-space: nowrap; }
+.chain i {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-inline-end: 5px;
+  border: 1px solid var(--border);
+  vertical-align: -1px;
+  border-radius: 3px;
+}
+.definition > small { display: block; padding: 0 10px 8px; }
+.editor {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 0 10px 8px;
+}
+
+.editor > :global(.cc-row) { grid-column: 1 / -1; }
+
+.editor [role=alert] { color: var(--red); }
+.editor > button { height: 28px; padding-inline: 10px; }
+.empty:not(:only-child) { display: none; }

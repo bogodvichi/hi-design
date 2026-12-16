@@ -81,9 +81,6 @@ export interface ManualEditStyles {
   borderStyle: string;
   borderColor: string;
   borderRadius: string;
-  /* Free drag-to-reposition writes a translate() here (on top of the element's
-     own layout position), persisted like any other inline style. `display` is
-     bumped to inline-block for inline elements so the translate takes effect. */
   transform: string;
   display: string;
 }
@@ -109,13 +106,22 @@ export interface ManualEditTarget {
   outerHtml: string;
 }
 
+export const INTERACTION_STATES = ['hover', 'active', 'focus', 'focus-visible', 'focus-within', 'disabled'] as const;
+export type InteractionState = 'normal' | typeof INTERACTION_STATES[number];
+export interface StyleInteraction {
+  state: InteractionState;
+  scope: string;
+  exclusions: Partial<Record<keyof ManualEditStyles, InteractionState[]>>;
+}
+
 export type ManualEditPatch =
   | { id: string; kind: 'set-text'; value: string }
   | { id: string; kind: 'set-link'; text: string; href: string }
   | { id: string; kind: 'set-image'; src: string; alt: string }
   | { id: string; kind: 'remove-element' }
-  | { kind: 'set-token'; token: string; value: string }
-  | { id: string; kind: 'set-style'; styles: Partial<ManualEditStyles> }
+  | ({ kind: 'move-element' } & ManualEditMove)
+  | { kind: 'set-token'; token: string; value: string; definition?: import('./variables').EditVariable }
+  | { id: string; kind: 'set-style'; styles: Partial<ManualEditStyles>; interaction?: StyleInteraction; before?: Partial<ManualEditStyles> }
   | { id: string; kind: 'set-attributes'; attributes: Record<string, string> }
   | { id: string; kind: 'set-outer-html'; html: string }
   | { kind: 'set-full-source'; source: string };
@@ -124,6 +130,9 @@ export interface ManualEditHistoryEntry {
   id: string;
   label: string;
   patch: ManualEditPatch;
+  targetLabel?: string;
+  movedId?: string;
+  before?: Record<string, string>;
   forward: ProjectFileTextPatch;
   inverse: ProjectFileTextPatch;
   createdAt: number;
@@ -186,17 +195,30 @@ export interface ManualEditTextSessionMessage {
   committed?: boolean;
 }
 
-/** Free drag-to-reposition finished; the transform follows the style autosave path. */
-export interface ManualEditDragCommitMessage {
-  type: 'od-edit-drag-commit';
+/** A structural insertion, addressed against the unchanged source document. */
+export interface ManualEditMove {
   id: string;
-  transform: string;
-  /** Set when an inline element was bumped to inline-block so the translate
-   *  applies; persisted alongside the transform. */
-  display?: string;
+  from: string;
+  parent: string;
+  before: string | null;
+}
+
+export interface ManualEditDragCommitMessage extends ManualEditMove {
+  type: 'od-edit-drag-commit';
+}
+
+export interface ManualEditTreeNode {
+  id: string;
+  label: string;
+  tag: string;
+  depth: number;
 }
 
 export type ManualEditBridgeMessage =
+  | { type: 'od-edit-interaction'; id: string; interaction: StyleInteraction; states: InteractionState[]; styles: ManualEditStyles }
+  | { type: 'od-edit-variables'; id: string; values: Record<string, string> }
+  | { type: 'od-edit-tree'; id: string; nodes: ManualEditTreeNode[]; anchor?: ManualEditRect }
+  | { type: 'od-edit-dismiss' }
   | ManualEditTargetMessage
   | ManualEditSelectMessage
   | ManualEditHoverMessage

@@ -66,10 +66,10 @@ export function useManualEditAutosave(
   }
 
   function schedule(patch: ManualEditPatch, label: string) {
-    const key = `${'id' in patch ? patch.id : patch.kind}:${patch.kind === 'set-style' ? 'style' : 'content'}`;
+    const key = `${'id' in patch ? patch.id : patch.kind}:${patch.kind === 'set-style' ? 'style' + (patch.interaction ? ':' + patch.interaction.state : '') : 'content'}`;
     const previous = pending.current.get(key)?.patch;
     const nextPatch = patch.kind === 'set-style' && previous?.kind === 'set-style'
-      ? { ...patch, styles: { ...previous.styles, ...patch.styles } }
+      ? { ...patch, ...(patch.interaction && { before: { ...patch.before, ...previous.before } }), styles: { ...previous.styles, ...patch.styles } }
       : patch;
     pending.current.set(key, { patch: nextPatch, label });
     setState('pending');
@@ -77,8 +77,8 @@ export function useManualEditAutosave(
     timer.current = setTimeout(() => { void flush(); }, 400);
   }
 
-  function cancelStyles(id: string, keys: Array<keyof ManualEditStyles>) {
-    const key = `${id}:style`;
+  function cancelStyles(id: string, keys: Array<keyof ManualEditStyles>, state?: string) {
+    const key = id + ':style' + (state ? ':' + state : '');
     const edit = pending.current.get(key);
     if (edit?.patch.kind !== 'set-style') return;
     const styles = { ...edit.patch.styles };

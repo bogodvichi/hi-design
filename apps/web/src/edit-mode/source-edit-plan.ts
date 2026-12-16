@@ -7,6 +7,7 @@ export type SourceChange =
   | { kind: 'attribute'; node: SourceNode; name: string; before: string | null; value: string }
   | { kind: 'text'; node: SourceNode; before: string; value: string }
   | { kind: 'content'; node: SourceNode; before: string; value: string }
+  | { kind: 'move'; node: SourceNode; anchor: SourceNode; at: 'before' | 'end' }
   | { kind: 'insert'; node: SourceNode; at: 'end' | 'after'; value: string };
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
@@ -18,15 +19,20 @@ export function buildSourceRangeEdits(source: string, changes: SourceChange[]): 
   if (indexed?.source !== source) {
     indexed = { source, document: parse(source, { sourceCodeLocationInfo: true, scriptingEnabled: false }) };
   }
-  const edits: SourceEdit[] = [];
-  for (const change of changes) {
-    let node: Html.Node = indexed.document;
-    for (const index of change.node.path) {
+  const document = indexed.document;
+  function resolve(target: SourceNode): Html.Node | null {
+    let node: Html.Node = document;
+    for (const index of target.path) {
       const child: Html.ChildNode | undefined = 'childNodes' in node ? node.childNodes[index] : undefined;
       if (!child) return null;
       node = child;
     }
-    if (node.nodeName !== change.node.name) return null;
+    return node.nodeName === target.name ? node : null;
+  }
+  const edits: SourceEdit[] = [];
+  for (const change of changes) {
+    const node = resolve(change.node);
+    if (!node) return null;
     const loc = node.sourceCodeLocation;
     if (change.kind === 'text') {
       if (!loc || !('value' in node) || node.value !== change.before) return null;
@@ -37,7 +43,17 @@ export function buildSourceRangeEdits(source: string, changes: SourceChange[]): 
     }
     if (!('tagName' in node) || node.namespaceURI !== HTML_NS) return null;
     const elementLoc = node.sourceCodeLocation;
-    if (change.kind === 'attribute') {
+    if (change.kind === 'move') {
+      const anchor = resolve(change.anchor);
+      if (!anchor || !('tagName' in anchor) || !elementLoc?.startTag
+        || (!elementLoc.endTag && node.tagName !== 'img')) return null;
+      const target = anchor.sourceCodeLocation;
+      const offset = change.at === 'before' ? target?.startTag?.startOffset
+        : target?.endTag?.startOffset ?? (anchor.tagName === 'body' ? source.length : undefined);
+      const { startOffset: start, endOffset: end } = elementLoc;
+      if (offset == null || (offset >= start && offset <= end)) return null;
+      edits.push(replace(start, end, ''), replace(offset, offset, source.slice(start, end)));
+    } else if (change.kind === 'attribute') {
       if (!elementLoc?.startTag) return null;
       const attr = node.attrs.find((item) => item.name === change.name);
       if ((attr?.value ?? null) !== change.before) return null;
