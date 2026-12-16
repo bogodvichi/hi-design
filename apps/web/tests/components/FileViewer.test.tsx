@@ -3728,7 +3728,7 @@ describe('FileViewer SVG artifacts', () => {
       }));
     });
     expect(srcDocPostSpy).toHaveBeenCalledWith(
-      { type: 'od-edit-mode', enabled: true },
+      { type: 'od-edit-mode', enabled: true, treeLabel: 'Nearby layers' },
       '*',
     );
     fireEvent.load(srcDocFrameAfter!);
@@ -4015,16 +4015,8 @@ describe('FileViewer SVG artifacts', () => {
         source: frame.contentWindow,
         data: { type: 'od-edit-text-session', id: 'copy', active: true },
       }));
-      window.dispatchEvent(new MessageEvent('message', {
-        source: frame.contentWindow,
-        data: {
-          type: 'od-edit-drag-commit',
-          id: 'copy',
-          transform: 'translate(12px, 8px)',
-          display: 'block',
-        },
-      }));
     });
+    fireEvent.change(await screen.findByLabelText('Font size'), { target: { value: '27' } });
     expect(await screen.findByTitle('Editable copy')).toBeTruthy();
 
     rerender(<FileViewer {...props} workspaceActive={false} />);
@@ -4053,7 +4045,7 @@ describe('FileViewer SVG artifacts', () => {
     await waitFor(() => expect(toggle.getAttribute('aria-pressed')).toBe('false'));
     expect(writes).toHaveLength(2);
     expect(writes.at(-1)).toContain('Edited after return');
-    expect(writes.at(-1)).toContain('translate(12px, 8px)');
+    expect(writes.at(-1)).toContain('font-size: 27px');
   });
 
   it('keeps the edit iframe stable across save watcher echoes, then consumes the latest revision on exit', async () => {
@@ -4626,16 +4618,8 @@ describe('FileViewer SVG artifacts', () => {
         source: frame.contentWindow,
         data: { type: 'od-edit-select', target: textTarget },
       }));
-      window.dispatchEvent(new MessageEvent('message', {
-        source: frame.contentWindow,
-        data: {
-          type: 'od-edit-drag-commit',
-          id: 'copy',
-          transform: 'translate(12px, 8px)',
-          display: 'block',
-        },
-      }));
     });
+    fireEvent.change(await screen.findByLabelText('Font size'), { target: { value: '27' } });
     expect(await screen.findByTitle('Copy')).toBeTruthy();
 
     fireEvent.click(toggle);
@@ -4703,23 +4687,15 @@ describe('FileViewer SVG artifacts', () => {
         source: frame.contentWindow,
         data: { type: 'od-edit-select', target: textTarget },
       }));
-      window.dispatchEvent(new MessageEvent('message', {
-        source: frame.contentWindow,
-        data: {
-          type: 'od-edit-drag-commit',
-          id: 'copy',
-          transform: 'translate(12px, 8px)',
-          display: 'block',
-        },
-      }));
     });
+    fireEvent.change(await screen.findByLabelText('Font size'), { target: { value: '27' } });
     expect(await screen.findByTitle('Copy')).toBeTruthy();
 
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle.getAttribute('aria-pressed')).toBe('false'));
 
     expect(postCount).toBe(1);
-    expect(persistedSource).toContain('translate(12px, 8px)');
+    expect(persistedSource).toContain('font-size: 27px');
     expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
     expect(frame.srcdoc).toBe(transportBeforeSave);
 

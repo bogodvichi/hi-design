@@ -422,7 +422,7 @@ export function buildSrcdoc(
     ? injectAfterHeadOpen(withModulePreloads, `<script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>`)
     : withModulePreloads;
   const withOdIds = annotateMissingOdIds(withScrollbars, !!(options.selectionBridge || options.commentBridge));
-  const withSourcePaths = options.editBridge ? annotateManualEditSourcePaths(withOdIds) : withOdIds;
+  const withSourcePaths = options.editBridge ? annotateManualEditSourcePaths(withOdIds, options.baseHref) : withOdIds;
   const withBase = options.baseHref ? injectBaseHref(withSourcePaths, options.baseHref) : withSourcePaths;
   const withPreviewBaseBridge = options.baseHref
     ? injectPreviewBaseHrefBridge(withBase)
@@ -1362,10 +1362,23 @@ function injectPaletteBridge(
   return injectBeforeBodyEnd(doc, script);
 }
 
-function annotateManualEditSourcePaths(doc: string): string {
+function annotateManualEditSourcePaths(doc: string, baseHref?: string): string {
   if (typeof DOMParser === 'undefined') return doc;
   try {
     const parsed = new DOMParser().parseFromString(doc, 'text/html');
+    // The sandbox has an opaque origin. Only opt project stylesheets into
+    // anonymous CORS so the edit bridge can inspect their CSS rules.
+    if (baseHref && !parsed.querySelector('base[href]')) {
+      const base = new URL(baseHref, typeof document === 'undefined' ? 'https://preview.invalid/' : document.baseURI);
+      const root = base.pathname.match(/^\/api\/projects\/[^/]+\/(?:raw|preview\/[^/]+)\//)?.[0];
+      if (root) parsed.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet" i][href]:not([crossorigin])').forEach(link => {
+        let url: URL;
+        try { url = new URL(link.getAttribute('href')!, base); } catch { return; }
+        if (url.protocol === base.protocol && url.host === base.host && url.pathname.startsWith(root)) {
+          link.crossOrigin = 'anonymous';
+        }
+      });
+    }
     parsed.body.querySelectorAll(MANUAL_EDIT_DISCOVERY_SELECTOR).forEach((el) => {
       if (el.hasAttribute(MANUAL_EDIT_SOURCE_PATH_ATTR)) return;
       const path = sourcePathForElement(el);

@@ -1,8 +1,10 @@
 // These functions also run inside the standalone document. Keep them closure-free.
-type WithDisplay = { display?: { steps: { kind?: string }[] } };
+type WithDisplay = { display?: { steps: {
+  kind?: string; trigger?: { key?: unknown }; container?: { key?: unknown; selector?: string };
+}[] } };
 type Position = {
   homePoint?: unknown;
-  artifactAnchor?: WithDisplay & { target?: { tag: string }; imageRevision?: string };
+  artifactAnchor?: WithDisplay & { target?: { tag: string; selector?: string }; imageRevision?: string };
   reference?: { unresolved?: WithDisplay };
 };
 type FocusResult = {
@@ -65,11 +67,17 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
   return {
     get focus() { return state.focus; },
     start(comment: T, options: { recovered: boolean; native?: boolean }) {
-      const image = comment.position.artifactAnchor;
-      const steps = image?.display?.steps;
-      const reuseImage = !options.native && image?.target?.tag === 'img' && image.imageRevision
-        && steps?.length === 1 && steps[0]?.kind === 'dialog';
-      const clean = !state.visible && options.recovered && !reuseImage && host.canReplay(comment);
+      const anchor = comment.position.artifactAnchor;
+      const steps = anchor?.display?.steps;
+      const entry = steps?.length === 1 ? steps[0] : undefined;
+      // A keyed opener and dialog can be checked in the mounted document.
+      // Keep staged replay for ambiguous entries and blocked views.
+      const reuse = !options.native && entry?.kind === 'dialog' && (
+        (anchor?.target?.tag === 'img' && anchor.imageRevision)
+        || (entry.trigger?.key && entry.container?.key && anchor?.target?.selector
+          && entry.container.selector === anchor.target.selector)
+      );
+      const clean = !state.visible && options.recovered && !reuse && host.canReplay(comment);
       request(comment, clean ? 'locate' : undefined);
     },
     result(id: string | undefined, commentId: string | null, data: FocusResult, valid: boolean) {

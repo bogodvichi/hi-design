@@ -44,6 +44,7 @@
   border: 0;
   border-radius: 0;
   box-shadow: none;
+  border-left: 1px solid var(--border);
   background: var(--comment-panel-bg);
 }
 
@@ -59,19 +60,240 @@
   font-size: 11px;
 }
 
-.historyButton {
-  flex: 0 0 30px;
-  width: 30px;
-  height: 30px;
-  padding: 0;
+.panel :global(.manual-edit-footer) {
+  --action-size: 26px;
+  padding: 6px 12px;
 }
 
-.advanced summary {
+.panel :global(.manual-edit-footer-actions),
+.panel :global(.manual-edit-footer-right) {
+  min-height: var(--action-size);
+  gap: 4px;
+}
+
+.panel :global(.manual-edit-footer-right) {
+  flex-shrink: 1;
+}
+
+.panel :global(.manual-edit-delete-btn),
+.panel .historyButton {
+  box-sizing: border-box;
+  flex: none;
+  width: var(--action-size);
+  height: var(--action-size);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.advanced summary, .panel :global(.cc-quad-head) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  list-style: none;
   cursor: pointer;
+}
+
+.advanced summary::-webkit-details-marker { display: none; }
+.advanced summary svg { margin-left: auto; }
+.panel :global(.cc-quad-head) span { margin-right: auto; }
+.panel :global(.cc-quad-head) em { font-style: normal; color: var(--text); }
+.advanced[open] summary svg { transform: rotate(90deg); }
+.advanced textarea { margin-top: 8px; }
+
+.panel :global(.manual-edit-field) {
+  gap: 4px;
+  min-width: 0;
+}
+
+.panel :global(.manual-edit-field) > span {
+  color: var(--manual-edit-field-muted);
+  font-weight: 500;
+}
+
+.panel :global(.manual-edit-field) :is(input, textarea) {
+  min-width: 0;
+  padding: 8px 9px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+/* The inspector owns the cc-* field hooks used by preview automation. */
+.panel :global(.cc-quad) {
+  display: grid;
+  gap: 6px;
+}
+
+.panel :global(.cc-pair) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 6px;
+}
+
+.panel :global(.cc-row) {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 6px 4px 9px;
+  border: 1px solid var(--manual-edit-field-border);
+  border-radius: 6px;
+  background: var(--manual-edit-field-bg);
+  color: var(--manual-edit-field-text);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.panel :global(.cc-row):hover {
+  background: var(--manual-edit-field-bg-hover);
+}
+
+.panel :global(.cc-row):focus-within {
+  border-color: var(--blue);
+}
+
+.panel :global(.cc-row):has(input:disabled, select:disabled) {
+  color: var(--text-faint);
+  background: var(--bg-subtle);
+}
+
+.panel :global(.cc-label) {
+  align-self: center;
+  line-height: 22px;
+  max-width: 44%;
+  color: var(--manual-edit-field-muted);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel :global(.cc-value) {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.panel :global(.cc-value) > input {
+  min-width: 0;
+  flex: 1 1 0;
+  height: 26px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  outline: none;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+}
+
+.panel :global(.cc-value) > input::placeholder { color: var(--text-muted); }
+.panel :global(.cc-row):has([data-bound=true]) .steps { display: none; }
+
+/* A second line keeps paired controls and all four spacing axes aligned,
+   including when only one of the fields has an available variable. */
+.panel :global(.cc-pair) :global(.cc-row) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 22px 26px;
+  row-gap: 0;
+  padding-block: 3px;
+}
+
+.panel :global(.cc-pair) :global(.cc-label) {
+  max-width: none;
   font-size: 12px;
+}
+
+.panel :global(.cc-pair) :global(.cc-value) {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.panel :global(.cc-pair) [data-variable-field] { height: 22px; }
+
+.steps {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.steps button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: transparent;
+  color: var(--text-muted);
+  border: 0;
+  border-radius: var(--radius-medium);
+  cursor: pointer;
+}
+
+.steps button:hover:enabled {
+  background: var(--bg-muted);
+  color: var(--text-strong);
+}
+
+.steps button:active:enabled { background: var(--border); }
+.steps button:disabled { color: var(--text-faint); cursor: default; }
+.steps button:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+
+.panel :global(.cc-color) {
+  position: relative;
+  gap: 6px;
+  padding-inline-end: 3px;
+}
+
+.panel :global(.cc-swatch) {
+  order: 1;
+  flex: 0 0 18px;
+  height: 18px;
+  padding: 0;
+  background-clip: padding-box;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-medium);
+  cursor: pointer;
+}
+
+.panel :global(.cc-color-popover) { left: auto; right: 0; }
+.panel :global(.cc-pair) :global(.cc-color-popover) { left: 0; right: auto; }
+
+.panel :global(.cc-section-head):has(.stateSelect) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stateSelect {
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
   color: var(--text-muted);
 }
 
-.advanced textarea {
-  margin-top: 8px;
+.stateSelect select {
+  width: auto;
+  field-sizing: content;
 }
+
+.stateSelect:hover { color: var(--text); }

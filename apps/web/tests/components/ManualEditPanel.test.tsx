@@ -258,6 +258,23 @@ describe('ManualEditPanel', () => {
     expect(sectionByTitle(PARAMETERS).textContent).toContain('Padding');
   });
 
+  it('keeps the original units when stepping line height and percent dimensions and respects opacity limits', () => {
+    const onStyleChange = vi.fn<OnStyleChange>();
+    renderPanel({
+      onStyleChange,
+      styles: { ...emptyManualEditStyles(), lineHeight: '24px', width: '60%', opacity: '1' },
+    });
+    expect(stepper('Opacity', 'increase').disabled).toBe(true);
+    act(() => {
+      stepper('Line height', 'increase').click();
+      stepper('Width', 'decrease').click();
+      stepper('Opacity', 'decrease').click();
+    });
+    expect(onStyleChange).toHaveBeenCalledWith('hero-title', { lineHeight: '25px' }, 'Style: Hero Title');
+    expect(onStyleChange).toHaveBeenCalledWith('hero-title', { width: '59%' }, 'Style: Hero Title');
+    expect(onStyleChange).toHaveBeenCalledWith('hero-title', { opacity: '0.9' }, 'Style: Hero Title');
+  });
+
   it('does not persist an unchanged target style when the inspector opens', () => {
     vi.useFakeTimers();
     try {
