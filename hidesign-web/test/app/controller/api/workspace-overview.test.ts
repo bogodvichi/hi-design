@@ -1,13 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import type { Knex } from 'knex';
 import type { Application, Context } from 'egg';
+import { overviewFontImports, splitOverviewFonts } from '../../../../app/utils/workspace-overview-share.ts';
 import { followOverviewEntry, registerWorkspaceOverviewRoutes, resolveWorkspaceOverviewReview, validateOverviewTree } from '../../../../app/utils/workspace-overview.ts';
 
 const require = createRequire(import.meta.url);
@@ -18,6 +20,53 @@ const sharp = require('sharp');
 
 const file = (path: string, digest: string) => ({ path, digest, size: 1 });
 const folder = (id: string, name: string, parentId: string | null = null) => ({ id, name, parentId, kind: 'folder' });
+test('a ready sandbox can focus before image load, only once and only for the current page', async () => {
+  const template = await readFile(new URL('../../../../app/data/preview_template.html', import.meta.url), 'utf8');
+  const setup = template.slice(template.indexOf('function previewReady()'), template.indexOf('if (!sharedPreview) iframeContainer.appendChild'));
+  const listener = template.slice(template.indexOf('if (pendingPreviewReady &&'), template.indexOf('if (event.source !== sharedFrame.contentWindow'));
+  const iframe = { srcdoc: '', contentWindow: {}, setAttribute() {}, addEventListener: (_: string, callback: () => void) => { loaded = callback; } };
+  let loaded!: () => void;
+  const calls: string[] = [];
+  const context = {
+    iframe, sharedPreview: iframe, currentIframe: iframe, loadId: 2, previewLoadId: 2,
+    observedDocument: '', commentStateObserver: null, sourceRevision: 'test', deferredFonts: new Set(['https://fonts.bunny.net/css']),
+    sharedPreviewLoaded: false, hideLoading: () => calls.push('visible'), postSharedCommentState: () => calls.push('state'),
+    continueSharedFocus: () => calls.push('focus'),
+  };
+  runInNewContext(setup, context);
+  const receive = runInNewContext('(event, message) => {' + listener + '}', context);
+  const events = new Map<string, () => void>();
+  const listen = (name: string, handler: () => void) => events.set(name, handler);
+  const sandbox = {
+    parent: { parent: { postMessage(message: object) {
+      const current = { origin: 'null', source: iframe.contentWindow };
+      receive({ ...current, source: {} }, message);
+      receive(current, { ...message, id: 1 });
+      assert.deepEqual(calls, []);
+      receive(current, message);
+    } } },
+    document: { addEventListener: listen }, window: { addEventListener: listen },
+  };
+  for (const match of iframe.srcdoc.matchAll(/<script>(.*?)<\/script>/gs)) runInNewContext(match[1]!, sandbox);
+  events.get('DOMContentLoaded')!();
+  assert.deepEqual(calls, ['visible', 'state', 'focus']);
+  loaded();
+  assert.equal(calls.length, 3);
+});
+
+test('defers standalone font faces and unconditional font imports without deferring icon layout', async () => {
+  const face = '@font-face { font-family: DemoIcons; src: url("https://example.org/icons.woff2"); }';
+  const content = new Map([['icons.css', face], ['mixed.css', face + '.icon::before { content: "x" }']]);
+  const html = [...content.keys()].map(path => `<link rel="stylesheet" href="${path}?asset_key=test">`).join('')
+    + '<link rel="stylesheet" href="https://fonts.bunny.net/css?family=Demo">'
+    + '<link rel="stylesheet" href="https://unknown.example/icons.css">';
+  const fonts = await overviewFontImports(html, 'index.html', async path => content.get(path));
+  assert.deepEqual(fonts, { 'icons.css?asset_key=test': [], 'https://fonts.bunny.net/css?family=Demo': [] });
+  const normal = '@import "https://unknown.example/icons.css"; .icon { width: 12px }';
+  const split = splitOverviewFonts('@import "https://fonts.googleapis.com/css2?family=Icon"; @import url(https://fonts.bunny.net/css?family=Text); ' + normal);
+  assert.equal(split.fonts.length, 2);
+  assert.equal(split.css.trim(), normal);
+});
 test('validates tree structure and refuses cycles, missing parents, and duplicate sibling names', () => {
   assert.deepEqual(validateOverviewTree([folder('parent', 'Root'), folder('one', 'Child', 'parent')]).map(node => node.id), ['parent', 'one']);
   assert.throws(() => validateOverviewTree([folder('one', 'Folder', 'two'), folder('two', 'Folder', 'one')]), /INVALID_PARENT/);
@@ -48,7 +97,10 @@ test('overview and its public link resolve the latest directory and references, 
     };
     const html = await digest('<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><script type="module" src="../app.js"></script><p>Release page</p>');
     const staticHtml = await digest('<p>Static preview</p><template><script>ignored()</script></template><script type="application/json">{}</script>');
-    const css = await digest('p { color: red; }');
+    const fontUrl = 'https://fonts.googleapis.com/css2?family=DM+Sans&display=swap';
+    const baseCss = '@import "https://styles.example/layout.css";\n@import "https://fonts.googleapis.com/css2?family=Other" print;\np { color: red; }';
+    const originalCss = `@import url("${fontUrl}");\n${baseCss}`;
+    const css = await digest(originalCss);
     const app = await digest("import { title } from './art.js'; import './scripts/hui-data.js'; document.body.textContent = title;");
     const artSource = "export const title = 'Module loaded';";
     const art = await digest(artSource);
@@ -166,7 +218,7 @@ test('overview and its public link resolve the latest directory and references, 
     async function shareRequest(action: 'view' | 'overviewFile' | 'revoke', params = {}, query = {}) {
       const headers = new Map();
       const instance = Object.create(ShareLinkController.prototype);
-      const ctx = { params: { token: share.token, ...params }, path: '/hdw/share/public-link', query, status: 200, body: null as any,
+      const ctx = { params: { token: share.token, ...params }, path: '/hdw/share/public-link', query, status: 200, type: '', body: null as any,
         set(key: string, value: string) { headers.set(key, value); },
         logger: { warn(_message: string, error: unknown) { throw error; } } };
       instance.ctx = ctx;
@@ -292,7 +344,16 @@ test('overview and its public link resolve the latest directory and references, 
     await assert.rejects(resolveWorkspaceOverviewReview(reviewDb, share, 'missing'), /NOT_FOUND/);
     const assetKey = /asset_key=([\w-]+)"/.exec(preview.body)![1];
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/style.css' })).status, 404);
-    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/style.css' }, { asset_key: assetKey })).body, 'p { color: red; }');
+    const sheet = { itemId: 'ref', asset: 'pages/style.css' };
+    assert.equal((await shareRequest('overviewFile', sheet, { asset_key: assetKey })).body, originalCss);
+    const interactive = await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/index.html' }, { preview_fonts: 'defer' });
+    assert.equal(interactive.type, 'application/json');
+    assert.equal(interactive.body.html, preview.body);
+    assert.deepEqual(interactive.body.fonts, { [`../pages/style.css?asset_key=${assetKey}`]: [fontUrl] });
+    assert.equal((await shareRequest('overviewFile', sheet, { preview_fonts: 'defer' })).status, 404);
+    const layout = await shareRequest('overviewFile', sheet, { asset_key: assetKey, preview_fonts: 'defer' });
+    assert.equal(layout.type, 'text/css');
+    assert.equal(layout.body.trim(), baseCss);
     assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'private.txt' }, { asset_key: assetKey })).status, 404);
     const appKey = /src="\.\.\/app\.js\?asset_key=([\w-]+)"/.exec(preview.body)?.[1];
     assert.ok(appKey);
@@ -346,7 +407,7 @@ test('overview and its public link resolve the latest directory and references, 
     assert.match(content.headers.get('Content-Security-Policy'), /^sandbox;/);
     const chunks: Buffer[] = [];
     for await (const chunk of content.body) chunks.push(chunk);
-    assert.equal(Buffer.concat(chunks).toString(), 'p { color: red; }');
+    assert.equal(Buffer.concat(chunks).toString(), originalCss);
 
     const interaction = await call('GET', '/review-archive', {}, undefined, { reviewType: '1' });
     assert.equal(interaction.headers.get('x-od-review-type'), '1');
