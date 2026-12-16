@@ -39,15 +39,28 @@ export function taskArtifactPreviewHref(
   return `${path}?${params}`;
 }
 
-export async function openArtifactPreview(href: string): Promise<boolean> {
-  const url = new URL(href, window.location.href).href;
-  if (isOpenDesignHostAvailable()) {
-    return (await openHostExternalUrl(url)).ok;
+export async function openArtifactPreview(href: string | (() => Promise<string | null>)): Promise<boolean> {
+  let tab: Window | null = null;
+  try {
+    if (!isOpenDesignHostAvailable()) {
+      // Reserve the web tab within the click, before any asynchronous URL refresh.
+      tab = window.open('about:blank', '_blank');
+      if (!tab) return false;
+      tab.opener = null;
+    }
+
+    const target = typeof href === 'string' ? href : await href();
+    if (!target) {
+      tab?.close();
+      return false;
+    }
+    const url = new URL(target, window.location.href).href;
+    if (!tab) return (await openHostExternalUrl(url)).ok;
+    if (tab.closed) return false;
+    tab.location.replace(url);
+    return true;
+  } catch {
+    tab?.close();
+    return false;
   }
-  // Open synchronously within the click, then detach the opener before navigation.
-  const tab = window.open('about:blank', '_blank');
-  if (!tab) return false;
-  tab.opener = null;
-  tab.location.replace(url);
-  return true;
 }
