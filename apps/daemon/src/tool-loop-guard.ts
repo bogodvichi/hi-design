@@ -45,6 +45,16 @@
  *             warn (heads-up only); operators enable the hard stop via
  *             OD_TOOL_LOOP_GUARD=halt.
  *
+ * BATCHING: a tool_use arriving while the previous batch has not been answered
+ * yet belongs to the SAME batch (agent streams emit every call of one turn
+ * before its first result). One batch is ONE round of attempts, so only its
+ * FIRST errored result advances either tally. Without this, a single wrong
+ * assumption about the shell or the working directory — five parallel commands
+ * in one turn, all failing the same way — tripped "5 consecutive failures"
+ * instantly even though the agent had only made one wrong guess and recovered
+ * on the very next turn. A real loop is sequential (call, result, call, …), so
+ * it still counts one failure per round and trips exactly as before.
+ *
  * Latching: WARN fires at most once; after it, continued failures can still
  * escalate to HALT (also once). HALT supersedes WARN if the first counted
  * failure already crosses the ceiling. Once halted, further observations are
@@ -129,6 +139,16 @@ const MAX_TRACKED_USES = 512;
 // Distinct failures are caught by the consecutive trigger, not this map, so
 // evicting the oldest distinct signatures loses nothing the guard acts on.
 const MAX_TRACKED_SIGNATURES = 512;
+
+// Cap on how many calls one batch may group before a fresh batch is forced.
+// Parallel fan-out is a handful of calls in practice; the cap only bounds the
+// per-batch dedup state if a stream ever emits calls it never answers.
+const MAX_BATCH_SIZE = 64;
+
+// Cap on tracked batches. Results follow their uses closely, so the most
+// recent batches cover every in-flight call. An evicted batch makes its late
+// results count individually, which is the conservative direction.
+const MAX_TRACKED_BATCHES = 64;
 
 const SIGNATURE_MAX_LEN = 160;
 
@@ -344,9 +364,16 @@ export function createToolLoopGuard(options: ToolLoopGuardOptions = {}): ToolLoo
 
   // id -> { name, signature } for in-flight tool calls, capped (insertion-order
   // Map eviction).
-  const uses = new Map<string, { name: string; signature: string }>();
+  const uses = new Map<string, { name: string; signature: string; batch: number }>();
   // signature -> cumulative failure count across the run, capped.
   const failCounts = new Map<string, number>();
+  // batch id -> what that batch has already contributed, capped.
+  const batches = new Map<number, { size: number; countedError: boolean; countedSignatures: Set<string> }>();
+  let batchSeq = 0;
+  // True while the current batch may still take new calls. A result closes the
+  // turn: every call of one turn is emitted before its first result, so the
+  // next tool_use after a result starts a new batch.
+  let acceptingUses = false;
 
   let consecutiveErrors = 0;
   let _warned = false;
@@ -371,7 +398,16 @@ export function createToolLoopGuard(options: ToolLoopGuardOptions = {}): ToolLoo
     observeToolUse(id, name, input) {
       if (mode === 'off' || _halted) return;
       if (!id) return;
-      uses.set(id, { name: name || 'tool', signature: computeToolSignature(name, input) });
+      let batch = batches.get(batchSeq);
+      if (!acceptingUses || !batch || batch.size >= MAX_BATCH_SIZE) {
+        batchSeq += 1;
+        batch = { size: 0, countedError: false, countedSignatures: new Set<string>() };
+        batches.set(batchSeq, batch);
+        evict(batches, MAX_TRACKED_BATCHES);
+      }
+      acceptingUses = true;
+      batch.size += 1;
+      uses.set(id, { name: name || 'tool', signature: computeToolSignature(name, input), batch: batchSeq });
       evict(uses, MAX_TRACKED_USES);
     },
 
@@ -380,6 +416,10 @@ export function createToolLoopGuard(options: ToolLoopGuardOptions = {}): ToolLoo
 
       const use = toolUseId ? uses.get(toolUseId) : undefined;
       if (toolUseId) uses.delete(toolUseId);
+      // The first result of a turn ends its fan-out; the next tool_use opens a
+      // new batch even if some calls of the previous one are still in flight.
+      acceptingUses = false;
+      const batch = use ? batches.get(use.batch) : undefined;
 
       // A success always breaks the strictly-consecutive error streak. Whether
       // it also clears the per-signature failure tally depends on whether it was
@@ -415,10 +455,21 @@ export function createToolLoopGuard(options: ToolLoopGuardOptions = {}): ToolLoo
         use?.signature ??
         computeToolSignature(toolName, typeof content === 'string' ? content : undefined);
 
-      consecutiveErrors += 1;
-      const repeatCount = (failCounts.get(signature) ?? 0) + 1;
-      failCounts.set(signature, repeatCount);
-      evict(failCounts, MAX_TRACKED_SIGNATURES);
+      // One batch is one round of attempts: only its first errored result
+      // advances each tally. Later errors of the same batch are the same wrong
+      // guess failing the same way, not new evidence of a loop.
+      const firstErrorInBatch = !batch || !batch.countedError;
+      if (batch) batch.countedError = true;
+      const firstSignatureErrorInBatch = !batch || !batch.countedSignatures.has(signature);
+      if (batch) batch.countedSignatures.add(signature);
+
+      if (firstErrorInBatch) consecutiveErrors += 1;
+      const previousRepeats = failCounts.get(signature) ?? 0;
+      const repeatCount = firstSignatureErrorInBatch ? previousRepeats + 1 : previousRepeats;
+      if (firstSignatureErrorInBatch) {
+        failCounts.set(signature, repeatCount);
+        evict(failCounts, MAX_TRACKED_SIGNATURES);
+      }
       // Truncate only for the emitted event; `signature` (full) stays the key.
       const displaySignature = displayToolSignature(signature);
 

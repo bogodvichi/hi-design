@@ -17,6 +17,18 @@ function ok(guard: ReturnType<typeof createToolLoopGuard>, id: string, name: str
   guard.observeToolUse(id, name, input);
   return guard.observeToolResult(id, false, '');
 }
+// Drive one turn of concurrently issued calls the way the run loop sees them:
+// every tool_use first, then the results.
+function batch(
+  guard: ReturnType<typeof createToolLoopGuard>,
+  prefix: string,
+  calls: Array<{ name: string; input: unknown; isError: boolean }>,
+) {
+  calls.forEach((call, i) => guard.observeToolUse(`${prefix}-${i}`, call.name, call.input));
+  return calls.map((call, i) =>
+    guard.observeToolResult(`${prefix}-${i}`, call.isError, call.isError ? 'boom' : ''),
+  );
+}
 
 describe('computeToolSignature', () => {
   it('uses the command for Bash', () => {
@@ -284,6 +296,78 @@ describe('createToolLoopGuard — consecutive-errors trigger', () => {
     for (let i = 0; i < 10; i += 1) last = fail(guard, `t${i}`, 'Bash', { command: `distinct-${i}` });
     expect(last).toMatchObject({ reason: 'consecutive-errors', action: 'halt', count: 10 });
     expect(guard.halted).toBe(true);
+  });
+});
+
+describe('createToolLoopGuard — concurrent batches', () => {
+  it('does not warn when one turn issues 5 parallel calls that all fail', () => {
+    // The reported false alarm: one wrong guess about the shell fails every
+    // call of the turn at once. That is one round of attempts, not five.
+    const guard = createToolLoopGuard();
+    const verdicts = batch(guard, 't', [0, 1, 2, 3, 4].map((i) => ({
+      name: 'Bash', input: { command: `try-${i}` }, isError: true,
+    })));
+    expect(verdicts.every((v) => v === null)).toBe(true);
+    expect(guard.warned).toBe(false);
+  });
+
+  it('does not warn when one turn issues parallel calls that all fail identically', () => {
+    const guard = createToolLoopGuard();
+    const input = { command: 'pnpm build' };
+    const verdicts = batch(guard, 't', [0, 1, 2, 3, 4, 5].map(() => ({ name: 'Bash', input, isError: true })));
+    expect(verdicts.every((v) => v === null)).toBe(true);
+    expect(guard.warned).toBe(false);
+  });
+
+  it('warns once 5 consecutive rounds of parallel calls fail', () => {
+    const guard = createToolLoopGuard();
+    let last = null;
+    for (let round = 0; round < 5; round += 1) {
+      const verdicts = batch(guard, `r${round}`, [0, 1, 2].map((i) => ({
+        name: 'Bash', input: { command: `try-${round}-${i}` }, isError: true,
+      })));
+      for (const verdict of verdicts) if (verdict) last = verdict;
+      if (round < 4) expect(last).toBeNull();
+    }
+    expect(last).toMatchObject({ reason: 'consecutive-errors', action: 'warn', count: 5 });
+  });
+
+  it('counts parallel repeats once per round, so a real retry loop still trips', () => {
+    const guard = createToolLoopGuard();
+    const input = { command: 'pnpm build' };
+    let last = null;
+    for (let round = 0; round < 4; round += 1) {
+      for (const verdict of batch(guard, `r${round}`, [0, 1, 2].map(() => ({ name: 'Bash', input, isError: true })))) {
+        if (verdict) last = verdict;
+      }
+    }
+    expect(last).toMatchObject({ reason: 'repeated-failure', action: 'warn', count: 4 });
+  });
+
+  it('a success inside a batch breaks the streak', () => {
+    const guard = createToolLoopGuard();
+    for (let round = 0; round < 4; round += 1) {
+      batch(guard, `r${round}`, [0, 1, 2].map((i) => ({
+        name: 'Bash', input: { command: `try-${round}-${i}` }, isError: true,
+      })));
+    }
+    const verdicts = batch(guard, 'mixed', [
+      { name: 'Bash', input: { command: 'works' }, isError: false },
+      { name: 'Bash', input: { command: 'fails-a' }, isError: true },
+      { name: 'Bash', input: { command: 'fails-b' }, isError: true },
+    ]);
+    expect(verdicts.every((v) => v === null)).toBe(true);
+    expect(guard.warned).toBe(false);
+  });
+
+  it('keeps counting after a call that never reports a result', () => {
+    // A dropped result must not merge the rest of the run into one batch and
+    // silently disable the guard.
+    const guard = createToolLoopGuard();
+    guard.observeToolUse('leaked', 'Bash', { command: 'never-answered' });
+    let verdict = null;
+    for (let i = 0; i < 5; i += 1) verdict = fail(guard, `t${i}`, 'Bash', { command: `try-${i}` });
+    expect(verdict).toMatchObject({ reason: 'consecutive-errors', action: 'warn', count: 5 });
   });
 });
 
