@@ -6,14 +6,17 @@ import { notifyToast } from './toast-context';
 // scope pages. Folder CRUD operates on the local SQLite `folders` table
 // via `/api/folders` instead of the HDW proxy.
 import { useEffect, useState } from 'react';
+import { Button } from '@open-design/components';
 import { navigate } from '../router';
 import { AddSkillDialog } from './AddSkillDialog';
 import { AddMcpDialog } from './AddMcpDialog';
 import { CloudSkillList } from './CloudSkillList';
 import { CloudMcpList } from './CloudMcpList';
+import { CreateGitRepositoryDialog } from './CreateGitRepositoryDialog';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { Modal } from './Modal';
 import { Icon } from './Icon';
+import { RemixIcon } from './RemixIcon';
 import { ModulePageHeader } from './ModulePageHeader';
 import { CenteredLoader } from './Loading';
 import { FolderCardMenu } from './FolderCardMenu';
@@ -645,6 +648,7 @@ function handleFolderClick(folder: PersonalFolderItem) {
 }
 
 export function PersonalAllView({
+  active = true,
   tab,
   onCreateTask,
   designSystems = [],
@@ -654,6 +658,7 @@ export function PersonalAllView({
   onRenameProject,
   onCopyProject,
 }: {
+  active?: boolean;
   tab?: string;
   onCreateTask?: () => void;
   designSystems?: DesignSystemSummary[];
@@ -684,6 +689,7 @@ useEffect(() => {
 }, [routeTab]);
 const [skillDialogOpen, setSkillDialogOpen] = useState(false);
 const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
+const [gitDialogOpen, setGitDialogOpen] = useState(false);
 
 const [workspaceId, setWorkspaceId] = useState<string | null>(null);
 const [workspaceMemberId, setWorkspaceMemberId] = useState<string | null>(null);
@@ -714,11 +720,25 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
 
  const title = t('personalFunc.all');
  const subtitle = t('personalScope.subtitlePersonal');
+ const gitSettingsLabel = t('homeGitBranch.configure');
 
  return (
    <section className={`${styles.view} ${styles.scrollView}`} aria-labelledby="personal-all-title">
      <div className={styles.scrollHeader}>
-     <ModulePageHeader titleId="personal-all-title" title={title} subtitle={subtitle} actions={<>
+     <ModulePageHeader titleId="personal-all-title" title={title} subtitle={subtitle} titleAction={(
+       <Button
+         variant="ghost"
+         size="icon"
+         className={`${styles.projectSettingsButton} od-tooltip`}
+         aria-label={gitSettingsLabel}
+         aria-haspopup="dialog"
+         data-tooltip={gitSettingsLabel}
+         data-tooltip-placement="bottom"
+         onClick={() => setGitDialogOpen(true)}
+       >
+         <RemixIcon name="settings-line" size={16} />
+       </Button>
+     )} actions={<>
           {activeTab === 'projects' && workspaceId ? (
             <>
               <button
@@ -814,6 +834,14 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
        )}
       </div>
 
+     {gitDialogOpen && active ? (
+       <CreateGitRepositoryDialog
+         teamId={null}
+         isTeamProject={false}
+         workspaceContext={workspaceContext}
+         onClose={() => setGitDialogOpen(false)}
+       />
+     ) : null}
      {activeTab === 'skill' ? (
        <AddSkillDialog open={skillDialogOpen} onClose={() => setSkillDialogOpen(false)} workspaceContext={workspaceContext} />
      ) : null}

@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PersonalAllView } from '../../src/components/PersonalAllView';
+import { GitBranchPicker } from '../../src/components/GitBranchPicker';
 import { SharedWithMeView } from '../../src/components/SharedWithMeView';
 import { navigate } from '../../src/router';
 import type { CloudSkillList } from '../../src/components/CloudSkillList';
 import type { AddSkillDialog } from '../../src/components/AddSkillDialog';
 import type { ComponentProps } from 'react';
 
-vi.mock('../../src/i18n', () => ({ useT: () => (key: string) => key }));
+vi.mock('../../src/i18n', () => {
+  const translate = (key: string) => key;
+  return { useT: () => translate };
+});
 vi.mock('../../src/router', () => ({ navigate: vi.fn() }));
 vi.mock('../../src/components/RecentProjectsStrip', () => ({ RecentProjectsStrip: () => <div>projects</div> }));
 vi.mock('../../src/components/CloudSkillList', () => ({
@@ -44,6 +48,55 @@ beforeEach(() => {
   }));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it('manages the existing personal Git list and refreshes the composer picker', async () => {
+  const repository = {
+    id: 'personal-repo',
+    repositoryUrl: 'https://gitlab.example.com/personal/site.git',
+    branch: 'personal-main',
+  };
+  const options = [repository];
+  const fallbackFetch = fetch;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === '/api/git/repository-options') {
+      return Response.json({ ok: true, options });
+    }
+    if (String(input) === '/api/git/repository-options?id=personal-repo' && init?.method === 'DELETE') {
+      options.pop();
+      return Response.json({ ok: true, deleted: true });
+    }
+    return fallbackFetch(input, init);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  render(<>
+    <PersonalAllView onOpenProject={vi.fn()} onDeleteProject={vi.fn()} onRenameProject={vi.fn()} />
+    <GitBranchPicker value={null} teamId={null} onChange={vi.fn()} />
+  </>);
+
+  const pickerTrigger = screen.getByTestId('git-branch-trigger');
+  fireEvent.click(pickerTrigger);
+  expect(await screen.findByText(repository.branch)).toBeTruthy();
+  fireEvent.click(pickerTrigger);
+
+  const settings = screen.getByRole('button', { name: 'homeGitBranch.configure' });
+  settings.focus();
+  fireEvent.click(settings);
+  const dialog = within(screen.getByRole('dialog', { name: 'homeGitBranch.configure' }));
+  const close = dialog.getAllByRole('button', { name: 'common.close' })[0]!;
+  expect(document.activeElement).toBe(close);
+  expect(dialog.queryByRole('tablist')).toBeNull();
+  expect(await dialog.findByDisplayValue(repository.branch)).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button', { name: 'projectConfig.gitDeleteRepository personal / site' }));
+  expect(await dialog.findByText('projectConfig.gitEmpty')).toBeTruthy();
+  expect(fetchMock).toHaveBeenCalledWith('/api/git/repository-options?id=personal-repo', expect.objectContaining({ method: 'DELETE' }));
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/git-refs'))).toBe(false);
+
+  fireEvent.click(close);
+  expect(document.activeElement).toBe(settings);
+  fireEvent.click(pickerTrigger);
+  expect(await screen.findByText('homeGitBranch.reposEmpty')).toBeTruthy();
+});
 
 describe.each(['personal', 'shared'] as const)('%s resource tabs', (scope) => {
   function view(tab?: string) {

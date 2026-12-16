@@ -1720,7 +1720,7 @@ export const zhCN: Dict = {
   "homeGitBranch.reposLoading": "仓库加载中",
   "homeGitBranch.reposLoadFailed": "仓库列表加载失败",
   "homeGitBranch.reposEmpty": "暂无可选仓库",
-  "homeGitBranch.configure": "Git仓库配置",
+  "homeGitBranch.configure": "Git 仓库配置",
   "homeGitBranch.configureHint": "管理个人/项目可用的 Git 仓库分支。",
   "homeGitBranch.configureHintPersonal": "管理个人可用的 Git 仓库分支。",
   "homeGitBranch.configureHintProject": "管理当前项目的 Git 仓库分支。",

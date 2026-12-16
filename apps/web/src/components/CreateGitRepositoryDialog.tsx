@@ -95,8 +95,10 @@ interface Props {
   workspaceName?: string | null;
   workspaceContext: WorkspaceCollabContext | null;
   onClose: () => void;
-  onChanged: () => void;
+  onChanged?: () => void;
 }
+
+export const GIT_REPOSITORY_OPTIONS_CHANGED = 'git-repository-options-changed';
 
 const GIT_BRANCH_FETCH_DEBOUNCE_MS = 300;
 const GIT_REF_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -164,15 +166,165 @@ export function CreateGitRepositoryDialog({
   onChanged,
 }: Props) {
   const t = useT();
-  const branchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [selectedScope, setSelectedScope] = useState<GitRepositoryScope>('personal');
+  const supportsProjectScope = Boolean(teamId)
+    && (isTeamProject || projectOnly)
+    && workspaceContext?.isSharedSpace !== true
+    && workspaceContext?.isDefaultTeam !== true;
+  const showScopeTabs = supportsProjectScope && !projectOnly;
+  const activeScope = supportsProjectScope && (projectOnly || selectedScope === 'project')
+    ? 'project'
+    : 'personal';
+  const { panel, isMutating, resetDraft } = useGitRepositoryConfig({
+    activeScope,
+    teamId,
+    operatorMemberId: workspaceContext?.workspaceMemberId,
+    canManageProject: workspaceContext?.role === 'owner' || workspaceContext?.role === 'admin',
+    onChanged,
+  });
+
+  useEffect(() => {
+    const trigger = document.activeElement;
+    closeButtonRef.current?.focus();
+    return () => {
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+    };
+  }, []);
+
+  function switchScope(scope: GitRepositoryScope) {
+    if (scope === activeScope || isMutating) return;
+    resetDraft();
+    setSelectedScope(scope);
+  }
+
+  const dialog = (
+    <Dialog
+      className={styles.dialog}
+      backdropClassName="modal-backdrop--app-modal"
+      onClose={isMutating ? undefined : onClose}
+      closeOnEscape={!isMutating}
+      ariaLabelledBy="create-git-repository-title"
+      ariaDescribedBy="create-git-repository-description"
+    >
+      <DialogHeader>
+        <div>
+          <DialogTitle id="create-git-repository-title">
+            {t('homeGitBranch.configure')}
+          </DialogTitle>
+          <DialogDescription id="create-git-repository-description">
+            {showScopeTabs
+              ? t('homeGitBranch.configureHint')
+              : activeScope === 'project'
+                ? t('homeGitBranch.configureHintProject')
+                : t('homeGitBranch.configureHintPersonal')}
+          </DialogDescription>
+        </div>
+        <Button
+          ref={closeButtonRef}
+          variant="ghost"
+          size="icon"
+          data-dialog-part="close"
+          aria-label={t('common.close')}
+          onClick={onClose}
+          disabled={isMutating}
+        >
+          <Icon name="close" size={18} />
+        </Button>
+      </DialogHeader>
+      {showScopeTabs ? (
+        <DialogToolbar className={styles.toolbar}>
+          <div
+            className={styles.tabs}
+            role="tablist"
+            aria-label={t('homeGitBranch.tabsLabel')}
+            data-dialog-tabs=""
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeScope === 'personal'}
+              className={styles.tab}
+              onClick={() => switchScope('personal')}
+              disabled={isMutating}
+            >
+              {t('homeGitBranch.tabPersonal')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeScope === 'project'}
+              className={styles.tab}
+              onClick={() => switchScope('project')}
+              disabled={isMutating}
+            >
+              {t('homeGitBranch.tabProject')}
+            </button>
+          </div>
+        </DialogToolbar>
+      ) : null}
+      <DialogBody>
+        {activeScope === 'project' ? (
+          <div className={styles.projectField} data-testid="git-repository-project-field">
+            <span className={styles.projectFieldIcon} aria-hidden>
+              <Icon name="archive-2" size={14} />
+            </span>
+            <span className={styles.projectFieldLabel}>
+              {t('homeGitBranch.projectOwner')}
+            </span>
+            <span
+              className={styles.projectFieldValue}
+              title={workspaceName?.trim() || teamId || undefined}
+            >
+              {workspaceName?.trim() || teamId}
+            </span>
+            {workspaceContext?.role ? (
+              <span className={`${styles.roleTag} ${styles[`role_${workspaceContext.role}`] ?? ''}`.trim()}>
+                {t(`invite.role.${workspaceContext.role}`)}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+        {panel}
+      </DialogBody>
+      <DialogFooter>
+        <button
+          type="button"
+          className={styles.cancelButton}
+          onClick={onClose}
+          disabled={isMutating}
+        >
+          {t('common.close')}
+        </button>
+      </DialogFooter>
+    </Dialog>
+  );
+  // Escape nav/entry stacking and overflow scopes the same way as sign-out.
+  if (typeof document === 'undefined') return dialog;
+  return createPortal(dialog, document.body);
+
+}
+
+export function useGitRepositoryConfig({
+  activeScope,
+  teamId,
+  operatorMemberId,
+  canManageProject = false,
+  enabled = true,
+  onChanged,
+}: {
+  activeScope: GitRepositoryScope;
+  teamId: string | null;
+  operatorMemberId?: string | null;
+  canManageProject?: boolean;
+  enabled?: boolean;
+  onChanged?: () => void;
+}) {
+  const t = useT();
+  const branchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [scopeStates, setScopeStates] = useState<Record<GitRepositoryScope, GitScopeState>>({
     project: { loaded: false, loading: false, repositories: [], error: null },
     personal: { loaded: false, loading: false, repositories: [], error: null },
-  });
-  const [scopeAttempts, setScopeAttempts] = useState<Record<GitRepositoryScope, number>>({
-    project: 0,
-    personal: 0,
   });
   const [draftMode, setDraftMode] = useState<GitDraftMode>('idle');
   const [draftId, setDraftId] = useState<string | null>(null);
@@ -184,14 +336,6 @@ export function CreateGitRepositoryDialog({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const supportsProjectScope = Boolean(teamId)
-    && (isTeamProject || projectOnly)
-    && workspaceContext?.isSharedSpace !== true
-    && workspaceContext?.isDefaultTeam !== true;
-  const showScopeTabs = supportsProjectScope && !projectOnly;
-  const activeScope = supportsProjectScope && (projectOnly || selectedScope === 'project')
-    ? 'project'
-    : 'personal';
   const scopeState = scopeStates[activeScope];
   const draftOpen = draftMode !== 'idle';
   const trimmedBranch = draft.branch.trim();
@@ -219,19 +363,17 @@ export function CreateGitRepositoryDialog({
     scopeState.repositories,
     trimmedBranch,
   ]);
+  const branchIsAvailable = branches.status === 'ready' && branches.options.includes(trimmedBranch);
   const canSave = Boolean(
     draftOpen
     && parsedDraft
     && trimmedBranch
-    && branches.status === 'ready'
-    && branches.options.includes(trimmedBranch)
+    && branchIsAvailable
     && !isScopeDuplicate
     && (activeScope === 'personal' || refCheck.status === 'available')
   );
   const isMutating = saving || deletingId !== null;
-  const canManageRepositories = activeScope === 'personal'
-    || workspaceContext?.role === 'owner'
-    || workspaceContext?.role === 'admin';
+  const canManageRepositories = activeScope === 'personal' || canManageProject;
   const canRetryBranchFetch = Boolean(
     draftOpen
     && parsedDraft
@@ -258,19 +400,13 @@ export function CreateGitRepositoryDialog({
   function resetDraft() {
     if (branchTimerRef.current) clearTimeout(branchTimerRef.current);
     branchTimerRef.current = null;
+    setActionError(null);
     setDraftMode('idle');
     setDraftId(null);
     setDraft({ repositoryUrl: '', branch: '' });
     setBranches({ status: 'idle', options: [] });
     setBranchRequest(null);
     setRefCheck({ status: 'idle' });
-  }
-
-  function switchScope(scope: GitRepositoryScope) {
-    if (scope === activeScope) return;
-    resetDraft();
-    setActionError(null);
-    setSelectedScope(scope);
   }
 
   function startAdd() {
@@ -385,14 +521,15 @@ export function CreateGitRepositoryDialog({
   }
 
   useEffect(() => {
-    if (scopeState.loaded || scopeState.loading) return;
+    if (!enabled || scopeState.loaded || scopeState.loading) return;
     void loadRepositories(activeScope);
-  }, [activeScope, scopeAttempts, scopeState.loaded, scopeState.loading]);
+  }, [activeScope, enabled, scopeState.loaded, scopeState.loading]);
 
   useEffect(() => {
     const requestedUrl = branchRequest?.repositoryUrl;
     const shouldFetch = Boolean(
-      draftOpen
+      enabled
+      && draftOpen
       && branchRequest
       && requestedUrl === draftRepositoryUrl
       && parsedDraft
@@ -408,7 +545,7 @@ export function CreateGitRepositoryDialog({
       if (!controller.signal.aborted) setBranches(result);
     });
     return () => controller.abort();
-  }, [branchRequest, draftOpen, draftRepositoryUrl, parsedDraft]);
+  }, [branchRequest, draftOpen, draftRepositoryUrl, enabled, parsedDraft]);
 
   useEffect(() => {
     if (branches.status !== 'ready') return;
@@ -421,7 +558,7 @@ export function CreateGitRepositoryDialog({
   }, [branches]);
 
   useEffect(() => {
-    if (!shouldRetryBranchesOnFocus) return;
+    if (!enabled || !shouldRetryBranchesOnFocus) return;
 
     function retryBranchesAfterCredentialChange() {
       setBranchRequest({
@@ -432,16 +569,16 @@ export function CreateGitRepositoryDialog({
 
     window.addEventListener('focus', retryBranchesAfterCredentialChange);
     return () => window.removeEventListener('focus', retryBranchesAfterCredentialChange);
-  }, [draftRepositoryUrl, shouldRetryBranchesOnFocus]);
+  }, [draftRepositoryUrl, enabled, shouldRetryBranchesOnFocus]);
 
   useEffect(() => {
     if (
-      activeScope !== 'project'
+      !enabled
+      || activeScope !== 'project'
       || !draftOpen
       || !parsedDraft
       || !trimmedBranch
-      || branches.status !== 'ready'
-      || !branches.options.includes(trimmedBranch)
+      || !branchIsAvailable
       || isScopeDuplicate
     ) {
       setRefCheck({ status: 'idle' });
@@ -477,9 +614,11 @@ export function CreateGitRepositoryDialog({
     return () => controller.abort();
   }, [
     activeScope,
+    branchIsAvailable,
     draftId,
     draftOpen,
     draftRepositoryUrl,
+    enabled,
     isScopeDuplicate,
     parsedDraft,
     teamId,
@@ -514,7 +653,7 @@ export function CreateGitRepositoryDialog({
               signal: controller.signal,
               body: JSON.stringify({
                 workspace_id: teamId,
-                operator_member_id: workspaceContext?.workspaceMemberId,
+                operator_member_id: operatorMemberId,
                 ...(isEdit ? { id: editId } : {}),
                 git_url: repositoryUrl,
                 git_branch_name: branch,
@@ -566,7 +705,8 @@ export function CreateGitRepositoryDialog({
         });
       }
 
-      onChanged();
+      window.dispatchEvent(new Event(GIT_REPOSITORY_OPTIONS_CHANGED));
+      onChanged?.();
       resetDraft();
     } catch (error) {
       setActionError(userFacingError(error, t, 'projectConfig.gitSaveFailed'));
@@ -586,7 +726,7 @@ export function CreateGitRepositoryDialog({
       if (activeScope === 'project') {
         const query = new URLSearchParams({
           git_ref_id: repository.id,
-          operator_member_id: workspaceContext?.workspaceMemberId ?? '',
+          operator_member_id: operatorMemberId ?? '',
         });
         await readHdwResponse<Record<string, never>>(
           await fetch(
@@ -613,7 +753,8 @@ export function CreateGitRepositoryDialog({
           [activeScope]: { ...current[activeScope], loaded: true, repositories },
         };
       });
-      onChanged();
+      window.dispatchEvent(new Event(GIT_REPOSITORY_OPTIONS_CHANGED));
+      onChanged?.();
     } catch (error) {
       setActionError(userFacingError(error, t, 'projectConfig.gitDeleteFailed'));
     } finally {
@@ -630,180 +771,79 @@ export function CreateGitRepositoryDialog({
   }
 
   function retryLoad() {
-    setScopeAttempts((current) => ({
-      ...current,
-      [activeScope]: current[activeScope] + 1,
-    }));
     void loadRepositories(activeScope);
   }
 
-  const dialog = (
-    <Dialog
-      className={styles.dialog}
-      backdropClassName="modal-backdrop--app-modal"
-      onClose={isMutating ? undefined : onClose}
-      closeOnEscape={!isMutating}
-      ariaLabelledBy="create-git-repository-title"
-      ariaDescribedBy="create-git-repository-description"
-    >
-      <DialogHeader>
-        <div>
-          <DialogTitle id="create-git-repository-title">
-            {t('homeGitBranch.configure')}
-          </DialogTitle>
-          <DialogDescription id="create-git-repository-description">
-            {showScopeTabs
-              ? t('homeGitBranch.configureHint')
-              : activeScope === 'project'
-                ? t('homeGitBranch.configureHintProject')
-                : t('homeGitBranch.configureHintPersonal')}
-          </DialogDescription>
+  const panel = (
+    <div className={styles.panel} data-testid="git-repository-config-panel">
+      <div className={styles.panelHeader}>
+        <div className={styles.panelTitle}>
+          <span className={styles.panelIcon} aria-hidden>
+            <Icon name="fork" size={14} />
+          </span>
+          <span>
+            {t('projectConfig.gitCount', { count: scopeState.repositories.length })}
+          </span>
         </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          data-dialog-part="close"
-          aria-label={t('common.close')}
-          onClick={onClose}
-          disabled={isMutating}
-        >
-          <Icon name="close" size={18} />
-        </Button>
-      </DialogHeader>
-      {showScopeTabs ? (
-        <DialogToolbar className={styles.toolbar}>
-          <div
-            className={styles.tabs}
-            role="tablist"
-            aria-label={t('homeGitBranch.tabsLabel')}
-            data-dialog-tabs=""
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeScope === 'personal'}
-              className={styles.tab}
-              onClick={() => switchScope('personal')}
-            >
-              {t('homeGitBranch.tabPersonal')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeScope === 'project'}
-              className={styles.tab}
-              onClick={() => switchScope('project')}
-            >
-              {t('homeGitBranch.tabProject')}
-            </button>
-          </div>
-        </DialogToolbar>
-      ) : null}
-      <DialogBody>
-        {activeScope === 'project' ? (
-          <div className={styles.projectField} data-testid="git-repository-project-field">
-            <span className={styles.projectFieldIcon} aria-hidden>
-              <Icon name="archive-2" size={14} />
-            </span>
-            <span className={styles.projectFieldLabel}>
-              {t('homeGitBranch.projectOwner')}
-            </span>
-            <span
-              className={styles.projectFieldValue}
-              title={workspaceName?.trim() || teamId || undefined}
-            >
-              {workspaceName?.trim() || teamId}
-            </span>
-            {workspaceContext?.role ? (
-              <span className={`${styles.roleTag} ${styles[`role_${workspaceContext.role}`] ?? ''}`.trim()}>
-                {t(`invite.role.${workspaceContext.role}`)}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-        <div className={styles.panel} data-testid="git-repository-config-panel">
-          <div className={styles.panelHeader}>
-            <div className={styles.panelTitle}>
-              <span className={styles.panelIcon} aria-hidden>
-                <Icon name="fork" size={14} />
-              </span>
-              <span>
-                {t('projectConfig.gitCount', { count: scopeState.repositories.length })}
-              </span>
-            </div>
-            <button
-              type="button"
-              className={styles.addButton}
-              onClick={startAdd}
-              disabled={draftOpen || isMutating || scopeState.loading || !canManageRepositories}
-            >
-              <Icon name="plus" size={14} />
-              <span>{t('projectConfig.gitAddRepository')}</span>
-            </button>
-          </div>
-
-          {draftMode === 'new' ? renderDraftCard(null) : null}
-          {scopeState.loading && scopeState.repositories.length === 0 ? (
-            <div className={styles.listStatus}>
-              {t('projectConfig.gitListLoading')}
-            </div>
-          ) : null}
-          {!scopeState.loading && scopeState.error ? (
-            <div className={styles.listStatus}>
-              <span>{scopeState.error}</span>
-              <button
-                type="button"
-                className={styles.retryButton}
-                onClick={retryLoad}
-                disabled={isMutating}
-              >
-                {t('projectConfig.gitListRetry')}
-              </button>
-            </div>
-          ) : null}
-          {scopeState.repositories.length === 0 && !draftOpen && !scopeState.loading && !scopeState.error ? (
-            <div className={styles.empty}>
-              <span className={styles.emptyIcon} aria-hidden>
-                <Icon name="fork" size={28} />
-              </span>
-              <p className={styles.emptyTitle}>{t('projectConfig.gitEmpty')}</p>
-              <p className={styles.hint}>
-                {t('homeGitBranch.scopeHint', {
-                  scope: activeScope === 'personal'
-                    ? t('homeGitBranch.tabPersonal')
-                    : t('homeGitBranch.tabProject'),
-                })}
-              </p>
-            </div>
-          ) : null}
-          {scopeState.repositories.map((repository) => (
-            <Fragment key={repository.id}>
-              {renderRepositoryCard(repository)}
-            </Fragment>
-          ))}
-          {!draftOpen && actionError ? (
-            <p className={styles.fieldError} role="alert">{actionError}</p>
-          ) : null}
-        </div>
-      </DialogBody>
-      <DialogFooter>
         <button
           type="button"
-          className={styles.cancelButton}
-          onClick={onClose}
-          disabled={isMutating}
+          className={styles.addButton}
+          onClick={startAdd}
+          disabled={draftOpen || isMutating || scopeState.loading || !canManageRepositories}
         >
-          {t('common.close')}
+          <Icon name="plus" size={14} />
+          <span>{t('projectConfig.gitAddRepository')}</span>
         </button>
-      </DialogFooter>
-    </Dialog>
+      </div>
+
+      {draftMode === 'new' ? renderDraftCard(null) : null}
+      {scopeState.loading && scopeState.repositories.length === 0 ? (
+        <div className={styles.listStatus}>
+          {t('projectConfig.gitListLoading')}
+        </div>
+      ) : null}
+      {!scopeState.loading && scopeState.error ? (
+        <div className={styles.listStatus}>
+          <span>{scopeState.error}</span>
+          <button
+            type="button"
+            className={styles.retryButton}
+            onClick={retryLoad}
+            disabled={isMutating}
+          >
+            {t('projectConfig.gitListRetry')}
+          </button>
+        </div>
+      ) : null}
+      {scopeState.repositories.length === 0 && !draftOpen && !scopeState.loading && !scopeState.error ? (
+        <div className={styles.empty} data-testid="git-repository-empty">
+          <span className={styles.emptyIcon} aria-hidden>
+            <Icon name="fork" size={28} />
+          </span>
+          <p className={styles.emptyTitle}>{t('projectConfig.gitEmpty')}</p>
+          <p className={styles.hint}>
+            {t('homeGitBranch.scopeHint', {
+              scope: activeScope === 'personal'
+                ? t('homeGitBranch.tabPersonal')
+                : t('homeGitBranch.tabProject'),
+            })}
+          </p>
+        </div>
+      ) : null}
+      {scopeState.repositories.map((repository) => (
+        <Fragment key={repository.id}>
+          {renderRepositoryCard(repository)}
+        </Fragment>
+      ))}
+      {!draftOpen && actionError ? (
+        <p className={styles.fieldError} role="alert">{actionError}</p>
+      ) : null}
+    </div>
   );
-  // Escape nav/entry stacking and overflow scopes the same way as sign-out.
-  if (typeof document === 'undefined') return dialog;
-  return createPortal(dialog, document.body);
+  return { panel, isMutating, resetDraft };
 
   function renderDraftCard(editingRepository: GitRepositoryRecord | null) {
-    const controlPrefix = editingRepository ? 'editing' : 'new';
+    const controlPrefix = editingRepository?.id ?? 'new';
     const refStatusText = activeScope === 'project'
       ? (
         refCheck.status === 'loading'
@@ -819,8 +859,11 @@ export function CreateGitRepositoryDialog({
       : null;
     const branchStatus = actionError
       ? { text: actionError, tone: 'error' as const }
-      : activeScope === 'personal' && isScopeDuplicate
-        ? { text: t('homeGitBranch.repositoryExists'), tone: 'error' as const }
+      : isScopeDuplicate
+        ? {
+            text: t(activeScope === 'personal' ? 'homeGitBranch.repositoryExists' : 'projectConfig.gitRefUnavailable'),
+            tone: 'error' as const,
+          }
         : branches.status === 'loading'
           ? { text: t('projectConfig.gitBranchLoading'), tone: 'status' as const }
           : branches.status === 'empty'
@@ -860,7 +903,7 @@ export function CreateGitRepositoryDialog({
               type="button"
               className={styles.saveButton}
               onClick={() => void saveDraft()}
-              disabled={!canSave || saving}
+              disabled={!canManageRepositories || !canSave || saving}
             >
               {saving ? t('projectConfig.saving') : t('projectConfig.save')}
             </button>
@@ -942,7 +985,7 @@ export function CreateGitRepositoryDialog({
                 type="button"
                 className={styles.branchRefreshButton}
                 onClick={refreshBranchFetch}
-                disabled={!canRetryBranchFetch}
+                disabled={saving || !canRetryBranchFetch}
                 aria-label={t('projectConfig.gitBranchRetry')}
               >
                 <Icon name="refresh" size={14} />

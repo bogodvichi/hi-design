@@ -227,7 +227,7 @@ describe('HomeHero task draft project switching', () => {
 
     fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(await screen.findByTestId('git-branch-configure'));
-    let dialog = within(screen.getByRole('dialog', { name: 'Git仓库配置' }));
+    let dialog = within(screen.getByRole('dialog', { name: 'Git 仓库配置' }));
     expect(dialog.queryByRole('tablist')).toBeNull();
     expect(dialog.getByText('Team A')).toBeTruthy();
     expect(await dialog.findByDisplayValue('team-a-main')).toBeTruthy();
@@ -240,7 +240,7 @@ describe('HomeHero task draft project switching', () => {
       window.dispatchEvent(new Event('od:folder-context-changed'));
     });
 
-    dialog = within(screen.getByRole('dialog', { name: 'Git仓库配置' }));
+    dialog = within(screen.getByRole('dialog', { name: 'Git 仓库配置' }));
     expect(dialog.getByText('Team B')).toBeTruthy();
     expect(dialog.queryByDisplayValue('team-a-main')).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: '添加仓库' }));

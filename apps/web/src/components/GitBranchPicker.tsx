@@ -5,7 +5,7 @@ import type {
 } from '@open-design/contracts';
 import { normalizeGitRepositoryUrl } from '@open-design/contracts';
 import { useT } from '../i18n';
-import { CreateGitRepositoryDialog } from './CreateGitRepositoryDialog';
+import { CreateGitRepositoryDialog, GIT_REPOSITORY_OPTIONS_CHANGED } from './CreateGitRepositoryDialog';
 import { Icon } from './Icon';
 import styles from './GitBranchPicker.module.css';
 
@@ -340,6 +340,14 @@ export function GitBranchPicker({
   const repositoryScopeKey = isTeamProject && teamId ? `team:${teamId}` : 'shared';
 
   useEffect(() => {
+    function reloadRepositories() {
+      setRepositoryRequest((token) => token + 1);
+    }
+    window.addEventListener(GIT_REPOSITORY_OPTIONS_CHANGED, reloadRepositories);
+    return () => window.removeEventListener(GIT_REPOSITORY_OPTIONS_CHANGED, reloadRepositories);
+  }, []);
+
+  useEffect(() => {
     if (!open && !actionsOpen) return;
     function onPointer(event: MouseEvent) {
       if (wrapRef.current?.contains(event.target as Node)) return;
@@ -646,7 +654,6 @@ export function GitBranchPicker({
           workspaceName={workspaceName}
           workspaceContext={workspaceContext}
           onClose={() => setCreateOpen(false)}
-          onChanged={() => setRepositoryRequest((token) => token + 1)}
         />
       ) : null}
     </div>
