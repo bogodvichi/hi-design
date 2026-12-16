@@ -4,6 +4,7 @@ import type { Dict } from '../types';
 export const en: Dict = {
   'developerTools.label': 'Developer tools',
   'developerTools.preview.heading': 'Live preview',
+  'developerTools.preview.start': 'Start',
   'developerTools.preview.none': 'Not started',
   'developerTools.preview.stopped': 'Stopped',
   'developerTools.preview.checking': 'Checking',
@@ -45,8 +46,8 @@ export const en: Dict = {
   'developerTools.resultUnavailable': 'Result unavailable. Check the service status.',
   'developerTools.start': 'Start preview service',
   'developerTools.open': 'Local preview service',
-  'developerTools.stop': 'Stop preview service',
-  'developerTools.restart': 'Restart preview service',
+  'developerTools.stop': 'Stop',
+  'developerTools.restart': 'Restart',
   'developerTools.build': 'Compile artifact',
   'developerTools.openBuild': 'Compiled artifact',
   'developerTools.build.none': 'Not compiled',

@@ -61,7 +61,7 @@ import { Button, ConfigurationCard } from '@open-design/components';
 
 独立按钮优先使用 `@open-design/components` 的 `<Button variant="ghost">`，悬停、按下、键盘焦点与禁用状态沿用[公共按钮样式](../packages/components/src/button.module.css)。面板内的图文型幽灵按钮沿用所在面板的交互状态与尺寸，圆角仍为 4px。
 
-开发工具面板中的「停止」和「重启预览服务」是图文型示例。同组操作并排时，该面板在按钮之间使用独立的分隔线。实现见 [DeveloperToolsMenu](../apps/web/src/components/DeveloperToolsMenu.tsx)。
+开发工具面板中实时预览的「停止」和「重启」是图文型示例。同组操作并排时，该面板在按钮之间使用独立的分隔线。实现见 [DeveloperToolsMenu](../apps/web/src/components/DeveloperToolsMenu.tsx)。
 
 4px 规则仅适用于幽灵按钮的图文型。纯图标操作、分段切换控件和主操作按钮分别遵循其所属场景的规范，例如[设计文件查看工具栏](viewer-toolbars.md)中的纯图标操作、「预览 / 代码」和「分享」。
 

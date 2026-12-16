@@ -4,6 +4,7 @@ import type { Dict } from "../types";
 export const zhCN: Dict = {
   'developerTools.label': '开发工具',
   'developerTools.preview.heading': '实时预览',
+  'developerTools.preview.start': '启动',
   'developerTools.preview.none': '未启动',
   'developerTools.preview.stopped': '已停止',
   'developerTools.preview.checking': '检查中',
@@ -45,8 +46,8 @@ export const zhCN: Dict = {
   'developerTools.resultUnavailable': '结果暂不可用，请检查服务状态',
   'developerTools.start': '启动预览服务',
   'developerTools.open': '本地预览服务',
-  'developerTools.stop': '停止预览服务',
-  'developerTools.restart': '重启预览服务',
+  'developerTools.stop': '停止',
+  'developerTools.restart': '重启',
   'developerTools.build': '编译成果物',
   'developerTools.openBuild': '编译成果物',
   'developerTools.build.none': '未编译',

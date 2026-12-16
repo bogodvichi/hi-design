@@ -35,7 +35,7 @@ it('updates the directory toolbar when a project appears or is removed', async (
   expect(screen.queryByRole('button', { name: 'Developer tools' })).toBeNull();
   state.capabilities.preview = true;
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); }); menu();
-  expect(screen.getByRole('menuitem', { name: 'Start preview service' })).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'Start' })).toBeTruthy();
   expect(screen.queryByRole('menuitem', { name: /^Compile artifact/ })).toBeNull();
   state.capabilities.preview = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
@@ -48,7 +48,7 @@ it('treats a confirmed Vue project as capable before discovery responds', async 
     onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
   expect((screen.getByRole('button', { name: 'Developer tools' }) as HTMLButtonElement).disabled).toBe(false);
   menu();
-  expect((screen.getByRole('menuitem', { name: 'Start preview service' }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole('menuitem', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(false);
   expect(screen.getByRole('menuitem', { name: /^Compile artifact/ })).toBeTruthy();
 });
 
@@ -61,7 +61,7 @@ it('keeps preview and build available while the chat is streaming', async () => 
   const build = within(screen.getByRole('region', { name: 'Compiled delivery' }));
   expect(preview.getByRole('status')).toHaveTextContent('Not started');
   expect(build.getByRole('status')).toHaveTextContent('Not compiled');
-  expect(preview.getByRole('menuitem', { name: 'Start preview service' })).toBeEnabled();
+  expect(preview.getByRole('menuitem', { name: 'Start' })).toBeEnabled();
   expect(build.getByRole('menuitem', { name: 'Compile artifact' })).toBeEnabled();
   expect(preview.queryByRole('menuitem', { name: 'Local preview service' })).toBeNull();
   expect(build.queryByRole('menuitem', { name: 'Compiled artifact' })).toBeNull();
@@ -78,13 +78,13 @@ it('shows tool detection while the checkout is pending', async () => {
 it('serializes preparations so a second prompt cannot overtake the first', async () => {
   state.capabilities = { preview: true, build: true, checkoutPending: false };
   view(); await settle(); menu();
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
   const trigger = screen.getByRole('button', { name: 'Developer tools' }) as HTMLButtonElement;
   // The popup stays reachable while a preparation is pending; only the entries inside it lock.
   expect(trigger.disabled).toBe(false);
   expect(trigger.title).not.toContain('Preparing');
   menu();
-  const start = screen.getByRole('menuitem', { name: 'Start preview service' }) as HTMLButtonElement;
+  const start = screen.getByRole('menuitem', { name: 'Start' }) as HTMLButtonElement;
   expect(start.disabled).toBe(true);
   expect(start.title).toBe('Preparing to start the preview service...');
   const compile = screen.getByRole('menuitem', { name: /^Compile artifact/ });
@@ -104,7 +104,7 @@ it('offers compilation independently and explains when Git preparation blocks it
   state.capabilities = { preview: false, build: true, checkoutPending: true };
   view(); await settle();
   fireEvent.click(screen.getByRole('button', { name: 'Detecting available tools...' }));
-  expect(screen.queryByRole('menuitem', { name: 'Start preview service' })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: 'Start' })).toBeNull();
   const build = screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement;
   expect(build.disabled).toBe(true);
   expect(build.title).toContain('Git checkout');
@@ -117,7 +117,7 @@ it('keeps an active preview and ready artifact accessible when discovery finds n
     sourceDigest: 'source', outputDigest: 'output', startedAt: 1, completedAt: 2, error: null };
   view(true, true); await settle(); menu();
   expect(screen.queryByRole('menuitem', { name: /^Compile artifact/ })).toBeNull();
-  expect((screen.getByRole('menuitem', { name: 'Stop preview service' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('menuitem', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(true);
   const openPreview = screen.getByRole('menuitem', { name: 'Local preview service' });
   expect(openPreview).toHaveAccessibleDescription('http://127.0.0.1:5173/');
   expect(openPreview.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['computer-line']);
@@ -163,6 +163,8 @@ it('shows an error icon and retry action when the build failed without producing
   expect(screen.getByRole('menuitem', { name: 'Retry compilation' })).toBeEnabled();
   const notice = screen.getByText('exit code 1').closest('p');
   expect(notice).toHaveAttribute('title', 'exit code 1');
+  expect(notice).toHaveAttribute('data-tooltip', 'exit code 1');
+  expect(notice).toHaveAttribute('data-error', 'true');
   expect(notice?.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['error-warning-line']);
 });
 
@@ -214,16 +216,16 @@ it('sends initial preparation to chat and opens only a newly ready managed previ
 it('opens, stops and restarts existing services directly without sending AI messages', async () => {
   Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5173/', canRestart: true, generation: 1 });
   view(); await settle(); menu();
-  expect(screen.queryByRole('menuitem', { name: 'Start preview service' })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: 'Start' })).toBeNull();
   fireEvent.click(screen.getByRole('menuitem', { name: 'Local preview service' }));
   expect(onOpenPreview).toHaveBeenCalledOnce();
   menu();
-  const stop = screen.getByRole('menuitem', { name: 'Stop preview service' });
+  const stop = screen.getByRole('menuitem', { name: 'Stop' });
   expect(stop.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['stop-circle-line']);
   fireEvent.click(stop); await settle();
   expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined, { action: 'stop' }, expect.any(AbortSignal));
   menu();
-  const restart = screen.getByRole('menuitem', { name: 'Restart preview service' });
+  const restart = screen.getByRole('menuitem', { name: 'Restart' });
   expect(restart.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['restart-line']);
   fireEvent.click(restart); await settle();
   expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined, { action: 'restart' }, expect.any(AbortSignal));
@@ -245,14 +247,14 @@ it.each([true, false])('opens a ready preview from Start without a chat turn, pr
   view(true); await settle(); menu();
   vi.mocked(requestDeveloperTools).mockResolvedValueOnce({ status: { ...state,
     preview: { ...state.preview, state: 'running', url: 'http://127.0.0.1:5555/', generation: 1 } } });
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
   expect(onOpenPreview).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:5555/');
   expect(onPrompt).not.toHaveBeenCalled();
 });
 
 it('explains why a missing configuration needs an agent when chat is unavailable', async () => {
   view(true); await settle(); menu();
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
   expect(onPrompt).not.toHaveBeenCalled();
   expect(onError).toHaveBeenCalledWith(expect.stringContaining('available agent'));
 });
@@ -265,6 +267,8 @@ it('shows the sampled representative page state before the running preview addre
   expect(preview.getByRole('status')).toHaveTextContent('Running');
   const notice = preview.getByText('Representative page appeared empty');
   expect(notice).toBeVisible();
+  expect(notice.closest('p')).toHaveAttribute('data-tooltip', 'Representative page appeared empty');
+  expect(notice.closest('p')).not.toHaveAttribute('data-error');
   expect(notice.closest('p')?.nextElementSibling).toBe(preview.getByRole('menuitem', { name: 'Local preview service' }));
   expect(notice.previousElementSibling?.querySelector('path'))
     .toHaveAttribute('d', REMIX_ICON_PATHS['error-warning-line']);
@@ -272,7 +276,7 @@ it('shows the sampled representative page state before the running preview addre
 
 it('cancels pending polling on unmount so another conversation cannot receive the result', async () => {
   const mounted = view(); await settle(); menu();
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
   const signal = vi.mocked(requestDeveloperTools).mock.calls[0]![4]!;
   mounted.unmount();
   expect(signal.aborted).toBe(true);
@@ -321,7 +325,7 @@ describe('chat lock around a preparation', () => {
     let finishHandoff!: () => void;
     onPrompt.mockImplementationOnce(() => new Promise<void>((resolve) => { finishHandoff = resolve; }));
     viewWithLock(() => release); await settle(); menu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
     expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
       { action: 'prompt-preview' }, expect.any(AbortSignal));
     expect(release).not.toHaveBeenCalled();
@@ -341,7 +345,7 @@ describe('chat lock around a preparation', () => {
         : structuredClone(state),
     }));
     viewWithLock(() => release); await settle(); menu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
     expect(onPrompt).not.toHaveBeenCalled();
     expect(onOpenPreview).toHaveBeenCalledWith('http://127.0.0.1:5555/');
     expect(release).toHaveBeenCalledOnce();
@@ -352,7 +356,7 @@ describe('chat lock around a preparation', () => {
     const release = vi.fn();
     onPrompt.mockResolvedValueOnce('restore-draft');
     viewWithLock(() => release); await settle(); menu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' })); await settle();
     expect(onPrompt).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
   });
@@ -362,7 +366,7 @@ describe('chat lock around a preparation', () => {
     const release = vi.fn();
     const answer = hang();
     viewWithLock(() => release); await settle(); menu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
     await act(async () => { await vi.advanceTimersByTimeAsync(PREPARATION_TIMEOUT_MS - 1); });
     expect(release).not.toHaveBeenCalled();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
@@ -377,7 +381,7 @@ describe('chat lock around a preparation', () => {
     const release = vi.fn();
     hang();
     const mounted = viewWithLock(() => release); await settle(); menu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
     mounted.unmount();
     await settle();
     expect(release).toHaveBeenCalledOnce();

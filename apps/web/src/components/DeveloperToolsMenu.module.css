@@ -72,22 +72,25 @@
 
 .detail {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
   margin: 0;
   min-width: 0;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-panel) 40%, var(--bg-subtle));
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 18px;
 }
 
+.detailText, .detailIcon { opacity: 0.8; }
 .detailText {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.detailIcon { margin-top: 1px; }
 .detail[data-error] .detailIcon { color: var(--danger, #d44545); }
 .actions {
   --action-gap: 8px;
