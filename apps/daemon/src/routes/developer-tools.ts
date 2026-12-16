@@ -91,7 +91,7 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'desi
   onBuildCompleted?: (projectId: string, build: CompiledArtifactBuild) => void;
 }
 
-export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDeveloperToolsRoutesDeps): void {
+export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDeveloperToolsRoutesDeps) {
   const route = '/api/projects/:id/conversations/:conversationId/developer-tools';
   const coverJobs = new Map<string, Promise<void>>();
   const coverForceRequested = new Map<string, boolean>();
@@ -489,4 +489,10 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       return ctx.http.sendApiError(res, 400, 'DEVELOPER_TOOLS_FAILED', error instanceof Error ? error.message : String(error));
     }
   });
+  return {
+    /** Release the file watchers of conversations that are about to disappear. */
+    async closePreviewWatchers(keys: Iterable<string>) {
+      for (const key of keys) await closePreviewWatcher(key);
+    },
+  };
 }
