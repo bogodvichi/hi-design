@@ -13,9 +13,17 @@ export async function responseError(response: Response, payload?: unknown): Prom
   const detail = record(body.error);
   const code = detail.code ?? (typeof body.error === 'string' ? body.error : undefined) ?? body.code;
   const message = detail.message ?? body.message ?? body.msg ?? body.error;
+  // Retry guidance rides on the error envelope, or on the top level for the
+  // legacy workspace-verification shape whose `error` is the code string.
+  // Dropping it here would leave callers unable to tell a retryable outage
+  // from a permanent denial.
+  const retryable = detail.retryable ?? body.retryable;
+  const retryAfterMs = detail.retryAfterMs ?? body.retryAfterMs;
   return Object.assign(new Error(typeof message === 'string' ? message : `HTTP ${response.status}`), {
     code,
     status: response.status,
+    ...(typeof retryable === 'boolean' ? { retryable } : {}),
+    ...(typeof retryAfterMs === 'number' ? { retryAfterMs } : {}),
   });
 }
 

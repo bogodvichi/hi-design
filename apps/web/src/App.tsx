@@ -211,6 +211,7 @@ import {
   listTemplates,
   duplicatePluginAsProject,
   patchProject,
+  projectListRetryDelayMs,
   resolvedWorkspaceContextForWrite,
   moveWorkspaceProject,
   WorkspaceProjectMoveError,
@@ -2626,18 +2627,22 @@ function AppInner() {
           return;
         } catch (err) {
           if (cancelled) return;
-          if (attempt === 0) {
+          const retryDelayMs = attempt === 0 ? projectListRetryDelayMs(err) : null;
+          if (retryDelayMs !== null) {
             // Switching into a team workspace can race the daemon's remote
             // team-project-catalog session warming up for it (recvqaeREM6pdv:
             // a transient 502 here used to be silently downgraded to an empty
             // list, which HomeView cannot tell apart from a genuinely empty
             // workspace and renders as the first-run empty state). Retry once
             // before giving up instead of reconciling a failure as "no
-            // projects".
-            await new Promise((resolve) => setTimeout(resolve, 1200));
+            // projects" — but only after the daemon's own outage window, since
+            // a retry inside it is answered from the circuit and changes
+            // nothing. A window too long to sit out is reported immediately.
+            await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
             continue;
           }
           reportProjectListRefreshFailure(err, request);
+          return;
         }
       }
     })().finally(() => {

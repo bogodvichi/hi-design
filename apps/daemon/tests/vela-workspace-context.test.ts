@@ -371,13 +371,67 @@ describe('createCachedWorkspaceDirectoryFetcher', () => {
       random: () => 0,
     });
 
-    await expect(read()).resolves.toEqual({ ok: false, items: [] });
-    await expect(read()).resolves.toEqual({ ok: false, items: [] });
+    await expect(read()).resolves.toEqual({ ok: false, items: [], retryAfterMs: 100 });
+    await expect(read()).resolves.toEqual({ ok: false, items: [], retryAfterMs: 100 });
     expect(fetchDirectory).toHaveBeenCalledOnce();
 
     now = 100;
     await expect(read()).resolves.toEqual({ ok: true, items: [] });
     expect(fetchDirectory).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports the remaining outage-circuit window on an unavailable directory result', async () => {
+    let now = 0;
+    const fetchDirectory = vi.fn(async () => ({
+      ok: false as const,
+      items: [],
+      reason: 'network' as const,
+    }));
+    const authority = createWorkspaceDirectoryAuthorityBroker({
+      fetchDirectory,
+      identityKey: () => 'account-a:config-a',
+      failureBackoffMinMs: 100,
+      failureBackoffMaxMs: 400,
+      now: () => now,
+      random: () => 0,
+    });
+
+    // The probe that opened the circuit already knows how long it stays shut,
+    // so a caller can wait out the window instead of retrying into it.
+    await expect(authority.read()).resolves.toEqual({
+      ok: false,
+      items: [],
+      reason: 'network',
+      retryAfterMs: 100,
+    });
+    now = 40;
+    await expect(authority.read()).resolves.toEqual({
+      ok: false,
+      items: [],
+      reason: 'network',
+      retryAfterMs: 60,
+    });
+    expect(fetchDirectory).toHaveBeenCalledOnce();
+
+    // An authorization rejection has no circuit to wait out.
+    now = 100;
+    const unauthorizedAuthority = createWorkspaceDirectoryAuthorityBroker({
+      fetchDirectory: vi.fn(async () => ({
+        ok: false as const,
+        items: [],
+        reason: 'unauthorized' as const,
+        status: 401,
+      })),
+      identityKey: () => 'account-a:config-a',
+      now: () => now,
+      random: () => 0,
+    });
+    await expect(unauthorizedAuthority.read()).resolves.toEqual({
+      ok: false,
+      items: [],
+      reason: 'unauthorized',
+      status: 401,
+    });
   });
 
   it('never serves account A cache or in-flight data after identity changes to B', async () => {
@@ -750,12 +804,13 @@ describe('createWorkspaceDirectoryAuthorityBroker', () => {
       onSuppressedRequest,
     });
 
-    await expect(authority.read()).resolves.toEqual(networkFailure);
+    const circuitOpen = { ...networkFailure, retryAfterMs: 100 };
+    await expect(authority.read()).resolves.toEqual(circuitOpen);
     await expect(Promise.all([
       authority.read(),
       authority.backgroundFresh(),
       authority.read(),
-    ])).resolves.toEqual([networkFailure, networkFailure, networkFailure]);
+    ])).resolves.toEqual([circuitOpen, circuitOpen, circuitOpen]);
     expect(fetchDirectory).toHaveBeenCalledOnce();
     expect(onDecision).toHaveBeenCalledWith({
       source: 'cache',
@@ -807,7 +862,7 @@ describe('createWorkspaceDirectoryAuthorityBroker', () => {
       random: () => 0,
     });
 
-    await expect(authority.read()).resolves.toEqual(networkFailure);
+    await expect(authority.read()).resolves.toEqual({ ...networkFailure, retryAfterMs: 120_000 });
     await expect(authority.fresh()).resolves.toEqual(recovered);
     expect(fetchDirectory).toHaveBeenCalledTimes(2);
     await expect(authority.read()).resolves.toEqual(recovered);
@@ -842,7 +897,7 @@ describe('createWorkspaceDirectoryAuthorityBroker', () => {
     });
 
     await expect(authority.read()).resolves.toEqual(unauthorized);
-    await expect(authority.read()).resolves.toEqual(networkFailure);
+    await expect(authority.read()).resolves.toEqual({ ...networkFailure, retryAfterMs: 100 });
     expect(fetchDirectory).toHaveBeenCalledTimes(2);
 
     authority.invalidate('catch_up');

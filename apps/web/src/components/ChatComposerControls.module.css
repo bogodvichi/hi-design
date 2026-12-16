@@ -6,3 +6,28 @@
 .directoryRow > :global(.working-dir-picker) > div:first-child { min-width: 0; max-width: 100%; }
 .directoryRow :global(.working-dir-picker-trigger),
 .directoryRow :global(.git-branch-picker-trigger) { min-width: 0; max-width: 100%; }
+
+/* A preparation status takes over the input's own origin: it is absolutely
+   positioned over the editor's first line while the editor below keeps its
+   box (so the composer height never jumps) but is locked and its text (draft
+   and empty-state placeholder alike) is hidden. */
+.preparationStatus {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-muted);
+  font-size: var(--font-size-12);
+  line-height: 1.6;
+  pointer-events: none;
+}
+
+.preparing :global(.composer-input-editor),
+.preparing :global(.home-hero__carousel) {
+  visibility: hidden;
+}

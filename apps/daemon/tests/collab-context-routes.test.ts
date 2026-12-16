@@ -388,6 +388,24 @@ describe('collab context routes', () => {
     });
   });
 
+  it('forwards the authority outage window so a client can wait out the circuit', async () => {
+    const api = await startContextServer({
+      fetchWorkspaceDirectory: async () => ({ ok: false, items: [], retryAfterMs: 12_000 }),
+    });
+    const response = await api.req('/api/workspace/context', {
+      headers: {
+        'x-od-workspace-id': 'ws-a',
+        'x-od-workspace-member-id': 'wm-a',
+      },
+    });
+    expect(response.status).toBe(503);
+    expect(response.body).toMatchObject({
+      error: 'WORKSPACE_AUTHORITY_UNAVAILABLE',
+      retryable: true,
+      retryAfterMs: 12_000,
+    });
+  });
+
   it('returns AMR_AUTH_REQUIRED instead of daemon unavailable for expired credentials', async () => {
     const api = await startContextServer({
       fetchWorkspaceDirectory: async () => ({

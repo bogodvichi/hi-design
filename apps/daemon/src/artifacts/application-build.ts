@@ -36,6 +36,23 @@ export async function shutdownApplicationBuilds(projectsRoot: string): Promise<v
   await Promise.allSettled(owned.map(work => work.promise));
 }
 
+/**
+ * Force-stop the in-flight application builds of one task root — or of any
+ * directory inside it, so a Git runtime runner is covered as well. The build
+ * step kills its process tree on abort and only settles after the child has
+ * exited, so awaiting here guarantees nothing is still compiling.
+ */
+export async function abortApplicationBuilds(taskRoot: string): Promise<void> {
+  const root = await realpath(taskRoot).catch(() => path.resolve(taskRoot));
+  const fold = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value);
+  const owned = [...pending.values()].filter(work => {
+    const task = fold(work.taskRoot);
+    return task === fold(root) || task.startsWith(fold(root) + path.sep);
+  });
+  for (const work of owned) work.controller.abort(new DOMException('Task deleted', 'AbortError'));
+  await Promise.allSettled(owned.map(work => work.promise));
+}
+
 function sourceBytes(name: string, content: Buffer): Buffer {
   if (!/\.html?$/i.test(name)) return content;
   const html = load(content.toString('utf8'));

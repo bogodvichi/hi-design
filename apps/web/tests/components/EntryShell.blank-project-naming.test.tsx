@@ -694,6 +694,80 @@ describe('EntryShell team project content readiness', () => {
     invalidateProjectFilesCache('shared-ready', workspace);
   });
 
+  it('keeps a failed ambient list refresh off the unhandled-rejection path after a progressive open', async () => {
+    const failure = new Error('workspace membership authority is temporarily unavailable');
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://d.local').pathname;
+      if (pathname.endsWith('/workspace/directory')) {
+        return jsonResponse(workspaceDirectoryFixture([teamContext()]));
+      }
+      if (pathname.endsWith('/workspace/context')) {
+        return jsonResponse({ context: teamContext() });
+      }
+      if (pathname.endsWith('/workspace/projects/team')) {
+        return jsonResponse({
+          projects: [{
+            projectId: 'shared-ready',
+            ownerMemberId: 'wm-owner',
+            sharedAt: '2026-07-25T00:00:00.000Z',
+            name: 'Ready shared project',
+          }],
+        });
+      }
+      if (pathname.endsWith('/collab/bootstrap') && init?.method === 'PUT') {
+        return jsonResponse({ ok: true, awaitingFirstMaterialization: true }, 202);
+      }
+      if (pathname.endsWith('/files')) return jsonResponse({ files: [] });
+      return jsonResponse({});
+    }) as typeof fetch;
+    const onOpenProject = vi.fn(async () => true);
+    // A plain function, not a `vi.fn` mock: Vitest attaches its own handler to
+    // every promise a mock returns, which would hide the unhandled rejection
+    // this case exists to catch.
+    let ambientRefreshes = 0;
+    const onProjectsRefresh = () => {
+      ambientRefreshes += 1;
+      return Promise.reject(failure);
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const unhandled: unknown[] = [];
+    const recordUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', recordUnhandled);
+    try {
+      renderAt('/all-projects', {
+        onOpenProject,
+        onProjectsRefresh,
+        onTeamProjectContentReady: vi.fn(async () => true),
+      });
+
+      fireEvent.click(await screen.findByRole('button', { name: /Ready shared project/ }));
+      await waitFor(() => expect(ambientRefreshes).toBe(1));
+      await waitFor(() => expect(onOpenProject).toHaveBeenCalledWith(
+        'shared-ready',
+        undefined,
+        {
+          authoritative: true,
+          name: 'Ready shared project',
+          workspaceId: 'ws-1',
+          workspaceMemberId: 'wm-1',
+        },
+      ));
+      // Node reports an unhandled rejection on the microtask drain, so the
+      // macrotask boundary is the earliest point this assertion can observe
+      // whether anything was left unhandled.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(unhandled).toEqual([]);
+      expect(warn).toHaveBeenCalledWith('[projects] ambient list refresh failed', failure);
+    } finally {
+      process.off('unhandledRejection', recordUnhandled);
+      warn.mockRestore();
+    }
+  });
+
   it('clears content-ready latches when the member changes inside the same workspace', async () => {
     vi.stubGlobal('EventSource', MockWorkspaceEventSource as unknown as typeof EventSource);
     let workspaceMemberId = 'wm-1';

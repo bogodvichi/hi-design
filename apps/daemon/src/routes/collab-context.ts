@@ -390,6 +390,9 @@ export function registerCollabContextRoutes(app: Express, deps: RegisterCollabCo
         error: verified.code,
         message: verified.message,
         ...(verified.retryable ? { retryable: true } : {}),
+        ...(typeof verified.retryAfterMs === 'number'
+          ? { retryAfterMs: verified.retryAfterMs }
+          : {}),
       });
 
   // Desktop invite hand-off ("桌面唤起和本地恢复"): the desktop app parses the
@@ -725,6 +728,9 @@ export function registerCollabContextRoutes(app: Express, deps: RegisterCollabCo
         error: verified.code,
         message: verified.message,
         ...(verified.retryable ? { retryable: true } : {}),
+        ...(typeof verified.retryAfterMs === 'number'
+          ? { retryAfterMs: verified.retryAfterMs }
+          : {}),
       });
     }
     if (verified.context.workspaceType !== 'team') {

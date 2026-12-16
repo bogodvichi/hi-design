@@ -722,6 +722,12 @@ it.each(['win32', 'linux'] as const)('keeps static task previews on the built-in
   expect(prompt).toContain('作为 preview.config.json 写入当前任务目录');
   expect(prompt).toContain('prompt-preview');
   expect(prompt).toContain('不要用 start --config-file');
+  expect(prompt).toContain('确认配置入口 URL 可访问且不是 404');
+  expect(prompt).toContain('不需要做完整渲染检查或业务交互验证');
+  expect(prompt).toContain('完成启动验证后立即结束本轮');
+  expect(prompt).not.toContain('验证主要页面及至少一个业务交互');
+  expect(prompt).not.toContain('覆盖主要页面、空态和必要交互');
+  expect(prompt).not.toContain('run-logged --json');
   expect(prompt).toContain('静态预览没有独立的静态服务器进程');
   expect(prompt).toContain('不要把整个仓库根目录暴露出去');
   expect(prompt).toContain('仅在确实需要 history 路由回退时加 "spa":true');
@@ -744,6 +750,12 @@ it.each(['win32', 'linux'] as const)('keeps static Git runtime previews on the b
   expect(prompt).toContain('作为 preview.config.json 写入运行目录根');
   expect(prompt).toContain('prompt-preview');
   expect(prompt).toContain('不要用 start --config-file');
+  expect(prompt).toContain('确认配置入口 URL 可访问且不是 404');
+  expect(prompt).toContain('不需要做完整渲染检查或业务交互验证');
+  expect(prompt).toContain('完成启动验证后立即结束本轮');
+  expect(prompt).not.toContain('验证主要页面及至少一个业务交互');
+  expect(prompt).not.toContain('覆盖主要页面、空态和必要交互');
+  expect(prompt).not.toContain('run-logged --json');
   expect(prompt).toContain('静态预览由 daemon 内置静态服务提供，没有独立进程');
   expect(prompt).toContain('不要把整个仓库根目录暴露出去');
   expect(prompt).toContain('仅在确实需要 history 路由回退时加 "spa":true');
@@ -814,7 +826,7 @@ it('routes Git-backed development commands through the task runtime runner', () 
   }
   const preview = developerToolsPrompt({ ...input, action: 'prompt-preview' });
   const previewConfigPath = JSON.stringify(path.join(input.runtimeRoot, 'preview.config.json'));
-  expect(preview).toContain('先进入运行目录内的实际工程目录，再执行');
+  expect(preview).toContain('先进入运行目录内的实际工程目录');
   expect(preview).toContain('严禁在任务目录运行依赖安装、编译、构建、预览或开发服务器命令');
   expect(preview).toContain('静态预览由 daemon 内置静态服务提供，必须以运行目录内的实际工程目录为服务根');
   expect(preview).toContain('不得以任务目录或稀疏 .worktree 为服务根');

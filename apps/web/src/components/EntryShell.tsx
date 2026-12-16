@@ -1175,7 +1175,11 @@ const homeProjectsList = useMemo(
      // The exact route bootstrap and ambient list refresh are independent.
      // Navigation may read the newly committed placeholder immediately while
      // the shell refreshes its catalog in parallel.
-     void Promise.resolve(onProjectsRefresh?.());
+     void Promise.resolve(onProjectsRefresh?.()).catch((error: unknown) => {
+       // The open already succeeded. A transient authority outage must not
+       // surface as an unhandled rejection; the next list refresh reconciles.
+       console.warn('[projects] ambient list refresh failed', error);
+     });
    } catch {
      return false;
    } finally {

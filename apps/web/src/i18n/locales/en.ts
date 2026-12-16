@@ -101,6 +101,8 @@ export const en: Dict = {
   'developerTools.pageObservation.render-error': 'Representative page had a rendering error',
   'developerTools.pageObservation.unverified': 'Open the representative page to verify it',
   'developerTools.preparationTimeout': 'Preparation has not completed. Check the conversation before trying again.',
+  'developerTools.preparing.preview': 'Preparing to start the preview service...',
+  'developerTools.preparing.build': 'Preparing to compile the artifact...',
   'modelConnections.defaultModel': 'Default',
   'modelConnections.reorderModel': 'Drag to reorder; use arrow keys when focused',
   'modelConnections.modelLimits': 'Model limits',

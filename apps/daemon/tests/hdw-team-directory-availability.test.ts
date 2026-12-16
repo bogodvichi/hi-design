@@ -4,6 +4,7 @@ import type { Server } from 'node:http';
 import {
   fetchHdwTeams,
   fetchHdwTeamUpdatedAt,
+  fetchSharedSpaceInfo,
   hdwRetryConfig,
 } from '../src/http/hdw.js';
 import { registerCollabContextHideSignRoutes } from '../src/routes/collab-context-hidesign.js';
@@ -75,6 +76,9 @@ describe('HDW team directory availability', () => {
     vi.mocked(fetch).mockClear();
     await expect(fetchHdwTeams(process.env.OD_DATA_DIR)).rejects.toMatchObject({ status: 401 });
     expect(fetch).toHaveBeenCalledOnce();
+    vi.mocked(fetch).mockClear();
+    await expect(fetchSharedSpaceInfo(process.env.OD_DATA_DIR)).rejects.toMatchObject({ status: 401 });
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('distinguishes a valid empty membership list from an API error or malformed payload', async () => {
@@ -110,6 +114,32 @@ describe('HDW team directory availability', () => {
     };
     const teams = await fetchHdwTeams(process.env.OD_DATA_DIR);
     expect(teams).toContainEqual(expect.objectContaining({ workspace_id: 'team-1' }));
+    expect(calls).toBe(3);
+  });
+
+  it('retries a transient shared-space read before surfacing unavailable', async () => {
+    let calls = 0;
+    upstream = () => {
+      calls++;
+      if (calls < 3) return new Response('Bad Gateway', { status: 502 });
+      return Response.json({ code: 0, data: {
+        workspace_id: 'team-1', workspace_name: 'Retry team',
+        workspace_type: 'team', workspace_member_id: 'member-1',
+        collaborator_member_id: 'collaborator-1', role: 'owner',
+      } });
+    };
+    await expect(fetchSharedSpaceInfo(process.env.OD_DATA_DIR))
+      .resolves.toMatchObject({ workspace_id: 'team-1' });
+    expect(calls).toBe(3);
+  });
+
+  it('surfaces an unavailable shared space only after the retries are exhausted', async () => {
+    let calls = 0;
+    upstream = () => {
+      calls++;
+      return new Response('Bad Gateway', { status: 502 });
+    };
+    await expect(fetchSharedSpaceInfo(process.env.OD_DATA_DIR)).rejects.toThrow();
     expect(calls).toBe(3);
   });
 

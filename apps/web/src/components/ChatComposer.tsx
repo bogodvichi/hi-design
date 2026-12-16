@@ -197,6 +197,12 @@ interface Props {
   inputDisabled?: boolean;
   initialDraft?: string;
   composerPlaceholder?: string;
+  /**
+   * Transient status rendered above the editor. The placeholder only shows on
+   * an empty composer, so a status that must stay readable next to a draft
+   * cannot live there.
+   */
+  composerStatus?: string;
   placeholderScenarios?: ReadonlyArray<PlaceholderScenario>;
   draftStorageKey?: string;
   // Lazy ensure — the composer calls this before its first upload, so the
@@ -460,6 +466,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       inputDisabled = false,
       initialDraft,
       composerPlaceholder,
+      composerStatus,
       placeholderScenarios = [],
       draftStorageKey,
       onEnsureProject,
@@ -761,6 +768,17 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // so the user can type-to-filter.
     const [slash, setSlash] = useState<{ q: string } | null>(null);
     const [slashIndex, setSlashIndex] = useState(0);
+    // A preparation locks the editor, and the @/slash popovers float over the
+    // same input surface the status overlay takes over, so the two are never
+    // on screen together. Drop the trigger state when one starts: a popover
+    // that was already open closes for good instead of reappearing once the
+    // lock releases, and the next keystroke reopens it normally.
+    useEffect(() => {
+      if (!composerStatus) return;
+      setMention(null);
+      setSlash(null);
+      setCaretRect(null);
+    }, [composerStatus]);
     const [uploading, setUploading] = useState(false);
     const [uploadError, setUploadError] = useState<string | null>(null);
     // External MCP servers configured by the user. Fetched lazily on mount;
@@ -2471,6 +2489,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       slash: { q: string } | null;
       anchorRect: CaretRect | null;
     }) {
+      // Locked for a preparation: a late report from a pre-lock update must
+      // not reopen a popover under the status overlay.
+      if (composerStatus) return;
       setCaretRect(anchorRect);
       if (nextMention && !mention) {
         setMentionTab('all');
@@ -3027,11 +3048,27 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             }}
           >
             <ComposerSurfaceEditor>
-              <div ref={mentionEditorRef} className="home-hero__prompt-editor home-hero__lexical">
+              <div
+                ref={mentionEditorRef}
+                className={[
+                  'home-hero__prompt-editor home-hero__lexical',
+                  composerStatus ? controlsStyles.preparing : '',
+                ].filter(Boolean).join(' ')}
+              >
+                {composerStatus ? (
+                  <div
+                    className={controlsStyles.preparationStatus}
+                    role="status"
+                    data-testid="composer-status"
+                  >
+                    <Icon name="spinner" size={12} />
+                    <span>{composerStatus}</span>
+                  </div>
+                ) : null}
                 <LexicalComposerInput
                   ref={editorRef}
                   draft={draft}
-                  inputDisabled={composerInputDisabled}
+                  inputDisabled={composerInputDisabled || Boolean(composerStatus)}
                   placeholder={
                     activeFileDisplayName
                       ? t('chat.activeFilePlaceholder', { file: activeFileDisplayName })
@@ -3048,11 +3085,16 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                   onTrigger={handleEditorTrigger}
                   onEnterSend={() => void submit()}
                   onPasteFiles={handlePasteFiles}
-                  popoverOpen={Boolean(mention) || Boolean(slash && filteredSlash.length > 0)}
+                  popoverOpen={
+                    !composerStatus
+                    && (Boolean(mention) || Boolean(slash && filteredSlash.length > 0))
+                  }
                   onPopoverKey={handlePopoverKey}
                   comboboxAria={{
-                    expanded: Boolean(mention),
-                    activeId: mention ? `mention-opt-${mentionIndex}` : null,
+                    expanded: !composerStatus && Boolean(mention),
+                    activeId: !composerStatus && mention
+                      ? `mention-opt-${mentionIndex}`
+                      : null,
                   }}
                 />
                 {placeholderScenarios.length > 0 ? (
@@ -3067,7 +3109,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             </ComposerSurfaceEditor>
           <CaretFloatingLayer
             caret={caretRect}
-            open={Boolean(mention)}
+            open={!composerStatus && Boolean(mention)}
             boundaryRef={composerRootRef}
           >
             <MentionPopover
@@ -3090,7 +3132,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
           </CaretFloatingLayer>
           <CaretFloatingLayer
             caret={caretRect}
-            open={Boolean(slash && filteredSlash.length > 0)}
+            open={!composerStatus && Boolean(slash && filteredSlash.length > 0)}
             boundaryRef={composerRootRef}
           >
             <SlashPopover

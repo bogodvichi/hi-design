@@ -113,6 +113,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.pageObservation.render-error': string;
   'developerTools.pageObservation.unverified': string;
   'developerTools.preparationTimeout': string;
+  'developerTools.preparing.preview': string;
+  'developerTools.preparing.build': string;
   'modelConnections.defaultModel': string;
   'modelConnections.reorderModel': string;
   'modelConnections.modelLimits': string;

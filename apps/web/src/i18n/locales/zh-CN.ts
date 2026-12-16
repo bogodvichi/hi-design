@@ -101,6 +101,8 @@ export const zhCN: Dict = {
   'developerTools.pageObservation.render-error': '代表页渲染出现错误',
   'developerTools.pageObservation.unverified': '请打开代表页核对首屏',
   'developerTools.preparationTimeout': '准备尚未完成，请先查看会话执行结果再重试。',
+  'developerTools.preparing.preview': '正在准备启动预览服务...',
+  'developerTools.preparing.build': '正在准备编译成果物...',
   'modelConnections.defaultModel': '默认',
   'modelConnections.reorderModel': '拖拽排序，聚焦后也可使用方向键',
   'modelConnections.modelLimits': '模型参数',

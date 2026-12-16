@@ -1031,7 +1031,9 @@ export async function fetchSharedSpaceInfo(
   const params: Record<string, string> = { username };
   if (displayName) params.displayname = displayName;
   if (email) params.email = email;
-  const cloud = await hdwGet<HdwSharedSpaceInfo>('/shared-space/info', params, session?.cookies, { throwOnUnauthorized: true });
+  const cloud = await withRetry(
+    () => hdwGet<HdwSharedSpaceInfo>('/shared-space/info', params, session?.cookies, { throwOnUnauthorized: true }),
+  );
   if (cloud) return cloud;
   throw new HdwTeamDirectoryUnavailableError();
 }
