@@ -14,7 +14,6 @@ import {
 import {
   detectDeckIntentSignal,
   detectMediaIntentSignal,
-  detectProjectGitWorkspaceIntent,
   detectPlatformIntentSignal,
   extractUserAuthoredSignalText,
   renderConnectedExternalMcpDirective,
@@ -46,6 +45,7 @@ import {
 } from '../../runtimes/chat-prompt-inputs.js';
 import { renderRunContextPrompt, resolveProjectMcpReferences, projectMetadataContextSelection } from '../../runtimes/chat-run-context.js';
 import { buildRunMcpPlan } from '../../runtimes/run-mcp-plan.js';
+import { shouldPrepareProjectGitWorkspace } from '../../runtimes/project-git-workspace-intent.js';
 import type { RunWorkspaceScope } from '../../runtimes/project-amr-trace-env.js';
 import type { RuntimeAgentDef } from '../../runtimes/types.js';
 import type { DetectedRuntimeVersions } from '../../runtimes/detection.js';
@@ -80,6 +80,7 @@ type ResearchInput = {
 
 export interface OdNextInitialPromptMeta {
   agentId: string;
+  developmentAction?: unknown;
   message?: unknown;
   currentPrompt?: unknown;
   priorTranscript?: unknown;
@@ -297,12 +298,7 @@ export function createOdNextInitialPromptBundleService(
     const projectId = stringValue(rawProjectId);
     const conversationId = stringValue(rawConversationId);
     const project = projectId ? getProject(deps.db, projectId) : null;
-    const projectGitWorkspaceIntent = meta.titleGeneration !== true && (
-      detectProjectGitWorkspaceIntent(
-        extractUserAuthoredSignalText(stringValue(message)),
-        extractUserAuthoredSignalText(stringValue(currentPrompt)),
-      )
-    );
+    const projectGitWorkspaceIntent = shouldPrepareProjectGitWorkspace(meta);
     const projectRoot = projectId
       ? resolveProjectDir(deps.projectsDir, projectId, project?.metadata)
       : null;

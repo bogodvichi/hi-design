@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { DEVELOPMENT_PREVIEW_TAB_ID } from '@open-design/contracts';
 import type { ChatRunCreateResponse, ConversationResponse, CreateProjectResponse, ProjectMetadata } from '@open-design/contracts';
 import {
   bufferedAntigravityGeminiFirstTokenAt,
@@ -3416,6 +3417,43 @@ process.exit(0);
         expect(worktreeInitializationPhases(await switchingResponse.text())).toEqual([]);
       },
     );
+  });
+
+  it('prepares the task worktree for a follow-up edit from its engineering preview', async () => {
+    const repositoryUrl = makeLocalGitRemoteFixture();
+    const projectId = await createProjectWithGitWorktreeStateFixture(repositoryUrl, 'pending');
+    const context = { workspaceItems: [{
+      id: 'preview', kind: 'browser', label: '工程预览',
+      tabId: DEVELOPMENT_PREVIEW_TAB_ID, url: 'http://127.0.0.1:5173/',
+    }] };
+
+    const editedFile = 'src/App.vue';
+    const editedSource = '<template><main>Device details</main></template>';
+    await withFakeAgent('opencode', `
+const fs = require('node:fs');
+if (!process.argv.includes('--version') && fs.existsSync('.git')) {
+  fs.mkdirSync('src', { recursive: true });
+  fs.writeFileSync(${JSON.stringify(editedFile)}, ${JSON.stringify(editedSource)});
+}
+console.log(JSON.stringify({ type: 'step_start' }));
+console.log(JSON.stringify({ type: 'text', part: { text: 'done' } }));
+`, async () => {
+      async function send(message: string, currentPrompt = message) {
+        const response = await fetch(`${baseUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ agentId: 'opencode', projectId, message, currentPrompt, context }),
+        });
+        expect(response.ok).toBe(true);
+        return worktreeInitializationPhases(await response.text());
+      }
+
+      expect(await send('## user\n修改 Vue 页面源码\n\n## user\n为什么没修改', '为什么没修改')).toEqual([]);
+      expect(await send('继续修改')).toEqual(['started', 'succeeded']);
+      const source = await fetch(`${baseUrl}/api/projects/${projectId}/raw/${editedFile}`);
+      expect(source.ok).toBe(true);
+      expect(await source.text()).toBe(editedSource);
+    });
   });
 
   it('keeps Claude stream runs alive while structured output is still flowing', async () => {
