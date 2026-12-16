@@ -16,6 +16,8 @@ interface Props {
   teamId: string | null;
   /** Team projects also expose the git refs configured in Project Config. */
   isTeamProject?: boolean;
+  /** Restrict repository configuration to the selected project. */
+  projectConfigurationOnly?: boolean;
   /** Selected project display name for the project-scope info row. */
   workspaceName?: string | null;
   /** Current workspace context used when creating a shared repository. */
@@ -314,6 +316,7 @@ export function GitBranchPicker({
   value,
   teamId,
   isTeamProject = false,
+  projectConfigurationOnly = false,
   workspaceName,
   workspaceContext = null,
   onChange,
@@ -636,8 +639,10 @@ export function GitBranchPicker({
 
       {createOpen ? (
         <CreateGitRepositoryDialog
+          key={`${teamId ?? ''}:${projectConfigurationOnly}`}
           teamId={teamId}
           isTeamProject={isTeamProject}
+          projectOnly={projectConfigurationOnly}
           workspaceName={workspaceName}
           workspaceContext={workspaceContext}
           onClose={() => setCreateOpen(false)}

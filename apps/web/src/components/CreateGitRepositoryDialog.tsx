@@ -91,6 +91,7 @@ interface GitRepositoryDraft {
 interface Props {
   teamId: string | null;
   isTeamProject: boolean;
+  projectOnly?: boolean;
   workspaceName?: string | null;
   workspaceContext: WorkspaceCollabContext | null;
   onClose: () => void;
@@ -156,6 +157,7 @@ async function readHdwResponse<TData>(
 export function CreateGitRepositoryDialog({
   teamId,
   isTeamProject,
+  projectOnly = false,
   workspaceName,
   workspaceContext,
   onClose,
@@ -163,9 +165,7 @@ export function CreateGitRepositoryDialog({
 }: Props) {
   const t = useT();
   const branchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [activeScope, setActiveScope] = useState<GitRepositoryScope>(
-    'personal',
-  );
+  const [selectedScope, setSelectedScope] = useState<GitRepositoryScope>('personal');
   const [scopeStates, setScopeStates] = useState<Record<GitRepositoryScope, GitScopeState>>({
     project: { loaded: false, loading: false, repositories: [], error: null },
     personal: { loaded: false, loading: false, repositories: [], error: null },
@@ -184,6 +184,14 @@ export function CreateGitRepositoryDialog({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const supportsProjectScope = Boolean(teamId)
+    && (isTeamProject || projectOnly)
+    && workspaceContext?.isSharedSpace !== true
+    && workspaceContext?.isDefaultTeam !== true;
+  const showScopeTabs = supportsProjectScope && !projectOnly;
+  const activeScope = supportsProjectScope && (projectOnly || selectedScope === 'project')
+    ? 'project'
+    : 'personal';
   const scopeState = scopeStates[activeScope];
   const draftOpen = draftMode !== 'idle';
   const trimmedBranch = draft.branch.trim();
@@ -224,9 +232,6 @@ export function CreateGitRepositoryDialog({
   const canManageRepositories = activeScope === 'personal'
     || workspaceContext?.role === 'owner'
     || workspaceContext?.role === 'admin';
-  const supportsProjectScope = isTeamProject
-    && workspaceContext?.isSharedSpace !== true
-    && workspaceContext?.isDefaultTeam !== true;
   const canRetryBranchFetch = Boolean(
     draftOpen
     && parsedDraft
@@ -265,7 +270,7 @@ export function CreateGitRepositoryDialog({
     if (scope === activeScope) return;
     resetDraft();
     setActionError(null);
-    setActiveScope(scope);
+    setSelectedScope(scope);
   }
 
   function startAdd() {
@@ -647,9 +652,11 @@ export function CreateGitRepositoryDialog({
             {t('homeGitBranch.configure')}
           </DialogTitle>
           <DialogDescription id="create-git-repository-description">
-            {supportsProjectScope
+            {showScopeTabs
               ? t('homeGitBranch.configureHint')
-              : t('homeGitBranch.configureHintPersonal')}
+              : activeScope === 'project'
+                ? t('homeGitBranch.configureHintProject')
+                : t('homeGitBranch.configureHintPersonal')}
           </DialogDescription>
         </div>
         <Button
@@ -663,7 +670,7 @@ export function CreateGitRepositoryDialog({
           <Icon name="close" size={18} />
         </Button>
       </DialogHeader>
-      {supportsProjectScope ? (
+      {showScopeTabs ? (
         <DialogToolbar className={styles.toolbar}>
           <div
             className={styles.tabs}

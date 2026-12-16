@@ -1723,6 +1723,7 @@ export const zhCN: Dict = {
   "homeGitBranch.configure": "Git仓库配置",
   "homeGitBranch.configureHint": "管理个人/项目可用的 Git 仓库分支。",
   "homeGitBranch.configureHintPersonal": "管理个人可用的 Git 仓库分支。",
+  "homeGitBranch.configureHintProject": "管理当前项目的 Git 仓库分支。",
   "homeGitBranch.tabsLabel": "Git 仓库范围",
   "homeGitBranch.scopeHint": "管理{scope}可用的 Git 仓库分支。",
   "homeGitBranch.tabProject": "项目",

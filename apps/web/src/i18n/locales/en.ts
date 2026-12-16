@@ -1714,6 +1714,7 @@ export const en: Dict = {
   'homeGitBranch.configure': 'Git repository settings',
   'homeGitBranch.configureHint': 'Manage Git repository branches available to personal or project scope.',
   'homeGitBranch.configureHintPersonal': 'Manage Git repository branches available to the personal scope.',
+  'homeGitBranch.configureHintProject': 'Manage Git repository branches for this project.',
   'homeGitBranch.tabsLabel': 'Git repository scope',
   'homeGitBranch.scopeHint': 'Manage Git repository branches available to the {scope} scope.',
   'homeGitBranch.tabProject': 'Project',

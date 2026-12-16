@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -41,6 +42,27 @@ const TEAM_WORKSPACES: WorkspaceDirectoryItem[] = [
   },
 ];
 
+const taskDraftProps = {
+  taskDraft: true,
+  prompt: '',
+  onPromptChange: () => undefined,
+  onSubmit: () => undefined,
+  activePluginTitle: null,
+  activeChipId: null,
+  onClearActivePlugin: () => undefined,
+  pluginOptions: [],
+  pluginsLoading: false,
+  pendingPluginId: null,
+  pendingChipId: null,
+  onPickPlugin: () => undefined,
+  onPickChip: () => undefined,
+  contextItemCount: 0,
+  error: null,
+  taskDraftWorkspaceId: 'team-a',
+  defaultSelectedProject: { workspaceId: 'team-a', workspaceName: 'Team A' },
+  teamWorkspaceItems: TEAM_WORKSPACES,
+} satisfies React.ComponentProps<typeof HomeHero>;
+
 function gitRefsResponse(id: string, repository: string, branch: string): Response {
   return Response.json({
     code: 0,
@@ -57,6 +79,7 @@ function gitRefsResponse(id: string, repository: string, branch: string): Respon
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -86,30 +109,7 @@ describe('HomeHero task draft project switching', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const onChangeDefaultGitBranch = vi.fn();
-    const props = {
-      taskDraft: true,
-      prompt: '',
-      onPromptChange: () => undefined,
-      onSubmit: () => undefined,
-      activePluginTitle: null,
-      activeChipId: null,
-      onClearActivePlugin: () => undefined,
-      pluginOptions: [],
-      pluginsLoading: false,
-      pendingPluginId: null,
-      pendingChipId: null,
-      onPickPlugin: () => undefined,
-      onPickChip: () => undefined,
-      contextItemCount: 0,
-      error: null,
-      taskDraftWorkspaceId: 'team-a',
-      defaultSelectedProject: {
-        workspaceId: 'team-a',
-        workspaceName: 'Team A',
-      },
-      teamWorkspaceItems: TEAM_WORKSPACES,
-      onChangeDefaultGitBranch,
-    } satisfies React.ComponentProps<typeof HomeHero>;
+    const props = { ...taskDraftProps, onChangeDefaultGitBranch };
     const { rerender } = render(
       <I18nProvider initial="zh-CN">
         <HomeHero {...props} />
@@ -182,5 +182,87 @@ describe('HomeHero task draft project switching', () => {
     expect(screen.queryByText('team-a-main')).toBeNull();
     expect(screen.queryByText('team-b-main')).toBeNull();
     expect(onChangeDefaultGitBranch).toHaveBeenCalledTimes(2);
+  });
+
+  it('configures Git repositories only for the selected project in a project task draft', async () => {
+    const teamAGitRefs = '/api/hdw/api/team/team-a/git-refs';
+    const teamBGitRefs = '/api/hdw/api/team/team-b/git-refs';
+    const newRepository = 'https://example.com/team/new.git';
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/git/repository-options' && !init?.method) {
+        return Response.json({ ok: true, options: [] });
+      }
+      if (url === teamAGitRefs && !init?.method) {
+        return gitRefsResponse(
+          'cc12433b-cbcf-4617-b4c0-fd11484eff7e',
+          'https://example.com/team/a.git',
+          'team-a-main',
+        );
+      }
+      if (url === teamBGitRefs && !init?.method) {
+        return Response.json({ code: 0, data: { git_refs: [] } });
+      }
+      if (url.startsWith(`${teamBGitRefs}/check?`)) {
+        return Response.json({ code: 0, data: { available: true } });
+      }
+      if (url.startsWith('/api/git/remote-branches?')) {
+        return Response.json({ ok: true, branches: ['dev'] });
+      }
+      if (url === teamBGitRefs && init?.method === 'POST') {
+        return Response.json({ code: 0, data: { git_ref: {
+          id: '81d1720d-4a76-466f-bb3a-19fa36b1eb21',
+          git_url: newRepository,
+          git_branch_name: 'dev',
+        } } });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <I18nProvider initial="zh-CN">
+        <HomeHero {...taskDraftProps} onChangeDefaultGitBranch={vi.fn()} />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
+    fireEvent.click(await screen.findByTestId('git-branch-configure'));
+    let dialog = within(screen.getByRole('dialog', { name: 'Git仓库配置' }));
+    expect(dialog.queryByRole('tablist')).toBeNull();
+    expect(dialog.getByText('Team A')).toBeTruthy();
+    expect(await dialog.findByDisplayValue('team-a-main')).toBeTruthy();
+
+    await act(async () => {
+      localStorage.setItem(HOME_FOLDER_CONTEXT_KEY, JSON.stringify({
+        workspaceId: 'team-b',
+        workspaceName: 'Team B',
+      }));
+      window.dispatchEvent(new Event('od:folder-context-changed'));
+    });
+
+    dialog = within(screen.getByRole('dialog', { name: 'Git仓库配置' }));
+    expect(dialog.getByText('Team B')).toBeTruthy();
+    expect(dialog.queryByDisplayValue('team-a-main')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: '添加仓库' }));
+
+    vi.useFakeTimers();
+    fireEvent.change(dialog.getByLabelText('仓库地址'), { target: { value: newRepository } });
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    await act(async () => {
+      fireEvent.change(dialog.getByLabelText('分支'), { target: { value: 'dev' } });
+    });
+    await act(async () => {
+      fireEvent.click(dialog.getByRole('button', { name: '保存' }));
+    });
+
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([
+      [teamBGitRefs, expect.objectContaining({ body: JSON.stringify({
+        workspace_id: 'team-b',
+        operator_member_id: 'member-b',
+        git_url: newRepository,
+        git_branch_name: 'dev',
+      }) })],
+    ]);
+    expect(dialog.getByDisplayValue(newRepository)).toBeTruthy();
   });
 });

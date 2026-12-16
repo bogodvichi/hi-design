@@ -2092,8 +2092,9 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               value={defaultGitBranch}
               teamId={homeFolderWorkspaceId}
               isTeamProject={selectedProjectIsTeam}
+              projectConfigurationOnly={taskDraft && Boolean(taskDraftWorkspaceId && homeFolderWorkspaceId)}
               workspaceName={homeFolderWorkspaceName}
-              workspaceContext={selectedProjectContext || workspaceContext}
+              workspaceContext={selectedProjectContext}
               onChange={onChangeDefaultGitBranch}
               placement={taskDraft ? 'up' : 'down'}
             />

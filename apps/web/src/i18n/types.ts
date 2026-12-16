@@ -2087,6 +2087,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.configure': string;
   'homeGitBranch.configureHint': string;
   'homeGitBranch.configureHintPersonal': string;
+  'homeGitBranch.configureHintProject': string;
   'homeGitBranch.tabsLabel': string;
   'homeGitBranch.scopeHint': string;
   'homeGitBranch.tabProject': string;
