@@ -1,7 +1,29 @@
 import type { ProjectFile } from '../types';
 
+// Keep in step with daemon-side compiled-artifact discovery. These are
+// ordinary output locations; only their files, not the bare directories,
+// represent a compiled deliverable.
+const COMPILED_OUTPUT_DIRECTORY_NAMES = new Set([
+  '.output',
+  'build',
+  'dist',
+  'output',
+  'preview-dist',
+]);
+
 export function isProjectHtmlFile(file: ProjectFile): boolean {
   const mime = file.mime?.split(';', 1)[0]?.trim().toLowerCase();
   if (file.kind === 'html' || mime === 'text/html') return true;
   return /\.(?:html?|xhtml)$/iu.test(file.path || file.name);
+}
+
+export function isSourceProjectHtmlFile(file: ProjectFile): boolean {
+  if (!isProjectHtmlFile(file)) return false;
+  const directoryPath = (file.path || file.name)
+    .replace(/\\/gu, '/')
+    .split('/')
+    .slice(0, -1);
+  return !directoryPath.some(
+    (directory) => COMPILED_OUTPUT_DIRECTORY_NAMES.has(directory.toLowerCase()),
+  );
 }

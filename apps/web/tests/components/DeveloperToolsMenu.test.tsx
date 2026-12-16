@@ -63,8 +63,8 @@ it('keeps preview and build available while the chat is streaming', async () => 
 it('shows tool detection while the checkout is pending', async () => {
   state.capabilities = { preview: false, build: false, checkoutPending: true };
   view(); await settle();
-  const trigger = screen.getByRole('button', { name: 'Detecting available tools...' }) as HTMLButtonElement;
-  expect(trigger.textContent).toContain('Detecting available tools...');
+  const trigger = screen.getByRole('button', { name: 'Detecting...' }) as HTMLButtonElement;
+  expect(trigger.textContent).toContain('Detecting...');
   expect(trigger.disabled).toBe(true);
 });
 
@@ -91,7 +91,7 @@ it('serializes preparations so a second prompt cannot overtake the first', async
 it('offers compilation independently and explains when Git preparation blocks it', async () => {
   state.capabilities = { preview: false, build: true, checkoutPending: true };
   view(); await settle();
-  fireEvent.click(screen.getByRole('button', { name: 'Detecting available tools...' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Detecting...' }));
   expect(screen.queryByRole('menuitem', { name: 'Start preview service' })).toBeNull();
   const build = screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement;
   expect(build.disabled).toBe(true);

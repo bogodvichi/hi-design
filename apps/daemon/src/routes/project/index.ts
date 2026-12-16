@@ -9221,6 +9221,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
       const folders = await listProjectFolders(PROJECTS_DIR, req.params.id, {
         metadata: project.metadata,
+        hideDisplaylessFolders: true,
       });
       /** @type {import('@open-design/contracts').ProjectFoldersResponse} */
       const body = { folders };

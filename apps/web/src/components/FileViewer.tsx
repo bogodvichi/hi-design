@@ -256,7 +256,7 @@ import { ManualEditPanel, emptyManualEditDraft, type ManualEditDraft } from './M
 import { formatEditHistory } from '../edit-mode/history';
 import { variableFiles, type EditVariable } from '../edit-mode/variables';
 import { manualEditRuntimeSelector } from '../edit-mode/runtime-target';
-import { isProjectHtmlFile } from './project-file-html';
+import { isProjectHtmlFile, isSourceProjectHtmlFile } from './project-file-html';
 import {
   applyManualEditPatch,
   isManualEditFullHtmlDocument,
@@ -8046,13 +8046,14 @@ function HtmlViewer({
  const [unifiedActionTab, setUnifiedActionTab] = useState<'share' | 'export'>('share');
   const [unifiedShareOpen, setUnifiedShareOpen] = useState(false);
   const isVueProject = projectFramework === 'vue';
+  const shareCompileRequired = isVueProject || isSourceProjectHtmlFile(file);
   const {
     state: vueShareCompileState,
     artifactPresent: vueArtifactPresent,
     compileArtifact: compileVueArtifactForShare,
   } = useVueShareCompileGate({
     open: unifiedShareOpen,
-    enabled: isVueProject,
+    enabled: shareCompileRequired,
     projectId,
     conversationId: previewConversationId,
     workspaceContext,
@@ -17974,11 +17975,11 @@ async function openReviewListModal() {
         canGenerateLink={canGenerateProjectLink}
         canRevokeLink={collab.isOwner && !viewerOnly}
         publishBeforeGenerate={!viewerOnly}
-        vueCompileRequired={isVueProject}
+        vueCompileRequired={shareCompileRequired}
         vueCompileState={vueShareCompileState}
         vueArtifactPresent={vueArtifactPresent}
         vueCompileDisabled={
-          !isVueProject
+          !shareCompileRequired
           || !previewConversationId
           || !onDevelopmentPrompt
           || streaming

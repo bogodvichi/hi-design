@@ -3,7 +3,7 @@ import type { Dict } from '../types';
 
 export const en: Dict = {
   'developerTools.label': 'Developer tools',
-  'developerTools.detecting': 'Detecting available tools...',
+  'developerTools.detecting': 'Detecting...',
   'developerTools.readOnly': 'This task is read-only.',
   'developerTools.checkoutPending': 'Preparing the Git checkout. Please wait.',
   'developerTools.chatBusy': 'Wait for the current conversation run to finish.',

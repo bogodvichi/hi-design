@@ -3,7 +3,7 @@ import type { Dict } from "../types";
 
 export const zhCN: Dict = {
   'developerTools.label': '开发工具',
-  'developerTools.detecting': '正在检测可用工具...',
+  'developerTools.detecting': '正在检测...',
   'developerTools.readOnly': '当前任务为只读。',
   'developerTools.checkoutPending': '正在准备 Git 工作区，请稍候。',
   'developerTools.chatBusy': '当前会话正在执行任务，请在完成后重试。',

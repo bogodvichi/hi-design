@@ -152,6 +152,9 @@ export function UnifiedShareDialog({
       setVueStaleShareConfirmed(false);
     }
     if (vueCompileState === 'building') setVueCompileTriggered(false);
+    if (vueCompileState === 'uncompiled' || vueCompileState === 'failed') {
+      setVueStaleShareConfirmed(false);
+    }
   }, [vueCompileState]);
   const vueStaleShareView = vueCompileRequired && vueStaleShareConfirmed;
   const vueGateState = vueCompileRequired
