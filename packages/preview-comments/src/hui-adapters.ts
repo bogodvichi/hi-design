@@ -123,6 +123,46 @@ export const HUI_ADAPTERS = String.raw`
       var mirrors = Array.from(fixed.querySelectorAll('.el-table__fixed-body-wrapper tbody > tr'));
       return primary.length === mirrors.length ? primary[mirrors.indexOf(row)] : null;
     }
+    // A sidebar can swap the data behind one mounted table without changing
+    // the route or tab. Require its selected label and key to match the detail
+    // heading before treating siblings as navigation controls.
+    function tableCategory(host){
+      var section = host.closest('main section');
+      var layout = section?.closest('main')?.parentElement;
+      if (!layout) return null;
+      var heading = section.querySelector('h2 + span');
+      if (!heading) return null;
+      var label = commentTargetText(heading.previousElementSibling), key = commentTargetText(heading);
+      if (!label || !declaredMarkerKey.test(key)) return null;
+      function identity(item){
+        if (!item.matches('div[title]') || item.children.length !== 2
+          || !item.firstElementChild.matches('span') || !item.lastElementChild.matches('span')
+          || item.querySelector('a, button, input, select, textarea, [role="button"]')) return null;
+        var name = commentTargetText(item.firstElementChild), code = commentTargetText(item.lastElementChild);
+        return name && declaredMarkerKey.test(code) && item.title.includes(name) && item.title.includes(code)
+          ? { label:name, key:code } : null;
+      }
+      var active = Array.from(layout.querySelectorAll(':scope > aside div.active[title]')).filter(function(item){
+        var value = identity(item);
+        return value?.label === label && value.key === key && !commentElementHidden(item);
+      });
+      if (active.length !== 1) return null;
+      function match(predicate){
+        var found;
+        for (var item of active[0].parentElement.children) {
+          var value = identity(item);
+          if (!value || !predicate(value) || commentElementHidden(item)) continue;
+          // Identical entries still identify the legacy category, but do not
+          // identify a unique control that replay may activate.
+          if (found) {
+            if (found.category.label !== value.label || found.category.key !== value.key) return null;
+            found.item = null;
+          } else found = { item:item, category:value };
+        }
+        return found;
+      }
+      return { section:section, current:{ label:label, key:key }, match:match };
+    }
     function tableRows(host){
       return Array.from(host.querySelectorAll('.el-table__body-wrapper tbody > tr, .h-table__body tbody > tr')).filter(function(row){
         return row.closest('.el-table, .h-table') === host;
@@ -213,7 +253,7 @@ export const HUI_ADAPTERS = String.raw`
     }
     return {
       control, triggerFor, optionValue, closeDialog,
-      table, tableRows, displayRowRegion, displayPrimaryRow,
+      table, tableRows, tableCategory, displayRowRegion, displayPrimaryRow,
       calendarDay, calendarReplayMonth, calendarShowsMonth,
       selectors,
     };
