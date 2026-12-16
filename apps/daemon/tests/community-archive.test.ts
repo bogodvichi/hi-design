@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -60,17 +60,60 @@ describe('community archive extraction', () => {
       .resolves.toContain('TAR preview');
   });
 
-  it('removes stale partial extraction state when the archive is invalid', async () => {
+  it('keeps the previous extraction when the archive is invalid', async () => {
     const root = await makeTempRoot('od-community-invalid-');
     const destination = path.join(root, 'extract');
 
     await mkdir(destination, { recursive: true });
-    await writeFile(path.join(destination, 'archive.tgz'), 'stale partial archive');
+    await writeFile(path.join(destination, 'index.html'), '<!doctype html><h1>previous</h1>');
 
     await expect(
       extractCommunityArchive(Buffer.from('not-an-archive'), destination),
     ).rejects.toThrow('unsupported community archive format');
 
-    await expect(stat(destination)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(path.join(destination, 'index.html'), 'utf8'))
+      .resolves.toContain('previous');
+    await expect(readdir(root)).resolves.toEqual(['extract']);
+  });
+
+  it('keeps the previous extraction when extraction fails midway', async () => {
+    const root = await makeTempRoot('od-community-unsafe-entry-');
+    const destination = path.join(root, 'extract');
+
+    await mkdir(destination, { recursive: true });
+    await writeFile(path.join(destination, 'index.html'), '<!doctype html><h1>previous</h1>');
+
+    const zip = new JSZip();
+    zip.file('partial.txt', 'written before the unsafe entry');
+    zip.file('../escape.txt', 'must never be written');
+    const archive = await zip.generateAsync({ type: 'nodebuffer' });
+
+    await expect(extractCommunityArchive(archive, destination))
+      .rejects.toThrow('archive contains an unsafe path');
+
+    await expect(readFile(path.join(destination, 'index.html'), 'utf8'))
+      .resolves.toContain('previous');
+    await expect(readdir(root)).resolves.toEqual(['extract']);
+  });
+
+  it('replaces the previous extraction wholesale and leaves no staging state', async () => {
+    const root = await makeTempRoot('od-community-replace-');
+    const destination = path.join(root, 'extract');
+
+    await mkdir(path.join(destination, 'stale'), { recursive: true });
+    await writeFile(path.join(destination, 'stale', 'old.html'), '<!doctype html><h1>old</h1>');
+
+    const zip = new JSZip();
+    zip.file('index.html', '<!doctype html><h1>fresh</h1>');
+    zip.file('assets/app.js', 'console.log("fresh");');
+    const archive = await zip.generateAsync({ type: 'nodebuffer' });
+
+    await expect(extractCommunityArchive(archive, destination)).resolves.toBe('zip');
+
+    await expect(readFile(path.join(destination, 'index.html'), 'utf8'))
+      .resolves.toContain('fresh');
+    await expect(readFile(path.join(destination, 'stale', 'old.html')))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readdir(root)).resolves.toEqual(['extract']);
   });
 });

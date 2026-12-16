@@ -1881,6 +1881,8 @@
   box-shadow:
     0 10px 24px -18px rgba(0, 0, 0, 0.32),
     0 1px 2px rgba(0, 0, 0, 0.05);
+  max-width: calc(var(--chat-centered-content-width) + 2 * var(--project-composer-inset, 8px));
+  margin: 0 auto;
 }
 
 .chat-queued-send-list {

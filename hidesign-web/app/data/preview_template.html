@@ -455,6 +455,7 @@
     var DESKTOP_REVIEW_BRIDGE = /*DESKTOP_REVIEW_BRIDGE*/'';
     var OVERVIEW = /*OVERVIEW_DATA*/null;
     var annotateCommentElements = /*SHARE_COMMENT_ANNOTATOR*/null;
+    var commentSourceRevision = /*SHARE_COMMENT_REVISION*/null;
     var SHARED_COMMENTS = /*SHARED_COMMENTS*/null;
     var createShareCommentPointer = /*SHARE_COMMENT_POINTER*/null;
     var PREVIEW_TITLE = /*PREVIEW_TITLE*/'';
@@ -470,7 +471,6 @@
       var pinSyncFrame = null;
       var iframeResizeObserver = null;
       var commentStateObserver = null;
-      var focusRequest = 0;
       var loadingTimer = null;
 
       var sidebarList = document.getElementById('sidebarList');
@@ -532,6 +532,7 @@
       var sharedPreview = null;
       var sharedFocus = null;
       var sharedAnchorBridge = false;
+      var sharedSourceRevision = null;
       var fallbackCommentPointer = null;
       var previewLoadId = 0;
       var sharedPickReady = false;
@@ -626,46 +627,40 @@
      }
 
      // pin-point:start
+      function markedCommentTarget(comment, doc) {
+        var position = comment?.position;
+        var key = /^[a-zA-Z0-9_:.~-]{1,180}$/;
+        if (!doc || typeof position?.anchorId !== 'string' || !key.test(position.anchorId)) return null;
+        var targets = doc.querySelectorAll('[data-comment-anchor="' + position.anchorId + '"]');
+        if (targets.length !== 1) return null;
+        var target = targets[0];
+        var owner = target.closest('[data-comment-container]');
+        var containerId = owner?.getAttribute('data-comment-container');
+        if (containerId !== position.containerId) return null;
+        if (owner && (!key.test(containerId) || doc.querySelectorAll('[data-comment-container="' + containerId + '"]').length !== 1)) return null;
+        return target;
+      }
+
       function commentPinPoint(comment, doc) {
-        var position = comment && comment.position;
-        if (!position || typeof position !== 'object') return null;
-        var x = Number(position.x);
-        var y = Number(position.y);
-        var mx = Number(position.mx);
-        var my = Number(position.my);
-        var target = null;
-        if (doc && comment.selector) {
-          try {
-            target = doc.querySelector(String(comment.selector));
-          } catch (e) {
-            target = null;
-          }
+        var target = markedCommentTarget(comment, doc);
+        if (!target || target.closest('[inert], [hidden]')) return null;
+        var view = doc.defaultView;
+        var rect = target.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        var style = view.getComputedStyle(target);
+        if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) === 0) return null;
+        var position = comment.position;
+        var mx = position.mx / position.width;
+        var my = position.my / position.height;
+        var x = rect.left + rect.width * (mx >= 0 && mx <= 1 ? mx : 0.5);
+        var y = rect.top + rect.height * (my >= 0 && my <= 1 ? my : 0.5);
+        if (x < 0 || y < 0 || x >= view.innerWidth || y >= view.innerHeight) return null;
+        var hit = doc.elementFromPoint(x, y);
+        if (hit?.id === '__comment_pins__') {
+          hit = doc.elementsFromPoint(x, y).find(function(node){ return node.id !== '__comment_pins__'; });
         }
-        if (target && typeof target.getBoundingClientRect === 'function') {
-          var rect = target.getBoundingClientRect();
-          var targetX = Number(rect && rect.left);
-          var targetY = Number(rect && rect.top);
-          if (Number.isFinite(targetX) && Number.isFinite(targetY)) {
-            var view = doc.defaultView || doc.parentWindow;
-            var scrollX = Number(view && (view.pageXOffset || view.scrollX)) ||
-              Number(doc.documentElement && doc.documentElement.scrollLeft) || 0;
-            var scrollY = Number(view && (view.pageYOffset || view.scrollY)) ||
-              Number(doc.documentElement && doc.documentElement.scrollTop) || 0;
-            return {
-              x: targetX + scrollX + (Number.isFinite(mx) ? mx : 0),
-              y: targetY + scrollY + (Number.isFinite(my) ? my : 0)
-            };
-          }
-        }
-       var documentPoint = position.contentPoint?.documentPoint;
-       if (Number.isFinite(documentPoint?.x) && Number.isFinite(documentPoint?.y)) {
-         return { x: documentPoint.x, y: documentPoint.y };
-       }
-       return {
-         x: (Number.isFinite(x) ? x : 0) + (Number.isFinite(mx) ? mx : 0),
-         y: (Number.isFinite(y) ? y : 0) + (Number.isFinite(my) ? my : 0)
-       };
-     }
+        return target.contains(hit) ? { x:x + view.scrollX, y:y + view.scrollY } : null;
+      }
      // pin-point:end
 
      // popup-position:start
@@ -735,73 +730,6 @@
         return root ? root.querySelectorAll('.__comment_pin__') : [];
       }
 
-      var commentStateSelector = '[role="tabpanel"], .tab-pane, dialog, [role="dialog"], [aria-modal="true"], .modal, details, [popover]';
-      function queryCommentElement(doc, selector) {
-        if (typeof selector !== 'string' || selector.length > 1024) return null;
-        try { return doc.querySelector(selector); } catch (e) { return null; }
-      }
-      function stateKind(node) {
-        if (node.matches('[role="tabpanel"], .tab-pane')) return 'tab';
-        if (node.matches('dialog, [role="dialog"], [aria-modal="true"], .modal')) return 'dialog';
-        if (node.matches('details')) return 'details';
-        if (node.matches('[popover]')) return 'popover';
-        return '';
-      }
-      function commentStateSteps(comment, doc) {
-        var steps = comment.position && comment.position.interactionSteps;
-        if (Array.isArray(steps) && steps.length) {
-          return steps.slice(0, 8).map(function(step) {
-            return { node: step && queryCommentElement(doc, step.selector), kind: step && step.kind };
-          });
-        }
-        var target = queryCommentElement(doc, comment.selector);
-        var inferred = [];
-        for (var node = target; node && node !== doc.body; node = node.parentElement) {
-          var kind = stateKind(node);
-          if (kind === 'details' && target.closest('summary')?.parentElement === node) continue;
-          if (kind) inferred.unshift({ node: node, kind: kind });
-        }
-        return inferred;
-      }
-      function stateIsVisible(step) {
-        var node = step.node;
-        if (!node || stateKind(node) !== step.kind) return false;
-        if (step.kind === 'details') return node.open;
-        if (step.kind === 'popover') return node.matches(':popover-open');
-        if (node.tagName === 'DIALOG' && !node.open) return false;
-        var style = node.ownerDocument.defaultView.getComputedStyle(node);
-        return !node.hidden && node.getAttribute('aria-hidden') !== 'true'
-          && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0
-          && node.getClientRects().length > 0;
-      }
-      function commentAnchorIsVisible(comment, doc) {
-        if (!comment || !commentStateSteps(comment, doc).every(stateIsVisible)) return false;
-        var target = queryCommentElement(doc, comment.selector);
-        return !target || target.getClientRects().length > 0;
-      }
-      function openCommentState(step, doc) {
-        var node = step.node;
-        if (!node || stateKind(node) !== step.kind) return;
-        if (step.kind === 'details') {
-          node.open = true;
-          return;
-        }
-        var controls = doc.querySelectorAll('[role="tab"], [aria-controls], [popovertarget], [data-target], [data-bs-target], [data-tab], [data-dialog], [commandfor]');
-        var control = Array.prototype.find.call(controls, function(button) {
-          if (button.disabled || !button.matches('button, input[type="button"], [role="tab"], [role="button"], a[href^="#"]')
-            || (button.form && button.type !== 'button')
-            || (button.tagName === 'A' && !(button.getAttribute('href') || '').startsWith('#'))) return false;
-          return (button.id && (node.getAttribute('aria-labelledby') || '').split(' ').includes(button.id))
-            || (node.id && ['aria-controls', 'popovertarget', 'data-target', 'data-bs-target', 'data-tab', 'data-dialog', 'commandfor', 'href'].some(function(attr) {
-              var value = button.getAttribute(attr);
-              return value === node.id || value === '#' + node.id;
-            }));
-        });
-        if (control) control.click();
-        else if (node.tagName === 'DIALOG' && !node.open) node.showModal?.();
-        else if (step.kind === 'popover') node.showPopover?.();
-      }
-
       function syncCommentPinPositions(doc, comments) {
         if (!doc || !comments) return;
         var commentsById = Object.create(null);
@@ -821,10 +749,7 @@
           var pin = pins[i];
           var comment = commentsById[String(pin.getAttribute('data-comment-id') || '')];
           var point = commentPinPoint(comment, doc);
-          var target = comment && queryCommentElement(doc, comment.selector);
-          var inLayer = layer === doc.body || (target && layer.contains(target))
-            || (comment && commentStateSteps(comment, doc).some(function(step) { return step.node === layer; }));
-          pin.hidden = !point || !inLayer || !commentAnchorIsVisible(comment, doc);
+          pin.hidden = !point;
           if (pin.hidden) {
             if (pinPopupState?.pin === pin) closeCommentPinPopup();
             continue;
@@ -929,7 +854,6 @@
           updateSidebarBadges();
         }
         showLoading();
-        focusRequest += 1;
         setSelectedComment(null);
         if (commentStateObserver) commentStateObserver.disconnect();
         if (currentIframe && !sharedPreview) { currentIframe.remove(); currentIframe = null; }
@@ -945,6 +869,7 @@
         sharedPickReady = false;
         sharedPreviewLoaded = false;
         sharedAnchorBridge = false;
+        sharedSourceRevision = null;
         if (activeItem) { activeItem.classList.remove('active'); }
         if (item) { item.classList.add('active'); activeItem = item; }
         if (sharedPreview) {
@@ -1006,7 +931,8 @@
               parsed.head.prepend(policy);
             }
             var doctype = parsed.doctype ? new XMLSerializer().serializeToString(parsed.doctype) : '';
-            observedDocument = doctype + parsed.documentElement.outerHTML + SHARED_COMMENTS.selectionBridge;
+            var sourceRevision = commentSourceRevision(source);
+            observedDocument = doctype + parsed.documentElement.outerHTML + SHARED_COMMENTS.selectionBridge.replace('__OD_SHARE_SOURCE_REVISION__', sourceRevision);
           } catch (error) {
             // The URL preview can still render if its HTML could not be fetched.
           }
@@ -1023,6 +949,7 @@
           hideLoading();
           if (observedDocument !== null) {
             sharedAnchorBridge = true;
+            sharedSourceRevision = sourceRevision;
             sharedPickReady = true;
             postSharedCommentState();
             continueSharedFocus();
@@ -1129,16 +1056,24 @@
         var roots = comments.filter(isTopLevelComment).sort(function(a, b) {
           return (Number(a.createdAt) - Number(b.createdAt)) || String(a.id).localeCompare(String(b.id));
         });
+        function targetKey(comment) {
+          return JSON.stringify(comment.position?.anchorId ? [normalizePath(comment.filePath), comment.position.anchorId] : [comment.id]);
+        }
+        var anchors = new Map();
+        roots.forEach(function(comment) {
+          var key = targetKey(comment);
+          if (!anchors.has(key) && typeof comment.taskPinNumber === 'number') anchors.set(key, comment.taskPinNumber);
+        });
+        var assigned = new Set(anchors.values());
+        var next = 1;
         var numbers = new Map();
         roots.forEach(function(comment) {
-          if (typeof comment.taskPinNumber === 'number') numbers.set(comment.id, comment.taskPinNumber);
-        });
-        var assigned = new Set(numbers.values());
-        var next = 1;
-        roots.forEach(function(comment) {
-          if (numbers.has(comment.id)) return;
-          while (assigned.has(next)) next++;
-          numbers.set(comment.id, next++);
+          var key = targetKey(comment);
+          if (!anchors.has(key)) {
+            while (assigned.has(next)) next++;
+            anchors.set(key, next++);
+          }
+          numbers.set(comment.id, anchors.get(key));
         });
         return numbers;
       }
@@ -1211,7 +1146,7 @@
         if (!response.ok) throw new Error('无法同步评论');
         var data = await response.json();
         if (request !== reviewRequest || reviewEndpoint(true) !== endpoint) return;
-        reviewActor = data.actor && { ...data.actor, avatarUrl: shareAvatarUrl(data.actor.avatarUrl) };
+        reviewActor = !data.reviewReadOnly && data.actor && { ...data.actor, avatarUrl: shareAvatarUrl(data.actor.avatarUrl) };
         sharedReviewSettings = data;
         previewReviewStatus.hidden = !data.reviewReadOnly;
         if (data.reviewReadOnly) cancelReviewIdentity();
@@ -1224,7 +1159,7 @@
           resumeReview();
         }
         var comments = reviewEndpoint() ? data.comments : [];
-        var revision = JSON.stringify([data.actor, comments]);
+        var revision = JSON.stringify([reviewActor, data.reviewReadOnly, canReviewHere(), comments]);
         if (revision === reviewRevision) return;
         reviewRevision = revision;
         var merged = new Map(COMMENTS_DATA.map(function(comment) { return [comment.id, comment]; }));
@@ -1550,7 +1485,7 @@
 
       function canReviewHere() {
         var account = sharedReviewSettings;
-        return Boolean(reviewEndpoint() && account
+        return Boolean(reviewEndpoint() && account && !account.reviewReadOnly
           && (reviewActor || account.guestAvailable || account.accountLoginAvailable || account.desktopLoginAvailable));
       }
 
@@ -1560,16 +1495,20 @@
         var canCreate = canReview && sharedPickReady;
         postShared('share-preview', {
           filePath: normalizePath(currentFilePath), reset: reset, keepFocus: Boolean(sharedFocus),
-          open: openSharedOnReady, multipleFiles: !OVERVIEW && navigation.pages.length > 1,
+          open: openSharedOnReady,
           memberId: reviewActor?.id, author: {
             authorDisplayName: reviewActor?.displayName, authorAvatarUrl: reviewActor?.avatarUrl
           },
-          anchorBridge: sharedAnchorBridge
+          anchorBridge: sharedAnchorBridge, sourceRevision: sharedSourceRevision,
+          recoveryScope: sharedSourceRevision && commentSourceRevision(location.pathname + '/' + (currentOverviewFile?.referenceId || ''))
         });
         openSharedOnReady = false;
         var snapshot = {
           comments: (OVERVIEW ? getCommentsForPage(currentFilePath) : allComments).map(sharedComment),
           capabilities: {
+            readOnly: !canReview,
+            multipleFiles: !OVERVIEW && navigation.pages.length > 1,
+            canEdit: Boolean(reviewActor),
             canCreate: canCreate,
             canReply: canReview,
             canDelete: Boolean(reviewActor),
@@ -1590,11 +1529,6 @@
         return view ? { x: view.scrollX, y: view.scrollY } : null;
       }
 
-      function commentRequiresObserver(comment) {
-        var position = comment.position;
-        return position?.interactionSteps?.length || position?.collectionAnchor || position?.noticePresentation || position?.pageId;
-      }
-
       function postSharedPositions() {
         if (sharedAnchorBridge) return;
         var scroll = sharedScroll();
@@ -1602,7 +1536,6 @@
         var positions = [];
         if (scroll && sharedPickReady) {
           getCommentsForPage(currentFilePath).filter(isTopLevelComment).forEach(function(comment) {
-            if (commentRequiresObserver(comment) || (doc && !commentAnchorIsVisible(comment, doc))) return;
             var point = commentPinPoint(comment, doc);
             if (point) positions.push([comment.id, { x: point.x - scroll.x, y: point.y - scroll.y }]);
           });
@@ -1621,7 +1554,7 @@
           sharedFocus = null;
           return;
         }
-        var point = doc && !commentRequiresObserver(comment) && commentAnchorIsVisible(comment, doc) && commentPinPoint(comment, doc);
+        var point = commentPinPoint(comment, doc);
         if (point) doc.defaultView.scrollTo({
           left: point.x - doc.defaultView.innerWidth / 2,
           top: point.y - doc.defaultView.innerHeight / 2
@@ -1751,7 +1684,7 @@
             updateCommentFabBadge(message.count);
           }
           if (message.type === 'share-frame' && message.command === 'od:comment-focus-cancel') {
-            sharedFocus = null;
+            if (sharedFocus?.requestId === message.payload.requestId) sharedFocus = null;
             if (sharedAnchorBridge) postShared('share-anchor-focus-cancel', { requestId: message.payload.requestId });
           }
           if (message.type === 'share-frame' && message.command === 'od:comment-mode') {
@@ -1770,6 +1703,8 @@
                 return normalizePath(page.file.filePath) === normalizePath(target.filePath);
               });
               if (destination) return loadPage(destination.file, destination.item);
+              sharedFocus = null;
+              return postShared('share-focus', { requestId: payload.requestId, ok: false });
             }
             continueSharedFocus();
           }
@@ -1779,7 +1714,7 @@
           }[message.type];
           if (!action || typeof message.requestId !== 'string') return;
           var endpoint = reviewEndpoint();
-          if (!endpoint) return postShared('operation-result', { requestId: message.requestId, ok: false });
+          if (!endpoint || !canReviewHere()) return postShared('operation-result', { requestId: message.requestId, ok: false });
           var selected = message.target;
           var body = { action: action, id: message.commentId, note: message.note };
           if (action === 'create') {
@@ -1825,7 +1760,13 @@
           if (old) old.remove();
           var oldStyle = doc.getElementById('__comment_pin_css__');
           if (oldStyle) oldStyle.remove();
-          var pinComments = comments.filter(function(c) { return c._hasPin; });
+          var anchorIds = new Set();
+          var pinComments = comments.filter(function(c) {
+            var id = c.position?.anchorId;
+            if (c.parentId || !id || anchorIds.has(id)) return false;
+            anchorIds.add(id);
+            return true;
+          });
           if (pinComments.length === 0) return;
           var container = doc.createElement('div');
           container.id = '__comment_pins__';
@@ -1887,11 +1828,9 @@
             pin.setAttribute('aria-label', '查看 ' + commentDisplayName(comment) + ' 的评论');
             pin.style.left = point.x + 'px';
             pin.style.top = point.y + 'px';
-            pin.hidden = !commentAnchorIsVisible(comment, doc);
             appendCommentAvatar(pin, comment, doc);
             var previewText = commentBodyText(comment);
-            var number = taskPinNumbers.get(comment.id);
-            pin.title = (number ? '#' + number + ' · ' : '') + commentDisplayName(comment) + (previewText ? '：' + previewText : '');
+            pin.title = commentDisplayName(comment) + (previewText ? '：' + previewText : '');
             pin.setAttribute('aria-expanded', 'false');
             var togglePin = function() {
               if (pinPopupState?.pin === pin) closeCommentPinPopup();
@@ -2031,42 +1970,15 @@
       }
 
       function openCommentFromCard(comment) {
-        var iframe = currentIframe;
-        var doc = iframe && iframe.contentDocument;
-        if (!doc) return;
-        var request = ++focusRequest;
-        var attempted = new Set();
-        var deadline = Date.now() + 1600;
-        var wanted = commentStateSteps(comment, doc);
-        doc.querySelectorAll('dialog[open]').forEach(function(dialog) {
-          if (!wanted.some(function(step) { return step.node === dialog; })) dialog.close?.();
+        var doc = currentIframe?.contentDocument;
+        var target = markedCommentTarget(comment, doc);
+        if (!target) return;
+        target.scrollIntoView({ block:'nearest', inline:'nearest' });
+        syncCurrentCommentPinPositions();
+        var pin = Array.prototype.find.call(getCommentPins(doc), function(node) {
+          return node.getAttribute('data-comment-id') === comment.id && !node.hidden;
         });
-        function retry() {
-          if (Date.now() < deadline) setTimeout(reveal, 50);
-        }
-        function reveal() {
-          if (request !== focusRequest || iframe !== currentIframe) return;
-          var steps = commentStateSteps(comment, doc);
-          for (var i = 0; i < steps.length; i++) {
-            var step = steps[i];
-            if (stateIsVisible(step)) continue;
-            if (step.node && !attempted.has(step.node)) {
-              attempted.add(step.node);
-              openCommentState(step, doc);
-            }
-            if (!stateIsVisible(step)) { retry(); return; }
-          }
-          if (!commentAnchorIsVisible(comment, doc)) { retry(); return; }
-          syncCurrentCommentPinPositions();
-          var pin = Array.prototype.find.call(getCommentPins(doc), function(node) {
-            return node.getAttribute('data-comment-id') === comment.id;
-          });
-          if (!pin) return;
-          var target = queryCommentElement(doc, comment.selector) || pin;
-          target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-          openCommentPinPopup(doc, comment, pin);
-        }
-        reveal();
+        if (pin) openCommentPinPopup(doc, comment, pin);
       }
 
       function getRepliesForComment(commentId, comments) {
@@ -2168,12 +2080,12 @@
             openInPage();
           });
           commentList.appendChild(card);
-          if (LIVE_REVIEW) {
-            reviewActions(card, comment);
+          if (LIVE_REVIEW || !comment.position?.anchorId) {
+            if (LIVE_REVIEW) reviewActions(card, comment);
             replies.forEach(function(reply) {
               var row = document.createElement('div');
               appendPopupComment(document, row, reply, true);
-              reviewActions(row, reply);
+              if (LIVE_REVIEW) reviewActions(row, reply);
               card.appendChild(row);
             });
           }

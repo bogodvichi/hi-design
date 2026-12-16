@@ -1145,6 +1145,27 @@ button.df-card-thumb:focus:not(:disabled) {
   gap: 2px;
   padding: 14px 8px 14px 16px;
 }
+.df-preview-service-cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  background: #fff;
+  display: block;
+  pointer-events: none;
+}
+.df-preview-service-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--text-strong);
+  font-size: 44px;
+  font-weight: 500;
+  line-height: 1;
+  pointer-events: none;
+}
 .df-card-title-row {
   position: relative;
   display: flex;

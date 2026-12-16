@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WorkspaceCollabContext } from '@open-design/contracts';
+import { previewCommentSourceRevision, type WorkspaceCollabContext } from '@open-design/contracts';
 import express from 'express';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -10,12 +10,12 @@ import {
   deletePreviewComment,
   getConversation,
   getPreviewComment,
+  getProject,
   insertConversation,
   insertProject,
   listPreviewComments,
   openDatabase,
   reorderPreviewComment,
-  updatePreviewCommentAnchor,
   updatePreviewCommentStatus,
   updateProject,
   upsertPreviewComment,
@@ -77,10 +77,12 @@ function asMember(memberId: string): { authorization: string } {
 
   const app = express();
   app.use(express.json());
+  const artifactPath = path.join(tempDir, PROJECT, 'index.html');
   registerProjectCommentRoutes(app, {
     db,
     projectStore: {
       updateProject,
+      getProject,
       getWorkspaceProject: () => undefined,
       getWorkspaceProjectByProjectId: () => undefined,
     } as any,
@@ -90,7 +92,6 @@ function asMember(memberId: string): { authorization: string } {
       upsertPreviewComment,
       getPreviewComment,
       updatePreviewCommentStatus,
-      updatePreviewCommentAnchor,
       deletePreviewComment,
       reorderPreviewComment,
     } as any,
@@ -181,6 +182,7 @@ function asMember(memberId: string): { authorization: string } {
     }>;
 
   return {
+    artifactPath,
     db,
     json,
     createComment,
@@ -195,6 +197,70 @@ function asMember(memberId: string): { authorization: string } {
 }
 
 describe('preview comment permission gating', () => {
+  it('round-trips a verified view path without assigning an anchor to ambiguous buttons', async () => {
+    const api = await startServer();
+    const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
+    const view = { hash: '#detail', tabs: [] };
+    const trigger = { selector: '#open', tag: 'button', text: 'Open' };
+    const reference = {
+      view, ancestorChain: [], viewportOffset: { x: 0.5, y: 0.5 },
+      fingerprint: { selector: 'main > button', tag: 'button', text: 'Edit' },
+      unresolved: { sourceRevision: previewCommentSourceRevision('<button>Edit</button>'.repeat(2)),
+        display: { view, steps: [{ kind: 'view', action: 'click', trigger, view }] } },
+    };
+    const position = { ...api.commentTarget.position, reference };
+    const saved = await api.json(route, { member: OWNER, method: 'POST', body: {
+      target: { ...api.commentTarget, position }, note: 'Ambiguous action',
+    } });
+    expect(saved.status).toBe(200);
+    const listed = await api.json(route, { member: OWNER });
+    expect(listed.body.comments[0].position.reference).toEqual(reference);
+    expect(listed.body.comments[0].position.anchorId).toBeUndefined();
+  });
+
+  it('keeps anchor evidence in each comment without rewriting the artifact on save or delete', async () => {
+    const api = await startServer();
+    const original = '<!doctype html><table data-comment-table-key="records"><tr><td>Room 6</td><td id="date">Sep 1</td></tr></table>';
+    fs.mkdirSync(path.dirname(api.artifactPath), { recursive: true });
+    fs.writeFileSync(api.artifactPath, original);
+    const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
+    const anchorId = 'auto_0123456789abcdef';
+    const homePoint = { x: 10.5, y: 42, view: { hash: '', tabs: ['home'] } };
+    const artifactAnchor = {
+      sourceRevision: previewCommentSourceRevision(original),
+      target: { selector: '#date', tag: 'td', key: { attribute: 'id', value: 'date' }, text: 'Sep 1' },
+      row: { cells: ['Room 6', 'Sep 1'], column: 1, tableKey: 'records', columnKey: 'date',
+        key: { property: 'data-comment-row-key', value: 'r6' }, page: 2 },
+      view: { hash: '' },
+    };
+    const position = { ...api.commentTarget.position, anchorId, homePoint, artifactAnchor };
+    const display = { view: artifactAnchor.view, steps: [{
+      kind: 'view', action: 'click', view: artifactAnchor.view,
+      trigger: { selector: '#open', tag: 'button', text: 'Show records' },
+    }] };
+    const laterPosition = { ...position, artifactAnchor: { ...artifactAnchor, display } };
+    const first = await api.json(route, { member: OWNER, method: 'POST', body: {
+      target: { ...api.commentTarget, position }, note: 'First',
+    } });
+    const second = await api.json(route, { member: OWNER, method: 'POST', body: {
+      target: { ...api.commentTarget, position: laterPosition }, note: 'Second',
+    } });
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    let listed = await api.json(route, { member: OWNER });
+    expect(listed.body.comments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: first.body.comment.id, position: expect.objectContaining(position) }),
+      expect.objectContaining({ id: second.body.comment.id, position: expect.objectContaining(laterPosition) }),
+    ]));
+    expect(fs.readFileSync(api.artifactPath, 'utf8')).toBe(original);
+    expect((await api.json(`${route}/${first.body.comment.id}`, { member: OWNER, method: 'DELETE' })).status).toBe(200);
+    listed = await api.json(route, { member: OWNER });
+    expect(listed.body.comments).toEqual([expect.objectContaining({ position: expect.objectContaining(laterPosition) })]);
+    expect((await api.json(`${route}/${second.body.comment.id}`, { member: OWNER, method: 'DELETE' })).status).toBe(200);
+    expect((await api.json(route, { member: OWNER })).body.comments).toEqual([]);
+    expect(fs.readFileSync(api.artifactPath, 'utf8')).toBe(original);
+  });
+
   it('uses the local HDW proxy for saved comment avatars in list and mutation responses', async () => {
     const api = await startServer();
     const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;

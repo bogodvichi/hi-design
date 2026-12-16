@@ -344,21 +344,37 @@ describe('UnifiedShareDialog capabilities', () => {
     });
   });
 
-  it('gates Vue sharing behind a compiled artifact', () => {
-    const onCompileArtifact = vi.fn();
+  it('gates Vue sharing behind a compiled artifact', async () => {
+    const onClose = vi.fn();
+    let resolveCompile: (() => void) | undefined;
+    const onCompileArtifact = vi.fn(() => new Promise<void>((resolve) => {
+      resolveCompile = resolve;
+    }));
     renderDialog({
       vueCompileRequired: true,
       vueCompileState: 'uncompiled',
       onCompileArtifact,
+      onClose,
     });
 
     expect(screen.queryByRole('tab', { name: '社区' })).toBeNull();
     expect(screen.queryByRole('tab', { name: '分享文件' })).toBeNull();
     expect(screen.queryByRole('tab', { name: '分享链接' })).toBeNull();
-    expect(screen.getByText('先编译当前任务关联 Vue 工程，点击右下角的“编译成果物”以创建分享链接。')).toBeTruthy();
+    expect(screen.getByText('当前成果物未编译，编译后才可分享')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '编译成果物' }));
+    fireEvent.click(screen.getByRole('button', { name: '编译' }));
     expect(onCompileArtifact).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('正在编译成果物', { selector: 'p' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '编译' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '取消' })).not.toBeDisabled();
+
+    resolveCompile?.();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '编译' })).not.toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('blocks tabbed sharing while the previous Vue build failed', () => {
@@ -372,31 +388,32 @@ describe('UnifiedShareDialog capabilities', () => {
     expect(screen.queryByRole('tab', { name: '社区' })).toBeNull();
     expect(screen.queryByRole('tab', { name: '分享文件' })).toBeNull();
     expect(screen.queryByRole('tab', { name: '分享链接' })).toBeNull();
-    expect(screen.getByText('先编译当前任务关联 Vue 工程，点击右下角的“编译成果物”以创建分享链接。')).toBeTruthy();
+    expect(screen.getByText('当前成果物未编译，编译后才可分享')).toBeTruthy();
 
-    const compileButton = screen.getByRole('button', { name: '编译成果物' });
+    const compileButton = screen.getByRole('button', { name: '编译' });
     expect(compileButton).not.toBeDisabled();
     fireEvent.click(compileButton);
     expect(onCompileArtifact).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a compiling state for Vue artifacts', () => {
+  it('shows a first-build compiling state with only cancel enabled', () => {
     const onCompileArtifact = vi.fn();
     renderDialog({
       vueCompileRequired: true,
       vueCompileState: 'building',
+      vueArtifactPresent: false,
       onCompileArtifact,
     });
 
     expect(screen.getByText('正在编译成果物', { selector: 'p' })).toBeTruthy();
-    expect(screen.queryByText('正在编译成果物…', { selector: 'p' })).toBeNull();
     expect(document.querySelector('[class*="vueCompileIconLoading"]')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '正在编译成果物…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '编译' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '取消' })).not.toBeDisabled();
+    expect(screen.queryByRole('tab', { name: '分享链接' })).toBeNull();
     expect(onCompileArtifact).not.toHaveBeenCalled();
   });
 
-  it('offers Vue recompilation from the full link sharing view when sources changed', async () => {
-    stubHdwFetch({ existingData: { token: 'existing-token' } });
+  it('asks whether to continue sharing when the Vue artifact is stale', () => {
     const onCompileArtifact = vi.fn();
     renderDialog({
       canPublishToCommunity: true,
@@ -406,38 +423,86 @@ describe('UnifiedShareDialog capabilities', () => {
       onCompileArtifact,
     });
 
-    expect(screen.getByRole('tab', { name: '社区' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '分享文件' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '分享链接' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('tab', { name: '分享链接' }));
+    expect(screen.queryByRole('tab', { name: '社区' })).toBeNull();
+    expect(screen.getByText('当前成果物编译未更新，是否继续分享？')).toBeTruthy();
 
-    expect(await screen.findByText(
-      '工程源码在上次编译后有新的修改，当前分享的是已有编译成果物。点击右下角的“重新编译”可重新编译产出物。',
-    )).toBeTruthy();
-    const recompileButton = await screen.findByRole('button', { name: '重新编译' });
-    fireEvent.click(recompileButton);
+    fireEvent.click(screen.getByRole('button', { name: '更新编译' }));
     expect(onCompileArtifact).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('tab', { name: '社区' })).toBeNull();
   });
 
-  it('places the recompilation hint after the generate-link hint', async () => {
+  it('continues sharing a stale artifact in every tab without compile content', () => {
+    const onCompileArtifact = vi.fn();
+    renderDialog({
+      canPublishToCommunity: true,
+      canShareFile: true,
+      vueCompileRequired: true,
+      vueCompileState: 'stale',
+      onCompileArtifact,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '继续分享' }));
+
+    for (const tabName of ['社区', '分享文件', '分享链接']) {
+      const tab = screen.getByRole('tab', { name: tabName });
+      fireEvent.click(tab);
+      expect(tab.getAttribute('aria-selected')).toBe('true');
+      expect(screen.getByRole('button', { name: '返回编译' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: '更新编译' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '重新编译' })).toBeNull();
+      expect(screen.queryByText(/源码在上次编译后有修改/)).toBeNull();
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: '返回编译' }));
+    expect(screen.getByText('当前成果物编译未更新，是否继续分享？')).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: '社区' })).toBeNull();
+    expect(onCompileArtifact).not.toHaveBeenCalled();
+  });
+
+  it('disables recompile and continue actions while a stale rebuild is in progress', () => {
+    renderDialog({
+      vueCompileRequired: true,
+      vueCompileState: 'building',
+      vueArtifactPresent: true,
+      onCompileArtifact: vi.fn(),
+    });
+
+    expect(screen.getByText('正在编译成果物', { selector: 'p' })).toBeTruthy();
+    expect(document.querySelector('[class*="vueCompileIconLoading"]')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重新编译' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '继续分享' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '取消' })).not.toBeDisabled();
+    expect(screen.queryByRole('tab', { name: '分享链接' })).toBeNull();
+  });
+
+  it('enters the stale rebuilding state immediately after requesting recompilation', async () => {
+    stubHdwFetch({ existingData: { token: 'existing-token' } });
+    let resolveCompile: (() => void) | undefined;
+    const onCompileArtifact = vi.fn(() => new Promise<void>((resolve) => {
+      resolveCompile = resolve;
+    }));
     renderDialog({
       canPublishToCommunity: false,
       canShareFile: false,
       vueCompileRequired: true,
       vueCompileState: 'stale',
       vueArtifactPresent: true,
-      onCompileArtifact: vi.fn(),
+      onCompileArtifact,
     });
 
-    const generateHint = await screen.findByText(/点击右下角的.*生成链接.*以创建分享链接/);
-    const recompileHint = screen.getByText(/当前分享的是已有编译成果物/);
-    expect(
-      generateHint.compareDocumentPosition(recompileHint) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(recompileHint.className).toContain('recompileHint');
+    fireEvent.click(screen.getByRole('button', { name: '更新编译' }));
+    expect(onCompileArtifact).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('正在编译成果物', { selector: 'p' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重新编译' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '继续分享' })).toBeDisabled();
+
+    resolveCompile?.();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '更新编译' })).not.toBeDisabled();
+    });
   });
 
-  it('shares a current Vue artifact without offering a recompilation', async () => {
+  it('shares a current Vue artifact without compile actions', async () => {
     stubHdwFetch({ existingData: { token: 'existing-token' } });
     renderDialog({
       canPublishToCommunity: false,
@@ -450,39 +515,7 @@ describe('UnifiedShareDialog capabilities', () => {
 
     expect(await screen.findByDisplayValue(`${RUNTIME_PUBLIC_BASE}/hdw/share/existing-token`)).toBeTruthy();
     expect(screen.queryByRole('button', { name: '重新编译' })).toBeNull();
-    expect(screen.queryByText(/当前分享的是已有编译成果物/)).toBeNull();
-  });
-
-  it('keeps sharing an existing Vue artifact and shows compiling while a rebuild is in progress', async () => {
-    stubHdwFetch({ existingData: { token: 'existing-token' } });
-    renderDialog({
-      canPublishToCommunity: false,
-      canShareFile: false,
-      vueCompileRequired: true,
-      vueCompileState: 'building',
-      vueArtifactPresent: true,
-      onCompileArtifact: vi.fn(),
-    });
-
-    expect(screen.getByRole('tab', { name: '分享链接' })).toBeTruthy();
-    expect(screen.getByText('正在编译成果物…', { selector: 'p' })).toBeTruthy();
-    expect(await screen.findByDisplayValue(`${RUNTIME_PUBLIC_BASE}/hdw/share/existing-token`)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '重新编译' })).toBeNull();
-    expect(screen.getByRole('button', { name: '正在编译成果物…' })).toBeDisabled();
-  });
-
-  it('blocks Vue sharing while the first build is in progress', () => {
-    renderDialog({
-      vueCompileRequired: true,
-      vueCompileState: 'building',
-      vueArtifactPresent: false,
-      onCompileArtifact: vi.fn(),
-    });
-
-    expect(screen.getByText('正在编译成果物', { selector: 'p' })).toBeTruthy();
-    expect(screen.queryByText('正在编译成果物…', { selector: 'p' })).toBeNull();
-    expect(document.querySelector('[class*="vueCompileIconLoading"]')).toBeTruthy();
-    expect(screen.queryByRole('tab', { name: '分享链接' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '返回编译' })).toBeNull();
   });
 
   it('requests the runtime share base and prefers the full URL returned by HDW', async () => {

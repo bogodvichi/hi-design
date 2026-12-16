@@ -3,7 +3,13 @@ import chokidar, { type FSWatcher } from 'chokidar';
 import { readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import type { CompiledArtifactBuild, DeveloperToolsAction, DeveloperToolsStatus } from '@open-design/contracts';
+import {
+  RUN_STOPPED_BUILD_ERROR,
+  type CompiledArtifactBuild,
+  type DeveloperToolsAction,
+  type DeveloperToolsStatus,
+  type TaskCommandLogScope,
+} from '@open-design/contracts';
 import type { RouteDeps } from '../server-context.js';
 import type {
   AuthorizedProjectToolRequest,
@@ -14,7 +20,9 @@ import type { DeveloperToolsService } from '../services/developer-tools.js';
 import { DEVELOPER_TOOLS_TOOL_ENDPOINT } from '../tool-tokens.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
-import { compiledArtifactPath, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import {
+  compiledArtifactPath, previousBuildRecipe, readRunBuildOutput, verifyCompiledArtifact,
+} from '../artifacts/compiled-artifact.js';
 import { developerToolsGitContext, ensureProjectGitRuntimeCheckout } from '../git-workspace.js';
 import type { GitRuntimeSync } from '../git-runtime-sync.js';
 import { frontendCapabilities } from '../services/frontend-capabilities.js';
@@ -26,8 +34,38 @@ import { isLikelyBlankCover, normalizeProjectCover } from '../artifacts/project-
 import { updateProject } from '../db.js';
 
 const manualBuildRequired = 'Click "Compile artifact" in the client to start a build.';
+/** Keep the Run watchdog fed while a daemon-owned compile command owns the turn. */
+const BUILD_COMMAND_KEEPALIVE_INTERVAL_MS = 60_000;
 
-export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'auth' | 'isApiTokenAuthorization'> {
+function validRunLoggedScope(scope: TaskCommandLogScope | undefined): scope is TaskCommandLogScope {
+  return Boolean(scope && typeof scope.taskRoot === 'string' && scope.taskRoot
+    && typeof scope.logDirectory === 'string' && scope.logDirectory
+    && (scope.runtimeRoot === undefined || Boolean(scope.runtimeRoot)));
+}
+
+export async function runLoggedWithBuildKeepAlive<T>(params: {
+  runId: string;
+  buildId?: string | undefined;
+  noteRunActivity?: ((runId: string) => void) | undefined;
+  intervalMs?: number;
+  operation: () => Promise<T>;
+}): Promise<T> {
+  let keepAlive: NodeJS.Timeout | undefined;
+  if (params.buildId && params.noteRunActivity) {
+    keepAlive = setInterval(
+      () => params.noteRunActivity!(params.runId),
+      params.intervalMs ?? BUILD_COMMAND_KEEPALIVE_INTERVAL_MS,
+    );
+    keepAlive.unref?.();
+  }
+  try {
+    return await params.operation();
+  } finally {
+    if (keepAlive) clearInterval(keepAlive);
+  }
+}
+
+export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'design' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'auth' | 'isApiTokenAuthorization'> {
   developerTools: DeveloperToolsService;
   /** Isolated-browser checks and URL screenshots are injected by the server. */
   observePreviewPage: (url: string) => Promise<RepresentativePageObservation>;
@@ -38,6 +76,8 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http
   authorizeProjectToolRequest: AuthorizeProjectToolRequest;
   /** Resolves the conversation a run belongs to, or null once the run is gone. */
   findRunConversation: (runId: string) => { projectId: string; conversationId: string } | null;
+  /** Refresh the named Run's inactivity watchdog without emitting agent output. */
+  noteRunActivity?: (runId: string) => void;
   /**
    * A verified build artifact just landed. An already team-shared project uses
    * this to republish immediately: compiled outputs can sit in watcher-ignored
@@ -158,6 +198,14 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     previewWatchers.delete(key);
     await watcher.watcher.close().catch(() => {});
   }
+  function latestUserDevelopmentAction(conversationId: string): 'preview' | 'build' | null {
+    const row = ctx.db.prepare(`SELECT development_action AS developmentAction
+      FROM messages WHERE conversation_id = ? AND role = 'user'
+      ORDER BY position DESC LIMIT 1`).get(conversationId) as { developmentAction?: string } | undefined;
+    return row?.developmentAction === 'preview' || row?.developmentAction === 'build'
+      ? row.developmentAction
+      : null;
+  }
   for (const method of ['get', 'post'] as const) app[method](route, async (req, res) => {
     const body = method === 'post' ? req.body as DeveloperToolsAction | undefined : undefined;
     const action = body?.action;
@@ -202,7 +250,8 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     const root = ctx.projectFiles.resolveProjectDir(ctx.paths.PROJECTS_DIR, project.id, project.metadata);
     const key = conversation.id;
     const preparesRuntimeCheckout = action === 'prompt-preview' || action === 'prompt-build';
-    const reusesRuntimeCheckout = action === 'begin-build' || action === 'start';
+  const reusesRuntimeCheckout = action === 'begin-build' || action === 'run-logged' || action === 'start'
+    || action === 'restart' || action === 'build-complete';
     const gitContext = developerToolsGitContext({
       projectsRoot: ctx.paths.PROJECTS_DIR,
       dataDir: ctx.paths.RUNTIME_DATA_DIR,
@@ -257,8 +306,8 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           } else {
             status.capabilities = await frontendCapabilities(root, git);
             if (status.artifactPresent === true) {
-              // A whitelisted output proves the project can compile; an HTML
-              // output page can also serve as the preview.
+              // An existing compiled output proves the project can compile; an
+              // HTML output page can also serve as the preview.
               status.capabilities.build = true;
               if (/\.html?$/i.test(status.build?.outputFile ?? '')) status.capabilities.preview = true;
             }
@@ -314,6 +363,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           let status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
           const previousBuild = status.build;
           const artifactPresent = status.artifactPresent === true;
+          // The recompile prompt must follow the output that is really on disk; an
+          // in-progress build that never captured input only carries the default path.
+          const existingBuildFile = artifactPresent ? status.artifactFile ?? previousBuild?.outputFile : undefined;
           let previewConfig;
           let lastRecipe;
           if (body.action === 'prompt-preview') {
@@ -337,16 +389,64 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             workspaceType: toolGrant ? undefined : req.get('x-od-workspace-type'),
             buildId: status.build?.id,
             previousBuild, lastRecipe, previewConfig, preview: status.preview,
-            existingBuildFile: artifactPresent ? previousBuild?.outputFile : undefined,
+            existingBuildFile,
           }) });
+        }
+        case 'stop-build': {
+          let status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
+          if (status.build?.status === 'building') {
+            const stoppedCommand = await ctx.developerTools.stopBuildProcess(key);
+            const activeRuns = ctx.design.runs.list({ conversationId: key, status: 'active' });
+            // Only the latest compile request owns permission to interrupt its Run;
+            // an active unrelated turn must not be cancelled by a stale build receipt.
+            const canStopRun = activeRuns.length > 0 && latestUserDevelopmentAction(key) === 'build';
+            if (canStopRun) {
+              await Promise.all(activeRuns.map(
+                (run: NonNullable<ReturnType<typeof ctx.design.runs.get>>) =>
+                  ctx.design.runs.cancel(run, 'user_stop'),
+              ));
+            }
+            if (stoppedCommand || canStopRun || activeRuns.length === 0) {
+              status = await ctx.developerTools.abandonBuild(key, root, RUN_STOPPED_BUILD_ERROR);
+            }
+            if (stoppedCommand && !canStopRun && activeRuns.length > 0) {
+              // The daemon-owned command is gone, but this turn owns unrelated
+              // work; leave the Run and receipt untouched until the agent reports.
+              status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
+            }
+          }
+          return res.json({ status });
+        }
+        case 'run-logged': {
+          if (!toolGrant) return ctx.http.sendApiError(res, 403, 'FORBIDDEN', 'Logged commands require an active Run token');
+          if (!body || !Array.isArray(body.args)
+            || typeof body.command !== 'string' || typeof body.cwd !== 'string'
+            || !validRunLoggedScope(body.scope)) {
+            return ctx.http.sendApiError(res, 400, 'BAD_REQUEST',
+              'Expected command, args, cwd, and an allocated TaskCommandLogScope');
+          }
+          const { status, run } = await runLoggedWithBuildKeepAlive({
+            runId: toolGrant.runId,
+            buildId: body.buildId,
+            noteRunActivity: ctx.noteRunActivity,
+            operation: () => ctx.developerTools.runLogged(
+              key, root, body, runtimeRoot ?? undefined,
+            ),
+          });
+          return res.json({ status, run });
         }
         case 'begin-build':
           if (typeof body.file !== 'string' || typeof body.sourceFile !== 'string') throw new Error('file and sourceFile are required');
           return await finish(await ctx.developerTools.beginBuild(key, root, {
             file: body.file, sourceFile: body.sourceFile, buildId: body.buildId,
           }, runtimeRoot ?? undefined), 'build');
+        case 'set-build-output':
+          if (typeof body.buildId !== 'string' || typeof body.file !== 'string') throw new Error('buildId and file are required');
+          return res.json({ status: await ctx.developerTools.setBuildOutput(
+            key, root, body.buildId, body.file, runtimeRoot ?? undefined,
+          ) });
         case 'use-build': {
-          const status = await ctx.developerTools.status(key, root);
+          const status = await ctx.developerTools.status(key, root, runtimeRoot ?? undefined);
           if (status.build?.status !== 'ready') throw new Error('No matching ready compiled artifact; verify or compile it first');
           return await finish(status, 'build');
         }
@@ -357,7 +457,15 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         case 'stop':
           await closePreviewWatcher(key);
           return res.json({ status: await ctx.developerTools.stop(key, root, body.instanceId) });
-        case 'restart': return await finish(await ctx.developerTools.restart(key, root, body.instanceId), 'preview');
+        case 'restart': return await finish(await ctx.developerTools.restart(
+          key, root, body.instanceId, runtimeRoot ?? undefined,
+        ), 'preview');
+        case 'capture-cover': {
+          await captureCover(project.id, key, root, { force: true }).catch(() => {});
+          return res.json({
+            status: await ctx.developerTools.status(key, root, runtimeRoot ?? undefined),
+          });
+        }
         case 'build-complete': {
           if (typeof body.file !== 'string' || typeof body.buildId !== 'string') throw new Error('file and buildId are required');
           if (runtimeRoot && !await stat(runtimeRoot).catch(() => null)) {

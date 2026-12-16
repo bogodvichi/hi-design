@@ -21,6 +21,8 @@ import {
   usesProjectGitWorktree,
 } from './projects.js';
 import {
+  isProjectGitExcludedPath,
+  PROJECT_GIT_EXCLUDE_RULES,
   projectGitOutputPathspec,
   projectGitStagePathspec,
 } from './project-ignored-dirs.js';
@@ -39,6 +41,9 @@ const GIT_COMMAND_TIMEOUT_MS = 120_000;
 const GIT_CLONE_TIMEOUT_MS = 600_000;
 const WORKTREE_ADD_MAX_ATTEMPTS = 3;
 const GIT_EMPTY_SPARSE_PATH = '/.od-no-checkout';
+// The task worktree materializes ignore files so the repository's own
+// `.gitignore` rules still apply while everything else stays hidden.
+const TASK_SPARSE_CHECKOUT_PATTERNS = [GIT_EMPTY_SPARSE_PATH, '**/.gitignore'] as const;
 const GIT_COMMIT_MESSAGE_MAX_LENGTH = 2_000;
 const TASK_PROCESS_DIRECTORY = '.od-process';
 const RESERVED_TASK_ROOT_ENTRIES = new Set([
@@ -208,6 +213,7 @@ export function renderProjectGitWorktreeHint(
     'Multiple tasks may target the same linked branch. Do not create, switch to, or push a temporary task branch.',
     'Before staging anything, fetch the linked branch and check whether its remote tip is already integrated into HEAD. If it is not, inspect the incoming changed paths and integrate those commits with a normal merge, resolving conflicts without discarding task outputs or user changes. Do not rebase. If local changes block the merge, first preserve them in a local task commit. If integration or verification cannot be completed safely, stop, report the affected paths, and do not push.',
     'Stage and commit task outputs on HEAD only when the user explicitly asks you to commit.',
+    'Commit only repository source, documentation, configuration, and other tracked project files. Compiled deliverables and build outputs are preview-only: preview-dist, dist, build, output, .output, node_modules, tmp, temp, scratch, and .scratch are excluded from every commit automatically, even when the repository already tracks them. Never stage or force-add those paths (no git add -f and no git add with an ignored path), and never commit compiled artifacts.',
     `Push only the committed HEAD to the linked branch with \`git push origin HEAD:refs/heads/${branch}\`. Never use force, force-with-lease, or another destructive remote update.`,
     'Do not attempt destructive Git cleanup or discard commands: git clean, git reset --hard, git checkout, git restore, git rm, git stash, git pull, or shell deletion of task output.',
     `Your current working directory is the task repository root for project ${JSON.stringify(projectId)}.`,
@@ -225,7 +231,7 @@ export function renderProjectGitWorktreeHint(
         `This task has its own writable runtime runner at ${JSON.stringify(runtimeRoot)} (git-context-cache/<repoKey>/runners/<branchHash>/<projectId>).`,
         'The runner is the only place where you may run dependency installation, compilation, builds, previews, and development servers. Never run those commands in the task directory or in the read-only reference checkout.',
         'The runner is a Git worktree created from this task worktree\'s HEAD, so local commits are included. The daemon mirrors task-directory changes into the runner automatically: modified, added, and untracked files, including uncommitted changes, are copied at the same relative paths, and tracked deletions are mirrored too. Do not copy task files into the runner manually, and do not treat files that are merely absent from the sparse task worktree as deletions. Run install, build, and preview commands from the runner.',
-        'After compiling in the runner, copy the final build outputs back into the task directory at their intended deliverable paths; build registration mirrors every whitelisted output directory (.output, build, dist, output, preview-dist) into the task directory. The runner is a runtime and build environment, never the delivery location; do not leave compiled results only there.',
+        'After compiling in the runner, build registration mirrors the runner\'s root `preview-dist` directory into the task directory. Compiled deliverables always live in `preview-dist/index.html` at the task root; `dist`, `build`, and `output` are ordinary files, so redirect the build output into `preview-dist` through the build configuration, command-line arguments, or environment variables. The runner is a runtime and build environment, never the delivery location; do not leave compiled results only there.',
         'The runner belongs to this task only. Never write to another task\'s runner. If the same repository branch needs more than one service, run each service from its actual subdirectory inside this task\'s runner. When isolation is required, create another dedicated service subdirectory inside the runner and keep that copy in sync with the task directory yourself; the daemon mirrors the runner root automatically. Never create a service directory inside the task directory.',
       ] : []),
       'Pulling updates refreshes the shared read-only Git context but does not move this task\'s HEAD or rebuild this runner. Integrate fetched commits into the task worktree HEAD first; the runner is rebuilt from the new HEAD on the next runtime request.',
@@ -545,23 +551,38 @@ async function ensureProjectGitExcludeRules(worktreeRoot: string): Promise<void>
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
     throw error;
   });
-  const rules = ['/.file-versions/', `/${TASK_PROCESS_DIRECTORY}/`];
+  const rules = ['/.file-versions/', ...PROJECT_GIT_EXCLUDE_RULES];
   const existingRules = new Set(
     current.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean),
   );
-  if (rules.every((rule) => existingRules.has(rule))) return;
+  if (!rules.every((rule) => existingRules.has(rule))) {
+    await mkdir(path.dirname(excludePath), { recursive: true });
+    const separator = current && !current.endsWith('\n') ? '\n' : '';
+    const appended = rules
+      .filter((rule) => !existingRules.has(rule))
+      .map((rule) => `${rule}\n`)
+      .join('');
+    await writeFile(
+      excludePath,
+      `${current}${separator}# HiDesign local snapshots, build outputs, and agent scratch\n${appended}`,
+      'utf8',
+    );
+  }
+  await ensureTaskSparseCheckoutPatterns(worktreeRoot);
+}
 
-  await mkdir(path.dirname(excludePath), { recursive: true });
-  const separator = current && !current.endsWith('\n') ? '\n' : '';
-  const appended = rules
-    .filter((rule) => !existingRules.has(rule))
-    .map((rule) => `${rule}\n`)
-    .join('');
-  await writeFile(
-    excludePath,
-    `${current}${separator}# HiDesign local snapshots and process storage\n${appended}`,
-    'utf8',
+/** Worktrees created before ignore files were materialized upgrade in place. */
+async function ensureTaskSparseCheckoutPatterns(worktreeRoot: string): Promise<void> {
+  const sparsePath = (await runGit(
+    ['rev-parse', '--git-path', 'info/sparse-checkout'],
+    worktreeRoot,
+  )).trim();
+  const current = await readFile(path.resolve(worktreeRoot, sparsePath), 'utf8').catch(() => '');
+  const existingPatterns = new Set(
+    current.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean),
   );
+  if (TASK_SPARSE_CHECKOUT_PATTERNS.every((pattern) => existingPatterns.has(pattern))) return;
+  await runGit(['sparse-checkout', 'set', ...TASK_SPARSE_CHECKOUT_PATTERNS], worktreeRoot);
 }
 
 /**
@@ -879,12 +900,11 @@ export interface EnsureProjectGitRuntimeCheckoutInput {
   onStale?: (runtimeRoot: string) => Promise<void>;
 }
 
-async function usableProjectGitRuntimeRunner(
+async function projectGitRuntimeRunnerMatches(
   runtimeRoot: string,
   repositoryUrl: string,
   branch: string,
   projectId: string,
-  revision: string,
 ): Promise<boolean> {
   try {
     if (!(await stat(runtimeRoot)).isDirectory()) return false;
@@ -892,14 +912,95 @@ async function usableProjectGitRuntimeRunner(
     const configuredUrl = await configuredValue(runtimeRoot, 'od.repositoryUrl');
     const configuredBranch = await configuredValue(runtimeRoot, 'od.selectedBranch');
     const configuredProjectId = await configuredValue(runtimeRoot, 'od.projectId');
-    if (!sameRepositoryUrlForCache(configuredUrl ?? '', repositoryUrl)
-      || configuredBranch !== branch || configuredProjectId !== projectId) return false;
+    return sameRepositoryUrlForCache(configuredUrl ?? '', repositoryUrl)
+      && configuredBranch === branch && configuredProjectId === projectId;
+  } catch {
+    return false;
+  }
+}
+
+async function usableProjectGitRuntimeRunner(
+  runtimeRoot: string,
+  repositoryUrl: string,
+  branch: string,
+  projectId: string,
+  revision: string,
+): Promise<boolean> {
+  if (!await projectGitRuntimeRunnerMatches(runtimeRoot, repositoryUrl, branch, projectId)) {
+    return false;
+  }
+  try {
     const headCommit = (await runGit(
       ['rev-parse', '--verify', 'HEAD^{commit}'],
       runtimeRoot,
     )).trim();
     return headCommit === revision;
   } catch {
+    return false;
+  }
+}
+
+/**
+ * Move a task runner to a descendant of its current HEAD in place. Deleting
+ * and recreating the worktree would discard installed dependencies and build
+ * outputs, so the working tree is updated from the new commit instead:
+ * changed paths are restored from the commit, paths the commit deleted are
+ * removed unless the task root still carries them, and HEAD and index move
+ * last. A failure before that final step leaves HEAD behind, so the next
+ * ensure() still treats the runner as stale and rebuilds it.
+ */
+async function fastForwardProjectGitRuntimeRunner(input: {
+  runtimeRoot: string;
+  taskRoot: string;
+  commit: string;
+  repositoryUrl: string;
+  branch: string;
+  projectId: string;
+}): Promise<boolean> {
+  const { runtimeRoot, taskRoot, commit } = input;
+  if (!await projectGitRuntimeRunnerMatches(
+    runtimeRoot,
+    input.repositoryUrl,
+    input.branch,
+    input.projectId,
+  )) {
+    return false;
+  }
+  try {
+    const current = (await runGit(
+      ['rev-parse', '--verify', 'HEAD^{commit}'],
+      runtimeRoot,
+    )).trim();
+    if (current === commit) return true;
+    if (!await gitSucceeds(['merge-base', '--is-ancestor', current, commit], runtimeRoot)) {
+      return false;
+    }
+    const changed = (await runGit(
+      ['diff', '--name-only', '-z', '--no-renames', '--diff-filter=d', current, commit],
+      runtimeRoot,
+    )).split('\0').filter(Boolean);
+    if (changed.length > 0) {
+      await runGitWithInput(
+        ['checkout', commit, '--pathspec-from-file=-', '--pathspec-file-nul'],
+        `${changed.join('\0')}\0`,
+        runtimeRoot,
+      );
+    }
+    const deleted = (await runGit(
+      ['diff', '--name-only', '-z', '--no-renames', '--diff-filter=D', current, commit],
+      runtimeRoot,
+    )).split('\0').filter(Boolean);
+    for (const relative of deleted) {
+      if (await stat(path.join(taskRoot, ...relative.split('/'))).catch(() => null)) continue;
+      await rm(path.join(runtimeRoot, ...relative.split('/')), { force: true });
+    }
+    await runGit(['reset', '--mixed', '--quiet', commit], runtimeRoot);
+    return true;
+  } catch (error) {
+    console.warn(
+      '[project-git-worktree] runtime runner fast-forward failed:',
+      error instanceof Error ? error.message : error,
+    );
     return false;
   }
 }
@@ -982,6 +1083,19 @@ export async function ensureProjectGitRuntimeCheckout(
       if (configuredUrl && (!sameRepositoryUrlForCache(configuredUrl, repositoryUrl)
         || configuredBranch !== branch)) {
         throw new Error('git runtime runner key collision; remove the conflicting runner directory');
+      }
+      // A descendant commit updates the runner in place so dependencies and
+      // build outputs survive; only divergence falls back to a rebuild.
+      if (await fastForwardProjectGitRuntimeRunner({
+        runtimeRoot,
+        taskRoot: worktreeRoot,
+        commit: revision!,
+        repositoryUrl,
+        branch,
+        projectId: input.projectId,
+      })) {
+        await notifyReady();
+        return runtimeRoot;
       }
       await input.onStale?.(runtimeRoot);
       await rm(runtimeRoot, { recursive: true, force: true });
@@ -1151,11 +1265,17 @@ async function ensureSharedProjectGitContextCheckout(input: {
   }
 }
 
-async function refreshGitCachesFromLocalCommit(input: {
+/**
+ * Bring the shared branch ref, the read-only context checkout, and the task's
+ * runtime runner to a commit that already lives in the object cache.
+ */
+async function refreshGitCachesToCommit(input: {
   dataDir: string;
   repositoryUrl: string;
   branch: string;
   commit: string;
+  projectId: string;
+  taskRoot: string;
 }): Promise<string> {
   const repositoryUrl = input.repositoryUrl.trim();
   const branch = input.branch.trim();
@@ -1169,12 +1289,21 @@ async function refreshGitCachesFromLocalCommit(input: {
       ['update-ref', `refs/heads/${branch}`, input.commit],
       cachePath,
     );
-    return await ensureSharedProjectGitContextCheckout({
+    const refreshedContextPath = await ensureSharedProjectGitContextCheckout({
       cachePath,
       contextPath,
       repositoryUrl,
       branch,
     });
+    await fastForwardProjectGitRuntimeRunner({
+      runtimeRoot: gitContextRunnerPath(input.dataDir, repositoryUrl, branch, input.projectId),
+      taskRoot: input.taskRoot,
+      commit: input.commit,
+      repositoryUrl,
+      branch,
+      projectId: input.projectId,
+    });
+    return refreshedContextPath;
   });
 }
 
@@ -1229,7 +1358,7 @@ async function createSparseTaskWorktree(
     );
     await runGit(['sparse-checkout', 'init', '--no-cone'], worktreeRoot);
     await runGit(
-      ['sparse-checkout', 'set', GIT_EMPTY_SPARSE_PATH],
+      ['sparse-checkout', 'set', ...TASK_SPARSE_CHECKOUT_PATTERNS],
       worktreeRoot,
     );
     await runGit(['checkout', '--detach'], worktreeRoot);
@@ -1599,6 +1728,35 @@ export async function fetchSelectedProjectGitBranch(input: {
 }
 
 /**
+ * `info/exclude` cannot stop an already-tracked artifact path from being
+ * staged, so compiled outputs are removed from the index right before a
+ * commit. Only the index changes; the working tree keeps the built files.
+ */
+async function unstageProjectGitExcludedPaths(worktreeRoot: string): Promise<void> {
+  const status = await runGit(
+    ['diff', '--cached', '--name-status', '--find-renames'],
+    worktreeRoot,
+  );
+  const excluded = new Set<string>();
+  for (const line of status.split('\n')) {
+    const [kind, ...paths] = line.trim().split('\t');
+    if (!kind) continue;
+    // A rename or copy touches both paths; unstaging only the destination
+    // would commit the source deletion.
+    const candidates = kind.startsWith('R') || kind.startsWith('C')
+      ? paths
+      : [paths[0] ?? ''];
+    if (candidates.some((candidate) => isProjectGitExcludedPath(candidate))) {
+      for (const candidate of candidates) {
+        if (candidate) excluded.add(candidate);
+      }
+    }
+  }
+  if (!excluded.size) return;
+  await runGit(['restore', '--staged', '--', ...excluded], worktreeRoot);
+}
+
+/**
  * Commit only daemon-owned task outputs after proving the linked branch tip is
  * integrated. This operation deliberately does not push; users can review the
  * commit before pushing.
@@ -1638,6 +1796,7 @@ export async function createProjectGitCommit(input: {
     ['add', '--sparse', '--all', '--', ...stagePathspec],
     workspace.worktreeRoot,
   );
+  await unstageProjectGitExcludedPaths(workspace.worktreeRoot);
   const stagedNames = (await runGit(
     ['diff', '--cached', '--name-only', '--find-renames', '--', ...pathspec],
     workspace.worktreeRoot,
@@ -1654,11 +1813,13 @@ export async function createProjectGitCommit(input: {
     if (!input.dataDir) {
       throw new Error('git context cache refresh requires a data directory');
     }
-    await refreshGitCachesFromLocalCommit({
+    await refreshGitCachesToCommit({
       dataDir: input.dataDir,
       repositoryUrl: input.metadata!.defaultGitBranch!.repositoryUrl.trim(),
       branch,
       commit,
+      projectId: input.projectId,
+      taskRoot: workspace.worktreeRoot,
     });
   }
   return {
@@ -1679,6 +1840,7 @@ export async function pushProjectGitBranch(input: {
   projectId: string;
   metadata: ProjectMetadata | null | undefined;
   projectsRoot: string;
+  dataDir?: string;
 }): Promise<ProjectGitPushResponse> {
   const workspace = await assertActiveManagedGitWorkspace(
     input.projectsRoot,
@@ -1715,6 +1877,26 @@ export async function pushProjectGitBranch(input: {
       'GIT_PUSH_FAILED',
       { cause: error },
     );
+  }
+  if (input.dataDir) {
+    // The push advanced origin/<branch>; align the local branch ref, the shared
+    // checkout, and this task's runner with it. The push itself already
+    // succeeded, so a cache problem must not turn into a push failure.
+    try {
+      await refreshGitCachesToCommit({
+        dataDir: input.dataDir,
+        repositoryUrl: input.metadata!.defaultGitBranch!.repositoryUrl.trim(),
+        branch,
+        commit,
+        projectId: input.projectId,
+        taskRoot: workspace.worktreeRoot,
+      });
+    } catch (error) {
+      console.warn(
+        '[project-git-worktree] cache refresh after push failed:',
+        error instanceof Error ? error.message : error,
+      );
+    }
   }
   return {
     projectId: input.projectId,

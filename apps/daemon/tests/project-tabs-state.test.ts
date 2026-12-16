@@ -10,6 +10,8 @@ import {
   openDatabase,
   setTabs,
 } from '../src/db.js';
+import { withoutDevelopmentPreviewTab } from '../src/routes/project/index.js';
+import { DEVELOPMENT_PREVIEW_TAB_ID } from '@open-design/contracts';
 
 describe('project tabs state persistence', () => {
   let tempDir: string;
@@ -89,5 +91,29 @@ describe('project tabs state persistence', () => {
       hasSavedState: true,
       updatedAt: expect.any(Number),
     });
+  });
+
+  it('removes only the development preview tab when duplicating task state', () => {
+    const state = {
+      tabs: ['index.html'],
+      active: DEVELOPMENT_PREVIEW_TAB_ID,
+      browserTabs: [
+        {
+          id: DEVELOPMENT_PREVIEW_TAB_ID,
+          label: 'Local preview service',
+          url: 'http://127.0.0.1:4173/',
+        },
+        { id: '__browser__:2', label: 'Browser', insertAfter: DEVELOPMENT_PREVIEW_TAB_ID },
+      ],
+    };
+
+    expect(withoutDevelopmentPreviewTab(state)).toEqual({
+      tabs: ['index.html'],
+      active: null,
+      browserTabs: [
+        { id: '__browser__:2', label: 'Browser', insertAfter: DEVELOPMENT_PREVIEW_TAB_ID },
+      ],
+    });
+    expect(state.browserTabs).toHaveLength(2);
   });
 });

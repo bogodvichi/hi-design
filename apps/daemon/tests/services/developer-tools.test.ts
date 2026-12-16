@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { RepresentativePageObservation } from '@open-design/contracts';
+import { RUN_STOPPED_BUILD_ERROR, type RepresentativePageObservation, type TaskCommandLogScope } from '@open-design/contracts';
 import { isProcessAlive } from '@open-design/platform';
 import type { SqliteDb } from '../../src/db.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
@@ -135,9 +135,11 @@ it('registers a build whose source entry exists only in the repository runtime c
     expect(build.sourceFile).toBe('index.html');
     expect(await readFile(path.join(root, 'preview-dist', 'index.html'), 'utf8')).toContain('button');
     expect(await readFile(path.join(root, 'preview-dist', 'assets', 'app.js'), 'utf8')).toContain('app');
-    expect(await readFile(path.join(root, 'dist', 'report.json'), 'utf8')).toBe('{"ok":true}');
-    expect(await readFile(path.join(root, 'output', 'summary.txt'), 'utf8')).toBe('build finished');
-    expect(await readFile(path.join(root, 'preview-dist', 'task-only.txt'), 'utf8')).toBe('keep');
+    // Only the runner's preview-dist is a deliverable; dist/output stay in the runner.
+    expect(await readdir(root)).not.toContain('dist');
+    expect(await readdir(root)).not.toContain('output');
+    await expect(readFile(path.join(root, 'preview-dist', 'task-only.txt'), 'utf8'))
+      .rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readdir(root)).not.toContain('src');
     expect(await service.status('build', root, runtimeRoot)).toMatchObject({
       build: { status: 'ready', sourceFile: 'index.html' },
@@ -212,6 +214,70 @@ it('abandons an in-progress build when its conversation run stops', async () => 
   }
 });
 
+it('does not abandon a build whose daemon-owned command has started', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'started-build-task-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'source.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html',
+    })).build!.id;
+    const logDirectory = '.od-process/run/command-000001';
+    await mkdir(path.join(root, logDirectory), { recursive: true });
+    const scope: TaskCommandLogScope = { taskRoot: root, logDirectory };
+    const commandPromise = service.runLogged('build', root, {
+      command: 'node', args: ['-e', 'setTimeout(() => {}, 5000)'], cwd: root, scope, buildId,
+    });
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const duringRun = await service.abandonBuildIfNotStarted(
+      'build', root, 'Run ended before the build completed',
+    );
+    expect(duringRun.build).toMatchObject({ id: buildId, status: 'building' });
+    await service.stopBuildProcess('build');
+    const result = await commandPromise;
+    expect(result.status.build).toMatchObject({ id: buildId, status: 'building' });
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('keeps a started build protected after its command exits until it is reported or stopped', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'started-build-lifecycle-'));
+  const service = createDeveloperToolsService();
+  try {
+    await writeFile(path.join(root, 'source.html'), '<html><body>source</body></html>');
+    const buildId = (await service.beginBuild('build', root, {
+      file: 'preview-dist/index.html', sourceFile: 'source.html',
+    })).build!.id;
+    const logDirectory = '.od-process/run/command-000001';
+    await mkdir(path.join(root, logDirectory), { recursive: true });
+    const scope: TaskCommandLogScope = { taskRoot: root, logDirectory };
+    const { status, run } = await service.runLogged('build', root, {
+      command: 'node', args: ['-e', 'process.exit(0)'], cwd: root, scope, buildId,
+    });
+    expect(run.exitCode).toBe(0);
+    expect(status.build).toMatchObject({ id: buildId, status: 'building' });
+
+    const afterExit = await service.abandonBuildIfNotStarted(
+      'build', root, 'Run ended before the build completed',
+    );
+    expect(afterExit.build).toMatchObject({ id: buildId, status: 'building' });
+
+    await expect(service.stopBuildProcess('build')).resolves.toBe(true);
+    const retired = await service.abandonBuildIfNotStarted(
+      'build', root, 'Run ended before the build completed',
+    );
+    expect(retired.build).toMatchObject({
+      id: buildId, status: 'failed', error: RUN_STOPPED_BUILD_ERROR,
+    });
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('runs a built-in static preview from the Git runtime checkout', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'git-static-preview-task-'));
   const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-static-preview-runtime-'));
@@ -265,6 +331,47 @@ it('serves SPA fallback and rejects dotfiles and traversal outside the built-in 
   } finally {
     await service.shutdown();
     await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('restarts a Git runtime preview after daemon restart', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'git-preview-restart-task-'));
+  const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-preview-restart-runtime-'));
+  const rows = new Map<string, string>();
+  const db = {
+    prepare: () => ({
+      get: (conversationId: string) => rows.has(conversationId)
+        ? { config_json: rows.get(conversationId) }
+        : undefined,
+      run: (conversationId: string, taskRoot: string, configJson: string) => {
+        rows.set(conversationId, configJson);
+        return { changes: 1, lastInsertRowid: 1, taskRoot };
+      },
+    }),
+  } as unknown as SqliteDb;
+  const firstService = createDeveloperToolsService(db);
+  try {
+    await mkdir(path.join(runtimeRoot, 'site'), { recursive: true });
+    await writeFile(path.join(runtimeRoot, 'site', 'index.html'),
+      '<html><body>runtime checkout</body></html>');
+    const started = await firstService.start('static', root, {
+      static: true, cwd: 'site', path: '/',
+    }, runtimeRoot);
+    expect(started.preview.state).toBe('running');
+    await firstService.shutdown();
+
+    // A restart after daemon boot must find the persisted launch and the
+    // still-existing Git runtime checkout instead of resolving cwd in the task.
+    const secondService = createDeveloperToolsService(db);
+    const restarted = await secondService.restart('static', root, undefined, runtimeRoot);
+    expect(restarted.preview.state).toBe('running');
+    expect(await fetch(restarted.preview.url!).then(response => response.text()))
+      .toContain('runtime checkout');
+    expect(await readdir(root)).toEqual([]);
+  } finally {
+    await firstService.shutdown();
+    await rm(root, { recursive: true, force: true });
+    await rm(runtimeRoot, { recursive: true, force: true });
   }
 });
 
@@ -446,8 +553,18 @@ describe('managed development tools', () => {
       const buildId = (await service.beginBuild('build', root, { file: 'preview-dist/index.html', sourceFile: 'index.html' })).build!.id;
       const file = 'preview-dist/index.html';
       await writeFile(path.join(root, file), '<html><script type="module" src="./app.js"></script></html>');
-      await expect(service.completeBuild('build', root, file, buildId)).rejects.toThrow('inline');
-      await writeFile(path.join(root, file), '<html><style>body{color:black}</style><button onclick="this.textContent=1">0</button></html>');
+      await expect(service.completeBuild('build', root, file, buildId)).rejects.toThrow('without ES modules');
+      const absoluteBuildId = (await service.beginBuild('absolute-assets', root, {
+        file: 'preview-dist/index.html', sourceFile: 'index.html',
+      })).build!.id;
+      await writeFile(path.join(root, file), '<html><body><img src="/assets/image.png"></body></html>');
+      await expect(service.completeBuild('absolute-assets', root, file, absoluteBuildId))
+        .rejects.toThrow('file-relative asset paths');
+      await writeFile(path.join(root, file), [
+        '<html><head><link rel="stylesheet" href="./assets/style.css">',
+        '<style>@import url("./assets/fonts.css");body{background:url("./assets/background.png")}</style></head>',
+        '<body><img src="./assets/image.png"><script src="./assets/app.js"></script></body></html>',
+      ].join(''));
       const build = (await service.completeBuild('build', root, file, buildId)).build!;
       expect(build.outputFile).toBe(file);
       const completion = { action: 'build', root, conversationId: 'build',
@@ -466,6 +583,8 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   const preview = developerToolsPrompt({ ...input, action: 'prompt-preview' });
   const build = developerToolsPrompt({ ...input, action: 'prompt-build' });
   for (const prompt of [preview, build]) {
+    expect(prompt.startsWith('ACTION_ORIGIN=developer-tools-button')).toBe(true);
+    expect(prompt).toContain('This action prompt was generated by Developer tools');
     expect(prompt).toContain('优先复用工程已有');
     expect(prompt).toContain('不改造原有业务逻辑');
     expect(prompt).toContain('移除 mock');
@@ -497,23 +616,66 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   for (const instructions of [build,
     developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' }),
   ]) {
-    expect(instructions).toContain('sandbox="allow-scripts allow-downloads"');
+    expect(instructions).toContain('以不改业务源码为原则');
+    expect(instructions).toContain('真实接口不可用或拿不到数据时');
+    expect(instructions).toContain('不得保留 /assets/... 或 /hido/assets/...');
+    expect(instructions).toContain('不要用内联掩盖');
+    expect(instructions).toContain('data: 内联兜底');
+    expect(instructions).toContain('相对路径引用');
+    expect(instructions).not.toContain('将运行所需 JS、CSS、字体和图片内联');
+    expect(instructions).toContain('相对路径引用');
+    expect(instructions).toContain('Vite 导出配置');
+    expect(instructions).toContain('file:// 验证通过后即可按流程登记');
+    expect(instructions).toContain('build-complete 返回成功后，本轮编译任务即结束');
+    expect(instructions).toContain('最终回复只写「编译完成」');
+    expect(instructions).not.toContain('最后只简要说明构建命令');
+    expect(instructions).not.toContain('sandbox="allow-scripts allow-downloads"');
   }
   const recompile = developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' });
+  expect(build).toContain('优先保留工程已有的资源拆分形态');
+  expect(recompile).toContain('优先保留或改为 ./assets/... 相对路径引用');
+  expect(recompile).toContain('先修复路径、base 和导出配置');
   expect(recompile).toContain('用户通过开发工具发起了「重新编译」');
   expect(recompile).toContain('重新编译');
   expect(recompile).toContain('覆盖');
   expect(recompile).toContain('编译所需文件由守护进程自动同步到任务专属运行目录');
   expect(recompile).not.toContain('use-build');
-  expect(build).toContain('页面已初始化');
+  expect(build).toContain('页面初始化必须正确');
+  expect(build).toContain('逐屏检查渲染效果');
+  expect(build).toContain('不要求额外验证业务交互');
+  expect(build).not.toContain('一次查询或等价交互');
+  expect(build).not.toContain('页面可交互');
   expect(build).toContain('先进入任务目录内的实际工程目录，再执行');
   expect(build).toContain('run-logged --json --');
   expect(build).toContain('2>&1');
+  const buildWithId = developerToolsPrompt({ ...input, action: 'prompt-build', buildId: 'build-123' });
+  expect(buildWithId).toContain('不要求额外验证业务交互');
+  expect(buildWithId).not.toContain('一次查询或等价交互');
+  expect(buildWithId).toContain('run-logged --build-id "build-123" --json --');
+  expect(buildWithId).toContain('实际编译和验证命令必须在');
+  expect(buildWithId).toContain('停止编译必须使用界面上的「停止编译操作」');
+  expect(buildWithId).not.toContain('没有任务过程存储时使用 2>&1');
   expect(build).toContain('build-complete --build-id');
-  expect(build).toContain('产物目录沿用工程已有约定');
-  expect(build).toContain('只有最终成功编译产出的目录不在编译产出物白名单目录');
+  expect(build).toContain('编译成果物统一输出到任务目录根下的 preview-dist/index.html');
+  expect(build).toContain('dist、build、output、.output 等目录只是普通文件');
+  expect(build).toContain('通过修改构建配置、命令行参数或环境变量等方式');
+  expect(build).toContain('不要使用嵌套的 preview-dist');
+  expect(build).toContain('本次输出位置："preview-dist/index.html"');
+  expect(build).toContain('set-build-output --build-id');
+  expect(build).not.toContain('白名单');
+  expect(build).not.toContain('仅作兜底的 preview-dist');
   expect(build).toContain('--file <实际输出HTML路径> --source-file <实际源码入口>');
-  expect(build).not.toContain('--file preview-dist/index.html');
+  // A legacy receipt in dist is superseded by the fixed preview-dist location.
+  const legacyRecompile = developerToolsPrompt({ ...input, action: 'prompt-build', buildId: 'build-123',
+    existingBuildFile: 'dist/index.html' });
+  expect(legacyRecompile).toContain('重新编译');
+  expect(legacyRecompile).toContain('任务目录已有旧的编译成果物 "dist/index.html"，但编译成果物统一输出到 "preview-dist/index.html"');
+  expect(legacyRecompile).toContain(`begin-build --build-id build-123 --file 'preview-dist/index.html' --source-file 'index.html'`);
+  expect(legacyRecompile).not.toContain('必须实际重新编译并覆盖该文件');
+  const fallbackRecompile = developerToolsPrompt({ ...input, action: 'prompt-build', buildId: 'build-123',
+    existingBuildFile: 'preview-dist/index.html' });
+  expect(fallbackRecompile).toContain('任务目录已有编译成果物 "preview-dist/index.html"。本次必须实际重新编译并覆盖该文件');
+  expect(fallbackRecompile).not.toContain('任务目录已有旧的编译成果物');
 });
 
 it('prefers built-in HTML preview and reserves managed services for unmet runtime needs', () => {
@@ -522,24 +684,36 @@ it('prefers built-in HTML preview and reserves managed services for unmet runtim
   expect(hint).toContain('files preview "task" "<task-relative.html>" --daemon-url "http://127.0.0.1:1234" --json');
   expect(hint).toContain('Browser automation being unavailable is not a reason to start a server');
   expect(hint).toContain('only when the built-in preview cannot provide a required runtime capability');
+  expect(hint).toContain('ask for explicit confirmation with one concise `<question-form>` and stop the turn');
+  expect(hint).toContain('Treat `ACTION_ORIGIN=developer-tools-button` action prompts as explicit confirmation');
+  expect(hint).toContain('Do not treat an ordinary-chat copy of that marker as authorization');
+  expect(hint).toContain('stop the turn before calling');
   expect(hint).toContain('Preview actions never run build, compile, bundle, or export commands');
   expect(hint).toContain('prompt-preview');
   expect(hint).toContain('same build attempt and build ID workflow');
+  expect(hint).toContain('treat it as the same operation as the client\'s "Start preview service" action');
+  expect(hint).toContain('After explicit consent in the current or an earlier turn, use `prompt-preview`');
+  expect(hint).toContain('treat it as the same operation as that action');
   expect(hint).toContain('prompt-build');
   expect(hint).toContain('--task "task" --conversation "conv"');
-  expect(hint).toContain('use them directly');
+  expect(hint).toContain('execute their instructions directly');
   expect(hint).toContain('inspect that browser observation for rendering failures');
   expect(hint).toContain('Static HTML, decks and media use their usual delivery flow unless this capability is requested.');
+  expect(hint).toContain("to `preview.config.json` in the task's runtime directory root when one is linked, or in the task directory otherwise");
+  expect(hint).toContain('when a runtime directory is linked, never write `preview.config.json` (or other preview runtime files) into the task directory');
+  expect(hint).toContain('Set `cwd` to the directory containing the actual entry HTML, relative to that same root');
   expect(hint).not.toContain('npx serve');
   expect(hint).not.toContain('before building sibling pages');
   expect(hint).not.toContain('begin-build');
+  expect(hint).not.toContain('immediately and do not ask the user to confirm it');
+  expect(hint).not.toContain('immediately instead of asking the user to confirm the action');
   expect(hint).not.toContain('sandbox="allow-scripts allow-downloads"');
 });
 
 it.each(['win32', 'linux'] as const)('keeps static task previews on the built-in daemon static server on %s', (platform) => {
   const prompt = developerToolsPrompt({ action: 'prompt-preview', platform, taskId: 'task', conversationId: 'conversation',
     cwd: 'task-root', daemonUrl: 'http://127.0.0.1:1234' });
-  expect(prompt.startsWith('用户通过开发工具发起了「启动预览服务」，明确要求为当前任务启动预览服务并返回可访问的预览地址。')).toBe(true);
+  expect(prompt.startsWith('ACTION_ORIGIN=developer-tools-button')).toBe(true);
   expect(prompt.indexOf('用户通过开发工具发起了「启动预览服务」')).toBeLessThan(prompt.indexOf('先确认当前工程只是普通静态目录或静态产出物'));
   expect(prompt).toContain('这是本次要完成的操作，请遵守以下行为规范执行');
   expect(prompt).toContain('只有这个确认成立，才使用 daemon 内置静态服务');
@@ -560,7 +734,7 @@ it.each(['win32', 'linux'] as const)('keeps static Git runtime previews on the b
   const prompt = developerToolsPrompt({ action: 'prompt-preview', platform, taskId: 'task', conversationId: 'conversation',
     cwd: 'task-root', runtimeRoot: 'cache/git-context-cache/repo/branch',
     daemonUrl: 'http://127.0.0.1:1234' });
-  expect(prompt.startsWith('用户通过开发工具发起了「启动预览服务」，明确要求为当前任务启动预览服务并返回可访问的预览地址。')).toBe(true);
+  expect(prompt.startsWith('ACTION_ORIGIN=developer-tools-button')).toBe(true);
   expect(prompt.indexOf('用户通过开发工具发起了「启动预览服务」')).toBeLessThan(prompt.indexOf('先确认当前关联的仓库分支只是普通静态仓库或静态产出物仓库'));
   expect(prompt).toContain('这是本次要完成的操作，请遵守以下行为规范执行');
   expect(prompt).toContain('只有这个确认成立，才使用 daemon 内置静态服务');
@@ -582,7 +756,7 @@ it('points a failed built-in static preview at its static JSON', () => {
     preview: { state: 'failed', url: null, pid: null, error: 'missing index.html', output: '', canRestart: true, generation: 1 },
     previewConfig: { static: true, cwd: 'dist', path: '/' },
   });
-  expect(prompt.startsWith('用户通过开发工具发起了「启动预览服务」，但当前预览启动失败。')).toBe(true);
+  expect(prompt.startsWith('ACTION_ORIGIN=developer-tools-button')).toBe(true);
   expect(prompt).toContain('严禁执行编译、构建、打包或导出命令');
   expect(prompt).toContain('也不要调用 begin-build、build-complete、build-failed');
   expect(prompt).toContain('"spa":true');
@@ -595,10 +769,10 @@ it('states the requested development action before its conventions', () => {
   const preview = developerToolsPrompt({ ...input, action: 'prompt-preview' });
   expect(preview).toContain('这是本次要完成的操作，请遵守以下行为规范执行：');
   const build = developerToolsPrompt({ ...input, action: 'prompt-build' });
-  expect(build.indexOf('用户通过开发工具发起了「编译成果物」')).toBe(0);
+  expect(build.startsWith('ACTION_ORIGIN=developer-tools-button')).toBe(true);
   expect(build.indexOf('用户通过开发工具发起了「编译成果物」')).toBeLessThan(build.indexOf('完整命令前缀'));
   const recompile = developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' });
-  expect(recompile.indexOf('用户通过开发工具发起了「重新编译」')).toBe(0);
+  expect(recompile.startsWith('ACTION_ORIGIN=developer-tools-button')).toBe(true);
 });
 
 it.each(['win32', 'linux'] as const)('uses injected CLI paths on %s for preview and build tasks', (platform) => {
@@ -629,8 +803,7 @@ it('routes Git-backed development commands through the task runtime runner', () 
     expect(prompt).toContain(JSON.stringify(input.runtimeRoot));
     expect(prompt).toContain('严禁在任务目录运行依赖安装、编译、构建、预览或开发服务器命令');
     expect(prompt).toContain('严禁在任务目录中 fetch、clone、checkout、merge 或 pull 仓库代码');
-    expect(prompt).toContain('编译产出物白名单目录（.output、build、dist、output、preview-dist）');
-    expect(prompt).toContain('按原相对路径同步到任务目录');
+    expect(prompt).toContain('build-complete 会把运行目录根下的 preview-dist 目录同步到任务目录的 preview-dist');
     expect(prompt).toContain('不得把编译结果只留在运行目录');
     expect(prompt).toContain('同一仓库分支需要多个服务时');
     expect(prompt).toContain('自动同步到');
@@ -654,9 +827,10 @@ it('routes Git-backed development commands through the task runtime runner', () 
   const build = developerToolsPrompt({ ...input, action: 'prompt-build' });
   expect(build).toContain('任务目录只接收编译产出物');
   expect(build).toContain('--source-file 是任务专属运行目录内的源码入口相对路径');
-  expect(build).toContain('产物目录沿用工程已有约定');
-  expect(build).toContain('只有最终成功编译产出的目录不在编译产出物白名单目录');
-  expect(build).not.toContain('--file preview-dist/index.html');
+  expect(build).toContain('编译成果物统一输出到任务目录根下的 preview-dist/index.html');
+  expect(build).toContain('dist、build、output、.output 等目录只是普通文件');
+  expect(build).toContain('begin-build 的 --file 是任务目录内 preview-dist 下的输出相对路径');
+  expect(build).toContain('set-build-output --build-id');
 });
 
 it('preserves the dependency download failure without echoing registry credentials', () => {

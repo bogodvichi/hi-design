@@ -1,9 +1,0 @@
-{
-  "schema_version": "tpp-page-intent.v1",
-  "page_kind": "card",
-  "semantic_family": "card-tabs",
-  "features": {
-    "tab_style": "card",
-    "tree": true
-  }
-}

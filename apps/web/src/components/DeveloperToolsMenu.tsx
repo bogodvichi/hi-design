@@ -1,8 +1,15 @@
 import { ActionMenu, Button, type ActionMenuEntry } from '@open-design/components';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { DevelopmentAction, DeveloperToolsAction, DeveloperToolsStatus, WorkspaceCollabContext } from '@open-design/contracts';
+import {
+  type DevelopmentAction,
+  type DeveloperToolsAction,
+  type DeveloperToolsStatus,
+  type WorkspaceCollabContext,
+} from '@open-design/contracts';
+import { localizeDeveloperToolsError } from '../i18n/developerToolsErrors';
 import { useT } from '../i18n';
+import { vueArtifactPresentFromBuild } from '../hooks/useVueShareCompileGate';
 import { requestDeveloperTools } from '../providers/developer-tools';
 import {
   adoptDeveloperToolsStatus,
@@ -59,7 +66,8 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       if (next.preview.generation > previewRequest.generation && next.preview.state === 'running' && next.preview.url) {
         pending.current.delete('preview'); callbacks.current.onOpenPreview(next.preview.url);
       } else if (next.preview.generation > previewRequest.generation && next.preview.state === 'failed') {
-        pending.current.delete('preview'); callbacks.current.onError(next.preview.error || t('developerTools.failed'));
+        pending.current.delete('preview');
+        callbacks.current.onError(localizeDeveloperToolsError(next.preview.error, t, 'developerTools.failed'));
       } else if (Date.now() - previewRequest.since > 15 * 60_000) {
         pending.current.delete('preview'); callbacks.current.onError(t('developerTools.preparationTimeout'));
       }
@@ -71,9 +79,11 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
         buildRequest.buildId = current.id;
       } else if (current?.status === 'ready' && (current.id === buildRequest.buildId || (current.completedAt ?? 0) >= buildRequest.since)) {
         pending.current.delete('build');
-        void Promise.resolve(callbacks.current.onOpenBuild(current.outputFile)).catch(error => callbacks.current.onError(String(error)));
+        void Promise.resolve(callbacks.current.onOpenBuild(current.outputFile))
+          .catch(error => callbacks.current.onError(localizeDeveloperToolsError(String(error), t, 'developerTools.openBuildFailed')));
       } else if (current?.status === 'failed' && (current.id === buildRequest.buildId || current.startedAt >= buildRequest.since)) {
-        pending.current.delete('build'); callbacks.current.onError(current.error || t('developerTools.failed'));
+        pending.current.delete('build');
+        callbacks.current.onError(localizeDeveloperToolsError(current.error, t, 'developerTools.failed'));
       } else if (Date.now() - buildRequest.since > 15 * 60_000) {
         pending.current.delete('build'); callbacks.current.onError(t('developerTools.preparationTimeout'));
       }
@@ -92,7 +102,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
 
   async function run(action: DeveloperToolsAction) {
     const controller = lifecycle.current;
-    const kind = action.action === 'prompt-build' ? 'build' : 'preview';
+    const kind = action.action === 'prompt-build' || action.action === 'stop-build' ? 'build' : 'preview';
     if (!controller || busy[kind] || props.disabled) return;
     setBusy(value => ({ ...value, [kind]: true }));
     if ((action.action === 'stop' || action.action === 'restart') && status?.preview.instanceId) {
@@ -105,7 +115,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       acceptStatus.current(result.status);
       if (result.prompt) {
         if (props.aiDisabled && action.action === 'prompt-preview') {
-          props.onError(result.status.preview.error || t('developerTools.previewNeedsAgent'));
+          props.onError(localizeDeveloperToolsError(result.status.preview.error, t, 'developerTools.previewNeedsAgent'));
           return;
         }
         pending.current.set(kind, { since: Date.now(), generation: result.status.preview.generation, buildId: result.status.build?.id });
@@ -113,13 +123,13 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
         if (outcome === 'restore-draft') pending.current.delete(kind);
       } else if (action.action === 'restart' || action.action === 'prompt-preview') {
         if (result.status.preview.state === 'running' && result.status.preview.url) props.onOpenPreview(result.status.preview.url);
-        else props.onError(result.status.preview.error || t('developerTools.failed'));
+        else props.onError(localizeDeveloperToolsError(result.status.preview.error, t, 'developerTools.failed'));
       }
     } catch (error) {
       if (!controller.signal.aborted) {
         pending.current.delete(kind);
         markDeveloperToolsStatusUnavailable(statusInput);
-        props.onError(error instanceof Error ? error.message : String(error));
+        props.onError(localizeDeveloperToolsError(error instanceof Error ? error.message : String(error), t, 'developerTools.requestFailed'));
       }
     } finally { if (!controller.signal.aborted) setBusy(value => ({ ...value, [kind]: false })); }
   }
@@ -133,11 +143,15 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const build = status?.build;
   const buildLabel = build ? t(`developerTools.build.${build.status}`) : t('developerTools.build.none');
   const buildState = build?.status ?? 'none';
+  const buildError = build?.error
+    ? localizeDeveloperToolsError(build.error, t)
+    : null;
   const assumed = Boolean(props.assumedCapabilities);
   const canStart = assumed || (capabilities?.preview ?? Boolean(status));
   const canBuild = assumed || (capabilities?.build ?? Boolean(status));
   const building = build?.status === 'building';
-  const showBuildRecord = build && (canBuild || building || build.status === 'ready');
+  const artifactPresent = status ? vueArtifactPresentFromBuild(status) : false;
+  const showBuildRecord = build && (canBuild || building || artifactPresent);
   const hasActions = Boolean(active || canStart || preview?.canRestart || canBuild || showBuildRecord);
   useEffect(() => { if (!hasActions) setOpen(false); }, [hasActions]);
   if (!hasActions && !capabilities?.checkoutPending) return null;
@@ -167,19 +181,26 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     title: writeReason ?? (building ? buildLabel : props.aiDisabled ? t('developerTools.chatUnavailable') : undefined),
     onSelect: () => void run({ action: 'prompt-build' }),
   });
+  if (building) buildEntries.push({
+    id: 'stop-build', label: t('developerTools.build.stop'), icon: <Icon name="stop" size={16} />,
+    disabled: writesDisabled || busy.build, title: writeReason,
+    onSelect: () => void run({ action: 'stop-build' }),
+  });
   if (showBuildRecord) buildEntries.push({
     id: 'open-build', label: t('developerTools.openBuild'), icon: <Icon name="file-code" size={16} />,
-    disabled: build.status !== 'ready', title: build.status !== 'ready' ? buildLabel : undefined,
-    onSelect: () => void Promise.resolve(props.onOpenBuild(build.outputFile)).catch(error => props.onError(String(error))),
+    disabled: !artifactPresent, title: !artifactPresent ? buildLabel : undefined,
+    onSelect: () => void Promise.resolve(props.onOpenBuild(build.outputFile))
+      .catch(error => props.onError(localizeDeveloperToolsError(String(error), t, 'developerTools.openBuildFailed'))),
   }, {
     id: 'build-record', label: buildLabel, content: <div className={styles.record} data-testid="compiled-artifact-record">
       <span role="status">{buildLabel}</span><code title={build.outputFile}>{build.outputFile}</code>
-      {build.error ? <span>{build.error}</span> : null}
+      {buildError ? <span>{buildError}</span> : null}
     </div>,
   });
   return <span className={styles.root}>
     <Button ref={anchor} variant="ghost" data-composer-directory-trigger aria-haspopup="menu" aria-expanded={open}
-      disabled={!hasActions} aria-label={t('developerTools.label')} title={writeReason ?? preview?.error ?? t('developerTools.label')}
+      disabled={!hasActions} aria-label={t('developerTools.label')}
+      title={writeReason ?? localizeDeveloperToolsError(preview?.error, t) ?? t('developerTools.label')}
       onClick={() => setOpen(value => !value)}>
       <Icon name="terminal" size={14} /><span>{t('developerTools.label')}</span>
       {canBuild || build ? <span className={styles.buildDot} data-status={buildState} aria-hidden /> : null}

@@ -9,12 +9,13 @@ import { RemixIcon } from './RemixIcon';
 import { notifyToast } from './toast-context';
 import styles from './UnifiedShareDialog.module.css';
 
-export function ShareDialogFrame({ title, onClose, portalHost, toolbar, bodyRef, action, secondaryAction, children }: {
+export function ShareDialogFrame({ title, onClose, portalHost, toolbar, bodyRef, closeLabel, action, secondaryAction, children }: {
   title: string;
   onClose: () => void;
   portalHost?: HTMLElement | null;
   toolbar?: ReactNode;
   bodyRef?: Ref<HTMLDivElement>;
+  closeLabel?: string;
   action?: { label: string; disabled: boolean; onClick: () => void };
   secondaryAction?: { label: string; disabled?: boolean; onClick: () => void };
   children: ReactNode;
@@ -27,14 +28,13 @@ export function ShareDialogFrame({ title, onClose, portalHost, toolbar, bodyRef,
       {toolbar}
       <DialogBody className={styles.body} ref={bodyRef}>{children}</DialogBody>
       <DialogFooter className={styles.footer}>
-        <Button onClick={onClose} className={styles.footerSecondary}>{t('share.close')}</Button>
+        <Button onClick={onClose} className={styles.footerSecondary}>{closeLabel ?? t('share.close')}</Button>
         {secondaryAction ? (
           <Button
             onClick={secondaryAction.onClick}
             disabled={secondaryAction.disabled}
             className={styles.footerSecondary}
           >
-            <RemixIcon name="refresh-line" size={14} aria-hidden />
             <span>{secondaryAction.label}</span>
           </Button>
         ) : null}
@@ -73,10 +73,9 @@ export function ShareLinkRevokeConfirmation({ description, busy, onCancel, onCon
     busy={busy} onCancel={onCancel} onConfirm={onConfirm} />;
 }
 
-export function ShareLinkPanel({ url, hint, recompileHint, emptyHint, status, error, onRevoke }: {
+export function ShareLinkPanel({ url, hint, emptyHint, status, error, onRevoke }: {
   url?: string;
   hint: string;
-  recompileHint?: string;
   emptyHint?: string;
   status?: 'querying' | 'sharingToTeam' | 'generating';
   error?: string;
@@ -122,6 +121,5 @@ export function ShareLinkPanel({ url, hint, recompileHint, emptyHint, status, er
           ) : null}
         </div>
       </> : emptyHint ? <p className={styles.linkHint}>{emptyHint}</p> : null}
-    {recompileHint ? <p className={styles.recompileHint}>{recompileHint}</p> : null}
   </div>;
 }

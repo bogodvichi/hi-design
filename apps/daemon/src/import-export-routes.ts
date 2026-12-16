@@ -63,7 +63,11 @@ import {
 } from './community-used-ids.js';
 import { resolveSkillCatalogScope } from './skill-catalog-scope.js';
 import { findSkillById } from './skills.js';
-import { renderProjectCover, selectProjectCoverEntry } from './artifacts/project-cover.js';
+import {
+  isLikelyBlankCover,
+  renderProjectCover,
+  selectProjectCoverEntry,
+} from './artifacts/project-cover.js';
 import { kindFor, mimeFor } from './projects.js';
 import { sendDependencyAccessFailure } from './routes/project/dependencies.js';
 import { restoreTaskRuntimeArchive } from './artifacts/task-dependency-archive.js';
@@ -2234,10 +2238,29 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
           return sendApiError(res, 502, 'UPSTREAM_UNAVAILABLE', 'failed to upload archive to community storage');
         }
 
-        // Render each entry according to its file type, then fall back to a
-        // browser-supplied cover when the native renderer is unavailable.
+        // The task cover is authoritative once it exists: upload it instead
+        // of re-rendering an entry and overwriting the user-visible thumbnail.
         let coverDigest: string | null = null;
-        if (entryFile && typeof desktopArtifactExporter === 'function') {
+        const taskCoverPath = path.join(
+          resolveProjectDir(PROJECTS_DIR, req.params.id, project.metadata),
+          '.cover.png',
+        );
+        const taskCoverBuffer = await fs.promises.readFile(taskCoverPath).catch(() => null);
+        const hasUsableTaskCover = Boolean(taskCoverBuffer?.length)
+          && !await isLikelyBlankCover(taskCoverBuffer!);
+        if (hasUsableTaskCover) {
+          try {
+            const { normalizeProjectCover } = await import('./artifacts/project-cover.js');
+            const coverBuffer = await normalizeProjectCover(taskCoverBuffer);
+            const tmpCoverPath = path.join(tmpDir, `cover-${req.params.id}-${Date.now()}.png`);
+            try {
+              await fs.promises.writeFile(tmpCoverPath, coverBuffer);
+              const coverBlob = await uploadHdwCommunityBlob(tmpCoverPath, dataDir);
+              if (coverBlob) coverDigest = coverBlob.digest;
+            } finally { await fs.promises.unlink(tmpCoverPath).catch(() => {}); }
+          } catch (error) { console.warn('[community] cover generation failed:', (error as Error).message); }
+        }
+        if (!coverDigest && entryFile && typeof desktopArtifactExporter === 'function') {
           try {
             const fileResult = await readProjectFile(PROJECTS_DIR, req.params.id, entryFile, project.metadata);
             const baseInput = await buildDesktopArtifactExportInput({

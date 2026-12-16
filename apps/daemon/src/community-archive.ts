@@ -1,11 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import { createReadStream, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import JSZip from 'jszip';
 import { x as extractTar } from 'tar';
 
 export type CommunityArchiveFormat = 'zip' | 'tar';
+
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY']);
+const RENAME_ATTEMPTS = 5;
+const RM_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 } as const;
 
 function safeArchiveRelativePath(rawPath: string): string {
   if (!rawPath || rawPath.includes('\0')) {
@@ -105,30 +111,79 @@ async function extractTarArchive(buffer: Buffer, destination: string): Promise<v
   }
 }
 
+/**
+ * Windows keeps transient handles on freshly written trees (Defender, the
+ * indexer, previewers), so a directory rename can fail with EPERM/EBUSY even
+ * though nothing is wrong with the tree itself.
+ */
+async function renameDirectory(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await fs.rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= RENAME_ATTEMPTS || !code || !RENAME_RETRY_CODES.has(code)) throw error;
+      await delay(25 * 2 ** (attempt - 1));
+    }
+  }
+}
+
+/**
+ * Publish a fully extracted staging directory as `destination`.
+ *
+ * The previous extraction is moved aside first and only deleted once the new
+ * tree is in place, so a failure never leaves `destination` missing or half
+ * written.
+ */
+async function swapDirectoryIntoPlace(staging: string, destination: string): Promise<void> {
+  const retired = `${destination}.trash-${randomUUID()}`;
+  let movedAside = false;
+  try {
+    await renameDirectory(destination, retired);
+    movedAside = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+
+  try {
+    await renameDirectory(staging, destination);
+  } catch (error) {
+    if (movedAside) await renameDirectory(retired, destination).catch(() => {});
+    throw error;
+  }
+
+  if (movedAside) await fs.rm(retired, RM_OPTIONS).catch(() => {});
+}
+
 export async function extractCommunityArchive(
   buffer: Buffer,
   destination: string,
 ): Promise<CommunityArchiveFormat> {
-  await fs.rm(destination, { recursive: true, force: true });
+  const format = detectCommunityArchiveFormat(buffer);
 
-  let format: CommunityArchiveFormat;
-  try {
-    format = detectCommunityArchiveFormat(buffer);
-  } catch (error) {
-    throw error;
-  }
-
-  await fs.mkdir(destination, { recursive: true });
+  // Extract into a private sibling so concurrent callers and readers never see
+  // a partially written destination.
+  const parent = path.dirname(destination);
+  const staging = path.join(parent, `${path.basename(destination)}.staging-${randomUUID()}`);
+  await fs.mkdir(staging, { recursive: true });
 
   try {
     if (format === 'zip') {
-      await extractZip(buffer, destination);
+      await extractZip(buffer, staging);
     } else {
-      await extractTarArchive(buffer, destination);
+      await extractTarArchive(buffer, staging);
     }
-    return format;
   } catch (error) {
-    await fs.rm(destination, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(staging, RM_OPTIONS).catch(() => {});
     throw error;
   }
+
+  try {
+    await swapDirectoryIntoPlace(staging, destination);
+  } catch (error) {
+    await fs.rm(staging, RM_OPTIONS).catch(() => {});
+    throw error;
+  }
+  return format;
 }

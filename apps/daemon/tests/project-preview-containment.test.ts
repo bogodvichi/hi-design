@@ -314,6 +314,20 @@ describe('project preview containment routes', () => {
     expect((await inlineModule.json() as ProjectPreviewUrlResponse).application?.transport).toBe('document-url');
   });
 
+  it('serves marked local Vue 2 HTML through the isolated srcDoc shell', async () => {
+    const taskId = await createProject();
+    const html = '<script type="importmap">{"imports":{"vue":"./assets/vue.esm.browser.js"}}</script>'
+      + '<span :data-comment-row-key="row.code" data-comment-col-key="name"></span>'
+      + '<script type="module" src="./app.js"></script>';
+    await writeProjectFile(taskId, 'index.html', html);
+    const response = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=index.html&runtime=application`);
+    expect(response.status).toBe(200);
+    const { application } = await response.json() as ProjectPreviewUrlResponse;
+    expect(application).toBeDefined();
+    expect(application?.transport).toBeUndefined();
+    expect(await (await fetch(new URL(application!.documentUrl, baseUrl))).text()).toBe(html);
+  });
+
   it('pins staged resources across preview, metadata updates, task duplication and unbinding', async () => {
     const taskId = await createProject({ kind: 'prototype', entryFile: 'app/index.html' });
     const resourceRoot = path.join(process.env.OD_DATA_DIR!, 'projects', taskId, '.od-skills/demo');

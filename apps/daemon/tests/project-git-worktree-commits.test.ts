@@ -9,6 +9,7 @@ import type { ProjectMetadata } from '@open-design/contracts';
 
 import {
   createProjectGitCommit,
+  ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
   pushProjectGitBranch,
 } from '../src/git-workspace.js';
@@ -54,6 +55,16 @@ async function git(args: readonly string[], cwd: string): Promise<string> {
 
 async function gitStatus(cwd: string): Promise<string> {
   return git(['status', '--porcelain'], cwd);
+}
+
+// `git()` trims stdout, which drops the leading space of the first porcelain
+// line and turns an unstaged ` M` into a staged-looking `M`.
+async function gitStatusLines(cwd: string): Promise<string[]> {
+  const { stdout } = await execFileAsync('git', ['status', '--porcelain'], {
+    cwd,
+    windowsHide: true,
+  });
+  return stdout.split(/\r?\n/u).filter(Boolean);
 }
 
 async function stagedPaths(cwd: string): Promise<string[]> {
@@ -393,6 +404,212 @@ describe('project file persistence and git worktrees', () => {
       'rev-parse',
       `refs/heads/${branch}`,
     ], root)).toBe(remoteCommitBefore);
+  }, 120_000);
+
+  it('commits source files but excludes build outputs, agent scratch, and repository-ignored files', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await writeFile(path.join(seedDir, '.gitignore'), '.env.local\nsecret.txt\n', 'utf8');
+    await git(['add', '.gitignore'], seedDir);
+    await git(['commit', '-m', 'ignore local secrets'], seedDir);
+    await pushBranch(seedDir, 'feature/exclude');
+
+    const projectId = 'git-exclude-task';
+    const metadata = branchMetadata('feature/exclude', remoteDir);
+    const prepared = await prepareProjectGitWorktree({ metadata, projectId, projectsRoot, dataDir });
+    const worktreeRoot = prepared!.worktreeRoot;
+    // The sparse task worktree materializes ignore files so repository rules apply.
+    expect((await readFile(path.join(worktreeRoot, '.gitignore'), 'utf8')).replace(/\r\n/gu, '\n'))
+      .toBe('.env.local\nsecret.txt\n');
+    expect(await gitStatus(worktreeRoot)).toBe('');
+
+    await mkdir(path.join(worktreeRoot, 'src'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'src', 'app.ts'), 'export const app = 1;\n', 'utf8');
+    for (const dir of ['dist', 'preview-dist', 'build', 'output', '.output']) {
+      await mkdir(path.join(worktreeRoot, dir), { recursive: true });
+      await writeFile(path.join(worktreeRoot, dir, 'bundle.js'), 'compiled\n', 'utf8');
+    }
+    await mkdir(path.join(worktreeRoot, 'node_modules', 'pkg'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'node_modules', 'pkg', 'index.js'), 'dep\n', 'utf8');
+    await mkdir(path.join(worktreeRoot, 'tmp'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'tmp', 'agent-tool.js'), 'scratch\n', 'utf8');
+    await writeFile(path.join(worktreeRoot, '.env.local'), 'SECRET=1\n', 'utf8');
+    await writeFile(path.join(worktreeRoot, 'secret.txt'), 'token\n', 'utf8');
+
+    const committed = await createProjectGitCommit({
+      projectId,
+      metadata,
+      projectsRoot,
+      message: 'add app source',
+      all: true,
+    });
+
+    expect(committed.changedFiles).toBe(1);
+    expect(await git(['show', '--name-only', '--format=', 'HEAD'], worktreeRoot)).toBe('src/app.ts');
+    expect(await gitStatus(worktreeRoot)).toBe('');
+    const ignored = await git([
+      'status', '--porcelain', '--ignored', '--',
+      'dist', 'preview-dist', 'build', 'output', '.output',
+      'node_modules', 'tmp', '.env.local', 'secret.txt',
+    ], worktreeRoot);
+    expect(ignored.split(/\r?\n/u).filter(Boolean).every(line => line.startsWith('!! '))).toBe(true);
+  }, 120_000);
+
+  it('never commits tracked artifact outputs even when the repository already tracks them', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    // Repositories that committed build outputs before the exclude rules
+    // existed keep tracking them, and ignore rules do not apply to tracked
+    // paths. The commit path must keep them out on its own.
+    await mkdir(path.join(seedDir, 'preview-dist'), { recursive: true });
+    await writeFile(
+      path.join(seedDir, 'preview-dist', 'index.html'),
+      '<html>committed</html>\n',
+      'utf8',
+    );
+    await mkdir(path.join(seedDir, 'packages', 'web', 'dist'), { recursive: true });
+    await writeFile(
+      path.join(seedDir, 'packages', 'web', 'dist', 'bundle.js'),
+      'committed bundle\n',
+      'utf8',
+    );
+    await git(['add', '.'], seedDir);
+    await git(['commit', '-m', 'track legacy build outputs'], seedDir);
+    await pushBranch(seedDir, 'feature/tracked-outputs');
+
+    const projectId = 'git-tracked-outputs-task';
+    const metadata = branchMetadata('feature/tracked-outputs', remoteDir);
+    const prepared = await prepareProjectGitWorktree({ metadata, projectId, projectsRoot, dataDir });
+    const worktreeRoot = prepared!.worktreeRoot;
+    // Build registration mirrors the runner's rebuilt outputs into the task root.
+    await mkdir(path.join(worktreeRoot, 'preview-dist'), { recursive: true });
+    await writeFile(
+      path.join(worktreeRoot, 'preview-dist', 'index.html'),
+      '<html>rebuilt</html>\n',
+      'utf8',
+    );
+    await mkdir(path.join(worktreeRoot, 'packages', 'web', 'dist'), { recursive: true });
+    await writeFile(
+      path.join(worktreeRoot, 'packages', 'web', 'dist', 'bundle.js'),
+      'rebuilt bundle\n',
+      'utf8',
+    );
+    await mkdir(path.join(worktreeRoot, 'src'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'src', 'app.ts'), 'export const app = 3;\n', 'utf8');
+
+    const committed = await createProjectGitCommit({
+      projectId,
+      metadata,
+      projectsRoot,
+      message: 'add app source',
+      all: true,
+    });
+
+    expect(committed.changedFiles).toBe(1);
+    expect(await git(['show', '--name-only', '--format=', 'HEAD'], worktreeRoot)).toBe('src/app.ts');
+    expect((await git(['show', 'HEAD:preview-dist/index.html'], worktreeRoot)).trim())
+      .toBe('<html>committed</html>');
+    expect((await git(['show', 'HEAD:packages/web/dist/bundle.js'], worktreeRoot)).trim())
+      .toBe('committed bundle');
+    expect((await readFile(
+      path.join(worktreeRoot, 'preview-dist', 'index.html'),
+      'utf8',
+    )).trim()).toBe('<html>rebuilt</html>');
+    expect(await stagedPaths(worktreeRoot)).toEqual([]);
+    expect(await gitStatusLines(worktreeRoot)).toEqual([
+      ' M packages/web/dist/bundle.js',
+      ' M preview-dist/index.html',
+    ]);
+  }, 120_000);
+
+  it('fast-forwards the task runner in place after a commit instead of recreating it', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/runner-commit');
+
+    const projectId = 'git-runner-commit-task';
+    const metadata = branchMetadata('feature/runner-commit', remoteDir);
+    const prepared = await prepareProjectGitWorktree({ metadata, projectId, projectsRoot, dataDir });
+    const worktreeRoot = prepared!.worktreeRoot;
+    const runner = await ensureProjectGitRuntimeCheckout({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+    const runnerHeadBefore = await git(['rev-parse', 'HEAD'], runner!);
+    await mkdir(path.join(runner!, 'node_modules'), { recursive: true });
+    await writeFile(path.join(runner!, 'node_modules', 'installed.txt'), 'deps\n', 'utf8');
+
+    await mkdir(path.join(worktreeRoot, 'src'), { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'src', 'app.ts'), 'export const app = 2;\n', 'utf8');
+    const committed = await createProjectGitCommit({
+      projectId,
+      metadata,
+      projectsRoot,
+      message: 'add app source',
+      all: true,
+      refreshContext: true,
+      dataDir,
+    });
+
+    expect(committed.commit).not.toBe(runnerHeadBefore);
+    expect(await git(['rev-parse', 'HEAD'], runner!)).toBe(committed.commit);
+    expect(await readFile(path.join(runner!, 'src', 'app.ts'), 'utf8')).toContain('app = 2');
+    expect(await readFile(path.join(runner!, 'node_modules', 'installed.txt'), 'utf8')).toBe('deps\n');
+    expect(await gitStatus(runner!)).toBe('');
+    await expect(ensureProjectGitRuntimeCheckout({
+      metadata, projectId, projectsRoot, dataDir,
+    })).resolves.toBe(runner);
+  }, 120_000);
+
+  it('aligns the shared checkout and runner with the pushed commit', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const branch = 'feature/push-refresh';
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, branch);
+
+    const projectId = 'git-push-refresh-task';
+    const metadata = branchMetadata(branch, remoteDir);
+    const prepared = await prepareProjectGitWorktree({ metadata, projectId, projectsRoot, dataDir });
+    const worktreeRoot = prepared!.worktreeRoot;
+    const runner = await ensureProjectGitRuntimeCheckout({
+      metadata, projectId, projectsRoot, dataDir,
+    });
+    await writeFile(path.join(worktreeRoot, 'index.html'), '<p>push me</p>\n', 'utf8');
+    const committed = await createProjectGitCommit({
+      projectId,
+      metadata,
+      projectsRoot,
+      message: 'add task output',
+      all: true,
+      dataDir,
+    });
+    expect(await git(['rev-parse', 'HEAD'], prepared!.contextCheckoutPath)).not.toBe(committed.commit);
+
+    const pushed = await pushProjectGitBranch({
+      projectId, metadata, projectsRoot, dataDir,
+    });
+
+    expect(pushed.commit).toBe(committed.commit);
+    const objectCachePath = await git([
+      'rev-parse', '--path-format=absolute', '--git-common-dir',
+    ], worktreeRoot);
+    expect(await git([
+      '--git-dir', objectCachePath, 'rev-parse',
+      `refs/heads/${branch}`, `refs/remotes/origin/${branch}`,
+    ], root)).toBe(`${committed.commit}\n${committed.commit}`);
+    expect(await git(['rev-parse', 'HEAD'], prepared!.contextCheckoutPath)).toBe(committed.commit);
+    expect(await git(['rev-parse', 'HEAD'], runner!)).toBe(committed.commit);
+    expect(await readFile(path.join(runner!, 'index.html'), 'utf8')).toContain('push me');
+    expect(await git([
+      '--git-dir', remoteDir, 'rev-parse', `refs/heads/${branch}`,
+    ], root)).toBe(committed.commit);
   }, 120_000);
 
   it('leaves imported user folder commits to the user', async () => {

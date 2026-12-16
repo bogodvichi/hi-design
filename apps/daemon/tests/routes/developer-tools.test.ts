@@ -61,20 +61,25 @@ it('registers a user-started build on the originating Run and invalidates change
   try {
     expect((await fetch(url).then(read)).status.capabilities).toEqual({ preview: false, build: false, checkoutPending: false });
     await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>');
-    await writeFile(path.join(root, 'review.html'), '<button onclick="this.textContent=1">0</button>');
-    expect((await post({ action: 'begin-build', file: 'review.html', sourceFile: 'source.html', runId: 'run' })).status).toBe(403);
+    expect((await post({ action: 'begin-build', file: 'preview-dist/review.html', sourceFile: 'source.html', runId: 'run' })).status).toBe(403);
     expect((await fetch(url).then(read)).status.build).toBeNull();
     const pending = await requestBuild();
     expect(pending.status.build?.status).toBe('building');
-    const buildInput = { action: 'begin-build', file: 'review.html', sourceFile: 'source.html', runId: 'run' };
+    expect(pending.prompt).toContain('本次输出位置："preview-dist/index.html"');
+    expect((await post({ action: 'set-build-output', buildId: 'different-build', file: 'preview-dist/review.html' })).status).toBe(400);
+    const located = await post({ action: 'set-build-output', buildId: pending.status.build!.id, file: 'preview-dist/review.html' }).then(read);
+    expect(located.status.build?.outputFile).toBe('preview-dist/review.html');
+    const buildInput = { action: 'begin-build', file: 'preview-dist/review.html', sourceFile: 'source.html', runId: 'run' };
     expect((await post({ ...buildInput, buildId: 'different-build' })).status).toBe(400);
     const begin = await post({ ...buildInput, buildId: pending.status.build!.id });
     expect(begin.ok).toBe(true);
     const { status } = await read(begin);
+    await mkdir(path.join(root, 'preview-dist'));
+    await writeFile(path.join(root, 'preview-dist/review.html'), '<button onclick="this.textContent=1">0</button>');
     const recipe = { cwd: '.', buildCommand: 'pnpm export:html', verifyCommand: 'pnpm test:offline', configFiles: [] };
-    const complete = await post({ action: 'build-complete', buildId: status.build!.id, file: 'review.html', sourceFile: 'source.html', runId: 'run', recipe });
+    const complete = await post({ action: 'build-complete', buildId: status.build!.id, file: 'preview-dist/review.html', sourceFile: 'source.html', runId: 'run', recipe });
     expect(complete.ok, await complete.text()).toBe(true);
-    expect(listMessages(db, 'conversation')[0]!.developmentResults[0].build.outputFile).toBe('review.html');
+    expect(listMessages(db, 'conversation')[0]!.developmentResults[0].build.outputFile).toBe('preview-dist/review.html');
     expect((await post({ action: 'use-build', runId: 'reuse' })).ok).toBe(true);
     const reused = await fetch(`${url}?runId=reuse`).then(read);
     expect(reused.status.build?.status).toBe('ready');
@@ -83,7 +88,7 @@ it('registers a user-started build on the originating Run and invalidates change
     expect(prompt.status.build?.status).toBe('building');
     expect(prompt.status.build?.id).not.toBe(status.build!.id);
     expect(prompt.prompt).toContain('重新编译');
-    expect(prompt.prompt).toContain('review.html');
+    expect(prompt.prompt).toContain('preview-dist/review.html');
     expect(prompt.prompt).toContain(recipe.verifyCommand);
     expect(prompt.prompt).toContain('稀疏 Git');
     expect(prompt.prompt).not.toContain('use-build');
@@ -94,7 +99,7 @@ it('registers a user-started build on the originating Run and invalidates change
     const rebuild = await requestBuild();
     expect(rebuild.status.build?.id).toBe(prompt.status.build?.id);
     expect(rebuild.prompt).toContain(recipe.buildCommand);
-    expect(rebuild.prompt).toContain(`begin-build --build-id ${rebuild.status.build!.id} --file 'review.html' --source-file 'source.html'`);
+    expect(rebuild.prompt).toContain(`begin-build --build-id ${rebuild.status.build!.id} --file 'preview-dist/review.html' --source-file 'source.html'`);
     expect(rebuild.prompt).not.toContain('依赖清单已变化');
     await post({ action: 'build-failed', buildId: rebuild.status.build!.id, error: 'export script missing' });
     await writeFile(path.join(root, 'package.json'), '{}');
@@ -102,6 +107,50 @@ it('registers a user-started build on the originating Run and invalidates change
     expect(repair.prompt).toContain('export script missing');
     expect(repair.prompt).toContain('依赖清单已变化');
     expect(repair.prompt).toContain(recipe.verifyCommand);
+  } finally {
+    await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDatabase(); await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('keeps prompt-build on preview-dist when the project already has dist or build directories', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'development-route-relocate-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  const app = express(); app.use(express.json()); const service = createDeveloperToolsService();
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const server = createServer(app); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
+  const origin = new URL(url).origin;
+  const requestBuild = () => fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ action: 'prompt-build' }),
+  }).then(response => response.json() as Promise<DeveloperToolsResponse>);
+  try {
+    await mkdir(path.join(root, 'apps/web/dist'), { recursive: true });
+    await writeFile(path.join(root, 'apps/web/dist/index.html'), '<!doctype html><title>Ordinary</title>');
+    const pending = await requestBuild();
+    expect(pending.status.build?.status).toBe('building');
+    expect(pending.status.build?.outputFile).toBe('preview-dist/index.html');
+    expect(pending.prompt).toContain('本次输出位置："preview-dist/index.html"');
+    expect(pending.prompt).toContain(
+      `begin-build --build-id ${JSON.stringify(pending.status.build!.id)} --file <实际输出HTML路径> --source-file <实际源码入口>`,
+    );
+    expect(pending.prompt).not.toContain('白名单');
+    expect(pending.prompt).not.toContain('apps/web/dist/index.html');
+    // Project-level build outputs never relocate the deliverable.
+    const again = await requestBuild();
+    expect(again.status.build?.id).toBe(pending.status.build!.id);
+    expect(again.status.build?.outputFile).toBe('preview-dist/index.html');
+    expect(await readFile(path.join(root, 'apps/web/dist/index.html'), 'utf8')).toContain('Ordinary');
   } finally {
     await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
     closeDatabase(); await rm(root, { recursive: true, force: true });
@@ -133,7 +182,7 @@ it('reports preview and build capabilities directly for a Vue project', async ()
   }
 });
 
-it('reports build and preview capabilities for a non-Vue project with a whitelisted output', async () => {
+it('treats a dist output as an ordinary file, not a compiled artifact', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'development-output-route-'));
   const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
   insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
@@ -153,9 +202,9 @@ it('reports build and preview capabilities for a non-Vue project with a whitelis
   const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
   try {
     const { status } = await fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>);
-    expect(status.artifactPresent).toBe(true);
-    expect(status.build?.outputFile).toBe('dist/index.html');
-    expect(status.capabilities).toEqual({ preview: true, build: true, checkoutPending: false });
+    expect(status.artifactPresent).toBe(false);
+    expect(status.build).toBeNull();
+    expect(status.capabilities).toEqual({ preview: false, build: false, checkoutPending: false });
   } finally {
     await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
     closeDatabase(); await rm(root, { recursive: true, force: true });
@@ -262,18 +311,19 @@ it('reports a completed build so an already shared project republishes its artif
   const read = (response: Response) => response.json() as Promise<DeveloperToolsResponse>;
   try {
     await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>');
-    await writeFile(path.join(root, 'review.html'), '<button onclick="this.textContent=1">0</button>');
+    await mkdir(path.join(root, 'preview-dist'));
+    await writeFile(path.join(root, 'preview-dist/review.html'), '<button onclick="this.textContent=1">0</button>');
     const pending = await read(await post({ action: 'prompt-build' }, origin));
     const { status } = await read(await post({
-      action: 'begin-build', buildId: pending.status.build!.id, file: 'review.html', sourceFile: 'source.html',
+      action: 'begin-build', buildId: pending.status.build!.id, file: 'preview-dist/review.html', sourceFile: 'source.html',
     }));
     expect(onBuildCompleted).not.toHaveBeenCalled();
-    const complete = await post({ action: 'build-complete', buildId: status.build!.id, file: 'review.html', sourceFile: 'source.html' });
+    const complete = await post({ action: 'build-complete', buildId: status.build!.id, file: 'preview-dist/review.html', sourceFile: 'source.html' });
     expect(complete.ok, await complete.text()).toBe(true);
     expect(onBuildCompleted).toHaveBeenCalledOnce();
     expect(onBuildCompleted).toHaveBeenCalledWith('task', expect.objectContaining({
       status: 'ready',
-      outputFile: 'review.html',
+      outputFile: 'preview-dist/review.html',
     }));
   } finally {
     await service.shutdown();
@@ -417,6 +467,69 @@ it('keeps historical preview cards usable and re-captures the cover on restart',
     expect(capturePreviewPage).toHaveBeenCalledTimes(2);
     await post({ action: 'stop' });
     expect(await readRun('preview-run')).toMatchObject({ state: 'stopped', url: null });
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await service.shutdown();
+    closeDatabase();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+it('forces a fresh preview cover for explicit capture-cover requests', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'preview-cover-explicit-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  const app = express(); app.use(express.json());
+  const service = createDeveloperToolsService();
+  await writeFile(path.join(root, 'index.html'), '<html><body>preview</body></html>');
+  const coverFile = path.join(root, '.cover.png');
+  const screenshots = [
+    await variedPngBase64(0), await variedPngBase64(1), await variedPngBase64(2),
+  ];
+  await writeFile(coverFile, await normalizeProjectCover(Buffer.from(screenshots[0]!, 'base64')));
+  const existingCover = await readFile(coverFile);
+  const coverChanges = new EventEmitter();
+  const observePreviewPage = vi.fn(async () => ({
+    state: 'observed' as const, checkedAt: 1, visibleTextChars: 12, nextCheck: 'ok',
+  }));
+  let screenshotIndex = 1;
+  const capturePreviewPage = vi.fn(async () => screenshots[screenshotIndex++]!);
+  const notifyPreviewCoverChanged = vi.fn((_projectId: string, digest: string) => coverChanges.emit('cover', digest));
+  registerDeveloperToolsRoutes(app, {
+    db, projectStore: { getProject: () => ({ id: 'task', metadata: {} }) },
+    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
+    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
+    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
+    developerTools: service, authorizeProjectRequest: async () => true,
+    observePreviewPage, capturePreviewPage, notifyPreviewCoverChanged,
+  } as unknown as RegisterDeveloperToolsRoutesDeps);
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+  const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
+  const post = (body: unknown) => fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  try {
+    const startedCoverChanged = once(coverChanges, 'cover');
+    const start = await post({ action: 'start', config: { static: true, cwd: '.', path: '/' } });
+    expect(start.status).toBe(200);
+    await startedCoverChanged;
+    const startedCover = await readFile(coverFile);
+    expect(startedCover.equals(existingCover)).toBe(false);
+    expect(observePreviewPage).toHaveBeenCalledOnce();
+    expect(capturePreviewPage).toHaveBeenCalledOnce();
+
+    const capture = await post({ action: 'capture-cover' });
+    expect(capture.status).toBe(200);
+    const captureStatus = await capture.json() as DeveloperToolsResponse;
+    expect(captureStatus.status.preview).toMatchObject({ state: 'running', ownership: 'managed' });
+    expect((await readFile(coverFile)).equals(startedCover)).toBe(false);
+    expect(observePreviewPage).toHaveBeenCalledTimes(2);
+    expect(capturePreviewPage).toHaveBeenCalledTimes(2);
+    expect(notifyPreviewCoverChanged).toHaveBeenCalledTimes(2);
+    await post({ action: 'stop' });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await service.shutdown();

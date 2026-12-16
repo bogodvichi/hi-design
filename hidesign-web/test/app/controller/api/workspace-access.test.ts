@@ -1108,7 +1108,7 @@ test('overview permissions distinguish guests, members and managers and prevent 
   assert.equal((await fixture().call('workspaceOverview', 'read', { params: { workspaceId: 'other' } })).ctx.status, 403);
 });
 
-test('overview link management checks workspace membership and reserves revocation for its owner', async () => {
+test('overview link management checks membership and limits revocation to workspace owners and admins', async () => {
   const target = { target_type: 'workspace_overview', workspace_id: 'team' };
   for (const role of ['guest', 'member', 'admin', 'owner']) {
     const f = fixture({
@@ -1120,7 +1120,7 @@ test('overview link management checks workspace membership and reserves revocati
     if (role === 'guest') assert.equal(generate.ctx.body.error, 'MEMBER_REQUIRED');
     assert.equal((await f.call('shareLink', 'get', { query: target })).invoked, true);
     const revoke = await f.call('shareLink', 'revoke', { method: 'DELETE', query: target });
-    assert.equal(revoke.invoked, role === 'owner');
+    assert.equal(revoke.invoked, role === 'owner' || role === 'admin', role);
     assert.equal((await f.call('shareLink', 'get', { query: { ...target, workspace_id: 'other' } })).ctx.status, 403);
     assert.equal((await f.call('shareLink', 'get', { query: { ...target, project_id: 'task' } })).ctx.status, 400);
     assert.equal((await f.call('shareLink', 'get', { query: target, headers: {} })).ctx.status, 401);

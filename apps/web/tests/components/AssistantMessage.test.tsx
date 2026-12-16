@@ -120,7 +120,7 @@ describe('assistant reply metadata', () => {
     expect(footer.children[2]?.textContent).toBe('lanz · EB-DeepSeek-Flash');
     expect(footer.textContent).not.toContain('tokens');
     expect(footer.textContent).not.toContain('Done');
-    expect(container.querySelector('.assistant-flow')?.firstElementChild?.className).toBe('prose-block');
+    expect(container.querySelector('.assistant-flow')?.firstElementChild).toHaveClass('prose-block');
     expect(container.querySelector('[role="status"]')).toBeNull();
   });
 });

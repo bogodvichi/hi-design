@@ -34,6 +34,14 @@ import { Icon } from './Icon';
 import { LiveArtifactBadges } from './LiveArtifactBadges';
 import { RemixIcon } from './RemixIcon';
 import {
+  localProjectCoverUrl,
+  useProjectCoverRefresh,
+} from '../lib/project-cover-refresh';
+import {
+  ImageProjectCover,
+  projectFallbackVisual,
+} from './project-cover';
+import {
   getHtmlSourceSnapshot,
   htmlSourceSnapshotRefreshKey,
 } from './html-source-snapshot-cache';
@@ -54,6 +62,12 @@ export interface DesignFilesNavState {
 interface Props {
   projectId: string;
   filesRefreshKey?: number;
+  /** Current daemon preview URL; the service tab is hidden while null. */
+  previewServiceUrl?: string | null;
+  /** Opens the current preview in the workspace browser tab. */
+  onOpenPreviewService?: (url: string) => void;
+  /** Force-captures a fresh service cover without opening a network request window. */
+  onCapturePreviewCover?: () => void;
   /** Read-only viewer of a team-shared project: disables project mutations. */
   viewerOnly?: boolean;
   /** Dynamic fail-closed mutation gate; does not alter the stable visual structure. */
@@ -69,6 +83,8 @@ interface Props {
   // real folder (e.g. "openclaw"). Shown as the breadcrumb root instead of
   // the generic "project" label. Undefined for default-storage projects.
   rootDirName?: string;
+  /** Project display name used by the service card's initial-only fallback. */
+  projectName?: string;
   // True while the host is reindexing a freshly replaced working dir. Drives
   // a loading overlay so the panel doesn't sit silently on the stale tree.
   reloading?: boolean;
@@ -462,6 +478,9 @@ function RotatingTip({ auxiliary = false }: { auxiliary?: boolean }) {
 export function DesignFilesPanel({
   projectId,
   filesRefreshKey = 0,
+  previewServiceUrl,
+  onOpenPreviewService,
+  onCapturePreviewCover,
   viewerOnly = false,
   mutationBlocked = viewerOnly,
   downloadPending = false,
@@ -469,6 +488,7 @@ export function DesignFilesPanel({
   reloading,
   running = false,
   files,
+  projectName,
   folders,
   liveArtifacts,
   onOpenFile,
@@ -497,6 +517,7 @@ export function DesignFilesPanel({
   const { workspaceContext } = useProjectCollabContext();
   const libraryCapture = useWorkspaceLibraryCapture(workspaceContext);
   const t = useT();
+  useProjectCoverRefresh();
   const analytics = useAnalytics();
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [dropReadError, setDropReadError] = useState<string | null>(null);
@@ -623,6 +644,13 @@ export function DesignFilesPanel({
   // simply has no tab.
   const availableTabs = useMemo(() => {
     const tabs: Array<{ id: string; label: string; count: number }> = [];
+    if (previewServiceUrl) {
+      tabs.push({
+        id: 'preview-service',
+        label: t('designFiles.previewServiceTab'),
+        count: 1,
+      });
+    }
     if (liveArtifacts.length > 0) {
       tabs.push({
         id: 'live-artifacts',
@@ -648,12 +676,13 @@ export function DesignFilesPanel({
       });
     }
     return tabs;
-  }, [liveArtifacts, pluginFolders, dirsAtCurrentDir, sections, t]);
-  // Pages are the primary artifact — land on them by default. Derived (not
+  }, [previewServiceUrl, liveArtifacts, pluginFolders, dirsAtCurrentDir, sections, t]);
+  // The running preview service is the freshest artifact. Derived (not
   // synced through an effect) so a picked tab that empties out (last file
   // deleted, directory change) falls back instantly without a stale frame.
   const resolvedTab = useMemo(() => {
     if (activeTab && availableTabs.some((tab) => tab.id === activeTab)) return activeTab;
+    if (availableTabs.some((tab) => tab.id === 'preview-service')) return 'preview-service';
     const pages = availableTabs.find((tab) => tab.id === 'cat:html');
     return (pages ?? availableTabs[0])?.id ?? null;
   }, [activeTab, availableTabs]);
@@ -1116,6 +1145,45 @@ export function DesignFilesPanel({
     );
   }
 
+  function renderPreviewServiceCard(url: string) {
+    const openLabel = `${t('designFiles.previewOpen')} ${url}`;
+    const coverUrl = localProjectCoverUrl(projectId);
+    const fallback = projectFallbackVisual(
+      projectId,
+      projectName || t('designFiles.previewServiceTitle'),
+    );
+    return (
+      <div className="df-card df-card--preview-service" data-testid="design-files-preview-service-card">
+        <button
+          type="button"
+          className="df-card-thumb"
+          onClick={() => {
+            onOpenPreviewService?.(url);
+            onCapturePreviewCover?.();
+          }}
+          title={openLabel}
+          aria-label={openLabel}
+        >
+          <ImageProjectCover
+            key={coverUrl}
+            src={coverUrl}
+            imgClassName="df-preview-service-cover"
+            glyphClassName="df-preview-service-fallback"
+            glyphStyle={fallback.style}
+            initial={fallback.initial}
+            diagnostic={t('designFiles.previewServiceTitle')}
+          />
+        </button>
+        <div className="df-page-card-meta">
+          <div className="df-card-title-row">
+            <span className="df-card-name">{t('designFiles.previewServiceTitle')}</span>
+          </div>
+          <span className="df-card-sub" title={url}>{url}</span>
+        </div>
+      </div>
+    );
+  }
+
   // Images in the masonry waterfall: bare image cards — no name/meta strip,
   // the picture IS the card. Check chip floats top-left and the row menu
   // (rename/delete live there) floats top-right, both hover-revealed. A single
@@ -1485,7 +1553,7 @@ export function DesignFilesPanel({
               </div>
             </div>
           ) : null}
-          {files.length === 0 && liveArtifacts.length === 0 && (folders?.length ?? 0) === 0 ? (
+          {files.length === 0 && liveArtifacts.length === 0 && (folders?.length ?? 0) === 0 && !previewServiceUrl ? (
             downloadPending ? (
               // A shared project whose local mirror has not caught up yet
               // reads as EXACTLY the same zero-files result as a genuinely
@@ -1621,6 +1689,13 @@ export function DesignFilesPanel({
                       </span>
                     </button>
                   ))}
+                </div>
+              ) : null}
+              {resolvedTab === 'preview-service' && previewServiceUrl ? (
+                <div className="df-section">
+                  <div className="df-card-grid">
+                    {renderPreviewServiceCard(previewServiceUrl)}
+                  </div>
                 </div>
               ) : null}
               {resolvedTab === 'plugin-folders' ? (

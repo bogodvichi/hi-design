@@ -1,4 +1,4 @@
-import { parseConversationExecutionSelection } from '@open-design/contracts';
+import { isChatActionCard, parseConversationExecutionSelection } from '@open-design/contracts';
 import { ModelConnectionStore } from '../storage/model-connections.js';
 import { LanzAccountService } from '../integrations/lanz-account.js';
 import { activeClaudeCompactions } from '../runtimes/claude-compact.js';
@@ -13,6 +13,7 @@ import {
   type AppliedPluginSnapshot,
   type ArtifactManifest,
   type ByokChatProviderConfig,
+  type ChatActionCard,
   type ChatRunStatus,
   type ChatRunStatusResponse,
   type StrategyTaskProjectionV2,
@@ -311,6 +312,7 @@ function seededUserMessageTurnMetadataFields(
   runContext?: Record<string, unknown>;
   appliedPluginSnapshot?: AppliedPluginSnapshot;
   developmentAction?: 'preview' | 'build';
+  actionCard?: ChatActionCard;
 } {
   const runContext =
     meta.context && typeof meta.context === 'object' && !Array.isArray(meta.context)
@@ -318,6 +320,7 @@ function seededUserMessageTurnMetadataFields(
       : undefined;
   return {
     ...(meta.developmentAction === 'preview' || meta.developmentAction === 'build' ? { developmentAction: meta.developmentAction } : {}),
+    ...(isChatActionCard(meta.actionCard) ? { actionCard: meta.actionCard } : {}),
     ...(typeof meta.sessionMode === 'string' && meta.sessionMode
       ? { sessionMode: meta.sessionMode }
       : {}),

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { DeveloperToolsStatus } from '@open-design/contracts';
+import { RUN_STOPPED_BUILD_ERROR, type DeveloperToolsStatus } from '@open-design/contracts';
 import { DeveloperToolsMenu } from '../../src/components/DeveloperToolsMenu';
 import { requestDeveloperTools } from '../../src/providers/developer-tools';
 
@@ -17,6 +17,9 @@ beforeEach(() => {
   vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => {
     if (action?.action === 'prompt-build') state.build = { id: 'build', status: 'building', sourceFile: 'index.html',
       outputFile: 'preview-dist/index.html', sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
+    if (action?.action === 'stop-build') state.build = { id: 'build', status: 'failed', sourceFile: 'index.html',
+      outputFile: 'preview-dist/index.html', sourceDigest: null, outputDigest: null, startedAt: Date.now(),
+      completedAt: Date.now(), error: RUN_STOPPED_BUILD_ERROR };
     return { status: structuredClone(state), ...(action?.action.startsWith('prompt-') ? { prompt: `AI:${action.action}` } : {}) };
   });
 });
@@ -97,6 +100,40 @@ it('disables repeat compilation while a registered build is in progress', async 
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
   expect((screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('opens an existing compiled artifact even when the last build failed', async () => {
+  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.build = { id: 'build', status: 'failed', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
+    sourceDigest: null, outputDigest: null, startedAt: 1, completedAt: 2, error: 'exit code 1' };
+  state.artifactPresent = true;
+  view(); await settle(); menu();
+  const open = screen.getByRole('menuitem', { name: 'Open compiled artifact' }) as HTMLButtonElement;
+  expect(open.disabled).toBe(false);
+  fireEvent.click(open);
+  expect(onOpenBuild).toHaveBeenCalledWith('preview-dist/index.html');
+});
+
+it('disables opening a compiled artifact when no output exists', async () => {
+  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.build = { id: 'build', status: 'failed', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
+    sourceDigest: null, outputDigest: null, startedAt: 1, completedAt: 2, error: 'exit code 1' };
+  state.artifactPresent = false;
+  view(); await settle(); menu();
+  const open = screen.getByRole('menuitem', { name: 'Open compiled artifact' }) as HTMLButtonElement;
+  expect(open.disabled).toBe(true);
+});
+
+it('stops an active build directly without sending an AI message', async () => {
+  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.build = { id: 'build', status: 'building', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
+    sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
+  view(); await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Stop build operation' })); await settle();
+  expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined, { action: 'stop-build' }, expect.any(AbortSignal));
+  expect(onPrompt).not.toHaveBeenCalled();
+  menu();
+  expect(screen.getByTestId('compiled-artifact-record').textContent).toContain('Build stopped');
 });
 
 it.each([
@@ -186,4 +223,17 @@ it('cancels pending polling on unmount so another conversation cannot receive th
   expect(signal.aborted).toBe(true);
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
   expect(onOpenPreview).not.toHaveBeenCalled();
+});
+
+it('shows the output location declared by an in-progress build after polling', async () => {
+  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.build = { id: 'build', status: 'building', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
+    sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
+  view(); await settle(); menu();
+  expect(screen.getByTestId('compiled-artifact-record')).toHaveTextContent('preview-dist/index.html');
+  state.build = { ...state.build!, outputFile: 'apps/web/dist/index.html' };
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  const record = screen.getByTestId('compiled-artifact-record');
+  expect(record).toHaveTextContent('apps/web/dist/index.html');
+  expect(record).not.toHaveTextContent('preview-dist/index.html');
 });

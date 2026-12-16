@@ -209,8 +209,8 @@ describe('project design-system copy route', () => {
     const copiedTabs = await fetchJson<{ tabs: string[]; active: string | null }>(
       `${started.url}/api/projects/${copied.project.id}/tabs`,
     );
-   expect(copiedTabs.tabs).toEqual(['index.html']);
-   expect(copiedTabs.active).toBe('index.html');
+    expect(copiedTabs.tabs).toEqual(['index.html']);
+    expect(copiedTabs.active).toBe('index.html');
  }, 60_000);
 
   it('does not carry over plugin-source staging directory during duplication', async () => {

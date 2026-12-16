@@ -25,9 +25,33 @@ export function previewHtmlKeepsLegacyTransport(source: string): boolean {
   return /<script\b[^>]*\btype\s*=\s*["']?text\/babel\b/i.test(source);
 }
 
-export function previewHtmlNeedsDocumentUrl(source: string): boolean {
+export function isLocalVue2Script(src: string): boolean {
+  return !/^(?:[a-z][\w+.-]*:|\/\/)/i.test(src)
+    && /(?:^|\/)vue(?:\.esm(?:\.browser)?)?(?:\.min)?\.js(?:[?#].*)?$/i.test(src);
+}
+
+export function localVue2Module(importMap: string): string | null {
+  try {
+    const vue = (JSON.parse(importMap) as { imports?: { vue?: unknown } } | null)?.imports?.vue;
+    return typeof vue === 'string' && /(?:^|\/)vue\.esm(?:\.browser)?(?:\.min)?\.js(?:[?#].*)?$/i.test(vue)
+      && isLocalVue2Script(vue) ? vue : null;
+  } catch {
+    return null;
+  }
+}
+
+export function previewHtmlHasVueCommentBindings(source: string): boolean {
+  return /\bdata-comment-(?:project-anchor|row-key|col-key)\b/.test(source);
+}
+
+export function previewHtmlNeedsDocumentUrl(source: string, options?: { vueCommentSrcdoc?: boolean }): boolean {
   if (previewHtmlKeepsLegacyTransport(source)) return false;
   if (/\bhistory\s*\.\s*(?:pushState|replaceState)\s*\(|\b(?:BrowserRouter|createBrowserRouter|createWebHistory)\b/.test(source)) return true;
+  // A standalone Vue 2 template must receive its directive before the root
+  // compiles. Keep its isolated origin and use the application's srcDoc shell.
+  if (options?.vueCommentSrcdoc && previewHtmlHasVueCommentBindings(source)
+    && [...source.matchAll(/<script\b[^>]*\btype\s*=\s*(?:"importmap"|'importmap'|importmap(?=\s|>))[^>]*>([\s\S]*?)<\/script\s*>/gi)]
+      .some(([, map]) => localVue2Module(map!))) return false;
   return (source.match(/<script\b[^>]*>/gi) ?? []).some((tag) => {
     if (!/(?:^|\s)type\s*=\s*(?:"module"|'module'|module(?=\s|>))/i.test(tag)) return false;
     const match = tag.match(/(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);

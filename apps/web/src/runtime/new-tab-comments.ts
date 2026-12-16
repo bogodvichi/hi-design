@@ -6,7 +6,7 @@ import type {
   PreviewCommentStatus,
   PreviewCommentTarget,
 } from '@open-design/contracts';
-import { mergeSavedCommentRecovery, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentPageAnchor, normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint } from '@open-design/contracts';
+import { normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentContentPoint } from '@open-design/contracts';
 import { taskCommentPinNumbers } from '../comments';
 import { loadCommentPinAvatarThumbnail } from './comment-pin-avatar';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
@@ -195,7 +195,7 @@ function cleanPosition(value: unknown): PreviewCommentTarget['position'] | null 
   const width = cleanFiniteNumber(value.width, { min: 0, max: MAX_POSITION_EXTENT });
   const height = cleanFiniteNumber(value.height, { min: 0, max: MAX_POSITION_EXTENT });
   if (x === null || y === null || width === null || height === null) return null;
-  const position: PreviewCommentTarget['position'] = { x, y, width, height, ...normalizePreviewCommentPageAnchor(value) };
+  const position: PreviewCommentTarget['position'] = { x, y, width, height, ...normalizePreviewCommentPageAnchor(value), ...normalizePreviewCommentMarker(value) };
   if (value.mx !== undefined || value.my !== undefined) {
     const mx = cleanFiniteNumber(value.mx, { min: -MAX_POSITION_ABS, max: MAX_POSITION_ABS });
     const my = cleanFiniteNumber(value.my, { min: -MAX_POSITION_ABS, max: MAX_POSITION_ABS });
@@ -203,10 +203,6 @@ function cleanPosition(value: unknown): PreviewCommentTarget['position'] | null 
     position.mx = mx;
     position.my = my;
   }
-  const interactionSteps = normalizePreviewCommentInteractionSteps(value.interactionSteps);
-  if (interactionSteps) position.interactionSteps = interactionSteps;
-  const collectionAnchor = normalizePreviewCommentCollectionAnchor(value.collectionAnchor);
-  if (collectionAnchor) position.collectionAnchor = collectionAnchor;
   const noticePresentation = normalizePreviewCommentNoticePresentation(value.noticePresentation);
   if (noticePresentation) position.noticePresentation = noticePresentation;
   const contentPoint = normalizePreviewCommentContentPoint(value.contentPoint);
@@ -302,7 +298,7 @@ function snapshotComment(
     selector: comment.selector,
     label: comment.label,
     text: comment.text,
-    position: { ...mergeSavedCommentRecovery(comment.position, comment.lastGoodPosition) },
+    position: { ...comment.position },
     htmlHint: comment.htmlHint,
     note: comment.note,
     status: comment.status,

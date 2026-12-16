@@ -137,7 +137,7 @@ describe('mcp-config storage', () => {
     const parsed = JSON.parse(raw);
     expect(parsed).toEqual({
       servers: [
-        { id: 'a', transport: 'stdio', enabled: true, command: 'echo' },
+        { id: 'a', label: 'a', templateId: 'a', transport: 'stdio', enabled: true, command: 'echo' },
       ],
     });
   });
@@ -408,17 +408,13 @@ describe('buildOpenCodeMcpConfigContent', () => {
   });
 
   it('emits an external_directory allowlist when the daemon grants OpenCode absolute project dirs', () => {
+    const projectDir = path.resolve(tmpdir(), 'od-project');
+    const skillsDir = path.resolve(tmpdir(), 'od-skills');
     const raw = buildOpenCodeMcpConfigContent(
       [],
       {},
       {
-        allowedDirectories: [
-          '/tmp/od-project',
-          '',
-          'relative/path',
-          '/tmp/od-skills',
-          '/tmp/od-project',
-        ],
+        allowedDirectories: [projectDir, '', 'relative/path', skillsDir, projectDir],
       },
     );
 
@@ -432,12 +428,12 @@ describe('buildOpenCodeMcpConfigContent', () => {
 
     expect(parsed.mcp).toBeUndefined();
     expect(parsed.permission?.external_directory).toEqual({
-      '/tmp/od-project': 'allow',
-      '/tmp/od-project/*': 'allow',
-      '/tmp/od-project/**': 'allow',
-      '/tmp/od-skills': 'allow',
-      '/tmp/od-skills/*': 'allow',
-      '/tmp/od-skills/**': 'allow',
+      [projectDir]: 'allow',
+      [`${projectDir}${path.sep}*`]: 'allow',
+      [`${projectDir}${path.sep}**`]: 'allow',
+      [skillsDir]: 'allow',
+      [`${skillsDir}${path.sep}*`]: 'allow',
+      [`${skillsDir}${path.sep}**`]: 'allow',
     });
   });
 
@@ -462,6 +458,7 @@ describe('buildOpenCodeMcpConfigContent', () => {
   });
 
   it('merges MCP servers and granted external_directory rules into one payload', () => {
+    const projectDir = path.resolve(tmpdir(), 'od-project');
     const raw = buildOpenCodeMcpConfigContent(
       [
         {
@@ -473,7 +470,7 @@ describe('buildOpenCodeMcpConfigContent', () => {
         },
       ],
       {},
-      { allowedDirectories: ['/tmp/od-project'] },
+      { allowedDirectories: [projectDir] },
     );
 
     expect(raw).not.toBeNull();
@@ -490,13 +487,14 @@ describe('buildOpenCodeMcpConfigContent', () => {
       enabled: true,
     });
     expect(parsed.permission?.external_directory).toMatchObject({
-      '/tmp/od-project': 'allow',
-      '/tmp/od-project/*': 'allow',
-      '/tmp/od-project/**': 'allow',
+      [projectDir]: 'allow',
+      [`${projectDir}${path.sep}*`]: 'allow',
+      [`${projectDir}${path.sep}**`]: 'allow',
     });
   });
 
   it('merges run-scoped OpenCode provider config with MCP and permissions', () => {
+    const projectDir = path.resolve(tmpdir(), 'od-project');
     const raw = buildOpenCodeMcpConfigContent(
       [
         {
@@ -509,7 +507,7 @@ describe('buildOpenCodeMcpConfigContent', () => {
       ],
       {},
       {
-        allowedDirectories: ['/tmp/od-project'],
+        allowedDirectories: [projectDir],
         extraConfig: {
           provider: {
             'open-design-byok': {
@@ -535,7 +533,44 @@ describe('buildOpenCodeMcpConfigContent', () => {
       npm: '@ai-sdk/openai-compatible',
     });
     expect(parsed.mcp?.['basic-memory']).toBeTruthy();
-    expect(parsed.permission?.external_directory?.['/tmp/od-project']).toBe('allow');
+    expect(parsed.permission?.external_directory?.[projectDir]).toBe('allow');
+  });
+
+  it('emits read-only permission rules without granting a writable external directory', () => {
+    const projectDir = path.resolve(tmpdir(), 'od-project');
+    const daemonDir = path.resolve(tmpdir(), 'od-platform-daemon');
+    const raw = buildOpenCodeMcpConfigContent(
+      [],
+      {},
+      {
+        allowedDirectories: [projectDir],
+        readOnlyExternalDirectories: [daemonDir],
+      },
+    );
+
+    expect(raw).not.toBeNull();
+    const parsed = JSON.parse(raw as string) as {
+      permission?: { external_directory?: Record<string, string> };
+      permissions?: Array<{ action: string; resource: string; effect: string }>;
+    };
+
+    expect(parsed.permission?.external_directory).toEqual({
+      [projectDir]: 'allow',
+      [`${projectDir}${path.sep}*`]: 'allow',
+      [`${projectDir}${path.sep}**`]: 'allow',
+    });
+    expect(parsed.permissions).toEqual([
+      { action: 'external_directory', resource: daemonDir, effect: 'allow' },
+      { action: 'external_directory', resource: `${daemonDir}${path.sep}*`, effect: 'allow' },
+      { action: 'external_directory', resource: `${daemonDir}${path.sep}**`, effect: 'allow' },
+      { action: 'read', resource: daemonDir, effect: 'allow' },
+      { action: 'read', resource: `${daemonDir}${path.sep}*`, effect: 'allow' },
+      { action: 'read', resource: `${daemonDir}${path.sep}**`, effect: 'allow' },
+      { action: 'edit', resource: daemonDir, effect: 'deny' },
+      { action: 'edit', resource: `${daemonDir}${path.sep}*`, effect: 'deny' },
+      { action: 'edit', resource: `${daemonDir}${path.sep}**`, effect: 'deny' },
+    ]);
+    expect(parsed.permissions?.every(({ resource }) => resource.startsWith(daemonDir))).toBe(true);
   });
 
   it('serialises a stdio server to OpenCode local schema (type=local, command=[cmd,...args])', () => {
@@ -717,12 +752,13 @@ describe('buildOpenCodeMcpConfigContent', () => {
 });
 
 describe('isManagedProjectCwd', () => {
-  const projectsDir = '/abs/.od/projects';
+  const projectsDir = path.resolve('/abs/.od/projects');
+  const projectDir = path.resolve('/abs/.od/projects/abc');
 
   it('accepts a real per-project subdir', () => {
-    expect(isManagedProjectCwd('/abs/.od/projects/abc', projectsDir)).toBe(true);
+    expect(isManagedProjectCwd(projectDir, projectsDir)).toBe(true);
     expect(
-      isManagedProjectCwd('/abs/.od/projects/abc/sub', projectsDir),
+      isManagedProjectCwd(path.resolve('/abs/.od/projects/abc/sub'), projectsDir),
     ).toBe(true);
   });
 
@@ -731,7 +767,7 @@ describe('isManagedProjectCwd', () => {
   });
 
   it('rejects a git-linked baseDir outside of projects-dir', () => {
-    expect(isManagedProjectCwd('/home/me/code/repo', projectsDir)).toBe(false);
+    expect(isManagedProjectCwd(path.resolve('/home/me/code/repo'), projectsDir)).toBe(false);
   });
 
   it('rejects PROJECT_ROOT-shaped fallback', () => {
@@ -749,7 +785,7 @@ describe('isManagedProjectCwd', () => {
     // but is NOT a child of `/abs/.od/projects/`. Strict-separator check
     // makes sure we don't accidentally write to an unrelated tree.
     expect(
-      isManagedProjectCwd('/abs/.od/projects-other/x', projectsDir),
+      isManagedProjectCwd(path.resolve('/abs/.od/projects-other/x'), projectsDir),
     ).toBe(false);
   });
 });

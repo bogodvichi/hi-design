@@ -1,3 +1,6 @@
+import path from 'node:path';
+
+import { pathContains } from '@open-design/platform';
 import { agentCapabilities } from './capabilities.js';
 import type { RuntimeAgentDef, RuntimeCapabilityMap } from './types.js';
 
@@ -53,4 +56,29 @@ export function appendOpenCodeWorkspaceDir(
 /** OpenCode assigns the handle on creation. Only a validated, captured handle can be continued. */
 export function appendOpenCodeResumeSession(args: string[], sessionId?: string | null): void {
   if (typeof sessionId === 'string' && sessionId.length > 0) args.push('-s', sessionId);
+}
+
+export type OpenCodeExternalDirectoryDenial =
+  | 'platform-managed'
+  | 'platform-runtime'
+  | 'external';
+
+/**
+ * Runtime data may be linked during worktree activation, while the packaged
+ * daemon source next to OD_BIN never belongs in the task workspace. Separate
+ * the two so a model can be told not to search platform source code.
+ */
+export function classifyOpenCodeExternalDirectoryDenial({
+  deniedDirectory,
+  runtimeDataDir,
+  daemonRuntimeRoot,
+}: {
+  deniedDirectory: string | undefined;
+  runtimeDataDir: string;
+  daemonRuntimeRoot: string;
+}): OpenCodeExternalDirectoryDenial {
+  if (!deniedDirectory) return 'external';
+  if (pathContains(daemonRuntimeRoot, deniedDirectory)) return 'platform-runtime';
+  if (pathContains(runtimeDataDir, deniedDirectory)) return 'platform-managed';
+  return 'external';
 }

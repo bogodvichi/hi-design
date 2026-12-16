@@ -448,8 +448,8 @@ describe('project routes materialize selected git branches', () => {
       'preview-dist/index.html',
     ]);
 
-    expect(existsSync(resolve(projectsRoot, id, '.git'))).toBe(true);
-    expect(existsSync(resolve(projectsRoot, id, 'preview-dist', 'index.html'))).toBe(true);
+    expect(existsSync(resolve(prepared.worktreeRoot, '.git'))).toBe(true);
+    expect(existsSync(resolve(prepared.worktreeRoot, 'preview-dist', 'index.html'))).toBe(true);
     expect(existsSync(resolve(projectsRoot, targetId, '.git'))).toBe(false);
     expect(existsSync(resolve(projectsRoot, targetId, 'preview-dist', 'index.html'))).toBe(true);
     expect(existsSync(resolve(projectsRoot, targetId, 'dist', 'index.js'))).toBe(false);

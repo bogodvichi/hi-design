@@ -7,6 +7,11 @@ import { createCommandInvocation, pathContains } from '@open-design/platform';
 
 const TAIL_BYTES = 4096;
 
+export interface LoggedCommandProcess {
+  pid: number | null;
+  closed: Promise<void>;
+}
+
 async function readTail(file: FileHandle): Promise<{ tail: string; bytes: number }> {
   const { size } = await file.stat();
   const offset = Math.max(0, size - TAIL_BYTES);
@@ -25,6 +30,7 @@ export async function runTaskCommandWithLogs(input: {
   args: string[];
   cwd: string;
   scope: TaskCommandLogScope;
+  onSpawn?: (child: LoggedCommandProcess) => void;
 }) {
   const { command, args, scope } = input;
   const cwd = await realpath(input.cwd);
@@ -54,6 +60,10 @@ export async function runTaskCommandWithLogs(input: {
         const child = spawn(invocation.command, invocation.args, {
           cwd, env, windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments,
           stdio: ['inherit', stdout.fd, stderr.fd],
+        });
+        input.onSpawn?.({
+          pid: child.pid ?? null,
+          closed: new Promise<void>(resolve => child.once('close', () => resolve())),
         });
         let launchError: string | undefined;
         child.once('error', (error) => { launchError = error.message; });

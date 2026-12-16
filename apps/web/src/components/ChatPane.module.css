@@ -57,7 +57,7 @@
 .centered :global(.chat-pinned-todo) {
   padding-inline: calc(var(--project-composer-inset) + var(--project-composer-shell-inset));
 }
-.developmentRequest {
+.actionRequest {
   width: 100%;
   min-width: 0;
 }
@@ -90,7 +90,7 @@ button.revisionAction {
   width: 10px;
   height: 10px;
 }
-:global(.app) .developmentMessage:global(.msg.user) {
+:global(.app) .actionMessage:global(.msg.user) {
   width: min(88%, 280px);
 }
 .conversationRow {

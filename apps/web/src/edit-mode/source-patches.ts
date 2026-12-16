@@ -3,7 +3,7 @@ import { emptyManualEditStyles, MANUAL_EDIT_STYLE_PROPS, type ManualEditFields, 
 import { manualEditRuntimeSelector } from './runtime-target';
 import type { SourceChange, SourceEdit, SourceNode } from './source-edit-plan';
 import { requestSourceEdits, type SourceEditRequest } from './source-edit-worker-client';
-import { installNestedSrcdocTransform, nestedScriptArgument } from '../runtime/nested-srcdoc';
+import { nestedScriptArgument, nestedSrcdocInstallerSource } from '../runtime/nested-srcdoc';
 
 const MANUAL_EDIT_RUNTIME_OVERRIDES_ID = 'od-manual-edit-runtime-overrides';
 const MANUAL_EDIT_RUNTIME_APPLY_ID = 'od-manual-edit-runtime-apply';
@@ -690,11 +690,12 @@ function ensureNestedRuntimeOverrideApplier(doc: Document): void {
   if (doc.getElementById(NESTED_MANUAL_EDIT_APPLY_ID)) return;
   const script = doc.createElement('script');
   script.id = NESTED_MANUAL_EDIT_APPLY_ID;
+  script.style.display = 'none';
   script.textContent = `(function(){
     const __name = fn => fn;
-    const install = (${installNestedSrcdocTransform.toString()});
+    ${nestedSrcdocInstallerSource()}
     const childApplier = ${nestedScriptArgument(RUNTIME_OVERRIDE_APPLIER_SOURCE)};
-    install(function(frame, html) {
+    install(function(frame, html, points) {
       if (!/^[a-zA-Z_][a-zA-Z0-9_-]{0,100}$/.test(frame.id)) return html;
       const prefix = 'iframe#' + frame.id + ' > ';
       const idPrefix = 'runtime:' + prefix;
@@ -715,11 +716,15 @@ function ensureNestedRuntimeOverrideApplier(doc: Document): void {
       const style = '<scr' + 'ipt>(()=>{const s=document.createElement("style");s.textContent=' + encode(css)
         + ';document.head.append(s)})()</scr' + 'ipt>';
       const apply = '<scr' + 'ipt>' + childApplier + '</scr' + 'ipt>';
-      const bodyEnd = html.toLowerCase().lastIndexOf('</body>');
-      html = bodyEnd < 0 ? html + apply : html.slice(0, bodyEnd) + apply + html.slice(bodyEnd);
-      const head = /<head\\b[^>]*>/i;
-      return head.test(html) ? html.replace(head, opening => opening + content + style)
-        : html.replace(/^(\\s*<!doctype[^>]*>)?/i, opening => opening + content + style);
+      html = points.bodyEnd < 0
+        ? html + apply
+        : html.slice(0, points.bodyEnd) + apply + html.slice(points.bodyEnd);
+      if (points.headOpen >= 0) {
+        return html.slice(0, points.headOpen) + content + style + html.slice(points.headOpen);
+      }
+      return points.doctypeEnd >= 0
+        ? html.slice(0, points.doctypeEnd) + content + style + html.slice(points.doctypeEnd)
+        : content + style + html;
     });
   })();`;
   doc.head.prepend(script);

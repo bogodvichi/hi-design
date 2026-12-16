@@ -9,13 +9,15 @@ import { collectProcessTreePids, createCommandInvocation, listProcessSnapshots, 
 import type {
   BuildRecipe, DevelopmentResult, DeveloperToolsStatus, PreviewLaunchConfig,
   ProcessPreviewLaunchConfig, RepresentativePageObservation, StaticPreviewLaunchConfig,
+  TaskCommandLogScope, TaskCommandRunResult,
 } from '@open-design/contracts';
 import type { SqliteDb } from '../db.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
 import { closeStaticPreviewServer, startStaticPreviewServer } from './static-preview-server.js';
+import { runTaskCommandWithLogs, type LoggedCommandProcess } from './task-command-logs.js';
 import {
-  abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, readCompiledArtifactStatus,
-  failCompiledArtifact, syncCompiledArtifactOutputs
+  abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, declareCompiledArtifactOutput, readCompiledArtifactStatus,
+  failCompiledArtifact, resolveCompiledArtifactStatus, syncCompiledArtifactOutputs
 } from '../artifacts/compiled-artifact.js';
 
 type Entry = {
@@ -33,6 +35,11 @@ const emptyStatus = (): DeveloperToolsStatus => ({
 // pre-bundling dependencies on Windows. Keep the wait bounded but generous.
 const PREVIEW_START_TIMEOUT_MS = 5 * 60_000;
 const MAX_STATIC_PREVIEWS = 64;
+
+type TrackedBuildProcess = LoggedCommandProcess & {
+  buildId: string;
+  stopRequested: boolean;
+};
 
 /** Realpath containment also rejects task-relative symlinks escaping an imported workspace. */
 export const developerToolsFile = compiledArtifactPath;
@@ -149,6 +156,8 @@ export function createDeveloperToolsService(
   releaseRuntimeSync?: (runtimeRoot: string) => Promise<void>,
 ) {
   const entries = new Map<string, Entry>();
+  const buildProcesses = new Map<string, TrackedBuildProcess>();
+  const startedBuilds = new Map<string, string>();
   let closed = false;
   const entryFor = (key: string, root: string, runtimeRoot?: string) => {
     let entry = entries.get(key);
@@ -176,6 +185,23 @@ export function createDeveloperToolsService(
     entry.queue = next;
     return next;
   };
+
+  async function stopBuildProcess(key: string): Promise<boolean> {
+    const tracked = buildProcesses.get(key);
+    if (!tracked) return startedBuilds.delete(key);
+    tracked.stopRequested = true;
+    if (tracked.pid) {
+      const pids = collectProcessTreePids(await listProcessSnapshots(), [tracked.pid]);
+      if (process.platform !== 'win32') { try { process.kill(-tracked.pid, 'SIGTERM'); } catch { /* already exited */ } }
+      const result = await stopProcesses(pids, { termGraceMs: 1500, killGraceMs: 1500 });
+      if (result.remainingPids.length) throw new Error('Build processes did not stop');
+      if (process.platform !== 'win32') { try { process.kill(-tracked.pid, 'SIGKILL'); } catch { /* already exited */ } }
+    }
+    await tracked.closed;
+    if (buildProcesses.get(key) === tracked) buildProcesses.delete(key);
+    startedBuilds.delete(key);
+    return true;
+  }
   async function stopOwned(entry: Entry) {
     entry.status.preview.state = 'stopping';
     delete entry.status.preview.representativePage;
@@ -387,9 +413,10 @@ export function createDeveloperToolsService(
     },
     async status(key: string, root: string, runtimeRoot?: string) {
       const entry = entryFor(key, root, runtimeRoot);
-      const artifact = await readCompiledArtifactStatus(root, key);
+      const artifact = await readCompiledArtifactStatus(root, key, runtimeRoot);
       entry.status.build = artifact.build;
       entry.status.artifactPresent = artifact.artifactPresent;
+      entry.status.artifactFile = artifact.artifactFile;
       if (entry.status.preview.ownership === 'external' && entry.status.preview.url) {
         try {
           const response = await fetch(entry.status.preview.url, { redirect: 'manual', signal: AbortSignal.timeout(1500) });
@@ -407,8 +434,53 @@ export function createDeveloperToolsService(
       sourceRoot?: string,
     ) {
       const entry = entryFor(key, root, sourceRoot);
+      startedBuilds.delete(key);
       entry.status.build = await beginCompiledArtifact(root, key, input, sourceRoot);
       return snapshot(entry);
+    },
+    async setBuildOutput(key: string, root: string, buildId: string, file: string, sourceRoot?: string) {
+      const entry = entryFor(key, root, sourceRoot);
+      entry.status.build = await declareCompiledArtifactOutput(root, key, buildId, file, sourceRoot);
+      return snapshot(entry);
+    },
+    async runLogged(
+      key: string,
+      root: string,
+      input: { command: string; args: string[]; cwd: string; scope: TaskCommandLogScope; buildId?: string },
+      runtimeRoot?: string,
+    ): Promise<{ status: DeveloperToolsStatus; run: TaskCommandRunResult }> {
+      if (closed) throw new Error('Daemon is shutting down');
+      const command = input.command;
+      const args = input.args;
+      if (!command || command.includes('\0') || command.length > 32_768
+        || !Array.isArray(args) || args.length > 128
+        || args.some(arg => typeof arg !== 'string' || arg.includes('\0') || arg.length > 32_768)) {
+        throw new Error('Expected a command and separate arguments');
+      }
+      if (buildProcesses.has(key)) throw new Error('Only one daemon-owned build command can run for this conversation');
+      const buildId = input.buildId?.trim();
+      if (buildId) {
+        const currentBuild = await resolveCompiledArtifactStatus(root, key, runtimeRoot);
+        if (currentBuild?.id !== buildId || currentBuild.status !== 'building') {
+          throw new Error('No matching pending build; run prompt-build before compiling');
+        }
+      }
+      let tracked: TrackedBuildProcess | undefined;
+      let result: TaskCommandRunResult;
+      try {
+        result = await runTaskCommandWithLogs({
+          command, args, cwd: input.cwd, scope: input.scope,
+          onSpawn: process => {
+            if (!buildId) return;
+            tracked = { ...process, buildId, stopRequested: false };
+            buildProcesses.set(key, tracked);
+            startedBuilds.set(key, buildId);
+          },
+        });
+      } finally {
+        if (tracked && buildProcesses.get(key) === tracked) buildProcesses.delete(key);
+      }
+      return { status: snapshot(entryFor(key, root, runtimeRoot)), run: result };
     },
     attach(key: string, root: string, rawUrl: string) {
       const entry = entryFor(key, root);
@@ -446,8 +518,8 @@ export function createDeveloperToolsService(
         await stopOwned(entry); return snapshot(entry);
       });
     },
-    restart(key: string, root: string, instanceId?: string) {
-      const entry = entryFor(key, root);
+    restart(key: string, root: string, instanceId?: string, runtimeRoot?: string) {
+      const entry = entryFor(key, root, runtimeRoot);
       if (instanceId && instanceId !== entry.status.preview.instanceId) return Promise.reject(new Error('Preview instance changed; refresh before controlling it'));
       entry.controller?.abort(new Error('Preview restarted'));
       return serial(entry, async () => {
@@ -466,18 +538,20 @@ export function createDeveloperToolsService(
       sourceRoot?: string,
     ) {
       const entry = entryFor(key, root, sourceRoot);
+      if (startedBuilds.get(key) === buildId) startedBuilds.delete(key);
       if (sourceRoot) await syncCompiledArtifactOutputs(sourceRoot, root);
       entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile, recipe, sourceRoot);
       return snapshot(entry);
     },
     async failBuild(key: string, root: string, buildId: string, error: string) {
       const entry = entryFor(key, root);
+      if (startedBuilds.get(key) === buildId) startedBuilds.delete(key);
       entry.status.build = await failCompiledArtifact(root, key, buildId, error);
       return snapshot(entry);
     },
     /**
       * Release a Git runtime runner before the daemon recreates it. Managed
-      * previews are stopped; an agent-owned build cannot be stopped, so a
+      * previews are stopped; a daemon-owned build cannot be stopped, so a
       * running build blocks recreation until its result is reported.
       */
     async releaseRuntimeRoot(runtimeRoot: string) {
@@ -496,14 +570,22 @@ export function createDeveloperToolsService(
         });
       }
     },
-    /** A stopped conversation run must not leave a build pending forever. */
+    /** A stopped conversation run may retire only a build whose command has not started. */
     async abandonBuild(key: string, root: string, reason: string) {
       const entry = entryFor(key, root);
       entry.status.build = await abandonCompiledArtifact(root, key, reason);
       return snapshot(entry);
     },
+    async abandonBuildIfNotStarted(key: string, root: string, reason: string) {
+      if (buildProcesses.has(key) || startedBuilds.has(key)) return snapshot(entryFor(key, root));
+      return this.abandonBuild(key, root, reason);
+    },
+    stopBuildProcess(key: string) {
+      return stopBuildProcess(key);
+    },
     async shutdown() {
       closed = true;
+      await Promise.allSettled([...buildProcesses.keys()].map(key => stopBuildProcess(key)));
       for (const entry of entries.values()) entry.controller?.abort(new Error('Daemon stopped'));
       await Promise.allSettled([...entries.values()].map(entry => serial(entry, () => stopOwned(entry))));
       entries.clear();

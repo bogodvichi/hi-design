@@ -16,8 +16,7 @@ import type {
   PreviewCommentPosition,
   SharedGitRepositoryOption,
 } from '@open-design/contracts';
-import { eventsEndedWithUnfinishedWork, mergeObservedCommentRecovery, mergeSavedCommentRecovery, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentPageAnchor, normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, parseFormAnswers } from '@open-design/contracts';
-import { trimUnrelatedCollectionPopovers } from '@open-design/preview-comments/selection';
+import { eventsEndedWithUnfinishedWork, isChatActionCard, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentIdentity, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, parseFormAnswers } from '@open-design/contracts';
 import { migrateCollabSyncSnapshots } from './collab/sync-snapshot-store.js';
 import { migrateCommentRelayOutbox } from './collab/comment-relay-outbox.js';
 import { migratePublicFilePublications } from './collab/public-file-publication-store.js';
@@ -526,6 +525,9 @@ function migrate(db: SqliteDb): void {
   if (!messageCols.some((c: DbRow) => c.name === 'development_action')) {
     db.exec(`ALTER TABLE messages ADD COLUMN development_action TEXT`);
   }
+  if (!messageCols.some((c: DbRow) => c.name === 'action_card')) {
+    db.exec(`ALTER TABLE messages ADD COLUMN action_card TEXT`);
+  }
   if (!messageCols.some((c: DbRow) => c.name === 'development_results_json')) {
     db.exec(`ALTER TABLE messages ADD COLUMN development_results_json TEXT`);
   }
@@ -972,6 +974,21 @@ function migrateTaskCommentPinNumbers(db: SqliteDb): void {
          WHERE preview_comments.id = numbered.id;
       `);
     }
+    const targetNumberMigration = !db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'assign_preview_comment_target_pin'").get();
+    if (targetNumberMigration) db.exec(`
+      DROP TRIGGER IF EXISTS assign_preview_comment_task_pin;
+      WITH anchor_numbers AS (
+        SELECT id,
+               MIN(task_pin_number) OVER (PARTITION BY project_id, conversation_id, file_path, json_extract(position_json, '$.anchorId')) AS task_pin,
+               MIN(shared_task_pin_number) OVER (PARTITION BY project_id, file_path, json_extract(position_json, '$.anchorId')) AS shared_pin
+          FROM preview_comments
+         WHERE parent_id IS NULL AND CASE WHEN json_valid(position_json) THEN json_extract(position_json, '$.anchorId') END IS NOT NULL
+      )
+      UPDATE preview_comments
+         SET task_pin_number = anchor_numbers.task_pin, shared_task_pin_number = anchor_numbers.shared_pin
+        FROM anchor_numbers
+       WHERE preview_comments.id = anchor_numbers.id;
+    `);
     db.exec(`
       CREATE TABLE IF NOT EXISTS preview_comment_task_pin_counters (
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -989,7 +1006,7 @@ function migrateTaskCommentPinNumbers(db: SqliteDb): void {
           FROM preview_comments
          WHERE shared_task_pin_number IS NOT NULL
          GROUP BY project_id;
-      CREATE TRIGGER IF NOT EXISTS assign_preview_comment_task_pin
+      CREATE TRIGGER IF NOT EXISTS assign_preview_comment_target_pin
         AFTER INSERT ON preview_comments
         WHEN NEW.parent_id IS NULL
       BEGIN
@@ -997,14 +1014,23 @@ function migrateTaskCommentPinNumbers(db: SqliteDb): void {
           VALUES (NEW.project_id, NEW.conversation_id, 1), (NEW.project_id, '', 1)
           ON CONFLICT(project_id, conversation_scope) DO UPDATE SET last_number = last_number + 1;
         UPDATE preview_comments
-           SET task_pin_number = (
+           SET task_pin_number = COALESCE((
+             SELECT MIN(c.task_pin_number) FROM preview_comments c
+              WHERE c.project_id = NEW.project_id AND c.conversation_id = NEW.conversation_id
+                AND c.file_path = NEW.file_path AND c.parent_id IS NULL AND c.id <> NEW.id
+                AND CASE WHEN json_valid(c.position_json) THEN json_extract(c.position_json, '$.anchorId') END = json_extract(NEW.position_json, '$.anchorId')
+           ), (
              SELECT last_number FROM preview_comment_task_pin_counters
               WHERE project_id = NEW.project_id AND conversation_scope = NEW.conversation_id
-           ),
-               shared_task_pin_number = (
+           )),
+               shared_task_pin_number = COALESCE((
+             SELECT MIN(c.shared_task_pin_number) FROM preview_comments c
+              WHERE c.project_id = NEW.project_id AND c.file_path = NEW.file_path AND c.parent_id IS NULL AND c.id <> NEW.id
+                AND CASE WHEN json_valid(c.position_json) THEN json_extract(c.position_json, '$.anchorId') END = json_extract(NEW.position_json, '$.anchorId')
+           ), (
              SELECT last_number FROM preview_comment_task_pin_counters
               WHERE project_id = NEW.project_id AND conversation_scope = ''
-           )
+           ))
          WHERE id = NEW.id;
       END;
     `);
@@ -3739,6 +3765,7 @@ export function listMessages(db: SqliteDb, conversationId: string) {
               task_analytics_json AS taskAnalyticsJson,
               applied_plugin_snapshot_json AS appliedPluginSnapshotJson,
               development_action AS developmentAction, development_results_json AS developmentResultsJson,
+              action_card AS actionCard,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt,
               position
          FROM messages
@@ -3772,6 +3799,7 @@ export function getMessage(db: SqliteDb, id: string, conversationId?: string) {
               run_context_json AS runContextJson,
               applied_plugin_snapshot_json AS appliedPluginSnapshotJson,
               development_action AS developmentAction, development_results_json AS developmentResultsJson,
+              action_card AS actionCard,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt,
               position
          FROM messages
@@ -3812,6 +3840,7 @@ export function conversationTurnIndexForRun(
 
 export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
   const developmentAction = m.developmentAction === 'preview' || m.developmentAction === 'build' ? m.developmentAction : null;
+  const actionCard = isChatActionCard(m.actionCard) ? m.actionCard : null;
   const persistedEvents = Array.isArray(m.events)
     ? compactAdjacentMessageAgentEvents(m.events)
     : m.events;
@@ -3858,6 +3887,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
               pre_turn_file_names_json = ?,
               session_mode = ?, run_context_json = ?, task_analytics_json = ?,
               applied_plugin_snapshot_json = ?, development_action = COALESCE(?, development_action),
+              action_card = COALESCE(?, action_card),
               development_results_json = CASE WHEN run_id IS ? THEN development_results_json ELSE NULL END,
               telemetry_finalized_at = CASE
                 WHEN ? THEN COALESCE(telemetry_finalized_at, ?)
@@ -3886,6 +3916,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
       m.taskAnalytics ? JSON.stringify(m.taskAnalytics) : null,
       m.appliedPluginSnapshot ? JSON.stringify(m.appliedPluginSnapshot) : null,
       developmentAction,
+      actionCard,
       m.runId ?? null,
       m.telemetryFinalized === true ? 1 : 0,
       now,
@@ -3917,8 +3948,9 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
           trace_object_files_json, feedback_json, pre_turn_file_names_json,
           session_mode, run_context_json, task_analytics_json,
           applied_plugin_snapshot_json, development_action,
+         action_card,
           telemetry_finalized_at, started_at, ended_at, position, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       m.id,
       conversationId,
@@ -3942,6 +3974,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
       m.taskAnalytics ? JSON.stringify(m.taskAnalytics) : null,
       m.appliedPluginSnapshot ? JSON.stringify(m.appliedPluginSnapshot) : null,
       developmentAction,
+      actionCard,
       m.telemetryFinalized === true ? now : null,
       m.startedAt ?? null,
       m.endedAt ?? null,
@@ -3972,6 +4005,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
               task_analytics_json AS taskAnalyticsJson,
               applied_plugin_snapshot_json AS appliedPluginSnapshotJson,
               development_action AS developmentAction, development_results_json AS developmentResultsJson,
+              action_card AS actionCard,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt,
               position
          FROM messages WHERE id = ?`,
@@ -4340,8 +4374,7 @@ export function upsertPreviewComment(
     : 0;
   const slideIndex = Number.isFinite(target.slideIndex) ? Math.max(0, Math.round(target.slideIndex)) : null;
   const slideKey = slideIndex ?? -1;
-  // Team collaboration creation metadata. anchor_state / last_good_position stay null at
-  // creation — the drift ladder resolves and writes them back (updatePreviewCommentAnchor).
+  // Keep authoring-version metadata for synced comments.
   const anchoredVersion = Number.isFinite(target.anchoredVersion)
     ? Math.max(0, Math.round(target.anchoredVersion))
     : null;
@@ -4373,7 +4406,7 @@ export function upsertPreviewComment(
   const existing = requestedId
     ? db
         .prepare(
-          `SELECT id, selector, text, created_at AS createdAt, attachments_json AS attachmentsJson, position_json AS positionJson,
+          `SELECT id, selector, text, html_hint AS htmlHint, created_at AS createdAt, attachments_json AS attachmentsJson, position_json AS positionJson,
                   parent_id AS parentId, root_comment_id AS rootCommentId
              FROM preview_comments
             WHERE id = ? AND project_id = ? AND conversation_id = ?`,
@@ -4404,6 +4437,23 @@ export function upsertPreviewComment(
   }
   const id = existing?.id ?? requestedId ?? randomCommentId();
   const existingPosition = parseJsonOrUndef(existing?.positionJson) as PreviewCommentPosition | undefined;
+  const savedIdentity = normalizePreviewCommentIdentity(existingPosition);
+  if (existing) {
+    delete position.anchorId;
+    delete position.artifactAnchor;
+    delete position.containerId;
+    delete position.containerPath;
+    delete position.semantics;
+    delete position.presentation;
+    delete position.reference;
+    delete position.homePoint;
+    Object.assign(position, normalizePreviewCommentMarker(existingPosition));
+  }
+  const savedTypedPosition = savedIdentity.identity && existingPosition && { ...existingPosition, ...savedIdentity };
+  if (existing && !savedTypedPosition) {
+    delete position.anchorKind;
+    delete position.identity;
+  }
   if (existing?.selector === selector && existing.text === text) {
     const steps = normalizePreviewCommentInteractionSteps(existingPosition?.interactionSteps);
     const notice = normalizePreviewCommentNoticePresentation(existingPosition?.noticePresentation);
@@ -4491,18 +4541,18 @@ export function upsertPreviewComment(
     conversationId,
     filePath,
     elementId,
-    selector,
+    savedTypedPosition ? existing?.selector : selector,
     label,
-    text,
-    JSON.stringify(withRelevantCommentInteractions({
+    savedTypedPosition ? existing?.text : text,
+    JSON.stringify(savedTypedPosition || {
       ...position,
       ...(existing
         ? normalizePreviewCommentPageAnchor(existingPosition)
         : normalizePreviewCommentPageAnchor({ pageId, pagePoint })),
       ...(savedContentPoint ? { contentPoint: savedContentPoint } : {}),
       ...(savedCollectionAnchor ? { collectionAnchor: savedCollectionAnchor } : {}),
-    })),
-    htmlHint,
+    }),
+    savedTypedPosition ? existing?.htmlHint : htmlHint,
     selectionKind,
     selectionKind === 'pod' ? memberCount : null,
     selectionKind === 'pod' ? JSON.stringify(podMembers) : null,
@@ -4586,52 +4636,6 @@ export function updatePreviewCommentStatus(db: SqliteDb, projectId: string, conv
         SET status = ?, updated_at = ?
       WHERE id = ? AND project_id = ? AND conversation_id = ?`,
   ).run(status, now, id, projectId, conversationId);
-  return getPreviewComment(db, projectId, conversationId, id);
-}
-
-/**
- * Team collaboration drift-ladder write-back: persist how a comment resolved this render.
- * `lastGoodPosition`/`anchoredVersion` are COALESCEd so a `lost` resolve (which omits
- * them) keeps the last known-good values instead of wiping them. Does not bump
- * `updated_at` — anchor resolution is a derived read, not a content edit.
- */
-export function updatePreviewCommentAnchor(
-  db: SqliteDb,
-  projectId: string,
-  conversationId: string,
-  id: string,
-  input: DbRow,
-) {
-  const anchorState = typeof input?.anchorState === 'string' ? input.anchorState : null;
-  let lastGoodPosition = input?.lastGoodPosition ? normalizePosition(input.lastGoodPosition) : null;
-  if (lastGoodPosition) {
-    const existing = getPreviewComment(db, projectId, conversationId, id);
-    if (existing) {
-      const known = mergeSavedCommentRecovery(existing.position, existing.lastGoodPosition);
-      const recovered = mergeObservedCommentRecovery(known, lastGoodPosition);
-      if (recovered.interactionSteps) lastGoodPosition.interactionSteps = recovered.interactionSteps;
-      else delete lastGoodPosition.interactionSteps;
-      if (recovered.collectionAnchor) lastGoodPosition.collectionAnchor = recovered.collectionAnchor;
-      if (recovered.noticePresentation) lastGoodPosition.noticePresentation = recovered.noticePresentation;
-    }
-  }
-  const anchoredVersion = Number.isFinite(input?.anchoredVersion)
-    ? Math.max(0, Math.round(input.anchoredVersion))
-    : null;
-  db.prepare(
-    `UPDATE preview_comments
-        SET anchor_state = ?,
-            last_good_position_json = COALESCE(?, last_good_position_json),
-            anchored_version = COALESCE(?, anchored_version)
-      WHERE id = ? AND project_id = ? AND conversation_id = ?`,
-  ).run(
-    anchorState,
-    lastGoodPosition ? JSON.stringify(lastGoodPosition) : null,
-    anchoredVersion,
-    id,
-    projectId,
-    conversationId,
-  );
   return getPreviewComment(db, projectId, conversationId, id);
 }
 
@@ -4958,7 +4962,7 @@ export function mergeSyncedPreviewComment(
     ? comment.avatarUrl.trim()
     : null;
   const updatedAt = Number.isFinite(comment.updatedAt) ? (comment.updatedAt as number) : now;
-  const positionJson = JSON.stringify(withRelevantCommentInteractions(comment.position ?? { x: 0, y: 0, width: 0, height: 0 }));
+  const positionJson = JSON.stringify(comment.position ?? { x: 0, y: 0, width: 0, height: 0 });
   const existing = db
     .prepare(`SELECT updated_at AS updatedAt FROM preview_comments WHERE id = ? AND project_id = ?`)
     .get(comment.id, projectId) as DbRow | undefined;
@@ -5144,8 +5148,8 @@ function normalizePreviewComment(row: DbRow) {
     selector: row.selector,
     label: row.label,
     text: row.text,
-    position: withRelevantCommentInteractions((parseJsonOrUndef(row.positionJson) as PreviewCommentPosition | undefined)
-      ?? { x: 0, y: 0, width: 0, height: 0 }),
+    position: (parseJsonOrUndef(row.positionJson) as PreviewCommentPosition | undefined)
+      ?? { x: 0, y: 0, width: 0, height: 0 },
     htmlHint: row.htmlHint,
     style: normalizeAnnotationStyle(parseJsonOrUndef(row.styleJson)),
     selectionKind: row.selectionKind === 'pod' ? 'pod' : 'element',
@@ -5263,6 +5267,8 @@ function normalizePosition(input: unknown) {
     width: finiteNumber(value.width),
     height: finiteNumber(value.height),
     ...normalizePreviewCommentPageAnchor(input),
+    ...normalizePreviewCommentIdentity(input),
+    ...normalizePreviewCommentMarker(input),
   };
   const mx = optionalFiniteNumber(value.mx);
   const my = optionalFiniteNumber(value.my);
@@ -5278,16 +5284,7 @@ function normalizePosition(input: unknown) {
   if (noticePresentation) position.noticePresentation = noticePresentation;
   const contentPoint = normalizePreviewCommentContentPoint(value.contentPoint);
   if (contentPoint) position.contentPoint = contentPoint;
-  return withRelevantCommentInteractions(position);
-}
-
-function withRelevantCommentInteractions(position: PreviewCommentPosition): PreviewCommentPosition {
-  const interactionSteps = trimUnrelatedCollectionPopovers(position.interactionSteps, position.collectionAnchor?.selector);
-  if (interactionSteps === position.interactionSteps) return position;
-  const updated = { ...position };
-  if (interactionSteps) updated.interactionSteps = interactionSteps;
-  else delete updated.interactionSteps;
-  return updated;
+  return position;
 }
 
 function finiteNumber(value: unknown): number {
@@ -5453,6 +5450,7 @@ function normalizeMessage(db: SqliteDb, row: DbRow, eventBatches?: DbRow[][]) {
     taskAnalytics: parseJsonOrUndef(row.taskAnalyticsJson),
     appliedPluginSnapshot: parseJsonOrUndef(row.appliedPluginSnapshotJson),
     developmentAction: row.developmentAction ?? undefined,
+    actionCard: isChatActionCard(row.actionCard) ? row.actionCard : undefined,
     developmentResults: parseJsonOrUndef(row.developmentResultsJson),
     createdAt: row.createdAt ?? undefined,
     startedAt: row.startedAt ?? undefined,

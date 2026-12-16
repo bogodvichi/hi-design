@@ -164,7 +164,6 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
     getPreviewComment,
     getProjectPreviewComment,
     updatePreviewCommentStatus,
-    updatePreviewCommentAnchor,
     deletePreviewComment,
     reorderPreviewComment,
   } = ctx.conversations;
@@ -598,7 +597,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
           },
         );
       }
-      res.json({ comment: withCommentAvatarProxy(comment) });
+      res.json({ comment: withCommentAvatarProxy({ ...comment }) });
     } catch (err: any) {
       res.status(400).json({ error: String(err?.message || err) });
     }
@@ -665,49 +664,6 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
         if (!comment)
           return res.status(404).json({ error: 'comment not found' });
         ctx.onLocalCommentsChanged?.(req.params.id);
-        res.json({ comment: { ...withCommentAvatarProxy(comment), taskPinNumber: existing.taskPinNumber } });
-      } catch (err: any) {
-        res.status(400).json({ error: String(err?.message || err) });
-      }
-    },
-  );
-
-  app.patch(
-    '/api/projects/:id/conversations/:cid/comments/:commentId/anchor',
-    async (req, res) => {
-      const conv = getRoutableConversation(req.params.id, req.params.cid);
-      if (!conv) {
-        return res.status(404).json({ error: 'conversation not found' });
-      }
-      const workspaceResolution = await resolveRequestWorkspaceContext(
-        req,
-        req.params.id,
-      );
-      if (!workspaceResolution.ok) {
-        return sendWorkspaceResolutionError(res, workspaceResolution);
-      }
-      const workspaceContext = workspaceResolution.context;
-      try {
-        // Drift-ladder write-back: the client resolves anchor state each render
-        // and reports it here. This is a per-daemon DERIVED read-back (each
-        // daemon anchors against its own content), not a user edit or a synced
-        // field — so it is neither permission-gated nor pushed to the relay, and
-        // it does not bump updated_at.
-        const existing = getRequestPreviewComment(
-          req.params.id,
-          req.params.cid,
-          req.params.commentId,
-          workspaceContext,
-        );
-        if (!existing) return res.status(404).json({ error: 'comment not found' });
-        const comment = updatePreviewCommentAnchor(
-          db,
-          req.params.id,
-          existing.conversationId,
-          req.params.commentId,
-          req.body || {},
-        );
-        if (!comment) return res.status(404).json({ error: 'comment not found' });
         res.json({ comment: { ...withCommentAvatarProxy(comment), taskPinNumber: existing.taskPinNumber } });
       } catch (err: any) {
         res.status(400).json({ error: String(err?.message || err) });

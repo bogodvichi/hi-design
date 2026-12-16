@@ -1,15 +1,15 @@
 import { buildPreviewSelectionBridge } from '@open-design/preview-comments/selection';
 import { PREVIEW_COMMENT_PAGE_ID_PATTERN } from '@open-design/contracts';
 import { buildManualEditBridge, buildManualEditBridgeStyle, buildManualEditKeyboardGuard } from '../edit-mode/bridge';
-import { installNestedSrcdocTransform, nestedScriptArgument } from './nested-srcdoc';
+import { nestedScriptArgument, nestedSrcdocInstallerSource } from './nested-srcdoc';
 
 export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
   const selection = comment ? buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, { nestedPreview: true }) : null;
   const childHead = (selection?.style ?? '') + (edit ? buildManualEditKeyboardGuard() + buildManualEditBridgeStyle() : '');
   const childTools = (selection?.script ?? '') + (edit ? buildManualEditBridge(false, true) : '');
-  return `<script data-od-nested-preview-tools>(function(){
+  return `<script data-od-nested-preview-tools style="display:none !important">(function(){
     const __name = fn => fn;
-    const install = (${installNestedSrcdocTransform.toString()});
+    ${nestedSrcdocInstallerSource()}
     const childHead = ${nestedScriptArgument(childHead)};
     const childTools = ${nestedScriptArgument(childTools)};
     const frames = new Set();
@@ -40,7 +40,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
       modes.forEach(message => post(frame, message));
       sendWatchedAnchors(frame);
     }
-    install(function(frame, html) {
+    install(function(frame, html, points) {
       if (!frameId(frame) || !html.trim()) return html;
       if (frames.has(frame) && html.includes('data-od-nested-preview-ready')) return html;
       frame.setAttribute('data-od-nested-preview-frame', '');
@@ -56,12 +56,15 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
         });
       }
       const ready = '<scr' + 'ipt data-od-nested-preview-ready>parent.postMessage({type:"od:nested-preview-ready"},"*")</scr' + 'ipt>';
-      const bodyEnd = html.toLowerCase().lastIndexOf('</body>');
-      html = bodyEnd < 0 ? html + childTools + ready : html.slice(0, bodyEnd) + childTools + ready + html.slice(bodyEnd);
-      const head = /<head\\b[^>]*>/i;
-      if (head.test(html)) return html.replace(head, opening => opening + childHead);
-      const doctype = /^\\s*<!doctype[^>]*>/i;
-      return doctype.test(html) ? html.replace(doctype, opening => opening + childHead) : childHead + html;
+      html = points.bodyEnd < 0
+        ? html + childTools + ready
+        : html.slice(0, points.bodyEnd) + childTools + ready + html.slice(points.bodyEnd);
+      if (points.headOpen >= 0) {
+        return html.slice(0, points.headOpen) + childHead + html.slice(points.headOpen);
+      }
+      return points.doctypeEnd >= 0
+        ? html.slice(0, points.doctypeEnd) + childHead + html.slice(points.doctypeEnd)
+        : childHead + html;
     });
     function translate(frame, rect) {
       if (!rect) return rect;

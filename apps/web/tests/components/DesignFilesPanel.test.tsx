@@ -162,6 +162,99 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.getByText('app/main')).toBeTruthy();
   });
 
+  it("shows the running preview service first with a screenshot cover and current URL", () => {
+    const onOpenPreviewService = vi.fn();
+    const onCapturePreviewCover = vi.fn();
+    const { rerender } = renderPanel([], {
+      previewServiceUrl: "http://127.0.0.1:4173/",
+      onOpenPreviewService,
+      onCapturePreviewCover,
+    });
+
+    expect(tabLabels()[0]?.startsWith("Service")).toBe(true);
+    expect(screen.getByTestId("design-files-tab-preview-service")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const cover = document.querySelector<HTMLImageElement>(".df-preview-service-cover");
+    expect(cover?.getAttribute("src")).toBe("/api/projects/test-project/cover");
+    expect(screen.getByText("Local preview service")).toBeTruthy();
+    expect(screen.getByText("http://127.0.0.1:4173/")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("design-files-preview-service-card").querySelector(".df-card-thumb")!);
+    expect(onOpenPreviewService).toHaveBeenCalledWith("http://127.0.0.1:4173/");
+    expect(onCapturePreviewCover).toHaveBeenCalledOnce();
+
+    rerender(
+      <DesignFilesPanel
+        projectId="test-project"
+        previewServiceUrl="http://127.0.0.1:4174/"
+        onOpenPreviewService={onOpenPreviewService}
+        onCapturePreviewCover={onCapturePreviewCover}
+        files={[]}
+        liveArtifacts={[]}
+        onRefreshFiles={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenLiveArtifact={vi.fn()}
+        onRenameFile={vi.fn()}
+        onDeleteFile={vi.fn()}
+        onDeleteFiles={vi.fn()}
+        onUpload={vi.fn()}
+        onUploadFiles={vi.fn()}
+        onPaste={vi.fn()}
+        onNewSketch={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("http://127.0.0.1:4174/")).toBeTruthy();
+  });
+
+  it("falls back to the project initial when the service cover fails to load", () => {
+    renderPanel([], {
+      previewServiceUrl: "http://127.0.0.1:4173/",
+      projectName: "design studio",
+      onOpenPreviewService: vi.fn(),
+    });
+
+    const cover = document.querySelector<HTMLImageElement>(".df-preview-service-cover");
+    expect(cover).toBeTruthy();
+    fireEvent.error(cover!);
+
+    const fallback = document.querySelector<HTMLElement>(".df-preview-service-fallback");
+    expect(fallback?.textContent).toBe("D");
+  });
+
+  it("removes the preview service tab and card when the URL is gone", () => {
+    const { rerender } = renderPanel([], {
+      previewServiceUrl: "http://127.0.0.1:4173/",
+      onOpenPreviewService: vi.fn(),
+    });
+    expect(screen.getByTestId("design-files-tab-preview-service")).toBeTruthy();
+
+    rerender(
+      <DesignFilesPanel
+        projectId="test-project"
+        previewServiceUrl={null}
+        onOpenPreviewService={vi.fn()}
+        files={[]}
+        liveArtifacts={[]}
+        onRefreshFiles={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenLiveArtifact={vi.fn()}
+        onRenameFile={vi.fn()}
+        onDeleteFile={vi.fn()}
+        onDeleteFiles={vi.fn()}
+        onUpload={vi.fn()}
+        onUploadFiles={vi.fn()}
+        onPaste={vi.fn()}
+        onNewSketch={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("design-files-tab-preview-service")).toBeNull();
+    expect(screen.queryByTestId("design-files-preview-service-card")).toBeNull();
+    expect(screen.getByTestId("design-files-empty")).toBeTruthy();
+  });
+
   it("groups Vue components in a dedicated Vue category", () => {
     renderPanel([
       file({ name: 'src/App.vue', kind: 'vue', mime: 'text/x-vue; charset=utf-8' }),
@@ -244,7 +337,7 @@ describe("DesignFilesPanel sections", () => {
       expect(button).toBeDisabled();
       expect(button).toHaveAttribute(
         "title",
-        "Shared project is read-only: you can comment, but cannot edit or export.",
+        "Shared task is read-only: you can comment, but cannot edit or export.",
       );
       fireEvent.click(button);
     }
@@ -825,7 +918,7 @@ describe("DesignFilesPanel directory navigation", () => {
 
     expect(document.querySelector(".df-breadcrumbs")).toBeTruthy();
     expect(document.querySelector(".df-breadcrumb-current")?.textContent).toBe(
-      "Project",
+      "Task",
     );
   });
 

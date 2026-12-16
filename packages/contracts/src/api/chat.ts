@@ -80,9 +80,23 @@ export interface ByokMediaDefaults {
   speechVoice?: string;
 }
 
+/**
+ * Presentation-only card for a tool-initiated user turn. The message body is
+ * still the real instruction; this only controls how the chat renders it and
+ * never changes execution authority, unlike `developmentAction`, which the
+ * daemon also interprets.
+ */
+export type ChatActionCard = 'git-pull' | 'git-commit' | 'git-push';
+
+export function isChatActionCard(value: unknown): value is ChatActionCard {
+  return value === 'git-pull' || value === 'git-commit' || value === 'git-push';
+}
+
 export interface ChatRequest {
   /** Presentation hint for a tool-initiated user turn; never changes execution authority. */
   developmentAction?: import('./developer-tools.js').DevelopmentAction;
+  /** Presentation-only card for a tool-initiated user turn. */
+  actionCard?: ChatActionCard;
   executionSelection?: import('./model-connections.js').ConversationExecutionSelection;
   agentId: string;
   message: string;
@@ -921,6 +935,8 @@ export type PersistedAgentEvent =
 
 export interface ChatMessage {
   developmentAction?: import('./developer-tools.js').DevelopmentAction;
+  /** Presentation-only card for a tool-initiated user turn. */
+  actionCard?: ChatActionCard;
   /** Daemon-registered results from this message's run. */
   developmentResults?: import('./developer-tools.js').DevelopmentResult[];
   id: string;

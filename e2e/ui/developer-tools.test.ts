@@ -196,7 +196,7 @@ test('[P1] historical compiled results follow updates to their own file', async 
   const api = developerToolsApiPath(taskId, conversationId);
   const origin = new URL(created.url()).origin;
   const original = 'preview-dist/index.html';
-  const replacement = 'dist/device-review.html';
+  const replacement = 'preview-dist/device-review.html';
   const source = 'index.html';
 
   const write = async (name: string, content: string) => {

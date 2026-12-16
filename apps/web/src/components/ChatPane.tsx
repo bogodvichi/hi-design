@@ -118,7 +118,7 @@ import { listDesignArtifactCandidates } from './design-files/designArtifacts';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { Icon, type IconName } from './Icon';
 import { UserActionCard, type UserActionCardTone } from './UserActionCard';
-import { DevelopmentRequest } from './DevelopmentRequest';
+import { ActionRequest, chatActionTitleKey, chatMessageActionKind } from './ActionRequest';
 import { repoConnectCopy } from './design-system-github-evidence';
 import { isRenderableSketchJson, SketchPreview } from './SketchPreview';
 import type { SettingsSection } from './SettingsDialog';
@@ -3306,6 +3306,7 @@ function ChatMessageRail({
     !retracted && preview
       ? userMessages.findIndex((item) => item.message.id === preview.id)
       : -1;
+  const previewAction = previewItem ? chatMessageActionKind(previewItem.message) : null;
 
   return (
     <nav
@@ -3374,8 +3375,8 @@ function ChatMessageRail({
           role="tooltip"
         >
           <p>
-            {previewItem.message.developmentAction
-              ? t(previewItem.message.developmentAction === 'build' ? 'developerTools.build' : 'developerTools.start')
+            {previewAction
+              ? t(chatActionTitleKey(previewAction))
               : previewItem.message.content.trim() || t('chat.messageRail.empty')}
           </p>
         </div>
@@ -3787,7 +3788,7 @@ function buildChatRenderItems(messages: ChatMessage[]): ChatRenderItem[] {
 
 function estimateChatRenderItemHeight(item: ChatRenderItem): number {
   const message = item.message;
-  if (message.role === 'user' && message.developmentAction) return 96;
+  if (message.role === 'user' && chatMessageActionKind(message)) return 96;
   const contentLength = message.content?.length ?? 0;
   const attachmentCount = (message.attachments?.length ?? 0) + (message.commentAttachments?.length ?? 0);
   const eventCount = message.events?.length ?? 0;
@@ -4761,10 +4762,11 @@ function UserMessageImpl({
     visibleWorkspaceItems.length > 0 || appliedContextItems.length > 0,
   );
   const isDesignSystemWorkspaceRequest = isDesignSystemWorkspacePrompt(message.content);
+  const actionKind = chatMessageActionKind(message);
 
   return (
     <div
-      className={`msg user${message.developmentAction ? ` ${styles.developmentMessage}` : ''}${highlighted ? ' is-chat-rail-highlighted' : ''}`}
+      className={`msg user${actionKind ? ` ${styles.actionMessage}` : ''}${highlighted ? ' is-chat-rail-highlighted' : ''}`}
       data-chat-message-id={message.id}
     >
       <span className="sr-only">{t('chat.you')}</span>
@@ -4835,9 +4837,9 @@ function UserMessageImpl({
           ))}
         </div>
       ) : null}
-      {message.developmentAction ? (
-        <div className={`user-text-wrap ${styles.developmentRequest}`}>
-          <DevelopmentRequest action={message.developmentAction} instructions={message.content} />
+      {actionKind ? (
+        <div className={`user-text-wrap ${styles.actionRequest}`}>
+          <ActionRequest action={actionKind} instructions={message.content} />
         </div>
       ) : message.content && isDesignSystemWorkspaceRequest ? (
         <div className="user-text-wrap user-status-wrap">

@@ -59,6 +59,7 @@ import {
   writeProjectTextFile,
 } from '../providers/registry';
 import { useProjectFileEvents, type ProjectEvent } from '../providers/project-events';
+import { useDeveloperToolsStatus } from '../providers/developer-tools-status';
 import { claimProjectTurnIndex, claimRunTurnIndex } from '../analytics/identity';
 import {
   buildInitialTaskAnalytics,
@@ -245,8 +246,6 @@ import {
   type CollabContextValue,
   type ProjectResourceAuthority,
 } from '../collab/collab-context';
-import { persistCommentAnchors } from '../collab/comment-anchor-client';
-import type { AnchorWriteBack } from '../comments';
 import { ChatPane } from './ChatPane';
 import type { ChatSendMeta, ChatSendOutcome } from './ChatComposer';
 import { normalizeBrowserAddress } from './DesignBrowserPanel';
@@ -2461,6 +2460,18 @@ export function ProjectView({
   );
   const activeConversationIdRef = useRef(activeConversationId);
   activeConversationIdRef.current = activeConversationId;
+  const developerToolsStatusSnapshot = useDeveloperToolsStatus({
+    projectId: project.id,
+    conversationId: activeConversationId ?? '',
+    workspaceContext: projectRunWorkspaceContext,
+    active: Boolean(activeConversationId),
+    interval: () => 10_000,
+  });
+  const previewServiceUrl = developerToolsStatusSnapshot.status
+    && developerToolsStatusSnapshot.status.preview.state === 'running'
+    && developerToolsStatusSnapshot.status.preview.url
+    ? developerToolsStatusSnapshot.status.preview.url
+    : null;
   const [pendingEmptyConversationSeed, setPendingEmptyConversationSeed] =
     useState<{ projectId: string; authorityKey: string } | null>(null);
   const activeConversation = useMemo(
@@ -2500,35 +2511,18 @@ export function ProjectView({
     initializedExecutionConversations.current.add(activeConversation.id);
     void saveConversationExecution(activeConversation.id, selection);
   }, [activeConversation, modelConnections, defaultConfig, conversationWriterAuthorized]);
-  // Team collaboration: persist a comment that drifted to `lost` so its ghost
-  // pin survives reload. Only ProjectView has the active conversation id the
-  // anchor route needs; fed to the drift ladder through the collab context.
-  const handleLostAnchors = useCallback(
-    (writeBacks: AnchorWriteBack[]) => {
-      if (!activeConversationId || writeBacks.length === 0) return;
-      void persistCommentAnchors({
-        projectId: project.id,
-        conversationId: activeConversationId,
-        writeBacks,
-        workspaceContext: projectRunWorkspaceContext,
-      });
-    },
-    [project.id, activeConversationId, projectRunWorkspaceContext],
-  );
   const collabValue = useMemo<CollabContextValue>(
     () => ({
       ...projectCollab,
       workspaceContext: projectRunWorkspaceContext,
       workspaceContextLoading: projectWorkspaceScopeState.loading,
       projectResourceAuthority,
-      onLostAnchors: handleLostAnchors,
     }),
     [
       projectCollab,
       projectRunWorkspaceContext,
       projectWorkspaceScopeState.loading,
       projectResourceAuthority,
-      handleLostAnchors,
     ],
   );
   // Older conversations may still persist a mode value. The mode feature has
@@ -4288,6 +4282,18 @@ export function ProjectView({
     expandDesignFiles();
     setBrowserOpenRequest({ tabId: DEVELOPMENT_PREVIEW_TAB_ID, url, nonce: Date.now() });
   }, [expandDesignFiles]);
+  const captureDevelopmentPreviewCover = useCallback(() => {
+    const conversationId = activeConversationIdRef.current;
+    if (!conversationId) return;
+    void requestDeveloperTools(
+      project.id,
+      conversationId,
+      projectRunWorkspaceContext,
+      { action: 'capture-cover' },
+    ).catch(error => {
+      console.warn('[preview] failed to refresh cover', error);
+    });
+  }, [project.id, projectRunWorkspaceContext]);
   const requestOpenFile = useCallback((name: string) => {
     if (!name) return;
     expandDesignFiles();
@@ -7542,6 +7548,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         role: 'user',
         content: prompt,
         ...(meta?.developmentAction ? { developmentAction: meta.developmentAction } : {}),
+        ...(meta?.actionCard ? { actionCard: meta.actionCard } : {}),
         createdAt: startedAt,
         sessionMode: runSessionMode,
         taskAnalytics,
@@ -8662,6 +8669,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           conversationId: runConversationId,
           userMessageId: userMsg.id,
           developmentAction: userMsg.developmentAction,
+          actionCard: userMsg.actionCard,
           assistantMessageId: assistantId,
           clientRequestId,
           ...projectSkill,
@@ -11698,6 +11706,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
               ? baseDir.split(/[/\\]/).filter(Boolean).pop()
               : undefined;
           })()}
+          previewServiceUrl={previewServiceUrl}
+          onOpenPreviewService={requestOpenDevelopmentPreview}
+          onCapturePreviewCover={captureDevelopmentPreviewCover}
           reloading={false}
           resolvedDir={projectDetail.resolvedDir}
           files={projectFiles}

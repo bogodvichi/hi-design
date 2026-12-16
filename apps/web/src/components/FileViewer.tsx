@@ -33,7 +33,11 @@ import {
   commentSendSucceeded,
   type CommentSendResult,
 } from './comment-send-result';
-import { applyProjectFileTextEdits, mergeObservedCommentRecovery, mergeSavedCommentRecovery, normalizePreviewCommentCollectionAnchor, normalizePreviewCommentContentPoint, normalizePreviewCommentInteractionSteps, normalizePreviewCommentNoticePresentation, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
+import {
+  commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, type CommentPreviewState, formatCommentTime,
+  recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
+} from '@open-design/preview-comments';
+import { applyProjectFileTextEdits, normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, previewCommentSourceRevision, splitPreviewCommentEvidence, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
 import { PREVIEW_URL_GUARD_MAX_HTML_BYTES } from '@open-design/contracts/runtime/preview-guards';
 import {
@@ -42,6 +46,7 @@ import {
   workspaceProjectHeaders,
 } from '../collab/workspace-identity';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
+import { loadCommentPinAvatarThumbnail } from '../runtime/comment-pin-avatar';
 import { anonymizeArtifactId, artifactKindToTracking, type ArtifactPublishResultProps, type TrackingFileVersionSource, type TrackingArtifactKind, type TrackingProjectKind } from '@open-design/contracts/analytics';
 import { useAnalytics } from '../analytics/provider';
 import { exportErrorCode } from '../analytics/export-error-code';
@@ -90,7 +95,7 @@ import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirm
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import type { Dict, Locale } from '../i18n/types';
 import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchProjectFileTextPreview, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
-import type { ProjectFilePreview } from '@open-design/contracts';
+import type { PreviewCommentLocationKind, PreviewCommentLocationReason, ProjectFilePreview } from '@open-design/contracts';
 import { SpreadsheetWorkbookPreview } from './SpreadsheetPreview';
 import { openLocalSpreadsheet } from '../providers/registry';
 import {
@@ -161,6 +166,7 @@ import {
   htmlNeedsApplicationPreview,
   htmlNeedsRedirectGuard,
   htmlNeedsSandboxShim,
+  htmlNeedsVueCommentProjection,
   parseForceInline,
   shouldUrlLoadHtmlPreview,
   type UrlLoadDecision,
@@ -215,25 +221,18 @@ import {
   isNestedPreviewCommentId,
   isValidCommentOverlayPosition,
   liveCommentTargetMapsEqual,
-  liveSnapshotForComment,
   overlayBoundsFromSnapshot,
-  planLostAnchorWriteBacks,
+  previewCommentAnchorKey,
   taskCommentPinNumbers,
-  resolveCommentAnchor,
   isHtmlCommentLayoutElement,
-  legacyCommentElementPoint,
-  savedCommentHoverPoint,
   selectionKindLabel,
   targetFromSnapshot,
-  type AnchorWriteBack,
   type PreviewCommentSnapshot,
 } from '../comments';
-import { loadCommentPinAvatarThumbnail } from '../runtime/comment-pin-avatar';
 import {
   useProjectCollabContext,
   type ProjectResourceAuthority,
 } from '../collab/collab-context';
-import { persistCommentAnchor } from '../collab/comment-anchor-client';
 import { currentUserDirectoryEntry, useTeamMembers } from '../collab/useTeamMembers';
 import { applyPodMemberRemoval } from '../lib/pod-members';
 import { AnnotationHoverPopover, BoardComposerPopover, type BoardComposerDraft } from './BoardComposerPopover';
@@ -248,7 +247,6 @@ import { invalidatePublishedReadonlyPreview, publishedPreviewLink, usePublishedR
 import type {
   ChatCommentAttachment,
   PreviewComment,
-  PreviewCommentAnchorState,
   PreviewCommentStatus,
   PreviewCommentAttachment,
   PreviewCommentMember,
@@ -602,6 +600,7 @@ let previewContentMeasurementHostInstanceSequence = 0;
 let previewTransportGenerationSequence = 0;
 type SrcDocTransportCacheEntry = {
   sourceFingerprint: string;
+  hasCommentSource: boolean;
   generation: string;
   srcDoc: string;
 };
@@ -647,8 +646,6 @@ function cacheSrcDocTransport(key: string, entry: SrcDocTransportCacheEntry) {
 function persistentPreviewBootstrapUrl(html: string): string | null {
   if (
     !html
-    || typeof navigator === 'undefined'
-    || !/\bElectron\//.test(navigator.userAgent)
     || typeof URL === 'undefined'
     || typeof URL.createObjectURL !== 'function'
     || typeof Blob === 'undefined'
@@ -4211,17 +4208,6 @@ function FileVersionManagerModal({
   );
 }
 
-function formatCommentTime(ts: number): string {
-  const date = new Date(ts);
-  if (!Number.isFinite(date.getTime())) return '';
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return [
-    date.getFullYear(),
-    pad(date.getMonth() + 1),
-    pad(date.getDate()),
-  ].join('/') + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
-}
-
 function commentActivityAt(comment: PreviewComment): number {
   return Math.max(
     Number.isFinite(comment.updatedAt) ? comment.updatedAt : 0,
@@ -4239,6 +4225,7 @@ function sameCommentDraftTarget(
 ): boolean {
   return current?.filePath === target.filePath
     && current.elementId === target.elementId
+    && current.position.anchorId === target.position.anchorId
     && current.position.pageId === target.position.pageId
     && current.position.collectionAnchor?.itemKey === target.position.collectionAnchor?.itemKey
     && current.slideIndex === target.slideIndex
@@ -4310,19 +4297,6 @@ function CommentAuthorAvatarImage({ src, fallback }: { src?: string | null; fall
   );
 }
 
-function commentMatchesSearch(
-  comment: PreviewComment,
-  query: string,
-  resolveAuthor: (memberId: string | null | undefined) => CollabCloudMemberDirectoryEntry | null,
-  location: string,
-): boolean {
-  if (!query) return true;
-  const authorDisplayName = comment.authorDisplayName?.trim()
-    || resolveAuthor(comment.authorMemberId)?.displayName
-    || '';
-  return [comment.note, authorDisplayName, location].some((value) => value?.toLowerCase().includes(query));
-}
-
 function commentAuthorRoleLabel(role: CollabMemberRole): string {
   return role.charAt(0).toUpperCase() + role.slice(1);
 }
@@ -4361,6 +4335,11 @@ function readCommentPageScope(): CommentPageScope {
   }
 }
 
+function recoveredCommentMarker(comment: PreviewComment, recovery: Parameters<typeof recoveredCommentEvidence>[1]) {
+  const marker = normalizePreviewCommentMarker(recoveredCommentEvidence(comment, recovery));
+  if (marker.artifactAnchor?.display) return { anchorId: marker.anchorId, artifactAnchor: marker.artifactAnchor };
+}
+
 export function CommentSidePanel({
   comments,
   projectId,
@@ -4386,13 +4365,10 @@ export function CommentSidePanel({
   allowSendToChat = true,
   renderCreateForm = true,
   t,
-  composer,
   onDeleteComment,
   onChangeCommentStatus,
   canChangeCommentStatus,
   canDeleteComment,
-  canReplyComment,
- onReplyComment,
   replyComments,
   currentFilePath,
   commentPagePaths,
@@ -4435,17 +4411,12 @@ export function CommentSidePanel({
   allowSendToChat?: boolean;
   renderCreateForm?: boolean;
   t: TranslateFn;
-  composer?: ReactNode;
   onDeleteComment?: (commentId: string) => void | Promise<void>;
   onChangeCommentStatus?: (commentId: string, status: PreviewCommentStatus) => void | Promise<void>;
   /** Team-collab gate: which comments the viewer may resolve/reopen. Defaults to true when `onChangeCommentStatus` is present (single-user). */
   canChangeCommentStatus?: (comment: PreviewComment) => boolean;
   /** Team-collab gate: which comments the viewer may delete. Defaults to true when `onDeleteComment` is present (single-user). */
   canDeleteComment?: (comment: PreviewComment) => boolean;
-  /** Team-collab gate: which comments the viewer may reply to. Defaults to true (single-user). */
-  canReplyComment?: (comment: PreviewComment) => boolean;
-  /** Optional reply persistence callback. `replyText` is the appended reply text. */
-  onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
 }) {
   const { workspaceContext } = useProjectCollabContext();
   const panelRef = useRef<HTMLElement>(null);
@@ -4463,15 +4434,6 @@ export function CommentSidePanel({
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
   const selectingComments = allowSendToChat && batchMode;
-  const [replyEditorId, setReplyEditorId] = useState<string | null>(null);
-  const [replyDraftById, setReplyDraftById] = useState<Record<string, string>>({});
-  const [localRepliesById, setLocalRepliesById] = useState<Record<string, Array<{
-    note: string;
-    createdAt: number;
-    authorMemberId?: string;
-    authorDisplayName?: string;
-    authorAvatarUrl?: string | null;
-  }>>>({});
   const replySource = replyComments ?? comments;
   const replyCommentsById = useMemo(() => {
     const byParent = new Map<string, PreviewComment[]>();
@@ -4505,45 +4467,13 @@ export function CommentSidePanel({
     }
   }
 
-  // Derived: filter by search query + filter mode, then sort.
-  const filteredComments = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const currentMemberId = currentUser?.memberId?.trim().toLowerCase();
-    let list = scopedComments;
-    if (q) {
-      list = list.filter((comment) => {
-        const number = commentNumbers.get(comment.id);
-        const location = [
-          number === undefined ? undefined : `#${number}`,
-          comment.filePath,
-          commentDisplayLabel(comment, t),
-        ].filter(Boolean).join(' · ');
-        return commentMatchesSearch(comment, q, resolveCommentAuthor, location);
-      });
-    }
-    list = list.filter((comment) => (comment.status === 'resolved') === resolvedOnly);
-    // "Related to me": author is the current user, or the current user has
-    // replied to this comment thread.
-    if (filterRelatedToMe && currentMemberId) {
-      const myReplyParentIds = new Set<string>();
-      for (const reply of replySource) {
-        if (reply.parentId && reply.authorMemberId === currentMemberId) {
-          myReplyParentIds.add(reply.parentId);
-        }
-      }
-      list = list.filter((c) =>
-        c.authorMemberId === currentMemberId ||
-        myReplyParentIds.has(c.id),
-      );
-    }
-   const sortedList = [...list];
-   if (sortMode === 'newest') {
-     sortedList.sort((a, b) => commentActivityAt(b) - commentActivityAt(a));
-   } else if (sortMode === 'oldest') {
-     sortedList.sort((a, b) => commentActivityAt(a) - commentActivityAt(b));
-   }
-   return sortedList;
-  }, [
+  const filteredComments = useMemo(() => visibleCommentThreads(scopedComments, replySource, {
+    searchQuery, sortMode, resolvedOnly,
+    relatedMemberId: filterRelatedToMe ? currentUser?.memberId : null,
+    number: comment => commentNumbers.get(comment.id),
+    author: comment => comment.authorDisplayName?.trim() || resolveCommentAuthor(comment.authorMemberId)?.displayName || '',
+    target: comment => commentDisplayLabel(comment, t),
+  }), [
     scopedComments,
     commentNumbers,
     t,
@@ -4811,6 +4741,7 @@ export function CommentSidePanel({
                 type="button"
                 role="menuitemcheckbox"
                 aria-checked={filterRelatedToMe}
+                disabled={!currentUser?.memberId}
                 onClick={() => {
                   setFilterRelatedToMe((v) => !v);
                   setSortMenuOpen(false);
@@ -4881,11 +4812,9 @@ export function CommentSidePanel({
          const statusLabel = changeStatus
            ? t(isResolved ? 'chat.comments.reopen' : 'chat.comments.markResolved')
            : t('chat.comments.resolved');
-          const canReply = !canReplyComment || canReplyComment(comment);
-          const replyDraft = replyDraftById[comment.id] ?? '';
-          const localReplies = localRepliesById[comment.id] ?? [];
           const persistedReplies = replyCommentsById.get(comment.id) ?? [];
-          const replyCount = persistedReplies.length + localReplies.length;
+          const replyCount = persistedReplies.length;
+          const pinNumber = commentNumbers.get(comment.id);
           const dropClass = dragState?.overId === comment.id &&
             dragState.draggingId !== comment.id &&
             dragState.edge
@@ -4936,9 +4865,12 @@ export function CommentSidePanel({
                   <strong className="comment-card-author">
                    {authorDisplayName}
                  </strong>
-                   <time className="comment-card-time" dateTime={new Date(commentCreatedAt(comment)).toISOString()}>
-                      {formatCommentTime(commentCreatedAt(comment))}
-                    </time>
+                   <span className="comment-card-time">
+                     {pinNumber !== undefined ? <><span data-testid="comment-side-pin-number">#{pinNumber}</span>{' · '}</> : null}
+                     <time dateTime={new Date(commentCreatedAt(comment)).toISOString()}>
+                       {formatCommentTime(commentCreatedAt(comment))}
+                     </time>
+                   </span>
                   </span>
                 </span>
                 <span className="comment-card-header-actions" data-comment-card-actions="" data-comment-hover-actions={selectingComments ? undefined : ''}>
@@ -4998,105 +4930,6 @@ export function CommentSidePanel({
                 </span>
               </header>
               <p className="comment-card-copy">{comment.note}</p>
-              {canReply && replyEditorId === comment.id ? (
-                <div
-                  className="comment-card-reply-editor"
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  <textarea
-                    value={replyDraft}
-                    autoFocus
-                    placeholder={t('chat.comments.reply')}
-                    aria-label={t('chat.comments.reply')}
-                    onChange={(event) =>
-                      setReplyDraftById((current) => ({
-                        ...current,
-                        [comment.id]: event.target.value,
-                      }))
-                    }
-                    onKeyDown={(event) => {
-                      if (
-                        event.key === 'Enter' &&
-                        !event.shiftKey &&
-                        !event.altKey
-                      ) {
-                        event.preventDefault();
-                        const text = replyDraft.trim();
-                        if (!text) return;
-                        if (!onReplyComment) {
-                          setLocalRepliesById((current) => ({
-                            ...current,
-                            [comment.id]: [
-                              ...(current[comment.id] ?? []),
-                              {
-                                note: text,
-                                createdAt: Date.now(),
-                                authorMemberId: currentUser?.memberId,
-                                authorDisplayName: currentUser?.displayName,
-                                authorAvatarUrl: currentUser?.avatarUrl,
-                              },
-                            ],
-                          }));
-                        }
-                        setReplyDraftById((current) => ({
-                          ...current,
-                          [comment.id]: '',
-                        }));
-                        setReplyEditorId(null);
-                        void onReplyComment?.(comment, text);
-                      }
-                    }}
-                  />
-                  <div className="comment-card-reply-actions">
-                    <button
-                      type="button"
-                      className="ghost"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setReplyEditorId(null);
-                        setReplyDraftById((current) => ({
-                          ...current,
-                          [comment.id]: '',
-                        }));
-                      }}
-                    >
-                      {t('common.cancel')}
-                    </button>
-                    <Button
-                      variant="primary"
-                      disabled={!replyDraft.trim()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        const text = replyDraft.trim();
-                        if (!text) return;
-                        if (!onReplyComment) {
-                          setLocalRepliesById((current) => ({
-                            ...current,
-                            [comment.id]: [
-                              ...(current[comment.id] ?? []),
-                              {
-                                note: text,
-                                createdAt: Date.now(),
-                                authorMemberId: currentUser?.memberId,
-                                authorDisplayName: currentUser?.displayName,
-                                authorAvatarUrl: currentUser?.avatarUrl,
-                              },
-                            ],
-                          }));
-                        }
-                        setReplyDraftById((current) => ({
-                          ...current,
-                          [comment.id]: '',
-                        }));
-                        setReplyEditorId(null);
-                        void onReplyComment?.(comment, text);
-                      }}
-                    >
-                      {t('chat.comments.reply')}
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
               {projectId && comment.attachments && comment.attachments.length > 0 ? (
                 <div className="comment-side-attachments">
                   {comment.attachments.map((attachment) => {
@@ -5161,7 +4994,6 @@ export function CommentSidePanel({
           ) : null}
         </div>
       ) : null}
-      {composer ? <div className="comment-side-composer">{composer}</div> : null}
     </aside>
   );
 }
@@ -5257,15 +5089,12 @@ function CommentSideDock({
   onChangeCommentStatus,
   canChangeCommentStatus,
   canDeleteComment,
-  canReplyComment,
-  onReplyComment,
   replyComments,
   currentFilePath,
   commentPagePaths,
   onVisibleCommentIdsChange,
   hoveredCommentId,
   onCommentHover,
-  composer,
 }: CommentHoverProps & {
   comments: PreviewComment[];
   projectId?: string;
@@ -5298,14 +5127,10 @@ function CommentSideDock({
   allowSendToChat?: boolean;
   renderCreateForm?: boolean;
   t: TranslateFn;
-  composer?: ReactNode;
   onDeleteComment?: (commentId: string) => void | Promise<void>;
   onChangeCommentStatus?: (commentId: string, status: PreviewCommentStatus) => void | Promise<void>;
   canChangeCommentStatus?: (comment: PreviewComment) => boolean;
   canDeleteComment?: (comment: PreviewComment) => boolean;
-  /** Team-collab gate: which comments the viewer may reply to. Defaults to true (single-user). */
- canReplyComment?: (comment: PreviewComment) => boolean;
- onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
 }) {
   return (
     <div
@@ -5343,13 +5168,10 @@ function CommentSideDock({
         allowSendToChat={allowSendToChat}
         renderCreateForm={renderCreateForm}
         t={t}
-        composer={composer}
         onDeleteComment={onDeleteComment}
         onChangeCommentStatus={onChangeCommentStatus}
         canChangeCommentStatus={canChangeCommentStatus}
         canDeleteComment={canDeleteComment}
-        canReplyComment={canReplyComment}
-        onReplyComment={onReplyComment}
       />
     </div>
   );
@@ -6058,19 +5880,6 @@ export function applyInspectOverridesToSource(source: string, css: string): stri
   return block + out;
 }
 
-function anchorStateLabel(state: PreviewCommentAnchorState): string {
-  switch (state) {
-    case 'reanchored':
-      return 'based on an older version';
-    case 'stale':
-      return 'anchor may have moved';
-    case 'lost':
-      return 'anchor lost';
-    default:
-      return '';
-  }
-}
-
 type CommentContentOrigin = {
   selector: string;
   x: number;
@@ -6082,31 +5891,6 @@ type CommentContentOrigin = {
 };
 
 type CommentPinBridge = { frame: HTMLIFrameElement; session: string };
-
-function canRenderPinInPreview(
-  snapshot: PreviewCommentSnapshot,
-  position: PreviewCommentSnapshot['position'],
-  origins: readonly CommentContentOrigin[],
-): boolean {
-  if (snapshot.selectionKind === 'pod') return false;
-  if (isNestedPreviewCommentId(snapshot.elementId)) return true;
-  const layer = position.interactionSteps?.filter(({ kind }) => kind === 'dialog' || kind === 'popover').at(-1);
-  return !layer || (layer.selector === position.contentPoint?.containerSelector
-    && origins.some(({ selector, pinLayer }) => selector === layer.selector && (pinLayer === 'absolute' || pinLayer === 'flow')));
-}
-
-function embeddedCommentAvatar(src: string | null | undefined): string {
-  if (!src) return '';
-  try {
-    const url = new URL(src, window.location.href);
-    // The artifact can see its own DOM. Send only avatar URLs without
-    // embedded credentials or signed query parameters.
-    return /^(https?:)$/.test(url.protocol) && !url.username && !url.password && !url.search
-      ? url.href : '';
-  } catch {
-    return '';
-  }
-}
 
 function projectCommentContentPoint(
   point: NonNullable<PreviewComment['position']['contentPoint']>,
@@ -6125,9 +5909,8 @@ function projectCommentContentPoint(
 
 function CommentPreviewOverlays({
   comments,
-  markerNumbers,
+  referenceLabel,
   resolveAuthor,
-  liveTargets,
   verifiedCommentTargets,
   hoveredTarget,
   hoveredPodMemberId,
@@ -6143,18 +5926,13 @@ function CommentPreviewOverlays({
   offsetY,
   strokePoints,
   activeSlideIndex = null,
-  driftLadder = false,
-  currentVersion,
-  onLostAnchors,
   onToggleComment,
   hoveredCommentId,
   onCommentHover,
 }: CommentHoverProps & {
   comments: PreviewComment[];
-  /** Task pin numbers, including those hidden by the current file or filter. */
-  markerNumbers?: ReadonlyMap<string, number>;
+  referenceLabel: string;
   resolveAuthor: (memberId: string | null | undefined) => CollabCloudMemberDirectoryEntry | null;
-  liveTargets: Map<string, PreviewCommentSnapshot>;
   verifiedCommentTargets: ReadonlyMap<string, PreviewCommentSnapshot>;
   hoveredTarget: PreviewCommentSnapshot | null;
   hoveredPodMemberId: string | null;
@@ -6170,106 +5948,68 @@ function CommentPreviewOverlays({
   offsetY: number;
   strokePoints: StrokePoint[];
   activeSlideIndex?: number | null;
-  /** Team collaboration: resolve anchors through the drift ladder (keep + badge stale/lost)
-   *  instead of the exact-match silent drop. Off for single-user. */
-  driftLadder?: boolean;
-  /** Current content version, used by the ladder to flag reanchored (older vN). */
-  currentVersion?: number;
-  /** Team collaboration: persist the durable `lost` capture (last-good position) so the
-   *  ghost pin survives reload. Only fires in drift-ladder mode. */
-  onLostAnchors?: (writeBacks: AnchorWriteBack[]) => void;
-  onToggleComment: (comment: PreviewComment, snapshot: PreviewCommentSnapshot) => void;
+  onToggleComment: (comment: PreviewComment) => void;
 }) {
   const overlayOffset = useMemo(() => ({ x: offsetX, y: offsetY }), [offsetX, offsetY]);
-  const visibleComments = useMemo(
-    () =>
-      comments
-        .map((comment, globalIndex) => {
-          const markerNumber = markerNumbers?.get(comment.id) ?? comment.taskPinNumber ?? globalIndex + 1;
-          const verified = verifiedCommentTargets.get(comment.id);
-          const targets = verified ? new Map([[comment.elementId, verified]]) : liveTargets;
-          if (driftLadder) {
-            // Keep stale/lost comments and carry their state so the marker can
-            // badge them, instead of silently dropping a drifted anchor.
-            const resolution = resolveCommentAnchor(comment, targets, currentVersion);
-            return { comment, markerNumber, snapshot: resolution.snapshot, anchorState: resolution.state };
-          }
-          return {
-            comment,
-            markerNumber,
-            snapshot: liveSnapshotForComment(comment, targets),
-            anchorState: 'anchored' as PreviewCommentAnchorState,
-          };
-        })
-        .filter(
-          (item): item is {
-            comment: PreviewComment;
-            markerNumber: number;
-            snapshot: PreviewCommentSnapshot;
-            anchorState: PreviewCommentAnchorState;
-          } => Boolean(item.snapshot),
-        )
-        .filter(({ comment }) => commentVisibleOnDeckSlide(comment, activeSlideIndex)),
-    [comments, markerNumbers, liveTargets, verifiedCommentTargets, activeSlideIndex, driftLadder, currentVersion],
-  );
-  // Team collaboration durability: when a comment first drifts to `lost`, persist its
-  // last-good position once so the ghost pin survives reload. The ref set keeps
-  // pointermove re-renders (during pod drawing) from re-firing the same capture;
-  // the server COALESCEs too, so this is belt-and-suspenders idempotency.
-  const persistedLostRef = useRef<Set<string>>(new Set());
+  const visibleComments = useMemo(() => {
+    const pins = new Map<string, { comment: PreviewComment; snapshot: PreviewCommentSnapshot; authorName: string; avatarUrl?: string }>();
+    comments.forEach((comment) => {
+      const snapshot = verifiedCommentTargets.get(comment.id);
+      if (!snapshot || !commentVisibleOnDeckSlide(comment, activeSlideIndex)) return;
+      const key = previewCommentAnchorKey(comment);
+      if (!pins.has(key) || comment.id === activeExistingCommentId) {
+        const author = resolveAuthor(comment.authorMemberId);
+        pins.set(key, {
+          comment, snapshot,
+          authorName: comment.authorDisplayName?.trim() || author?.displayName || '',
+          avatarUrl: comment.authorAvatarUrl || author?.avatarUrl || undefined,
+        });
+      }
+    });
+    return [...pins.values()];
+  }, [comments, verifiedCommentTargets, activeSlideIndex, activeExistingCommentId, resolveAuthor]);
+  const avatarSources = JSON.stringify(pinBridge
+    ? [...new Set(visibleComments.flatMap(({ avatarUrl }) => avatarUrl ? [avatarUrl] : []))].sort()
+    : []);
+  const [pinAvatars, setPinAvatars] = useState<ReadonlyMap<string, string | null>>(() => new Map());
   useEffect(() => {
-    if (!driftLadder || !onLostAnchors) return;
-    const plan = planLostAnchorWriteBacks(
-      visibleComments.map(({ comment, snapshot, anchorState }) => ({
-        comment,
-        resolution: { state: anchorState, snapshot },
-      })),
-    );
-    const fresh = plan.filter((writeBack) => !persistedLostRef.current.has(writeBack.commentId));
-    if (fresh.length === 0) return;
-    for (const writeBack of fresh) persistedLostRef.current.add(writeBack.commentId);
-    onLostAnchors(fresh);
-  }, [driftLadder, onLostAnchors, visibleComments]);
+    const sources = JSON.parse(avatarSources) as string[];
+    const avatars = sources.map((src) => ({ src, thumbnail: loadCommentPinAvatarThumbnail(src) }));
+    let active = true;
+    const update = () => {
+      if (active) setPinAvatars(new Map(avatars.map(({ src, thumbnail }) => [
+        src, thumbnail?.pending ? null : thumbnail?.dataUrl ?? '',
+      ])));
+    };
+    update();
+    const pending = avatars.flatMap(({ thumbnail }) => thumbnail?.pending ? [thumbnail.pending] : []);
+    if (pending.length) void Promise.all(pending).then(update);
+    return () => { active = false; };
+  }, [avatarSources]);
   // Read the latest callback without rebuilding all pins on each parent render.
   const onToggleCommentRef = useRef(onToggleComment);
   onToggleCommentRef.current = onToggleComment;
   const visibleCommentsRef = useRef(visibleComments);
   visibleCommentsRef.current = visibleComments;
-  const contentOriginsRef = useRef(contentOrigins);
-  contentOriginsRef.current = contentOrigins;
-  const embeddedDraft = Boolean(pinBridge && activeTarget?.position.contentPoint
-    && canRenderPinInPreview(activeTarget, activeTarget.position, contentOrigins));
+  const embeddedDraft = Boolean(pinBridge && activeTarget?.position.contentPoint && activeTarget.selectionKind !== 'pod');
   const embeddedPins = pinBridge ? JSON.stringify([
-    ...visibleComments.filter(({ comment, snapshot }) => canRenderPinInPreview(snapshot, comment.position, contentOrigins))
-      .map(({ comment, snapshot, anchorState, markerNumber }) => {
-        const author = resolveAuthor(comment.authorMemberId);
-        const authorName = comment.authorDisplayName?.trim() || author?.displayName || '';
+    ...visibleComments.map(({ comment, authorName, avatarUrl, snapshot }) => {
         const label = commentTargetDisplayName(comment);
-        const position = comment.position;
-        const fallback = comment.lastGoodPosition ?? position;
+        const avatar = avatarUrl ? pinAvatars.get(avatarUrl) : undefined;
         return {
           id: comment.id,
           testId: `comment-saved-marker-${comment.elementId}`,
           elementId: snapshot.elementId,
-          pageId: position.pageId ?? snapshot.position.pageId,
-          point: normalizePreviewCommentContentPoint(position.contentPoint ?? snapshot.position.contentPoint),
-          ...(position.contentPoint && !position.contentPoint.containerSelector ? {
-            documentPoint: { x: position.x + (position.mx ?? 0), y: position.y + (position.my ?? 0) },
-          } : {}),
-          pagePoint: position.pagePoint,
-          elementPoint: legacyCommentElementPoint(comment),
-          selector: !isFreePreviewCommentId(snapshot.elementId) && anchorState !== 'lost' ? snapshot.selector : undefined,
-          x: fallback.x + (position.mx ?? 0),
-          y: fallback.y + (position.my ?? 0),
-          mx: position.mx ?? 0,
-          my: position.my ?? 0,
           expanded: comment.id === activeExistingCommentId,
           hovered: comment.id === hoveredCommentId,
           label: `Open comment for ${label}`,
-          title: `${markerNumber}. ${label}${anchorState !== 'anchored' ? ` · ${anchorStateLabel(anchorState)}` : ''}`,
+          title: label,
           initial: commentAuthorInitials(authorName),
+          avatar: avatar || undefined,
+          avatarPending: Boolean(avatarUrl && avatar == null),
+          locationKind: snapshot.locationKind,
+          locationLabel: snapshot.locationKind === 'reference' ? referenceLabel : undefined,
           color: avatarColorForDisplayName(authorName),
-          avatarSource: comment.authorAvatarUrl?.trim() || author?.avatarUrl,
         };
       }),
     ...(showActivePin && !activeExistingCommentId && embeddedDraft && activeTarget ? [{
@@ -6287,22 +6027,9 @@ function CommentPreviewOverlays({
     const onMessage = (event: MessageEvent) => {
       if (event.source !== frame.contentWindow || event.data?.type !== 'od:comment-pin-action'
         || event.data.pinSession !== session) return;
-      const pin = visibleCommentsRef.current.find(({ comment, snapshot }) =>
-        comment.id === event.data.id && canRenderPinInPreview(snapshot, comment.position, contentOriginsRef.current));
+      const pin = visibleCommentsRef.current.find(({ comment }) => comment.id === event.data.id);
       if (!pin) return;
-      if (event.data.action === 'click') {
-        if (isNestedPreviewCommentId(pin.snapshot.elementId)) {
-          const point = event.data.viewportPoint;
-          if (Number.isFinite(point?.x) && Number.isFinite(point?.y)) {
-            onToggleCommentRef.current(pin.comment, { ...pin.snapshot, hoverPoint: { x: point.x, y: point.y } });
-          }
-          return;
-        }
-        const contentPoint = normalizePreviewCommentContentPoint(event.data.point);
-        onToggleCommentRef.current(pin.comment, contentPoint
-          ? { ...pin.snapshot, position: { ...pin.snapshot.position, contentPoint } }
-          : pin.snapshot);
-      }
+      if (event.data.action === 'click') onToggleCommentRef.current(pin.comment);
       else if (event.data.action === 'enter' || event.data.action === 'leave') {
         onCommentHover(pin.comment.id, event.data.action === 'enter');
       }
@@ -6318,20 +6045,9 @@ function CommentPreviewOverlays({
   }, [pinBridge]);
   useEffect(() => {
     if (!pinBridge || !embeddedPins) return;
-    const markers = JSON.parse(embeddedPins) as Array<Record<string, unknown> & { avatarSource?: string }>;
-    const avatars = markers.map(({ avatarSource }) => loadCommentPinAvatarThumbnail(avatarSource));
-    const postPins = () => pinBridge.frame.contentWindow?.postMessage({
-      type: 'od:comment-pin-layer', pinSession: pinBridge.session, scale,
-      markers: markers.map(({ avatarSource, ...marker }, index) => ({
-        ...marker, avatar: avatars[index]?.dataUrl ?? embeddedCommentAvatar(avatarSource),
-        avatarPending: Boolean(avatars[index]?.pending),
-      })),
+    pinBridge.frame.contentWindow?.postMessage({
+      type: 'od:comment-pin-layer', pinSession: pinBridge.session, scale, markers: JSON.parse(embeddedPins),
     }, '*');
-    postPins();
-    const pending = avatars.flatMap(avatar => avatar?.pending ? [avatar.pending] : []);
-    let current = true;
-    if (pending.length) void Promise.all(pending).then(() => { if (current) postPins(); });
-    return () => { current = false; };
   }, [pinBridge, embeddedPins, scale]);
   // Memoize the saved-marker subtree. While the user draws a pod lasso,
   // `strokePoints` updates on every pointermove and re-renders this overlay;
@@ -6340,21 +6056,18 @@ function CommentPreviewOverlays({
   // comments reuses the whole subtree and React skips reconciling it.
   const savedMarkers = useMemo(
     () =>
-      visibleComments.map(({ comment, markerNumber, snapshot, anchorState }) => {
-        if (isNestedPreviewCommentId(snapshot.elementId)) return null;
-        if (pinBridge && canRenderPinInPreview(snapshot, comment.position, contentOrigins)) return null;
-        const contentPoint = normalizePreviewCommentContentPoint(snapshot.position.contentPoint ?? comment.position.contentPoint);
+      visibleComments.map(({ comment, authorName, avatarUrl, snapshot }) => {
+        if (pinBridge || isNestedPreviewCommentId(snapshot.elementId)) return null;
+        const contentPoint = normalizePreviewCommentContentPoint(snapshot.position.contentPoint);
         const point = contentPoint ? projectCommentContentPoint(contentPoint, contentOrigins) : null;
         if (contentPoint && !point) return null;
         const bounds = overlayBoundsFromSnapshot(snapshot, scale, overlayOffset);
         const label = commentTargetDisplayName(comment);
-        const drifted = anchorState !== 'anchored';
-        const author = resolveAuthor(comment.authorMemberId);
-        const authorName = comment.authorDisplayName?.trim() || author?.displayName || '';
         return (
           <div
             key={comment.id}
-            className={`comment-saved-marker${drifted ? ` comment-saved-marker--${anchorState}` : ''}`}
+            className="comment-saved-marker"
+            data-comment-location={snapshot.locationKind}
             style={{
               left: bounds.left,
               top: bounds.top,
@@ -6362,8 +6075,8 @@ function CommentPreviewOverlays({
               height: bounds.height,
             }}
             data-testid={`comment-saved-marker-${comment.elementId}`}
-            data-anchor-state={anchorState}
-            onClick={() => onToggleCommentRef.current(comment, snapshot)}
+            data-anchor-state="anchored"
+            onClick={() => onToggleCommentRef.current(comment)}
           >
             <div className="comment-saved-outline" />
             <button
@@ -6371,41 +6084,36 @@ function CommentPreviewOverlays({
               className="comment-saved-pin"
               aria-expanded={comment.id === activeExistingCommentId}
               data-comment-hovered={hoveredCommentId === comment.id ? '' : undefined}
-              style={savedCommentPinStyle(point ? { ...snapshot, hoverPoint: point } : snapshot, scale)}
+              style={{
+                ...savedCommentPinStyle(point ? { ...snapshot, hoverPoint: point } : snapshot, scale),
+                backgroundColor: avatarColorForDisplayName(authorName),
+              }}
               onClick={(event) => {
                 event.stopPropagation();
-                onToggleCommentRef.current(comment, snapshot);
+                onToggleCommentRef.current(comment);
               }}
               onPointerEnter={(event) => {
                 if (event.pointerType !== 'touch') onCommentHover(comment.id, true);
               }}
               onPointerLeave={() => onCommentHover(comment.id, false)}
-              title={
-                drifted
-                  ? `${markerNumber}. ${label} · ${anchorStateLabel(anchorState)}`
-                  : `${markerNumber}. ${label}: ${comment.note}`
-              }
+              title={label + ': ' + comment.note}
               aria-label={`Open comment for ${label}`}
             >
               <CommentAuthorAvatarImage
-                src={comment.authorAvatarUrl?.trim() || author?.avatarUrl}
-                fallback={(
-                  <span aria-hidden="true" className="comment-saved-pin-fallback" style={{ background: avatarColorForDisplayName(authorName) }}>
-                    {commentAuthorInitials(authorName)}
-                  </span>
-                )}
+                src={avatarUrl}
+                fallback={<span className="comment-saved-pin-fallback" aria-hidden="true">{commentAuthorInitials(authorName)}</span>}
               />
             </button>
           </div>
         );
       }),
-     [visibleComments, pinBridge, contentOrigins, scale, overlayOffset, activeExistingCommentId, resolveAuthor, hoveredCommentId, onCommentHover],
+     [visibleComments, pinBridge, contentOrigins, scale, overlayOffset, activeExistingCommentId, hoveredCommentId, onCommentHover],
   );
   const targetOverlay = activeTarget ?? hoveredTarget;
   return (
     <div className="comment-overlay-layer" aria-hidden={false}>
       {savedMarkers}
-      {targetOverlay ? (
+      {targetOverlay && targetOverlay.locationKind !== 'historical' ? (
         <CommentTargetOverlay
           snapshot={targetOverlay}
           scale={scale}
@@ -6470,10 +6178,14 @@ function retainCommentHoverPoint(
   refreshed: PreviewCommentSnapshot,
 ): PreviewCommentSnapshot {
   if (current.elementId !== refreshed.elementId || current.position.pageId !== refreshed.position.pageId) return refreshed;
-  const interactionSteps = refreshed.position.interactionSteps ?? current.position.interactionSteps;
+  if (refreshed.position.anchorId && current.position.anchorId !== refreshed.position.anchorId) return refreshed;
   const contentPoint = refreshed.position.contentPoint ?? current.position.contentPoint;
-  const next = contentPoint || (interactionSteps && !refreshed.position.interactionSteps)
-    ? { ...refreshed, position: { ...refreshed.position, interactionSteps, contentPoint } }
+  const reference = refreshed.position.reference ?? current.position.reference;
+  const presentation = refreshed.position.presentation ?? current.position.presentation;
+  const noticePresentation = refreshed.position.noticePresentation ?? current.position.noticePresentation;
+  const homePoint = current.position.homePoint ?? refreshed.position.homePoint;
+  const next = contentPoint || reference || presentation || noticePresentation || homePoint
+    ? { ...refreshed, position: { ...refreshed.position, contentPoint, reference, presentation, noticePresentation, homePoint } }
     : refreshed;
   if (refreshed.hoverPoint || !current.hoverPoint) return next;
   return {
@@ -6482,6 +6194,17 @@ function retainCommentHoverPoint(
       x: current.hoverPoint.x + refreshed.position.x - current.position.x,
       y: current.hoverPoint.y + refreshed.position.y - current.position.y,
     },
+  };
+}
+
+function refreshCommentSelection(current: PreviewCommentSnapshot, updated: PreviewCommentSnapshot): PreviewCommentSnapshot {
+  if (!current.position.anchorId) return retainCommentHoverPoint(current, updated);
+  if (updated.position.anchorId && updated.position.anchorId !== current.position.anchorId) return current;
+  const refreshed = retainCommentHoverPoint(current, updated);
+  return {
+    ...refreshed,
+    selector: current.selector,
+    position: { ...refreshed.position, ...normalizePreviewCommentMarker(current.position) },
   };
 }
 
@@ -8774,17 +8497,20 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [boardMode, setBoardMode] = useState(false);
   const [activeCommentPageId, setActiveCommentPageId] = useState<string | undefined>();
   const [hiddenCommentIds, setHiddenCommentIds] = useState<ReadonlySet<string> | null>(null);
-  const [commentFocus, setCommentFocus] = useState<{
-    id: string;
-    comment: PreviewComment;
-    fallback: PreviewCommentSnapshot | null;
-  } | null>(null);
-  const commentFocusRef = useRef(commentFocus);
-  const observedRecoveryPositions = useRef(new Map<string, PreviewComment['position']>());
-  const pendingRecoveryWrites = useRef(new Map<string, Promise<void>>());
+  const [previewFrames, setPreviewFrames] = useState<CommentPreviewState<PreviewComment>>({
+    visible: null, pending: null, focus: null,
+  });
+  const commentFocus = previewFrames.focus;
+  const commentReplay = previewFrames.pending ?? previewFrames.visible;
+  const [commentReplayFrame, setCommentReplayFrame] = useState<HTMLIFrameElement | null>(null);
+  const readyCommentReplay = useRef(new WeakMap<HTMLIFrameElement, string>());
+  const showCommentReplay = Boolean(boardMode && previewFrames.visible);
+  const [recoveredCommentAnchors, setRecoveredCommentAnchors] = useState(
+    () => new Map<string, NonNullable<ReturnType<typeof recoveredCommentMarker>>>(),
+  );
+  const commentFocusWindow = useRef<Window | null>(null);
   const commentFocusPrefix = useId();
   const commentFocusSerial = useRef(0);
-  commentFocusRef.current = commentFocus;
   const [commentPanelOpen, setCommentPanelOpen] = useState(false);
   const commentPanelToggleRef = useRef<HTMLButtonElement | null>(null);
   const commentPanelReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -8828,6 +8554,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // the user reported that mid-comment refresh as disruptive; eventual
   // consistency is preserved by the flush on close.
   const [annotationFrozenSource, setAnnotationFrozenSource] = useState<string | null>(null);
+  const annotationFrozenArtifactSourceRef = useRef<string | null>(null);
   const [manualEditViewportWidth, setManualEditViewportWidth] = useState<number | null>(null);
   const [commentPortalHost, setCommentPortalHost] = useState<HTMLElement | null>(null);
   const [previewBodyRef, previewBodySize] = usePreviewCanvasSize<HTMLDivElement>();
@@ -9693,6 +9420,20 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [savingComment, setSavingComment] = useState(false);
  const [sendingBoardBatch, setSendingBoardBatch] = useState(false);
   const [commentSavedToast, setCommentSavedToast] = useState<string | null>(null);
+  const [unlocatedCommentId, setUnlocatedCommentId] = useState<string | null>(null);
+  const [commentPreview] = useState(() => createCommentPreviewLifecycle<PreviewComment>({
+    requestId: () => commentFocusPrefix + '-' + ++commentFocusSerial.current,
+    canReplay: () => true,
+    render: setPreviewFrames,
+    abort: requestId => {
+      commentFocusWindow.current?.postMessage({ type: 'od:comment-focus-cancel', requestId }, '*');
+      commentFocusWindow.current = null;
+    },
+    timedOut: comment => {
+      setUnlocatedCommentId(comment.id);
+      if (comment.position.anchorId) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
+    },
+  }));
   const [templateSavedToast, setTemplateSavedToast] = useState<string | null>(null);
   const [versionRestoredToast, setVersionRestoredToast] = useState<{ id: number; message: string } | null>(null);
   const versionRestoredToastIdRef = useRef(0);
@@ -9821,18 +9562,19 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const clearBoardComposer = useCallback(() => {
     resumedCommentDraftRef.current = null;
     revealCommentInFrameRef.current = null;
-    commentFocusRef.current = null;
-    setCommentFocus(null);
+    commentPreview.reset();
     setActiveCommentTarget(null);
     setHoveredCommentTarget(null);
     setHoveredPodMemberId(null);
     setActivePreviewCommentId(null);
+    setUnlocatedCommentId(null);
     setCommentDraft('');
     setQueuedBoardNotes([]);
     setActiveCommentExistingAttachments([]);
     setStrokePoints([]);
-  }, []);
+  }, [commentPreview]);
   const previewStateKey = `${projectId}:${file.name}`;
+  useEffect(() => () => commentPreview.reset(), [commentPreview, previewStateKey]);
   const [slideState, setSlideState] = useState<SlideState | null>(
     () => htmlPreviewSlideState.get(previewStateKey) ?? null,
   );
@@ -10563,6 +10305,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (annotationFreezeActive) {
       if (annotationFrozenSource === null && livePreviewSource != null) {
+        annotationFrozenArtifactSourceRef.current = source;
         setAnnotationFrozenSource(livePreviewSource);
       } else if (
         annotationFrozenSource !== null &&
@@ -10570,17 +10313,24 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         livePreviewSource != null &&
         livePreviewSource !== annotationFrozenSource
       ) {
+        annotationFrozenArtifactSourceRef.current = source;
         setAnnotationFrozenSource(livePreviewSource);
       }
     } else if (annotationFrozenSource !== null) {
+      annotationFrozenArtifactSourceRef.current = null;
       setAnnotationFrozenSource(null);
     }
-  }, [annotationFreezeActive, annotationFrozenSource, livePreviewSource, liveHtml]);
+  }, [annotationFreezeActive, annotationFrozenSource, livePreviewSource, liveHtml, source]);
   const previewSource = (manualEditMode && manualEditFrozenSource !== null)
     ? manualEditFrozenSource
     : (annotationFreezeActive && annotationFrozenSource !== null)
       ? annotationFrozenSource
       : livePreviewSource;
+  const commentArtifactSource = manualEditMode ? undefined
+    : applicationPreview ? previewSource ?? undefined
+      : annotationFreezeActive && annotationFrozenSource !== null
+        ? annotationFrozenArtifactSourceRef.current ?? undefined
+        : source ?? undefined;
   const manualEditPageStylesEnabled = typeof source === 'string' && isManualEditFullHtmlDocument(source);
   const urlModeBridge = hasUrlModeBridge(routingHtmlSource);
   const manualEditRequiresSrcDoc = !publishedSrcDoc && (manualEditMode || manualEditSrcDocActive);
@@ -10610,6 +10360,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [passiveLargeHtmlPreview, routingHtmlSource]);
   const urlDocumentGuardsAvailable =
     liveHtml === undefined && file.size <= PREVIEW_URL_GUARD_MAX_HTML_BYTES;
+  const vueCommentProjection = useMemo(() => !needsPowered && htmlNeedsVueCommentProjection(routingHtmlSource),
+    [needsPowered, routingHtmlSource]);
   // Set by the injected guard's `od:redirect-loop-blocked` postMessage. The
   // browser makes `window.location` unforgeable, so a runaway reload can only be
   // stopped host-side — parking the srcDoc iframe on static content below. File-
@@ -10756,14 +10508,18 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (needsRedirectGuard && !needsPowered) query.push('odPreviewBridge=redirect');
     return query.join('&');
   }, [needsFocusGuard, needsPowered, needsRedirectGuard, needsSandboxShim]);
+  const artifactCommentEvidence = useMemo(() =>
+    Object.keys(splitPreviewCommentEvidence(routingHtmlSource ?? '').anchors).length > 0, [routingHtmlSource]);
   const urlLoadDecision: UrlLoadDecision = {
     mode,
     applicationRuntime: applicationPreview !== null || applicationPending || applicationFailed,
     taskToolbarBridges,
     isDeck: effectiveDeck,
     commentMode: boardMode,
+    artifactCommentEvidence,
     commentPages: !needsPowered && /\bdata-od-page-id\b/.test(routingHtmlSource ?? ''),
     commentDialogs: !needsPowered && /<dialog\b|\b(?:role\s*=\s*["']dialog|aria-modal\s*=\s*["']true)/i.test(routingHtmlSource ?? ''),
+    vueCommentProjection,
     urlSnapshotBridge: urlSelectionBridgeReady,
     editMode: manualEditMode,
     urlModeBridge,
@@ -11416,12 +11172,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         ? null
         : previewSourceFingerprint(previewSource);
       const cached = htmlPreviewSrcDocTransportState.get(srcDocTransportIdentity);
+      const hasCommentSource = commentArtifactSource !== undefined;
       // A remount can begin before its source fetch resolves. Reuse the last
       // complete transport for this exact file revision so React reattaches
-      // the parked iframe without changing a single srcdoc byte.
+      // the parked iframe without changing a single srcdoc byte. A document
+      // built in Edit may have the same preview bytes but lack comment evidence.
       if (
         cached
         && !applicationPending && !applicationFailed
+        && (!hasCommentSource || cached.hasCommentSource)
         && (sourceFingerprint === null || cached.sourceFingerprint === sourceFingerprint)
       ) {
         cacheSrcDocTransport(srcDocTransportIdentity, cached);
@@ -11430,6 +11189,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       const generation = nextPreviewTransportGeneration();
       const entry: SrcDocTransportCacheEntry = {
         sourceFingerprint: sourceFingerprint ?? '',
+        hasCommentSource,
         generation,
         srcDoc: previewSource && !applicationPending && !applicationFailed ? (applicationPreview?.transport === 'document-url' ? buildApplicationBridgeSrcdoc : buildSrcdoc)(previewSource, {
           deck: effectiveDeck,
@@ -11439,6 +11199,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
           hideDeckChrome: effectiveDeck,
           selectionBridge: true,
+          commentArtifactSource,
           // Always inject the manual-edit bridge into the PREVIEW srcDoc (not the
           // export path), so the document is byte-identical across preview /
           // comment / draw / edit. The bridge boots dormant (`enabled=false`) and
@@ -11474,6 +11235,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       applicationPending,
       applicationFailed,
       effectiveDeck,
+      commentArtifactSource,
       srcDocTransportIdentity,
       previewStateKey,
       reloadKey,
@@ -11660,6 +11422,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       hideDeckChrome: effectiveDeck,
       deckClickNavigation: effectiveDeck,
       selectionBridge: true,
+      commentArtifactSource: source ?? undefined,
       previewFocusGuard: true,
     }) : ''),
     [
@@ -11674,6 +11437,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       file.name,
       previewStateKey,
       srcDocBaseHref,
+      source,
     ],
   );
   // Per-slide thumbnail documents are built lazily by DeckThumbnailRail, one
@@ -11729,11 +11493,18 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // window leaves those bindings behind and can prevent the next render's
   // authored script from attaching any handlers.
   const commentNavigationNeedsFreshDocument = urlLoadDecision.commentPages || urlLoadDecision.commentDialogs;
+  const electronBootstrap = !commentNavigationNeedsFreshDocument
+    && typeof navigator !== 'undefined' && /\bElectron\//.test(navigator.userAgent);
+  // A sandboxed Blob can scroll without updating location.hash. Keep the
+  // stable Electron shell, but load it via srcdoc so replay sees the fragment.
+  const inlineBootstrap = useMemo(() => electronBootstrap
+    && /\b(?:on)?hashchange\b|\blocation\s*\.\s*hash\b|<a\b[^>]*\shref\s*=\s*["']?#[^\s"'<>]/i.test(routingHtmlSource ?? ''),
+    [electronBootstrap, routingHtmlSource]);
   const persistentSrcDocTransportUrl = useMemo(
-    () => commentNavigationNeedsFreshDocument ? null : persistentPreviewBootstrapUrl(lazySrcDocTransport),
-    [commentNavigationNeedsFreshDocument, lazySrcDocTransport],
+    () => electronBootstrap && !inlineBootstrap ? persistentPreviewBootstrapUrl(lazySrcDocTransport) : null,
+    [electronBootstrap, inlineBootstrap, lazySrcDocTransport],
   );
-  const usesPersistentSrcDocTransport = applicationPreview !== null || persistentSrcDocTransportUrl !== null;
+  const usesPersistentSrcDocTransport = applicationPreview !== null || inlineBootstrap || persistentSrcDocTransportUrl !== null;
   const [srcDocTransportResetKey, setSrcDocTransportResetKey] = useState(0);
   const [srcDocShellReady, setSrcDocShellReady] = useState(false);
   const [srcDocRecoveryGeneration, setSrcDocRecoveryGeneration] = useState<string | null>(null);
@@ -12882,20 +12653,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     win.postMessage({ type: 'od:inspect-mode', enabled: inspectMode }, '*');
   }, [inspectMode, srcDoc, useUrlLoadPreview, workspaceActive]);
 
-  // Mirror the bridge's `od:comment-targets` broadcast into
-  // `liveCommentTargets` whenever EITHER Inspect or Comments mode is
-  // active. The boardMode-only useEffect below still handles its
-  // own comment-specific events (hover / click target / pod), but
-  // the targets list itself is mode-agnostic — it's just "which
-  // elements on the page carry data-od-id / data-screen-label".
-  // Without this listener Inspect mode never learns the artifact's
-  // annotation count, and the empty-state hint added for #890 would
-  // misfire (always firing in Inspect mode, even on annotated
-  // artifacts) because the comment-mode listener short-circuits on
-  // `!boardMode`. Issue #890.
+  // The board listener handles its own targets, including pod selection.
+  // Inspect alone needs the annotation count for its empty-state hint.
   useEffect(() => {
-    if (!workspaceActive) return;
-    if (!inspectMode && !boardMode) {
+    if (!workspaceActive || boardMode) return;
+    if (!inspectMode) {
       setLiveCommentTargets((current) => (current.size > 0 ? new Map() : current));
       return;
     }
@@ -13013,81 +12775,121 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   const draftContentContainer = activeCommentTarget?.position.contentPoint?.containerSelector;
   const commentsUseUrlFrame = Boolean(publishedSrcDoc);
+  const recoveredPositions = useMemo(() => {
+    const positions = new Map<string, PreviewComment['position']>();
+    if (commentArtifactSource === undefined) return positions;
+    let revision: string | undefined;
+    for (const comment of previewComments) {
+      if (comment.filePath !== file.name || comment.parentId) continue;
+      const { anchorId, artifactAnchor, homePoint, reference } = comment.position;
+      if (anchorId ? !artifactAnchor || artifactAnchor.display : !homePoint || !reference) continue;
+      const key = recoveredCommentDisplayKey(previewStateKey, comment);
+      let recovered = recoveredCommentAnchors.get(key);
+      if (!recovered) {
+        try {
+          const stored = window.localStorage.getItem(key);
+          if (stored) recovered = recoveredCommentMarker(comment, JSON.parse(stored));
+        } catch {
+          continue;
+        }
+      }
+      if (!recovered?.artifactAnchor) continue;
+      revision ??= previewCommentSourceRevision(splitPreviewCommentEvidence(commentArtifactSource).source);
+      if (recovered.artifactAnchor.sourceRevision === revision) {
+        positions.set(comment.id, { ...comment.position, ...recovered });
+      }
+    }
+    return positions;
+  }, [commentArtifactSource, file.name, previewComments, previewStateKey, recoveredCommentAnchors]);
   const watchedCommentAnchors = useMemo(() => ({
     type: 'od:comment-watch-anchors',
+    targetScope: 'watched',
     draftContentContainer,
     comments: previewComments
       .filter((comment) => comment.filePath === file.name && !comment.parentId)
-      .map(({ id, elementId, selector, position, lastGoodPosition, label, htmlHint, text, podMembers }) => {
-        const anchor = mergeSavedCommentRecovery(position, lastGoodPosition);
-        return {
-          id, elementId, selector, label, htmlHint, text, position: anchor, interactionSteps: anchor.interactionSteps,
-          contentPoint: anchor.contentPoint,
-          documentPoint: { x: anchor.x + (anchor.mx ?? 0), y: anchor.y + (anchor.my ?? 0) },
-          ...normalizePreviewCommentPageAnchor(anchor),
-          members: podMembers?.map(({ elementId, selector }) => ({ elementId, selector })),
-        };
-      }),
-  }), [draftContentContainer, file.name, previewComments]);
+      .map(({ id, elementId, selector, position, label, htmlHint, text }) => ({
+        id, elementId, selector, position: recoveredPositions.get(id) ?? position, label, htmlHint, text, contentPoint: position.contentPoint,
+      })),
+  }), [draftContentContainer, file.name, previewComments, recoveredPositions]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame)) return;
     const frame = inTabPresent ? presentIframeRef.current
       : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
     frame?.contentWindow?.postMessage(watchedCommentAnchors, '*');
-  }, [boardMode, commentsUseUrlFrame, inTabPresent, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
+    commentReplayFrame?.contentWindow?.postMessage(watchedCommentAnchors, '*');
+  }, [boardMode, commentReplayFrame, commentsUseUrlFrame, inTabPresent, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
-    if (!commentFocus || !workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame)) return;
+    if (!commentFocus || !workspaceActive || !boardMode) return;
+    if (commentReplay && commentReplayFrame?.dataset.replayId !== commentReplay) return;
+    if (!commentReplay && !commentFocus.comment.position.homePoint && !commentFocus.comment.position.artifactAnchor
+      && !inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame) return;
     const { id, comment } = commentFocus;
-    let sentTo: Window | null = null;
+    const nativeReplay = Boolean(commentReplay && applicationPreview);
+    let replayReady = !nativeReplay || (commentReplayFrame !== null
+      && readyCommentReplay.current.get(commentReplayFrame) === srcDocTransportGeneration);
+    let replayActivated = replayReady;
+    const onReplayReady = (event: MessageEvent) => {
+      if (!nativeReplay || event.source !== commentReplayFrame?.contentWindow) return;
+      if (event.data?.type === 'od:srcdoc-transport-ready' && !replayActivated) {
+        replayActivated = true;
+        commentReplayFrame?.contentWindow?.postMessage({
+          type: 'od:srcdoc-transport-activate', html: srcDocActivationContent, generation: srcDocTransportGeneration,
+        }, '*');
+      }
+      if (commentReplayFrame && !replayReady && event.data?.type === 'od:srcdoc-transport-activated'
+        && event.data.generation === srcDocTransportGeneration) {
+        readyCommentReplay.current.set(commentReplayFrame, srcDocTransportGeneration);
+        replayReady = true;
+        sendFocus();
+      }
+    };
     const sendFocus = () => {
-      const frame = inTabPresent ? presentIframeRef.current
+      if (commentPreview.focus?.id !== id) return;
+      const frame = commentReplay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
         : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
       const target = frame?.contentWindow ?? null;
+      if (!replayReady) {
+        target?.postMessage({ type: 'od:srcdoc-transport-shell-probe' }, '*');
+        return;
+      }
+      if (commentReplay) {
+        target?.postMessage({ type: 'od:comment-mode', enabled: true, mode: 'picker' }, '*');
+        target?.postMessage(watchedCommentAnchors, '*');
+      }
+      const sentTo = commentFocusWindow.current;
       if (sentTo && sentTo !== target) sentTo.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
-      sentTo = target;
+      commentFocusWindow.current = target;
       target?.postMessage({
         type: 'od:comment-focus',
+        homeOnly: commentFocus.homeOnly,
         requestId: id,
         commentId: comment.id,
         elementId: comment.elementId,
         selector: comment.selector,
         htmlHint: comment.htmlHint,
         text: comment.text,
-        historicalNoticeLabel: t('chat.comments.historicalNotice'),
         position: comment.position,
-        anchorOffset: { x: comment.position.mx ?? 0, y: comment.position.my ?? 0 },
-        documentPoint: {
-          x: comment.position.x + (comment.position.mx ?? 0),
-          y: comment.position.y + (comment.position.my ?? 0),
-        },
-        elementPoint: legacyCommentElementPoint(comment),
-        contentPoint: comment.position.contentPoint,
-        interactionSteps: comment.position.interactionSteps,
-        ...normalizePreviewCommentPageAnchor(comment.position),
         label: comment.label,
-        members: comment.podMembers?.map(({ elementId, selector }) => ({ elementId, selector })),
       }, '*');
     };
+    if (nativeReplay) window.addEventListener('message', onReplayReady);
     sendFocus();
     // The srcDoc transport can still be writing the artboard when the user
     // opens a card. The bridge deduplicates requests within each document.
     const timer = window.setInterval(sendFocus, 240);
-    const timeout = window.setTimeout(() => {
-      if (commentFocusRef.current?.id !== id) return;
-      if (comment.position.pageId || comment.position.collectionAnchor) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
-      setCommentFocus(null);
-    }, 4400);
     return () => {
+      if (nativeReplay) window.removeEventListener('message', onReplayReady);
       window.clearInterval(timer);
-      window.clearTimeout(timeout);
-      sentTo?.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
     };
-  }, [boardMode, commentFocus, commentsUseUrlFrame, inTabPresent, t, useUrlLoadPreview, workspaceActive]);
+  }, [applicationPreview, boardMode, commentFocus, commentPreview, commentReplay, commentReplayFrame, commentsUseUrlFrame, inTabPresent,
+    srcDocActivationContent, srcDocTransportGeneration, useUrlLoadPreview,
+    watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) {
+      commentPreview.reset();
       setCommentCreateMode(false);
       setHoveredCommentId(null);
       setHiddenCommentIds(null);
@@ -13106,12 +12908,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const snapshotFromData = (data: Partial<PreviewCommentSnapshot>): PreviewCommentSnapshot => {
       const mx = finiteBridgeInteger(data.position?.mx);
       const my = finiteBridgeInteger(data.position?.my);
-      const interactionSteps = normalizePreviewCommentInteractionSteps(data.position?.interactionSteps);
-      const collectionAnchor = normalizePreviewCommentCollectionAnchor(data.position?.collectionAnchor);
       const noticePresentation = normalizePreviewCommentNoticePresentation(data.position?.noticePresentation);
       const contentPoint = normalizePreviewCommentContentPoint(data.position?.contentPoint);
       return {
         filePath: file.name,
+        locationKind: data.locationKind,
         elementId: String(data.elementId || ''),
         selector: String(data.selector || ''),
         label: String(data.label || ''),
@@ -13123,11 +12924,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           height: clampBridgeCoordinate(data.position?.height),
           ...(mx === undefined ? {} : { mx }),
           ...(my === undefined ? {} : { my }),
-          ...(interactionSteps ? { interactionSteps } : {}),
           ...(noticePresentation ? { noticePresentation } : {}),
           ...(contentPoint ? { contentPoint } : {}),
-          ...(collectionAnchor ? { collectionAnchor } : {}),
           ...normalizePreviewCommentPageAnchor(data.position),
+          ...normalizePreviewCommentMarker(data.position),
         },
         hoverPoint: data.hoverPoint
           ? {
@@ -13144,7 +12944,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       };
     };
     function onMessage(ev: MessageEvent) {
-      if (!isCommentPreviewIframeSource(ev.source)) return;
+      const fromReplay = commentReplay && ev.source === commentReplayFrame?.contentWindow;
+      if (!fromReplay && (!isCommentPreviewIframeSource(ev.source) || commentReplay)) return;
       const data = ev.data as (Partial<PreviewCommentSnapshot> & {
         type?: string;
         targets?: Array<Partial<PreviewCommentSnapshot> & { commentId?: string }>;
@@ -13152,17 +12953,53 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         requestId?: string;
         hidden?: boolean;
         anchorUnavailable?: boolean;
+        homeRequired?: boolean;
+        locationKind?: PreviewCommentLocationKind;
+        locationReason?: PreviewCommentLocationReason;
         pageId?: string;
         hiddenCommentIds?: string[];
-        observedRecoveries?: Array<{ commentId: string; position: unknown }>;
+        closedDisplayCommentId?: string;
+        commentId?: string;
+        anchorId?: string;
+        sourceRevision?: string;
+        imageRevision?: string;
+        display?: unknown;
         origins?: CommentContentOrigin[];
         pinSession?: string;
         freePin?: boolean;
         blankArea?: boolean;
       }) | null;
       if (!data?.type) return;
-      const frame = inTabPresent ? presentIframeRef.current
+      const frame = fromReplay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
         : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+      if (data.type === 'od:comment-display-recovered') {
+        if (ev.source !== frame?.contentWindow || typeof data.anchorId !== 'string') return;
+        const saved = previewComments.find(comment => comment.filePath === file.name && !comment.parentId
+          && (data.commentId ? !comment.position.anchorId && comment.id === data.commentId : comment.position.anchorId === data.anchorId));
+        if (!saved) return;
+        const marker = recoveredCommentMarker(saved, data);
+        if (marker?.artifactAnchor) {
+          const key = recoveredCommentDisplayKey(previewStateKey, saved);
+          setRecoveredCommentAnchors(current => new Map(current).set(key, marker));
+          try {
+            window.localStorage.setItem(key, JSON.stringify({
+              anchorId: marker.anchorId, sourceRevision: marker.artifactAnchor.sourceRevision,
+              imageRevision: marker.artifactAnchor.imageRevision, display: marker.artifactAnchor.display,
+            }));
+          } catch {
+            // The current viewer can still use the in-memory evidence.
+          }
+        }
+        return;
+      }
+      function updateContentOrigins(values: CommentContentOrigin[]) {
+        const origins = values.filter((origin) => origin && typeof origin.selector === 'string'
+          && [origin.x, origin.y, origin.scaleX, origin.scaleY].every(Number.isFinite)
+          && origin.scaleX > 0 && origin.scaleY > 0
+          && (!origin.clip || [origin.clip.x, origin.clip.y, origin.clip.width, origin.clip.height].every(Number.isFinite)));
+        setCommentContentOrigins((current) =>
+          JSON.stringify(current) === JSON.stringify(origins) ? current : origins);
+      }
       if (data.type === 'od:comment-content-origins') {
         if (ev.source !== frame?.contentWindow || !Array.isArray(data.origins)) return;
         const pinSession = data.pinSession;
@@ -13170,25 +13007,25 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           setCommentPinBridge((current) => current?.frame === frame && current.session === pinSession
             ? current : { frame, session: pinSession });
         }
-        const origins = data.origins.filter((origin) => origin && typeof origin.selector === 'string'
-          && [origin.x, origin.y, origin.scaleX, origin.scaleY].every(Number.isFinite)
-          && origin.scaleX > 0 && origin.scaleY > 0
-          && (!origin.clip || [origin.clip.x, origin.clip.y, origin.clip.width, origin.clip.height].every(Number.isFinite)));
-        setCommentContentOrigins((current) =>
-          JSON.stringify(current) === JSON.stringify(origins) ? current : origins);
+        updateContentOrigins(data.origins);
         return;
       }
       if ((data.type === 'od:comment-targets' || data.type === 'od:comment-visibility' || data.type === 'od:comment-focus-result')
         && ev.source !== frame?.contentWindow) return;
       if (data.type === 'od:comment-visibility' || data.type === 'od:comment-targets') {
+        if (data.type === 'od:comment-visibility' && data.closedDisplayCommentId
+          && data.closedDisplayCommentId === activePreviewCommentIdRef.current && !commentPreview.focus) {
+          activePreviewCommentIdRef.current = null;
+          clearBoardComposer();
+        }
         setActiveCommentPageId(normalizePreviewCommentPageId(data.pageId));
         if (Array.isArray(data.hiddenCommentIds)) {
           const hidden = new Set(data.hiddenCommentIds);
           setHiddenCommentIds((current) => current && current.size === hidden.size
             && [...hidden].every((id) => current.has(id)) ? current : hidden);
           const activeId = activePreviewCommentIdRef.current;
-          if (activeId && hidden.has(activeId) && !commentFocusRef.current) {
-            setActiveCommentTarget((current) => current?.position.collectionAnchor ? null : current);
+          if (activeId && hidden.has(activeId) && !commentPreview.focus) {
+            setActiveCommentTarget(null);
             setHoveredCommentTarget(null);
           }
         } else if (data.type === 'od:comment-targets') {
@@ -13197,60 +13034,32 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         if (data.type === 'od:comment-visibility') return;
       }
       if (data.type === 'od:comment-focus-result') {
-        const focus = commentFocusRef.current;
-        if (!focus || focus.id !== data.requestId || activePreviewCommentIdRef.current !== focus.comment.id) return;
-        commentFocusRef.current = null;
-        setCommentFocus(null);
-        if (data.anchorUnavailable) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
+        const focus = commentPreview.focus;
         const target = snapshotFromData(data);
-        if (!target.elementId || !isValidCommentOverlayPosition(target.position)) {
-          if (!data.hidden && !focus.comment.position.collectionAnchor) {
-            const fallback = focus.fallback ?? liveSnapshotForComment(focus.comment, new Map());
-            setActiveCommentTarget(fallback);
-            setHoveredCommentTarget(fallback);
-          }
+        const valid = Boolean(target.elementId && isValidCommentOverlayPosition(target.position) && !data.hidden);
+        if (!focus || !commentPreview.result(data.requestId, activePreviewCommentIdRef.current, data, valid)) return;
+        commentFocusWindow.current = null;
+        const label = commentFocusLabel(data);
+        setCommentSavedToast(label ? t(`chat.comments.${label}`) : null);
+        if (!valid) {
+          setActiveCommentTarget(null);
+          setHoveredCommentTarget(null);
+          setUnlocatedCommentId(focus.comment.id);
           return;
         }
-        const snapshot = {
-          ...target,
-          position: { ...target.position, contentPoint: target.position.contentPoint ?? focus.comment.position.contentPoint },
-          hoverPoint: target.hoverPoint
-            ?? savedCommentHoverPoint(focus.comment.position, target.position, legacyCommentElementPoint(focus.comment))
-            ?? { x: target.position.x, y: target.position.y },
-        };
-        setActiveCommentTarget(snapshot);
-        setHoveredCommentTarget(snapshot);
-        setLiveCommentTargets((current) => new Map(current).set(snapshot.elementId, snapshot));
+        if (Array.isArray(data.origins)) updateContentOrigins(data.origins);
+        // The focus result can arrive before the visibility update for the revealed target.
+        setActiveCommentPageId(normalizePreviewCommentPageId(data.pageId));
+        setHiddenCommentIds((current) => current?.has(focus.comment.id)
+          ? new Set([...current].filter((id) => id !== focus.comment.id)) : current);
+        setUnlocatedCommentId(null);
+        setActiveCommentTarget(target);
+        setHoveredCommentTarget(target.locationKind === 'reference' ? null : target);
+        setVerifiedCommentTargets((current) => new Map(current).set(focus.comment.id, target));
+        setLiveCommentTargets((current) => new Map(current).set(target.elementId, target));
         return;
       }
       if (data.type === 'od:comment-targets' && Array.isArray(data.targets)) {
-        if (!commentFocusRef.current && Array.isArray(data.observedRecoveries)) {
-          for (const evidence of data.observedRecoveries) {
-            const comment = evidence && previewComments.find((entry) => entry.id === evidence.commentId
-              && entry.projectId === projectId && entry.filePath === file.name && !entry.parentId);
-            if (!comment) continue;
-            const stored = mergeSavedCommentRecovery(comment.position, comment.lastGoodPosition);
-            const previous = mergeObservedCommentRecovery(stored, observedRecoveryPositions.current.get(comment.id));
-            const recovered = mergeObservedCommentRecovery(previous, evidence.position);
-            if (recovered === previous) continue;
-
-            observedRecoveryPositions.current.set(comment.id, recovered);
-            const pending = pendingRecoveryWrites.current.get(comment.id);
-            const write = (pending ?? Promise.resolve()).then(() => persistCommentAnchor({
-              projectId: comment.projectId,
-              conversationId: comment.conversationId,
-              workspaceContext,
-              writeBack: { commentId: comment.id, anchorState: 'anchored', lastGoodPosition: recovered },
-            })).catch(() => {
-              if (observedRecoveryPositions.current.get(comment.id) === recovered) {
-                observedRecoveryPositions.current.delete(comment.id);
-              }
-            }).finally(() => {
-              if (pendingRecoveryWrites.current.get(comment.id) === write) pendingRecoveryWrites.current.delete(comment.id);
-            });
-            pendingRecoveryWrites.current.set(comment.id, write);
-          }
-        }
         const pageId = normalizePreviewCommentPageId(data.pageId);
         const next = new Map<string, PreviewCommentSnapshot>();
         const verified = new Map<string, PreviewCommentSnapshot>();
@@ -13263,17 +13072,20 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           if (!next.has(snapshot.elementId) || !item.commentId) next.set(snapshot.elementId, snapshot);
         });
         setVerifiedCommentTargets((current) => liveCommentTargetMapsEqual(current, verified) ? current : verified);
+        const activeId = activePreviewCommentIdRef.current;
+        const verifiedUpdate = activeId ? verified.get(activeId) : undefined;
+        if (verifiedUpdate && !commentPreview.focus) {
+          setUnlocatedCommentId((current) => current === activeId ? null : current);
+        }
         setLiveCommentTargets((current) => {
           const merged = retainLiveCommentHoverPoints(current, next);
           return liveCommentTargetMapsEqual(current, merged) ? current : merged;
         });
         setActiveCommentTarget((current) => {
-          if (!current) return null;
+          if (!current) return commentPreview.focus ? null : verifiedUpdate ?? null;
           const nested = isNestedPreviewCommentId(current.elementId);
           if (!nested && current.position.pageId && current.position.pageId !== pageId) return current;
-          const activeId = activePreviewCommentIdRef.current;
-          const verifiedUpdate = activeId ? verified.get(activeId) : undefined;
-          if (current.position.collectionAnchor && !verifiedUpdate) return current;
+          if (activeId && !verifiedUpdate) return current;
           const updated = verifiedUpdate && current.position.contentPoint
             ? { ...verifiedUpdate, elementId: current.elementId }
             : verifiedUpdate ?? next.get(current.elementId);
@@ -13282,9 +13094,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           }
           if (!updated && sameCommentDraftTarget(resumedCommentDraftRef.current?.target, current)) return current;
           if (!updated || !isValidCommentOverlayPosition(updated.position)) {
-            return nested || commentFocusRef.current || (activeId && current.position.contentPoint) ? current : null;
+            return nested || commentPreview.focus || (activeId && current.position.contentPoint) ? current : null;
           }
-          const retained = retainCommentHoverPoint(current, updated);
+          const retained = activeId ? retainCommentHoverPoint(current, updated) : refreshCommentSelection(current, updated);
           return commentSnapshotEqual(current, retained) ? current : retained;
         });
         setHoveredCommentTarget((current) => {
@@ -13313,8 +13125,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setActiveCommentTarget((current) => {
           if (!current || current.elementId !== snapshot.elementId
             || current.position.pageId !== snapshot.position.pageId) return current;
-          if (current.position.collectionAnchor && !snapshot.position.collectionAnchor) return current;
-          const retained = retainCommentHoverPoint(current, snapshot);
+          if (activePreviewCommentIdRef.current && current.position.anchorId !== snapshot.position.anchorId) return current;
+          const retained = activePreviewCommentIdRef.current
+            ? retainCommentHoverPoint(current, snapshot) : refreshCommentSelection(current, snapshot);
           return commentSnapshotEqual(current, retained) ? current : retained;
         });
         setHoveredCommentTarget((current) => {
@@ -13358,7 +13171,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       if (data.type === 'od:comment-target') {
         if ((data.freePin === true || data.blankArea === true)
-          && commentCreateMode && (activeCommentTarget || commentFocusRef.current) && ev.source === frame?.contentWindow) {
+          && commentCreateMode && (activeCommentTarget || commentPreview.focus) && ev.source === frame?.contentWindow) {
           clearBoardComposer();
           return;
         }
@@ -13374,8 +13187,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           return new Map(current).set(snapshot.elementId, snapshot);
         });
         if (shouldOpenComposer) {
-          commentFocusRef.current = null;
-          setCommentFocus(null);
+          commentPreview.cancel();
           resumedCommentDraftRef.current = null;
           activePreviewCommentIdRef.current = null;
           setActivePreviewCommentId(null);
@@ -13424,7 +13236,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, commentsUseUrlFrame, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, projectId, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive, workspaceContext]);
+  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, commentReplay, commentReplayFrame, commentsUseUrlFrame, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, projectId, commentPreview, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive, workspaceContext]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
@@ -15140,49 +14952,25 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function activatePreviewComment(comment: PreviewComment) {
-    const stored = mergeSavedCommentRecovery(comment.position, comment.lastGoodPosition);
-    const position = mergeObservedCommentRecovery(stored, observedRecoveryPositions.current.get(comment.id));
-    if (position !== comment.position) comment = { ...comment, position };
+    const recovered = recoveredPositions.get(comment.id);
+    if (recovered) comment = { ...comment, position: recovered };
+    setCommentSavedToast(null);
+    setUnlocatedCommentId(null);
     resumedCommentDraftRef.current = null;
-    revealCommentInFrameRef.current = comment.id;
-    const snapshot = liveSnapshotForComment(comment, liveCommentTargets) ?? {
-      filePath: comment.filePath,
-      elementId: comment.elementId,
-      selector: comment.selector,
-      label: comment.label,
-      text: comment.text,
-      position: comment.position,
-      hoverPoint: savedCommentHoverPoint(comment.position, comment.position),
-      htmlHint: comment.htmlHint,
-      style: comment.style,
-      selectionKind: comment.selectionKind ?? 'element',
-      memberCount: comment.memberCount,
-      podMembers: comment.podMembers,
-      ...(typeof comment.slideIndex === 'number' ? { slideIndex: comment.slideIndex } : {}),
-      ...(typeof comment.anchoredVersion === 'number' ? { anchoredVersion: comment.anchoredVersion } : {}),
-    };
-    if (typeof comment.slideIndex === 'number' && effectiveDeck && comment.slideIndex !== activeDeckSlideIndex) {
+    revealCommentInFrameRef.current = comment.position.anchorId ? comment.id : null;
+    if (comment.position.anchorId && typeof comment.slideIndex === 'number' && effectiveDeck && comment.slideIndex !== activeDeckSlideIndex) {
       goToSlide(comment.slideIndex);
     }
     setMode('preview');
-    const hasState = Boolean(comment.position.interactionSteps?.length);
-    const nested = isNestedPreviewCommentId(comment.elementId);
-    const shouldFocus = Boolean(comment.position.pageId)
-      || Boolean(comment.position.contentPoint)
-      || (comment.selectionKind !== 'pod' && !comment.elementId.startsWith('file-comment-')
-        && (nested || !isFreePreviewCommentId(comment.elementId) || hasState || urlLoadDecision.commentPages
-          || hiddenCommentIds?.has(comment.id)));
-    const available = !comment.position.collectionAnchor && !hiddenCommentIds?.has(comment.id) && (!hasState || hiddenCommentIds !== null)
-      && (nested || !comment.position.pageId || comment.position.pageId === activeCommentPageId);
-    const focus = shouldFocus ? {
-      id: `${commentFocusPrefix}-${++commentFocusSerial.current}`,
-      comment,
-      fallback: available ? snapshot : null,
-    } : null;
-    commentFocusRef.current = focus;
-    setCommentFocus(focus);
-    setActiveCommentTarget(!focus && available ? snapshot : null);
-    setHoveredCommentTarget(!focus && available ? snapshot : null);
+    if (previewFrames.visible || !useUrlLoadPreview || commentsUseUrlFrame || inTabPresent
+      || comment.position.homePoint || comment.position.artifactAnchor) {
+      commentPreview.start(comment, { recovered: Boolean(recovered), native: Boolean(applicationPreview) });
+    } else {
+      commentPreview.cancel();
+      setUnlocatedCommentId(comment.id);
+    }
+    setActiveCommentTarget(null);
+    setHoveredCommentTarget(null);
     setActivePreviewCommentId(comment.id);
     setCommentDraft(comment.note);
     setQueuedBoardNotes([]);
@@ -15307,7 +15095,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     closeCommentMode();
   }
 
-  const enableOverviewComments = Boolean(overviewComments);
   const openOverviewCommentsOnEntry = overviewComments?.openOnEntry === true;
   const overviewCommentEntryHandled = useRef(false);
   useEffect(() => {
@@ -15453,6 +15240,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
   }
 
+  function syncSavedArtifactAnchor(saved: PreviewComment) {
+    const { anchorId, artifactAnchor } = saved.position;
+    if (!anchorId || !artifactAnchor) return;
+    const frame = inTabPresent ? presentIframeRef.current
+      : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+    frame?.contentWindow?.postMessage({
+      type: 'od:comment-artifact-anchor-saved', anchorId, evidence: artifactAnchor,
+    }, '*');
+  }
+
   async function savePersistentComment() {
     if (!activeCommentTarget || !onSavePreviewComment) return;
     if (!commentDraft.trim()) return;
@@ -15467,6 +15264,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         activeComposerComment?.id,
       );
       if (saved) {
+        syncSavedArtifactAnchor(saved);
         if (sameCommentDraftTarget(pausedCommentRef.current?.target, activeCommentTarget)) pausedCommentRef.current = null;
         if (sameCommentDraftTarget(activeCommentTargetRef.current, activeCommentTarget)) {
           clearBoardComposer();
@@ -15475,7 +15273,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           setCommentCreateMode(true);
           setActivePreviewCommentId(saved.id);
         }
-        setCommentSavedToast(isFreePin ? t('chat.comments.pinSavedToast') : t('chat.comments.savedToast'));
+        setCommentSavedToast(t(isFreePin ? 'chat.comments.pinSavedToast' : 'chat.comments.savedToast'));
       }
     } finally {
       setSavingComment(false);
@@ -15503,6 +15301,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     try {
       const saved = await onSavePreviewComment(target, cleanNote, false);
       if (saved) {
+        syncSavedArtifactAnchor(saved);
         setCommentSavedToast(t('chat.comments.savedToast'));
         if (activeCommentTarget) clearBoardComposer();
       }
@@ -16210,7 +16009,6 @@ async function openReviewListModal() {
     () => previewComments.filter((comment) => !comment.parentId && comment.filePath === file.name),
     [file.name, previewComments],
   );
-  const canvasPinNumbersById = useMemo(() => taskCommentPinNumbers(previewComments), [previewComments]);
   // The side panel owns search and filter semantics. Respect its actual
   // visible set while it is mounted so the canvas never shows a pin whose
   // card has been filtered out, including when the panel is collapsed.
@@ -16306,11 +16104,7 @@ async function openReviewListModal() {
     ({ selector }) => selector === (activeContentPoint.containerSelector ?? '')
       || (selector === '' && Boolean(activeContentPoint.documentPoint)),
   );
-  const activeElementPoint = activeComposerComment && legacyCommentElementPoint(activeComposerComment);
-  const activePinPoint = activeContentPoint ? projectCommentContentPoint(activeContentPoint, commentContentOrigins)
-    : activeElementPoint && activeCommentTarget
-      ? savedCommentHoverPoint(activeComposerComment?.position, activeCommentTarget.position, activeElementPoint)
-      : undefined;
+  const activePinPoint = activeContentPoint && projectCommentContentPoint(activeContentPoint, commentContentOrigins);
   const displayCommentTarget = activeCommentTarget && activePinPoint
     ? { ...activeCommentTarget, hoverPoint: activePinPoint }
     : activeCommentTarget;
@@ -16487,12 +16281,27 @@ async function openReviewListModal() {
     activeComposerComment?.attachments ?? activeCommentExistingAttachments;
   const myMemberId = previewCommentAuthorId(workspaceContext, collab.member?.memberId);
   const sharedComments = collab.enabled || workspaceContext?.isSharedSpace === true;
-  const iAmProjectOwner = collab.isOwner;
-  const canDeleteComment = (comment: PreviewComment | null): boolean =>
-    Boolean(comment && isPreviewCommentAuthor(comment, myMemberId, sharedComments));
-  const commentAuthoredByMe = (comment: PreviewComment | null): boolean =>
-    !comment || canDeleteComment(comment);
-  const allowCommentSend = Boolean(onSendBoardCommentAttachments) && (!viewerOnly || Boolean(overviewComments));
+  const permissions = commentCapabilities({
+    canCreate: Boolean(onSavePreviewComment),
+    canReply: Boolean(onReplyPreviewComment),
+    canEdit: Boolean(onSavePreviewComment),
+    canDelete: Boolean(onRemovePreviewComment),
+    canChangeStatus: Boolean(onChangeCommentStatus),
+    canSend: Boolean(onSendBoardCommentAttachments) && (!viewerOnly || Boolean(overviewComments)),
+    canReorder: Boolean(onReorderPreviewComment),
+    multipleFiles: Boolean(onOpenFile && commentPagePaths && commentPagePaths.size > 1),
+  });
+  const permissionsFor = (comment: PreviewComment | null) => {
+    const author = Boolean(comment && isPreviewCommentAuthor(comment, myMemberId, sharedComments));
+    return commentCapabilities(permissions, {
+      canEdit: author,
+      canDelete: author,
+      canChangeStatus: Boolean(comment && !comment.parentId && (author || collab.isOwner)),
+      canSend: true,
+    });
+  };
+  const canDeleteComment = (comment: PreviewComment | null) => permissionsFor(comment).canDelete;
+  const allowCommentSend = permissions.canSend;
   const sendSingleCommentToChat = async (comment: PreviewComment) => {
     if (!allowCommentSend || commentSendDisabled || !onSendBoardCommentAttachments) return;
     fireCommentPopoverClick('send_to_chat');
@@ -16522,9 +16331,8 @@ async function openReviewListModal() {
         return onSavePreviewComment(target, note, false, comment.id, comment.parentId);
       }
     : undefined;
-  const canEditActiveComment = commentAuthoredByMe(activeComposerComment);
-  const canChangeCommentStatus = (comment: PreviewComment | null): boolean =>
-    Boolean(comment && (commentAuthoredByMe(comment) || iAmProjectOwner));
+  const canEditActiveComment = activeComposerComment ? permissionsFor(activeComposerComment).canEdit : permissions.canCreate;
+  const canChangeCommentStatus = (comment: PreviewComment | null) => permissionsFor(comment).canChangeStatus;
 
   async function deleteOwnedComment(commentId: string) {
     const comment = allProjectComments.find((item) => item.id === commentId);
@@ -16603,10 +16411,14 @@ async function openReviewListModal() {
       },
     };
   })();
-  const commentComposerNode = boardMode && activeCommentTarget && displayCommentTarget && activeCommentTargetVisible ? (
+  const dockedComment = activeComposerComment && (activeComposerComment.id === unlocatedCommentId
+    || !activeCommentTargetVisible)
+    ? activeComposerComment : null;
+  const composerTarget = commentFocus ? null : dockedComment ?? (activeCommentTargetVisible ? displayCommentTarget : null);
+  const commentComposerNode = boardMode && composerTarget ? (
     <BoardComposerPopover
-      target={displayCommentTarget}
-      initialDraft={resumedCommentDraftRef.current?.commentId === activePreviewCommentId
+      target={composerTarget}
+      initialDraft={activeCommentTarget && resumedCommentDraftRef.current?.commentId === activePreviewCommentId
         && sameCommentDraftTarget(resumedCommentDraftRef.current.target, activeCommentTarget)
         ? resumedCommentDraftRef.current.draft : undefined}
       draftReaderRef={readCommentComposerDraftRef}
@@ -16616,9 +16428,9 @@ async function openReviewListModal() {
       canSendToAgent={allowCommentSend}
       canChangeCommentStatus={canChangeCommentStatus(activeComposerComment)}
       onChangeCommentStatus={onChangeCommentStatus ? (id, status) => onChangeCommentStatus?.(id, status) : undefined}
-      canReplyComment
+      canReplyComment={permissions.canReply}
       onReplyComment={onReplyPreviewComment}
-      canEditReplyComment={commentAuthoredByMe}
+      canEditReplyComment={comment => permissionsFor(comment).canEdit}
       canDeleteReplyComment={canDeleteComment}
       onSendComment={sendSingleCommentToChat}
       onEditReplyComment={saveCommentEdit}
@@ -16640,7 +16452,12 @@ async function openReviewListModal() {
         setQueuedBoardNotes((current) => current.filter((_, currentIndex) => currentIndex !== index))
       }
       onClose={clearBoardComposer}
-      onSaveComment={() => { fireCommentPopoverClick('save_comment'); return savePersistentComment(); }}
+      onSaveComment={async () => {
+        fireCommentPopoverClick('save_comment');
+        if (!dockedComment) return savePersistentComment();
+        const saved = await saveCommentEdit?.(dockedComment, commentDraft.trim());
+        if (saved) setCommentSavedToast(t('chat.comments.savedToast'));
+      }}
       onSendBatch={() => { fireCommentPopoverClick('send_to_chat'); return sendBoardBatch(); }}
       existingImages={
         activeComposerAttachments.map((attachment) => ({
@@ -16677,7 +16494,7 @@ async function openReviewListModal() {
         }
       }
       bounds={commentComposerPortalMetrics?.bounds ?? commentOverlayBounds}
-      docked={false}
+      docked={Boolean(dockedComment)}
       commenting
     />
   ) : null;
@@ -16690,7 +16507,7 @@ async function openReviewListModal() {
      replyComments={allProjectComments}
     projectId={projectId}
      currentFilePath={file.name}
-     commentPagePaths={enableOverviewComments ? undefined : commentPagePaths}
+     commentPagePaths={permissions.multipleFiles ? commentPagePaths : undefined}
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
@@ -16712,10 +16529,10 @@ async function openReviewListModal() {
         setSelectedSideCommentIds(allSelected ? new Set() : new Set(sendableIds));
       }}
       onClearSelection={() => setSelectedSideCommentIds(new Set())}
-      onReorder={(orderedIds, draggedId) => {
+      onReorder={permissions.canReorder ? (orderedIds, draggedId) => {
         const sortKey = computeReorderedSortKey(allProjectComments, orderedIds, draggedId);
         void onReorderPreviewComment?.(draggedId, sortKey);
-      }}
+      } : undefined}
       onReply={(comment) => {
         if (comment.filePath !== file.name) {
           if (inTabPresent && document.fullscreenElement === presentOverlayRef.current) {
@@ -16751,7 +16568,7 @@ async function openReviewListModal() {
           setSendingBoardBatch(false);
         }
       }}
-      onCreateComment={savePanelComment}
+      onCreateComment={permissions.canCreate ? savePanelComment : undefined}
       currentUser={commentAuthorSelf}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
@@ -16759,36 +16576,47 @@ async function openReviewListModal() {
       allowSendToChat={allowCommentSend}
       renderCreateForm
       t={t}
-      composer={null}
       onDeleteComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
       onChangeCommentStatus={onChangeCommentStatus}
       canChangeCommentStatus={canChangeCommentStatus}
       canDeleteComment={canDeleteComment}
-      canReplyComment={undefined}
-      onReplyComment={onReplyPreviewComment}
     />
   ) : null;
-  const commentOverlayFrame = inTabPresent ? presentIframeRef.current
+  const commentOverlayFrame = showCommentReplay ? commentReplayFrame : inTabPresent ? presentIframeRef.current
     : commentsUseUrlFrame ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+  const coveredPreviewStyle = showCommentReplay ? { opacity: 0, pointerEvents: 'none' } as const : undefined;
+  const commentReplayPreview = boardMode && [previewFrames.visible, previewFrames.pending].map(id => id && (
+    <iframe
+      key={id}
+      ref={id === commentReplay ? setCommentReplayFrame : undefined}
+      title={file.name}
+      data-replay-id={id}
+      data-testid={id === commentReplay ? 'artifact-comment-replay-frame' : 'artifact-comment-retained-frame'}
+      aria-hidden={id !== previewFrames.visible || undefined}
+      tabIndex={-1}
+      sandbox={applicationPreview ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
+      src={applicationPreview?.url}
+      srcDoc={applicationPreview ? undefined : publishedSrcDoc ?? srcDocActivationContent}
+      style={{
+        position: 'absolute', inset: 0, width: '100%', height: '100%', border: 0,
+        opacity: id === previewFrames.visible ? 1 : 0, pointerEvents: id === previewFrames.visible ? 'auto' : 'none',
+      }}
+    />
+  ));
   const overlayPinBridge = commentPinBridge?.frame === commentOverlayFrame && !effectiveDeck ? commentPinBridge : null;
   const commentPreviewOverlays = boardMode ? (
     <CommentPreviewOverlays
       comments={commentCreateMode ? visibleCanvasSideComments.filter((comment) =>
-        (comment.status === 'open' || comment.id === activePreviewCommentId)
+        Boolean(comment.position.anchorId || comment.position.reference || comment.position.homePoint)
+        && (comment.status === 'open' || comment.id === activePreviewCommentId)
         && !hiddenCommentIds?.has(comment.id)
-        && (isNestedPreviewCommentId(comment.elementId) || !comment.position.pageId || comment.position.pageId === activeCommentPageId)
-        && (!(comment.position.collectionAnchor || comment.elementId.startsWith('dom:')) || ((overlayPinBridge || effectiveDeck)
-          && verifiedCommentTargets.has(comment.id)))
-        && (hiddenCommentIds !== null || (!comment.position.interactionSteps?.length && !urlLoadDecision.commentPages)),
+        && (isNestedPreviewCommentId(comment.elementId) || !comment.position.pageId || comment.position.pageId === activeCommentPageId
+          || comment.id === activePreviewCommentId && verifiedCommentTargets.get(comment.id)?.locationKind === 'reference')
       ) : []}
-      markerNumbers={canvasPinNumbersById}
+      referenceLabel={t('chat.comments.anchorReferenceArea')}
       hoveredCommentId={hoveredCommentId}
       onCommentHover={handleCommentHover}
       resolveAuthor={resolveCommentAuthor}
-      driftLadder={collab.enabled}
-      currentVersion={collab.publishedVersion ?? undefined}
-      {...(collab.onLostAnchors ? { onLostAnchors: collab.onLostAnchors } : {})}
-      liveTargets={liveCommentTargets}
       verifiedCommentTargets={verifiedCommentTargets}
       hoveredTarget={hoveredCommentTarget}
       hoveredPodMemberId={hoveredPodMemberId}
@@ -16804,25 +16632,9 @@ async function openReviewListModal() {
       offsetY={commentOverlayOffset.y}
       strokePoints={strokePoints}
       activeSlideIndex={effectiveDeck ? slideState?.active ?? null : null}
-      onToggleComment={(comment, snapshot) => {
-        if (comment.id === activeComposerComment?.id && activeCommentTarget && activeCommentTargetVisible) {
-          clearBoardComposer();
-          return;
-        }
-        commentFocusRef.current = null;
-        revealCommentInFrameRef.current = null;
-        setCommentFocus(null);
-        resumedCommentDraftRef.current = null;
-        setCommentPanelOpen(true);
-        setCommentSidePanelCollapsed(false);
-        setCommentCreateMode(true);
-        setBoardMode(true);
-        setActiveCommentTarget(snapshot);
-        setHoveredCommentTarget(snapshot);
-        setActivePreviewCommentId(comment.id);
-        setCommentDraft(comment.note);
-        setQueuedBoardNotes([]);
-        setActiveCommentExistingAttachments(comment.attachments ?? []);
+      onToggleComment={(comment) => {
+        if (comment.id === activeComposerComment?.id) clearBoardComposer();
+        else activatePreviewComment(comment);
       }}
     />
   ) : null;
@@ -17270,8 +17082,9 @@ async function openReviewListModal() {
                             : `artifact-preview-frame-retained-${file.name}`}
                           data-od-render-mode={publishedSrcDoc ? 'srcdoc' : 'url-load'}
                           data-od-active={mode === 'preview' && useUrlLoadPreview ? 'true' : 'false'}
-                          aria-hidden={workspaceActive && mode === 'preview' && useUrlLoadPreview ? undefined : true}
-                          tabIndex={workspaceActive && mode === 'preview' && useUrlLoadPreview ? 0 : -1}
+                          aria-hidden={workspaceActive && mode === 'preview' && useUrlLoadPreview && !showCommentReplay ? undefined : 'true'}
+                          tabIndex={workspaceActive && mode === 'preview' && useUrlLoadPreview && !showCommentReplay ? 0 : -1}
+                          style={coveredPreviewStyle}
                           title={file.name}
                           data-od-powered={usePoweredPreview ? 'true' : undefined}
                           sandbox={urlFrameSandbox}
@@ -17289,8 +17102,9 @@ async function openReviewListModal() {
                             : `artifact-preview-frame-retained-${file.name}`}
                           data-od-render-mode={publishedSrcDoc ? 'srcdoc' : 'url-load'}
                           data-od-active={mode === 'preview' && useUrlLoadPreview ? 'true' : 'false'}
-                          aria-hidden={workspaceActive && mode === 'preview' && useUrlLoadPreview ? undefined : true}
-                          tabIndex={workspaceActive && mode === 'preview' && useUrlLoadPreview ? 0 : -1}
+                          aria-hidden={workspaceActive && mode === 'preview' && useUrlLoadPreview && !showCommentReplay ? undefined : 'true'}
+                          tabIndex={workspaceActive && mode === 'preview' && useUrlLoadPreview && !showCommentReplay ? 0 : -1}
+                          style={coveredPreviewStyle}
                           title={file.name}
                           data-od-powered={usePoweredPreview ? 'true' : undefined}
                           sandbox={urlFrameSandbox}
@@ -17313,8 +17127,9 @@ async function openReviewListModal() {
                           : `artifact-preview-frame-srcdoc-retained-${file.name}`}
                         data-od-render-mode="srcdoc"
                         data-od-active={mode === 'preview' && !useUrlLoadPreview ? 'true' : 'false'}
-                        aria-hidden={workspaceActive && mode === 'preview' && !useUrlLoadPreview ? undefined : true}
-                        tabIndex={workspaceActive && mode === 'preview' && !useUrlLoadPreview ? 0 : -1}
+                        aria-hidden={workspaceActive && mode === 'preview' && !useUrlLoadPreview && !showCommentReplay ? undefined : 'true'}
+                        tabIndex={workspaceActive && mode === 'preview' && !useUrlLoadPreview && !showCommentReplay ? 0 : -1}
+                        style={coveredPreviewStyle}
                         title={file.name}
                         sandbox={applicationPreview ? POWERED_PREVIEW_SANDBOX : 'allow-scripts allow-downloads'}
                         allow={applicationPreview ? POWERED_PREVIEW_ALLOW : undefined}
@@ -17415,6 +17230,7 @@ async function openReviewListModal() {
                           }
                         }}
                       />
+                      {!inTabPresent ? commentReplayPreview : null}
                       {useUrlLoadPreview && (urlPreviewFirstLoadPending || publishedReadonly.pending) ? (
                         // First-ever URL-load of this artifact: the iframe's own
                         // navigation may still be queued behind heavy same-origin
@@ -17744,6 +17560,9 @@ async function openReviewListModal() {
               <iframe
                 ref={presentIframeRef}
                 title="present"
+                aria-hidden={showCommentReplay || undefined}
+                tabIndex={showCommentReplay ? -1 : undefined}
+                style={coveredPreviewStyle}
                 sandbox={POWERED_PREVIEW_SANDBOX}
                 allow={POWERED_PREVIEW_ALLOW}
                 data-od-render-mode="url-load"
@@ -17761,6 +17580,9 @@ async function openReviewListModal() {
               <iframe
                 ref={presentIframeRef}
                 title="present"
+                aria-hidden={showCommentReplay || undefined}
+                tabIndex={showCommentReplay ? -1 : undefined}
+                style={coveredPreviewStyle}
                 sandbox="allow-scripts allow-downloads"
                 data-od-render-mode="srcdoc"
                 srcDoc={effectiveDeck ? presentationSrcDoc : srcDoc}
@@ -17770,12 +17592,16 @@ async function openReviewListModal() {
               <iframe
                 ref={presentIframeRef}
                 title="present"
+                aria-hidden={showCommentReplay || undefined}
+                tabIndex={showCommentReplay ? -1 : undefined}
+                style={coveredPreviewStyle}
                 sandbox="allow-scripts allow-downloads"
                 data-od-render-mode="url-load"
                 src={activePreviewSrcUrl}
                 onLoad={replayPresentCommentBridge}
               />
             )}
+            {inTabPresent ? commentReplayPreview : null}
             {inTabPresent ? commentPreviewOverlays : null}
             {inTabPresent ? commentComposerNode : null}
             {inTabPresent && boardMode && !commentCreateMode && hoveredCommentTarget && (!activeCommentTarget || commentPortalHost) ? (

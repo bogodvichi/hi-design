@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { pathContains } from '@open-design/platform';
 import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus } from '@open-design/contracts';
 import { load } from 'cheerio';
@@ -9,7 +11,10 @@ import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
 
 // Project-owned build receipt, alongside generated artifact metadata. Hidden from design-file lists.
 const RECEIPT = '.od-compiled-artifacts.json';
+const PLATFORM_COVER_FILE_NAMES = new Set(['.cover.png', '.cover.tmp.png']);
 const INVENTORY_MAX_ENTRIES = 20_000;
+const BUILD_COMPLETION_TIMEOUT_MS = 60 * 60_000;
+const execFileAsync = promisify(execFile);
 type SavedRecipe = {
   buildId: string;
   recipe: BuildRecipe;
@@ -19,7 +24,13 @@ type SavedRecipe = {
   /** Runtime checkout that owns the recipe's cwd and config files, when it differs from the task root. */
   sourceRoot?: string;
 };
-type Receipt = { version: 1; builds: Record<string, CompiledArtifactBuild>; recipes?: Record<string, SavedRecipe> };
+type Receipt = {
+  version: 1;
+  builds: Record<string, CompiledArtifactBuild>;
+  recipes?: Record<string, SavedRecipe>;
+  /** Internal runner roots for build receipts; not exposed through API DTOs. */
+  sourceRoots?: Record<string, string>;
+};
 export class CompiledArtifactUnavailableError extends Error {
   readonly code = 'COMPILED_ARTIFACT_REQUIRED';
 }
@@ -56,6 +67,29 @@ export async function compiledArtifactPath(root: string, relative: string) {
   return full;
 }
 
+/** The only directory holding compiled deliverables, directly under the task root. */
+export const COMPILED_OUTPUT_DIRECTORY = 'preview-dist';
+export const COMPILED_OUTPUT_FILE = `${COMPILED_OUTPUT_DIRECTORY}/index.html`;
+
+/**
+ * Compiled deliverables always live inside the task root's preview-dist
+ * directory. Build tools that default to dist, build, or output have to be
+ * redirected; those directories are ordinary task files, never deliverables.
+ */
+export function assertCompiledOutputFile(relative: string): string {
+  const normalized = relative.replaceAll('\\', '/').split('/').filter(Boolean).join('/');
+  const segments = normalized.split('/');
+  if (segments[0] !== COMPILED_OUTPUT_DIRECTORY || segments.length < 2
+    || segments.some(segment => segment === '.' || segment === '..')) {
+    throw new Error(`Compiled output must be written inside ${COMPILED_OUTPUT_DIRECTORY}/ at the task root (for example ${COMPILED_OUTPUT_FILE})`);
+  }
+  return normalized;
+}
+
+export function isCompiledOutputFile(relative: string): boolean {
+  try { assertCompiledOutputFile(relative); return true; } catch { return false; }
+}
+
 async function copyOutputTree(source: string, destination: string) {
   await mkdir(destination, { recursive: true });
   for (const entry of await readdir(source, { withFileTypes: true })) {
@@ -69,11 +103,11 @@ async function copyOutputTree(source: string, destination: string) {
 }
 
 /**
- * Mirror every whitelisted build output directory from the task-private
- * runtime runner into the task directory at the same relative path. The runner is
- * a rebuildable build environment, so its outputs must land in the task
- * directory before they can be registered or delivered. Existing task files
- * are merged and overwritten per file; unrelated task files are kept.
+ * Mirror the runner's root preview-dist directory into the task directory.
+ * The runner is the build authority, so its preview-dist replaces the task-side
+ * copy; without a runner preview-dist nothing is synced and the task-side
+ * deliverable is kept. Only preview-dist is a deliverable, so dist, build, and
+ * output in the runner stay where they are.
  */
 export async function syncCompiledArtifactOutputs(sourceRoot: string, root: string): Promise<string[]> {
   let canonicalSource: string, canonicalRoot: string;
@@ -84,26 +118,32 @@ export async function syncCompiledArtifactOutputs(sourceRoot: string, root: stri
     throw error;
   }
   if (canonicalSource === canonicalRoot) return [];
-  const copied: string[] = [];
-  async function walk(dir: string, prefix: string) {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-      // Whitelisted output directories are copied whole; do not descend to
-      // avoid duplicating a nested whitelisted directory.
-      if (ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(entry.name)) {
-        const destination = path.resolve(canonicalRoot, ...relative.split('/'));
-        if (!pathContains(canonicalRoot, destination)) continue;
-        await copyOutputTree(path.join(dir, entry.name), destination);
-        copied.push(relative);
-        continue;
-      }
-      if (entry.name === 'node_modules' || entry.name === '.git' || isIgnoredProjectDirName(entry.name)) continue;
-      await walk(path.join(dir, entry.name), relative);
+  const source = path.join(canonicalSource, COMPILED_OUTPUT_DIRECTORY);
+  if (!(await lstat(source).then(info => info.isDirectory(), () => false))) return [];
+  const destination = path.join(canonicalRoot, COMPILED_OUTPUT_DIRECTORY);
+  if (!pathContains(canonicalRoot, destination)) return [];
+  // Stage the copy first so a failed sync never leaves the task without its deliverable.
+  const staging = path.join(canonicalRoot, `.${COMPILED_OUTPUT_DIRECTORY}.sync-${randomUUID()}.tmp`);
+  await copyOutputTree(source, staging);
+  await replaceDirectory(staging, destination);
+  return [COMPILED_OUTPUT_DIRECTORY];
+}
+
+const RETRYABLE_SYNC_ERRORS = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
+
+async function replaceDirectory(staging: string, destination: string, attempts = 4): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await rm(destination, { recursive: true, force: true });
+      await rename(staging, destination);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (attempt >= attempts || !RETRYABLE_SYNC_ERRORS.has(code)) throw error;
+      // Windows can hold a short-lived handle on the old tree, so give it up before retrying.
+      await new Promise(resolve => setTimeout(resolve, 50 * attempt));
     }
   }
-  await walk(canonicalSource, '');
-  return copied;
 }
 
 function validRecipe(recipe: BuildRecipe) {
@@ -165,38 +205,88 @@ async function sourceDigest(root: string, outputFile: string): Promise<string> {
   await walk(root, ''); return hash.digest('hex');
 }
 
-/** Validate that an HTML artifact is a self-contained deliverable. */
+/** Validate that an HTML artifact can be opened directly with file://. */
 function assertStandaloneHtml(buffer: Buffer) {
   const document = load(buffer.toString('utf8'));
-  if (document('script[src],script[type="module"],link[rel="stylesheet"][href]').length) {
-    throw new Error('Standalone HTML must inline scripts and styles, without ES modules');
+  const fileRelativeReference = (value: string) => {
+    const raw = value.trim();
+    if (!raw || /^(?:data:|#|\?)/i.test(raw)) return true;
+    if (raw.startsWith('//') || raw.startsWith('/') || raw.startsWith('\\') || raw.includes('\\')) return false;
+    let decoded = raw;
+    try { decoded = decodeURIComponent(raw); } catch { return false; }
+    return !decoded.startsWith('//') && !decoded.startsWith('/') && !decoded.startsWith('\\')
+      && !/^[a-z][a-z0-9+.-]*:/i.test(decoded);
+  };
+  if (document('script[type="module"]').length
+    || document('script[src],link[rel="stylesheet"][href]').toArray()
+      .some(node => !fileRelativeReference(document(node).attr('src') ?? document(node).attr('href') ?? ''))) {
+    throw new Error('Standalone HTML must use classic scripts and file-relative assets, without ES modules');
   }
-  const inlineResource = (value: string) => !value.trim() || /^(?:data:|#)/i.test(value.trim());
   const externalAsset = document('img[src],source[src],video[src],video[poster],audio[src],track[src],iframe[src],embed[src],object[data]')
     .toArray().some(node => ['src', 'poster', 'data'].some(attribute => {
-      const value = document(node).attr(attribute); return value !== undefined && !inlineResource(value);
+      const value = document(node).attr(attribute); return value !== undefined && !fileRelativeReference(value);
     }));
   const externalCss = document('style').toArray().some(node => {
     const css = document(node).text().replace(/\/\*[\s\S]*?\*\//g, '');
-    return /@import\b/i.test(css) || Array.from(css.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)).some(match => !inlineResource(match[2] ?? ''));
+    const urlResource = Array.from(css.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)).some(match => !fileRelativeReference(match[2] ?? ''));
+    const importResource = Array.from(css.matchAll(/@import\s+(?:url\(\s*(['"]?)(.*?)\1\s*\)|(['"])(.*?)\3)/gi))
+      .some(match => !fileRelativeReference(match[2] ?? match[4] ?? ''));
+    return urlResource || importResource;
   });
-  if (externalAsset || externalCss) throw new Error('Standalone HTML must inline required media and CSS resources');
+  if (externalAsset || externalCss) throw new Error('Standalone HTML must use file-relative asset paths');
 }
 
 export interface CompiledArtifactInventory {
-  /** Task-relative representative output file, or null without a whitelisted output. */
+  /** Task-relative representative output file inside preview-dist, or null without a compiled output. */
   outputFile: string | null;
   /** Latest modification time across the artifact output. */
   outputMtime: number | null;
-  /** Whether any source file is newer than the artifact. Null when the scan was truncated. */
-  sourceChanged: boolean | null;
+  /** Latest source-file modification time, or null when the scan was truncated. */
+  sourceMtime: number | null;
+}
+
+function sourceIsNewer(
+  sourceMtime: number | null,
+  compiledAt: number,
+): boolean {
+  // Clock sampling granularity can leave a completed output behind its input by
+  // a few ms; registered source digests catch real edits within this window.
+  return sourceMtime === null || sourceMtime - compiledAt > 10;
+}
+
+async function latestSourceMtime(sourceRoot: string, excludeSourceFile?: string): Promise<number | null> {
+  let entries = 0, truncated = false, latest = 0;
+  async function walk(dir: string) {
+    for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (++entries > INVENTORY_MAX_ENTRIES) { truncated = true; return; }
+      if (item.isSymbolicLink()) continue;
+      const full = path.join(dir, item.name);
+      if (item.isDirectory()) {
+        if (item.name.startsWith('.') && item.name !== '.env'
+          || item.name === 'coverage' || isIgnoredProjectDirName(item.name)
+          || ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name)) continue;
+        await walk(full);
+        continue;
+      }
+      if (!item.isFile() || item.name.startsWith('.') && !item.name.startsWith('.env')
+        || item.name.endsWith('.artifact.json') || item.name === RECEIPT) continue;
+      if (item.name !== excludeSourceFile) latest = Math.max(latest, (await lstat(full)).mtimeMs);
+    }
+  }
+  try { await walk(sourceRoot); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  return truncated ? null : latest;
 }
 
 /**
- * Inspect whitelisted output directories and source freshness. Output directories
- * are identified by name at any depth; everything else is treated as source.
+ * Inspect the task root's preview-dist directory and source freshness. Other
+ * build output names (dist, build, output) are ordinary task files: they are
+ * neither deliverables nor source changes.
  */
-export async function inspectCompiledArtifactInventory(root: string): Promise<CompiledArtifactInventory> {
+export async function inspectCompiledArtifactInventory(
+  root: string, sourceRoot: string = root, options?: { excludeSourceFile?: string | undefined },
+): Promise<CompiledArtifactInventory> {
   type Candidate = { file: string; mtime: number; depth: number; index: boolean; html: boolean };
   const outputs: Candidate[] = [];
   let entries = 0, truncated = false, maxSourceMtime = 0;
@@ -214,7 +304,7 @@ export async function inspectCompiledArtifactInventory(root: string): Promise<Co
       }
     }
   }
-  async function walk(dir: string, prefix: string, depth: number) {
+  async function walk(dir: string, prefix: string) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       if (++entries > INVENTORY_MAX_ENTRIES) { truncated = true; return; }
       const name = prefix ? `${prefix}/${item.name}` : item.name;
@@ -222,68 +312,161 @@ export async function inspectCompiledArtifactInventory(root: string): Promise<Co
       if (item.isSymbolicLink()) continue;
       if (item.isDirectory()) {
         if (item.name === '.file-versions') continue;
-        if (ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name)) await collectOutput(full, name, depth + 1);
-        else if (!isIgnoredProjectDirName(item.name)) await walk(full, name, depth + 1);
+        if (!prefix && item.name === COMPILED_OUTPUT_DIRECTORY) await collectOutput(full, name, 1);
+        else if (!ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(item.name) && !isIgnoredProjectDirName(item.name)) await walk(full, name);
         continue;
       }
       if (!item.isFile() || item.name.startsWith('.') && !item.name.startsWith('.env')
+        || PLATFORM_COVER_FILE_NAMES.has(item.name)
         || item.name.endsWith('.artifact.json') || item.name === RECEIPT) continue;
-      maxSourceMtime = Math.max(maxSourceMtime, (await lstat(full)).mtimeMs);
+      if (name !== options?.excludeSourceFile) maxSourceMtime = Math.max(maxSourceMtime, (await lstat(full)).mtimeMs);
     }
   }
-  try { await walk(root, '', 0); } catch (error) {
+  try { await walk(root, ''); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  if (!outputs.length) return { outputFile: null, outputMtime: null, sourceChanged: truncated ? null : false };
+  if (sourceRoot !== root) maxSourceMtime = await latestSourceMtime(sourceRoot) ?? 0;
+  const sourceMtime = truncated ? null : maxSourceMtime;
+  if (!outputs.length) return { outputFile: null, outputMtime: null, sourceMtime };
   const outputMtime = Math.max(...outputs.map(item => item.mtime));
-  outputs.sort((a, b) => Number(b.index) - Number(a.index) || Number(b.html) - Number(a.html)
+  outputs.sort((a, b) => Number(b.html) - Number(a.html)
+    || Number(b.index) - Number(a.index)
     || a.depth - b.depth || b.mtime - a.mtime || a.file.localeCompare(b.file));
-  return { outputFile: outputs[0]!.file, outputMtime, sourceChanged: truncated ? null : maxSourceMtime > outputMtime };
+  return { outputFile: outputs[0]!.file, outputMtime, sourceMtime };
+}
+
+type BuildEnvironment = NonNullable<CompiledArtifactBuild['environment']>;
+
+function isEnvironmentSourcePath(relative: string) {
+  const segments = relative.split('/');
+  if (segments.some(name => ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(name) || isIgnoredProjectDirName(name))) return false;
+  const name = segments.at(-1)!;
+  return !PLATFORM_COVER_FILE_NAMES.has(name) && !(name.startsWith('.') && !name.startsWith('.env'))
+    && !name.endsWith('.artifact.json') && name !== RECEIPT;
+}
+
+async function runnerDirtyDigest(root: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync('git', [
+      '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
+      '--untracked-files=all', '--no-renames',
+    ], { cwd: root, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+    const hash = createHash('sha256');
+    for (const record of stdout.split('\0')) {
+      if (!record) continue;
+      const relative = record.slice(3);
+      if (!relative || !isEnvironmentSourcePath(relative)) continue;
+      hash.update(record).update('\0');
+      const file = path.resolve(root, ...relative.split('/'));
+      const info = await lstat(file).catch(() => null);
+      if (info?.isFile()) hash.update(await readFile(file));
+    }
+    return hash.digest('hex');
+  } catch { return null; }
+}
+
+async function runnerEnvironment(sourceRoot: string): Promise<BuildEnvironment> {
+  const root = await realpath(sourceRoot);
+  const revision = await execFileAsync('git', ['--literal-pathspecs', 'rev-parse', '--verify', 'HEAD^{commit}'], {
+    cwd: root, windowsHide: true, maxBuffer: 1024 * 1024,
+  }).then(({ stdout }) => stdout.trim()).catch(() => null);
+  return { kind: 'runner', revision, dirtyDigest: await runnerDirtyDigest(root) };
+}
+
+function sameBuildEnvironment(left?: BuildEnvironment, right?: BuildEnvironment) {
+  if (!left || !right) return false;
+  return left.kind === right.kind && left.revision === right.revision
+    && (left.dirtyDigest ?? null) === (right.dirtyDigest ?? null);
+}
+
+async function outputTreeDigest(root: string): Promise<string | null> {
+  const hash = createHash('sha256');
+  let count = 0, total = 0;
+  async function collect(dir: string, prefix: string) {
+    for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (item.isSymbolicLink()) continue;
+      const name = prefix ? `${prefix}/${item.name}` : item.name;
+      if (item.isDirectory()) {
+        if (item.name === 'node_modules' || item.name === '.git') continue;
+        await collect(path.join(dir, item.name), name);
+      } else if (item.isFile()) {
+        if (++count > INVENTORY_MAX_ENTRIES || (total += (await lstat(path.join(dir, item.name))).size)
+          > 256 * 1024 * 1024) throw new Error('Artifact inventory exceeds build receipt budget');
+        hash.update(name).update('\0').update(await readFile(path.join(dir, item.name))).update('\0');
+      }
+    }
+  }
+  try { await collect(path.join(root, COMPILED_OUTPUT_DIRECTORY), COMPILED_OUTPUT_DIRECTORY); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  return count ? hash.digest('hex') : null;
 }
 
 export interface CompiledArtifactStatusRead {
   build: CompiledArtifactBuild | null;
-  /** A whitelisted output exists on disk right now, independent of the receipt. */
+  /** The preview-dist entry on disk right now, or the legacy registered file. Null when absent. */
+  artifactFile: string | null;
+  /** A compiled output exists in preview-dist right now, independent of the receipt. */
   artifactPresent: boolean;
 }
 
 /**
  * Resolve the conversation's compiled-artifact status from the receipt plus the
- * current filesystem. A whitelisted output directory means "compiled" and stays
+ * current filesystem. A preview-dist output means "compiled" and stays
  * shareable; source files newer than that output only mean that a recompilation
- * is available. Without a whitelisted output the receipt alone decides, and its
+ * is available. Without a preview-dist output the receipt alone decides, and its
  * digests stay authoritative for delivery verification.
  */
-export async function readCompiledArtifactStatus(root: string, conversationId: string): Promise<CompiledArtifactStatusRead> {
-  const inventory = await inspectCompiledArtifactInventory(root);
-  if (inventory.outputFile === null || inventory.outputMtime === null) {
-    return { build: await readCompiledArtifact(root, conversationId), artifactPresent: false };
-  }
-  const build = (await records(root)).builds[conversationId];
+export async function readCompiledArtifactStatus(
+  root: string, conversationId: string, runtimeRoot?: string,
+): Promise<CompiledArtifactStatusRead> {
+  const receipt = await records(root);
+  const build = receipt.builds[conversationId];
+  const inventory = await inspectCompiledArtifactInventory(root, runtimeRoot ?? root, {
+    excludeSourceFile: build?.outputFile,
+  });
+  // Legacy receipts may still point at a dist/build/output file. Keep them
+  // usable until the next recompile, which registers preview-dist instead.
+  const registeredPresent = Boolean(build && inventory.outputFile === null
+    && await lstat(path.join(root, build.outputFile)).then(info => info.isFile(), () => false));
+  const artifactFile = inventory.outputFile ?? (registeredPresent && build ? build.outputFile : null);
+  const artifactPresent = artifactFile !== null;
   if (build?.status === 'building') {
-    if (Date.now() - build.startedAt <= 15 * 60_000) return { build, artifactPresent: true };
-    await failCompiledArtifact(root, conversationId, build.id, 'Build completion was not registered within 15 minutes');
+    if (Date.now() - build.startedAt <= BUILD_COMPLETION_TIMEOUT_MS) {
+      return { build, artifactFile, artifactPresent };
+    }
+    const failed = await failCompiledArtifact(
+      root, conversationId, build.id, 'Build completion was not registered within 60 minutes',
+    );
+    return { build: failed, artifactFile, artifactPresent };
   }
-  if (build?.status === 'ready' && inventory.outputFile === build.outputFile && inventory.sourceChanged === false) {
-    return { build, artifactPresent: true };
+  if (build) {
+    return {
+      build: await readCompiledArtifact(root, conversationId, runtimeRoot, inventory),
+      artifactFile,
+      artifactPresent,
+    };
   }
-  const stale = inventory.sourceChanged !== false;
-  const shared = build && build.outputFile === inventory.outputFile;
-  return { artifactPresent: true, build: {
-    id: shared ? build.id : `artifact:${inventory.outputFile}`,
+  if (artifactFile === null || inventory.outputMtime === null) {
+    return { build: null, artifactFile: null, artifactPresent: false };
+  }
+  const stale = inventory.sourceMtime === null || inventory.sourceMtime > inventory.outputMtime;
+  return { artifactFile, artifactPresent: true, build: {
+    id: `artifact:${artifactFile}`,
     status: stale ? 'stale' : 'ready',
-    sourceFile: shared ? build.sourceFile : 'index.html',
-    outputFile: inventory.outputFile,
-    sourceDigest: shared ? build.sourceDigest : null,
-    outputDigest: shared ? build.outputDigest : null,
-    startedAt: shared ? build.startedAt : inventory.outputMtime,
+    sourceFile: 'index.html',
+    outputFile: artifactFile,
+    sourceDigest: null,
+    outputDigest: null,
+    startedAt: inventory.outputMtime,
     completedAt: inventory.outputMtime,
     error: stale ? 'Source files changed since the last compilation' : null,
   } };
 }
 
-export async function resolveCompiledArtifactStatus(root: string, conversationId: string): Promise<CompiledArtifactBuild | null> {
-  return (await readCompiledArtifactStatus(root, conversationId)).build;
+export async function resolveCompiledArtifactStatus(
+  root: string, conversationId: string, runtimeRoot?: string,
+): Promise<CompiledArtifactBuild | null> {
+  return (await readCompiledArtifactStatus(root, conversationId, runtimeRoot)).build;
 }
 
 /** End an in-progress build because its conversation run stopped. */
@@ -314,21 +497,53 @@ export async function beginCompiledArtifact(
     if (sourceRoot && pathContains(path.resolve(sourceRoot), path.resolve(root, input.file))) {
       throw new Error('Compiled output must be copied into the task directory');
     }
+    const file = path.relative(path.resolve(root), path.resolve(root, input.file)).split(path.sep).join('/');
     input = { ...input, sourceFile: path.relative(await realpath(sourceRoot ?? root), source).split(path.sep).join('/'),
-      file: path.relative(path.resolve(root), path.resolve(root, input.file)).split(path.sep).join('/') };
+      file: assertCompiledOutputFile(file) };
   }
-  const captured = input ? await sourceDigest(root, input.file.replaceAll('\\', '/')) : null;
+  const captured = input ? await sourceDigest(sourceRoot ?? root, input.file) : null;
+  const runnerRoot = sourceRoot ? await realpath(sourceRoot) : undefined;
+  const environment = runnerRoot ? await runnerEnvironment(runnerRoot) : undefined;
   return mutate(root, receipt => {
     const prior = receipt.builds[conversationId];
     if (!input && prior?.status === 'building') return prior;
     if (input?.buildId && prior?.id !== input.buildId) throw new Error('Build attempt is no longer current');
+    // The deliverable location is fixed. A legacy receipt pointing at another
+    // directory is superseded by preview-dist on the next build attempt.
     const build: CompiledArtifactBuild = { id: input?.buildId ?? randomUUID(), status: 'building', sourceFile: input?.sourceFile ?? prior?.sourceFile ?? 'index.html',
-      outputFile: input?.file ?? prior?.outputFile ?? 'preview-dist/index.html', sourceDigest: captured, outputDigest: null,
+      outputFile: input?.file ?? COMPILED_OUTPUT_FILE,
+      sourceDigest: captured, outputDigest: null,
       ...(input ? { inputCaptured: true } : {}),
+      ...(environment ? { environment } : {}),
       startedAt: Date.now(), completedAt: null, error: null };
+    if (runnerRoot) (receipt.sourceRoots ??= Object.create(null))[build.id] = runnerRoot;
     receipt.builds[conversationId] = build; return build;
   });
 }
+
+/**
+ * Record the output location chosen for an in-progress build so the client shows
+ * the real target while the agent is still compiling. Only the receipt changes;
+ * explicit input capture (begin-build --file) stays authoritative.
+ */
+export async function declareCompiledArtifactOutput(root: string, conversationId: string, buildId: string, file: string, sourceRoot?: string) {
+  if (!file || !/\.html?$/i.test(file)) throw new Error('Compiled output must be HTML');
+  if (path.isAbsolute(file) || file.includes('\0')
+    || !pathContains(path.resolve(root), path.resolve(root, file))) {
+    throw new Error('Output must be a task-relative path');
+  }
+  if (sourceRoot && pathContains(path.resolve(sourceRoot), path.resolve(root, file))) {
+    throw new Error('Compiled output must be copied into the task directory');
+  }
+  const relative = assertCompiledOutputFile(path.relative(path.resolve(root), path.resolve(root, file)).split(path.sep).join('/'));
+  return mutate(root, receipt => {
+    const build = receipt.builds[conversationId];
+    if (!build || build.id !== buildId || build.status !== 'building') throw new Error('Build attempt is no longer current');
+    build.outputFile = relative;
+    return build;
+  });
+}
+
 export async function completeCompiledArtifact(
   root: string,
   conversationId: string,
@@ -347,7 +562,7 @@ export async function completeCompiledArtifact(
   if (!/\.html?$/i.test(file) || !info.isFile() || info.size > 64 * 1024 * 1024) throw new Error('Expected an HTML file of at most 64 MiB');
   const buffer = await readFile(target);
   assertStandaloneHtml(buffer);
-  const relative = path.relative(await realpath(root), target).split(path.sep).join('/');
+  const relative = assertCompiledOutputFile(path.relative(await realpath(root), target).split(path.sep).join('/'));
   const sourceRelative = path.relative(await realpath(sourceRoot ?? root), sourceTarget).split(path.sep).join('/');
   let saved: SavedRecipe | undefined;
   if (recipe !== undefined) {
@@ -358,7 +573,10 @@ export async function completeCompiledArtifact(
       ...(sourceRoot ? { sourceRoot } : {}),
       configDigest: await recipeConfigDigest(root, recipe, sourceRoot) };
   }
-  const input = await sourceDigest(root, relative);
+  const input = await sourceDigest(sourceRoot ?? root, relative);
+  const runnerRoot = sourceRoot ? await realpath(sourceRoot) : undefined;
+  const currentEnvironment = runnerRoot ? await runnerEnvironment(runnerRoot) : undefined;
+  const treeDigest = await outputTreeDigest(root);
   return mutate(root, receipt => {
     const build = receipt.builds[conversationId];
     if (!build || build.id !== buildId || build.status !== 'building') throw new Error('Build attempt is no longer current');
@@ -366,10 +584,15 @@ export async function completeCompiledArtifact(
     if (build.inputCaptured && (build.sourceDigest !== input || build.outputFile !== relative || build.sourceFile !== sourceRelative)) {
       throw new Error('Build inputs changed; begin a new build after preparing source and configuration');
     }
+    if (build.environment?.kind === 'runner' && runnerRoot && currentEnvironment
+      && !sameBuildEnvironment(build.environment, currentEnvironment)) {
+      throw new Error('Build environment changed; begin a new build');
+    }
     Object.assign(build, { status: 'ready', sourceFile: sourceRelative, outputFile: relative,
-      sourceDigest: input, outputDigest: digest(buffer), completedAt: Date.now(), error: null });
+      sourceDigest: input, outputDigest: digest(buffer), outputTreeDigest: treeDigest,
+      completedAt: Date.now(), error: null });
     if (saved) (receipt.recipes ??= Object.create(null))[conversationId] = saved;
-    else if (receipt.recipes) delete receipt.recipes[conversationId];
+    if (runnerRoot) (receipt.sourceRoots ??= Object.create(null))[build.id] = runnerRoot;
     return build;
   });
 }
@@ -385,24 +608,33 @@ export async function verifyCompiledArtifact(
   build: CompiledArtifactBuild,
   saved?: SavedRecipe | null,
   sourceRoot?: string,
+  inventory?: Pick<CompiledArtifactInventory, 'sourceMtime'>,
 ): Promise<CompiledArtifactBuild> {
-  if (build.status === 'building' && Date.now() - build.startedAt > 15 * 60_000) {
-    return { ...build, status: 'failed', error: 'Build completion was not registered within 15 minutes' };
+  if (build.status === 'building' && Date.now() - build.startedAt > BUILD_COMPLETION_TIMEOUT_MS) {
+    return { ...build, status: 'failed', error: 'Build completion was not registered within 60 minutes' };
   }
-  // Dynamically derived artifacts carry no digests; their status read already
-  // established that the output is present and newer than every source file.
-  if (build.status !== 'ready' || build.sourceDigest === null || build.outputDigest === null) return build;
+  if (build.status !== 'ready') return build;
+  const registeredSourceRoot = saved?.sourceRoot ?? (await records(root)).sourceRoots?.[build.id];
+  const sourceMtime = inventory?.sourceMtime
+    ?? await latestSourceMtime(sourceRoot ?? registeredSourceRoot ?? root, build.outputFile);
+  const compiledAt = build.completedAt ?? build.startedAt;
+  if (sourceIsNewer(sourceMtime, compiledAt)) {
+    return { ...build, status: 'stale', error: 'Source files changed since the last compilation' };
+  }
+  if (build.sourceDigest !== null) {
+    try {
+      const currentSourceDigest = await sourceDigest(sourceRoot ?? registeredSourceRoot ?? root, build.outputFile);
+      if (currentSourceDigest !== build.sourceDigest) {
+        return { ...build, status: 'stale', error: 'Source files changed since the last compilation' };
+      }
+    } catch { /* Timestamp comparison remains authoritative when source inventory cannot be hashed. */ }
+  }
   try {
-    const file = await compiledArtifactPath(root, build.outputFile);
-    if (digest(await readFile(file)) === build.outputDigest && await sourceDigest(root, build.outputFile) === build.sourceDigest) {
-      const config = saved === undefined
-        ? Object.values((await records(root)).recipes ?? {}).find(record => record.buildId === build.id)
-        : saved;
-      if (!config || config.buildId !== build.id
-        || await recipeConfigDigest(root, config.recipe, config.sourceRoot ?? sourceRoot) === config.configDigest) return build;
-    }
-  } catch { /* Missing/changed files invalidate the registered version. */ }
-  return { ...build, status: 'stale', error: 'Source or compiled HTML changed; compile the artifact again' };
+    await readFile(await compiledArtifactPath(root, build.outputFile));
+  } catch {
+    return { ...build, status: 'stale', error: 'Compiled artifact is missing; compile it before sharing or reviewing' };
+  }
+  return build;
 }
 
 export async function readRunBuildOutput(
@@ -428,11 +660,18 @@ export async function readRunBuildOutput(
   return recorded.status;
 }
 
-export async function readCompiledArtifact(root: string, conversationId: string): Promise<CompiledArtifactBuild | null> {
+export async function readCompiledArtifact(
+  root: string,
+  conversationId: string,
+  runtimeRoot?: string,
+  inventory?: Pick<CompiledArtifactInventory, 'sourceMtime'>,
+): Promise<CompiledArtifactBuild | null> {
   const receipt = await records(root);
   const build = receipt.builds[conversationId];
   if (!build) return null;
-  const checked = await verifyCompiledArtifact(root, build, receipt.recipes?.[conversationId] ?? null);
+  const checked = await verifyCompiledArtifact(
+    root, build, receipt.recipes?.[conversationId] ?? null, runtimeRoot, inventory,
+  );
   if (checked.status === build.status) return checked;
   return mutate(root, receipt => {
     if (receipt.builds[conversationId]?.id !== build.id) throw new Error('Build changed during verification');
@@ -440,10 +679,10 @@ export async function readCompiledArtifact(root: string, conversationId: string)
   });
 }
 
-/** Deliver a whitelisted output that has no conversation receipt. */
-async function dynamicCompiledDelivery(root: string, requestedFile?: string) {
-  const inventory = await inspectCompiledArtifactInventory(root);
-  // A whitelisted output stays deliverable after source edits; sharing does not
+/** Deliver a preview-dist output that has no conversation receipt. */
+async function dynamicCompiledDelivery(root: string, requestedFile?: string, sourceRoot?: string) {
+  const inventory = await inspectCompiledArtifactInventory(root, sourceRoot ?? root);
+  // A compiled output stays deliverable after source edits; sharing does not
   // require it to be current, the share dialog only offers a recompilation.
   if (!inventory.outputFile || inventory.outputMtime === null) return null;
   // Only map a source entry to the artifact when it is the compiled output or an
@@ -457,10 +696,11 @@ async function dynamicCompiledDelivery(root: string, requestedFile?: string) {
   }
   const buffer = await readFile(await compiledArtifactPath(root, inventory.outputFile));
   try { assertStandaloneHtml(buffer); } catch { return null; }
+  const stale = inventory.sourceMtime === null || inventory.sourceMtime > inventory.outputMtime;
   return {
     file: inventory.outputFile, buffer,
     build: {
-      id: `artifact:${inventory.outputFile}`, status: 'ready', sourceFile: requestedFile ?? 'index.html',
+      id: `artifact:${inventory.outputFile}`, status: stale ? 'stale' : 'ready', sourceFile: requestedFile ?? 'index.html',
       outputFile: inventory.outputFile, sourceDigest: null, outputDigest: digest(buffer),
       startedAt: inventory.outputMtime, completedAt: inventory.outputMtime, error: null,
     },
@@ -474,22 +714,37 @@ export async function resolveCompiledDelivery(
   options?: { allowSourceWhenOutputMissing?: boolean },
 ) {
   let sourceEntry = requestedFile ?? 'index.html';
-  const builds = Object.entries((await records(root)).builds)
+  const receipt = await records(root);
+  const builds = Object.entries(receipt.builds)
     .filter(([, build]) => !requestedFile || build.sourceFile === requestedFile || build.outputFile === requestedFile)
     .sort(([, a], [, b]) => b.startedAt - a.startedAt);
   if (builds[0]) {
+    const [conversationId] = builds[0];
     const build = await readCompiledArtifact(root, builds[0][0]);
     if (build?.status === 'ready') {
       const buffer = await readFile(await compiledArtifactPath(root, build.outputFile));
-      if (digest(buffer) !== build.outputDigest) throw new CompiledArtifactUnavailableError('Compiled artifact changed during delivery');
       return { file: build.outputFile, buffer, build };
     }
-    const canUseSource = options?.allowSourceWhenOutputMissing && build?.status === 'stale' && requestedFile !== build.outputFile
-      && await compiledArtifactPath(root, build.outputFile).then(() => false, error => error.code === 'ENOENT');
-    if (!canUseSource || !build) {
-      const dynamic = await dynamicCompiledDelivery(root, requestedFile);
+    if (!build) {
+      const dynamicSourceRoot = receipt.sourceRoots?.[builds[0][1].id] ?? receipt.recipes?.[conversationId]?.sourceRoot;
+      const dynamic = await dynamicCompiledDelivery(root, requestedFile, dynamicSourceRoot);
       if (dynamic) return dynamic;
-      throw new CompiledArtifactUnavailableError(`Compiled artifact is ${build?.status ?? 'missing'}; compile it before sharing or reviewing`);
+      throw new CompiledArtifactUnavailableError('Compiled artifact is missing; compile it before sharing or reviewing');
+    }
+    const canUseSource = options?.allowSourceWhenOutputMissing && build.status === 'stale' && requestedFile !== build.outputFile
+      && await compiledArtifactPath(root, build.outputFile).then(() => false, error => error.code === 'ENOENT');
+    if (!canUseSource) {
+      const dynamicSourceRoot = receipt.sourceRoots?.[build.id] ?? receipt.recipes?.[conversationId]?.sourceRoot;
+      const dynamic = await dynamicCompiledDelivery(root, requestedFile, dynamicSourceRoot);
+      if (dynamic) return dynamic;
+      if (build.status === 'stale' && requestedFile === build.outputFile) {
+        try {
+          const buffer = await readFile(await compiledArtifactPath(root, build.outputFile));
+          assertStandaloneHtml(buffer);
+          return { file: build.outputFile, buffer, build: { ...build, status: 'ready', error: null } };
+        } catch { /* A missing or invalid old output must not bypass stale checks. */ }
+      }
+      throw new CompiledArtifactUnavailableError(`Compiled artifact is ${build.status}; compile it before sharing or reviewing`);
     }
     sourceEntry = build.sourceFile;
   } else {

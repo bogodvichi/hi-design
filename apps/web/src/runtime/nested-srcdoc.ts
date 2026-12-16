@@ -1,5 +1,14 @@
+import { findHtmlInjectionPoints, type HtmlInjectionPoints } from './html-injection-points';
+
 /** The parent can prepare authored srcdoc without giving either sandbox access to the other. */
-export function installNestedSrcdocTransform(transform: (frame: HTMLIFrameElement, html: string) => string) {
+export function installNestedSrcdocTransform(
+  transform: (
+    frame: HTMLIFrameElement,
+    html: string,
+    points: HtmlInjectionPoints,
+  ) => string,
+  findInjectionPoints: (html: string) => HtmlInjectionPoints,
+) {
   const prototype = HTMLIFrameElement.prototype;
   const srcdoc = Object.getOwnPropertyDescriptor(prototype, 'srcdoc');
   if (!srcdoc?.set) return;
@@ -7,14 +16,22 @@ export function installNestedSrcdocTransform(transform: (frame: HTMLIFrameElemen
   Object.defineProperty(prototype, 'srcdoc', {
     ...srcdoc,
     set(this: HTMLIFrameElement, html: string) {
-      write.call(this, transform(this, String(html)));
+      write.call(this, transform(this, String(html), findHtmlInjectionPoints(String(html))));
     },
   });
   const setAttribute = prototype.setAttribute;
   prototype.setAttribute = function (name, value) {
     const attribute = String(name);
-    setAttribute.call(this, attribute, attribute.toLowerCase() === 'srcdoc' ? transform(this, String(value)) : value);
+    setAttribute.call(this, attribute, attribute.toLowerCase() === 'srcdoc'
+      ? transform(this, String(value), findInjectionPoints(String(value)))
+      : value);
   };
+}
+
+/** The installer is itself injected as source, so bundle its parser dependency with it. */
+export function nestedSrcdocInstallerSource(): string {
+  return `const findHtmlInjectionPoints = (${findHtmlInjectionPoints.toString()});
+    const install = (${installNestedSrcdocTransform.toString()})(findHtmlInjectionPoints);`;
 }
 
 export function nestedScriptArgument(value: unknown): string {

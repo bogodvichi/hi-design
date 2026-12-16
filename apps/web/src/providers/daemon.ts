@@ -351,6 +351,7 @@ export interface DaemonStreamOptions {
   sessionMode?: ChatSessionMode;
   userMessageId?: string | null;
   developmentAction?: ChatRequest['developmentAction'];
+  actionCard?: ChatRequest['actionCard'];
   assistantMessageId?: string | null;
   clientRequestId?: string | null;
   skillId?: string | null;
@@ -762,6 +763,7 @@ export async function streamViaDaemon({
   sessionMode,
   userMessageId,
   developmentAction,
+  actionCard,
   assistantMessageId,
   clientRequestId,
   skillId,
@@ -811,6 +813,7 @@ export async function streamViaDaemon({
     sessionMode,
     userMessageId: userMessageId ?? null,
     developmentAction,
+    actionCard,
     assistantMessageId: assistantMessageId ?? null,
     clientRequestId: clientRequestId ?? null,
     skillId: skillId ?? null,

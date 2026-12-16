@@ -478,6 +478,35 @@ describe('buildSrcdoc', () => {
     expect(srcdoc).toContain('pointer-events: none !important');
   });
 
+  it('keeps nested preview tools hidden when authored CSS makes scripts visible', () => {
+    const srcdoc = buildSrcdoc(
+      `<!doctype html><html><head><style>script { display: block !important; }</style></head>
+<body><main>Preview</main></body></html>`,
+      { editBridge: true },
+    );
+    const dom = new JSDOM(srcdoc);
+    const document = dom.window.document;
+    const script = document.querySelector('script[data-od-nested-preview-tools]');
+
+    expect(script).not.toBeNull();
+    expect(script?.parentElement?.tagName).toBe('HEAD');
+    expect(script?.getAttribute('style')).toBe('display:none !important');
+    expect(script ? dom.window.getComputedStyle(script).display : '').toBe('none');
+  });
+
+  it('does not treat markup inside author scripts as head or body boundaries', () => {
+    const srcdoc = buildSrcdoc(
+      `<!doctype html><html><script>const markers = '<head></body>';</script>
+<head></head><body><main>Preview</main></body></html>`,
+      { editBridge: true, transportActivationGeneration: 'parser-boundaries' },
+    );
+    const document = new JSDOM(srcdoc).window.document;
+    console.log(srcdoc.slice(srcdoc.indexOf('<html'), srcdoc.indexOf('<body')));
+
+    expect(document.querySelector('script[data-od-nested-preview-tools]')?.closest('head')).not.toBeNull();
+    expect(document.querySelector('template[data-od-srcdoc-transport-body-complete]')?.closest('body')).not.toBeNull();
+  });
+
   it('emits free-pin fallback coordinates in viewport space', () => {
     const srcdoc = buildSrcdoc('<main>Hero</main>', { commentBridge: true });
     const freePinStart = srcdoc.indexOf('var pinX = Math.round(ev.clientX);');
