@@ -2062,6 +2062,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.trigger': string;
   'homeWorkingDir.triggerShort': string;
   'homeWorkingDir.selectProject': string;
+  'homeWorkingDir.changeProject': string;
   'homeWorkingDir.pick': string;
   'homeWorkingDir.replace': string;
   'homeWorkingDir.recent': string;
@@ -2080,6 +2081,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.missing': string;
   'homeWorkingDir.applyFailed': string;
   'homeGitBranch.trigger': string;
+  'homeGitBranch.change': string;
   'homeGitBranch.clear': string;
   'homeGitBranch.reposLoading': string;
   'homeGitBranch.reposLoadFailed': string;

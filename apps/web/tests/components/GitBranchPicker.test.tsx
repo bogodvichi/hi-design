@@ -55,6 +55,7 @@ describe('GitBranchPicker', () => {
     fireEvent.click(await screen.findByTestId('git-branch-trigger'));
     expect(screen.getByTestId('git-branch-trigger')).toBeTruthy();
     expect(screen.getByTestId('git-branch-panel')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '清除默认分支' })).toBeNull();
     expect(await screen.findByText('main')).toBeTruthy();
     expect(screen.getByTestId('git-branch-configure')).toBeTruthy();
   });
@@ -88,12 +89,17 @@ describe('GitBranchPicker', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(await screen.findByTestId('git-branch-trigger'));
+    fireEvent.click(screen.getByText('release'));
     const selectedOption = await screen.findByTestId('git-branch-item');
     expect(selectedOption.textContent).toContain('release');
     expect(selectedOption.getAttribute('aria-current')).toBe('true');
     expect(onChange).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledWith('/api/git/repository-options', expect.anything());
+    expect(screen.getByRole('menuitem', { name: '清除默认分支' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '清除默认分支' }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(null);
+    expect(screen.queryByTestId('git-branch-panel')).toBeNull();
   });
 
   it('shows prompt actions for a locked active workspace without the more button', async () => {
@@ -130,6 +136,7 @@ describe('GitBranchPicker', () => {
     );
 
     expect(screen.queryByTestId('git-branch-more')).toBeNull();
+    expect(screen.queryByRole('button', { name: '清除默认分支' })).toBeNull();
     fireEvent.click(screen.getByTestId('git-branch-trigger'));
 
     const actionsPanel = screen.getByTestId('git-branch-actions-panel');
