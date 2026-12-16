@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
+import { collectProcessTreePids, listProcessSnapshots, stopProcesses } from '@open-design/platform';
 import { loadNodePty } from './services/node-pty.js';
 
 export {
@@ -305,6 +306,34 @@ export function createTerminalService({
     }
   };
 
+  /**
+   * Force-stop every session bound to one task before its files are deleted.
+   * The PTY's whole process tree is stopped with SIGTERM-then-SIGKILL, and a
+   * survivor is reported so the caller can refuse to delete the task rather
+   * than orphan a process that keeps writing into a removed directory.
+   */
+  const killForProject = async (projectId: string) => {
+    const active = list({ projectId }).filter(
+      (session) => !TERMINAL_SESSION_TERMINAL_STATUSES.has(session.status),
+    );
+    const failures: string[] = [];
+    for (const session of active) {
+      const pid = typeof session.pty?.pid === 'number' ? session.pty.pid : null;
+      if (pid != null) {
+        try {
+          const pids = collectProcessTreePids(await listProcessSnapshots(), [pid]);
+          const result = await stopProcesses(pids, { termGraceMs: 1500, killGraceMs: 1500 });
+          if (result.remainingPids.length) failures.push(`terminal ${session.id} (pid ${result.remainingPids.join(', ')})`);
+        } catch (error) {
+          failures.push(`terminal ${session.id}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      // The PTY may already be gone; force the terminal state so clients unblock.
+      kill(session, 'SIGTERM');
+    }
+    if (failures.length > 0) throw new Error(`Terminal processes did not stop: ${failures.join('; ')}`);
+  };
+
   const shutdownActive = async ({ graceMs = shutdownGraceMs }: { graceMs?: number } = {}) => {
     const active = Array.from(sessions.values()).filter(
       (session) => !TERMINAL_SESSION_TERMINAL_STATUSES.has(session.status),
@@ -327,6 +356,7 @@ export function createTerminalService({
     write,
     resize,
     kill,
+    killForProject,
     shutdownActive,
     statusBody,
     isTerminal(status: string) {

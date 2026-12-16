@@ -3,6 +3,7 @@ import type { Dict } from '../types';
 
 export const en: Dict = {
   'developerTools.label': 'Developer tools',
+  'developerTools.detecting': 'Detecting available tools...',
   'developerTools.readOnly': 'This task is read-only.',
   'developerTools.checkoutPending': 'Preparing the Git checkout. Please wait.',
   'developerTools.chatBusy': 'Wait for the current conversation run to finish.',
@@ -106,6 +107,8 @@ export const en: Dict = {
   'developerTools.pageObservation.render-error': 'Representative page had a rendering error',
   'developerTools.pageObservation.unverified': 'Open the representative page to verify it',
   'developerTools.preparationTimeout': 'Preparation has not completed. Check the conversation before trying again.',
+  'developerTools.preparing.preview': 'Preparing to start the preview service...',
+  'developerTools.preparing.build': 'Preparing to compile the artifact...',
   'modelConnections.defaultModel': 'Default',
   'modelConnections.reorderModel': 'Drag to reorder; use arrow keys when focused',
   'modelConnections.modelLimits': 'Model limits',

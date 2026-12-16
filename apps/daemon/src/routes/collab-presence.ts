@@ -559,6 +559,9 @@ function sendWorkspaceVerificationFailure(
     error: verification.code,
     message: verification.message,
     ...(verification.retryable ? { retryable: true } : {}),
+    ...(typeof verification.retryAfterMs === 'number'
+      ? { retryAfterMs: verification.retryAfterMs }
+      : {}),
   });
 }
 

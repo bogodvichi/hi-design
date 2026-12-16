@@ -455,6 +455,13 @@ export interface WorkspaceDirectoryFetchResult {
   items: WorkspaceDirectoryItem[];
   reason?: 'unauthorized' | 'upstream' | 'network';
   status?: number;
+  /**
+   * Milliseconds until the broker probes this identity again, present only on
+   * a failure the broker is holding an outage circuit open for. Callers that
+   * can wait out a short circuit should retry after this window instead of
+   * spending a request on the stored failure.
+   */
+  retryAfterMs?: number;
 }
 
 /**
@@ -654,7 +661,8 @@ export function createWorkspaceDirectoryAuthorityBroker(options: {
   ): WorkspaceDirectoryFetchResult | null => {
     const failure = failures.get(identity);
     if (!failure) return null;
-    if (now() >= failure.retryAt) return null;
+    const current = now();
+    if (current >= failure.retryAt) return null;
     recordDecision({
       source: 'cache',
       reason: 'failure_backoff',
@@ -664,19 +672,22 @@ export function createWorkspaceDirectoryAuthorityBroker(options: {
       source: 'directory',
       reason: 'failure_backoff',
     });
-    return failure.result;
+    // Copy rather than mutate the stored failure: the window shrinks with
+    // every suppressed read, and the stored result must keep describing the
+    // original upstream answer.
+    return { ...failure.result, retryAfterMs: failure.retryAt - current };
   };
 
   const rememberFailure = (
     identity: string,
     result: WorkspaceDirectoryFetchResult,
-  ): void => {
+  ): number | null => {
     // Authentication rejection has its own credential-revision state machine.
     // Do not hide a newly refreshed credential behind the old identity's
     // transport circuit if an integration returns the same fingerprint.
     if (result.reason === 'unauthorized') {
       failures.delete(identity);
-      return;
+      return null;
     }
     const prior = failures.get(identity);
     const delayMs = prior?.nextDelayMs ?? failureBackoffMinMs;
@@ -696,6 +707,7 @@ export function createWorkspaceDirectoryAuthorityBroker(options: {
       retryAt: now() + jitteredDelayMs,
       nextDelayMs: Math.min(delayMs * 2, failureBackoffMaxMs),
     });
+    return jitteredDelayMs;
   };
 
   const recordDecision = (
@@ -716,6 +728,7 @@ export function createWorkspaceDirectoryAuthorityBroker(options: {
     }
     const request = fetchDirectory()
       .then((result) => {
+        let outcome = result;
         if (result.ok && generationFor(identity) === generation) {
           failures.delete(identity);
           cached.set(identity, {
@@ -725,14 +738,15 @@ export function createWorkspaceDirectoryAuthorityBroker(options: {
           });
           options.onAcceptedResult?.(result, identity);
         } else if (!result.ok && generationFor(identity) === generation) {
-          rememberFailure(identity, result);
+          const retryAfterMs = rememberFailure(identity, result);
+          if (retryAfterMs !== null) outcome = { ...result, retryAfterMs };
         }
         recordDecision({
           source: 'directory',
           reason,
           outcome: result.ok ? 'allow' : 'unavailable',
         });
-        return result;
+        return outcome;
       })
       .catch((error) => {
         recordDecision({

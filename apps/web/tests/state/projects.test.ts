@@ -30,6 +30,7 @@ import {
   moveWorkspaceProject,
   patchProject,
   pickLocalFolderPath,
+  projectListRetryDelayMs,
   publishGeneratedPluginToGitHub,
   resolvedWorkspaceContextForWrite,
   startGeneratedPluginShareTask,
@@ -2480,5 +2481,31 @@ describe('read-only project tabs cache', () => {
     expect(loaded.active).toBe('local.html');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]?.[1]?.method).toBeUndefined();
+  });
+});
+
+describe('project list retry delay', () => {
+  it('waits out a bounded authority outage window instead of retrying into the circuit', () => {
+    const error = Object.assign(
+      new Error('workspace membership authority is temporarily unavailable'),
+      {
+        code: 'WORKSPACE_AUTHORITY_UNAVAILABLE',
+        status: 503,
+        retryable: true,
+        retryAfterMs: 15_000,
+      },
+    );
+    expect(projectListRetryDelayMs(error)).toBe(15_000);
+  });
+
+  it('does not retry into an outage window longer than a list refresh may wait', () => {
+    expect(projectListRetryDelayMs({ retryable: true, retryAfterMs: 45_000 })).toBeNull();
+  });
+
+  it('keeps the short transient retry for failures without an authority window', () => {
+    expect(projectListRetryDelayMs(new Error('projects 502'))).toBe(1200);
+    expect(projectListRetryDelayMs({ retryable: true })).toBe(1200);
+    expect(projectListRetryDelayMs({ retryable: true, retryAfterMs: 0 })).toBe(1200);
+    expect(projectListRetryDelayMs(null)).toBe(1200);
   });
 });

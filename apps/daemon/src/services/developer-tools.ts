@@ -25,6 +25,8 @@ type Entry = {
   child?: ChildProcess; server?: Server; controller?: AbortController;
   childClosed?: Promise<void>;
   representativeRun?: string;
+  /** A task being deleted must not start a new preview behind the force-stop. */
+  abandoned?: boolean;
   status: DeveloperToolsStatus; queue: Promise<unknown>;
 };
 const emptyStatus = (): DeveloperToolsStatus => ({
@@ -36,7 +38,9 @@ const emptyStatus = (): DeveloperToolsStatus => ({
 const PREVIEW_START_TIMEOUT_MS = 5 * 60_000;
 const MAX_STATIC_PREVIEWS = 64;
 
-type TrackedBuildProcess = LoggedCommandProcess & {
+/** Root attribution lets a task delete find commands that have no live entry yet. */
+type TrackedCommandProcess = LoggedCommandProcess & { root: string; runtimeRoot?: string };
+type TrackedBuildProcess = TrackedCommandProcess & {
   buildId: string;
   stopRequested: boolean;
 };
@@ -157,6 +161,7 @@ export function createDeveloperToolsService(
 ) {
   const entries = new Map<string, Entry>();
   const buildProcesses = new Map<string, TrackedBuildProcess>();
+  const commandProcesses = new Map<string, Set<TrackedCommandProcess>>();
   const startedBuilds = new Map<string, string>();
   let closed = false;
   const entryFor = (key: string, root: string, runtimeRoot?: string) => {
@@ -186,21 +191,52 @@ export function createDeveloperToolsService(
     return next;
   };
 
+  /**
+   * Stop a whole process tree with SIGTERM-then-SIGKILL escalation. It refuses
+   * to report success while anything survives, so a caller that must not
+   * orphan a process (a task delete) can abort instead of proceeding.
+   */
+  async function forceStopTree(rootPid: number, pids: number[], label: string): Promise<void> {
+    // Detached POSIX groups retain children even if the launcher has already exited.
+    if (process.platform !== 'win32') { try { process.kill(-rootPid, 'SIGTERM'); } catch { /* already exited */ } }
+    const result = await stopProcesses(pids, { termGraceMs: 1500, killGraceMs: 1500 });
+    if (result.remainingPids.length) throw new Error(`${label} did not stop`);
+    if (process.platform !== 'win32') { try { process.kill(-rootPid, 'SIGKILL'); } catch { /* already exited */ } }
+  }
+
   async function stopBuildProcess(key: string): Promise<boolean> {
     const tracked = buildProcesses.get(key);
     if (!tracked) return startedBuilds.delete(key);
     tracked.stopRequested = true;
     if (tracked.pid) {
       const pids = collectProcessTreePids(await listProcessSnapshots(), [tracked.pid]);
-      if (process.platform !== 'win32') { try { process.kill(-tracked.pid, 'SIGTERM'); } catch { /* already exited */ } }
-      const result = await stopProcesses(pids, { termGraceMs: 1500, killGraceMs: 1500 });
-      if (result.remainingPids.length) throw new Error('Build processes did not stop');
-      if (process.platform !== 'win32') { try { process.kill(-tracked.pid, 'SIGKILL'); } catch { /* already exited */ } }
+      await forceStopTree(tracked.pid, pids, 'Build processes');
     }
     await tracked.closed;
     if (buildProcesses.get(key) === tracked) buildProcesses.delete(key);
     startedBuilds.delete(key);
     return true;
+  }
+  /** Stop the conversation's non-build logged commands (dev servers, installs, ...). */
+  async function stopLoggedCommands(key: string): Promise<void> {
+    const running = commandProcesses.get(key);
+    if (!running) return;
+    const builds = new Set<LoggedCommandProcess>(buildProcesses.values());
+    const failures: string[] = [];
+    await Promise.all([...running].map(async tracked => {
+      // A build command is stopped through stopBuildProcess, which also clears its receipt.
+      if (builds.has(tracked)) return;
+      if (!tracked.pid) return;
+      try {
+        const pids = collectProcessTreePids(await listProcessSnapshots(), [tracked.pid]);
+        await forceStopTree(tracked.pid, pids, 'Command processes');
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      await tracked.closed;
+    }));
+    if (failures.length) throw new Error([...new Set(failures)].join('; '));
   }
   async function stopOwned(entry: Entry) {
     entry.status.preview.state = 'stopping';
@@ -216,11 +252,7 @@ export function createDeveloperToolsService(
       const alive = child.exitCode === null && child.signalCode === null;
       const pids = collectProcessTreePids(await listProcessSnapshots(), [child.pid])
         .filter(pid => alive || pid !== child.pid);
-      // Detached POSIX groups retain children even if the launcher has already exited.
-      if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already exited */ } }
-      const result = await stopProcesses(pids, { termGraceMs: 1500, killGraceMs: 1500 });
-      if (result.remainingPids.length) throw new Error('Preview processes did not stop');
-      if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ } }
+      await forceStopTree(child.pid, pids, 'Preview processes');
     }
     await entry.childClosed;
     delete entry.child;
@@ -264,6 +296,7 @@ export function createDeveloperToolsService(
   }
   async function startOwned(entry: Entry, raw: PreviewLaunchConfig) {
     if (closed) throw new Error('Daemon is shutting down');
+    if (entry.abandoned) throw new Error('Task is being deleted');
     const config = normalizeLaunchConfig(raw), cwd = await developerToolsFile(entry.runtimeRoot ?? entry.root, config.cwd!);
     if (!(await stat(cwd)).isDirectory()) throw new Error('Preview cwd must be a directory');
     if (entry.child || entry.server) await stopOwned(entry);
@@ -470,10 +503,26 @@ export function createDeveloperToolsService(
       try {
         result = await runTaskCommandWithLogs({
           command, args, cwd: input.cwd, scope: input.scope,
-          onSpawn: process => {
+          onSpawn: child => {
+            const attribution = { root, ...(runtimeRoot ? { runtimeRoot } : {}) };
+            let commandProcess: TrackedCommandProcess;
+            if (buildId) {
+              const build: TrackedBuildProcess = { ...child, ...attribution, buildId, stopRequested: false };
+              tracked = build;
+              commandProcess = build;
+            } else {
+              commandProcess = { ...child, ...attribution };
+            }
+            const running = commandProcesses.get(key) ?? new Set<TrackedCommandProcess>();
+            commandProcesses.set(key, running);
+            running.add(commandProcess);
+            void child.closed.then(() => {
+              if (running.delete(commandProcess) && running.size === 0 && commandProcesses.get(key) === running) {
+                commandProcesses.delete(key);
+              }
+            });
             if (!buildId) return;
-            tracked = { ...process, buildId, stopRequested: false };
-            buildProcesses.set(key, tracked);
+            buildProcesses.set(key, tracked!);
             startedBuilds.set(key, buildId);
           },
         });
@@ -583,9 +632,64 @@ export function createDeveloperToolsService(
     stopBuildProcess(key: string) {
       return stopBuildProcess(key);
     },
+    /**
+     * Force-stop everything this service still runs for a task that is about
+     * to be deleted: managed previews, daemon-owned build commands, and any
+     * other logged command. Unlike `releaseRuntimeRoot` it never refuses while
+     * a build is running — a delete must be able to take a compiling task
+     * down. It rejects only when a process survives SIGKILL, so the caller can
+     * refuse to delete a task whose processes it cannot stop. A preview
+     * attached to an external service is left alone: the daemon does not own
+     * that process.
+     */
+    async stopForTask(input: { conversationIds: readonly string[]; root?: string; runtimeRoot?: string }) {
+      const samePath = (left: string | undefined, right: string | undefined) => {
+        if (!left || !right) return false;
+        const resolvedLeft = path.resolve(left), resolvedRight = path.resolve(right);
+        return process.platform === 'win32'
+          ? resolvedLeft.toLowerCase() === resolvedRight.toLowerCase()
+          : resolvedLeft === resolvedRight;
+      };
+      const ownsPath = (root: string | undefined, runtimeRoot: string | undefined) =>
+        samePath(root, input.root) || samePath(runtimeRoot, input.runtimeRoot);
+      const keys = new Set<string>(input.conversationIds);
+      for (const entry of entries.values()) {
+        if (ownsPath(entry.root, entry.runtimeRoot)) keys.add(entry.key);
+      }
+      for (const [key, running] of commandProcesses) {
+        if ([...running].some(tracked => ownsPath(tracked.root, tracked.runtimeRoot))) keys.add(key);
+      }
+      const failures: string[] = [];
+      for (const key of keys) {
+        const entry = entries.get(key);
+        if (entry) entry.abandoned = true;
+        // An in-flight start would otherwise keep polling for HTTP readiness.
+        entry?.controller?.abort(new Error('Task deleted'));
+        const results = await Promise.allSettled([
+          stopBuildProcess(key),
+          stopLoggedCommands(key),
+          entry ? serial(entry, async () => {
+            if (entry.status.preview.ownership === 'external' || (!entry.child && !entry.server)) return;
+            await stopOwned(entry);
+          }) : Promise.resolve(),
+        ]);
+        const failed = results.flatMap(result => result.status === 'rejected'
+          ? [result.reason instanceof Error ? result.reason.message : String(result.reason)]
+          : []);
+        if (failed.length) {
+          if (entry) entry.abandoned = false;
+          failures.push(...failed);
+          continue;
+        }
+        entries.delete(key);
+        startedBuilds.delete(key);
+      }
+      if (failures.length) throw new Error(`Task processes did not stop: ${[...new Set(failures)].join('; ')}`);
+    },
     async shutdown() {
       closed = true;
       await Promise.allSettled([...buildProcesses.keys()].map(key => stopBuildProcess(key)));
+      await Promise.allSettled([...commandProcesses.keys()].map(key => stopLoggedCommands(key)));
       for (const entry of entries.values()) entry.controller?.abort(new Error('Daemon stopped'));
       await Promise.allSettled([...entries.values()].map(entry => serial(entry, () => stopOwned(entry))));
       entries.clear();

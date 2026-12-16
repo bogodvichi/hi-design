@@ -18,6 +18,7 @@ export type VerifiedWorkspaceRequestContextResult =
         | 'WORKSPACE_ACCESS_DENIED';
       message: string;
       retryable?: true;
+      retryAfterMs?: number;
     };
 
 /**
@@ -73,6 +74,9 @@ export async function verifyWorkspaceRequestContext(input: {
       code: 'WORKSPACE_AUTHORITY_UNAVAILABLE',
       message: 'workspace membership authority is temporarily unavailable',
       retryable: true,
+      ...(typeof directory.retryAfterMs === 'number'
+        ? { retryAfterMs: directory.retryAfterMs }
+        : {}),
     };
   }
 

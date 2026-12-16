@@ -63,6 +63,38 @@ describe('user-facing feedback', () => {
     expect(userFacingError(error, t, 'feedback.saveFailed')).toBe('登录已失效，请重新登录 HiDesign。');
   });
 
+  it('keeps the retry contract of an unavailable authority on the thrown error', async () => {
+    const enveloped = await responseError(Response.json({
+      error: {
+        code: 'WORKSPACE_AUTHORITY_UNAVAILABLE',
+        message: 'workspace membership authority is temporarily unavailable',
+        retryable: true,
+        retryAfterMs: 15_000,
+      },
+    }, { status: 503 }));
+    expect(enveloped).toMatchObject({
+      code: 'WORKSPACE_AUTHORITY_UNAVAILABLE',
+      status: 503,
+      retryable: true,
+      retryAfterMs: 15_000,
+    });
+
+    // The legacy workspace-verification envelope carries the same contract on
+    // the top level, with `error` as the code string.
+    const legacy = await responseError(Response.json({
+      error: 'WORKSPACE_AUTHORITY_UNAVAILABLE',
+      message: 'workspace membership authority is temporarily unavailable',
+      retryable: true,
+      retryAfterMs: 22_500,
+    }, { status: 503 }));
+    expect(legacy).toMatchObject({
+      code: 'WORKSPACE_AUTHORITY_UNAVAILABLE',
+      status: 503,
+      retryable: true,
+      retryAfterMs: 22_500,
+    });
+  });
+
   it('keeps English feedback in an English UI', () => {
     expect(userFacingError({ code: 'INVALID_SESSION' }, translate(en), 'feedback.saveFailed'))
       .toBe('Your session has expired. Sign in to HiDesign again.');

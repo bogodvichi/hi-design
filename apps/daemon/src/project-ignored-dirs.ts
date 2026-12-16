@@ -36,6 +36,9 @@ export function isIgnoredProjectDirName(name: unknown): boolean {
 /** Top-level scratch directories agents create for throwaway tooling. */
 const AGENT_SCRATCH_DIRECTORY_NAMES = ['tmp', 'temp', 'scratch', '.scratch'] as const;
 
+/** Agent-facing namespaces that are daemon state, not repository content. */
+const PROJECT_GIT_PRIVATE_DIRECTORY_NAMES = new Set(['.od-skills', '.od-resources']);
+
 /**
  * Repository-level excludes written into `info/exclude` for every managed task
  * worktree. Build outputs, dependency installs, and agent scratch state are
@@ -48,6 +51,7 @@ export const PROJECT_GIT_EXCLUDE_RULES: readonly string[] = [
     ...IGNORED_PROJECT_DIR_NAMES,
     ...ARTIFACT_OUTPUT_DIRECTORY_NAMES,
     ...AGENT_SCRATCH_DIRECTORY_NAMES,
+  ...PROJECT_GIT_PRIVATE_DIRECTORY_NAMES,
   ]),
 ]
   .filter((name) => name !== '.git')
@@ -95,7 +99,21 @@ export function isProjectGitExcludedPath(relativePath: string): boolean {
     segment === '.file-versions'
     || segment === '.od-process'
     || ARTIFACT_OUTPUT_DIRECTORY_NAMES.has(segment)
+    || PROJECT_GIT_PRIVATE_DIRECTORY_NAMES.has(segment)
   ));
+}
+
+/**
+ * Unlike compiled outputs, these namespaces are never meaningful repository
+ * paths; agents read Skill and resource copies from the task filesystem.
+ */
+export function isProjectGitPrivatePath(relativePath: string): boolean {
+  const segments = String(relativePath ?? '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => segment.toLowerCase());
+  return segments.some((segment) => PROJECT_GIT_PRIVATE_DIRECTORY_NAMES.has(segment));
 }
 
 /**

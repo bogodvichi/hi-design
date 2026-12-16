@@ -62,6 +62,11 @@ export const API_ERROR_CODES = [
   'AGENT_RUNTIME_DEF_INVALID',
   'PROJECT_NOT_FOUND',
   'PROJECT_MATERIALIZATION_PENDING',
+  // A task delete was refused because a compile, preview, or terminal process
+  // owned by the task survived the daemon's SIGTERM-then-SIGKILL escalation.
+  // The task row and its files are untouched, so the caller can stop the
+  // survivor (or simply retry) and delete again. Returned as a 409.
+  'TASK_PROCESSES_STILL_RUNNING',
   // Handoff (`POST /api/projects/:id/handoff`): the requested conversation
   // is not in the project, or has no messages to synthesize a handoff from.
   'CONVERSATION_NOT_FOUND',
@@ -162,6 +167,14 @@ export interface ApiError {
   message: string;
   details?: JsonValue;
   retryable?: boolean;
+  /**
+   * Milliseconds until the daemon probes the failed upstream again while its
+   * outage circuit stays open. A circuit-backed retry that lands inside the
+   * window is answered from the stored failure and learns nothing, so an
+   * automatic retry should wait it out — or skip the retry entirely when the
+   * window outlives what the caller can wait.
+   */
+  retryAfterMs?: number;
   requestId?: string;
   taskId?: string;
 }

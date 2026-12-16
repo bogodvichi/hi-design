@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { RUN_STOPPED_BUILD_ERROR, type DeveloperToolsStatus } from '@open-design/contracts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RUN_STOPPED_BUILD_ERROR, type DeveloperToolsResponse, type DeveloperToolsStatus } from '@open-design/contracts';
 import { DeveloperToolsMenu } from '../../src/components/DeveloperToolsMenu';
 import { requestDeveloperTools } from '../../src/providers/developer-tools';
 
@@ -60,20 +60,38 @@ it('keeps preview and build available while the chat is streaming', async () => 
   expect((screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement).disabled).toBe(false);
 });
 
-it('prepares a preview and a build in the same turn without blocking either', async () => {
+it('shows tool detection while the checkout is pending', async () => {
+  state.capabilities = { preview: false, build: false, checkoutPending: true };
+  view(); await settle();
+  const trigger = screen.getByRole('button', { name: 'Detecting available tools...' }) as HTMLButtonElement;
+  expect(trigger.textContent).toContain('Detecting available tools...');
+  expect(trigger.disabled).toBe(true);
+});
+
+it('serializes preparations so a second prompt cannot overtake the first', async () => {
   state.capabilities = { preview: true, build: true, checkoutPending: false };
   view(); await settle(); menu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' }));
+  const trigger = screen.getByRole('button', { name: 'Developer tools' }) as HTMLButtonElement;
+  // The popup stays reachable while a preparation is pending; only the entries inside it lock.
+  expect(trigger.disabled).toBe(false);
+  expect(trigger.title).not.toContain('Preparing');
   menu();
-  fireEvent.click(screen.getByRole('menuitem', { name: /^Compile artifact/ }));
-  await settle(); await settle();
+  const start = screen.getByRole('menuitem', { name: 'Start preview service' }) as HTMLButtonElement;
+  expect(start.disabled).toBe(true);
+  expect(start.title).toBe('Preparing to start the preview service...');
+  expect((screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement).disabled).toBe(true);
+  await settle();
   expect(onPrompt).toHaveBeenCalledWith('AI:prompt-preview', 'preview');
+  fireEvent.click(screen.getByRole('menuitem', { name: /^Compile artifact/ }));
+  await settle();
   expect(onPrompt).toHaveBeenCalledWith('AI:prompt-build', 'build');
 });
 
 it('offers compilation independently and explains when Git preparation blocks it', async () => {
   state.capabilities = { preview: false, build: true, checkoutPending: true };
-  view(); await settle(); menu();
+  view(); await settle();
+  fireEvent.click(screen.getByRole('button', { name: 'Detecting available tools...' }));
   expect(screen.queryByRole('menuitem', { name: 'Start preview service' })).toBeNull();
   const build = screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement;
   expect(build.disabled).toBe(true);
@@ -236,4 +254,89 @@ it('shows the output location declared by an in-progress build after polling', a
   const record = screen.getByTestId('compiled-artifact-record');
   expect(record).toHaveTextContent('apps/web/dist/index.html');
   expect(record).not.toHaveTextContent('preview-dist/index.html');
+});
+
+describe('chat lock around a preparation', () => {
+  const PREPARATION_TIMEOUT_MS = 3 * 60_000;
+  const capable = () => { state.capabilities = { preview: true, build: true, checkoutPending: false }; };
+  const viewWithLock = (onPrepare: (action: 'preview' | 'build') => () => void) => render(
+    <DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} onPrepare={onPrepare}
+      onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
+  /** A preparation the daemon never answers; the returned function settles it late.
+   *  Status polling keeps the base behaviour, so only the action hangs. */
+  const hang = () => {
+    let settle!: (value: DeveloperToolsResponse) => void;
+    vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action, signal) => {
+      if (!action) return { status: structuredClone(state) };
+      return await new Promise<DeveloperToolsResponse>((resolve, reject) => {
+        settle = resolve;
+        signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+    });
+    return (value: DeveloperToolsResponse) => settle(value);
+  };
+
+  it('locks before the request and releases only once the prompt reaches the agent', async () => {
+    capable();
+    const release = vi.fn();
+    const answer = hang();
+    viewWithLock(() => release); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' }));
+    expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined,
+      { action: 'prompt-preview' }, expect.any(AbortSignal));
+    expect(release).not.toHaveBeenCalled();
+    await act(async () => { answer({ status: structuredClone(state), prompt: 'AI:prompt-preview' }); });
+    expect(onPrompt).toHaveBeenCalledWith('AI:prompt-preview', 'preview');
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('releases the lock when preparation ends without a prompt', async () => {
+    capable();
+    const release = vi.fn();
+    vi.mocked(requestDeveloperTools).mockImplementation(async (_task, _conversation, _workspace, action) => ({
+      status: action
+        ? { ...state, preview: { ...state.preview, state: 'running', url: 'http://127.0.0.1:5555/', generation: 1 } }
+        : structuredClone(state),
+    }));
+    viewWithLock(() => release); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
+    expect(onPrompt).not.toHaveBeenCalled();
+    expect(onOpenPreview).toHaveBeenCalledWith('http://127.0.0.1:5555/');
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('releases the lock when the agent restores the draft', async () => {
+    capable();
+    const release = vi.fn();
+    onPrompt.mockResolvedValueOnce('restore-draft');
+    viewWithLock(() => release); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
+    expect(onPrompt).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('aborts a preparation that never answers so no late prompt reaches the agent', async () => {
+    capable();
+    const release = vi.fn();
+    const answer = hang();
+    viewWithLock(() => release); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(PREPARATION_TIMEOUT_MS - 1); });
+    expect(release).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(release).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledWith('Preparation has not completed. Check the conversation before trying again.');
+    await act(async () => { answer({ status: structuredClone(state), prompt: 'AI:prompt-preview' }); });
+    expect(onPrompt).not.toHaveBeenCalled();
+  });
+
+  it('releases the lock when the conversation changes mid-preparation', async () => {
+    capable();
+    const release = vi.fn();
+    hang();
+    const mounted = viewWithLock(() => release); await settle(); menu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' }));
+    mounted.unmount();
+    expect(release).toHaveBeenCalledOnce();
+  });
 });
