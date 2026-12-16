@@ -61,6 +61,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// Advance only the activation and readiness deadlines (1.5 s each). Workspace polling never drains.
 describe('FileViewer srcDoc file-watch refresh recovery', () => {
   it('remounts once when a refreshed srcDoc revision never acknowledges activation', () => {
     vi.useFakeTimers();
@@ -94,7 +95,7 @@ describe('FileViewer srcDoc file-watch refresh recovery', () => {
     expect(refreshedFrame.srcdoc).toContain('version-two');
 
     act(() => {
-      vi.runAllTimers();
+      vi.advanceTimersByTime(3_000);
     });
 
     const recoveredFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
@@ -155,7 +156,7 @@ describe('FileViewer srcDoc file-watch refresh recovery', () => {
           bodyComplete: true,
         },
       }));
-      vi.runAllTimers();
+      vi.advanceTimersByTime(3_000);
     });
 
     expect(screen.getByTestId('artifact-preview-frame')).toBe(refreshedFrame);
@@ -202,7 +203,7 @@ describe('FileViewer srcDoc file-watch refresh recovery', () => {
           bodyComplete: true,
         },
       }));
-      vi.runAllTimers();
+      vi.advanceTimersByTime(3_000);
     });
 
     expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
@@ -234,7 +235,7 @@ describe('FileViewer srcDoc file-watch refresh recovery', () => {
           generation: transportGeneration(abortedFrame),
         },
       }));
-      vi.runAllTimers();
+      vi.advanceTimersByTime(3_000);
     });
 
     const recoveredFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
@@ -385,7 +386,7 @@ describe('FileViewer srcDoc file-watch refresh recovery', () => {
           documentReadyState: 'complete',
         },
       }));
-      vi.runAllTimers();
+      vi.advanceTimersByTime(3_000);
     });
 
     expect(screen.getByTestId('artifact-preview-frame')).toBe(parsingFrame);
@@ -475,7 +476,7 @@ describe('FileViewer srcDoc file-watch refresh recovery', () => {
 
     fireEvent.load(refreshedFrame);
     act(() => {
-      vi.runAllTimers();
+      vi.advanceTimersByTime(3_000);
     });
 
     const recoveredFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;

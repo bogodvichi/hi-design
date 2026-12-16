@@ -13,9 +13,12 @@ import {
   asInProjectFilePath,
   isPathLikeChatHref,
   resolveChatFileLink,
+  resolveChatPreviewLink,
 } from "../runtime/in-project-link";
+import { openArtifactPreview } from "../runtime/artifact-preview-link";
+import { fetchPreviewIsolation } from "../runtime/powered-preview";
 import { navigate } from "../router";
-import { deleteProjectFile, uploadProjectFiles } from "../providers/registry";
+import { deleteProjectFile, fetchProjectPreviewDocument, uploadProjectFiles } from "../providers/registry";
 import { useProjectCollabContext } from "../collab/collab-context";
 import { workspaceProjectHeaders } from "../collab/workspace-identity";
 import { useAnalytics } from "../analytics/provider";
@@ -473,12 +476,7 @@ function AssistantMessageImpl({
     message.strategyTaskBlocked === true
       ? message.strategyTaskBlockedText?.trim() || t("questions.strategyBlockedNotice")
       : null;
-  // Thinking text renders markdown too — its file links must route in-app
-  // exactly like prose links (ProseBlock builds the same handler itself).
-  const thinkingLinkClick = useMemo(
-    () => chatFileLinkClickHandler(onRequestOpenFile, projectFileNames, projectId, projectResolvedDir),
-    [onRequestOpenFile, projectFileNames, projectId, projectResolvedDir],
-  );
+  const onLinkClick = useChatLinkClick(onRequestOpenFile, projectFileNames, projectId, projectResolvedDir);
   const events =
     (message.events?.length ?? 0) > 0
       ? message.events!
@@ -768,9 +766,7 @@ function AssistantMessageImpl({
       projectId={projectId}
       conversationId={conversationId}
       runId={message.runId ?? null}
-      projectFileNames={projectFileNames}
-      projectResolvedDir={projectResolvedDir}
-      onRequestOpenFile={onRequestOpenFile}
+      onLinkClick={onLinkClick}
     />
   );
 
@@ -806,7 +802,7 @@ function AssistantMessageImpl({
             statusLabel={resultLabel}
             projectFileNames={projectFileNames}
             onRequestOpenFile={onRequestOpenFile}
-            onThinkingLinkClick={thinkingLinkClick}
+            onThinkingLinkClick={onLinkClick}
             renderNarration={renderProse}
           />
         ) : null}
@@ -835,7 +831,7 @@ function AssistantMessageImpl({
                 key={i}
                 text={b.text}
                 streaming={streaming && i === contentBlocks.length - 1}
-                onLinkClick={thinkingLinkClick}
+                onLinkClick={onLinkClick}
               />
             );
           if (b.kind === "tool-group") {
@@ -2120,7 +2116,7 @@ function hasPluginFinalActionHint(content: string): boolean {
 }
 
 /**
- * Build the markdown link-click handler that keeps chat file links inside
+ * Route preview links through a fresh browser handoff and file links inside
  * the app. Current-project files open through the workspace tab opener;
  * files of another project (e.g. an @-referenced project linked by absolute
  * disk path or app route) navigate to that project's file route in the same
@@ -2135,13 +2131,42 @@ function hasPluginFinalActionHint(content: string): boolean {
  * returning no handler there would reintroduce the detached home window for
  * every file link.
  */
-function chatFileLinkClickHandler(
+function useChatLinkClick(
   onRequestOpenFile: ((name: string) => void) | undefined,
   projectFileNames: ReadonlySet<string> | undefined,
   projectId: string | null | undefined,
   projectResolvedDir?: string | null,
 ): MarkdownLinkClickHandler {
-  return (href, event) => {
+  const { workspaceContext } = useProjectCollabContext();
+  const t = useT();
+  return useCallback((href, event) => {
+    const browserPreview = resolveChatPreviewLink(href, window.location.href);
+    if (browserPreview) {
+      event.preventDefault();
+      void openArtifactPreview(async () => {
+        const preview = await fetchProjectPreviewDocument(
+          browserPreview.projectId,
+          browserPreview.filePath,
+          undefined,
+          browserPreview.projectId === projectId ? workspaceContext : null,
+        );
+        if (!preview) return null;
+
+        const documentUrl = new URL(preview.documentUrl);
+        documentUrl.hash = browserPreview.hash;
+        if (documentUrl.protocol !== "od:") return documentUrl.href;
+
+        // Packaged desktop renders under od://app, which the system browser
+        // cannot load. Ask the running daemon for its current HTTP origin.
+        const isolation = await fetchPreviewIsolation({ fresh: true });
+        if (!isolation?.baseOrigin) return null;
+        return new URL(documentUrl.pathname + documentUrl.search + documentUrl.hash, isolation.baseOrigin).href;
+      }).then((opened) => {
+        if (!opened) notifyToast({ message: t("developerTools.previewUnavailable"), tone: "error" });
+      });
+      return;
+    }
+
     const target = resolveChatFileLink(href, projectFileNames, projectId, projectResolvedDir);
     if (target) {
       event.preventDefault();
@@ -2156,7 +2181,7 @@ function chatFileLinkClickHandler(
       return;
     }
     if (isPathLikeChatHref(href)) event.preventDefault();
-  };
+  }, [onRequestOpenFile, projectFileNames, projectId, projectResolvedDir, t, workspaceContext]);
 }
 
 function ProseBlock({
@@ -2175,9 +2200,7 @@ function ProseBlock({
   projectId,
   conversationId,
   runId,
-  projectFileNames,
-  projectResolvedDir,
-  onRequestOpenFile,
+  onLinkClick,
 }: {
   text: string;
   hideRecoveredHtmlFallback?: boolean;
@@ -2190,14 +2213,12 @@ function ProseBlock({
   projectId?: string | null;
   conversationId?: string | null;
   runId?: string | null;
-  projectFileNames?: Set<string>;
-  projectResolvedDir?: string | null;
   onSubmitQuestionForm?: QuestionFormSubmitHandler;
   questionFormSubmitDisabled: boolean;
   /** Localized blocked-task notice; non-null terminates form interaction. */
   strategyBlockedNotice?: string | null;
   visualStyleContext?: VisualStyleContext;
-  onRequestOpenFile?: (name: string) => void;
+  onLinkClick: MarkdownLinkClickHandler;
 }) {
   const t = useT();
   const cleaned = useMemo(() => {
@@ -2230,14 +2251,6 @@ function ProseBlock({
     [visibleText, streaming]
   );
   const segments = useMemo(() => splitOnQuestionForms(head), [head]);
-  // Route file-link clicks away from the default target="_blank" behavior.
-  // Without this, Electron's window-open handler creates a new app window
-  // whose href can't resolve, and the user lands on the home screen — the
-  // file is never previewed (issue #1239 and the 0.14.1 chatpane file-link acceptance bug).
-  const onLinkClick = useMemo<MarkdownLinkClickHandler>(
-    () => chatFileLinkClickHandler(onRequestOpenFile, projectFileNames, projectId, projectResolvedDir),
-    [onRequestOpenFile, projectFileNames, projectId, projectResolvedDir],
-  );
   // Each text segment is further split on `<od-card>` blocks (so memory cards
   // render inline, composing with the surrounding question-form handling) and
   // then on `<system-reminder>` blocks (so those render as their own

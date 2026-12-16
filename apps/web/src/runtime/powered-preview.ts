@@ -25,21 +25,22 @@ import { projectPreviewDocumentFromResponse, type ProjectPreviewBaseScope } from
 
 let isolationProbe: Promise<ProjectPreviewIsolationResponse | null> | null = null;
 
-/** Fetch (once, cached) the daemon's powered-preview isolation info. */
-export function fetchPreviewIsolation(): Promise<ProjectPreviewIsolationResponse | null> {
-  if (isolationProbe) return isolationProbe;
-  isolationProbe = (async () => {
-    try {
-      const resp = await fetch('/api/preview/isolation', { cache: 'no-store' });
-      if (!resp.ok) return null;
-      const data = (await resp.json()) as ProjectPreviewIsolationResponse;
-      if (!data || typeof data.baseOrigin !== 'string' || !data.baseOrigin) return null;
-      return data;
-    } catch {
-      return null;
-    }
-  })();
-  return isolationProbe;
+async function requestPreviewIsolation(): Promise<ProjectPreviewIsolationResponse | null> {
+  try {
+    const resp = await fetch('/api/preview/isolation', { cache: 'no-store' });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as ProjectPreviewIsolationResponse;
+    if (!data || typeof data.baseOrigin !== 'string' || !data.baseOrigin) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/** Fetch the daemon's isolation info. Browser handoffs can request the current port. */
+export function fetchPreviewIsolation({ fresh = false } = {}): Promise<ProjectPreviewIsolationResponse | null> {
+  if (fresh) return requestPreviewIsolation();
+  return isolationProbe ??= requestPreviewIsolation();
 }
 
 /** Test-only: drop the cached probe so a fresh fetch runs. */

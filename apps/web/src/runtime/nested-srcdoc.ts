@@ -16,7 +16,7 @@ export function installNestedSrcdocTransform(
   Object.defineProperty(prototype, 'srcdoc', {
     ...srcdoc,
     set(this: HTMLIFrameElement, html: string) {
-      write.call(this, transform(this, String(html), findHtmlInjectionPoints(String(html))));
+      write.call(this, transform(this, String(html), findInjectionPoints(String(html))));
     },
   });
   const setAttribute = prototype.setAttribute;
@@ -31,7 +31,7 @@ export function installNestedSrcdocTransform(
 /** The installer is itself injected as source, so bundle its parser dependency with it. */
 export function nestedSrcdocInstallerSource(): string {
   return `const findHtmlInjectionPoints = (${findHtmlInjectionPoints.toString()});
-    const install = (${installNestedSrcdocTransform.toString()})(findHtmlInjectionPoints);`;
+    const install = transform => (${installNestedSrcdocTransform.toString()})(transform, findHtmlInjectionPoints);`;
 }
 
 export function nestedScriptArgument(value: unknown): string {

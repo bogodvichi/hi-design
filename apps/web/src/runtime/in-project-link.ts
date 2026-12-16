@@ -59,6 +59,27 @@ export type ChatFileLinkTarget =
   | { kind: 'workspace-file'; filePath: string }
   | { kind: 'project-file'; projectId: string; filePath: string };
 
+/** Recover the durable file target from a preview URL saved in chat. */
+export function resolveChatPreviewLink(href: string, appHref: string): { projectId: string; filePath: string; hash: string } | null {
+  try {
+    const app = new URL(appHref);
+    const url = new URL(href, app);
+    const sameApp = url.protocol === app.protocol && url.host === app.host;
+    const loopback = (url.protocol === 'http:' || url.protocol === 'https:')
+      && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+    if ((!sameApp && !loopback) || url.username || url.password) return null;
+
+    const match = /^\/api\/projects\/([^/]+)\/preview\/[A-Za-z0-9_-]{8,128}\/(.+)$/u.exec(url.pathname);
+    if (!match) return null;
+    const projectId = decodeURIComponent(match[1]!);
+    const filePath = normalizeProjectFilePath(match[2]!);
+    if (!filePath || filePath.startsWith('/') || filePath.includes('\\') || /[/\\]/u.test(projectId)) return null;
+    return { projectId, filePath, hash: url.hash };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolve a chat markdown href to an in-app file target.
  *

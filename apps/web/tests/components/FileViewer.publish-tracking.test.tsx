@@ -181,20 +181,8 @@ const BUSY_PUBLISH_ROW = /creating link/i;
 // control that replaces it once a published URL is committed.
 const SETTLED_PUBLISH_PANEL = /get a share link|copy share link/i;
 
-async function openPublishPanel() {
-  renderProjectFileViewer(teamWorkspaceContext(), {
-    projectId: 'project-pub',
-    projectKind: 'prototype',
-    file: htmlFile(),
-    liveHtml: '<html><body><h1>Hello</h1></body></html>',
-  });
-  const shareButton = await screen.findByRole('button', { name: /^share$/i });
-  fireEvent.click(shareButton);
-  return await screen.findByRole('menuitem', { name: PUBLISH_ROW });
-}
-
-// Same flow through the ReactComponentViewer copy of the publish card, which
-// is hand-duplicated from HtmlViewer and can regress independently.
+// HTML uses the unified project dialog. Only React components expose
+// the public single-file publish/unpublish controls in the Share menu.
 async function openReactComponentPublishPanel() {
   renderProjectFileViewer(teamWorkspaceContext(), {
     projectId: 'project-pub',
@@ -219,7 +207,7 @@ beforeEach(() => {
 describe('publish flow analytics', () => {
   it('reports the publish click, the success result, and the copy-link click', async () => {
     stubFetch();
-    const publishButton = await openPublishPanel();
+    const publishButton = await openReactComponentPublishPanel();
     fireEvent.click(publishButton);
 
     expect(trackedEvents('ui_click')).toContainEqual(
@@ -227,7 +215,8 @@ describe('publish flow analytics', () => {
         area: 'share_option_popover',
         element: 'publish_file',
         project_id: 'project-pub',
-        // Derived from the `html` renderer, not from `file.kind` (which maps to `unknown`).
+        project_kind: 'prototype',
+        // The React component renderer is tracked as an HTML artifact.
         artifact_kind: 'html',
       }),
     );
@@ -237,6 +226,7 @@ describe('publish flow analytics', () => {
           action: 'publish',
           result: 'success',
           publish_duration_ms: expect.any(Number),
+          project_kind: 'prototype',
           artifact_kind: 'html',
         }),
       );
@@ -248,6 +238,7 @@ describe('publish flow analytics', () => {
       expect.objectContaining({
         area: 'share_option_popover',
         element: 'copy_publish_link',
+        project_kind: 'prototype',
         artifact_kind: 'html',
       }),
     );
@@ -255,7 +246,7 @@ describe('publish flow analytics', () => {
 
   it('reports a failed publish with the workspace-identity error code', async () => {
     stubFetch({ publishStatus: 403 });
-    const publishButton = await openPublishPanel();
+    const publishButton = await openReactComponentPublishPanel();
     fireEvent.click(publishButton);
 
     await waitFor(() => {
@@ -275,7 +266,7 @@ describe('publish flow analytics', () => {
 
   it('reports a successful unpublish as action unpublish', async () => {
     stubFetch();
-    const publishButton = await openPublishPanel();
+    const publishButton = await openReactComponentPublishPanel();
     fireEvent.click(publishButton);
 
     const unpublishButton = await screen.findByRole('button', { name: UNPUBLISH_ROW });
@@ -293,7 +284,7 @@ describe('publish flow analytics', () => {
 
   it('reports a failed unpublish with the workspace-identity error code', async () => {
     stubFetch({ unpublishStatus: 403 });
-    const publishButton = await openPublishPanel();
+    const publishButton = await openReactComponentPublishPanel();
     fireEvent.click(publishButton);
 
     const unpublishButton = await screen.findByRole('button', { name: UNPUBLISH_ROW });
@@ -313,128 +304,111 @@ describe('publish flow analytics', () => {
     ).toEqual([]);
   });
 
-  // A publish request can start while this viewer is active and settle after the
-  // user has switched to another tab. The retained (inert) viewer must stay
-  // silent, so the guard has to read the live `workspaceActive` ref rather than
-  // the value the in-flight closure captured at click time. `FileWorkspace`
-  // retains BOTH viewer chromes, so both copies of the flow need the guard.
-  function inactiveViewerCase(props: ComponentProps<typeof FileViewer>, label: string) {
-    it(`stays silent when the viewer goes inactive before the request settles (${label})`, async () => {
-      let settlePublish: (() => void) | undefined;
-      const publishGate = new Promise<void>((resolve) => {
-        settlePublish = resolve;
-      });
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-          const url = typeof input === 'string' ? input : input.toString();
-          if (url.includes('/api/workspace/context')) {
-            return new Response(JSON.stringify({ context: teamWorkspaceContext() }), { status: 200 });
-          }
-          if (url.includes('publish-public')) {
-            if (init?.method === 'POST') {
-              await publishGate;
-              return new Response(
-                JSON.stringify({
-                  url: 'https://open-design.ai/p/slug-1',
-                  slug: 'slug-1',
-                  fileName: 'index.html',
-                }),
-                { status: 200 },
-              );
-            }
-            return new Response(JSON.stringify({ publication: null }), { status: 200 });
-          }
-          return new Response(JSON.stringify({ deployments: [] }), { status: 200 });
-        }),
-      );
-
-      const { rerenderWith } = renderProjectFileViewer(teamWorkspaceContext(), props);
-      fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
-      fireEvent.click(await screen.findByRole('menuitem', { name: PUBLISH_ROW }));
-      expect(trackedEvents('ui_click')).toContainEqual(
-        expect.objectContaining({ element: 'publish_file' }),
-      );
-
-      // The user switches tabs: the viewer stays mounted but retained/inert.
-      rerenderWith({ ...props, workspaceActive: false });
-
-      await act(async () => {
-        settlePublish?.();
-        await publishGate;
-      });
-
-      // Wait for the operation's own completion signal rather than timer turns.
-      // The handler clears `publishingPublicFile` in its `finally`, strictly
-      // after the point where the result event would have been emitted, so the
-      // panel leaving its "Creating link…" state proves the continuation ran
-      // past the emission site. A retained viewer renders no chrome at all, so
-      // switch back first to observe it — the inactive window has already
-      // closed, and an event emitted during it would still be recorded.
-      rerenderWith({ ...props, workspaceActive: true });
-      const shareButton = await screen.findByRole('button', { name: /^share$/i });
-      // Only the HtmlViewer chrome drops its open popover while retained;
-      // re-opening the React one would toggle it shut.
-      if (shareButton.getAttribute('aria-expanded') !== 'true') fireEvent.click(shareButton);
-      // Settled looks different per chrome: HtmlViewer discards the published
-      // URL at the request-identity guard that follows the emission site and
-      // returns to the idle publish row, while ReactComponentViewer commits it
-      // and swaps in the copy-link control. Either one means "no longer busy".
-      await screen.findByText(SETTLED_PUBLISH_PANEL);
-      expect(screen.queryByText(BUSY_PUBLISH_ROW)).toBeNull();
-      expect(trackedEvents('artifact_publish_result')).toEqual([]);
+  it('stays silent when the React viewer goes inactive before publishing settles', async () => {
+    const props = { projectId: 'project-pub', projectKind: 'prototype', file: reactComponentFile() } as const;
+    let settlePublish: (() => void) | undefined;
+    const publishGate = new Promise<void>((resolve) => {
+      settlePublish = resolve;
     });
-  }
-
-  inactiveViewerCase(
-    {
-      projectId: 'project-pub',
-      projectKind: 'prototype',
-      file: htmlFile(),
-      liveHtml: '<html><body><h1>Hello</h1></body></html>',
-    },
-    'HtmlViewer',
-  );
-  inactiveViewerCase(
-    { projectId: 'project-pub', projectKind: 'prototype', file: reactComponentFile() },
-    'ReactComponentViewer',
-  );
-
-  it('reports the project kind and artifact kind from the ReactComponentViewer copy of the flow', async () => {
-    stubFetch();
-    const publishButton = await openReactComponentPublishPanel();
-    fireEvent.click(publishButton);
-
-    expect(trackedEvents('ui_click')).toContainEqual(
-      expect.objectContaining({
-        area: 'share_option_popover',
-        element: 'publish_file',
-        project_kind: 'prototype',
-        // Derived from the `react-component` renderer; `file.kind` is `code`,
-        // which on its own maps to `unknown`.
-        artifact_kind: 'html',
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/workspace/context')) {
+          return new Response(JSON.stringify({ context: teamWorkspaceContext() }), { status: 200 });
+        }
+        if (url.includes('publish-public')) {
+          if (init?.method === 'POST') {
+            await publishGate;
+            return new Response(
+              JSON.stringify({
+                url: 'https://open-design.ai/p/slug-1',
+                slug: 'slug-1',
+                fileName: 'index.html',
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(JSON.stringify({ publication: null }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ deployments: [] }), { status: 200 });
       }),
     );
-    await waitFor(() => {
-      expect(trackedEvents('artifact_publish_result')).toContainEqual(
-        expect.objectContaining({
-          action: 'publish',
-          result: 'success',
-          project_kind: 'prototype',
-          artifact_kind: 'html',
-        }),
-      );
+
+    const { rerenderWith } = renderProjectFileViewer(teamWorkspaceContext(), props);
+    fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: PUBLISH_ROW }));
+    expect(trackedEvents('ui_click')).toContainEqual(
+      expect.objectContaining({ element: 'publish_file' }),
+    );
+
+    // The user switches tabs: the viewer stays mounted but retained/inert.
+    rerenderWith({ ...props, workspaceActive: false });
+
+    await act(async () => {
+      settlePublish?.();
+      await publishGate;
     });
 
-    const copyButton = await screen.findByRole('button', { name: /copy share link/i });
-    fireEvent.click(copyButton);
-    expect(trackedEvents('ui_click')).toContainEqual(
-      expect.objectContaining({
-        area: 'share_option_popover',
-        element: 'copy_publish_link',
-        project_kind: 'prototype',
-        artifact_kind: 'html',
-      }),
-    );
+    // Wait for the operation's own completion signal rather than timer turns.
+    // The handler clears `publishingPublicFile` in its `finally`, strictly
+    // after the point where the result event would have been emitted, so the
+    // panel leaving its "Creating link…" state proves the continuation ran
+    // past the emission site. A retained viewer renders no chrome at all, so
+    // switch back first to observe it — the inactive window has already
+    // closed, and an event emitted during it would still be recorded.
+    rerenderWith({ ...props, workspaceActive: true });
+    // The React viewer retains its open menu across activation changes.
+    await screen.findByText(SETTLED_PUBLISH_PANEL);
+    expect(screen.queryByText(BUSY_PUBLISH_ROW)).toBeNull();
+    expect(trackedEvents('artifact_publish_result')).toEqual([]);
+  });
+
+  it('closes HTML sharing and cancels the link lookup when its task becomes inactive', async () => {
+    let lookupSignal: AbortSignal | null | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/api/hdw/runtime-config') {
+        lookupSignal = init?.signal;
+        return new Promise<Response>((_, reject) => {
+          lookupSignal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+      }
+      return Response.json({ publication: null, deployments: [] });
+    }));
+    const props = { projectId: 'project-pub', projectKind: 'prototype', file: htmlFile(),
+      liveHtml: '<html><body><h1>Hello</h1></body></html>' } as const;
+    const { rerenderWith } = renderProjectFileViewer(teamWorkspaceContext(), props);
+    fireEvent.click(await screen.findByRole('button', { name: 'Share' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Share Link' }));
+    await waitFor(() => expect(lookupSignal?.aborted).toBe(false));
+    rerenderWith({ ...props, workspaceActive: false });
+    await waitFor(() => expect(lookupSignal?.aborted).toBe(true));
+    rerenderWith(props);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(trackedEvents('artifact_publish_result')).toEqual([]);
+  });
+
+  it('generates an HTML project link after workspace sync without reporting a single-file publish', async () => {
+    const writes: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') writes.push(url);
+      if (url === '/api/hdw/runtime-config') return Response.json({ sharePublicBase: 'https://share.example' });
+      if (url.startsWith('/api/hdw/api/share-link?')) return Response.json({ code: 0, data: null });
+      if (url.endsWith('/collab/sync-intent')) return Response.json({ syncState: 'synced' });
+      if (url.endsWith('/share-link/generate')) return Response.json({ code: 0, data: { token: 'test-token' } });
+      return Response.json({ publication: null, deployments: [] });
+    }));
+    renderProjectFileViewer(teamWorkspaceContext(), {
+      projectId: 'project-pub', projectKind: 'prototype', file: htmlFile(), liveHtml: '<html><body>Hello</body></html>',
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Share' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Share Link' }));
+    const generate = await screen.findByRole('button', { name: 'Generate Link' });
+    await waitFor(() => expect((generate as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(generate);
+    await screen.findByRole('button', { name: 'Regenerate Link' });
+    expect(writes).toEqual(['/api/projects/project-pub/collab/sync-intent', '/api/hdw/api/share-link/generate']);
+    expect(trackedEvents('artifact_publish_result')).toEqual([]);
   });
 });

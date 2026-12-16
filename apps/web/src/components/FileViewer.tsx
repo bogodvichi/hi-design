@@ -1324,23 +1324,6 @@ function previewScaleShellStyle(
   };
 }
 
-function manualEditPreviewShellStyle(
-  viewport: PreviewViewportId,
-  previewScale: number,
-  frozenWidth: number | null,
-): CSSProperties & Record<string, string | number> {
-  if (viewport === 'desktop' && frozenWidth) {
-    // Keep the original viewport and zoom. The docked canvas scrolls horizontally.
-    return {
-      width: `${frozenWidth / previewScale}px`,
-      height: `${100 / previewScale}%`,
-      transform: `scale(${previewScale})`,
-      transformOrigin: '0 0',
-    };
-  }
-  return previewScaleShellStyle(viewport, previewScale);
-}
-
 // Anchors the hover "edit params" affordance to the top-right corner of the
 // hovered element, just inside its bounds so moving the cursor from the
 // element onto the icon does not drop the hover. Uses the same iframe→canvas
@@ -8521,7 +8504,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // consistency is preserved by the flush on close.
   const [annotationFrozenSource, setAnnotationFrozenSource] = useState<string | null>(null);
   const annotationFrozenArtifactSourceRef = useRef<string | null>(null);
-  const [manualEditViewportWidth, setManualEditViewportWidth] = useState<number | null>(null);
   const [commentPortalHost, setCommentPortalHost] = useState<HTMLElement | null>(null);
   const [previewBodyRef, previewBodySize] = usePreviewCanvasSize<HTMLDivElement>();
   const [commentComposerHost, setCommentComposerHost] = useState<HTMLDivElement | null>(null);
@@ -8891,7 +8873,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     setManualEditModeRaw((prev) => {
       const value = typeof next === 'function' ? (next as (p: boolean) => boolean)(prev) : next;
       if (value !== prev && !value) {
-        setManualEditViewportWidth(null);
         manualEditLiveStylesRef.current.clear();
         // The edit snapshot may intentionally lag `source`: set-style patches
         // update the live iframe over postMessage while persisting the newer
@@ -9207,7 +9188,10 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
         currentSourceIdentityRef.current !== identity
         || currentSourceRevisionIdentityRef.current !== revisionIdentity
       ) return null;
-      if (typeof text !== 'string' || text.trim().length === 0) return null;
+      if (typeof text !== 'string') return null;
+      // A successful empty read completes first paint. During a writer's
+      // truncate/rewrite window, keep the last good document until it settles.
+      if (!text.trim() && file.size > 0 && sourceEverLoadedRef.current) return null;
       sourceRef.current = text;
       loadedSourceRevisionIdentityRef.current = revisionIdentity;
       sourceFileKeyRef.current = identity;
@@ -9565,6 +9549,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setZoomMenuOpen(false);
     setPresentMenuOpen(false);
     setDeployMenuOpen(false);
+    setUnifiedShareOpen(false);
     setShareAccessMenuOpen(false);
     setShareAccessConfirm(null);
     setToolbarMoreOpen(false);
@@ -9895,7 +9880,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   };
   const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, commentLayout);
   const boardSideDockStacked = usesStackedCommentSideDock(commentLayoutSize, commentLayout);
-  const boardPreviewScaleOptions = localCommentSideDockActive ? { canvasPadding: 0 } : undefined;
+  // The desktop frame reflows in its grid track at the current zoom. Device
+  // presets and edit guides also need the available area beside the inspector.
+  const frameCanvasSize = manualEditMode && previewBodySize
+    ? { ...previewBodySize, width: Math.max(1, previewBodySize.width - Math.min(320, previewBodySize.width * 0.42)) }
+    : boardPreviewCanvasSize;
+  const frameScaleOptions = localCommentSideDockActive || manualEditMode ? { canvasPadding: 0 } : undefined;
   useEffect(() => {
     if (
       previewViewport !== 'desktop' ||
@@ -10031,8 +10021,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const overlayPreviewScale = effectivePreviewScale(
     previewViewport,
     previewScale,
-    boardPreviewCanvasSize,
-    boardPreviewScaleOptions,
+    frameCanvasSize,
+    frameScaleOptions,
   );
   const overlayPreviewTransform: PreviewOverlayTransform = {
     scale: overlayPreviewScale,
@@ -12709,7 +12699,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setQueuedBoardNotes([]);
     setStrokePoints([]);
     setManualEditFrozenSource(null);
-    setManualEditViewportWidth(null);
     setManualEditTargets([]);
     setSelectedManualEditTarget(null);
     manualEditInitialSelectionPendingRef.current = false;
@@ -15199,7 +15188,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setInspectMode(false);
         setDrawOverlayOpen(false);
         setMode('preview');
-        setManualEditViewportWidth(previewBodyRef.current?.clientWidth ?? null);
         setManualEditSrcDocActive(true);
         manualEditInitialSelectionPendingRef.current = true;
         setManualEditMode(true);
@@ -16273,15 +16261,6 @@ async function openReviewListModal() {
   ].filter(Boolean).join(' ');
   // Open the dock on entry and keep it mounted while targets load or change.
   const manualEditPanelActive = manualEditMode;
-  // Fit the frozen-width preview to the canvas column beside the inspector.
-  const manualEditWorkspaceWidth = previewBodySize?.width ?? 0;
-  const manualEditDockWidth = manualEditPanelActive
-    ? Math.min(320, manualEditWorkspaceWidth * 0.42)
-    : 0;
-  const manualEditCanvasWidth = Math.max(1, manualEditWorkspaceWidth - manualEditDockWidth);
-  const manualEditCanvasBounds = previewBodySize && manualEditPanelActive
-    ? { ...previewBodySize, width: manualEditCanvasWidth }
-    : previewBodySize;
   const manualEditPanel = manualEditPanelActive ? (
     <ManualEditPanel
       targets={manualEditTargets}
@@ -16356,7 +16335,7 @@ async function openReviewListModal() {
         style={manualEditHoverIconStyle(
           manualEditHoverTarget,
           overlayPreviewScale,
-          manualEditCanvasBounds,
+          frameCanvasSize,
           commentFrameClipRef.current?.parentElement?.scrollLeft ?? 0,
         )}
         onClick={() => {
@@ -17044,6 +17023,8 @@ async function openReviewListModal() {
               }] : []),
             ] : [],
             showPreviewToolbarControls ? [
+              { id: 'reload', label: `${t('fileViewer.reloadAria')} ${t('fileViewer.preview')}`,
+                icon: <RemixIcon name="refresh-line" size={16} />, onSelect: () => { void reloadHtmlPreview(); } },
               { id: 'device', label: t('fileViewer.devicePreview'), icon: <RemixIcon name="computer-line" size={16} />,
                 value: t(PREVIEW_VIEWPORT_PRESETS.find(preset => preset.id === previewViewport)!.labelKey), submenu: <>
                   {PREVIEW_VIEWPORT_PRESETS.map(preset => <button key={preset.id} type="button" role="menuitem" className="share-menu-item"
@@ -17101,8 +17082,8 @@ async function openReviewListModal() {
               ...previewViewportStyle(
                 previewViewport,
                 previewScale,
-                boardPreviewCanvasSize,
-                boardPreviewScaleOptions,
+                frameCanvasSize,
+                frameScaleOptions,
               ),
               ...(mode !== 'preview' ? { display: 'none' } : {}),
             }}
@@ -17144,11 +17125,9 @@ async function openReviewListModal() {
               >
                 <div
                   style={
-                    manualEditMode
-                      ? manualEditPreviewShellStyle(previewViewport, previewScale, manualEditViewportWidth)
-                      : commentZoomCanvasSize
-                        ? { ...commentZoomCanvasSize, position: 'relative', zoom: previewScale }
-                        : previewScaleShellStyle(previewViewport, previewScale)
+                    commentZoomCanvasSize
+                      ? { ...commentZoomCanvasSize, position: 'relative', zoom: previewScale }
+                      : previewScaleShellStyle(previewViewport, previewScale)
                   }
                 >
                   <PreviewDrawOverlay
@@ -17331,9 +17310,7 @@ async function openReviewListModal() {
                         // this cover the pane reads as a dead white screen.
                         <div
                           className="artifact-preview-first-load"
-                          role="status"
                           aria-busy="true"
-                          aria-label={t('fileViewer.loading')}
                           data-testid="artifact-preview-first-load"
                         >
                           <CenteredLoader label={t('fileViewer.loading')} />
@@ -17360,9 +17337,7 @@ async function openReviewListModal() {
                         // a legitimately empty document.
                         <div
                           className="artifact-preview-first-load"
-                          role="status"
                           aria-busy="true"
-                          aria-label={t('fileViewer.loading')}
                           data-testid="artifact-preview-first-load"
                         >
                           <CenteredLoader label={t('fileViewer.loading')} />

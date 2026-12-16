@@ -109,9 +109,6 @@ export function ManualEditPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const targetForInspector = selectedTarget;
   const panelTitle = targetForInspector ? readableManualEditTargetName(targetForInspector) : t('manualEdit.fallbackTitle');
-  useEffect(() => {
-    selectedTargetRef.current = selectedTarget;
-  }, [selectedTarget]);
 
   type StateMessage = Extract<ManualEditBridgeMessage, { type: 'od-edit-interaction' }>;
   const [session, setSession] = useState<StateMessage | null>(null);
@@ -136,6 +133,20 @@ export function ManualEditPanel({
     if (active) setSession({ ...active, styles });
     else onDraftChange({ ...draft, styles });
   }
+  useLayoutEffect(() => {
+    const previous = selectedTargetRef.current;
+    selectedTargetRef.current = selectedTarget;
+    if (!selectedTarget || !previous || previous === selectedTarget || previous.id !== selectedTarget.id) return;
+    // Only follow measurements that still match the previous frame. A different
+    // draft value can be an authored unit, a variable, or an in-progress edit.
+    const next = { ...fieldStyles };
+    for (const key of ['width', 'height'] as const) {
+      if (fieldStyles[key] === previous.styles[key] && selectedTarget.styles[key]) {
+        next[key] = selectedTarget.styles[key];
+      }
+    }
+    if (next.width !== fieldStyles.width || next.height !== fieldStyles.height) updateFields(next);
+  });
   function saveStyles(id: string, styles: Partial<ManualEditStyles>, label: string) {
     if (!active) return onStyleChange?.(id, styles, label);
     const interaction = active.interaction;

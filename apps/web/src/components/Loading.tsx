@@ -3,11 +3,12 @@ import { Icon } from './Icon';
 interface SpinnerProps {
   size?: number;
   label?: string;
+  ariaLabel?: string;
 }
 
-export function Spinner({ size = 14, label }: SpinnerProps) {
+export function Spinner({ size = 14, label, ariaLabel }: SpinnerProps) {
   return (
-    <span className="loading-spinner" role="status" aria-live="polite">
+    <span className="loading-spinner" role="status" aria-label={ariaLabel} aria-live="polite">
       <Icon name="spinner" size={size} />
       {label ? <span className="loading-spinner-label">{label}</span> : null}
     </span>
@@ -55,7 +56,7 @@ export function DesignCardSkeleton() {
 export function CenteredLoader({ label }: { label?: string }) {
   return (
     <div className="centered-loader">
-      <Spinner size={20} />
+      <Spinner size={20} ariaLabel={label} />
       {label ? <span className="centered-loader-label">{label}</span> : null}
     </div>
   );
