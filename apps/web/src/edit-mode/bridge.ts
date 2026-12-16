@@ -1,3 +1,6 @@
+import { interactionBridgeScript } from './interaction-bridge';
+import { styleBindingsScript } from './style-bindings';
+import { layoutDragScript } from './layout-drag';
 import { MANUAL_EDIT_RUNTIME_TARGET_PREFIX } from './runtime-target';
 
 export const MANUAL_EDIT_DISCOVERY_SELECTOR =
@@ -304,15 +307,22 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     var attrs = {};
     for (var i = 0; i < el.attributes.length; i++) {
       var attr = el.attributes[i];
-      if (!attr || attr.name.indexOf('data-od-runtime') === 0 || attr.name === 'data-od-edit-selected') continue;
+      if (!attr || attr.name.indexOf('data-od-runtime') === 0 || attr.name === 'data-od-edit-selected' || attr.name === 'data-od-edit-state') continue;
       attrs[attr.name] = attr.value;
     }
     return attrs;
   }
-  function stylesFor(el){
+  ${styleBindingsScript}
+  ${interactionBridgeScript}
+  function stylesFor(el, bindings){
     var computed = window.getComputedStyle(el);
     var styles = {};
-    styleProps.forEach(function(prop){ styles[prop] = el.style[prop] || computed[prop] || ''; });
+    styleProps.forEach(function(prop){
+      var inline = el.style[prop];
+      if (!inline && el.style.length) inline = fieldDeclaration(el.style, prop)?.binding;
+      styles[prop] = inline || computed[prop] || '';
+    });
+    if (bindings) bindings(el, computed, styles);
     return styles;
   }
   function rectFor(el){
@@ -448,7 +458,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     if (targetVisibility === 'hidden' || targetVisibility === 'collapse') return true;
     return hasHiddenAncestorDisplayState(el);
   }
-  function targetFrom(el, includeOuterHtml){
+  function targetFrom(el, includeOuterHtml, bindings){
     var rect = el.getBoundingClientRect();
     var ownRect = rectFor(el);
     var parentRect = rectFor(el.parentElement);
@@ -476,7 +486,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
       fields: fields,
       attributes: attrsFor(el),
-      styles: stylesFor(el),
+      styles: stylesFor(el, bindings),
       computedSummary: computedSummaryFor(el),
       parentRect: parentRect,
       siblingRects: siblingRects,
@@ -484,10 +494,10 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       alignmentGuides: alignmentGuidesFor(ownRect, parentRect),
       isLayoutContainer: isLayoutContainer(el),
       isHidden: hidden,
-      outerHtml: includeOuterHtml ? (el.outerHTML || '').replace(/\\sdata-od-runtime-id="[^"]*"/g, '').replace(/\\sdata-od-source-path="[^"]*"/g, '').replace(/\\sdata-od-id="path-[^"]*"/g, '').replace(/\\sdata-od-edit-selected="[^"]*"/g, '') : ''
+      outerHtml: includeOuterHtml ? (el.outerHTML || '').replace(/\\sdata-od-runtime-id="[^"]*"/g, '').replace(/\\sdata-od-source-path="[^"]*"/g, '').replace(/\\sdata-od-id="path-[^"]*"/g, '').replace(/\\sdata-od-edit-(selected|state)="[^"]*"/g, '') : ''
     };
   }
-  function allTargets(){
+  function allTargets(bindings){
     annotateBrandKitRuntimeTargets();
     var nodes = document.body ? document.body.querySelectorAll(discoverySelector) : [];
     var targets = [];
@@ -495,13 +505,42 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       var rect = nodes[i].getBoundingClientRect();
       if (!isEditableTarget(nodes[i])) continue;
       if (!isHiddenTarget(nodes[i], rect) && (rect.width < 4 || rect.height < 4)) continue;
-      targets.push(targetFrom(nodes[i], false));
+      targets.push(targetFrom(nodes[i], false, bindings));
     }
     return targets;
   }
+  var treeLabel = '▾';
+  function postLocalTree(id, anchor){
+    var selected = findById(id);
+    if (!selected || !selected.parentElement || !enabled || id !== selectedTargetId) return;
+    var nodes = [];
+    function visit(el, depth){
+      if (isHostNode(el)) return;
+      if (isEditableTarget(el)) {
+        var key = stableId(el);
+        nodes.push({ id:key, depth:depth, tag:el.tagName.toLowerCase(),
+          label:labelFor(el, key, inferKind(el)).slice(0, 80) });
+        depth++;
+      }
+      for (var child = el.firstElementChild; child; child = child.nextElementSibling) visit(child, depth);
+    }
+    for (var sibling of selected.parentElement.children) visit(sibling, 0);
+    window.parent.postMessage({ type:'od-edit-tree', id:id, nodes:nodes, anchor:anchor }, '*');
+  }
+  function postVariables(el, id){
+    var computed = window.getComputedStyle(el);
+    var values = {};
+    for (var i = 0; i < computed.length; i++) {
+      var key = computed.item(i);
+      if (!key.startsWith('--')) continue;
+      var value = computed.getPropertyValue(key).trim();
+      if (value && value.length <= 256) values[key] = value;
+    }
+    window.parent.postMessage({ type:'od-edit-variables', id:id, values:values }, '*');
+  }
   function postTargets(){
     if (!enabled) return;
-    window.parent.postMessage({ type: 'od-edit-targets', targets: allTargets() }, '*');
+    window.parent.postMessage({ type: 'od-edit-targets', targets: withStyleBindings(allTargets) }, '*');
   }
   var lastHoverId = null;
   var lastHoverEl = null;
@@ -514,33 +553,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   var guidesMemoryClearedAt = 0;
   var guidesEnabled = true;
   var selectedTargetId = null;
-  // Free drag-to-reposition state. pointerdown records a pending drag; once the
-  // pointer moves past DRAG_THRESHOLD it becomes an active drag that writes an
-  // inline translate() the same way the inspector writes any style, so the
-  // panel's Save persists it. justDragged suppresses the click that follows a
-  // drag (so the drop doesn't also select / enter text-edit).
-  var DRAG_THRESHOLD = 4;
-  var dragPending = null;
-  var justDragged = false;
-  function readTranslateBase(el){
-    // Split the element's existing inline transform into a non-translate
-    // prefix (rotate/scale/etc. we preserve) and the translate() we manage.
-    var raw = (el.style && el.style.transform) || '';
-    var base = { prefix: '', tx: 0, ty: 0 };
-    var m = raw.match(/translate\\(\\s*(-?[\\d.]+)px\\s*,\\s*(-?[\\d.]+)px\\s*\\)/);
-    if (m) {
-      base.tx = parseFloat(m[1]) || 0;
-      base.ty = parseFloat(m[2]) || 0;
-      base.prefix = raw.replace(m[0], '').replace(/\\s+/g, ' ').trim();
-    } else if (raw && raw !== 'none') {
-      base.prefix = raw.trim();
-    }
-    return base;
-  }
-  function composeTransform(prefix, tx, ty){
-    var t = 'translate(' + Math.round(tx) + 'px, ' + Math.round(ty) + 'px)';
-    return prefix ? (prefix + ' ' + t) : t;
-  }
+  ${layoutDragScript(runtimeOnly)}
   function clearHoverTracking(){
     if (lastHoverEl) guidesMemoryClearedAt = Date.now();
     lastHoverId = null;
@@ -551,7 +564,6 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     if (layer) return layer;
     layer = document.createElement('div');
     layer.setAttribute('data-od-edit-guides-layer', 'true');
-    layer.setAttribute('aria-hidden', 'true');
     document.body.appendChild(layer);
     return layer;
   }
@@ -565,6 +577,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     Object.keys(style || {}).forEach(function(key){ node.style[key] = style[key]; });
     if (text) node.textContent = text;
     layer.appendChild(node);
+    return node;
   }
   function renderBox(layer, target, mode){
     if (!target || !target.rect) return;
@@ -579,10 +592,21 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   function renderSelectedChrome(layer, target){
     if (!target || !target.rect) return;
     renderBox(layer, target, 'selected');
-    addGuideNode(layer, 'od-edit-guide-label', {
+    var label = addGuideNode(layer, 'od-edit-guide-label', {
       left: Math.max(2, target.rect.x) + 'px',
       top: Math.max(2, target.rect.y - 22) + 'px'
-    }, target.label || target.tagName);
+    });
+    var name = document.createElement('span');
+    name.textContent = target.label || target.tagName;
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '▾';
+    button.setAttribute('aria-label', treeLabel);
+    button.addEventListener('click', function(ev){
+      ev.stopPropagation();
+      postLocalTree(target.id, rectFor(button));
+    });
+    label.append(name, button);
     var rect = target.rect;
     var points = [
       [rect.x, rect.y],
@@ -755,6 +779,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     for (var i = 0; i < selected.length; i++) selected[i].removeAttribute('data-od-edit-selected');
   }
   function setSelectedTarget(id){
+    if (id !== selectedTargetId) restoreInteraction();
     clearSelectedTarget();
     selectedTargetId = id || null;
     if (!id) return;
@@ -932,8 +957,11 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     if (/^runtime:iframe#/.test(ev.data.id || ev.data.patch?.id || '')) return;
     if (ev.data.type === 'od-edit-mode') {
       enabled = !!ev.data.enabled;
+      if (ev.data.treeLabel) treeLabel = ev.data.treeLabel;
       document.documentElement.toggleAttribute('data-od-edit-mode', enabled);
       if (!enabled) {
+        restoreInteraction();
+        cancelDrag();
         // Leaving edit mode commits the pending inline edit rather than
         // dropping it (the #3647 exit-path regression).
         finishActiveTextEdit(true);
@@ -950,11 +978,35 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       if (enabled) setTimeout(postTargets, 0);
       return;
     }
+    if (enabled && ev.source === window.parent && ev.data.type === 'od-edit-state-request' && ev.data.id === selectedTargetId) {
+      inspectInteraction(findById(ev.data.id), ev.data.id, ev.data.state);
+      return;
+    }
+    if (enabled && ev.source === window.parent && ev.data.type === 'od-edit-state-preview') {
+      previewInteraction(findById(ev.data.id), ev.data);
+      return;
+    }
+    if (ev.data.type === 'od-edit-request-tree') {
+      postLocalTree(ev.data.id);
+      return;
+    }
+    if (ev.data.type === 'od-edit-pick' && enabled) {
+      var picked = findById(ev.data.id);
+      if (!isEditableTarget(picked)) return;
+      if (activeTextEdit) finishActiveTextEdit(true);
+      picked.scrollIntoView?.({ block:'nearest', inline:'nearest' });
+      selectElement(picked);
+      return;
+    }
     if (ev.data.type === 'od-edit-selected-target') {
       setSelectedTarget(ev.data.id || null);
       if (!ev.data.id) clearGuidesLayer();
       else {
-        renderSelectedChromeForCurrent();
+        var selected = findById(ev.data.id);
+        if (enabled && selected) {
+          postVariables(selected, ev.data.id);
+          if (currentInteraction?.el !== selected) inspectInteraction(selected, ev.data.id, 'normal');
+        }
       }
       return;
     }
@@ -1059,40 +1111,6 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       return;
     }
   });
-  // pointerdown records a candidate drag; the actual move/commit happens in
-  // pointermove/pointerup. We don't preventDefault here so a plain press that
-  // never moves still behaves as a normal click (select / enter text-edit).
-  document.addEventListener('pointerdown', function(ev){
-    if (!enabled || activeTextEdit) return;
-    if (ev.button !== undefined && ev.button !== 0) return;
-    if (ev.target && ev.target.closest && ev.target.closest('[data-od-editing="true"]')) return;
-    var el = closestTarget(ev);
-    if (!el) { dragPending = null; return; }
-    var base = readTranslateBase(el);
-    dragPending = {
-      el: el,
-      id: stableId(el),
-      startX: ev.clientX,
-      startY: ev.clientY,
-      prefix: base.prefix,
-      baseTx: base.tx,
-      baseTy: base.ty,
-      started: false
-    };
-  }, true);
-  document.addEventListener('pointerup', function(ev){
-    if (!dragPending) return;
-    var drag = dragPending;
-    dragPending = null;
-    if (!drag.started) return; // never moved past threshold → let click select
-    justDragged = true;
-    ev.preventDefault();
-    ev.stopPropagation();
-    var transform = drag.el.style.transform || '';
-    var msg = { type: 'od-edit-drag-commit', id: drag.id, transform: transform };
-    if (drag.bumpedDisplay) msg.display = 'inline-block';
-    window.parent.postMessage(msg, '*');
-  }, true);
   document.addEventListener('click', function(ev){
     if (!enabled) return;
     if (ev.target && ev.target.closest && ev.target.closest(hostNodeSelector)) return;
@@ -1113,17 +1131,19 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     // Switching to a different target commits the in-flight edit first, so the
     // previous edit is never silently dropped.
     if (activeTextEdit && activeTextEdit.el !== el) finishActiveTextEdit(true);
-    var kind = inferKind(el);
-    var selectedTarget = targetFrom(el, true);
-    setSelectedTarget(selectedTarget.id);
-    renderSelectedChromeForCurrent();
-    window.parent.postMessage({ type: 'od-edit-select', target: selectedTarget }, '*');
-    window.parent.postMessage({ type: 'od-edit-inspect-select', target: selectedTarget }, '*');
+    var kind = selectElement(el);
     if (kind === 'text' || kind === 'link') {
       makeEditable(el, ev);
       return;
     }
   }, true);
+  function selectElement(el){
+    var selectedTarget = selectionTarget(el);
+    setSelectedTarget(selectedTarget.id);
+    window.parent.postMessage({ type: 'od-edit-select', target: selectedTarget }, '*');
+    window.parent.postMessage({ type: 'od-edit-inspect-select', target: selectedTarget }, '*');
+    return selectedTarget.kind;
+  }
   function previewHtmlFileForLink(link){
     if (!link || link.hasAttribute('download')) return null;
     var target = String(link.getAttribute('target') || '').toLowerCase();
@@ -1185,6 +1205,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   }, true);
   document.addEventListener('pointerover', function(ev){
     if (!enabled) return;
+    if (ev.target.closest?.('[data-od-edit-guides-layer]')) return;
     // A drag in progress owns the overlay (selection chrome only); pointerover
     // must not surface hover reference guides that would clutter the move.
     if (dragPending && dragPending.started) return;
@@ -1208,47 +1229,8 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   }, true);
   document.addEventListener('pointermove', function(ev){
     if (!enabled) return;
-    // Active/candidate drag takes over pointermove: translate the element live
-    // and skip the hover-guides bookkeeping below.
-    if (dragPending) {
-      var dx = ev.clientX - dragPending.startX;
-      var dy = ev.clientY - dragPending.startY;
-      if (!dragPending.started && (Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD)) {
-        dragPending.started = true;
-        // transform() has no effect on non-replaced inline elements (plain
-        // <span>/<a>), so bump those to inline-block once so the drag is
-        // visible; the change is persisted with the transform on commit.
-        try {
-          var disp = window.getComputedStyle(dragPending.el).display;
-          if (disp === 'inline') {
-            dragPending.el.style.display = 'inline-block';
-            dragPending.bumpedDisplay = true;
-          }
-        } catch (e) {}
-        // Grabbing an unselected element selects it first, so the panel + the
-        // selection chrome follow the element being moved.
-        if (selectedTargetId !== dragPending.id) {
-          setSelectedTarget(dragPending.id);
-          window.parent.postMessage({ type: 'od-edit-select', target: targetFrom(dragPending.el, true) }, '*');
-        }
-      }
-      if (dragPending.started) {
-        dragPending.el.style.transform = composeTransform(dragPending.prefix, dragPending.baseTx + dx, dragPending.baseTy + dy);
-        // Live guides for the element being moved: its four edge lines + the
-        // selection box/handles, redrawn at the new position each frame.
-        if (guidesEnabled) {
-          var dragLayer = ensureGuidesLayer();
-          dragLayer.replaceChildren();
-          var dragTarget = targetFrom(dragPending.el, false);
-          renderReferenceGuides(dragLayer, dragTarget.rect);
-          renderSelectedChrome(dragLayer, dragTarget);
-        } else {
-          renderSelectedChromeForCurrent();
-        }
-        ev.preventDefault();
-      }
-      return;
-    }
+    if (dragPending) { trackLayoutDrag(ev); return; }
+    if (ev.target.closest?.('[data-od-edit-guides-layer]')) return;
     var hoveredEl = closestTarget(ev);
     if (activeTextEdit) {
       if (!hoveredEl || (activeTextEdit.el && stableId(activeTextEdit.el) === stableId(hoveredEl))) {
@@ -1348,6 +1330,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
 export function buildManualEditBridgeStyle(): string {
   return `<style data-od-edit-bridge-style>
 html[data-od-edit-mode] body * { cursor: pointer !important; }
+html[data-od-edit-mode] [data-od-edit-state] { transition: none !important; }
 html[data-od-edit-mode] [data-od-edit-selected] {
   outline: none !important;
 }
@@ -1361,6 +1344,22 @@ html[data-od-edit-mode] [data-od-editing="true"] {
   z-index: 2147483646;
   pointer-events: none;
   font: 11px/1.2 Inter, system-ui, sans-serif;
+}
+html[data-od-layout-drag] body * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+[data-od-edit-guides-layer] .od-edit-drop-zone {
+  position: fixed;
+  box-sizing: border-box;
+  border: 1px dashed #635bff;
+  background: rgb(99 91 255 / 6%);
+}
+[data-od-edit-guides-layer] .od-edit-drop-line {
+  position: fixed;
+  background: #635bff;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px white;
 }
 [data-od-edit-guides-layer] .od-edit-guide-box {
   position: fixed;
@@ -1376,14 +1375,31 @@ html[data-od-edit-mode] [data-od-editing="true"] {
 }
 [data-od-edit-guides-layer] .od-edit-guide-label {
   position: fixed;
+  display: flex;
+  align-items: center;
   max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 3px 6px;
+  padding: 0 0 0 6px;
   border-radius: 3px;
   background: #635bff;
   color: #fff;
+}
+[data-od-edit-guides-layer] .od-edit-guide-label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-od-edit-guides-layer] .od-edit-guide-label > button {
+  all: unset;
+  flex: none;
+  pointer-events: auto;
+  cursor: pointer;
+  font: 14px/20px system-ui;
+  text-align: center;
+  width: 22px;
+  color: white;
+}
+[data-od-edit-guides-layer] .od-edit-guide-label > button:is(:hover,:focus-visible) {
+  background: rgb(255 255 255 / 20%);
 }
 [data-od-edit-guides-layer] .od-edit-guide-handle {
   position: fixed;

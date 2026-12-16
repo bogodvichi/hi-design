@@ -196,7 +196,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
         } else if (data.type === 'od:comment-watch-anchors') {
           watchedAnchors = data;
           frames.forEach(sendWatchedAnchors);
-        } else if (['od-edit-selected-target', 'od-edit-preview-style', 'od-edit-preview-content',
+        } else if (['od-edit-selected-target', 'od-edit-request-tree', 'od-edit-pick', 'od-edit-preview-style', 'od-edit-preview-content',
           'od-edit-preview-text', 'od-edit-text-finish'].includes(data.type)) {
           const id = data.patch?.id ?? data.id;
           const scope = /^runtime:iframe#([a-zA-Z_][a-zA-Z0-9_-]{0,100}) > (body > .+)$/.exec(id || '');
@@ -243,14 +243,18 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
         window.__odScheduleCommentTargets?.();
       } else if (['od:comment-hover', 'od:comment-target', 'od:comment-focus-result', 'od:comment-active-target-update'].includes(data.type)) {
         message = scopedComment(frame, data);
-      } else if (data.type === 'od:comment-leave' || data.type === 'od-edit-background') {
+      } else if (data.type === 'od:comment-leave' || data.type === 'od-edit-background' || data.type === 'od-edit-dismiss') {
         message = data;
       } else if (['od-edit-select', 'od-edit-hover', 'od-edit-inspect-select'].includes(data.type)) {
         const target = data.target;
         const id = scopedEdit(frame, target?.id);
         if (id && target.rect) message = { ...data, target: { ...target, id, rect: translate(frame, target.rect) } };
-      } else if (['od-edit-text-session', 'od-edit-text-draft', 'od-edit-text-commit',
-        'od-edit-preview-style-applied', 'od-edit-drag-commit'].includes(data.type)) {
+      } else if (data.type === 'od-edit-tree' && Array.isArray(data.nodes)) {
+        const id = scopedEdit(frame, data.id);
+        if (id) message = { ...data, id, anchor: translate(frame, data.anchor),
+          nodes: data.nodes.map(node => ({ ...node, id: scopedEdit(frame, node.id) })).filter(node => node.id) };
+      } else if (['od-edit-variables', 'od-edit-text-session', 'od-edit-text-draft', 'od-edit-text-commit',
+        'od-edit-preview-style-applied'].includes(data.type)) {
         const id = scopedEdit(frame, data.id);
         if (id) message = { ...data, id };
       }

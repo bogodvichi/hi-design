@@ -934,14 +934,15 @@ test('[P1] plugin authoring produces a generated-plugin scaffold with action car
   await expectBrowserAgentConfig(page, 'codex');
   await dismissPrivacyDialog(page);
 
-  // Enter plugin authoring through the current Plugins Add panel. The
-  // agent-assisted option hands its prompt back to the Home composer; the
-  // scaffold and action cards below remain the end-to-end oracle.
   await page.goto('/plugins', { waitUntil: 'domcontentloaded' });
   await waitForLoadingToClear(page);
-  await page.getByRole('button', { name: 'Add', exact: true }).click();
-  await page.getByTestId('plugin-create-with-agent').click();
-  await expect(page.getByTestId('home-hero-input')).toHaveText(/Create an HiDesign plugin for:/);
+  const authoringCard = page.getByRole('button', { name: /^Plugin authoring\b/ });
+  await authoringCard.getByRole('button', { name: 'Try it', exact: true }).click();
+  await expect(page.getByTestId('home-hero-active-plugin')).toContainText('Plugin authoring');
+  const prompt = 'Create an HiDesign plugin for: a reusable design review. Please produce a folder named generated-plugin with open-design.json, SKILL.md, and examples/demo.md.';
+  const input = page.getByTestId('home-hero-input');
+  await input.fill(prompt);
+  await expect(input).toHaveText(prompt);
 
   const projectRequestPromise = page.waitForRequest(isCreateProjectRequest);
   const runRequestPromise = page.waitForRequest(isCreateRunRequest);
@@ -953,12 +954,12 @@ test('[P1] plugin authoring produces a generated-plugin scaffold with action car
     pendingPrompt?: string;
   };
   expect(projectBody.pluginId).toBe('od-plugin-authoring');
-  expect(projectBody.pendingPrompt).toContain('produce a folder named generated-plugin');
+  expect(projectBody.pendingPrompt).toContain(prompt);
 
   const runRequest = await runRequestPromise;
   const runBody = runRequest.postDataJSON() as { message?: string; agentId?: string };
   expect(runBody.agentId).toBe('codex');
-  expect(runBody.message).toContain('produce a folder named generated-plugin');
+  expect(runBody.message).toContain(prompt);
 
   await expectWorkspaceReady(page);
   const { projectId, conversationId } = await currentProjectContext(page);

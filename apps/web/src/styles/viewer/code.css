@@ -1198,14 +1198,16 @@
   background: transparent !important;
 }
 .prose-block .md-link {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.prose-block:not(:where(.link-text-content)) .md-link {
   color: var(--accent);
   text-decoration: none;
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
   transition: border-color 150ms var(--ease-out), color 150ms var(--ease-out);
-  word-break: break-word;
-  overflow-wrap: anywhere;
 }
-.prose-block .md-link:hover {
+.prose-block:not(:where(.link-text-content)) .md-link:hover {
   border-bottom-color: var(--accent);
   color: var(--accent-strong);
 }

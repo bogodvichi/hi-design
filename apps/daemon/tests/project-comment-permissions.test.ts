@@ -237,6 +237,10 @@ describe('preview comment permission gating', () => {
     const display = { view: artifactAnchor.view, steps: [{
       kind: 'view', action: 'click', view: artifactAnchor.view,
       trigger: { selector: '#open', tag: 'button', text: 'Show records' },
+      table: { sourceRevision: artifactAnchor.sourceRevision, row: {
+        cells: ['Building 6', 'Show records'], column: 1, key: { property: 'id', value: 'Building 6' },
+        columnKey: 'actions', page: 3, category: { label: 'Buildings', key: 'west' },
+      } },
     }] };
     const laterPosition = { ...position, artifactAnchor: { ...artifactAnchor, display } };
     const first = await api.json(route, { member: OWNER, method: 'POST', body: {

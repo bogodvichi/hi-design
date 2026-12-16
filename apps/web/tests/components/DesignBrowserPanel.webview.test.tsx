@@ -7,6 +7,7 @@ import { installMockOpenDesignHost } from '@open-design/host/testing';
 
 import { requestDeveloperToolsMock } from '../helpers/developer-tools-mock';
 import { DesignBrowserPanel } from '../../src/components/DesignBrowserPanel';
+import { ToastProvider } from '../../src/components/ToastProvider';
 import { I18nProvider } from '../../src/i18n';
 import { writeProjectBase64File, writeProjectTextFile } from '../../src/providers/registry';
 
@@ -147,11 +148,15 @@ describe('DesignBrowserPanel <webview> navigation', () => {
     }
   });
 
-  it('reports a refused dev-server connection while ignoring subframe failures and navigation aborts', () => {
-    const { container } = render(
-      <DesignBrowserPanel projectId="browser-load-failure" initialUrl="http://localhost:5173/"
-        onOpenFile={() => {}} onRefreshFiles={() => {}} />,
+  it('shows foreground page load failures in the global error toast for four seconds', () => {
+    vi.useFakeTimers();
+    const panel = (browserActive: boolean) => (
+      <ToastProvider>
+        <DesignBrowserPanel projectId="browser-load-failure" initialUrl="http://localhost:5173/" browserActive={browserActive}
+          onOpenFile={() => {}} onRefreshFiles={() => {}} />
+      </ToastProvider>
     );
+    const { container, rerender } = render(panel(true));
     const webview = container.querySelector('webview.db-webview')!;
     const fail = (errorCode: number, isMainFrame: boolean) => act(() => {
       webview.dispatchEvent(Object.assign(new Event('did-fail-load'), {
@@ -163,8 +168,18 @@ describe('DesignBrowserPanel <webview> navigation', () => {
     fail(-102, false);
     expect(screen.queryByText(/Could not open/)).toBeNull();
     fail(-102, true);
-    expect(screen.getByText(/Could not open http:\/\/localhost:5173\/ \(ERR_CONNECTION_REFUSED\)/)).toBeTruthy();
+    const toast = screen.getByRole('alert');
+    expect(toast).toHaveTextContent('Could not open http://localhost:5173/ (ERR_CONNECTION_REFUSED)');
+    expect(toast).toHaveClass('placement-top');
+    expect(toast.closest('[data-toast-viewport]')).not.toBeNull();
     expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy();
+    act(() => vi.advanceTimersByTime(3999));
+    expect(screen.getByRole('alert')).toBe(toast);
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByRole('alert')).toBeNull();
+    rerender(panel(false));
+    fail(-102, true);
+    expect(screen.queryByText(/Could not open/)).toBeNull();
   });
 
   it.each(['http://localhost:5173/', 'https://example.com/'])(

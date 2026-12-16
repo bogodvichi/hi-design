@@ -7,9 +7,9 @@ function bindCommentTargets(root: Element | DocumentFragment, fixed = ''): void 
   for (const element of Array.from(root.children)) {
     if (element.hasAttribute('v-pre')) continue;
     let side = fixed;
-    if (element.localName === 'el-table-column') {
-      const bound = element.getAttribute(':fixed') ?? element.getAttribute('v-bind:fixed');
-      side = bound ?? (element.hasAttribute('fixed') ? JSON.stringify(element.getAttribute('fixed') || 'left') : '');
+    const bound = element.getAttribute(':fixed') ?? element.getAttribute('v-bind:fixed');
+    if (bound !== null || element.hasAttribute('fixed')) {
+      side = bound ?? JSON.stringify(element.getAttribute('fixed') || 'left');
     }
     const bindsColumn = ['data-comment-col-key', ':data-comment-col-key', 'v-bind:data-comment-col-key']
       .some((attribute) => element.hasAttribute(attribute));
@@ -45,7 +45,7 @@ export function bindVue2PreviewComments(doc: Document): void {
       function install(Vue) {
         if (typeof Vue?.directive !== 'function' || !/^2\\./.test(Vue.version)) return;
         document.documentElement.setAttribute('data-od-preview-vue-version', Vue.version);
-        const { projectStablePreviewCommentMarkers } = ${COMMENT_MARKER_PROJECTION};
+        const { commentRowRegion, projectStablePreviewCommentMarkers } = ${COMMENT_MARKER_PROJECTION};
         let queued = false;
         function project(element, binding, vnode) {
           const candidate = 'data-comment-project-anchor';
@@ -53,11 +53,9 @@ export function bindVue2PreviewComments(doc: Document): void {
           if (vnode?.data?.directives?.some(({ name }) =>
             name !== 'od-preview-comment-anchor' && name !== 'show' && name !== 'model')) return;
           if (element.hasAttribute('data-comment-anchor') && !element.hasAttribute(candidate)) return;
-          const mirror = element.closest('.el-table__fixed, .el-table__fixed-right');
-          const copy = mirror && mirror.closest('.el-table') === element.closest('.el-table')
-            ? (mirror.classList.contains('el-table__fixed-right') ? 'right' : 'left') : '';
+          const copy = commentRowRegion(element);
           const fixed = binding.value === true || binding.value === 'left' ? 'left'
-            : binding.value === 'right' ? 'right' : '';
+            : binding.value === 'right' ? 'right' : 'main';
           element.toggleAttribute(candidate, fixed === copy);
           if (fixed !== copy) element.removeAttribute('data-comment-anchor');
           if (queued) return;

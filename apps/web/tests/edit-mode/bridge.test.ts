@@ -12,6 +12,30 @@ import {
 } from '../../src/edit-mode/bridge';
 
 describe('manual edit bridge target normalization', () => {
+  it('opens the local hierarchy from the label and selects an obscured descendant without clicking through', () => {
+    const dom = new JSDOM(
+      `<main><section data-od-id="back"><span data-od-id="item">Hidden behind</span></section><div data-od-id="front">Top</div></main><footer>Unrelated</footer>${buildManualEditBridge(true)}`,
+      { runScripts: 'dangerously', url: 'http://localhost' },
+    );
+    try {
+      const { document } = dom.window;
+      const post = vi.spyOn(dom.window.parent, 'postMessage');
+      document.querySelector('div')!.click();
+      const trigger = document.querySelector<HTMLButtonElement>('.od-edit-guide-label button')!;
+      expect(trigger).toBeTruthy();
+      trigger.click();
+      const tree = post.mock.calls.find(([message]) => message.type === 'od-edit-tree')?.[0];
+      expect(tree.nodes.map(({ id, depth }: { id: string; depth: number }) => [id, depth]))
+        .toEqual([['back', 0], ['item', 1], ['front', 0]]);
+      dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'od-edit-pick', id: 'item' } }));
+      expect(document.querySelector('[data-od-edit-selected]')?.getAttribute('data-od-id')).toBe('item');
+      expect(post).toHaveBeenCalledWith({ type: 'od-edit-select', target: expect.objectContaining({ id: 'item' }) }, '*');
+      expect(document.querySelector('[data-od-editing]')).toBeNull();
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it('keeps preview scrollbar chrome out of edit targets and lets it handle clicks', () => {
     const dom = new JSDOM(
       `<main><p>Design content</p></main><div class="od-scrollbar-layer"><div class="od-scrollbar-track"><div class="od-scrollbar-thumb"></div></div></div>${buildManualEditBridge(true)}`,
@@ -327,13 +351,21 @@ describe('manual edit bridge target normalization', () => {
   });
 
   it('omits selected outerHTML from bulk target posts but includes it for selected targets', () => {
-    const bridge = buildManualEditBridge(true);
-
-    expect(bridge).toContain('targets.push(targetFrom(nodes[i], false))');
-    expect(bridge).toContain('targetFrom(el, true)');
-    expect(bridge).toContain('if (!isEditableTarget(nodes[i])) continue;');
-    expect(bridge).toContain('return el;');
-    expect(bridge).not.toContain('if (isPrimaryTarget(el)) return el;');
+    const dom = new JSDOM('<main data-od-id="card">Card</main>' + buildManualEditBridge(true), { runScripts: 'dangerously' });
+    try {
+      const { document } = dom.window;
+      const main = document.querySelector('main')!;
+      vi.spyOn(main, 'getBoundingClientRect').mockReturnValue(new dom.window.DOMRect(0, 0, 100, 40));
+      const post = vi.spyOn(dom.window.parent, 'postMessage');
+      document.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
+      main.click();
+      expect(post.mock.calls.find(([data]) => data.type === 'od-edit-targets')?.[0].targets[0])
+        .toMatchObject({ id: 'card', outerHtml: '' });
+      expect(post.mock.calls.find(([data]) => data.type === 'od-edit-select')?.[0].target.outerHtml)
+        .toContain('>Card</main>');
+    } finally {
+      dom.window.close();
+    }
   });
 
   it('selects and announces ordinary HTML elements after srcdoc source-path annotation', () => {
@@ -686,33 +718,32 @@ describe('manual edit bridge target normalization', () => {
     dom.window.close();
   });
 
-  it('drag-repositions an element via pointer drag and posts od-edit-drag-commit', () => {
-    const posts: Array<{ type?: string; id?: string; transform?: string }> = [];
+  it('previews an insertion and commits the sibling order without mutating inline styles', () => {
+    const posts: unknown[] = [];
     const dom = new JSDOM(
-      `<main data-od-source-path="path-0"><h1 data-od-source-path="path-0-0">Drag me</h1></main>${buildManualEditBridge(true)}`,
+      `<main data-od-source-path="path-0"><h1 data-od-id="a">A</h1><h1 data-od-id="b">B</h1></main>${buildManualEditBridge(true)}`,
       { runScripts: 'dangerously', url: 'http://localhost' },
     );
-    const title = dom.window.document.querySelector('h1') as HTMLElement;
-    title.getBoundingClientRect = () => ({
-      x: 10, y: 20, width: 160, height: 36, top: 20, right: 170, bottom: 56, left: 10, toJSON: () => ({}),
-    } as DOMRect);
-    dom.window.parent.postMessage = ((message: unknown) => {
-      posts.push(message as { type?: string; id?: string; transform?: string });
-    }) as typeof dom.window.parent.postMessage;
-
-    const pointer = (type: string, x: number, y: number) =>
-      title.dispatchEvent(new dom.window.MouseEvent(type, { clientX: x, clientY: y, button: 0, bubbles: true }));
-    pointer('pointerdown', 100, 100);
-    pointer('pointermove', 130, 120); // dx=30, dy=20 — past the 4px threshold
-    pointer('pointerup', 130, 120);
-
-    // The element carries a live inline translate reflecting the drag delta…
-    expect(title.style.transform).toContain('translate(30px, 20px)');
-    // …and the host is told to persist that translate.
-    const commit = posts.find((message) => message.type === 'od-edit-drag-commit');
-    expect(commit).toMatchObject({ id: 'path-0-0' });
-    expect(commit?.transform).toContain('translate(30px, 20px)');
-
+    const doc = dom.window.document;
+    const [a, b] = doc.querySelectorAll('h1');
+    b!.getBoundingClientRect = () => new dom.window.DOMRect(10, 70, 160, 40);
+    doc.elementFromPoint = () => b!;
+    dom.window.parent.postMessage = (message: unknown) => { posts.push(message); };
+    const pointer = (type: string, y: number) =>
+      a!.dispatchEvent(new dom.window.MouseEvent(type, { clientX: 60, clientY: y, button: 0, bubbles: true }));
+    pointer('pointerdown', 40);
+    pointer('pointermove', 105);
+    expect(doc.querySelector('.od-edit-drop-line')).toBeTruthy();
+    pointer('pointerup', 105);
+    expect(a!.getAttribute('style')).toBeNull();
+    expect(posts).toContainEqual({ type: 'od-edit-drag-commit', id: 'a', from: 'path-0', parent: 'path-0', before: null });
+    expect(doc.querySelector('.od-edit-drop-line')).toBeNull();
+    posts.length = 0;
+    pointer('pointerdown', 40);
+    pointer('pointermove', 105);
+    pointer('pointercancel', 105);
+    pointer('pointerup', 105);
+    expect(posts).not.toContainEqual(expect.objectContaining({ type: 'od-edit-drag-commit' }));
     dom.window.close();
   });
 
@@ -1064,11 +1095,17 @@ describe('manual edit bridge target normalization', () => {
   });
 
   it('keeps runtime selection marker out of source-shaped target data', () => {
-    const bridge = buildManualEditBridge(true);
-
-    expect(bridge).toContain("attr.name === 'data-od-edit-selected'");
-    expect(bridge).toContain('replace(/\\sdata-od-edit-selected="[^"]*"/g, \'\')');
-    expect(bridge).toContain('[data-od-edit-selected]');
+    const dom = new JSDOM('<main data-od-id="card" data-od-edit-state="hover" data-od-edit-selected="true">Card</main>'
+      + buildManualEditBridge(true), { runScripts: 'dangerously' });
+    try {
+      const post = vi.spyOn(dom.window.parent, 'postMessage');
+      dom.window.document.querySelector('main')!.click();
+      const target = post.mock.calls.find(([data]) => data.type === 'od-edit-select')?.[0].target;
+      expect(target.attributes).toEqual({ 'data-od-id': 'card' });
+      expect(target.outerHtml).toBe('<main data-od-id="card">Card</main>');
+    } finally {
+      dom.window.close();
+    }
   });
 
   it('marks flex/grid targets as layout containers', () => {

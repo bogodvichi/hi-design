@@ -30,20 +30,26 @@ describe('FileOpsSummary', () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it('renders one produced file as a framed direct row without a redundant title card', () => {
-    const { container } = render(
+  it.each([
+    ['Edited', ['result.html']],
+    ['Generated', []],
+  ] as const)('renders one file in a title row labeled %s', (title, preTurnFileNames) => {
+    const onRequestOpenFile = vi.fn();
+    render(
       <FileOpsSummary
-        entries={[
-          entry({ path: 'result.html', ops: ['write'], opCounts: { read: 0, write: 1, edit: 0, delete: 0 } }),
-        ]}
+        entries={[{ file: { name: 'result.html', size: 1, mtime: 1, kind: 'html', mime: 'text/html' } }]}
+        preTurnFileNames={preTurnFileNames}
+        onRequestOpenFile={onRequestOpenFile}
       />,
     );
 
-    expect(screen.getByTestId('file-ops-row-result.html')).toBeTruthy();
-    expect(screen.queryByText('Write')).toBeNull();
-    expect(container.querySelector('.file-ops')).not.toHaveClass('file-ops--single');
+    const heading = screen.getByRole('button', { name: 'result.html' });
+    expect(heading).toHaveClass('file-ops-head');
+    expect(within(heading).getByText(title)).toBeVisible();
+    expect(screen.queryByRole('list')).toBeNull();
     expect(screen.queryByTestId('file-ops-toggle')).toBeNull();
-    expect(screen.queryByText('Files edited this turn')).toBeNull();
+    fireEvent.click(heading);
+    expect(onRequestOpenFile).toHaveBeenCalledWith('result.html');
   });
 
   it('shows the turn title and file total without operation counts', () => {
@@ -202,7 +208,7 @@ describe('FileOpsSummary', () => {
     expect(screen.queryByTestId('file-ops-row-open-gone.ts')).toBeNull();
   });
 
-  it('keeps execution history and run state out of artifact rows', () => {
+  it('keeps execution history and run state out of a multi-file list', () => {
     render(
       <FileOpsSummary
         entries={[
@@ -213,6 +219,7 @@ describe('FileOpsSummary', () => {
             total: 2,
             status: 'running',
           }),
+          entry({ path: 'theme.css' }),
         ]}
       />,
     );
@@ -222,5 +229,12 @@ describe('FileOpsSummary', () => {
     expect(within(row).getByText('Edit')).toBeTruthy();
     expect(row.querySelector('.file-ops-row-status')).toBeNull();
     expect(screen.queryByText('running…')).toBeNull();
+  });
+
+  it('uses the current state for an unfinished single edit', () => {
+    render(<FileOpsSummary entries={[entry({ path: 'index.html', ops: ['edit'], status: 'running' })]} />);
+    const row = screen.getByTestId('file-ops-row-index.html');
+    expect(row.querySelector('.file-ops-head')).toHaveTextContent('running…');
+    expect(within(row).queryByText('Edited')).toBeNull();
   });
 });

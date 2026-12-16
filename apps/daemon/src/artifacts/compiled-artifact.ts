@@ -4,7 +4,7 @@ import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeF
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { pathContains } from '@open-design/platform';
-import type { BuildRecipe, CompiledArtifactBuild } from '@open-design/contracts';
+import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus } from '@open-design/contracts';
 import { load } from 'cheerio';
 import { isIgnoredProjectDirName } from '../project-ignored-dirs.js';
 import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
@@ -636,6 +636,30 @@ export async function verifyCompiledArtifact(
   }
   return build;
 }
+
+export async function readRunBuildOutput(
+  root: string,
+  recorded: CompiledArtifactBuild,
+  current: CompiledArtifactBuild | null,
+): Promise<DeveloperToolsStatus['buildOutput']> {
+  if (recorded.status !== 'ready' && recorded.status !== 'stale') return undefined;
+  try {
+    const file = await compiledArtifactPath(root, recorded.outputFile);
+    if (!(await lstat(file)).isFile()) return 'missing';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
+    throw error;
+  }
+
+  if (current?.outputFile === recorded.outputFile) {
+    if (current.status === 'ready' && current.outputDigest !== null && current.id !== recorded.id
+      && (current.completedAt ?? 0) >= (recorded.completedAt ?? 0)) return 'updated';
+    if (current.status === 'stale') return 'stale';
+  }
+  return recorded.status;
+}
+
 export async function readCompiledArtifact(
   root: string,
   conversationId: string,

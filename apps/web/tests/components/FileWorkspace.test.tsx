@@ -1790,12 +1790,7 @@ describe('FileWorkspace launcher tab creation', () => {
       act(() => {
         window.dispatchEvent(new MessageEvent('message', {
           source: frame.contentWindow,
-          data: {
-            type: 'od-edit-drag-commit',
-            id: 'copy',
-            transform: 'translate(12px, 8px)',
-            display: 'block',
-          },
+          data: { type: 'od-edit-text-draft', id: 'copy', value: 'Edited copy' },
         }));
       });
 
@@ -1877,12 +1872,7 @@ describe('FileWorkspace launcher tab creation', () => {
       act(() => {
         window.dispatchEvent(new MessageEvent('message', {
           source: frame.contentWindow,
-          data: {
-            type: 'od-edit-drag-commit',
-            id: 'copy',
-            transform: 'translate(12px, 8px)',
-            display: 'block',
-          },
+          data: { type: 'od-edit-text-draft', id: 'copy', value: 'Edited copy' },
         }));
       });
 
@@ -1992,12 +1982,7 @@ describe('FileWorkspace launcher tab creation', () => {
       act(() => {
         window.dispatchEvent(new MessageEvent('message', {
           source: frame.contentWindow,
-          data: {
-            type: 'od-edit-drag-commit',
-            id: 'copy',
-            transform: 'translate(12px, 8px)',
-            display: 'block',
-          },
+          data: { type: 'od-edit-text-draft', id: 'copy', value: 'Edited copy' },
         }));
       });
     }
@@ -2141,12 +2126,7 @@ describe('FileWorkspace launcher tab creation', () => {
       act(() => {
         window.dispatchEvent(new MessageEvent('message', {
           source: frame.contentWindow,
-          data: {
-            type: 'od-edit-drag-commit',
-            id: 'copy',
-            transform: 'translate(12px, 8px)',
-            display: 'block',
-          },
+          data: { type: 'od-edit-text-draft', id: 'copy', value: 'Edited copy' },
         }));
       });
 
@@ -2894,6 +2874,30 @@ describe('FileWorkspace launcher tab creation', () => {
         browserTabs,
       });
     });
+  });
+
+  it.each(['review.html', '__browser__:dev-preview'])('activates an already-open result (%s) without reopening it', async name => {
+    const onTabsStateChange = vi.fn();
+    const tabs = ['cover.html', 'review.html'];
+    const browserTabs = [{ id: '__browser__:dev-preview', label: 'Browser', url: 'http://127.0.0.1:5173/' }];
+    render(
+      <FileWorkspace
+        projectId="project-1"
+        projectKind="prototype"
+        files={tabs.map(workspaceFile)}
+        liveArtifacts={[]}
+        onRefreshFiles={vi.fn()}
+        isDeck={false}
+        tabsState={{ tabs, active: 'cover.html', browserTabs }}
+        openRequest={{ name, nonce: 1, focusOnly: true }}
+        onTabsStateChange={onTabsStateChange}
+      />,
+    );
+
+    await waitFor(() => expect(onTabsStateChange).toHaveBeenCalledWith({ tabs, active: name, browserTabs }));
+    if (name === '__browser__:dev-preview') {
+      expect(await screen.findByTestId('design-browser-panel')).toHaveAttribute('data-navigate-url', '');
+    }
   });
 
   it('creates and navigates a browser tab from a browser open request', async () => {
