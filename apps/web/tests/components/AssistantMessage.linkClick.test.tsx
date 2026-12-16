@@ -12,9 +12,11 @@
  * `requestOpenFile` workspace tab opener.
  */
 
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as host from '@open-design/host';
 import { AssistantMessage } from '../../src/components/AssistantMessage';
+import * as registry from '../../src/providers/registry';
 import type { ChatMessage } from '../../src/types';
 
 afterEach(() => {
@@ -22,6 +24,8 @@ afterEach(() => {
   // Cross-project link clicks navigate via history.pushState; reset the
   // jsdom URL so expectations don't leak between tests.
   window.history.replaceState(null, '', '/');
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function messageWithText(text: string): ChatMessage {
@@ -37,6 +41,86 @@ function messageWithText(text: string): ChatMessage {
 }
 
 describe('AssistantMessage — chat file-link routing (#1239)', () => {
+  it('refreshes a saved loopback preview in the system browser and keeps the file link in the workspace', async () => {
+    const oldPreview = 'http://127.0.0.1:56683/api/projects/project-1/preview/expired-scope/drafts/Mock%20Page.html#details';
+    const freshPaths = [
+      '/api/projects/project-1/preview/fresh-scope-1/drafts/Mock%20Page.html',
+      '/api/projects/project-1/preview/fresh-scope-2/drafts/Mock%20Page.html',
+    ];
+    const fetch = vi.fn();
+    for (const url of freshPaths) fetch.mockResolvedValueOnce(Response.json({ url }));
+    vi.stubGlobal('fetch', fetch);
+    vi.spyOn(host, 'isOpenDesignHostAvailable').mockReturnValue(true);
+    const openExternal = vi.spyOn(host, 'openHostExternalUrl').mockResolvedValue({ ok: true });
+    const onRequestOpenFile = vi.fn();
+    render(
+      <AssistantMessage
+        message={messageWithText(`[打开交互预览](${oldPreview}) · [离线入口 index.html](index.html)`)}
+        streaming={false}
+        projectId="project-1"
+        onRequestOpenFile={onRequestOpenFile}
+      />,
+    );
+
+    for (const [index, freshPath] of freshPaths.entries()) {
+      expect(fireEvent.click(screen.getByRole('link', { name: '打开交互预览' }))).toBe(false);
+      await waitFor(() => expect(openExternal).toHaveBeenNthCalledWith(
+        index + 1,
+        new URL(`${freshPath}#details`, window.location.href).href,
+      ));
+    }
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      '/api/projects/project-1/preview-url?file=drafts%2FMock+Page.html',
+      '/api/projects/project-1/preview-url?file=drafts%2FMock+Page.html',
+    ]);
+    expect(onRequestOpenFile).not.toHaveBeenCalled();
+
+    expect(fireEvent.click(screen.getByRole('link', { name: '离线入口 index.html' }))).toBe(false);
+    expect(onRequestOpenFile).toHaveBeenCalledExactlyOnceWith('index.html');
+    expect(openExternal).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('resolves an od:// preview document against the current daemon for the system browser', async () => {
+    const freshPath = '/api/projects/project-1/preview/fresh-scope/index.html';
+    const preview = vi.spyOn(registry, 'fetchProjectPreviewDocument').mockResolvedValue({
+      documentUrl: `od://app${freshPath}`,
+      href: `od://app${freshPath.replace(/index\.html$/, '')}`,
+      expiresAt: Date.now() + 60_000,
+    });
+    const fetch = vi.fn().mockResolvedValue(Response.json({ supported: true, baseOrigin: 'http://127.0.0.1:58448' }));
+    vi.stubGlobal('fetch', fetch);
+    vi.spyOn(host, 'isOpenDesignHostAvailable').mockReturnValue(true);
+    const openExternal = vi.spyOn(host, 'openHostExternalUrl').mockResolvedValue({ ok: true });
+    render(
+      <AssistantMessage
+        message={messageWithText('[Preview](/api/projects/project-1/preview/expired-scope/index.html)')}
+        streaming={false}
+        projectId="project-1"
+      />,
+    );
+
+    expect(fireEvent.click(screen.getByRole('link', { name: 'Preview' }))).toBe(false);
+    await waitFor(() => expect(openExternal).toHaveBeenCalledExactlyOnceWith(`http://127.0.0.1:58448${freshPath}`));
+    expect(preview).toHaveBeenCalledExactlyOnceWith('project-1', 'index.html', undefined, null);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/preview/isolation', { cache: 'no-store' });
+  });
+
+  it('leaves preview-shaped links to another web host for the browser', () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    render(
+      <AssistantMessage
+        message={messageWithText('[Preview](https://example.com/api/projects/project-1/preview/other-scope/index.html)')}
+        streaming={false}
+        projectId="project-1"
+      />,
+    );
+
+    expect(fireEvent.click(screen.getByRole('link', { name: 'Preview' }))).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('routes a relative file-link click through onRequestOpenFile and suppresses the default new-window behavior', () => {
     const onRequestOpenFile = vi.fn();
     const { container } = render(

@@ -63,6 +63,23 @@ test('hands the direct preview to the desktop host', async () => {
   expect(open).not.toHaveBeenCalled();
 });
 
+test('reserves the web tab before refreshing a preview and closes it when the refresh fails', async () => {
+  const tab = { opener: window as Window | null, location: { replace: vi.fn() }, close: vi.fn() };
+  const open = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
+  const refresh = vi.fn(async () => null);
+
+  const result = openArtifactPreview(async () => {
+    expect(open).toHaveBeenCalledWith('about:blank', '_blank');
+    expect(tab.opener).toBeNull();
+    return refresh();
+  });
+
+  await expect(result).resolves.toBe(false);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(tab.location.replace).not.toHaveBeenCalled();
+  expect(tab.close).toHaveBeenCalledTimes(1);
+});
+
 test('mounts the task FileViewer with the selected file, slide, and synced comments', async () => {
   const file = { name: 'drafts/index.html', kind: 'html', mtime: 1, size: 123, mime: 'text/html' };
   const nextFile = { ...file, name: 'next.html' };
