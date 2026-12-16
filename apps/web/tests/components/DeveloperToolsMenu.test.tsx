@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RUN_STOPPED_BUILD_ERROR, type DeveloperToolsStatus } from '@open-design/contracts';
 import { DeveloperToolsMenu } from '../../src/components/DeveloperToolsMenu';
+import { REMIX_ICON_PATHS } from '../../src/components/remix-icon-paths';
 import { requestDeveloperTools } from '../../src/providers/developer-tools';
 
 vi.mock('../../src/providers/developer-tools', () => ({ requestDeveloperTools: vi.fn() }));
@@ -56,8 +57,14 @@ it('keeps preview and build available while the chat is streaming', async () => 
   render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming
     onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
   await settle(); menu();
-  expect((screen.getByRole('menuitem', { name: 'Start preview service' }) as HTMLButtonElement).disabled).toBe(false);
-  expect((screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement).disabled).toBe(false);
+  const preview = within(screen.getByRole('region', { name: 'Live preview' }));
+  const build = within(screen.getByRole('region', { name: 'Compiled delivery' }));
+  expect(preview.getByRole('status')).toHaveTextContent('Not started');
+  expect(build.getByRole('status')).toHaveTextContent('Not compiled');
+  expect(preview.getByRole('menuitem', { name: 'Start preview service' })).toBeEnabled();
+  expect(build.getByRole('menuitem', { name: 'Compile artifact' })).toBeEnabled();
+  expect(preview.queryByRole('menuitem', { name: 'Local preview service' })).toBeNull();
+  expect(build.queryByRole('menuitem', { name: 'Compiled artifact' })).toBeNull();
 });
 
 it('prepares a preview and a build in the same turn without blocking either', async () => {
@@ -88,9 +95,15 @@ it('keeps an active preview and ready artifact accessible when discovery finds n
   view(true, true); await settle(); menu();
   expect(screen.queryByRole('menuitem', { name: /^Compile artifact/ })).toBeNull();
   expect((screen.getByRole('menuitem', { name: 'Stop preview service' }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Open preview' }));
+  const openPreview = screen.getByRole('menuitem', { name: 'Local preview service' });
+  expect(openPreview).toHaveAccessibleDescription('http://127.0.0.1:5173/');
+  expect(openPreview.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['computer-line']);
+  fireEvent.click(openPreview);
   expect(onOpenPreview).toHaveBeenCalledWith(state.preview.url);
-  menu(); fireEvent.click(screen.getByRole('menuitem', { name: 'Open compiled artifact' }));
+  menu();
+  const openBuild = screen.getByRole('menuitem', { name: 'Compiled artifact' });
+  expect(openBuild).toHaveAccessibleDescription('review.html');
+  fireEvent.click(openBuild);
   expect(onOpenBuild).toHaveBeenCalledWith('review.html');
 });
 
@@ -99,7 +112,8 @@ it('disables repeat compilation while a registered build is in progress', async 
   state.build = { id: 'build', status: 'building', sourceFile: 'main.ts', outputFile: 'review.html',
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
-  expect((screen.getByRole('menuitem', { name: /^Compile artifact/ }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole('menuitem', { name: 'Compile artifact' })).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'Stop build operation' })).toBeEnabled();
 });
 
 it('opens an existing compiled artifact even when the last build failed', async () => {
@@ -107,21 +121,26 @@ it('opens an existing compiled artifact even when the last build failed', async 
   state.build = { id: 'build', status: 'failed', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: null, outputDigest: null, startedAt: 1, completedAt: 2, error: 'exit code 1' };
   state.artifactPresent = true;
+  state.artifactFile = 'preview-dist/previous.html';
   view(); await settle(); menu();
-  const open = screen.getByRole('menuitem', { name: 'Open compiled artifact' }) as HTMLButtonElement;
+  const open = screen.getByRole('menuitem', { name: 'Compiled artifact' }) as HTMLButtonElement;
   expect(open.disabled).toBe(false);
+  expect(open).toHaveAccessibleDescription('preview-dist/previous.html Previous build');
   fireEvent.click(open);
-  expect(onOpenBuild).toHaveBeenCalledWith('preview-dist/index.html');
+  expect(onOpenBuild).toHaveBeenCalledWith('preview-dist/previous.html');
 });
 
-it('disables opening a compiled artifact when no output exists', async () => {
+it('shows an error icon and retry action when the build failed without producing a file', async () => {
   state.capabilities = { preview: false, build: true, checkoutPending: false };
   state.build = { id: 'build', status: 'failed', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: null, outputDigest: null, startedAt: 1, completedAt: 2, error: 'exit code 1' };
   state.artifactPresent = false;
   view(); await settle(); menu();
-  const open = screen.getByRole('menuitem', { name: 'Open compiled artifact' }) as HTMLButtonElement;
-  expect(open.disabled).toBe(true);
+  expect(screen.queryByRole('menuitem', { name: 'Compiled artifact' })).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'Retry compilation' })).toBeEnabled();
+  const notice = screen.getByText('exit code 1').closest('p');
+  expect(notice).toHaveAttribute('title', 'exit code 1');
+  expect(notice?.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['error-warning-line']);
 });
 
 it('stops an active build directly without sending an AI message', async () => {
@@ -129,16 +148,18 @@ it('stops an active build directly without sending an AI message', async () => {
   state.build = { id: 'build', status: 'building', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Stop build operation' })); await settle();
+  const stop = screen.getByRole('menuitem', { name: 'Stop build operation' });
+  expect(stop.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['stop-circle-line']);
+  fireEvent.click(stop); await settle();
   expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined, { action: 'stop-build' }, expect.any(AbortSignal));
   expect(onPrompt).not.toHaveBeenCalled();
   menu();
-  expect(screen.getByTestId('compiled-artifact-record').textContent).toContain('Build stopped');
+  expect(screen.getByRole('region', { name: 'Compiled delivery' })).toHaveTextContent('Build stopped');
 });
 
 it.each([
   ['ready', 'ready'], ['stale', 'stale'], ['failed', 'failed'], [null, 'none'],
-] as const)('mirrors build state %s in the trigger and compile entry dots', async (status, expected) => {
+] as const)('mirrors build state %s in the trigger and read-only section status', async (status, expected) => {
   state.capabilities = { preview: false, build: true, checkoutPending: false };
   if (status) state.build = { id: 'build', status, sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: null, outputDigest: null, startedAt: 1, completedAt: 2, error: null };
@@ -146,8 +167,7 @@ it.each([
   const trigger = screen.getByRole('button', { name: 'Developer tools' });
   expect(trigger.querySelector('[data-status]')?.getAttribute('data-status')).toBe(expected);
   menu();
-  const entry = screen.getByRole('menuitem', { name: /^Compile artifact/ });
-  expect(entry.querySelector('[data-status]')?.getAttribute('data-status')).toBe(expected);
+  expect(screen.getByRole('status')).toHaveAttribute('data-status', expected);
 });
 
 it('omits the build dot when the project cannot compile', async () => {
@@ -159,7 +179,7 @@ it('omits the build dot when the project cannot compile', async () => {
 it('sends initial preparation to chat and opens only a newly ready managed preview once', async () => {
   state.preview.state = 'failed'; state.preview.error = 'previous attempt failed';
   view(); await settle(); menu();
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Retry starting preview' })); await settle();
   expect(onPrompt).toHaveBeenCalledWith('AI:prompt-preview', 'preview');
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
   expect(onError).not.toHaveBeenCalled();
@@ -172,11 +192,17 @@ it('opens, stops and restarts existing services directly without sending AI mess
   Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5173/', canRestart: true, generation: 1 });
   view(); await settle(); menu();
   expect(screen.queryByRole('menuitem', { name: 'Start preview service' })).toBeNull();
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Open preview' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Local preview service' }));
   expect(onOpenPreview).toHaveBeenCalledOnce();
-  menu(); fireEvent.click(screen.getByRole('menuitem', { name: 'Stop preview service' })); await settle();
+  menu();
+  const stop = screen.getByRole('menuitem', { name: 'Stop preview service' });
+  expect(stop.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['stop-circle-line']);
+  fireEvent.click(stop); await settle();
   expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined, { action: 'stop' }, expect.any(AbortSignal));
-  menu(); fireEvent.click(screen.getByRole('menuitem', { name: 'Restart preview service' })); await settle();
+  menu();
+  const restart = screen.getByRole('menuitem', { name: 'Restart preview service' });
+  expect(restart.querySelector('path')).toHaveAttribute('d', REMIX_ICON_PATHS['restart-line']);
+  fireEvent.click(restart); await settle();
   expect(requestDeveloperTools).toHaveBeenLastCalledWith('task', 'conversation', undefined, { action: 'restart' }, expect.any(AbortSignal));
   expect(onPrompt).not.toHaveBeenCalled();
 });
@@ -208,11 +234,17 @@ it('explains why a missing configuration needs an agent when chat is unavailable
   expect(onError).toHaveBeenCalledWith(expect.stringContaining('available agent'));
 });
 
-it('shows the sampled representative page state alongside a running preview', async () => {
+it('shows the sampled representative page state before the running preview address', async () => {
   Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5123/', generation: 1,
     representativePage: { runId: 'run', state: 'empty', checkedAt: 1, nextCheck: 'Check the page' } });
   view(); await settle(); menu();
-  expect(screen.getByRole('status').textContent).toBe('Representative page appeared empty');
+  const preview = within(screen.getByRole('region', { name: 'Live preview' }));
+  expect(preview.getByRole('status')).toHaveTextContent('Running');
+  const notice = preview.getByText('Representative page appeared empty');
+  expect(notice).toBeVisible();
+  expect(notice.closest('p')?.nextElementSibling).toBe(preview.getByRole('menuitem', { name: 'Local preview service' }));
+  expect(notice.previousElementSibling?.querySelector('path'))
+    .toHaveAttribute('d', REMIX_ICON_PATHS['error-warning-line']);
 });
 
 it('cancels pending polling on unmount so another conversation cannot receive the result', async () => {
@@ -230,10 +262,11 @@ it('shows the output location declared by an in-progress build after polling', a
   state.build = { id: 'build', status: 'building', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
-  expect(screen.getByTestId('compiled-artifact-record')).toHaveTextContent('preview-dist/index.html');
+  const record = screen.getByRole('region', { name: 'Compiled delivery' });
+  expect(record).toHaveTextContent('Output location: preview-dist/index.html');
   state.build = { ...state.build!, outputFile: 'apps/web/dist/index.html' };
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-  const record = screen.getByTestId('compiled-artifact-record');
-  expect(record).toHaveTextContent('apps/web/dist/index.html');
+  expect(record).toHaveTextContent('Output location: apps/web/dist/index.html');
+  expect(screen.queryByRole('menuitem', { name: 'Compiled artifact' })).toBeNull();
   expect(record).not.toHaveTextContent('preview-dist/index.html');
 });
