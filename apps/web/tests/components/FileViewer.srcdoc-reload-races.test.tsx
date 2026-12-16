@@ -76,6 +76,7 @@ vi.mock('../../src/collab/useWorkspaceContext', async (importOriginal) => {
   };
 });
 
+import { reloadPreview } from '../helpers/preview-toolbar';
 import { FileViewer } from '../../src/components/FileViewer';
 
 afterEach(() => {
@@ -380,7 +381,7 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
 
     const { stub: heldReload } = deferredFetch();
     vi.stubGlobal('fetch', heldReload);
-    fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
+    reloadPreview();
     first.unmount();
 
     render(
@@ -422,18 +423,14 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
     const { handle: fetch1Handle, stub: fetch1Stub } = deferredFetch();
     vi.stubGlobal('fetch', fetch1Stub);
 
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    });
+    reloadPreview();
 
     // At this point source === null, so the ref (if re-captured unconditionally
     // on every reload) would be overwritten with null on the next click.
 
     // Step 3: second Reload click fires BEFORE fetch1 resolves.
     // source is still null here (fetch1 has not resolved yet).
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    });
+    reloadPreview();
 
     // Step 4: resolve fetch1 with a non-2xx to trigger the restore path.
     await act(async () => {
@@ -521,9 +518,7 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
       }),
     );
 
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    });
+    reloadPreview();
 
     // Step 3: switch to File B BEFORE the File A fetch resolves.
     // A fresh fetch for File B immediately returns null (non-2xx) to trigger
@@ -640,9 +635,7 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
     const { handle: reloadHandle, stub: reloadStub } = deferredFetch();
     vi.stubGlobal('fetch', reloadStub);
 
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    });
+    reloadPreview();
 
     // Step 3: the same URL transport remains active; it must not fall through
     // to the dormant srcDoc/bootstrap iframe while the probe is pending.
@@ -671,7 +664,7 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
       '<link rel="stylesheet" href="./styles/app.css">',
       '<script src="./scripts/support.js"></script>',
       externalScripts,
-      '<script type="module" src="./scripts/module.js"></script>',
+      // A local ES module uses a scoped base. This case exercises the legacy Babel path only.
       '</head><body>',
       '<img src="./assets/card.svg" srcset="./assets/card.svg 1x, ./assets/card@2x.svg 2x">',
       '<main id="root"></main>',
@@ -706,6 +699,7 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
         'selection',
         'snapshot',
         'observability',
+        'scrollbars',
         'sandbox',
         'focus',
       ]);
@@ -765,9 +759,7 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
       }),
     );
 
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    });
+    reloadPreview();
 
     // Step 3: switch to File B while the File A reload fetch is still in
     // flight.  File B's fetch returns null (500) immediately, triggering the
@@ -905,18 +897,16 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
 
     // Step 2: enter Draw (Mark) mode — drawOverlayOpen becomes true, which
     // sets annotationFreezeActive=true and captures annotationFrozenSource="V1".
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /^mark$/i }));
-    });
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Screen tools' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Mark' }));
 
     // Step 3: click Reload while Draw mode is active.
     // source goes null; the deferred fetch is now in flight.
     const { handle: reloadHandle, stub: reloadStub } = deferredFetch();
     vi.stubGlobal('fetch', reloadStub);
 
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    });
+    reloadPreview();
 
     // Step 4: resolve fetch with V2 content.
     await act(async () => {
@@ -1004,9 +994,7 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
       }),
     );
 
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    });
+    reloadPreview();
 
     // Step 3: switch to file B while A-reload fetch is still in flight.
     // B's fetch is also deferred — it will never resolve in this test.
@@ -1139,9 +1127,7 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
   // was not silently dropped.
   // ---------------------------------------------------------------------------
   it('saves a Manual Edit patch made during the Reload window instead of silently discarding it', async () => {
-    // Include localStorage to trigger htmlNeedsSandboxShim → forceInline=true
-    // → srcDoc render path even before Manual Edit mode is entered.  This lets
-    // the test confirm srcdoc content in Step 1 and verify the iframe is active.
+    // Open the guarded document, then switch to the editor bridge.
     const initialSource =
       '<!doctype html><html><body>' +
       '<script>localStorage.setItem("k","v");</script>' +
@@ -1150,10 +1136,6 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
 
     const savedSources: string[] = [];
     let resolveReloadFetch!: (resp: Response) => void;
-    let reloadFetchStarted = false;
-
-    // Initial fetch returns V1 immediately.  Subsequent fetches (reload) are
-    // deferred so the test can act while source is null.
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url =
         typeof input === 'string'
@@ -1180,35 +1162,12 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
         );
       }
 
-      // Raw source GET — the same URL is used by three distinct callers:
-      //   (a) Initial load effect: cacheBust=<mtime>-<reloadKey>-<filesRefreshKey>
-      //       → resolve immediately before reloadFetchStarted.
-      //   (b) Reload effect (after Reload click): cacheBust=<mtime>-<N>-<N>
-      //       → deferred so the test can assert inside the reload window.
-      //   (c) confirmManualEditHistorySource: cacheBust=<Date.now() timestamp>
-      //       → pure 13-digit integer, no dashes; resolve immediately with
-      //       initialSource so applyManualEdit can proceed without blocking on
-      //       the deferred reload fetch (avoids test deadlock after revert of
-      //       the sourceMatchesFrozen shortcut, PR #4652 8th-pass review).
       if (url.includes('/api/projects/project-1/raw/preview.html')) {
-        if (!reloadFetchStarted) {
-          // (a) Initial load: resolve immediately.
-          return new Response(initialSource, { status: 200 });
-        }
-        // Distinguish reload-effect fetch (cacheBust contains dashes, e.g.
-        // "1710000000-1-0") from confirm-source fetch (cacheBust is a pure
-        // integer timestamp, e.g. "1750800000000").
-        const cacheBustParam = new URL(url, 'http://x').searchParams.get('cacheBust') ?? '';
-        const isConfirmSourceFetch = /^\d+$/.test(cacheBustParam);
-        if (isConfirmSourceFetch) {
-          // (c) confirmManualEditHistorySource: resolve immediately so it can
-          // return true and let applyManualEdit proceed to the file-write call.
-          return new Response(initialSource, { status: 200 });
-        }
-        // (b) Reload fetch: deferred.
-        return new Promise<Response>((ok) => {
-          resolveReloadFetch = ok;
-        });
+        return new Response(initialSource, { status: 200 });
+      }
+      // The edit-mode reload validates the known source with a conditional GET.
+      if (url.split('?')[0] === '/api/projects/project-1/files/preview.html') {
+        return new Promise<Response>(resolve => { resolveReloadFetch = resolve; });
       }
 
       return new Response('{}', {
@@ -1252,24 +1211,10 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
     // reloadHtmlPreview skips setSource(null) when manualEditFrozenSource !== null
     // (PR #4652 Codex P2 fix, kept), so sourceRef.current stays non-null.
     // The reload re-fetch is still triggered via reloadKey increment.
-    reloadFetchStarted = true;
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    });
+    reloadPreview();
+    await waitFor(() => expect(resolveReloadFetch).toBeTypeOf('function'));
 
-    // Drain one microtask tick so React flushes the Reload render and any
-    // synchronous state updates from the click handler settle.
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    // Step 5: attempt to save a Manual Edit patch BEFORE the reload fetch
-    // resolves.  applyManualEdit calls confirmManualEditHistorySource (unconditional
-    // after revert of the sourceMatchesFrozen shortcut), which fetches the
-    // persisted source.  The confirm-source fetch is mocked to resolve immediately
-    // (it uses a pure-integer cacheBust from Date.now(), distinguishable from the
-    // reload-effect cacheBust which includes dashes), so applyManualEdit proceeds
-    // to the file-write call while the reload fetch is still deferred.
+    // Save before the deferred reload settles.
     act(() => {
       panelState.props!.onApplyPatch(
         { id: 'hero', kind: 'set-text', value: 'Updated text' },

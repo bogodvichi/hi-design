@@ -45,8 +45,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('uses a scoped module preview for a local Vite entry without an import map', async () => {
-  const projectId = 'vite-module-preview';
+it.each([false, true])('uses a scoped module preview for a local entry (Babel scripts=%s)', async withBabel => {
+  const projectId = withBabel ? 'babel-module-preview' : 'vite-module-preview';
+  const html = withBabel ? viteSource.replace('</head>',
+    Array.from({ length: 43 }, (_, i) => `<script type="text/babel" src="./screen-${i}.jsx"></script>`).join('') + '</head>') : viteSource;
   const prefix = `/api/projects/${projectId}`;
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
@@ -61,7 +63,7 @@ it('uses a scoped module preview for a local Vite entry without an import map', 
       });
     }
     if (url.pathname === `${prefix}/files`) return Response.json({ files: [file] });
-    if (url.pathname === `${prefix}/raw/index.html`) return new Response(viteSource);
+    if (url.pathname === `${prefix}/raw/index.html`) return new Response(html);
     return new Response(null, { status: 404 });
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -74,6 +76,7 @@ it('uses a scoped module preview for a local Vite entry without an import map', 
   await waitFor(() => expect(screen.getByTestId('artifact-preview-frame').getAttribute('srcdoc'))
     .toContain(`${prefix}/preview/module-scope/assets/index-7T2NDMzC.js`));
   const srcDoc = screen.getByTestId('artifact-preview-frame').getAttribute('srcdoc') ?? '';
+  if (withBabel) expect(srcDoc).toContain('screen-42.jsx');
   expect(srcDoc).toContain(`${prefix}/preview/module-scope/assets/entry-child.js`);
   const calls = fetchMock.mock.calls.map(([input]) => String(input));
   expect(calls.some(url => /\/raw\/assets\//.test(url))).toBe(false);

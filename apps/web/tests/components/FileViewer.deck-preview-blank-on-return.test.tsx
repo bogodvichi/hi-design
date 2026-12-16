@@ -167,7 +167,7 @@ function installFetchMock(projectId: string, filesRequests: FilesRequestLog) {
  * file list resolves immediately (no stall, no relative assets — nothing arms
  * the scoped-asset hold), everything else 404s.
  */
-function installEmptyFileFetchMock(projectId: string) {
+function installEmptyFileFetchMock(projectId: string, source: string) {
   const filesUrl = `/api/projects/${encodeURIComponent(projectId)}/files`;
   const rawUrl = `/api/projects/${encodeURIComponent(projectId)}/raw/deck.html`;
   const isFilesListUrl = (url: string) => url.split('?')[0] === filesUrl;
@@ -176,13 +176,13 @@ function installEmptyFileFetchMock(projectId: string) {
     const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
     if (isFilesListUrl(url)) {
       return new Response(
-        JSON.stringify({ files: [deckFile({ size: 0 })] }),
+        JSON.stringify({ files: [deckFile({ size: source.length })] }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }
     if (url.startsWith(rawUrl)) {
       rawRequests.push({ url });
-      return new Response('', { status: 200 });
+      return new Response(source, { status: 200 });
     }
     return new Response('', { status: 404 });
   }));
@@ -272,25 +272,26 @@ describe('deck preview blank after leaving and returning to the project', () => 
     // white-pane case; the srcDoc hold needs the same treatment.
     await waitFor(() => {
       expect(screen.getByTestId('artifact-preview-first-load')).toBeTruthy();
+      expect(screen.getAllByRole('status', { name: /loading/i })).toHaveLength(1);
     });
   });
 
-  it('drops the loading cover once a legitimately empty file has loaded, instead of pinning it forever', async () => {
+  it.each(['', '  \n  '])('drops the loading cover after reading a blank file (%j)', async (source) => {
     // Guards the other side of the cover condition: `previewSource` uses ''
     // for "loaded, zero bytes" and null for "not ready yet". A cover keyed on
     // srcDoc emptiness cannot tell those apart and would announce a permanent
     // `role="status"` / aria-busy loader over a file that finished loading
     // with no request in flight.
-    const projectId = 'proj-deck-empty-file';
-    const rawRequests = installEmptyFileFetchMock(projectId);
+    const projectId = 'proj-deck-empty-file-' + source.length;
+    const rawRequests = installEmptyFileFetchMock(projectId, source);
 
     render(
       <Wrap>
-        <FileViewer projectId={projectId} projectKind="prototype" file={deckFile({ size: 0 })} isDeck />
+        <FileViewer projectId={projectId} projectKind="prototype" file={deckFile({ size: source.length })} isDeck />
       </Wrap>,
     );
 
-    // The zero-byte source load resolves on the srcDoc path…
+    // The blank source load resolves on the srcDoc path…
     await waitFor(() => {
       expect(srcDocFrame().getAttribute('data-od-render-mode')).toBe('srcdoc');
       expect(rawRequests.length).toBeGreaterThanOrEqual(1);
@@ -301,6 +302,6 @@ describe('deck preview blank after leaving and returning to the project', () => 
     await waitFor(() => {
       expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
     });
-    expect(srcDocFrame().getAttribute('srcdoc') ?? '').toBe('');
+    if (!source) expect(srcDocFrame().getAttribute('srcdoc') ?? '').toBe('');
   });
 });
