@@ -21,7 +21,7 @@ import {
 import { validWorkspaceLibraryName, workspaceLibraryNameKey } from '../../../packages/contracts/src/api/workspace-library.ts';
 import type { LibraryActor } from './workspace-library.ts';
 import { WorkspaceTaskFileUnavailableError, workspaceTaskFileCatalog, type Entry, type TaskRow, type WorkspaceTaskFileBinding as Binding } from './workspace-task-files.ts';
-import { OVERVIEW_SHARE_PAGE_CSP, overviewAssetKey, overviewPreviewData, overviewShareArtifactPolicy, overviewShareHasExecutableScripts, rewriteOverviewShareAssets, validOverviewAssetKey } from './workspace-overview-share.ts';
+import { OVERVIEW_SHARE_PAGE_CSP, overviewAssetKey, overviewFontImports, overviewPreviewData, overviewShareArtifactPolicy, overviewShareHasExecutableScripts, overviewSharePath, rewriteOverviewShareAssets, splitOverviewFonts, validOverviewAssetKey } from './workspace-overview-share.ts';
 import { ReviewArchiveError, type ReviewArchiveReference } from './workspace-overview-review-archive.ts';
 import { buildOverviewReviewManuscript } from './workspace-overview-review-manuscript.ts';
 
@@ -206,7 +206,19 @@ async function serveReferenceFile(ctx: Context, file: Entry, primary: boolean, k
       ctx.body = '<!doctype html><meta charset="utf-8"><p>此成果物的运行依赖尚未随预览发布，请联系会话创建者重新同步。</p>';
       return;
     }
-    ctx.body = preparedHtml ? source : rewriteOverviewShareAssets(source, file.path, rewritable, files, keyFor, documentPath);
+    const content = preparedHtml ? source : rewriteOverviewShareAssets(source, file.path, rewritable, files, keyFor, documentPath);
+    if (ctx.query.preview_fonts === 'defer' && primary && rewritable === 'html') {
+      const sheets = new Map(files.filter(f => /\.css$/i.test(f.path)).map(f => [overviewSharePath(f.path), f]));
+      const fonts = await overviewFontImports(content, documentPath, async (path, key) => {
+        const sheet = sheets.get(path);
+        if (!sheet || !validOverviewAssetKey(key, keyFor(sheet.path))) return;
+        return (await blobs.readBlob(sheet.digest)).toString('utf8');
+      });
+      ctx.type = 'application/json';
+      ctx.body = { html: content, fonts };
+    } else {
+      ctx.body = ctx.query.preview_fonts === 'defer' && rewritable === 'css' ? splitOverviewFonts(content).css : content;
+    }
     return;
   }
   // The authenticated shell reads HTML as source and mounts it in an opaque iframe.
