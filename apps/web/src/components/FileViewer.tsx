@@ -253,6 +253,8 @@ import type {
   PreviewCommentTarget,
 } from '../types';
 import { ManualEditPanel, emptyManualEditDraft, type ManualEditDraft } from './ManualEditPanel';
+import { formatEditHistory } from '../edit-mode/history';
+import { variableFiles, type EditVariable } from '../edit-mode/variables';
 import { manualEditRuntimeSelector } from '../edit-mode/runtime-target';
 import { isProjectHtmlFile } from './project-file-html';
 import {
@@ -265,7 +267,8 @@ import {
   readManualEditStyles,
 } from '../edit-mode/source-patches';
 import { createProjectFileTextPatch, reverseProjectFileTextEdits } from '../runtime/project-file-text-patch';
-import { MANUAL_EDIT_STYLE_PROPS, type ManualEditBridgeMessage, type ManualEditHistoryEntry, type ManualEditPatch, type ManualEditStyles, type ManualEditTarget } from '../edit-mode/types';
+import { manualEditInspectorStyleValue, mergeManualEditInspectorStyles } from '../edit-mode/inspector-styles';
+import { type ManualEditBridgeMessage, type ManualEditHistoryEntry, type ManualEditPatch, type ManualEditStyles, type ManualEditTarget } from '../edit-mode/types';
 import { isRenderableSketchJson, SketchPreview } from './SketchPreview';
 import { UnifiedShareDialog } from './UnifiedShareDialog';
 import {
@@ -698,43 +701,6 @@ const MARKDOWN_COPY_BLOCK_ATTR = 'data-copy-code-block';
 const MARKDOWN_COPY_BUTTON_CLASS = 'markdown-code-copy';
 const ABSOLUTE_MARKDOWN_IMAGE_SOURCE_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 
-function mergeManualEditInspectorStyles(
-  sourceStyles: ManualEditStyles,
-  previewStyles: ManualEditStyles,
-): ManualEditStyles {
-  return MANUAL_EDIT_STYLE_PROPS.reduce<ManualEditStyles>((acc, key) => {
-    const sourceValue = sourceStyles[key]?.trim();
-    const previewValue = previewStyles[key]?.trim();
-    const value = sourceValue || previewValue || '';
-    acc[key] = manualEditInspectorStyleValue(key, value);
-    return acc;
-  }, {} as ManualEditStyles);
-}
-
-function manualEditInspectorStyleValue(key: keyof ManualEditStyles, value: string): string {
-  if (!value) return '';
-  if (key === 'color' || key === 'backgroundColor' || key === 'borderColor') {
-    return normalizeManualEditInspectorColor(value);
-  }
-  return value;
-}
-
-function normalizeManualEditInspectorColor(value: string): string {
-  const trimmed = value.trim();
-  if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
-  if (/^#[0-9a-f]{3}$/i.test(trimmed)) {
-    const r = trimmed[1]!, g = trimmed[2]!, b = trimmed[3]!;
-    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
-  }
-  const rgba = trimmed.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
-  if (!rgba) return trimmed;
-  if (rgba[4] !== undefined && Number(rgba[4]) === 0) return '';
-  const toHex = (raw: string) => Math.max(0, Math.min(255, Math.round(Number(raw))))
-    .toString(16)
-    .padStart(2, '0');
-  return `#${toHex(rgba[1]!)}${toHex(rgba[2]!)}${toHex(rgba[3]!)}`;
-}
-
 function manualEditPersistedValueMatchesSavedSnapshot(
   key: keyof ManualEditStyles,
   persistedValue: string,
@@ -746,7 +712,7 @@ function manualEditPersistedValueMatchesSavedSnapshot(
 function canonicalManualEditStyleValue(key: keyof ManualEditStyles, value: string): string {
   const normalized = manualEditInspectorStyleValue(key, value).trim();
   if (!normalized) return '';
-  return normalized.toLowerCase();
+  return normalized.startsWith('var(') ? normalized : normalized.toLowerCase();
 }
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -1362,16 +1328,13 @@ function manualEditPreviewShellStyle(
   viewport: PreviewViewportId,
   previewScale: number,
   frozenWidth: number | null,
-  dockFitScale = 1,
 ): CSSProperties & Record<string, string | number> {
   if (viewport === 'desktop' && frozenWidth) {
-    // Keep the HTML viewport frozen while fitting its painted pixels into
-    // the narrower canvas, instead of covering it with the right inspector.
-    const visibleScale = previewScale * dockFitScale;
+    // Keep the original viewport and zoom. The docked canvas scrolls horizontally.
     return {
       width: `${frozenWidth / previewScale}px`,
-      height: `${100 / visibleScale}%`,
-      transform: `scale(${visibleScale})`,
+      height: `${100 / previewScale}%`,
+      transform: `scale(${previewScale})`,
       transformOrigin: '0 0',
     };
   }
@@ -1386,6 +1349,7 @@ function manualEditHoverIconStyle(
   target: ManualEditTarget,
   previewScale: number,
   canvasSize: PreviewCanvasSize | undefined,
+  scrollLeft: number,
 ): CSSProperties {
   const scale = Number.isFinite(previewScale) && previewScale > 0 ? previewScale : 1;
   const iconSize = 26;
@@ -1393,7 +1357,7 @@ function manualEditHoverIconStyle(
   const canvasWidth = canvasSize?.width ?? 1200;
   const canvasHeight = canvasSize?.height ?? 800;
   const targetTop = target.rect.y * scale;
-  const targetRight = (target.rect.x + target.rect.width) * scale;
+  const targetRight = (target.rect.x + target.rect.width) * scale - scrollLeft;
   const left = Math.max(
     inset,
     Math.min(targetRight - iconSize - inset, canvasWidth - iconSize - inset),
@@ -7730,9 +7694,10 @@ function HtmlViewer({
   };
   const resolveManualEditParentVersionId = async (
     content: string,
+    targetFile = file.name,
   ): Promise<string | undefined> => {
     try {
-      const result = await fetchProjectFileVersions(projectId, file.name);
+      const result = await fetchProjectFileVersions(projectId, targetFile);
       const currentVersion = result?.versions?.find((candidate) => candidate.current) ?? null;
       return matchingArtifactVersionId(content, currentVersion);
     } catch {
@@ -10427,6 +10392,27 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       controller.abort();
     };
   }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext, applicationCandidate, previewProjectFiles, projectResourceReadBlocked]);
+  const [editFileVariables, setEditFileVariables] = useState<EditVariable[]>([]);
+  useEffect(() => {
+    setEditFileVariables([]);
+  }, [currentSourceIdentity, manualEditMode]);
+  useEffect(() => {
+    if (!manualEditMode || !workspaceActive || projectResourceReadBlocked) return;
+    const controller = new AbortController();
+    const options = { workspaceContext, signal: controller.signal };
+    void (async () => {
+      const files = previewProjectFiles ?? await fetchProjectFiles(projectId, options);
+      if (controller.signal.aborted) return;
+      const entries = variableFiles(files, file.name);
+      const { fileVariables } = await import('../edit-mode/variable-source');
+      const tables = await Promise.all(entries.map(async entry => {
+        const text = await fetchProjectFileText(projectId, entry.name, { ...options, cache: 'no-store' });
+        return text ? fileVariables(entry.name, text) : [];
+      }));
+      if (!controller.signal.aborted) setEditFileVariables(tables.flat());
+    })();
+    return () => controller.abort();
+  }, [manualEditMode, workspaceActive, projectResourceReadBlocked, projectId, file.name, previewProjectFiles, workspaceContext]);
   const projectRootAssetRefs = useMemo(
     () => source != null && htmlHasRootRelativeProjectAssetRefs(source, projectFilePathSet),
     [source, projectFilePathSet],
@@ -11376,7 +11362,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       mode: boardTool,
       altHint: commentAltHint,
     }, '*');
-    win.postMessage({ type: 'od-edit-mode', enabled: manualEditMode }, '*');
+    win.postMessage({ type: 'od-edit-mode', enabled: manualEditMode, treeLabel: t('manualEdit.nearbyLayers') }, '*');
     win.postMessage({
       type: 'od-edit-selected-target',
       id: manualEditMode ? selectedManualEditTarget?.id ?? null : null,
@@ -11403,6 +11389,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     postPreviewBaseUpdate,
     postPreviewObservabilityHostState,
     selectedManualEditTarget?.id,
+    t,
     workspaceActive,
   ]);
   useEffect(() => {
@@ -12611,11 +12598,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     ) {
       postAndConsumePreviewRuntimeState(target);
     }
-    win.postMessage({ type: 'od-edit-mode', enabled: manualEditMode }, '*');
+    win.postMessage({ type: 'od-edit-mode', enabled: manualEditMode, treeLabel: t('manualEdit.nearbyLayers') }, '*');
     postSelectedManualEditTargetToIframe(manualEditMode ? selectedManualEditTarget?.id ?? null : null);
   }, [
     manualEditMode,
     selectedManualEditTarget?.id,
+    t,
     srcDoc,
     useUrlLoadPreview,
     postAndConsumePreviewRuntimeState,
@@ -13413,19 +13401,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         // save is never silently torn down.
         return;
       }
-      if (data.type === 'od-edit-drag-commit') {
-        // Free drag-to-reposition dropped: route the new translate() through
-        // the same automatic style-save pipeline the inspector uses.
-        const id = String(data.id || '');
-        if (!id) return;
-        const transform = String(data.transform || '');
-        const dragStyles: Partial<ManualEditStyles> = { transform };
-        if (typeof data.display === 'string' && data.display) dragStyles.display = data.display;
-        void handleManualEditStyleChange(id, dragStyles, 'Move element');
-        if (selectedManualEditTargetIdRef.current === id) {
-          setManualEditDraft((current) => ({ ...current, styles: { ...current.styles, ...dragStyles } }));
-        }
-        return;
+      if (data.type === 'od-edit-drag-commit' && manualEditMode) {
+        const { id, from, parent, before } = data;
+        if (![id, from, parent].every(value => typeof value === 'string' && value)
+          || (before !== null && typeof before !== 'string')) return;
+        void moveManualEditElement({ kind: 'move-element', id, from, parent, before });
       }
     }
     window.addEventListener('message', onMessage);
@@ -13473,8 +13453,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setManualEditError(t('feedback.stylesReconciled'));
   }
 
-  function cancelManualEditPendingStyles(id: string, keys: Array<keyof ManualEditStyles>) {
-    manualEditAutosave.cancelStyles(id, keys);
+  function cancelManualEditPendingStyles(id: string, keys: Array<keyof ManualEditStyles>, state?: string) {
+    manualEditAutosave.cancelStyles(id, keys, state);
+    if (state) return;
     const nextPending = cancelManualEditPendingStyleSnapshot(manualEditPendingStyleRef.current, id, keys);
     if (!nextPending) {
       manualEditPendingStyleRef.current = null;
@@ -13780,7 +13761,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       const targetStillExists = patch.id === '__body__'
         || Boolean(readManualEditOuterHtml(savedSource, patch.id));
       const livePreview = manualEditLiveStylesRef.current.get(patch.id);
-      liveDocumentMatchesSavedSource = targetStillExists
+      liveDocumentMatchesSavedSource = !!patch.interaction || targetStillExists
         && livePreview !== undefined
         && (Object.keys(patch.styles) as Array<keyof ManualEditStyles>).every((key) => (
           manualEditPersistedValueMatchesSavedSnapshot(
@@ -13807,6 +13788,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // Reload from the restored source to preserve absent attributes and
     // runtime-generated link or image values that have no stored override.
     if (patch.kind === 'set-link' || patch.kind === 'set-image') return null;
+    if (patch.kind === 'set-style' && patch.interaction) return null;
     const restoredStyles = manualEditHistoryStyleSnapshot(savedSource, patch);
     if (patch.kind !== 'set-style' || !restoredStyles) return patch;
     const version = nextManualEditPreviewVersion();
@@ -13831,6 +13813,44 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return write;
   }
 
+  async function moveManualEditElement(patch: Extract<ManualEditPatch, { kind: 'move-element' }>) {
+    if (manualEditSavingRef.current || !(await settlePendingManualEditCommit()) || !(await flushManualEditStyleSave())) return;
+    await applyManualEdit(patch, t('manualEdit.moveElement'));
+  }
+
+  function followMovedElement(id: string, nextSource: string) {
+    // Structural edits invalidate all path-based live style coordinates.
+    manualEditLiveStylesRef.current.clear();
+    setManualEditTargets([]);
+    setManualEditHoverTarget(null);
+    selectedManualEditTargetIdRef.current = id;
+    setSelectedManualEditTarget(current => current ? { ...current, id } : null);
+    if (selectedManualEditTarget) {
+      setManualEditDraft(manualEditDraftForTarget({ ...selectedManualEditTarget, id }, nextSource));
+    }
+  }
+
+  async function refreshEditedTable(name: string, content: string) {
+    const { fileVariables } = await import('../edit-mode/variable-source');
+    if (manualEditIdentityRef.current !== currentSourceIdentity) return;
+    const rows = fileVariables(name, content);
+    setEditFileVariables(current => [...current.filter(item => item.source !== name), ...rows]);
+    manualEditPersistedDocumentRef.current = null;
+    setManualEditFrozenSource(sourceRef.current);
+    setReloadKey(key => key + 1);
+    await onFileSaved?.();
+  }
+
+  async function copyManualEditHistory() {
+    if (!(await settlePendingManualEditCommit()) || !(await flushManualEditStyleSave())) return false;
+    await manualEditWriteQueueRef.current;
+    const { fileVariables } = await import('../edit-mode/variable-source');
+    if (manualEditIdentityRef.current !== currentSourceIdentity || !manualEditHistoryRef.current.length) return false;
+    return copyTextToClipboard(formatEditHistory(file.name, manualEditHistoryRef.current, [
+      ...fileVariables(file.name, sourceRef.current ?? ''), ...editFileVariables,
+    ], locale));
+  }
+
   async function performManualEdit(patch: ManualEditPatch, label: string, identity: string): Promise<boolean> {
     if (manualEditIdentityRef.current !== identity) return false;
     if (sourceRef.current == null) return false;
@@ -13838,11 +13858,34 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setManualEditSaving(true);
     setManualEditError(null);
     try {
-      const baseSource = sourceRef.current;
-      const result = await prepareManualEditSource(baseSource, patch);
+      const definition = patch.kind === 'set-token' ? patch.definition : undefined;
+      const targetFile = definition?.source ?? file.name;
+      const external = targetFile !== file.name;
+      const baseSource = external
+        ? await fetchProjectFileText(projectId, targetFile, { workspaceContext, cache: 'no-store' })
+        : sourceRef.current;
+      if (manualEditIdentityRef.current !== identity) return false;
+      if (baseSource == null) {
+        setManualEditError(t('manualEdit.variableConflict'));
+        return false;
+      }
+      let result: Awaited<ReturnType<typeof prepareManualEditSource>>;
+      if (definition && patch.kind === 'set-token') {
+        const { replaceVariable } = await import('../edit-mode/variable-source');
+        const next = replaceVariable(baseSource, definition, patch.value);
+        if (next === null) {
+          if (external) await refreshEditedTable(targetFile, baseSource);
+          setManualEditError(t('manualEdit.variableConflict'));
+          return false;
+        }
+        result = { ok: true, source: next };
+      } else {
+        result = await prepareManualEditSource(baseSource, patch);
+      }
       if (manualEditIdentityRef.current !== identity) return false;
       if (!result.ok) {
-        setManualEditError(userFacingError(result, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
+        setManualEditError(patch.kind === 'move-element' ? t('manualEdit.moveUnavailable')
+          : userFacingError(result, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
         return false;
       }
       if (result.source === baseSource) {
@@ -13852,7 +13895,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       const [textPatch, afterDigest, parentVersionId] = await Promise.all([
         createProjectFileTextPatch(baseSource, result.source, result.edits),
         artifactVersionContentDigest(result.source),
-        resolveManualEditParentVersionId(baseSource),
+        resolveManualEditParentVersionId(baseSource, targetFile),
       ]);
       // A committed content patch can notify the file watcher as soon as the
       // write lands. Capture the opaque iframe's exact scroll position before
@@ -13863,16 +13906,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         await capturePreviewScrollPosition();
       }
       if (manualEditIdentityRef.current !== identity) return false;
-      const saved = await writeProjectTextFileDetailed(projectId, file.name, result.source, {
+      const saved = await writeProjectTextFileDetailed(projectId, targetFile, result.source, {
         textPatch,
-        artifactManifest: file.artifactManifest,
+        artifactManifest: external ? undefined : file.artifactManifest,
         versionSource: 'manual',
         versionLabel: label,
         ...(parentVersionId ? { parentVersionId } : {}),
       }, workspaceContext);
       if (manualEditIdentityRef.current !== identity) return false;
       if (!saved.ok) {
-        if (saved.code === 'FILE_EDIT_CONFLICT') {
+        if (!external && saved.code === 'FILE_EDIT_CONFLICT') {
           setManualEditError(userFacingError(saved, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
           await refreshManualEditConflict(baseSource);
           return false;
@@ -13880,25 +13923,38 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setManualEditError(userFacingError(saved, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
         return false;
       }
-      captureCoverAfterSave(result.source);
+      const target = 'id' in patch ? manualEditTargets.find(item => item.id === patch.id)
+        ?? (selectedManualEditTarget?.id === patch.id ? selectedManualEditTarget : undefined) : undefined;
+      const before = patch.kind === 'set-style'
+        ? patch.before ?? (target ? inspectorManualEditStyles(target, baseSource) : readManualEditStyles(baseSource, patch.id))
+        : patch.kind === 'set-attributes' ? readManualEditAttributes(baseSource, patch.id)
+        : 'id' in patch ? readManualEditFields(baseSource, patch.id) : {};
       const entry: ManualEditHistoryEntry = {
         id: `${Date.now()}-${manualEditHistory.length}`,
         label,
         patch,
+        targetLabel: target?.label,
+        movedId: result.movedId,
+        before: { ...before },
         forward: textPatch,
         inverse: { baseDigest: afterDigest, edits: reverseProjectFileTextEdits(baseSource, textPatch.edits) },
         createdAt: Date.now(),
       };
+      manualEditHistoryRef.current = [entry, ...manualEditHistoryRef.current];
+      setManualEditHistory(manualEditHistoryRef.current);
+      manualEditUndoneRef.current = [];
+      setManualEditUndone([]);
+      if (external) {
+        await refreshEditedTable(targetFile, result.source);
+        return true;
+      }
+      captureCoverAfterSave(result.source);
       setSource(result.source);
       sourceRef.current = result.source;
       setInlinedSource(null);
       if (patch.kind !== 'set-style') {
         setManualEditFrozenSource(result.source);
       }
-      manualEditHistoryRef.current = [entry, ...manualEditHistoryRef.current];
-      setManualEditHistory(manualEditHistoryRef.current);
-      manualEditUndoneRef.current = [];
-      setManualEditUndone([]);
       if (patch.kind === 'set-text') manualEditTextFailedSessionIdsRef.current.delete(patch.id);
       setManualEditDraft((current) => ({ ...current, fullSource: result.source }));
       if (patch.kind === 'set-text' || patch.kind === 'set-link' || patch.kind === 'set-image') {
@@ -13911,6 +13967,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         if (!manualEditAutosave.contentFor(patch.id) && selectedManualEditTargetIdRef.current === patch.id) {
           setManualEditDraft((current) => ({ ...current, ...fields }));
         }
+      } else if (patch.kind === 'move-element') {
+        followMovedElement(result.movedId ?? patch.id, result.source);
       } else if (patch.kind === 'remove-element') {
         if (manualEditPendingStyleRef.current?.id === patch.id) {
           manualEditPendingStyleRef.current = null;
@@ -13923,7 +13981,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       } else {
         setManualEditDraft((current) => ({ ...current, fullSource: result.source }));
       }
-      if (patch.kind === 'set-style') {
+      if (patch.kind === 'set-style' && !patch.interaction) {
         reconcileManualEditStyleSave(patch.id, patch.styles, result.source);
       }
       // Content and style edits already changed the live DOM through the edit
@@ -13999,27 +14057,37 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const from = undo ? manualEditHistoryRef : manualEditUndoneRef;
     const to = undo ? manualEditUndoneRef : manualEditHistoryRef;
     const [latest, ...rest] = from.current;
-    const baseSource = sourceRef.current;
-    if (!latest || baseSource == null) return;
+    if (!latest || sourceRef.current == null) return;
+    const targetFile = latest.patch.kind === 'set-token' ? latest.patch.definition?.source ?? file.name : file.name;
+    const external = targetFile !== file.name;
     const textPatch = undo ? latest.inverse : latest.forward;
     const errorKey = undo ? 'feedback.saveUndoFailed' : 'feedback.saveRedoFailed';
     manualEditSavingRef.current = true;
     setManualEditSaving(true);
     setManualEditError(null);
     try {
+      const baseSource = external
+        ? await fetchProjectFileText(projectId, targetFile, { workspaceContext, cache: 'no-store' })
+        : sourceRef.current;
+      if (manualEditIdentityRef.current !== currentSourceIdentity) return;
+      if (baseSource == null) {
+        setManualEditError(t('manualEdit.variableConflict'));
+        return;
+      }
       const digest = await artifactVersionContentDigest(baseSource);
       if (manualEditIdentityRef.current !== currentSourceIdentity) return;
       if (digest !== textPatch.baseDigest) {
-        adoptConflictingManualEditSource(baseSource);
+        if (external) setManualEditError(t('manualEdit.variableConflict'));
+        else adoptConflictingManualEditSource(baseSource);
         return;
       }
       const next = applyProjectFileTextEdits(baseSource, textPatch.edits);
-      const parentVersionId = await resolveManualEditParentVersionId(baseSource);
+      const parentVersionId = await resolveManualEditParentVersionId(baseSource, targetFile);
       await capturePreviewScrollPosition();
       if (manualEditIdentityRef.current !== currentSourceIdentity) return;
-      const saved = await writeProjectTextFileDetailed(projectId, file.name, next, {
+      const saved = await writeProjectTextFileDetailed(projectId, targetFile, next, {
         textPatch,
-        artifactManifest: file.artifactManifest,
+        artifactManifest: external ? undefined : file.artifactManifest,
         versionSource: 'manual',
         versionLabel: `${undo ? 'Undo' : 'Redo'} ${latest.label}`,
         ...(parentVersionId ? { parentVersionId } : {}),
@@ -14027,9 +14095,17 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (manualEditIdentityRef.current !== currentSourceIdentity) return;
       if (!saved.ok) {
         setManualEditError(userFacingError(saved, t, errorKey, t('feedback.objectFile')));
-        if (saved.code === 'FILE_EDIT_CONFLICT') {
+        if (!external && saved.code === 'FILE_EDIT_CONFLICT') {
           await refreshManualEditConflict(baseSource);
         }
+        return;
+      }
+      from.current = rest;
+      to.current = [latest, ...to.current];
+      setManualEditHistory(manualEditHistoryRef.current);
+      setManualEditUndone(manualEditUndoneRef.current);
+      if (external) {
+        await refreshEditedTable(targetFile, next);
         return;
       }
       setSource(next);
@@ -14040,13 +14116,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         reconcileRetainedManualEditHistoryDocument(next, latest.patch),
       );
       setManualEditFrozenSource(next);
-      if (selectedManualEditTarget) {
+      if (latest.patch.kind === 'move-element') {
+        followMovedElement(undo ? latest.patch.id : latest.movedId ?? latest.patch.id, next);
+      } else if (selectedManualEditTarget) {
         setManualEditDraft(manualEditDraftForTarget(selectedManualEditTarget, next));
       }
-      from.current = rest;
-      to.current = [latest, ...to.current];
-      setManualEditHistory(manualEditHistoryRef.current);
-      setManualEditUndone(manualEditUndoneRef.current);
       setManualEditDraft((current) => ({ ...current, fullSource: next }));
       captureCoverAfterSave(next);
       await onFileSaved?.();
@@ -16205,16 +16279,21 @@ async function openReviewListModal() {
     ? Math.min(320, manualEditWorkspaceWidth * 0.42)
     : 0;
   const manualEditCanvasWidth = Math.max(1, manualEditWorkspaceWidth - manualEditDockWidth);
-  const manualEditDockFitScale = manualEditPanelActive && previewViewport === 'desktop'
-    && manualEditViewportWidth && previewBodySize?.width
-    ? Math.min(1, manualEditCanvasWidth / manualEditViewportWidth)
-    : 1;
   const manualEditCanvasBounds = previewBodySize && manualEditPanelActive
     ? { ...previewBodySize, width: manualEditCanvasWidth }
     : previewBodySize;
   const manualEditPanel = manualEditPanelActive ? (
     <ManualEditPanel
       targets={manualEditTargets}
+      frame={iframeRef}
+      fileVariables={editFileVariables}
+      pageName={file.name}
+      onSaveVariable={async (definition, value) => {
+        if (!(await settlePendingManualEditCommit()) || !(await flushManualEditStyleSave())) return false;
+        return applyManualEdit({ kind: 'set-token', token: definition.name, definition, value },
+          t('manualEdit.configureVariables') + ' · ' + definition.name);
+      }}
+      onCopyHistory={copyManualEditHistory}
       selectedTarget={selectedManualEditTarget}
       draft={manualEditDraft}
       history={manualEditHistory}
@@ -16231,6 +16310,7 @@ async function openReviewListModal() {
       onStyleChange={(id, styles, label) => {
         void handleManualEditStyleChange(id, styles, label);
       }}
+      onInteractionStyle={(patch, label) => manualEditAutosave.schedule(patch, label)}
       onInvalidStyle={cancelManualEditPendingStyles}
       onApplyPatch={(patch, label) => {
         void flushManualEditStyleSave().then((ok) => ok && applyManualEdit(patch, label));
@@ -16275,8 +16355,9 @@ async function openReviewListModal() {
         title={t('manualEdit.editParams')}
         style={manualEditHoverIconStyle(
           manualEditHoverTarget,
-          overlayPreviewScale * manualEditDockFitScale,
+          overlayPreviewScale,
           manualEditCanvasBounds,
+          commentFrameClipRef.current?.parentElement?.scrollLeft ?? 0,
         )}
         onClick={() => {
           const target = manualEditHoverTarget;
@@ -17050,6 +17131,7 @@ async function openReviewListModal() {
               className={manualEditMode ? `manual-edit-canvas ${manualEditStyles.canvas}` : 'comment-preview-canvas'}
               data-testid={manualEditMode ? undefined : 'comment-preview-canvas'}
               ref={manualEditMode ? undefined : setCommentPreviewCanvasRef}
+              onScroll={manualEditMode ? clearManualEditHover : undefined}
             >
               <div
                 className={manualEditMode ? undefined : 'comment-frame-clip'}
@@ -17063,7 +17145,7 @@ async function openReviewListModal() {
                 <div
                   style={
                     manualEditMode
-                      ? manualEditPreviewShellStyle(previewViewport, previewScale, manualEditViewportWidth, manualEditDockFitScale)
+                      ? manualEditPreviewShellStyle(previewViewport, previewScale, manualEditViewportWidth)
                       : commentZoomCanvasSize
                         ? { ...commentZoomCanvasSize, position: 'relative', zoom: previewScale }
                         : previewScaleShellStyle(previewViewport, previewScale)

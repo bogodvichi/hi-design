@@ -573,6 +573,305 @@ test('[P1] artifact comments and original editing select an opaque srcdoc conten
   await expect(headingPin).toBeVisible();
 });
 
+test('[P1] manual edit reorders flow children and moves them between containers without offsets', async ({ page }, testInfo) => {
+  await routeMockAgents(page);
+  const projectId = await createProjectViaApi(page, 'Reorder layout');
+  const conversationId = await latestConversationId(page, projectId);
+  const file = 'layout.html';
+  await seedHtmlArtifact(page, projectId, file, `<!doctype html><html><head><style>
+    body{font:16px system-ui;padding:16px}main{display:flex;gap:12px}
+    section{display:flex;flex-direction:column;gap:10px;width:160px;padding:16px;background:#f1f4f9}
+    p{border-radius:6px;background:white;margin:0;padding:12px}
+    </style></head><body><main><section id="left"><p id="one">One</p><p id="two">Two</p></section><section id="right"><p id="three">Three</p></section></main></body></html>`);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
+  await openDesignFile(page, file);
+  const frame = artifactPreviewFrame(page);
+  await expect(frame.locator('#one')).toBeVisible();
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
+  async function moveTo(target: string, fraction: number) {
+    const source = (await frame.locator('#one').boundingBox())!;
+    const dest = (await frame.locator(target).boundingBox())!;
+    await page.mouse.move(source.x + 40, source.y + source.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(dest.x + 60, dest.y + dest.height * fraction, { steps: 8 });
+    await expect(frame.locator('.od-edit-drop-line')).toBeVisible();
+    if (target === '#three') await page.screenshot({ path: testInfo.outputPath('layout-insertion.png') });
+    await page.mouse.up();
+  }
+  await moveTo('#two', 0.8);
+  await expect(frame.locator('#left p')).toHaveText(['Two', 'One']);
+  await expect(frame.locator('#one')).toHaveAttribute('data-od-edit-selected', 'true');
+  await moveTo('#three', 0.2);
+  await expect(frame.locator('#right p')).toHaveText(['One', 'Three']);
+  await expectFileSource(page, projectId, file, ['<section id="right"><p id="one">One</p><p id="three">']);
+  await expectFileSourceExcludes(page, projectId, file, ['translate(', 'position: absolute', 'inline-block', 'data-od-source-path']);
+  const panel = page.locator('.manual-edit-right');
+  await panel.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(frame.locator('#left p')).toHaveText(['Two', 'One']);
+  await panel.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(frame.locator('#right p')).toHaveText(['One', 'Three']);
+  await expect(frame.locator('#one')).toHaveAttribute('data-od-edit-selected', 'true');
+});
+
+test('[P1] manual edit previews and saves independent button states', async ({ page }, testInfo) => {
+  await routeMockAgents(page);
+  const projectId = await createProjectViaApi(page, 'Interaction styles');
+  const conversationId = await latestConversationId(page, projectId);
+  const file = 'states.html';
+  await seedHtmlArtifact(page, projectId, file, `<!doctype html><html><head><style>
+    :root{--brand:#3555cc;--highlight:#ad2876}
+    main{padding:32px;display:flex;gap:12px}
+    .action{border:0;border-radius:8px;color:white;padding:12px;background:var(--brand);transition:background .2s}
+    .action:hover:not(:disabled){background:var(--highlight)}.action:active{background:#123456}
+    </style></head><body><main><button class="action">Send</button><button class="action">Next</button></main></body></html>`);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await openDesignFile(page, file);
+  await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
+  const frame = artifactPreviewFrame(page);
+  const send = frame.getByRole('button', { name: 'Send' });
+  const next = frame.getByRole('button', { name: 'Next' });
+  const state = page.getByRole('combobox', { name: 'Element state' });
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
+  await expect(state).toHaveCount(0);
+  await send.click();
+  await expect(state).toHaveValue('normal');
+  await expect(state.locator('option')).toHaveText(['Normal', 'Hover', 'Active']);
+  const input = inspectorRow(page, 'Background').locator('input').first();
+  await expect(input).toHaveValue('var(--brand)');
+  await state.selectOption('active');
+  await expect(send).toHaveCSS('background-color', 'rgb(18, 52, 86)');
+  await state.selectOption('hover');
+  await expect(input).toHaveValue('var(--highlight)');
+  await expect(send).toHaveCSS('background-color', 'rgb(173, 40, 118)');
+  await expect(next).toHaveCSS('background-color', 'rgb(53, 85, 204)');
+  await page.screenshot({ path: testInfo.outputPath('hover-state.png') });
+  await input.fill('#00aa66');
+  await expect(send).toHaveCSS('background-color', 'rgb(0, 170, 102)');
+  await state.selectOption('normal');
+  await expect(input).toHaveValue('var(--brand)');
+  await input.fill('#441122');
+  await expect(send).toHaveCSS('background-color', 'rgb(68, 17, 34)');
+  await expectFileSource(page, projectId, file, ['#00aa66', '#441122', 'data-od-state-key']);
+  await expectFileSourceExcludes(page, projectId, file, ['data-od-edit-state', 'data-od-edit-selected']);
+  await state.selectOption('hover');
+  await expect(input).toHaveValue('#00aa66');
+  const panel = page.locator('.manual-edit-right');
+  await panel.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expectFileSourceExcludes(page, projectId, file, ['#441122']);
+  await expectFileSource(page, projectId, file, ['#00aa66']);
+  await panel.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expectFileSource(page, projectId, file, ['#441122', '#00aa66']);
+  await page.reload();
+  await expect(send).toHaveCSS('background-color', 'rgb(68, 17, 34)');
+  await send.hover();
+  await expect(send).toHaveCSS('background-color', 'rgb(0, 170, 102)');
+  await next.hover();
+  await expect(next).toHaveCSS('background-color', 'rgb(173, 40, 118)');
+});
+
+test('[P1] manual edit picks covered layers and persists live CSS bindings and JSON fixed values', async ({ page }, testInfo) => {
+  await routeMockAgents(page);
+  const projectId = await createProjectViaApi(page, 'Manual edit variables');
+  const conversationId = await latestConversationId(page, projectId);
+  for (const [name, content] of [
+    ['globals.css', ':root { --base: #3555cc; --primary: var(--base); --brand: var(--primary); --accent: #ad2876; --title-size: 28px; } section h2 { color: var(--primary) }'],
+    ['tokens.json', JSON.stringify({ colors: { ocean: { $value: '#147d83' } } })],
+  ]) {
+    const created = await page.request.post(`/api/projects/${projectId}/files`, { data: { name, content } });
+    expect(created.ok()).toBeTruthy();
+  }
+  const file = 'layers.html';
+  await seedHtmlArtifact(page, projectId, file, `<!doctype html><html><head>
+    <link rel="stylesheet" href="globals.css">
+    <style>:root{${Array.from({ length: 24 }, (_, i) => '--sample-' + i + ':#3555cc;').join('')}}body{padding:48px;font:16px system-ui}main{display:grid;width:300px}
+    section,article{grid-area:1/1;padding:20px}article{background:#edf1fa;border-radius:12px}
+    main{color:var(--accent)} article{color:#ad2876}
+    @media screen { h2{font-size:var(--title-size);padding:0 var(--title-size)} }
+    @media print { h2{font-size:12px} }
+    h2{color:#3555cc;background:var(--base)} section h2{background-color:#3555cc}</style>
+    </head><body><main><section data-od-label="Back card"><h2 data-od-id="heading">Covered title</h2></section>
+    <article data-od-label="Top card">Monthly overview</article></main></body></html>`);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await openDesignFile(page, file);
+  const frame = artifactPreviewFrame(page);
+  await expect(frame.locator('article')).toBeVisible();
+  await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
+  const width = (await artifactPreview(page).boundingBox())!.width;
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
+  const color = page.locator('[data-variable-field="color"]');
+  await expect(color).toHaveAttribute('title', /--accent/);
+  expect((await artifactPreview(page).boundingBox())!.width).toBeCloseTo(width, 0);
+  await frame.locator('article').click();
+  await expect(frame.locator('article[data-od-edit-selected]')).toBeVisible();
+  await expect(color).toHaveAttribute('data-bound', 'false');
+  await frame.locator('.od-edit-guide-label button').click();
+  const tree = page.getByRole('dialog', { name: 'Nearby layers' });
+  await tree.getByRole('button', { name: 'Back card', exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('local-layers.png') });
+  await tree.getByText('Covered title', { exact: true }).click();
+  const heading = frame.locator('h2');
+  await expect(heading).toHaveAttribute('data-od-edit-selected', 'true');
+  await expect(inspectorRow(page, 'Text color').locator('input').first()).toHaveValue('var(--primary)');
+  await expect(inspectorRow(page, 'Font size').locator('input')).toHaveValue('var(--title-size)');
+  await expect(page.locator('[data-variable-field="paddingRight"]')).toHaveAttribute('data-bound', 'true');
+  await expect(page.locator('[data-variable-field="backgroundColor"]')).toHaveAttribute('data-bound', 'false');
+  await expect(color).toHaveAttribute('data-bound', 'true');
+  await color.hover();
+  await expect(color).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(heading).not.toHaveAttribute('style', /var\(/);
+  const actions = page.locator('.manual-edit-footer-actions button');
+  await expect(actions).toHaveCount(4);
+  for (const action of await actions.all()) {
+    const box = await action.boundingBox();
+    expect(box?.width).toBe(26);
+    expect(box?.height).toBe(box?.width);
+    await expect(action).toHaveCSS('border-top-left-radius', '6px');
+  }
+  const inspector = page.locator('.manual-edit-right');
+  const checkColorFields = async () => {
+    const gaps = await inspector.locator('.cc-color').evaluateAll(fields => fields.map(field => {
+      const swatch = field.querySelector('.cc-swatch')!.getBoundingClientRect();
+      const input = field.querySelector('input')!.getBoundingClientRect();
+      return swatch.left - input.right;
+    }));
+    expect(gaps.length).toBeGreaterThan(0);
+    for (const gap of gaps) expect(gap).toBeCloseTo(6, 0);
+  };
+  await checkColorFields();
+  const fixedText = await inspectorRow(page, 'Background').locator('input').first().evaluate(el => getComputedStyle(el).color);
+  await expect(inspectorRow(page, 'Text color').locator('input').first()).toHaveCSS('color', fixedText);
+  await expect(inspectorRow(page, 'Font size').locator('.cc-step').first()).toBeHidden();
+  const stepGroups = inspector.locator('.cc-row:has(.cc-step:visible)');
+  const checkFields = async () => {
+    const metrics = await stepGroups.evaluateAll(rows => rows.map(row => {
+      const [minus, plus] = Array.from(row.querySelectorAll('.cc-step'), button => button.getBoundingClientRect());
+      return {
+        gap: plus!.left - minus!.right,
+        size: minus!.width,
+        overflow: row.scrollWidth - row.clientWidth,
+        icon: row.querySelector('.cc-step svg')?.getBoundingClientRect().width,
+      };
+    }));
+    expect(metrics.length).toBeGreaterThanOrEqual(10);
+    for (const metric of metrics) {
+      expect(metric).toMatchObject({ gap: 2, size: 24, icon: 18, overflow: 0 });
+    }
+  };
+  await checkFields();
+  const icons = inspector.locator('[data-variable-field] svg');
+  await expect(icons.first()).toBeVisible();
+  for (const icon of await icons.evaluateAll(elements => elements.map(el => {
+    const rect = el.getBoundingClientRect();
+    const label = el.closest('.cc-row')!.querySelector('.cc-label')!.getBoundingClientRect();
+    return { size: rect.width, offset: rect.top + rect.height / 2 - label.top - label.height / 2 };
+  }))) {
+    expect(icon.size).toBe(12);
+    expect(Math.abs(icon.offset)).toBeLessThanOrEqual(0.5);
+  }
+  await expect(inspector.locator('select + svg')).toHaveCount(await inspector.locator('select').count());
+  await inspectorRow(page, 'Font size').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('element-fields.png') });
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 1040, height: viewport.height });
+  await checkFields();
+  await inspector.locator('.cc-quad').first().scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('spacing-fields.png') });
+  await page.setViewportSize(viewport);
+  await expect(inspector).toHaveCSS('width', '320px');
+  const picker = page.getByRole('dialog', { name: 'Bind variable' });
+  await color.click();
+  await expect(picker.getByRole('button', { pressed: true })).toContainText('--primary');
+  await expect(picker.getByText('colors.ocean')).toBeVisible();
+  await expect(picker.getByText('--title-size')).toHaveCount(0);
+  const search = picker.getByRole('textbox');
+  const searchTop = (await search.boundingBox())!.y;
+  const list = picker.locator(':scope > div').last();
+  await list.evaluate(el => { el.scrollTop = 177; });
+  expect(await list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect((await search.boundingBox())!.y).toBe(searchTop);
+  expect((await list.boundingBox())!.y).toBeGreaterThan(searchTop + (await search.boundingBox())!.height);
+  await page.screenshot({ path: testInfo.outputPath('variable-picker.png') });
+  await picker.getByText('--brand').click();
+  await expect(heading).toHaveCSS('color', 'rgb(53, 85, 204)');
+  await expectFileSource(page, projectId, file, ['var(--brand)']);
+  await page.reload();
+  await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
+  await expect(heading).toHaveCSS('color', 'rgb(53, 85, 204)');
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(frame.locator('main[data-od-edit-selected]')).toBeVisible();
+  await page.getByRole('button', { name: 'Nearby layers' }).click();
+  await tree.getByText('Covered title', { exact: true }).click();
+  await expect(color).toHaveAttribute('data-bound', 'true');
+  await color.click();
+  await picker.getByRole('button', { name: 'Configure variables' }).click();
+  const panel = page.locator('.manual-edit-right');
+  const table = panel.getByRole('combobox', { name: 'Variable table' });
+  await expect(table).toHaveValue('globals.css · :root');
+  await expect(panel.locator('[data-active=true]')).toContainText('--primary → --base → #3555cc');
+  const reference = panel.getByRole('combobox', { name: 'Reference another variable' });
+  const card = panel.locator('.manual-edit-scroll > [data-active=false]').first();
+  await expect(card).toHaveCSS('border-top-style', 'solid');
+  expect((await card.boundingBox())!.height).toBeLessThanOrEqual(54);
+  await expect(panel.locator('select + svg')).toHaveCount(2);
+  await expect(reference).toHaveCSS('appearance', 'none');
+  await page.screenshot({ path: testInfo.outputPath('variable-configuration.png') });
+  await panel.getByRole('button', { name: '--title-size', exact: true }).click();
+  await panel.getByRole('button', { name: 'Variable value increase' }).click();
+  await expect(panel.getByLabel('Variable value', { exact: true })).toHaveValue('29px');
+  await panel.getByRole('button', { name: '--base', exact: true }).click();
+  await expect(panel.getByRole('button', { name: 'Pick Variable value' })).toBeVisible();
+  for (const name of ['--base', '--brand']) {
+    const swatch = panel.getByRole('button', { name, exact: true }).locator('i');
+    expect(await swatch.evaluate(el => el.nextSibling?.textContent)).toBe('#3555cc');
+  }
+  await checkColorFields();
+  const expanded = panel.locator('[data-active=true]');
+  const header = expanded.getByRole('button', { name: '--base', exact: true });
+  await header.hover();
+  await expect(header).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(expanded.locator('form')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await page.screenshot({ path: testInfo.outputPath('variable-color-field.png') });
+  await reference.selectOption('--brand');
+  await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await panel.getByRole('button', { name: '--brand', exact: true }).click();
+  await reference.selectOption('--accent');
+  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await expectFileSource(page, projectId, 'globals.css', ['--brand: var(--accent)']);
+  await expect(heading).toHaveCSS('color', 'rgb(173, 40, 118)');
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text: string) => { document.body.dataset.copiedHistory = text; } },
+  }));
+  const copy = panel.getByRole('button', { name: 'Copy edit history' });
+  await copy.click();
+  await expect(page.locator('body')).toHaveAttribute('data-copied-history', /globals.css.*var\(--primary\).*→.*var\(--accent\)/);
+  await panel.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(heading).toHaveCSS('color', 'rgb(53, 85, 204)');
+  await expect(copy).toBeDisabled();
+  await panel.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(heading).toHaveCSS('color', 'rgb(173, 40, 118)');
+  await panel.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(heading).toHaveCSS('color', 'rgb(53, 85, 204)');
+  await table.selectOption('tokens.json');
+  await expect(panel.getByText('colors.ocean')).toBeVisible();
+  await panel.getByRole('button', { name: 'Back', exact: true }).click();
+  await color.click();
+  await picker.getByText('Use fixed value').click();
+  await expectFileSourceExcludes(page, projectId, file, ['var(--brand)']);
+  await expect(heading).toHaveCSS('color', 'rgb(53, 85, 204)');
+  await color.click();
+  await picker.getByText('colors.ocean').click();
+  await expect(heading).toHaveCSS('color', 'rgb(20, 125, 131)');
+  await expectFileSource(page, projectId, file, ['20, 125, 131']);
+  await copy.click();
+  await expect(page.locator('body')).toHaveAttribute('data-copied-history', /Saved edits.*layers.html[\s\S]*heading.*color.*→/);
+  await expect(page.locator('body')).not.toHaveAttribute('data-copied-history', /var\(--accent\)/);
+});
+
 test('[P0] manual edit inspector previews and persists page and selected element styles', async ({ page }, testInfo) => {
   await routeMockAgents(page);
   const projectId = await createEmptyProject(page, 'Manual edit smoke');
@@ -672,8 +971,9 @@ test('[P0] manual edit inspector previews and persists page and selected element
   await expect(viewMode.getByRole('tab', { name: 'Code', exact: true })).toBeVisible();
   await expect(artifactPreview(page)).toBeVisible();
 
-  await page.getByTestId('board-mode-toggle').click();
-  await expect(page.getByRole('button', { name: /^Comment$/ })).toBeVisible();
+  const comments = page.getByTestId('chrome-comment-panel-toggle');
+  await comments.click();
+  await expect(comments).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: /^Share$/ })).toBeVisible();
   const actionMenu = await openShareExportMenu(page);
   await expect(actionMenu.getByRole('menuitem', { name: /Export as PDF/i })).toBeVisible();

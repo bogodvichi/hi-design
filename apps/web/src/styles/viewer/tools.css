@@ -42,77 +42,6 @@
   color: var(--text-muted);
 }
 
-.produced-files {
-  margin-top: 6px;
-  background: none;
-}
-.produced-files-label {
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-soft);
-  margin-bottom: 6px;
-  font-weight: 500;
-}
-.produced-files-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: min(34vh, 260px);
-  overflow-y: auto;
-}
-.produced-file {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: var(--radius);
-  background: none;
-  border: none;
-  font-size: 13px;
-  box-shadow: none;
-  transition: background 160ms var(--ease-out);
-}
-.produced-file:hover {
-  background: var(--bg-fill-tertiary);
-}
-.produced-file-openable {
-  cursor: pointer;
-}
-.produced-file-openable:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-.produced-file-icon { width: 22px; text-align: center; color: var(--text-muted); }
-.produced-file-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--mono);
-}
-.produced-file-size {
-  font-size: 12px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-.produced-file-actions { display: flex; gap: 4px; }
-.produced-file-actions .ghost,
-.produced-file-actions .ghost-link {
-  font-size: 12px;
-  padding: 2px 8px;
-  border: none;
-  background: none;
-  color: var(--text-muted);
-  border-radius: var(--radius-sm);
-}
-.produced-file-actions .ghost:hover,
-.produced-file-actions .ghost-link:hover {
-  background: var(--bg-fill-tertiary);
-  color: var(--text);
-}
-
 .plugin-action-panel {
   margin-top: 4px;
   padding: 12px 14px;
@@ -298,15 +227,17 @@
   align-items: center;
   min-width: 0;
   gap: 10px;
+  height: auto;
   padding: 9px 14px 9px 9px;
 }
 .file-ops-toggle {
   justify-content: flex-start;
   gap: 6px;
   border: 0;
-  margin: 0 6px 6px;
-  padding: 0 8px;
-  height: 32px;
+  border-radius: 0;
+  margin: 0;
+  padding: 0 14px;
+  height: 36px;
   font-size: 12px;
   color: var(--text-muted);
 }
@@ -351,33 +282,17 @@
 .file-ops-list {
   list-style: none;
   margin: 0;
-  padding: 4px 6px 8px;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 0;
   max-height: min(34vh, 260px);
   overflow-y: auto;
   border-top: 1px solid var(--border-soft, var(--border));
 }
-.file-ops-list--single {
-  padding: 0;
-  border-top: 0;
-  overflow: visible;
-}
-.file-ops-list--single .file-ops-row-main {
-  height: auto;
-  padding: 9px 14px;
-  gap: 10px;
-}
-.file-ops-list--single .file-ops-row-path {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 18px;
-}
 .file-ops-row {
   display: block;
-  padding: 0;
-  border-radius: var(--radius-sm);
+  padding: 0 6px;
   font-size: 12px;
   min-width: 0;
 }
@@ -385,19 +300,24 @@
 .file-ops-row-main {
   display: flex;
   align-items: center;
-  gap: 8px;
   width: 100%;
   min-width: 0;
-  padding: 5px 8px;
   border: 0;
-  border-radius: inherit;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
 }
-.file-ops-row-main--action {
+.file-ops-row-main:not(.file-ops-head) {
+  gap: 8px;
+  padding: 5px 8px;
+}
+.file-ops-row-main--action:not(:disabled) {
   cursor: pointer;
+}
+.file-ops-row-main--action:not(:disabled):is(:hover, :focus-visible) {
+  background: transparent;
 }
 .file-ops-row-main--action:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 38%, transparent);

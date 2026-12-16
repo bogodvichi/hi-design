@@ -631,6 +631,27 @@ describe('buildSrcdoc', () => {
     expect(srcdoc).toContain("hint.indexOf('[data-screen-label=') === 0");
   });
 
+  it('enables CSS rule inspection only for local stylesheets under the project preview base', () => {
+    const dom = new JSDOM('');
+    vi.stubGlobal('DOMParser', dom.window.DOMParser);
+    try {
+      const html = '<link rel="stylesheet" href="../theme.css"><link rel="stylesheet" href="https://cdn.example/site.css">'
+        + '<link rel="stylesheet" href="keep.css" crossorigin="use-credentials"><main>Title</main>';
+      const baseHref = '/api/projects/local/preview/scope/pages/';
+      const sheetModes = (source: string) => {
+        const parsed = new DOMParser().parseFromString(source, 'text/html');
+        return Array.from(parsed.querySelectorAll('link[rel=stylesheet]'), link => link.getAttribute('crossorigin'));
+      };
+      expect(sheetModes(buildSrcdoc(html, { editBridge: true, baseHref }))).toEqual(['anonymous', null, 'use-credentials']);
+      expect(sheetModes(buildSrcdoc(html, { baseHref }))).toEqual([null, null, 'use-credentials']);
+      expect(sheetModes(buildSrcdoc('<base href="https://cdn.example/">' + html, { editBridge: true, baseHref })))
+        .toEqual([null, null, 'use-credentials']);
+    } finally {
+      vi.unstubAllGlobals();
+      dom.window.close();
+    }
+  });
+
   it('marks source-authored edit targets before runtime scripts can add nodes', () => {
     const dom = new JSDOM('');
     globalThis.DOMParser = dom.window.DOMParser;

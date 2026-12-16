@@ -52,11 +52,9 @@ export function resolveHdwSharePublicBase(env: NodeJS.ProcessEnv = process.env):
 /** Production HDW backend origin (Pixso). */
 export const PROD_HDW_BASE_URL = 'https://pixso.hikvision.com.cn';
 
-/** Development clients use the local HDW backend. */
-export const DEV_HDW_BASE_URL = PROD_HDW_BASE_URL //'http://127.0.0.1:7002';
-
 /** Remote HDW gateway backed by the server on port 7002. */
 export const PROD_HDW_PATH_PREFIX = '/hik-plugin/hidesign-web/hdw';
 
-/** Local HDW API mount path used during development. */
-export const DEV_HDW_PATH_PREFIX = PROD_HDW_PATH_PREFIX // '/hdw';
+/** Use the company HDW gateway for local development. */
+export const DEV_HDW_BASE_URL = PROD_HDW_BASE_URL;
+export const DEV_HDW_PATH_PREFIX = PROD_HDW_PATH_PREFIX;

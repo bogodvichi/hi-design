@@ -1,5 +1,8 @@
 import { applyProjectFileTextEdits } from '@open-design/contracts';
 import { emptyManualEditStyles, MANUAL_EDIT_STYLE_PROPS, type ManualEditFields, type ManualEditPatch, type ManualEditStyles } from './types';
+import { interactionRules, replaceInteractionRules } from './interaction-styles';
+import { FLOW_CONTAINERS, RESTRICTED_CHILDREN } from './layout-drag';
+import { manualEditDomPathForElement, MANUAL_EDIT_DISCOVERY_SELECTOR } from './bridge';
 import { manualEditRuntimeSelector } from './runtime-target';
 import type { SourceChange, SourceEdit, SourceNode } from './source-edit-plan';
 import { requestSourceEdits, type SourceEditRequest } from './source-edit-worker-client';
@@ -110,6 +113,7 @@ type ManualEditElementPatch = Extract<ManualEditPatch, { id: string }>;
 export interface ManualEditPatchResult {
   ok: boolean;
   source: string;
+  movedId?: string;
   error?: string;
   code?: 'MANUAL_EDIT_LAST_RENDERED_ELEMENT';
 }
@@ -120,7 +124,7 @@ export function applyManualEditPatch(source: string, patch: ManualEditPatch): Ma
   const doc = parseSource(source);
   if (!doc) return { ok: false, source, error: 'Could not parse source.' };
   const result = editManualDocument(doc, patch);
-  return result.ok ? { ok: true, source: serializeSource(doc, source) } : { ...result, source };
+  return result.ok ? { ...result, source: serializeSource(doc, source) } : { ...result, source };
 }
 
 /** Preserve untouched source and use the existing DOM edit rules for both save paths. */
@@ -132,6 +136,22 @@ export async function prepareManualEditSource(
   if (patch.kind === 'set-full-source') return { ok: true, source: patch.source };
   const doc = parseSource(source);
   if (!doc) return { ok: false, source, error: 'Could not parse source.' };
+  if (patch.kind === 'move-element') {
+    const move = moveElement(doc, patch);
+    if (!move) return { ok: false, source };
+    const changes = [move.change];
+    const edits = await resolveEdits({ kind: 'ranges', source, changes })
+      ?? (await import('./source-edit-plan')).buildSourceRangeEdits(source, changes);
+    if (!edits) return { ok: false, source };
+    const next = applyProjectFileTextEdits(source, edits);
+    // Reject parser repairs, implicit closing tags and ambiguous locations.
+    // A structural edit must round-trip to exactly the requested DOM.
+    const parsed = parseSource(next);
+    doc.body.normalize();
+    parsed?.body.normalize();
+    if (!parsed || !doc.body.isEqualNode(parsed.body)) return { ok: false, source };
+    return { ok: true, source: next, edits, movedId: move.movedId };
+  }
   const collectChanges = planManualEditChanges(doc, source, patch);
   const result = editManualDocument(doc, patch);
   if (!result.ok) return { ...result, source };
@@ -148,6 +168,10 @@ function editManualDocument(
   patch: Exclude<ManualEditPatch, { kind: 'set-full-source' }>,
 ): Omit<ManualEditPatchResult, 'source'> {
 
+  if (patch.kind === 'move-element') {
+    const move = moveElement(doc, patch);
+    return move ? { ok: true, movedId: move.movedId } : { ok: false };
+  }
   if (patch.kind === 'set-token') {
     const changed = setCssToken(doc, patch.token, patch.value);
     return changed
@@ -156,6 +180,21 @@ function editManualDocument(
   }
 
   const el = findEditableElement(doc, patch.id);
+  if (patch.kind === 'set-style' && patch.interaction) {
+    const { scope } = patch.interaction;
+    const rules = interactionRules(patch.interaction, patch.styles);
+    if (!el || !rules || (el.hasAttribute('data-od-state-key') && el.getAttribute('data-od-state-key') !== scope)
+      || Array.from(doc.querySelectorAll('[data-od-state-key="' + scope + '"]')).some(other => other !== el)) return { ok: false };
+    el.setAttribute('data-od-state-key', scope);
+    let sheet = doc.querySelector('style[data-od-state-styles]');
+    if (!sheet) {
+      sheet = doc.createElement('style');
+      sheet.setAttribute('data-od-state-styles', '');
+      doc.head.appendChild(sheet);
+    }
+    sheet.textContent = replaceInteractionRules(sheet.textContent ?? '', rules);
+    return { ok: true };
+  }
   if (!el) {
     const runtimeSelector = manualEditRuntimeSelector(patch.id);
     if (runtimeSelector) {
@@ -233,6 +272,37 @@ function editManualDocument(
   return { ok: true };
 }
 
+function moveElement(doc: Document, patch: Extract<ManualEditPatch, { kind: 'move-element' }>) {
+  function unique(id: string) {
+    if (!id || manualEditRuntimeSelector(id)) return null;
+    if (id === '__body__') return doc.body;
+    const matches = doc.querySelectorAll(`[data-od-id="${cssEscape(id)}"],[data-od-source-path="${cssEscape(id)}"]`);
+    if (matches.length) return matches.length === 1 ? matches[0]! : null;
+    return /^path-\d+(?:-\d+)*$/.test(id) ? findElementByPath(doc, id) : null;
+  }
+  const el = unique(patch.id);
+  const parent = unique(patch.parent);
+  const from = unique(patch.from);
+  const before = patch.before === null ? null : unique(patch.before);
+  if (!el || !parent || !from || el.parentElement !== from || !doc.body.contains(el)
+    || !doc.body.contains(parent) || el.contains(parent) || el === before
+    || (patch.before !== null && before?.parentElement !== parent)
+    || (parent === from && el.nextElementSibling === before)) return null;
+  if (!el.matches(MANUAL_EDIT_DISCOVERY_SELECTOR) || el.matches(RESTRICTED_CHILDREN)
+    || el.querySelector('script,style,base,link') || el.closest('template,[contenteditable=true]')) return null;
+  for (const container of [parent, from]) {
+    if (!container.matches(FLOW_CONTAINERS)
+      || container.matches('ol,ul') !== el.matches('li')
+      || Array.from(container.childNodes).some(node => node.nodeType === 3 && node.textContent?.trim())) return null;
+  }
+  const change: SourceChange = {
+    kind: 'move', node: sourceNode(el), anchor: sourceNode(before ?? parent), at: before ? 'before' : 'end',
+  };
+  parent.insertBefore(el, before);
+  const movedId = el.getAttribute('data-od-id') || el.getAttribute('data-od-source-path') || manualEditDomPathForElement(el);
+  return { change, movedId };
+}
+
 function sourceNode(node: Node): SourceNode {
   const path: number[] = [];
   let current = node;
@@ -250,6 +320,20 @@ function escapeSourceText(text: string): string {
 
 function planManualEditChanges(doc: Document, source: string, patch: ManualEditPatch): (() => SourceChange[]) | null {
   if (!('id' in patch)) return null;
+  if (patch.kind === 'set-style' && patch.interaction) {
+    const el = findEditableElement(doc, patch.id);
+    if (!el) return null;
+    const node = sourceNode(el);
+    const name = 'data-od-state-key';
+    const before = el.getAttribute(name);
+    const collect = planRuntimeOverrideChanges(doc);
+    if (!collect) return null;
+    return () => {
+      const changes = collect();
+      if (!before) changes.push({ kind: 'attribute', node, name, before, value: name + '="' + patch.interaction!.scope + '"' });
+      return changes;
+    };
+  }
   if (manualEditRuntimeSelector(patch.id)) {
     if (patch.id.startsWith('runtime:iframe#') && !doc.getElementById(NESTED_MANUAL_EDIT_APPLY_ID)) return null;
     return isManualEditFullHtmlDocument(source) ? planRuntimeOverrideChanges(doc) : null;
@@ -294,6 +378,7 @@ function planRuntimeOverrideChanges(doc: Document): (() => SourceChange[]) | nul
     () => doc.querySelector('style[data-od-manual-edit-runtime-overrides]'),
     () => doc.getElementById(MANUAL_EDIT_RUNTIME_OVERRIDES_ID),
     () => doc.getElementById(MANUAL_EDIT_RUNTIME_APPLY_ID),
+    () => doc.querySelector('style[data-od-state-styles]'),
   ];
   const payload = doc.getElementById('od-brand-payload');
   const head = sourceNode(doc.head);
@@ -311,7 +396,7 @@ function planRuntimeOverrideChanges(doc: Document): (() => SourceChange[]) | nul
       const previous = before[index];
       if (!previous) {
         changes.push({
-          kind: 'insert', node: index === 0 ? head : index === 1 ? jsonAnchor : body,
+          kind: 'insert', node: index === 1 ? jsonAnchor : index === 2 ? body : head,
           at: index === 1 && payload ? 'after' : 'end', value: node.outerHTML,
         });
       } else if (node.textContent !== previous.value) {
@@ -401,7 +486,9 @@ function parseSource(source: string): Document | null {
 }
 
 function serializeSource(doc: Document, originalSource: string): string {
-  if (!isManualEditFullHtmlDocument(originalSource)) return doc.body.innerHTML;
+  if (!isManualEditFullHtmlDocument(originalSource)) {
+    return (doc.head.querySelector('style[data-od-state-styles]')?.outerHTML ?? '') + doc.body.innerHTML;
+  }
   return `<!doctype html>\n${doc.documentElement.outerHTML}`;
 }
 

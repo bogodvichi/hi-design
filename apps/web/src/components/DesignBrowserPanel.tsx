@@ -32,6 +32,7 @@ import {
 import { useVueShareCompileGate } from '../hooks/useVueShareCompileGate';
 import { useT } from '../i18n';
 import { Toast } from './Toast';
+import { notifyToast } from './toast-context';
 import type { Dict } from '../i18n/types';
 import {
   commentSendCompleted,
@@ -1533,10 +1534,15 @@ export function DesignBrowserPanel({
       if (failure.isMainFrame === false || failure.errorCode === -3) return;
       setIsLoading(false);
       pendingLoadTargetRef.current = null;
-      setStatusMessage(t('designBrowser.status.loadFailed', {
-        url: failure.validatedURL || safeGetWebviewUrl(node),
-        error: failure.errorDescription || String(failure.errorCode ?? ''),
-      }));
+      if (!browserActive) return;
+      notifyToast({
+        key: `design-browser-load-failure:${projectId}:${browserTabId ?? ''}`,
+        message: t('designBrowser.status.loadFailed', {
+          url: failure.validatedURL || safeGetWebviewUrl(node),
+          error: failure.errorDescription || String(failure.errorCode ?? ''),
+        }),
+        tone: 'error',
+      });
     };
 
     node.addEventListener('did-start-loading', onStart);
@@ -1558,7 +1564,8 @@ export function DesignBrowserPanel({
       node.removeEventListener('did-fail-load', onFail);
       node.removeEventListener('dom-ready', onStop);
     };
-  }, [addressEditing, commitHistory, recordNavigation, t, updateCurrentNavigationTitle, updateLoadingState, webviewNode]);
+  }, [addressEditing, browserActive, browserTabId, commitHistory, projectId, recordNavigation, t,
+    updateCurrentNavigationTitle, updateLoadingState, webviewNode]);
 
   const suggestions = useMemo(() => {
     const query = addressValue.trim().toLocaleLowerCase();

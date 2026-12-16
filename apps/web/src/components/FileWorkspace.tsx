@@ -199,7 +199,7 @@ interface Props {
   previewRunActive?: boolean;
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
-  openRequest?: { name: string; nonce: number } | null;
+  openRequest?: WorkspaceOpenRequest | null;
   browserOpenRequest?: BrowserOpenRequest | null;
   // Browser tab whose <webview> must stay mounted even while another workspace
   // tab is active. Set for programmatic brand extraction: the chat "Continue
@@ -462,6 +462,11 @@ const SKETCH_AUTOSAVE_DELAY_MS = 800;
 const EMPTY_PROJECT_FOLDERS: ProjectFolder[] = [];
 type TabDropEdge = 'before' | 'after';
 type BrowserWorkspaceTab = ProjectBrowserWorkspaceTab;
+export interface WorkspaceOpenRequest {
+  name: string;
+  nonce: number;
+  focusOnly?: boolean;
+}
 export interface BrowserOpenRequest {
   tabId?: string;
   url: string;
@@ -1382,6 +1387,17 @@ export function FileWorkspace({
     if (!openRequest) return;
     const name = openRequest.name;
     if (!name) return;
+    if (openRequest.focusOnly) {
+      afterActiveManualEditSettles(() => {
+        const current = tabsStateRef.current;
+        if (name === activeTabRef.current) return;
+        if (!current.tabs.includes(name) && !current.browserTabs?.some(tab => tab.id === name)) return;
+        setUploadError(null);
+        setActiveTab(name);
+        commitTabsState({ ...current, active: name });
+      });
+      return;
+    }
     if (name === DESIGN_FILES_TAB || name === DESIGN_SYSTEM_TAB) {
       const nextActive =
         name === DESIGN_SYSTEM_TAB && !designSystemProject

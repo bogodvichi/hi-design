@@ -123,7 +123,9 @@ export interface DeveloperToolsStatus {
     representativePage?: RepresentativePageObservation & { runId: string };
   };
   build: CompiledArtifactBuild | null;
-  /** Whether a compiled output exists in preview-dist on disk, regardless of the receipt status. */
+  /** Availability of the recorded output path on run-scoped status reads. */
+  buildOutput?: 'ready' | 'updated' | 'stale' | 'missing';
+  /** Whether preview-dist or a registered legacy output is present on disk, regardless of receipt status. */
   artifactPresent?: boolean;
   /** The compiled output entry currently on disk; the real target for a recompile prompt. */
   artifactFile?: string | null;

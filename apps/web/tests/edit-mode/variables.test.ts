@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import type { ProjectFile } from '@open-design/contracts';
+import { fileVariables, replaceVariable } from '../../src/edit-mode/variable-source';
+import { boundVariable, variableFiles, variableGraph } from '../../src/edit-mode/variables';
+
+describe('manual edit variable tables', () => {
+  it('reads nested tokens, dimension units and the exported design-token array without interpreting code', () => {
+    const source = 'theme/tokens.json';
+    expect(fileVariables(source, JSON.stringify({
+      colors: { primary: { $type: 'color', $value: '#105aba' } },
+      space: { sm: { $value: { value: 0.5, unit: 'rem' } } },
+      tokens: [{ name: '--brand', value: '#ff00cc', sourceName: 'unused' }],
+      weight: 600,
+    }))).toEqual([
+      { source, name: 'colors.primary', value: '#105aba' },
+      { source, name: 'space.sm', value: '0.5rem' },
+      { source, name: '--brand', value: '#ff00cc' },
+      { source, name: 'weight', value: '600' },
+    ]);
+    expect(fileVariables(source, '{broken')).toEqual([]);
+  });
+
+  it('prefers nearby tables, skips dependencies and limits reads to small variable files', () => {
+    const entries = ['theme.css', 'src/design-tokens.json', 'src/global.css', 'src/tokens/dark.json',
+      'node_modules/ui/theme.css', 'data.json', 'src/tokens.js', 'vendor/vars.css', 'large/vars.json'];
+    const files = entries.map(name => ({ name, size: name.startsWith('large/') ? 1024 ** 2 : 100 } as ProjectFile));
+    expect(variableFiles(files, 'src/index.html').map(file => file.name))
+      .toEqual(['src/design-tokens.json', 'src/global.css', 'src/tokens/dark.json', 'theme.css']);
+  });
+
+  it('preserves case and distinguishes references from fixed values and expressions', () => {
+    expect(boundVariable('var(--Brand, #fff)')).toBe('--Brand');
+    expect(boundVariable('var(--brand)')).toBe('--brand');
+    expect(boundVariable('#fff')).toBeUndefined();
+    expect(boundVariable('calc(var(--brand) + 1px)')).toBeUndefined();
+  });
+
+  it('preserves scoped aliases and writes exactly one declaration in CSS or an inline style', () => {
+    const styles = ':root { --base: #fff; --primary: var(--base); --brand: var(--primary) !important; } .dark { --brand: #888 }';
+    for (const [source, text] of [['theme.css', styles], ['index.html', '<style>' + styles + '</style><b>--brand</b>']] as const) {
+      const items = fileVariables(source, text);
+      const graph = variableGraph(items);
+      expect(graph.tables.size).toBe(2);
+      const brand = items[2]!;
+      expect(graph.trace(brand)).toMatchObject({ resolved: '#fff', cycle: false });
+      expect(graph.trace(brand).path.map(item => item.name)).toEqual(['--brand', '--primary', '--base']);
+      expect(graph.invalid(items[0]!, 'var(--brand)')).toBe(true);
+      expect(graph.invalid(brand, 'var(--unknown)')).toBe(true);
+      expect(graph.invalid(brand, 'var(--base)')).toBe(false);
+      expect(replaceVariable(text, brand, 'var(--base)')).toBe(text.replace('var(--primary)', 'var(--base)'));
+      expect(replaceVariable(text, brand, 'red; color: blue')).toBeNull();
+      expect(replaceVariable(text.replace('var(--primary)', 'red'), brand, '#222')).toBeNull();
+    }
+  });
+
+  it('keeps duplicate source declarations read-only and handles recursive references', () => {
+    const text = ':root{--a:red; --a:var(--b); --b:var(--a)}';
+    const items = fileVariables('theme.css', text);
+    expect(items[0]?.ambiguous).toBe(true);
+    expect(replaceVariable(text, items[0]!, 'green')).toBeNull();
+    expect(variableGraph(items).trace(items[1]!).cycle).toBe(true);
+  });
+
+  it('edits nested JSON references, numeric tokens, and dimensions without reformatting the file', () => {
+    const text = '{ "brand": {"$value":"{palette.blue}"}, "palette": {"blue":"#134"}, "weight":400, "gap":{"value": 8, "unit":"px"} }';
+    const items = fileVariables('tokens.json', text);
+    expect(variableGraph(items).trace(items[0]!).resolved).toBe('#134');
+    expect(variableGraph(items).invalid(items[1]!, '{brand}')).toBe(true);
+    expect(replaceVariable(text, items[0]!, '#fff')).toBe(text.replace('{palette.blue}', '#fff'));
+    expect(replaceVariable(text, items[2]!, '600')).toBe(text.replace('400', '600'));
+    expect(replaceVariable(text, items[3]!, '12px')).toBe(text.replace('8,', '12,'));
+    expect(replaceVariable(text, items[3]!, '1.5rem')).toBe(text.replace('8,', '1.5,').replace('px', 'rem'));
+  });
+});

@@ -96,7 +96,7 @@ import { agentDisplayName, exactAgentDisplayName } from "../utils/agentLabels";
 import { isApiProtocolAgentId } from "../utils/apiProtocol";
 import styles from "./AssistantMessage.module.css";
 import { filterImplicitProducedFiles } from "../produced-files";
-import { DevelopmentResults } from './DevelopmentResults';
+import { DevelopmentResults, type FocusDevelopmentResult } from './DevelopmentResults';
 import type {
   AgentEvent,
   ChatAttachment,
@@ -325,7 +325,9 @@ interface Props {
   // `resolveChatFileLink`.
   projectResolvedDir?: string | null;
   onRequestOpenFile?: (name: string) => void;
+  onRequestOpenCompiledFile?: (name: string) => Promise<void> | void;
   onRequestOpenPreview?: (url: string) => void;
+  onFocusDevelopmentResult?: FocusDevelopmentResult;
   onRequestPluginFolderAgentAction?: (
     relativePath: string,
     action: PluginFolderAgentAction,
@@ -380,7 +382,9 @@ const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
   'projectFileNames',
   'projectResolvedDir',
   'onRequestOpenFile',
+  'onRequestOpenCompiledFile',
   'onRequestOpenPreview',
+  'onFocusDevelopmentResult',
   'onRequestPluginFolderAgentAction',
   'activePluginActionPaths',
   'hiddenPluginActionPaths',
@@ -438,7 +442,9 @@ function AssistantMessageImpl({
   projectFileNames,
   projectResolvedDir,
   onRequestOpenFile,
+  onRequestOpenCompiledFile,
   onRequestOpenPreview,
+  onFocusDevelopmentResult,
   onRequestPluginFolderAgentAction,
   activePluginActionPaths = new Set(),
   hiddenPluginActionPaths = new Set(),
@@ -567,6 +573,25 @@ function AssistantMessageImpl({
     ),
     [displayedProduced, fileOps, message.endedAt, message.startedAt, produced, projectId, streaming],
   );
+  const renderFileSummary = (compiledOutput?: string) => {
+    const outputPath = compiledOutput && normalizeTouchedPath(compiledOutput);
+    const root = projectResolvedDir && normalizeTouchedPath(projectResolvedDir).replace(/\/+$/, "");
+    const entries = outputPath ? turnFiles.filter(({ file, operation }) => {
+      const path = normalizeTouchedPath(file?.path || file?.name || operation?.fullPath || "");
+      const relativePath = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+      return relativePath !== outputPath;
+    }) : turnFiles;
+    return entries.length > 0 ? (
+      <FileOpsSummary
+        entries={entries}
+        preTurnFileNames={message.preTurnFileNames}
+        traceObjectFiles={message.traceObjectFiles}
+        projectId={projectId}
+        projectFileNames={projectFileNames}
+        onRequestOpenFile={onRequestOpenFile}
+      />
+    ) : null;
+  };
   const pluginActionFolders = useMemo(
     () =>
       !streaming && isLast && projectId
@@ -854,20 +879,21 @@ function AssistantMessageImpl({
           }
           return null;
         })}
-        {turnFiles.length > 0 ? (
-          <FileOpsSummary
-            entries={turnFiles}
-            preTurnFileNames={message.preTurnFileNames}
-            traceObjectFiles={message.traceObjectFiles}
-            projectId={projectId}
-            projectFileNames={projectFileNames}
-            onRequestOpenFile={onRequestOpenFile}
-          />
-        ) : null}
         {projectId && conversationId && message.runId && message.developmentResults?.length ? (
-          <DevelopmentResults message={message} taskId={projectId} conversationId={conversationId} streaming={streaming} active={isLast}
-            onOpenFile={onRequestOpenFile} onOpenPreview={onRequestOpenPreview} />
-        ) : null}
+          <DevelopmentResults
+            key={message.runId}
+            message={message}
+            taskId={projectId}
+            conversationId={conversationId}
+            streaming={streaming}
+            active={isLast}
+            projectFiles={projectFiles}
+            renderFileSummary={renderFileSummary}
+            onOpenFile={onRequestOpenCompiledFile ?? onRequestOpenFile}
+            onOpenPreview={onRequestOpenPreview}
+            onFocusExistingResult={onFocusDevelopmentResult}
+          />
+        ) : renderFileSummary()}
         {!streaming && projectId && pluginActionFolders.length > 0 ? (
           <PluginActionPanel
             folders={pluginActionFolders}
@@ -1810,7 +1836,7 @@ function AssistantFeedback({
             <Button
               ref={hikkeTriggerRef}
               variant="link-text"
-              className={styles.feedbackNoteLink}
+              underline
               aria-haspopup="dialog"
               aria-expanded={feedbackDialogOpen}
               onClick={() => setFeedbackDialogOpen(true)}
@@ -2245,7 +2271,7 @@ function ProseBlock({
   });
   if (renderable.length === 0 && !live) return null;
   return (
-    <div className="prose-block" data-stream-cursor={showStreamCursor && !live ? "true" : undefined}>
+    <div className="prose-block link-text-content" data-stream-cursor={showStreamCursor && !live ? "true" : undefined}>
       {renderable.map((seg) => {
         if (seg.kind === "reminder") {
           return <SystemReminderBlock key={seg.key} text={seg.text} variant="injection" />;
@@ -2937,7 +2963,7 @@ function ThinkingBlock({
       title={streaming ? <span className="shimmer-text">{label}</span> : label}
       className="thinking-block"
       toggleClassName="thinking-toggle"
-      detailsClassName={styles.thinkingBody}
+      detailsClassName={`${styles.thinkingBody} link-text-content`}
       renderDetails={() => renderMarkdown(text, { onLinkClick })}
     />
   );
@@ -3015,7 +3041,7 @@ function ContextCompactionRow({
       renderDetails={summary.trim() ? () => (
         <div className={styles.compactionSummary} aria-label={t("chat.compact.summary")} role="group">
           <div className={styles.compactionMeta}>{t("chat.compact.summary")}</div>
-          <div className="prose-block">{renderMarkdown(summary, { onLinkClick })}</div>
+          <div className="prose-block link-text-content">{renderMarkdown(summary, { onLinkClick })}</div>
         </div>
       ) : undefined}
     />

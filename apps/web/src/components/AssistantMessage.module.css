@@ -16,23 +16,6 @@
   line-height: 1.35;
 }
 
-.feedbackNote .feedbackNoteLink {
-  display: inline;
-  height: auto;
-  padding: 0;
-  border: 0;
-  color: var(--blue);
-  font: inherit;
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.feedbackNote .feedbackNoteLink:hover:not(:disabled) {
-  background: transparent;
-  color: color-mix(in srgb, var(--blue) 78%, var(--text-strong));
-}
-
 .footerControls {
   display: inline-flex;
   align-items: center;
@@ -316,22 +299,12 @@
 .message.message :global(.file-ops),
 .message.message :global(.op-waiting) {
   box-sizing: border-box;
-  border: 1px solid var(--border);
   border-radius: var(--radius-md);
 }
 
-.producedFiles {
-  padding: 10px 12px;
-}
-
-.producedFiles :global(.produced-file-actions .ghost),
-.producedFiles :global(.produced-file-actions .ghost-link) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 28px;
-  padding: 0 8px;
-  line-height: 1;
+.framedRegion,
+.message.message :global(.op-waiting) {
+  border: 1px solid var(--border);
 }
 
 .statusPill {

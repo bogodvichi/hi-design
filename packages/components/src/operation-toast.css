@@ -13,6 +13,7 @@
   -webkit-backdrop-filter: var(--glass-backdrop, blur(28px) saturate(1.8));
   backdrop-filter: var(--glass-backdrop, blur(28px) saturate(1.8));
   font-size: 13px;
+  font-weight: 500;
   line-height: 1.4;
 }
 
@@ -95,14 +96,8 @@
   color: var(--danger, #cf222e);
 }
 
-.od-toast-message {
-  font-weight: 500;
-}
-
 .od-toast .link-text.od-toast-action,
 .od-toast .link-text.od-toast-more {
   flex: 0 0 auto;
   min-height: 20px;
-  font-size: 13px;
-  color: var(--blue, #1a74ff);
 }

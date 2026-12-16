@@ -31,6 +31,23 @@ describe('manual edit autosave', () => {
     expect(result.current.state).toBe('saved');
   });
 
+  it('keeps normal and hover edits separate across rapid state switches', async () => {
+    const save = vi.fn(async () => true);
+    const { result } = renderHook(() => useManualEditAutosave('file', save));
+    const hover = { state: 'hover' as const, scope: 's1', exclusions: {} };
+    const common = { id: 'a', kind: 'set-style' as const, interaction: hover };
+    act(() => {
+      result.current.schedule({ ...common, before: { color: 'red' }, styles: { color: 'green' } }, 'Hover');
+      result.current.schedule({ ...common, interaction: { ...hover, state: 'normal' }, styles: { color: 'blue' } }, 'Normal');
+      result.current.schedule({ ...common, before: { color: 'green' }, styles: { color: 'purple' } }, 'Hover');
+    });
+    await act(async () => { await result.current.flush(); });
+    expect(save.mock.calls).toMatchObject([
+      [{ interaction: hover, before: { color: 'red' }, styles: { color: 'purple' } }, 'Hover'],
+      [{ interaction: { state: 'normal' }, styles: { color: 'blue' } }, 'Normal'],
+    ]);
+  });
+
   it('serializes edits arriving during a slow save and flush waits for all of them', async () => {
     vi.useFakeTimers();
     let resolve!: (value: boolean) => void;
