@@ -35,7 +35,7 @@ import {
 } from './comment-send-result';
 import {
   commentCapabilities, commentFocusLabel, createCommentPreviewLifecycle, type CommentPreviewState, formatCommentTime,
-  recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
+  pendingCommentPreviewMask, recoveredCommentDisplayKey, recoveredCommentEvidence, visibleCommentThreads,
 } from '@open-design/preview-comments';
 import { applyProjectFileTextEdits, normalizePreviewCommentContentPoint, normalizePreviewCommentNoticePresentation, normalizePreviewCommentMarker, normalizePreviewCommentPageAnchor, normalizePreviewCommentPageId, previewCommentSourceRevision, splitPreviewCommentEvidence, workspaceContextHasTeamIdentity, type CollabCloudMemberDirectoryEntry, type CollabMemberRole, type AgentInfo, type DevelopmentAction, type ProjectFileVersion, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_OBSERVABILITY_HOST_STATE_MESSAGE_TYPE } from '@open-design/contracts/runtime/preview-observability';
@@ -8512,6 +8512,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const commentFocusPrefix = useId();
   const commentFocusSerial = useRef(0);
   const [commentPanelOpen, setCommentPanelOpen] = useState(false);
+  const [commentSidePanelCollapsed, setCommentSidePanelCollapsed] = useState(false);
   const commentPanelToggleRef = useRef<HTMLButtonElement | null>(null);
   const commentPanelReturnFocusRef = useRef<HTMLElement | null>(null);
   const pendingCommentPanelFocusRef = useRef<HTMLElement | null>(null);
@@ -8782,7 +8783,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const setCommentPreviewCanvasRef = useCallback((node: HTMLDivElement | null) => {
     setCommentPreviewCanvasNode((current) => (current === node ? current : node));
   }, []);
-  useEffect(() => {
+  // Dock changes resize the grid before ResizeObserver runs. Commit the
+  // actual canvas dimensions before the frame can report a comment point.
+  useLayoutEffect(() => {
     const canvas = commentPreviewCanvasNode;
     if (!canvas) {
       setPreviewCanvasSize(null);
@@ -8802,7 +8805,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
     observer?.observe(canvas);
     return () => observer?.disconnect();
-  }, [commentPreviewCanvasNode]);
+  }, [commentPreviewCanvasNode, commentPanelOpen, commentSidePanelCollapsed]);
   const requestDesktopPreviewContentMeasure = useCallback((target: HTMLIFrameElement | null = iframeRef.current) => {
     if (!workspaceActive) return;
     const source = target?.contentWindow;
@@ -9535,7 +9538,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [shareLinkFeedback, setShareLinkFeedback] = useState<'copied' | 'failed' | null>(null);
   const [shareGuideToast, setShareGuideToast] = useState<string | null>(null);
   const [selectedSideCommentIds, setSelectedSideCommentIds] = useState<Set<string>>(() => new Set());
-  const [commentSidePanelCollapsed, setCommentSidePanelCollapsed] = useState(false);
   const [commentPanelVisibleCommentIds, setCommentPanelVisibleCommentIds] =
     useState<ReadonlySet<string> | null>(null);
   const handleCommentPanelVisibleIdsChange = useCallback(
@@ -12822,6 +12824,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!commentFocus || !workspaceActive || !boardMode) return;
+    if (commentCanvasPanEnabled && commentPreviewCanvasNode?.clientWidth && commentPreviewCanvasNode.clientHeight
+      && (previewCanvasSize?.width !== commentPreviewCanvasNode.clientWidth
+        || previewCanvasSize.height !== commentPreviewCanvasNode.clientHeight)) return;
     if (commentReplay && commentReplayFrame?.dataset.replayId !== commentReplay) return;
     if (!commentReplay && !commentFocus.comment.position.homePoint && !commentFocus.comment.position.artifactAnchor
       && !inTabPresent && useUrlLoadPreview && !commentsUseUrlFrame) return;
@@ -12856,6 +12861,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       if (commentReplay) {
         target?.postMessage({ type: 'od:comment-mode', enabled: true, mode: 'picker' }, '*');
+      }
+      // A cold document may have missed the initial watch message. Legacy
+      // recovery needs sibling evidence before the bridge deduplicates focus.
+      if (commentReplay || (!comment.position.anchorId && comment.position.homePoint)) {
         target?.postMessage(watchedCommentAnchors, '*');
       }
       const sentTo = commentFocusWindow.current;
@@ -12883,7 +12892,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (nativeReplay) window.removeEventListener('message', onReplayReady);
       window.clearInterval(timer);
     };
-  }, [applicationPreview, boardMode, commentFocus, commentPreview, commentReplay, commentReplayFrame, commentsUseUrlFrame, inTabPresent,
+  }, [applicationPreview, boardMode, commentCanvasPanEnabled, commentFocus, commentPreview, commentPreviewCanvasNode,
+    commentReplay, commentReplayFrame, commentsUseUrlFrame, inTabPresent, previewCanvasSize,
     srcDocActivationContent, srcDocTransportGeneration, useUrlLoadPreview,
     watchedCommentAnchors, workspaceActive]);
 
@@ -16599,7 +16609,8 @@ async function openReviewListModal() {
       srcDoc={applicationPreview ? undefined : publishedSrcDoc ?? srcDocActivationContent}
       style={{
         position: 'absolute', inset: 0, width: '100%', height: '100%', border: 0,
-        opacity: id === previewFrames.visible ? 1 : 0, pointerEvents: id === previewFrames.visible ? 'auto' : 'none',
+        maskImage: id === previewFrames.visible ? undefined : pendingCommentPreviewMask,
+        pointerEvents: id === previewFrames.visible ? 'auto' : 'none',
       }}
     />
   ));

@@ -28,7 +28,7 @@ const target: PreviewCommentSnapshot = {
   selectionKind: 'element',
 };
 
-function renderPopover(avatarUrl?: string) {
+function renderPopover(avatarUrl?: string, height = 520) {
   return render(
     <>
       <style>{COMMENT_APPEARANCE_CSS}</style>
@@ -48,7 +48,7 @@ function renderPopover(avatarUrl?: string) {
         currentAuthorDisplayName="Mei"
         currentAuthorAvatarUrl={avatarUrl}
         t={((key: string) => String(key)) as never}
-        bounds={{ width: 760, height: 520 }}
+        bounds={height ? { width: 760, height } : undefined}
       />
     </>,
   );
@@ -110,6 +110,11 @@ describe('BoardComposerPopover action row', () => {
   it('caps the card at half the preview height even for a low anchor', () => {
     renderPopover();
     const popover = screen.getByTestId('comment-popover');
-    expect(getComputedStyle(popover).maxHeight).toBe('50%');
+    expect(getComputedStyle(popover).maxHeight).toBe('260px');
+  });
+
+  it('keeps the percentage cap until canvas bounds are available', () => {
+    renderPopover(undefined, 0);
+    expect(getComputedStyle(screen.getByTestId('comment-popover')).maxHeight).toBe('50%');
   });
 });

@@ -634,11 +634,14 @@ describe('new-tab comments wrapper', () => {
       expect(document.querySelector('#preview')).toBe(original);
       expect(window.getComputedStyle(original).display).not.toBe('none');
       expect(pending).not.toBeNull();
-      expect(window.getComputedStyle(pending).opacity).toBe('0');
+      expect(window.getComputedStyle(pending).opacity).not.toBe('0');
+      expect(window.getComputedStyle(pending).maskImage).toBe('linear-gradient(transparent, transparent)');
+      expect(window.getComputedStyle(pending).pointerEvents).toBe('none');
       pending.dispatchEvent(new window.Event('load'));
       expect(document.querySelector('#preview')).toBe(original);
       result(pending, { ...makeTarget(), locationKind: 'exact' });
       expect(document.querySelector('#preview')).toBe(pending);
+      expect(window.getComputedStyle(pending).maskImage).not.toContain('transparent');
       expect(window.getComputedStyle(original).display).toBe('none');
       click();
       result(pending, { hidden: true, homeRequired: true });

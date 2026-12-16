@@ -4,6 +4,10 @@ import {
 } from './comment-runtime.ts';
 export * from './comment-runtime.ts';
 
+// Chromium can throttle animation frames in a fully transparent iframe. Mask
+// its output while the next preview lays out and verifies the target instead.
+export const pendingCommentPreviewMask = 'linear-gradient(transparent, transparent)';
+
 export interface NewTabCommentLabels {
   comments: string;
   openComments: string;
@@ -594,7 +598,7 @@ export function buildPreviewCommentDocument(
     .app { position:relative; display:flex; flex:1; width:100%; min-height:0; overflow:hidden; }
     .stage { position:relative; flex:1 1 auto; min-width:0; height:100%; overflow:hidden; }
     iframe { display:block; width:100%; height:100%; border:0; background:#fff; }
-    #pending-preview { position:absolute; inset:0; opacity:0; pointer-events:none; }
+    #pending-preview { position:absolute; inset:0; mask-image:${pendingCommentPreviewMask}; pointer-events:none; }
     .toolbar { z-index:45; }
     #comments-toggle { font-size:12px; line-height:1; }
     .toolbar #comments-toggle { display:inline-flex; min-width:40px; height:40px; align-items:center; justify-content:center; gap:6px; padding:0 8px; border-radius:20px; cursor:pointer; }
