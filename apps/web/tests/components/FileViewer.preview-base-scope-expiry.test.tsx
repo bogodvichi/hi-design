@@ -32,6 +32,7 @@ import {
   CollabProvider,
   type CollabContextValue,
 } from '../../src/collab/collab-context';
+import { reloadPreview } from '../helpers/preview-toolbar';
 import { FileViewer } from '../../src/components/FileViewer';
 import type { ProjectFile } from '../../src/types';
 
@@ -373,7 +374,7 @@ describe('FileViewer srcDoc preview base expiry', () => {
     })).toBe(true);
 
     body = deckHtml('version-two');
-    fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
+    reloadPreview();
     await waitFor(() => {
       expect(srcDocBaseHref()).toBe('http://localhost:3000/api/projects/project-1/preview/scope-0002/');
       expect(

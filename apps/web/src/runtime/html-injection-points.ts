@@ -1,4 +1,5 @@
 export interface HtmlInjectionPoints {
+  /** Content offsets inside the opening and closing head tags. */
   headOpen: number;
   headEnd: number;
   bodyStart: number;
@@ -34,8 +35,7 @@ export function findHtmlInjectionPoints(html: string): HtmlInjectionPoints {
   };
   const rawTextClose = (lower: string, start: number, tag: string): number => {
     const marker = `</${tag}`;
-    for (let i = start; i >= 0; i = lower.indexOf(marker, i + 1)) {
-      if (i < 0) break;
+    for (let i = lower.indexOf(marker, start); i >= 0; i = lower.indexOf(marker, i + 1)) {
       const next = lower[i + marker.length];
       if (next === undefined || next === '>' || next === '/' || /\s/.test(next)) return i;
     }
@@ -82,13 +82,13 @@ export function findHtmlInjectionPoints(html: string): HtmlInjectionPoints {
     }
 
     if (closing) {
-      if (name === 'head') points.headEnd = end + 1;
+      if (name === 'head') points.headEnd = i;
       if (name === 'body') points.bodyEnd = i;
       i = end + 1;
       continue;
     }
 
-    if (name === 'head' && points.headOpen < 0) points.headOpen = i;
+    if (name === 'head' && points.headOpen < 0) points.headOpen = end + 1;
     if (name === 'body' && points.bodyStart < 0) points.bodyStart = i;
     if (rawTextTags.has(name)) rawTextTag = name;
     i = end + 1;

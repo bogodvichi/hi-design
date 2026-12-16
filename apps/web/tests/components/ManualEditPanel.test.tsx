@@ -59,6 +59,19 @@ describe('ManualEditPanel', () => {
     Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
   });
 
+  it('refreshes measured dimensions after reflow without saving or replacing unfinished input', () => {
+    const onDraftChange = vi.fn<OnDraftChange>();
+    const onStyleChange = vi.fn<OnStyleChange>();
+    const measured = { ...target.styles, width: '475px', height: '165px' };
+    const props = { styles: { ...measured, height: '1.' }, onDraftChange, onStyleChange };
+    renderPanel({ ...props, selectedTarget: { ...target, styles: measured } });
+    renderPanel({ ...props, selectedTarget: { ...target, styles: { ...measured, width: '870px', height: '140px' } } });
+
+    expect(onDraftChange).toHaveBeenCalledTimes(1);
+    expect(onDraftChange.mock.calls[0]?.[0].styles).toEqual({ ...props.styles, width: '870px' });
+    expect(onStyleChange).not.toHaveBeenCalled();
+  });
+
   it('renders the style inspector without the advanced editor entry', () => {
     renderPanel();
 

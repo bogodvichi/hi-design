@@ -1,7 +1,38 @@
+import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
+import { nestedSrcdocInstallerSource } from '../../src/runtime/nested-srcdoc';
 import { findHtmlInjectionPoints } from '../../src/runtime/html-injection-points';
 
 describe('findHtmlInjectionPoints', () => {
+  it('keeps insertions inside head with attributes and ignores tag-like script content', () => {
+    const content = '<script>const html = "<div></head></body>";</script>';
+    const html = `<html><head data-label="a > b">${content}</head><body>ok</body></html>`;
+    const points = findHtmlInjectionPoints(html);
+    expect(html.slice(points.headOpen, points.headEnd)).toBe(content);
+    expect(points.bodyEnd).toBe(html.lastIndexOf('</body>'));
+  });
+
+  it('installs both srcdoc write paths in an isolated realm without module imports', () => {
+    const { window } = new JSDOM('<iframe></iframe>', { runScripts: 'outside-only' });
+    try {
+      window.eval(`(function () {
+        const __name = fn => fn;
+        ${nestedSrcdocInstallerSource()}
+        install((frame, html, points) => html.slice(0, points.headOpen)
+          + '<meta name="injected">' + html.slice(points.headOpen));
+      })();`);
+      const frame = window.document.querySelector('iframe')!;
+      frame.srcdoc = '<head><title>First</title></head>';
+      expect(frame.srcdoc).toBe('<head><meta name="injected"><title>First</title></head>');
+      frame.setAttribute('srcDoc', '<head></head><body>Second</body>');
+      expect(frame.srcdoc).toBe('<head><meta name="injected"></head><body>Second</body>');
+      frame.setAttribute('title', 'unchanged');
+      expect(frame.title).toBe('unchanged');
+    } finally {
+      window.close();
+    }
+  });
+
   it('finds real head and body tags after lookalikes in raw text and comments', () => {
     const html = `<!doctype html>
 <html>
@@ -12,8 +43,8 @@ describe('findHtmlInjectionPoints', () => {
 </html>`;
     const points = findHtmlInjectionPoints(html);
 
-    expect(html.slice(points.headOpen, points.headOpen + 5).toLowerCase()).toMatch(/^<head/i);
-    expect(html.slice(points.headEnd - 7, points.headEnd).toLowerCase()).toBe('</head>');
+    expect(html.slice(points.headOpen - 6, points.headOpen).toLowerCase()).toBe('<head>');
+    expect(html.slice(points.headEnd, points.headEnd + 7).toLowerCase()).toBe('</head>');
     expect(html.slice(points.bodyStart, points.bodyStart + 5).toLowerCase()).toMatch(/^<body/i);
     expect(html.slice(points.bodyEnd, points.bodyEnd + 7).toLowerCase()).toBe('</body>');
     expect(points.doctypeEnd).toBe(15);
@@ -33,7 +64,7 @@ describe('findHtmlInjectionPoints', () => {
 </script><head></head><body><main>Preview</main></body></html>`;
     const points = findHtmlInjectionPoints(html);
 
-    expect(html.slice(points.headOpen, points.headOpen + 5).toLowerCase()).toMatch(/^<head/i);
+    expect(html.slice(points.headOpen - 6, points.headOpen).toLowerCase()).toBe('<head>');
     expect(html.slice(points.bodyStart, points.bodyStart + 5).toLowerCase()).toMatch(/^<body/i);
     expect(points.headOpen).toBeGreaterThan(html.indexOf('</script> --><head>'));
   });
