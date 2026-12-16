@@ -510,7 +510,13 @@ describe('FileViewer presentation comments', () => {
         ...dialog.position, homePoint: hasHome ? dialog.position.homePoint : undefined, anchorId: 'auto_0123456789abcdef',
         artifactAnchor: {
           sourceRevision: '1:12345678', target: { selector: 'h1', tag: 'h1', text: 'Category' }, view,
-          display: { view, steps: [{ kind: 'view', action: 'click', trigger: { selector: '#category', tag: 'button' }, view }] },
+          display: { view, steps: [{
+            kind: 'view', action: 'click', trigger: { selector: '#category', tag: 'button' }, view,
+            table: { sourceRevision: '1:12345678', row: {
+              cells: ['R2', 'Open'], column: 1, columnKey: 'actions', key: { property: 'code', value: 'R2' },
+              category: { label: 'Group', key: 'second' }, page: 2,
+            } },
+          }] },
         },
       },
     };

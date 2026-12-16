@@ -485,6 +485,198 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it.each([
+    'saved', 'legacy', 'ambiguous', 'legacy ambiguous', 'legacy late mount', 'legacy missing', 'legacy no reference',
+  ])('restores the HUI table category before its page (%s)', async kind => {
+    const item = (code: string, active = '') =>
+      `<div class="sub-item${active}" title="Devices (${code})"><span>Devices</span><span>${code}</span></div>`;
+    const html = '<div data-v-app><aside><div>' + item('fire') + item('access', ' active') + '</div></aside>'
+      + '<main><section><div><h2>Devices</h2><span>access</span></div>'
+      + '<div class="h-table"><table class="h-table__body"><tbody><tr><td class="event"><span>E30</span></td></tr></tbody></table></div>'
+      + '<div class="h-pagination"><ul class="h-pager"><li class="number">1</li><li class="number">30</li></ul></div>'
+      + '</section></main></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['td span', 'section'], html);
+    try {
+      const doc = win.document;
+      const cell = doc.querySelector('td span')!;
+      const parent = {};
+      const table = { type: { name: 'HTable' }, parent, vnode: { el: doc.querySelector('.h-table') },
+        props: { rowKey: 'code', data: [{ code: 'E30' }] },
+        setupState: { store: { states: { columns: { value: [{ id: 'event', property: 'code' }] } } } } };
+      const pager = { type: { name: 'HPagination' }, parent, vnode: { el: doc.querySelector('.h-pagination') },
+        props: { currentPage: 30 } };
+      Object.assign(doc.querySelector('[data-v-app]')!, { _vnode: { children: [{ component: table }, { component: pager }] } });
+      const transitions: string[] = [];
+      function show(code: string, page: number) {
+        doc.querySelectorAll('.sub-item').forEach(el => el.classList.toggle('active', el.lastElementChild!.textContent === code));
+        doc.querySelector('h2 + span')!.textContent = code;
+        pager.props.currentPage = page;
+        table.props.data = [{ code: 'E' + page }];
+        cell.textContent = 'E' + page;
+      }
+      doc.querySelectorAll('.sub-item').forEach(el => el.addEventListener('click', () => {
+        const code = el.lastElementChild!.textContent!;
+        transitions.push(code);
+        show(code, 1);
+      }));
+      doc.querySelector('li:last-child')!.addEventListener('click', () => {
+        const code = doc.querySelector('h2 + span')!.textContent!;
+        transitions.push(code + ':30');
+        show(code, 30);
+      });
+      cell.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      if (kind.startsWith('legacy')) {
+        delete position.artifactAnchor!.row!.category;
+        if (kind === 'legacy no reference') delete position.reference;
+      } else {
+        expect(position.artifactAnchor?.row).toMatchObject({ category: { label: 'Devices', key: 'access' }, page: 30 });
+        delete position.reference;
+      }
+      cell.removeAttribute('data-comment-anchor');
+      show('fire', ['legacy late mount', 'legacy missing', 'legacy no reference'].includes(kind) ? 30 : 1);
+      if (kind === 'legacy late mount') {
+        const host = table.vnode.el!;
+        host.remove();
+        win.requestAnimationFrame(() => pager.vnode.el!.before(host));
+      }
+      if (kind === 'legacy missing') doc.querySelector('.sub-item:last-child')!.remove();
+      if (kind.endsWith('ambiguous')) doc.querySelector('aside > div')!.insertAdjacentHTML('beforeend', item('access'));
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'row', position,
+      } }));
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      if (kind.endsWith('ambiguous') || ['legacy missing', 'legacy no reference'].includes(kind)) {
+        expect(transitions).toEqual([]);
+        expect(result?.locationKind).toBe('reference');
+      } else {
+        expect(transitions).toEqual(['access', 'access:30']);
+        expect(result).toMatchObject({ locationKind: 'exact', text: 'E30' });
+      }
+    } finally { win.close(); }
+  });
+
+  it.each([
+    { version: 2, trigger: 'button' }, { version: 3, trigger: 'button' },
+    { version: 2, trigger: 'row' }, { version: 3, trigger: 'row' },
+    { version: 2, trigger: 'duplicate' }, { version: 3, trigger: 'duplicate' },
+  ])('checks category and page before a Vue $version HUI row dialog ($trigger)', async ({ version, trigger }) => {
+    const prefix = version === 2 ? 'el' : 'h';
+    const item = (code: string) => `<div title="Group (${code})"><span>Group</span><span>${code}</span></div>`;
+    const html = `<div data-v-app><aside><div>${item('first')}${item('second')}</div></aside>
+      <main><section><h2>Group</h2><span>second</span>
+      <div class="${prefix}-table"><div class="${prefix}-table__body-wrapper"><table class="${prefix}-table__body"><tbody>
+        <tr><td class="code">R2</td><td class="actions"><button aria-controls="details">Open</button></td></tr>
+      </tbody></table></div></div>
+      <div class="${prefix}-pagination"><ul class="${prefix}-pager"><li class="number">1</li><li class="number">2</li></ul></div>
+      </section></main></div><div id="details" role="dialog" hidden>
+        <button aria-controls="options" aria-expanded="false">More</button><p>Shared field</p>
+      </div><div id="options" role="menu" hidden><span>Shared option</span></div>`;
+    const { win, parentPostMessage, clickAsUser } = setupBridgeDom(html, 'comment', ['p', '#details', 'button', 'tr'], html);
+    try {
+      const doc = win.document;
+      const table = doc.querySelector('.' + prefix + '-table')!;
+      const pager = doc.querySelector('.' + prefix + '-pagination')!;
+      const parent = {};
+      const columns = [{ id: 'code', property: 'code' }, { id: 'actions', property: 'actions' }];
+      const pagination = { $el: pager, $parent: parent, $options: { name: 'ElPagination' }, internalCurrentPage: 2,
+        $nextTick: queueMicrotask, props: { currentPage: 2 }, parent, vnode: { el: pager }, type: { name: 'HPagination' } };
+      if (version === 2) {
+        Object.assign(table, { __vue__: { $el: table, $parent: parent, $options: { name: 'ElTable' },
+          rowKey: 'code', store: { states: { columns } } } });
+        Object.assign(pager, { __vue__: pagination });
+      } else {
+        Object.assign(doc.querySelector('[data-v-app]')!, { _vnode: { children: [{ component: {
+          type: { name: 'HTable' }, parent, vnode: { el: table }, props: { rowKey: 'code' },
+          setupState: { store: { states: { columns: { value: columns } } } },
+        } }, { component: pagination }] } });
+      }
+      const dialog = doc.getElementById('details')!;
+      const control = doc.querySelector(trigger === 'row' ? 'tr' : 'button') as HTMLElement;
+      if (trigger === 'row') {
+        doc.querySelector('button')!.removeAttribute('aria-controls');
+        control.setAttribute('aria-controls', 'details');
+      }
+      if (trigger === 'duplicate') doc.querySelector('tbody')!.append(doc.querySelector('tr')!.cloneNode(true));
+      const transitions: string[] = [];
+      const group = () => doc.querySelector('h2 + span')!.textContent;
+      function show(category: string, page: number) {
+        doc.querySelectorAll('aside [title]').forEach(item => item.classList.toggle('active', item.lastElementChild!.textContent === category));
+        doc.querySelector('h2 + span')!.textContent = category;
+        pagination.props.currentPage = pagination.internalCurrentPage = page;
+        doc.querySelector('.code')!.textContent = 'R' + page;
+      }
+      show('second', 2);
+      Object.defineProperty(dialog, 'getClientRects', { value: () => dialog.hidden ? [] : [dialog.getBoundingClientRect()] });
+      doc.querySelector('aside [title]:last-child')!.addEventListener('click', () => { transitions.push('group'); show('second', 1); });
+      pager.querySelector('li:last-child')!.addEventListener('click', () => { transitions.push('page'); show(group()!, 2); });
+      control.setAttribute('aria-expanded', 'false');
+      control.onclick = () => {
+        dialog.hidden = !dialog.hidden;
+        control.setAttribute('aria-expanded', String(!dialog.hidden));
+        transitions.push(dialog.hidden ? 'close' : group() + ':' + doc.querySelector('.code')!.textContent);
+      };
+      const menu = doc.getElementById('options')!;
+      const more = dialog.querySelector('button')!;
+      markVisible(win, '#details button');
+      markVisible(win, '#options span');
+      markVisible(win, '#options');
+      Object.defineProperty(menu, 'getClientRects', { value: () => menu.hidden ? [] : [menu.getBoundingClientRect()] });
+      more.onclick = () => {
+        menu.hidden = !menu.hidden;
+        more.setAttribute('aria-expanded', String(!menu.hidden));
+        transitions.push(menu.hidden ? 'collapse' : 'expand');
+      };
+      function capture() {
+        clickAsUser(control);
+        if (trigger === 'button') clickAsUser(more);
+        const target = doc.querySelector(trigger === 'button' ? '#options span' : 'p')!;
+        target.dispatchEvent(new win.MouseEvent('click', { bubbles: true, altKey: true, clientX: 30, clientY: 32 }));
+        const captured = postedMessages(parentPostMessage, 'od:comment-target').at(-1)!.position;
+        target.removeAttribute('data-comment-anchor');
+        if (!menu.hidden) more.click();
+        control.click();
+        return normalizePreviewCommentMarker(JSON.parse(JSON.stringify(captured)));
+      }
+      const position = capture();
+      if (trigger === 'duplicate') {
+        expect(position.artifactAnchor).toBeUndefined();
+        expect(position.reference?.unresolved).toBeDefined();
+        expect(position.reference?.unresolved?.display).toBeUndefined();
+        return;
+      }
+      const step = position.artifactAnchor?.display?.steps[0];
+      expect(step?.table?.row).toMatchObject({
+        key: { property: 'code', value: 'R2' }, columnKey: trigger === 'row' ? 'code' : 'actions', category: { label: 'Group', key: 'second' }, page: 2,
+      });
+      const broken = structuredClone(position);
+      broken.artifactAnchor!.display!.steps[0]!.table!.row.page = 0;
+      const rejected = normalizePreviewCommentMarker(broken);
+      expect(rejected.artifactAnchor).toBeUndefined();
+      expect(rejected.anchorId).toBeUndefined();
+      expect(rejected.reference?.unresolved).toBeDefined();
+      show('first', 2); // Same page, row key, label and DOM node, different data set.
+      const other = capture();
+      expect(other.anchorId).toBeDefined();
+      expect(other.anchorId).not.toBe(position.anchorId);
+      transitions.length = 0;
+      const focus = (requestId: string, position: object) => win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent, data: { type: 'od:comment-focus', requestId, position },
+      }));
+      focus('detail', position);
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      const nested = trigger === 'button';
+      expect(transitions).toEqual(['group', 'page', 'second:R2', ...(nested ? ['expand'] : [])]);
+      expect(result).toMatchObject({ outcome: 'located', text: nested ? 'Shared option' : 'Shared field' });
+      doc.querySelector('aside [title]')!.addEventListener('click', () => { transitions.push('group'); show('first', 1); });
+      transitions.length = 0;
+      focus('back', other);
+      const back = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result', 2)).at(-1);
+      expect(transitions).toEqual([...(nested ? ['collapse'] : []), 'close', 'group', 'page', 'first:R2', ...(nested ? ['expand'] : [])]);
+      expect(back).toMatchObject({ outcome: 'located', requestId: 'back' });
+    } finally { win.close(); }
+  });
+
   it.each(['saved', 'legacy', 'ambiguous'])('binds a Vue 3 HUI teleported popover root to its own header (%s)', async kind => {
     const filter = '<button type="button" class="h-tooltip__trigger" title="Filter"></button>';
     const html = '<main data-v-app><table class="h-table__header"><thead><tr><th>Name' + filter
@@ -1246,6 +1438,31 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
         .toMatchObject({ requestId: action, outcome: 'located', text: 'Current photo' });
       expect(open).toHaveBeenCalledTimes(1);
+    } finally { win.close(); }
+  });
+
+  it('reveals a reused row again if the table resets scroll after rendering the page', async () => {
+    const html = '<div class="h-scrollbar__wrap" style="overflow-y:auto"><span data-comment-anchor="row">R2</span></div>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['div'], html);
+    try {
+      const pane = win.document.querySelector('div')!;
+      const row = win.document.querySelector('span')!;
+      Object.defineProperty(win, 'matchMedia', { value: () => ({ matches: true }) });
+      Object.defineProperties(pane, {
+        clientHeight: { value: 100 }, scrollHeight: { value: 500 }, clientWidth: { value: 200 },
+      });
+      row.getBoundingClientRect = () => new win.DOMRect(20, 390 - pane.scrollTop, 50, 20);
+      let scrolls = 0;
+      pane.scrollTo = vi.fn((options: ScrollToOptions) => {
+        pane.scrollTop = options.top!;
+        if (++scrolls === 1) queueMicrotask(() => { pane.scrollTop = 0; });
+      }) as typeof pane.scrollTo;
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'resize', position: { anchorId: 'row' },
+      } }));
+      const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      expect(scrolls).toBe(2);
+      expect(result).toMatchObject({ locationKind: 'exact', text: 'R2' });
     } finally { win.close(); }
   });
 

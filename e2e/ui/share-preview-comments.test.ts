@@ -193,13 +193,46 @@ for (const overview of [false, true]) {
       <section id="home-controls"><div id="help"><button type="button" id="help-trigger">Help</button><span id="tip" role="tooltip">Original hint</span></div>
       <button id="show-image" aria-controls="image-dialog">View image</button>
       </section>
-      </main><dialog id="image-dialog">Image details<img alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" width="60" height="40"></dialog></body>`;
+      </main><div id="inventory" data-v-app>
+        <aside><div title="Items (a)"><span>Items</span><span>a</span></div>
+          <div title="Items (b)"><span>Items</span><span>b</span></div></aside>
+        <main><section><h2>Items</h2><span>a</span>
+          <div class="h-table"><table class="h-table__body"><tbody>
+            <tr><td class="code"></td><td class="action"><button aria-controls="detail-dialog">Inspect</button></td></tr>
+          </tbody></table></div>
+          <div class="h-pagination"><ul class="h-pager"><li class="number">1</li><li class="number">2</li></ul></div>
+        </section></main>
+      </div><dialog id="image-dialog">Image details<img alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" width="60" height="40"></dialog><dialog id="detail-dialog"><p>Shared detail</p></dialog></body>`;
     const css = `body { font: 16px sans-serif }
       main { padding: 36px; display: grid; gap: 64px; justify-items: start }
       #menu { position: absolute; top: 240px; left: 44px }
       #tip { display: none; background: rgb(91, 60, 173); color: white; padding: 12px }
       #help:hover #tip { display: inline-block }`;
     const module = `
+      const inventory = document.querySelector('#inventory');
+      const lookup = selector => inventory.querySelector(selector);
+      const detailDialog = document.querySelector('#detail-dialog');
+      const owner = {};
+      const pagination = { type: { name: 'HPagination' }, parent: owner, vnode: { el: lookup('.h-pagination') }, props: {} };
+      const columns = ['code', 'action'].map(id => ({ id, property: id }));
+      const table = { type: { name: 'HTable' }, parent: owner, vnode: { el: lookup('.h-table') },
+        setupState: { store: { states: { columns: { value: columns } } } }, props: { rowKey: 'code' } };
+      inventory._vnode = { children: [{ component: table }, { component: pagination }] };
+      function renderInventory(key, page) {
+        lookup('h2 + span').textContent = key;
+        for (const item of inventory.querySelectorAll('aside div')) {
+          item.classList.toggle('active', item.lastElementChild.textContent === key);
+          item.onclick = () => renderInventory(item.lastElementChild.textContent, 1);
+        }
+        pagination.props.currentPage = page;
+        lookup('.code').textContent = 'R' + page;
+        lookup('li:last-child').onclick = () => renderInventory(key, 2);
+        lookup('button').onclick = () => {
+          detailDialog.dataset.source = key + page;
+          detailDialog.showModal();
+        };
+      }
+      renderInventory('a', 2);
       document.querySelector('#show-image').onclick = () => document.querySelector('#image-dialog').showModal();
       const trigger = document.querySelector('#menu-button');
       const tab = document.querySelector('#dates-tab');
@@ -410,6 +443,26 @@ for (const overview of [false, true]) {
     await cardFor('legacy-child').click();
     await expect(artifact.locator('#image-dialog img')).toBeVisible();
     await expect(surface.locator('button[data-comment-id="legacy-child"]')).toBeVisible();
+
+    // Both categories reuse the same row key, DOM button and dialog contents.
+    await artifact.locator('#image-dialog').evaluate(dialog => (dialog as HTMLDialogElement).close());
+    await artifact.locator('#inventory aside div').last().click({ modifiers: ['Shift'] });
+    await expect(artifact.locator('#inventory .code')).toHaveText('R1');
+    await artifact.locator('#inventory li').last().click({ modifiers: ['Shift'] });
+    await expect(artifact.locator('#inventory .code')).toHaveText('R2');
+    await artifact.getByRole('button', { name: 'Inspect' }).click();
+    await artifact.locator('#detail-dialog p').click({ modifiers: ['Alt'] });
+    await popover.getByRole('textbox').fill('Row details');
+    await popover.getByRole('button', { name: '评论', exact: true }).click();
+    await expect(cardFor('member-comment')).toBeVisible();
+    expect(comments.at(-1)?.position).toMatchObject({ artifactAnchor: { display: { steps: [
+      { kind: 'dialog', table: { row: { category: { key: 'b' }, page: 2, key: { value: 'R2' } } } },
+    ] } } });
+    await page.reload();
+    await open.click();
+    await cardFor('member-comment').click();
+    await expect(artifact.locator('#detail-dialog[open]')).toHaveAttribute('data-source', 'b2');
+    await expect(surface.locator('button[data-comment-id="member-comment"]')).toBeVisible();
   });
 
   test(title + ' links comments and pins, saves replies, and stacks the narrow dock', async ({ page }) => {

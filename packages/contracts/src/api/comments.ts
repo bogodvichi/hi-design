@@ -408,11 +408,22 @@ export interface PreviewCommentReference {
 
 type PreviewCommentDisplayView = PreviewCommentReference['view'] & { route?: string; landmark?: string };
 
+export interface PreviewCommentTableRow {
+  cells: string[];
+  column: number;
+  tableKey?: string;
+  key?: { property: string; value: string };
+  columnKey?: string;
+  category?: { label: string; key: string };
+  page?: number;
+}
+
 export interface PreviewCommentDisplayStep {
   kind: 'view' | 'menu' | 'dialog' | 'popover';
   action: 'click' | 'pointerdown' | 'hover' | 'focus' | 'ArrowDown' | 'ArrowRight' | 'Enter' | ' ';
   trigger: PreviewCommentFingerprint;
   owner?: PreviewCommentFingerprint;
+  table?: { sourceRevision: string; row: PreviewCommentTableRow };
   ownerRegion?: 'main' | 'left' | 'right';
   container?: PreviewCommentFingerprint;
   view?: PreviewCommentDisplayView;
@@ -430,14 +441,7 @@ export interface PreviewCommentArtifactAnchor {
     view: PreviewCommentDisplayView;
     optionValue?: string;
   };
-  row?: {
-    cells: string[];
-    column: number;
-    tableKey?: string;
-    key?: { property: string; value: string };
-    columnKey?: string;
-    page?: number;
-  };
+  row?: PreviewCommentTableRow;
   view: PreviewCommentReference['view'];
 }
 
@@ -505,11 +509,33 @@ function normalizeCommentDisplayView(view: unknown): PreviewCommentDisplayView |
     ...(route ? { route } : {}), ...(landmark ? { landmark } : {}) };
 }
 
+function normalizeCommentRow(row: PreviewCommentTableRow | undefined): PreviewCommentTableRow | undefined {
+  if (!row || !Array.isArray(row.cells) || row.cells.length > 64
+    || !row.cells.every(cell => typeof cell === 'string' && cell.length <= 160)
+    || !Number.isInteger(row.column) || row.column < 0 || row.column >= row.cells.length
+    || (row.tableKey !== undefined && !validMarkerKey(row.tableKey))
+    || (row.columnKey !== undefined && !validMarkerKey(row.columnKey))
+    || (row.page !== undefined && (!Number.isSafeInteger(row.page) || row.page < 1))
+    || (row.key !== undefined && (!validMarkerKey(row.key?.property)
+      || typeof row.key.value !== 'string' || !row.key.value || row.key.value.length > 160))
+    || (row.category !== undefined && (!validMarkerKey(row.category?.key)
+      || typeof row.category.label !== 'string' || !row.category.label.trim() || row.category.label.length > 160))) return undefined;
+  return {
+    cells: [...row.cells], column: row.column,
+    ...(row.tableKey ? { tableKey: row.tableKey } : {}),
+    ...(row.key ? { key: { property: row.key.property, value: row.key.value } } : {}),
+    ...(row.columnKey ? { columnKey: row.columnKey } : {}),
+    ...(row.category ? { category: { label: row.category.label, key: row.category.key } } : {}),
+    ...(row.page ? { page: row.page } : {}),
+  };
+}
+
 function normalizeCommentDisplay(input: unknown): PreviewCommentArtifactAnchor['display'] {
   if (!input || typeof input !== 'object') return undefined;
   const { steps, view, optionValue } = input as NonNullable<PreviewCommentArtifactAnchor['display']>;
   const destination = normalizeCommentDisplayView(view);
-  if (!destination || !Array.isArray(steps) || steps.length === 0 || steps.length > 16) return undefined;
+  if (!destination || !Array.isArray(steps) || steps.length === 0 || steps.length > 16
+    || (optionValue !== undefined && (typeof optionValue !== 'string' || optionValue.length > 160))) return undefined;
   const normalized: PreviewCommentDisplayStep[] = [];
   for (const step of steps) {
     if (!step || !['view', 'menu', 'dialog', 'popover'].includes(step.kind)
@@ -518,15 +544,20 @@ function normalizeCommentDisplay(input: unknown): PreviewCommentArtifactAnchor['
     const owner = normalizeCommentFingerprint(step.owner);
     const container = normalizeCommentFingerprint(step.container);
     const nextView = normalizeCommentDisplayView(step.view);
-    if (!trigger || (step.owner && !owner) || (step.kind === 'view' ? !nextView : !container)) return undefined;
+    const row = normalizeCommentRow(step.table?.row);
+    if (step.table !== undefined && (!row || typeof step.table?.sourceRevision !== 'string'
+      || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(step.table.sourceRevision))) return undefined;
+    if (!trigger || (step.owner !== undefined && !owner)
+      || (step.ownerRegion !== undefined && (!owner || !['main', 'left', 'right'].includes(step.ownerRegion)))
+      || (step.kind === 'view' ? !nextView : !container)) return undefined;
     normalized.push({ kind: step.kind, action: step.action, trigger,
+      ...(row && step.table ? { table: { sourceRevision: step.table.sourceRevision, row } } : {}),
       ...(owner ? { owner } : {}),
-      ...(owner && (step.ownerRegion === 'main' || step.ownerRegion === 'left' || step.ownerRegion === 'right')
-        ? { ownerRegion: step.ownerRegion } : {}),
+      ...(step.ownerRegion ? { ownerRegion: step.ownerRegion } : {}),
       ...(container ? { container } : {}), ...(nextView ? { view: nextView } : {}) });
   }
   return { steps: normalized, view: destination,
-    ...(typeof optionValue === 'string' && optionValue.length <= 160 ? { optionValue } : {}) };
+    ...(optionValue !== undefined ? { optionValue } : {}) };
 }
 
 function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentArtifactAnchor | undefined {
@@ -542,9 +573,9 @@ function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentAr
     || (view.tabs !== undefined && (!Array.isArray(view.tabs) || view.tabs.length > 24 || !view.tabs.every(validMarkerKey)))) {
     return undefined;
   }
-  if (row !== undefined && (!row || !Array.isArray(row.cells) || row.cells.length > 64
-    || !row.cells.every(cell => typeof cell === 'string' && cell.length <= 160)
-    || !Number.isInteger(row.column) || row.column < 0 || row.column >= row.cells.length)) return undefined;
+  const normalizedRow = normalizeCommentRow(row);
+  // A partial chain could resolve the same label or row in the wrong view.
+  if ((row !== undefined && !normalizedRow) || (display !== undefined && !displayChain)) return undefined;
   return {
     sourceRevision, target: identity,
     ...(identity.tag === 'img' && typeof imageRevision === 'string' && /^\d{1,12}:[0-9a-f]{1,8}$/.test(imageRevision)
@@ -552,15 +583,7 @@ function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentAr
     ...(owner ? { scope: owner } : {}),
     ...(displayChain ? { display: displayChain } : {}),
     ...(sourceMarked === true ? { sourceMarked: true } : {}),
-    ...(row ? { row: {
-      cells: [...row.cells], column: row.column,
-      ...(validMarkerKey(row.tableKey) ? { tableKey: row.tableKey } : {}),
-      ...(row.key && validMarkerKey(row.key.property) && typeof row.key.value === 'string'
-        && row.key.value.length > 0 && row.key.value.length <= 160
-        ? { key: { property: row.key.property, value: row.key.value } } : {}),
-      ...(validMarkerKey(row.columnKey) ? { columnKey: row.columnKey } : {}),
-      ...(Number.isSafeInteger(row.page) && row.page! > 0 ? { page: row.page } : {}),
-    } } : {}),
+    ...(normalizedRow ? { row: normalizedRow } : {}),
     view: { hash: view.hash, ...(view.pageId ? { pageId: view.pageId } : {}), ...(view.tabs ? { tabs: [...view.tabs] } : {}) },
   };
 }
@@ -575,8 +598,10 @@ export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewComme
   'anchorId' | 'artifactAnchor' | 'containerId' | 'containerPath' | 'semantics' | 'presentation' | 'reference' | 'homePoint'> {
   if (!input || typeof input !== 'object') return {};
   const { anchorId, artifactAnchor, containerId, containerPath, semantics, presentation, reference, homePoint } = input as PreviewCommentPosition;
-  const automatic = typeof anchorId === 'string' && /^auto_[0-9a-f]{16}$/.test(anchorId)
-    ? normalizePreviewCommentArtifactAnchor(artifactAnchor) : undefined;
+  const isAutomatic = typeof anchorId === 'string' && /^auto_[0-9a-f]{16}$/.test(anchorId);
+  const automatic = isAutomatic ? normalizePreviewCommentArtifactAnchor(artifactAnchor) : undefined;
+  // Legacy IDs without inline evidence may still resolve from the original artifact.
+  const invalidEvidence = isAutomatic && artifactAnchor !== undefined && !automatic;
   const semanticKeys: PreviewCommentSemantics = {};
   for (const key of anchorSemanticKeys) {
     const value = semantics?.[key];
@@ -590,13 +615,14 @@ export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewComme
   const viewportOffset = referenceOffset(reference?.viewportOffset);
   const view = reference?.view;
   const fingerprint = normalizeCommentFingerprint(reference?.fingerprint);
-  const unresolved = !anchorId && reference?.unresolved;
+  const unresolved = invalidEvidence ? { sourceRevision: artifactAnchor?.sourceRevision, display: undefined }
+    : !anchorId && reference?.unresolved;
   const display = unresolved && normalizeCommentDisplay(unresolved.display);
   const homeView = normalizeCommentDisplayView(homePoint?.view);
   return {
     ...(homePoint && [homePoint.x, homePoint.y].every(value => Number.isFinite(value) && value >= 0 && value <= 10_000_000)
       ? { homePoint: { x: homePoint.x, y: homePoint.y, ...(homeView ? { view: homeView } : {}) } } : {}),
-    ...(validMarkerKey(anchorId) ? { anchorId } : {}),
+    ...(!invalidEvidence && validMarkerKey(anchorId) ? { anchorId } : {}),
     ...(automatic ? { artifactAnchor: automatic } : {}),
     ...(validMarkerKey(containerId) ? { containerId } : {}),
     ...(Array.isArray(containerPath) && containerPath.length > 1 && containerPath.length <= 24
