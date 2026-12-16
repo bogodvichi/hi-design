@@ -33,9 +33,9 @@ it('projects the fixed cell only in the mounted copy when the column and wrapper
   } finally { window.close(); }
 });
 
-it('binds local Vue 2 comment targets before mount and projects updated business keys', async () => {
+it.each(['vue.min.js', 'vue.2.7.min.js', 'bundle.min.js'])('binds local Vue 2 comment targets before mount in %s', async filename => {
   const html = `<!doctype html><html><head>
-    <script src="./vendor/vue.min.js"></script>
+    <script src="./vendor/${filename}"></script>
   </head><body><section data-comment-table-key="inventory">
     <span :data-comment-row-key="row.code" :data-comment-col-key="column.key"></span>
   </section></body></html>`;
@@ -43,7 +43,7 @@ it('binds local Vue 2 comment targets before mount and projects updated business
   try {
     const doc = preview.window.document;
     const bridge = doc.querySelector('script[data-od-vue-comment-projection]');
-    expect(bridge?.previousElementSibling?.getAttribute('src')).toBe('./vendor/vue.min.js');
+    expect(bridge?.previousElementSibling?.getAttribute('src')).toBe('./vendor/' + filename);
     const span = doc.querySelector('span')!;
     expect(span.getAttribute('v-od-preview-comment-anchor')).toBe('');
     const directive = vi.fn();

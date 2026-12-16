@@ -482,6 +482,7 @@
       var commentPopup = document.getElementById('commentPopup');
       var closeCommentPopup = document.getElementById('closeCommentPopup');
      var commentList = document.getElementById('commentList');
+     if (!SHARED_COMMENTS) (/*COMMENT_CARD_TOOLTIPS*/null)?.(commentList);
       var previewReviewStatus = document.getElementById('previewReviewStatus');
       var reviewControls = document.getElementById('reviewControls');
       var reviewLogin = document.getElementById('reviewLogin');
@@ -533,6 +534,7 @@
       var sharedFocus = null;
       var sharedAnchorBridge = false;
       var sharedSourceRevision = null;
+      var signedSourceRevision = null;
       var fallbackCommentPointer = null;
       var previewLoadId = 0;
       var sharedPickReady = false;
@@ -872,6 +874,7 @@
         sharedPreviewLoaded = false;
         sharedAnchorBridge = false;
         sharedSourceRevision = null;
+        signedSourceRevision = null;
         if (activeItem) { activeItem.classList.remove('active'); }
         if (item) { item.classList.add('active'); activeItem = item; }
         if (sharedPreview) {
@@ -951,7 +954,8 @@
               parsed.head.prepend(policy);
             }
             var doctype = parsed.doctype ? new XMLSerializer().serializeToString(parsed.doctype) : '';
-            var sourceRevision = commentSourceRevision(source);
+            var servedRevision = commentSourceRevision(source);
+            var sourceRevision = bundle?.sourceRevision || servedRevision;
             observedDocument = doctype + parsed.documentElement.outerHTML + SHARED_COMMENTS.selectionBridge.replace('__OD_SHARE_SOURCE_REVISION__', sourceRevision);
           } catch (error) {
             // The URL preview can still render if its HTML could not be fetched.
@@ -971,6 +975,7 @@
           if (observedDocument !== null) {
             sharedAnchorBridge = true;
             sharedSourceRevision = sourceRevision;
+            if (servedRevision !== sourceRevision) signedSourceRevision = servedRevision;
             sharedPickReady = true;
             postSharedCommentState();
             continueSharedFocus();
@@ -986,15 +991,9 @@
             var doc = iframe.contentDocument;
             if (doc && doc.title) { document.title = doc.title; }
             if (doc && doc.body) {
-              commentStateObserver = new MutationObserver(function(records) {
-                if (records.some(function(record) {
-                  return record.type === 'childList' || record.attributeName === 'hidden'
-                    || record.attributeName === 'aria-selected' || record.target.matches(commentStateSelector);
-                })) scheduleCommentPinSync();
-              });
+              commentStateObserver = new MutationObserver(function() { scheduleCommentPinSync(); });
               commentStateObserver.observe(doc.body, {
-                subtree: true, childList: true, attributes: true,
-                attributeFilter: ['class', 'style', 'hidden', 'open', 'aria-hidden', 'aria-selected']
+                subtree: true, childList: true, attributes: true, characterData: true
               });
               doc.addEventListener('click', scheduleCommentPinSync, true);
               doc.addEventListener('toggle', scheduleCommentPinSync, true);
@@ -1139,6 +1138,8 @@
 
       function setCommentPanelOpen(open) {
         if (SHARED_COMMENTS) {
+          // Give the artifact the same minimum width as the shared comment dock.
+          if (open && OVERVIEW && iframeContainer.clientWidth < 800) navigation.collapse();
           if (sharedReady) postShared('share-comments-toggle', { open: open });
           else openSharedOnReady = open;
         } else commentPopup.classList.toggle('visible', open);
@@ -1505,7 +1506,16 @@
       }
 
       function sharedComment(comment) {
+        var position = comment.position;
+        var anchor = position?.artifactAnchor;
+        // Earlier shares fingerprinted the signed HTML. Only translate this exact response.
+        if (signedSourceRevision && anchor?.sourceRevision === signedSourceRevision) {
+          position = Object.assign({}, position, {
+            artifactAnchor: Object.assign({}, anchor, { sourceRevision: sharedSourceRevision })
+          });
+        }
         return Object.assign({}, comment, {
+          position: position,
           filePath: normalizePath(comment.filePath),
           targetType: commentTargetType(comment),
           authorMemberId: comment.authorMemberId || comment.memberId,
@@ -2081,7 +2091,7 @@
           var bodyText = commentBodyText(comment);
           if (bodyText) {
             var textEl = document.createElement('div');
-            textEl.className = 'comment-card-text';
+            textEl.className = 'comment-card-text comment-card-copy';
             textEl.textContent = bodyText;
             card.appendChild(textEl);
           }
@@ -2096,8 +2106,7 @@
           footer.className = 'comment-card-footer';
           var location = document.createElement('span');
           location.className = 'comment-card-location';
-          var number = taskPinNumbers.get(comment.id);
-          location.textContent = [number ? '#' + number : '', comment.filePath, commentTargetType(comment)].filter(Boolean).join(' · ');
+          location.textContent = [comment.filePath, commentTargetType(comment)].filter(Boolean).join(' · ');
           location.title = location.textContent;
           footer.appendChild(location);
           var replies = getRepliesForComment(comment.id, comments);

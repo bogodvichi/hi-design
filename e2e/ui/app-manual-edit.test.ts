@@ -430,7 +430,7 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
   // Separate cards for the same anchor must both select the same visible pin.
   await select('Also check name A');
   await expect(page.getByTestId('comment-side-item').filter({ hasText: 'Also check name A' })
-    .getByTestId('comment-side-pin-number')).toHaveText('#1');
+    .locator('.comment-card-time')).toHaveText(/^[^#·]*\d[^#·]*$/);
   await expect(namePin).toHaveCount(1);
   await expect(frame.locator('#transitions')).toHaveText('open A;');
   await select('Comment on name A');

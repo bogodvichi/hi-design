@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import type { Knex } from 'knex';
 import type { Application, Context } from 'egg';
+import { previewCommentSourceRevision } from '../../../../../packages/contracts/src/api/comments.ts';
 import { overviewFontImports, splitOverviewFonts } from '../../../../app/utils/workspace-overview-share.ts';
 import { followOverviewEntry, registerWorkspaceOverviewRoutes, resolveWorkspaceOverviewReview, validateOverviewTree } from '../../../../app/utils/workspace-overview.ts';
 
@@ -29,7 +30,7 @@ test('a ready sandbox can focus before image load, only once and only for the cu
   const calls: string[] = [];
   const context = {
     iframe, sharedPreview: iframe, currentIframe: iframe, loadId: 2, previewLoadId: 2,
-    observedDocument: '', commentStateObserver: null, sourceRevision: 'test', deferredFonts: new Set(['https://fonts.bunny.net/css']),
+    observedDocument: '', commentStateObserver: null, servedRevision: 'signed', sourceRevision: 'test', deferredFonts: new Set(['https://fonts.bunny.net/css']),
     sharedPreviewLoaded: false, hideLoading: () => calls.push('visible'), postSharedCommentState: () => calls.push('state'),
     continueSharedFocus: () => calls.push('focus'),
   };
@@ -52,6 +53,14 @@ test('a ready sandbox can focus before image load, only once and only for the cu
   assert.deepEqual(calls, ['visible', 'state', 'focus']);
   loaded();
   assert.equal(calls.length, 3);
+  const toShared = runInNewContext('(' + template.slice(template.indexOf('function sharedComment('), template.indexOf('function canReviewHere(')) + ')',
+    Object.assign(context, { normalizePath: String, commentTargetType: String, commentDisplayName: String,
+      commentAvatarUrl: String, taskPinNumbers: new Map() }));
+  const position = { artifactAnchor: { sourceRevision: 'signed' } };
+  assert.equal(toShared({ position }).position.artifactAnchor.sourceRevision, 'test');
+  assert.equal(position.artifactAnchor.sourceRevision, 'signed');
+  position.artifactAnchor.sourceRevision = 'older';
+  assert.equal(toShared({ position }).position.artifactAnchor.sourceRevision, 'older');
 });
 
 test('defers standalone font faces and unconditional font imports without deferring icon layout', async () => {
@@ -95,7 +104,8 @@ test('overview and its public link resolve the latest directory and references, 
       await blobs.writeBlob(key, bytes);
       return key;
     };
-    const html = await digest('<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><script type="module" src="../app.js"></script><p>Release page</p>');
+    const originalHtml = '<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><script type="module" src="../app.js"></script><p>Release page</p>';
+    const html = await digest(originalHtml);
     const staticHtml = await digest('<p>Static preview</p><template><script>ignored()</script></template><script type="application/json">{}</script>');
     const fontUrl = 'https://fonts.googleapis.com/css2?family=DM+Sans&display=swap';
     const baseCss = '@import "https://styles.example/layout.css";\n@import "https://fonts.googleapis.com/css2?family=Other" print;\np { color: red; }';
@@ -349,6 +359,8 @@ test('overview and its public link resolve the latest directory and references, 
     const interactive = await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/index.html' }, { preview_fonts: 'defer' });
     assert.equal(interactive.type, 'application/json');
     assert.equal(interactive.body.html, preview.body);
+    assert.notEqual(interactive.body.html, originalHtml);
+    assert.equal(interactive.body.sourceRevision, previewCommentSourceRevision(originalHtml));
     assert.deepEqual(interactive.body.fonts, { [`../pages/style.css?asset_key=${assetKey}`]: [fontUrl] });
     assert.equal((await shareRequest('overviewFile', sheet, { preview_fonts: 'defer' })).status, 404);
     const layout = await shareRequest('overviewFile', sheet, { asset_key: assetKey, preview_fonts: 'defer' });

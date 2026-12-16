@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { SHARE_REVIEW_LOOPBACK } from '../../../packages/contracts/src/api/auth.ts';
+import { COMMENT_CARD_TEXT_CSS, installCommentCardTooltips } from '../../../packages/preview-comments/src/document.ts';
 import { previewNavigation } from '../../../packages/components/src/preview-navigation.ts';
 
 const sidebarStyles = new URL('../../../packages/components/src/preview-page-sidebar.css', import.meta.url);
@@ -27,7 +28,8 @@ export async function readPreviewTemplate(
     .replace('/* PREVIEW_NAV_SCRIPT */', () => previewNavigation.script)
     .replace('/*PREVIEW_LOGIN_STYLES*/', () => login)
     .replace('/*LIVE_REVIEW*/false', String(liveReview))
-    .replace('/*PREVIEW_TOOLTIP_STYLES*/', () => tooltip)
+    .replace('/*PREVIEW_TOOLTIP_STYLES*/', () => tooltip + COMMENT_CARD_TEXT_CSS)
+    .replace('/*COMMENT_CARD_TOOLTIPS*/null', () => installCommentCardTooltips.toString())
     .replace('/*PREVIEW_TOAST_STYLES*/', () => toast)
     .replace("/*DESKTOP_REVIEW_BRIDGE*/''", () => JSON.stringify(SHARE_REVIEW_LOOPBACK));
 }

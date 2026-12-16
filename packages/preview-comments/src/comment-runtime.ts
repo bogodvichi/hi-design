@@ -127,6 +127,64 @@ type SavedPosition = {
   homePoint?: unknown;
 };
 
+// Also runs in the self-contained preview document.
+export function installCommentCardTooltips(panel: HTMLElement) {
+  let dismiss: (() => void) | undefined;
+  function show(event: PointerEvent | FocusEvent) {
+    if ('pointerType' in event && event.pointerType === 'touch') return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest('button, a, input, label')) { dismiss?.(); return; }
+    const card = target.closest<HTMLElement>('[data-comment-card]');
+    const copy = card?.querySelector<HTMLElement>('.comment-card-copy');
+    if (!card || !copy || copy.scrollHeight <= copy.clientHeight) return;
+    if (event.type === 'focusin' && !card.matches(':focus-visible')) return;
+
+    dismiss?.();
+    const tip = document.createElement('div');
+    tip.className = 'od-tooltip-layer comment-full-text';
+    tip.setAttribute('role', 'tooltip');
+    tip.textContent = copy.textContent;
+    (document.fullscreenElement || document.body).appendChild(tip);
+    const rect = card.getBoundingClientRect();
+    const width = tip.offsetWidth;
+    const left = rect.left - width;
+    const above = rect.top > innerHeight - rect.bottom;
+    if (left < 8) tip.style.maxHeight = Math.max(0, (above ? rect.top : innerHeight - rect.bottom) - 8) + 'px';
+    const top = left >= 8 ? (rect.top + rect.bottom - tip.offsetHeight) / 2
+      : above ? rect.top - tip.offsetHeight : rect.bottom;
+    tip.style.left = (left >= 8 ? left : Math.max(8, Math.min(rect.left, innerWidth - width - 8))) + 'px';
+    tip.style.top = Math.max(8, Math.min(top, innerHeight - tip.offsetHeight - 8)) + 'px';
+
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    const hide = () => {
+      events.abort();
+      tip.remove();
+      dismiss = undefined;
+    };
+    dismiss = hide;
+    const leave = (e: MouseEvent) => {
+      if (e.relatedTarget instanceof Node && (card.contains(e.relatedTarget) || tip.contains(e.relatedTarget))) return;
+      hide();
+    };
+    card.addEventListener('pointerleave', leave, options);
+    tip.addEventListener('pointerleave', leave, options);
+    card.addEventListener('focusout', hide, options);
+    card.addEventListener('pointerdown', hide, options);
+    panel.addEventListener('scroll', hide, { ...options, capture: true });
+    window.addEventListener('resize', hide, options);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); }, options);
+  }
+  panel.addEventListener('pointerover', show);
+  panel.addEventListener('focusin', show);
+  return () => {
+    dismiss?.();
+    panel.removeEventListener('pointerover', show);
+    panel.removeEventListener('focusin', show);
+  };
+}
+
 export function recoveredCommentDisplayKey(previewKey: string, comment: { id: string; position: SavedPosition }) {
   const { anchorId, reference } = comment.position;
   return `od-comment-display:${JSON.stringify([previewKey, anchorId ?? [comment.id, reference?.fingerprint]])}`;

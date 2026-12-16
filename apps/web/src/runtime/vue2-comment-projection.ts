@@ -34,7 +34,12 @@ export function bindVue2PreviewComments(doc: Document): void {
     const src = script.getAttribute('src');
     return src ? !script.hasAttribute('async') && isLocalVue2Script(src) : /\/\*!\s*Vue\.js v2\./.test(script.textContent ?? '');
   });
-  if (!importMap && !classic) return;
+  // A locally bundled runtime can have any filename. For explicitly bound
+  // templates check the API after each script until Vue 2 is available.
+  const template = !classic && !importMap && doc.body.innerHTML;
+  const bundled = template && scripts.find(script => (!script.type || script.type === 'text/javascript' || script.type === 'application/javascript')
+    && isLocalVue2Script(script.getAttribute('src') ?? '', template));
+  if (!importMap && !classic && !bundled) return;
 
   bindCommentTargets(doc.body);
   const bridge = doc.createElement('script');
@@ -67,11 +72,19 @@ export function bindVue2PreviewComments(doc: Document): void {
           });
         }
         Vue.directive('od-preview-comment-anchor', { inserted: project, componentUpdated: project });
+        return true;
       }
-      ${importMap ? 'install(Vue);' : classic && classic.hasAttribute('defer') && classic.hasAttribute('src')
+      ${importMap ? 'install(Vue);' : bundled
+        ? `function probe(event) {
+          if ((!event || event.target?.localName === 'script') && install(window.Vue)) document.removeEventListener('load', probe, true);
+        }
+        document.addEventListener('load', probe, true);
+        probe();`
+        : classic && classic.hasAttribute('defer') && classic.hasAttribute('src')
         ? 'document.currentScript.previousElementSibling.addEventListener("load", function() { install(window.Vue); }, { once: true });'
         : 'install(window.Vue);'}
     })();`;
   if (importMap) scripts[firstModule]!.before(bridge);
   else if (classic) classic.after(bridge);
+  else if (bundled) bundled.after(bridge);
 }
