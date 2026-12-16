@@ -3460,6 +3460,32 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
+  it('requires a matching page and unique visible section for a pin with a missing fragment', async () => {
+    const body = '<main><h1>Gallery</h1><a href="#photos">Photos</a><section id="photos"></section></main>';
+    const { win, parentPostMessage } = setupBridgeDom(body, 'comment', ['h1', 'a', 'section'], body);
+    try {
+      let request = 0;
+      const focus = async (landmark?: string) => {
+        parentPostMessage.mockClear();
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+          type: 'od:comment-focus', requestId: 'pin-' + ++request, elementId: 'pin-gallery', position: {
+            contentPoint: { x: 24, y: 32 }, homePoint: { x: 24, y: 32, view: { hash: '#photos', landmark } },
+          },
+        } }));
+        return (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
+      };
+      expect(await focus('Gallery')).toMatchObject({ locationKind: 'exact' });
+      expect(await focus()).toMatchObject({ hidden: true });
+      expect(await focus('Other')).toMatchObject({ hidden: true });
+      const section = win.document.querySelector('section')!;
+      section.style.display = 'none';
+      expect(await focus('Gallery')).toMatchObject({ hidden: true });
+      section.style.display = 'block';
+      section.after(section.cloneNode());
+      expect(await focus('Gallery')).toMatchObject({ hidden: true });
+    } finally { win.close(); }
+  });
+
   it('reveals a saved blank-area pin inside its scroller and rejects a missing scroller as an exact match', async () => {
     const { win, parentPostMessage } = setupBridgeDom('<div id="pane"></div>', 'comment', ['#pane']);
     try {

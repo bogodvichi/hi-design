@@ -1429,9 +1429,17 @@ function meaningfulDomFallbackTarget(el) {
       .map(tabIdentity)
       .filter(function(id){ return declaredMarkerKey.test(id); }).sort().slice(0, 24);
   }
-  function commentViewMatches(reference, page){
+  function commentPageMatches(reference, page){
     var view = reference?.view;
-    if (!view || view.hash !== location.hash || (view.pageId || null) !== commentPageId(page)) return false;
+    if (!view || (view.pageId || null) !== commentPageId(page)) return false;
+    if (view.hash === location.hash) return true;
+    // The compact anchor view omits the landmark recorded with its display path.
+    var display = reference.display?.view || view;
+    return display.hash === view.hash && display.pageId === view.pageId && matchesSectionFragment(display);
+  }
+  function commentViewMatches(reference, page){
+    if (!commentPageMatches(reference, page)) return false;
+    var view = reference.view;
     if (!view.tabs) return true;
     var active = activeCommentTabs();
     // Legacy captures only listed explicitly declared selections.
@@ -1452,6 +1460,7 @@ function meaningfulDomFallbackTarget(el) {
   var displayReplayControl = null;
   var commentHomeView = null;
   var replayedFragment = null;
+  var departedSection = null;
   var commentRenderWait = 1800;
   function displayRoute(){
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return undefined;
@@ -1461,7 +1470,7 @@ function meaningfulDomFallbackTarget(el) {
     // The preview lease and transport generation change when the document is reopened.
     return url.pathname.replace(/^\\/_od\\/[^/]+(?=\\/)/, '') + url.search;
   }
-  function readDisplayView(){
+  function displayLandmark(){
     var current = Array.from(document.querySelectorAll('nav [aria-current="page"], [role="navigation"] [aria-current="page"]'))
       .filter(function(el){ return !commentElementHidden(el); });
     var headings = current.length ? [] : Array.from(document.querySelectorAll('main h1, [role="main"] h1')).filter(function(el){
@@ -1469,8 +1478,32 @@ function meaningfulDomFallbackTarget(el) {
     });
     var root = current.length === 1 ? current[0] : headings.length === 1 ? headings[0] : null;
     var landmark = root && (root.id || root.getAttribute('aria-label') || commentTargetText(root));
+    return landmark ? landmark.slice(0, 160) : undefined;
+  }
+  function readDisplayView(){
     return { hash:location.hash, pageId:commentPageId(activeCommentPage()) || undefined, tabs:activeCommentTabs(),
-      route:displayRoute(), landmark:landmark ? landmark.slice(0, 160) : undefined };
+      route:displayRoute(), landmark:displayLandmark() };
+  }
+  function visibleSectionFragment(hash){
+    if (!hash || hash[0] !== '#') return false;
+    var targets = declaredNodes('id', hash.slice(1));
+    return targets.length === 1 && !commentElementHidden(targets[0]) && !owningDisplayPopup(targets[0])
+      && !!document.querySelector('a[href="' + hash + '"]:not([role="tab"])');
+  }
+  function sectionLeftView(hash){
+    var targets = declaredNodes('id', hash.slice(1));
+    return !targets.length || targets.length === 1 && commentElementHidden(targets[0]);
+  }
+  function matchesSectionFragment(view){
+    // A section link can run before a reactive render mounts its destination.
+    // Require independent page identity and never equate two different routes.
+    if (!view.landmark && !view.pageId || view.route && view.route !== displayRoute()) return false;
+    if (view.landmark && view.landmark !== displayLandmark()) return false;
+    if (!location.hash) return visibleSectionFragment(view.hash);
+    // Conversely the old fragment can survive after replay leaves its section.
+    return view.hash === '' && departedSection?.hash === location.hash
+      && departedSection.landmark === view.landmark && departedSection.pageId === view.pageId
+      && departedSection.route === displayRoute() && sectionLeftView(location.hash);
   }
   function displayViewMatches(view){
     if (!commentViewMatches({ view:view }, activeCommentPage())) return false;
@@ -2105,7 +2138,7 @@ function meaningfulDomFallbackTarget(el) {
     if (evidence.sourceRevision !== artifactSourceRevision || evidence.target.tag !== 'li'
       || evidence.scope?.tag !== 'div') return null;
     var view = evidence.view, root = document, steps = [];
-    if (location.hash !== view.hash || commentPageId(activeCommentPage()) !== (view.pageId || null)) return null;
+    if (!commentPageMatches(evidence, activeCommentPage())) return null;
     if (view.tabs?.length === 1) {
       var tabs = declaredNodes('id', view.tabs[0]);
       var tab = tabs.length === 1 && tabs[0];
@@ -2268,6 +2301,7 @@ function meaningfulDomFallbackTarget(el) {
     // Fragment navigation updates location before a router's hashchange handler
     // can finish rendering the list. That handler would undo the next detail click.
     var previous = location.hash, pendingHash = false;
+    var section = visibleSectionFragment(previous) && readDisplayView();
     function onPopState(){ pendingHash = location.hash !== previous; }
     function onHashChange(){ pendingHash = false; }
     window.addEventListener('popstate', onPopState);
@@ -2276,7 +2310,13 @@ function meaningfulDomFallbackTarget(el) {
       activateDisplayControl(control, action, true);
       while (!signal.aborted && Date.now() < deadline) {
         await new Promise(function(resolve){ window.requestAnimationFrame(resolve); });
-        if (!signal.aborted && !pendingHash && (displayViewMatches(view) || destination && displayViewMatches(destination))) return true;
+        if (signal.aborted || pendingHash) continue;
+        if (section && location.hash === previous && sectionLeftView(previous)) {
+          var rendered = readDisplayView();
+          if (rendered.landmark !== section.landmark || rendered.pageId !== section.pageId) departedSection = rendered;
+        }
+        if (displayViewMatches(view) || destination && displayViewMatches(destination)) return true;
+        if (section) departedSection = null;
       }
       return false;
     } finally {
@@ -2286,7 +2326,7 @@ function meaningfulDomFallbackTarget(el) {
   }
   async function restoreCommentTab(reference, signal){
     var view = reference?.view;
-    if (!view || location.hash !== view.hash || commentPageId(activeCommentPage()) !== (view.pageId || null)) return false;
+    if (!commentPageMatches(reference, activeCommentPage())) return false;
     var active = activeCommentTabs();
     var missing = view.tabs?.filter(function(id){ return !active.includes(id); });
     if (missing?.length !== 1) return false;
@@ -2605,7 +2645,10 @@ function meaningfulDomFallbackTarget(el) {
       // A preceding step can mount a tablist that was absent when replay started.
       steps = compactDisplayTabSteps(steps);
       var step = steps.shift();
-      if (step.kind === 'view' && !step.container && displayViewMatches(step.view)) { scope = null; resolved = []; continue; }
+      // An intermediate fragment can still drive a router before the next step.
+      if (step.kind === 'view' && !step.container && step.view.hash === location.hash && displayViewMatches(step.view)) {
+        scope = null; resolved = []; continue;
+      }
       control = resolveDisplayStep(step, scope);
       var deadline = Date.now() + commentRenderWait;
       var pendingTable = step.table;
@@ -5010,7 +5053,7 @@ function meaningfulDomFallbackTarget(el) {
   document.addEventListener('click', function(ev){
     schedulePostTargets();
   }, true);
-  window.addEventListener('hashchange', schedulePostTargets);
+  window.addEventListener('hashchange', function(){ departedSection = null; schedulePostTargets(); });
   window.addEventListener('hashchange', rememberDisplayGesture);
   window.addEventListener('popstate', rememberDisplayGesture);
   document.addEventListener('od:preview-page-change', rememberDisplayGesture);
