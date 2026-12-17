@@ -54,7 +54,7 @@ it('keeps the last confirmed preview across superseded requests, late replies an
     vi.advanceTimersByTime(1);
     expect(timedOut).toHaveBeenCalledWith(target);
     expect(preview.result(pending, target.id, {}, true)).toBe(false);
-    expect(render).toHaveBeenLastCalledWith({ visible, pending: null, focus: null });
+    expect(render).toHaveBeenLastCalledWith({ visible, frames: [visible], pending: null, focus: null });
     focus();
     preview.reset();
     expect(render).toHaveBeenLastCalledWith({ visible: null, pending: null, focus: null });
@@ -62,6 +62,42 @@ it('keeps the last confirmed preview across superseded requests, late replies an
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('rechecks a previously located preview before switching back and discards stale views', () => {
+  const render = vi.fn();
+  let serial = 0;
+  const preview = createCommentPreviewLifecycle({
+    requestId: () => String(++serial), canReplay: () => true, render, abort: vi.fn(), timedOut: vi.fn(),
+  });
+  const target = (id: string) => ({ id, position: { homePoint: {}, anchorId: id,
+    artifactAnchor: { sourceRevision: '1:abcd', target: { tag: 'p' } } } });
+  const start = (id: string) => {
+    preview.start(target(id), { recovered: false });
+    return preview.focus!.id;
+  };
+  const locate = (id: string) => {
+    preview.result(start(id), id, { hidden: true }, false);
+    const frame = preview.focus!.id;
+    expect(preview.result(frame, id, { locationKind: 'exact' }, true)).toBe(true);
+    return frame;
+  };
+  const a = locate('a');
+  const b = locate('b');
+  const check = start('a');
+  expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: b, pending: a }));
+  expect(preview.result(check, 'a', { locationKind: 'exact' }, true)).toBe(true);
+  expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: a, pending: null }));
+  const stale = start('b');
+  expect(preview.result(stale, 'b', { locationKind: 'reference' }, true)).toBe(false);
+  expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ visible: a, pending: null }));
+  expect(preview.result(stale, 'b', { locationKind: 'exact' }, true)).toBe(false);
+  const remaining = ['c', 'd', 'e', 'f'].map(locate);
+  expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ frames: remaining }));
+  start('a');
+  expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ pending: null }));
+  preview.reset();
+  expect(render).toHaveBeenLastCalledWith({ visible: null, pending: null, focus: null });
 });
 
 it('uses one task number for the same marked target within an artifact', () => {

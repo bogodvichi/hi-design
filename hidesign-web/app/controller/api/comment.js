@@ -7,7 +7,7 @@ const blobStore = require('../../utils/blob-store.js');
 const { readPreviewData } = require('./share_link');
 const { ReviewOaError, verifyReviewPassword } = require('../../utils/share-review-oa');
 const { recoveredCommentEvidence } = require('../../../../packages/preview-comments/src/comment-runtime.ts');
-const { mergePreviewCommentRecovery, normalizePreviewCommentPageAnchor, normalizePreviewCommentNoticePresentation, normalizePreviewCommentContentPoint, normalizePreviewCommentMarker } =
+const { mergePreviewCommentRecovery, recoverPreviewCommentTarget, normalizePreviewCommentPageAnchor, normalizePreviewCommentNoticePresentation, normalizePreviewCommentContentPoint, normalizePreviewCommentMarker } =
   require('../../../../packages/contracts/src/api/comments.ts');
 
 const VALID_ROLES = new Set(['owner', 'admin', 'member', 'guest']);
@@ -73,7 +73,7 @@ function recoveredPosition(target, recovery) {
   const position = parseJsonb(target.position);
   if (!position || target.parent_id) return;
   const evidence = recoveredCommentEvidence({ position, selector: target.selector }, recovery);
-  return mergePreviewCommentRecovery(position, evidence);
+  return recoverPreviewCommentTarget(position, target.selector, target.element_id, recovery) ?? mergePreviewCommentRecovery(position, evidence);
 }
 
 function parseJsonb(value) {
@@ -541,9 +541,10 @@ class CommentController extends Controller {
 
     const target = ctx.state.commentRecoveryTarget;
     if (target && comment.recoveryOnly === true) {
-      const { anchorId, artifactAnchor } = comment.position || {};
+      const { anchorId, artifactAnchor, contentPoint, pageId } = comment.position || {};
       const position = !target.deleted && target.file_path === comment.filePath
-        && recoveredPosition(target, { ...artifactAnchor, anchorId });
+        && recoveredPosition(target, { ...artifactAnchor, anchorId, region: contentPoint?.region, pageId,
+          childTags: artifactAnchor?.target?.childTags, resourceHash: artifactAnchor?.target?.resourceHash });
       // A later repair or deletion wins over delayed outbox deliveries.
       if (!position) {
         ctx.body = { seq: Number(target.seq) };

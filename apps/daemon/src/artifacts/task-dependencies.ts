@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { TaskDependencyBinding, TaskDependencyFile, TaskDependencySource } from '@open-design/contracts';
 import { stageActiveSkill } from '../cwd-aliases.js';
@@ -323,12 +323,40 @@ export async function stageTaskSkillDependency(input: {
   const verification: SkillVerification | undefined = input.dependencies.some(binding => binding.sourceKey === input.folderName)
     ? { retainedBytes: 0, files: new Map() } : undefined;
   const sourceFiles = await inventory(await realpath(input.sourceDir), true, verification);
-  const inspect = (root: string) => inspectStagedSkill(input.cwd, root, input.folderName, verification);
+  const inspect = (root: string, cwd = input.cwd) => inspectStagedSkill(cwd, root, input.folderName, verification);
   const digest = digestFiles(sourceFiles);
+  const stage = async (cwd: string, root: string) => {
+    const result = await stageActiveSkill(cwd, root.slice('.od-skills/'.length), input.sourceDir);
+    if (!result.staged) throw new TaskDependencyError('DEPENDENCY_STAGE_FAILED', result.reason ?? 'Cannot stage Skill');
+    const binding = await inspect(root, cwd);
+    if (binding.digest !== digest) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Skill changed during staging');
+    return binding;
+  };
   const prior = input.dependencies.find((binding) => binding.sourceKey === input.folderName && binding.digest === digest);
   if (prior) {
-    const actual = await inspect(prior.root);
-    if (actual.digest !== prior.digest) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Pinned Skill bytes were modified');
+    try {
+      const actual = await inspect(prior.root);
+      if (actual.digest !== prior.digest) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Pinned Skill bytes were modified');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const destination = path.join(input.cwd, prior.root);
+      // An ENOENT inside an existing snapshot can be a concurrent change to its contents.
+      const existing = await lstat(destination).catch((statError: NodeJS.ErrnoException) => {
+        if (statError.code !== 'ENOENT') throw statError;
+      });
+      if (existing) throw error;
+
+      const aliasRoot = path.join(input.cwd, '.od-skills');
+      await mkdir(aliasRoot, { recursive: true });
+      await assertRealDirectory(aliasRoot);
+      const stagingCwd = await mkdtemp(path.join(aliasRoot, '.restore-'));
+      try {
+        await stage(stagingCwd, prior.root);
+        await rename(path.join(stagingCwd, prior.root), destination);
+      } finally {
+        await rm(stagingCwd, { recursive: true, force: true });
+      }
+    }
     return prior;
   }
   const originalRoot = `.od-skills/${input.folderName}`;
@@ -354,11 +382,7 @@ export async function stageTaskSkillDependency(input: {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
-  const result = await stageActiveSkill(input.cwd, segment, input.sourceDir);
-  if (!result.staged) throw new TaskDependencyError('DEPENDENCY_STAGE_FAILED', result.reason ?? 'Cannot stage Skill');
-  const binding = await inspect(`.od-skills/${segment}`);
-  if (binding.digest !== digest) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Skill changed during staging');
-  return binding;
+  return stage(input.cwd, `.od-skills/${segment}`);
 }
 
 /** Task duplication keeps resource paths and locks, separate from business files. */

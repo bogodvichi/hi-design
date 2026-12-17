@@ -188,20 +188,37 @@ export function normalizePreviewCommentPageAnchor(input: unknown): Pick<PreviewC
   return { pageId, ...(valid(x) && valid(y) ? { pagePoint: { x, y } } : {}) };
 }
 
+export interface PreviewCommentRegion {
+  tag: 'section' | 'article' | 'div';
+  heading: string;
+  x: number;
+  y: number;
+}
+
+function normalizeCommentRegion(value: unknown): PreviewCommentRegion | undefined {
+  const region = value as PreviewCommentRegion;
+  if (!region || !['section', 'article', 'div'].includes(region.tag)
+    || typeof region.heading !== 'string' || !region.heading.trim() || region.heading.length > 160) return;
+  const point = referenceOffset(region);
+  return point && { tag: region.tag, heading: region.heading, ...point };
+}
+
 export function normalizePreviewCommentContentPoint(input: unknown): PreviewCommentPosition['contentPoint'] {
   if (!input || typeof input !== 'object') return undefined;
-  const { x, y, containerSelector, documentPoint, viewportWidth, viewportHeight, flowAnchor } =
+  const { x, y, containerSelector, documentPoint, viewportWidth, viewportHeight, flowAnchor, region, unverified } =
     input as NonNullable<PreviewCommentPosition['contentPoint']>;
   const valid = (value: unknown): value is number =>
     typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1_000_000;
   if (!valid(x) || !valid(y)) return undefined;
   if (containerSelector !== undefined && (typeof containerSelector !== 'string'
     || !containerSelector.trim() || containerSelector.length > 1024)) return undefined;
+  const area = normalizeCommentRegion(region);
   const documentX = documentPoint?.x;
   const documentY = documentPoint?.y;
   return {
     x, y,
     ...(containerSelector ? { containerSelector } : {}),
+    ...(area ? { region: area } : unverified === true || region ? { unverified: true as const } : {}),
     ...(valid(documentX) && valid(documentY) ? { documentPoint: { x: documentX, y: documentY } } : {}),
     ...(valid(viewportWidth) && viewportWidth > 0 ? { viewportWidth } : {}),
     ...(valid(viewportHeight) && viewportHeight > 0 ? { viewportHeight } : {}),
@@ -391,9 +408,12 @@ export interface PreviewCommentPresentation {
 }
 
 const fingerprintAttributes = ['id', 'data-od-page-id', 'data-comment-key', 'data-testid', 'data-key', 'data-row-key', 'data-device-id',
-  'data-comment-row-key', 'data-record-id', 'data-item-id', 'name', 'aria-label'] as const;
+  'data-comment-row-key', 'data-record-id', 'data-item-id', 'data-id', 'data-uuid', 'data-row-id',
+  'data-resource-id', 'data-order-id', 'data-product-id', 'data-user-id', 'name', 'aria-label'] as const;
 
 export interface PreviewCommentFingerprint {
+  resourceHash?: string;
+  childTags?: string;
   selector: string;
   tag: string;
   placeholder?: string;
@@ -429,7 +449,7 @@ interface PreviewCommentChoice {
 
 export interface PreviewCommentReference {
   /** The authored active page and URL fragment at creation. */
-  view: { pageId?: string; hash: string; tabs?: string[]; choices?: PreviewCommentChoice[] };
+  view: { pageId?: string; hash: string; route?: string; tabs?: string[]; choices?: PreviewCommentChoice[] };
   fingerprint?: PreviewCommentFingerprint;
   /** The view can be restored even when its controls have no distinct identity. */
   unresolved?: {
@@ -447,10 +467,12 @@ type PreviewCommentDisplayView = PreviewCommentReference['view'] & { route?: str
 
 export interface PreviewCommentTableRow {
   cells: string[];
+  header?: string;
   column: number;
   /** The target belongs to the keyed row's expansion, not the toggle cell. */
   expanded?: true;
   tableKey?: string;
+  nativeTable?: PreviewCommentFingerprint;
   key?: { property: string; value: string };
   columnKey?: string;
   category?: { label: string; key: string };
@@ -533,7 +555,9 @@ function validMarkerKey(value: unknown): value is string {
 
 function normalizeCommentFingerprint(input: unknown): PreviewCommentFingerprint | undefined {
   if (!input || typeof input !== 'object') return undefined;
-  const { selector, tag, key, text, placeholder, label, attributes, textHash } = input as PreviewCommentFingerprint;
+  const { selector, tag, key, text, placeholder, label, attributes, textHash, childTags, resourceHash } = input as PreviewCommentFingerprint;
+  if (childTags !== undefined && (typeof childTags !== 'string' || childTags.length > 256
+    || !/^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$/.test(childTags))) return;
   if (typeof selector !== 'string' || !selector || selector.length > 1024
     || typeof tag !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(tag)) return undefined;
   const stableKey = key && fingerprintAttributes.includes(key.attribute)
@@ -548,8 +572,9 @@ function normalizeCommentFingerprint(input: unknown): PreviewCommentFingerprint 
   if (text !== undefined && (typeof text !== 'string' || text.length > 160)) return;
   if (placeholder !== undefined && (!['input', 'textarea'].includes(tag)
     || typeof placeholder !== 'string' || !placeholder.trim() || placeholder.length > 160)) return;
-  if (!stableKey && !text?.trim() && !placeholder && !label) return;
-  return { selector, tag, ...(stableKey ? { key: { attribute: stableKey.attribute, value: stableKey.value } } : {}),
+  if (resourceHash !== undefined && (typeof resourceHash !== 'string' || !/^[0-9a-f]{16}$/.test(resourceHash))) return;
+  if (!stableKey && !text?.trim() && !placeholder && !label && !resourceHash) return;
+  return { selector, tag, ...(resourceHash ? { resourceHash } : {}), ...(childTags ? { childTags } : {}), ...(stableKey ? { key: { attribute: stableKey.attribute, value: stableKey.value } } : {}),
     ...(attributes ? { attributes: { ...attributes } } : {}), ...(textHash ? { textHash } : {}),
     ...(text?.trim() ? { text } : {}), ...(placeholder ? { placeholder } : {}), ...(label ? { label } : {}) };
 }
@@ -616,10 +641,13 @@ function normalizeCommentDisplayView(view: unknown): PreviewCommentDisplayView |
 }
 
 function normalizeCommentRow(row: PreviewCommentTableRow | undefined): PreviewCommentTableRow | undefined {
-  if (!row || !Array.isArray(row.cells) || row.cells.length > 64
+  const nativeTable = normalizeCommentFingerprint(row?.nativeTable);
+  if (!row || (row.nativeTable !== undefined && (nativeTable?.tag !== 'table' || !nativeTable.key || row.tableKey !== undefined))
+    || !Array.isArray(row.cells) || row.cells.length > 64
     || !row.cells.every(cell => typeof cell === 'string' && cell.length <= 160)
     || !Number.isInteger(row.column) || row.column < 0 || row.column >= row.cells.length
     || (row.expanded !== undefined && (row.expanded !== true || !row.key))
+    || (row.header !== undefined && (!row.key || typeof row.header !== 'string' || !row.header.trim() || row.header.length > 160))
     || (row.tableKey !== undefined && !validMarkerKey(row.tableKey))
     || (row.columnKey !== undefined && !validMarkerKey(row.columnKey))
     || (row.page !== undefined && (!Number.isSafeInteger(row.page) || row.page < 1))
@@ -629,6 +657,8 @@ function normalizeCommentRow(row: PreviewCommentTableRow | undefined): PreviewCo
       || typeof row.category.label !== 'string' || !row.category.label.trim() || row.category.label.length > 160))) return undefined;
   return {
     cells: [...row.cells], column: row.column,
+    ...(nativeTable ? { nativeTable } : {}),
+    ...(row.header ? { header: row.header } : {}),
     ...(row.expanded ? { expanded: true } : {}),
     ...(row.tableKey ? { tableKey: row.tableKey } : {}),
     ...(row.key ? { key: { property: row.key.property, value: row.key.value } } : {}),
@@ -687,6 +717,7 @@ function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentAr
   if (!identity || (scope !== undefined && !owner)
     || typeof sourceRevision !== 'string' || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(sourceRevision)
     || !view || typeof view.hash !== 'string' || view.hash.length > 1024
+    || (view.route !== undefined && !normalizeCommentDisplayView(view))
     || (view.pageId !== undefined && !validMarkerKey(view.pageId))
     || (view.tabs !== undefined && (!Array.isArray(view.tabs) || view.tabs.length > 24 || !view.tabs.every(validMarkerKey)))) {
     return undefined;
@@ -716,7 +747,7 @@ function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentAr
     ...(displayChain ? { display: displayChain } : {}),
     ...(sourceMarked === true ? { sourceMarked: true } : {}),
     ...(normalizedRow ? { row: normalizedRow } : {}),
-    view: { hash: view.hash, ...(view.pageId ? { pageId: view.pageId } : {}), ...(view.tabs ? { tabs: [...view.tabs] } : {}),
+    view: { hash: view.hash, ...(view.route ? { route: view.route } : {}), ...(view.pageId ? { pageId: view.pageId } : {}), ...(view.tabs ? { tabs: [...view.tabs] } : {}),
       ...(choices ? { choices } : {}) },
   };
 }
@@ -776,8 +807,9 @@ export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewComme
       ...(validMarkerKey(presentation.expectedOverlay) ? { expectedOverlay: presentation.expectedOverlay } : {}),
       ...(dependencies ? { dependencies } : {}),
     } } : {}),
-    ...(view && typeof view.hash === 'string' && view.hash.length <= 1024 && viewportOffset ? { reference: {
-      view: { hash: view.hash, ...(validMarkerKey(view.pageId) ? { pageId: view.pageId } : {}),
+    ...(view && typeof view.hash === 'string' && view.hash.length <= 1024 && viewportOffset
+      && (view.route === undefined || normalizeCommentDisplayView(view)) ? { reference: {
+      view: { hash: view.hash, ...(view.route ? { route: view.route } : {}), ...(validMarkerKey(view.pageId) ? { pageId: view.pageId } : {}),
         ...(choices ? { choices } : {}),
         ...(Array.isArray(view.tabs) && view.tabs.length <= 24 && view.tabs.every(validMarkerKey) ? { tabs: [...view.tabs] } : {}) },
       ...(fingerprint ? { fingerprint } : {}),
@@ -837,6 +869,8 @@ export interface PreviewCommentPosition {
     viewportHeight?: number;
     /** Content-space bounds of the nearby block at capture. */
     flowAnchor?: { selector: string; y: number; height: number };
+    region?: PreviewCommentRegion;
+    unverified?: true;
   };
   interactionSteps?: PreviewCommentInteractionStep[];
   /** Inert presentation of a transient notice observed in the preview. */
@@ -1004,11 +1038,72 @@ export interface PreviewCommentUpsertRequest {
   authorMemberId?: string;
 }
 
-export interface PreviewCommentRecovery {
+export type PreviewCommentRecovery = {
+  region: PreviewCommentRegion;
+  pageId: string;
+} | {
+  anchorId: string;
+  sourceRevision: string;
+  childTags: string;
+} | {
+  anchorId: string;
+  sourceRevision: string;
+  resourceHash: string;
+} | {
   anchorId: string;
   sourceRevision: string;
   imageRevision?: string;
   display: NonNullable<PreviewCommentArtifactAnchor['display']>;
+};
+
+/** Only supplement an unresolved legacy target. Never replace its route, selector or original coordinates. */
+export function recoverPreviewCommentTarget(position: PreviewCommentPosition, selector: string, elementId: string, recovery: unknown) {
+  const patch = recovery as { resourceHash?: string; childTags?: string; anchorId?: string; sourceRevision?: string; pageId?: string; region?: unknown };
+  const reference = position.reference;
+  const pending = reference?.unresolved;
+  if (patch?.resourceHash && reference && !position.anchorId && !position.artifactAnchor && !position.presentation
+    && pending?.reason === 'targetInsufficient' && !reference.fingerprint && !reference.view.choices
+    && !reference.view.tabs?.length && position.pageId && position.pageId === reference.view.pageId
+    && pending.sourceRevision === patch.sourceRevision && pending.owner?.root.key
+    && !pending.owner.itemKey && !pending.owner.record && !pending.display
+    && typeof patch.anchorId === 'string' && /^auto_[0-9a-f]{16}$/.test(patch.anchorId)
+    && / > img:nth-of-type\(\d+\)$/.test(selector)) {
+    const pages = (reference.ancestorChain ?? []).filter(({ identity }) => identity.key?.attribute === 'data-od-page-id');
+    const page = pages[0]?.identity;
+    if (pages.length !== 1 || !page?.label || page.key?.value !== position.pageId
+      || !page.selector.startsWith(pending.owner.root.selector + ' > ') || !selector.startsWith(page.selector + ' > ')) return;
+    const artifactAnchor = normalizePreviewCommentArtifactAnchor({
+      sourceRevision: pending.sourceRevision, owner: pending.owner, scope: pending.owner.root, view: reference.view,
+      target: { selector, tag: 'img', label: page.label, resourceHash: patch.resourceHash },
+    });
+    if (!artifactAnchor) return;
+    const updated = { ...reference, fingerprint: artifactAnchor.target };
+    delete updated.unresolved;
+    return { ...position, anchorId: patch.anchorId, artifactAnchor, reference: updated };
+  }
+  if (patch?.childTags && !position.anchorId && !position.artifactAnchor && !position.presentation
+    && pending && !pending.reason && !pending.owner && !pending.candidate && !reference.view.choices
+    && pending.sourceRevision === patch.sourceRevision && reference.fingerprint?.selector === selector
+    && reference.fingerprint.text && !reference.fingerprint.key
+    && typeof patch.anchorId === 'string' && /^auto_[0-9a-f]{16}$/.test(patch.anchorId)) {
+    const scope = reference.ancestorChain?.[0]?.identity;
+    if (!scope || !selector.startsWith(scope.selector + ' > ')) return;
+    const artifactAnchor = normalizePreviewCommentArtifactAnchor({
+      sourceRevision: pending.sourceRevision, target: { ...reference.fingerprint, childTags: patch.childTags },
+      scope, display: pending.display, view: reference.view,
+    });
+    if (!artifactAnchor) return;
+    const updated = { ...reference };
+    delete updated.unresolved;
+    return { ...position, anchorId: patch.anchorId, artifactAnchor, reference: updated };
+  }
+  if (!position.contentPoint || position.contentPoint.region || position.contentPoint.containerSelector
+    || position.reference || position.anchorId || !position.pagePoint || !position.pageId
+    || position.homePoint?.view?.pageId !== position.pageId || !/^pin-[\w-]+$/.test(elementId)) return;
+  // Shared free pins historically stored only the generated pin UUID.
+  if (selector ? selector !== `[data-od-pin="${elementId}"]` : !/^pin-[0-9a-f-]{36}$/.test(elementId)) return;
+  const region = patch?.pageId === position.pageId && normalizeCommentRegion(patch.region);
+  if (region) return { ...position, contentPoint: { ...position.contentPoint, region } };
 }
 
 /** Merge only validated marker evidence into the stored position, never client-supplied geometry. */
