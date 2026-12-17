@@ -32,6 +32,21 @@ async function commitBranch(
   await git(['push', 'origin', `${branch}:refs/heads/${branch}`], seedDir);
 }
 
+// Creation warms the managed worktree off the response path, so a test that
+// asserts the activated shape has to wait for that background write instead of
+// assuming it already landed.
+async function waitForActiveWorktree(id: string, dataDir: string): Promise<void> {
+  const db = openDatabase(process.cwd(), { dataDir });
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    if (getProject(db, id)?.metadata?.defaultGitBranch?.worktreeState === 'active') return;
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for worktree activation of ${id}`);
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+  }
+}
+
 describe('project routes materialize selected git branches', () => {
   let server: import('node:http').Server;
   let baseUrl: string;
@@ -79,7 +94,7 @@ describe('project routes materialize selected git branches', () => {
     await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
   });
 
-  it('marks a branch selected before the first message pending', async () => {
+  it('initializes the selected branch worktree right after creation', async () => {
     const id = `git-worktree-create-${randomUUID()}`;
     createdProjects.push(id);
     const response = await fetch(`${baseUrl}/api/projects`, {
@@ -117,8 +132,42 @@ describe('project routes materialize selected git branches', () => {
       gitRefId,
       worktreeState: 'pending',
     });
+    // The create response still carries the deferred selection: activation runs
+    // off the response path so a slow or failing clone never fails creation.
+    await waitForActiveWorktree(id, dataDir);
+    expect(existsSync(resolve(projectsRoot, id, '.worktree', '.git'))).toBe(true);
     expect(existsSync(resolve(projectsRoot, id, '.git'))).toBe(false);
     expect(existsSync(resolve(projectsRoot, id, 'index.html'))).toBe(false);
+  });
+
+  it('keeps a newly created task when the eager worktree clone fails', async () => {
+    const id = `git-worktree-create-unreachable-${randomUUID()}`;
+    createdProjects.push(id);
+    const response = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        name: 'Git worktree unreachable',
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: {
+            repositoryUrl: resolve(dataDir, `missing-remote-${randomUUID()}.git`),
+            branch: 'feature/created',
+            gitRefId,
+          },
+        },
+      }),
+    });
+    expect(response.status).toBe(200);
+    const json = (await response.json()) as {
+      project: { metadata?: { defaultGitBranch?: { worktreeState?: string } } };
+    };
+    expect(json.project.metadata?.defaultGitBranch?.worktreeState).toBe('pending');
+    // The task survives the failed clone and stays deferred so the first run or
+    // the Git panel pull retries the same activation.
+    const db = openDatabase(process.cwd(), { dataDir });
+    expect(getProject(db, id)?.metadata?.defaultGitBranch?.worktreeState).toBe('pending');
   });
 
   it('rejects binding Git to a blank project after creation', async () => {
@@ -175,6 +224,7 @@ describe('project routes materialize selected git branches', () => {
       }),
     });
     expect(createResponse.status).toBe(200);
+    await waitForActiveWorktree(id, dataDir);
 
     const patchResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -214,7 +264,7 @@ describe('project routes materialize selected git branches', () => {
     };
     expect(kept.project.metadata?.defaultGitBranch).toMatchObject({
       branch: 'feature/created',
-      worktreeState: 'pending',
+      worktreeState: 'active',
     });
 
     const clearResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}`, {
@@ -248,6 +298,7 @@ describe('project routes materialize selected git branches', () => {
       }),
     });
     expect(createResponse.status).toBe(200);
+    await waitForActiveWorktree(id, dataDir);
 
     const prepared = await prepareProjectGitWorktree({
       metadata: {
@@ -265,7 +316,6 @@ describe('project routes materialize selected git branches', () => {
     });
     expect(prepared).toMatchObject({
       selectedBranch: 'feature/created',
-      worktreeCreated: true,
     });
     const activeMetadata = {
       kind: 'prototype',

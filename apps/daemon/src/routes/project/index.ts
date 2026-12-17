@@ -288,6 +288,12 @@ function sameLocalCatalogScopes(left: unknown, right: unknown): boolean {
 
 export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'templates' | 'status' | 'events' | 'ids' | 'telemetry' | 'appConfig' | 'agents' | 'validation' | 'collabSync'> {
   onLocalCommentsChanged?: (projectId: string) => void;
+  /**
+   * Push the `project-metadata-changed` thin signal after a background
+   * metadata write this route owns, so an open view re-fetches the record
+   * instead of keeping the value the response carried.
+   */
+  notifyProjectMetadataChanged?: (projectId: string) => void;
   pluginScope?: {
     loadRegistry: (options: {
       workspaceId?: string | null;
@@ -2179,6 +2185,20 @@ function markNewProjectGitWorktreePending(
     ...metadata,
     defaultGitBranch: { ...currentBranch, worktreeState: 'pending' },
   };
+}
+
+/**
+ * A selection marked `pending` at creation is the only shape that still owes
+ * the task its managed worktree. Imported user folders own their own Git
+ * state and must never be warmed into a daemon-managed worktree.
+ */
+function hasPendingProjectGitWorktree(
+  metadata: Record<string, unknown> | null | undefined,
+): boolean {
+  const branch = metadata?.defaultGitBranch;
+  if (!branch || typeof branch !== 'object') return false;
+  if ((branch as { worktreeState?: unknown }).worktreeState !== 'pending') return false;
+  return hasGitWorktreeMetadata(metadata);
 }
 
 function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, unknown> {
@@ -5751,6 +5771,32 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
            }
          }
        }
+     }
+     // A Git-linked task owns its repository in `<task root>/.worktree`, so the
+     // first conversation should not be the thing that pays for the clone.
+     // Warm the worktree as soon as the task row exists. It stays off the
+     // response path on purpose: creation is already durable, a failed clone
+     // leaves the selection `pending`, and the first run (or the Git panel
+     // pull) retries the same activation through the shared per-project queue.
+     const activateProjectGitWorktree = ctx.projectFiles.activateProjectGitWorktree;
+     if (
+       typeof activateProjectGitWorktree === 'function'
+       && hasPendingProjectGitWorktree(pendingProjectMetadata)
+     ) {
+       void (async () => {
+         try {
+           await activateProjectGitWorktree(
+             id,
+             pendingProjectMetadata as unknown as ProjectMetadata,
+           );
+           ctx.notifyProjectMetadataChanged?.(id);
+         } catch (error) {
+           console.warn(
+             `[project-git-worktree] activation after project create failed for ${id}:`,
+             error,
+           );
+         }
+       })();
      }
      // After seeding template HTML, generate a cover screenshot so the
      // new project's list card shows a preview image immediately.

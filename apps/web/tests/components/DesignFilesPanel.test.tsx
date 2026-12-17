@@ -1274,3 +1274,139 @@ describe("DesignFilesPanel pending sync (downloadPending)", () => {
     expect(document.querySelector(".skeleton-block")).toBeNull();
   });
 });
+
+// Artifact-output directories (preview-dist, dist, build, out, output,
+// .output) hold deliverables, so the session view shows their HTML pages only:
+// every other file under them stays hidden, and a directory without any HTML
+// beneath it disappears entirely.
+describe("DesignFilesPanel artifact output directories", () => {
+  afterEach(() => cleanup());
+
+  const dirNames = () =>
+    [...document.querySelectorAll(".df-dir-row .df-row-name")].map(
+      (el) => el.textContent,
+    );
+
+  function openFolder(name: string) {
+    const row = [...document.querySelectorAll(".df-dir-row")].find(
+      (candidate) =>
+        candidate.querySelector(".df-row-name")?.textContent === name,
+    );
+    fireEvent.click(row!.querySelector(".df-row-name-btn")!);
+  }
+
+  it("lists only HTML under output directories and hides directories without HTML", () => {
+    renderPanel([
+      file({ name: "preview-dist/index.html" }),
+      file({ name: "preview-dist/pages/about.html" }),
+      file({
+        name: "preview-dist/assets/app.js",
+        kind: "code",
+        mime: "text/javascript",
+      }),
+      file({
+        name: "preview-dist/assets/img/logo.png",
+        kind: "image",
+        mime: "image/png",
+      }),
+      file({
+        name: "dist/vendor/app.js",
+        kind: "code",
+        mime: "text/javascript",
+      }),
+      file({ name: "source/logo.png", kind: "image", mime: "image/png" }),
+    ]);
+
+    // `dist` holds no HTML at all, so the directory itself is gone; `source`
+    // is not an output directory and keeps its regular content.
+    clickTab("folders");
+    expect(dirNames()).toEqual(["preview-dist", "source"]);
+
+    openFolder("preview-dist");
+    clickTab("folders");
+    expect(dirNames()).toEqual(["pages"]);
+
+    // Build resources under an output directory never reach any list.
+    expect(
+      screen.queryByTestId("design-file-row-preview-dist/assets/app.js"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("design-file-row-preview-dist/assets/img/logo.png"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("design-file-row-dist/vendor/app.js"),
+    ).toBeNull();
+  });
+
+  it("hides persisted output folders that hold no HTML page", () => {
+    renderPanel([file({ name: "preview-dist/index.html" })], {
+      folders: [
+        folder("dist"),
+        folder("dist/assets"),
+        folder("preview-dist"),
+        folder("source"),
+      ],
+    });
+
+    clickTab("folders");
+    expect(dirNames()).toEqual(["preview-dist", "source"]);
+  });
+
+  it("shows the empty state when every task file is a hidden output resource", () => {
+    renderPanel(
+      [
+        file({
+          name: "dist/vendor/app.js",
+          kind: "code",
+          mime: "text/javascript",
+        }),
+        file({
+          name: "preview-dist/assets/logo.png",
+          kind: "image",
+          mime: "image/png",
+        }),
+      ],
+      { folders: [folder("dist"), folder("preview-dist")] },
+    );
+
+    expect(screen.getByTestId("design-files-empty")).toBeTruthy();
+    expect(tabLabels()).toEqual([]);
+  });
+
+  it("keeps HTML pages in nested output directories and hides their resource folders", () => {
+    renderPanel([
+      file({ name: "app/dist/index.html" }),
+      file({
+        name: "app/dist/assets/app.js",
+        kind: "code",
+        mime: "text/javascript",
+      }),
+      file({ name: ".output/report.html" }),
+      file({
+        name: ".output/assets/app.js",
+        kind: "code",
+        mime: "text/javascript",
+      }),
+    ]);
+
+    expect(
+      screen.getByTestId("design-file-row-app/dist/index.html"),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("design-file-row-.output/report.html"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByTestId("design-file-row-app/dist/assets/app.js"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("design-file-row-.output/assets/app.js"),
+    ).toBeNull();
+
+    clickTab("folders");
+    expect(dirNames()).toEqual([".output", "app"]);
+
+    openFolder("app");
+    clickTab("folders");
+    expect(dirNames()).toEqual(["dist"]);
+  });
+});

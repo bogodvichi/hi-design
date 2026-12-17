@@ -3120,6 +3120,14 @@ export async function startServer({
     const state = metadata?.defaultGitBranch?.worktreeState;
     return state === 'pending' || state === 'switching';
   };
+  const isSameProjectGitBranchBinding = (
+    a: ProjectMetadata['defaultGitBranch'],
+    b: ProjectMetadata['defaultGitBranch'],
+  ) => {
+    if (!a || !b) return false;
+    return String(a.repositoryUrl ?? '').trim() === String(b.repositoryUrl ?? '').trim()
+      && String(a.branch ?? '').trim() === String(b.branch ?? '').trim();
+  };
   const activateProjectGitWorktreeForRun = async (
     projectId: string,
     requestedMetadata: ProjectMetadata | null,
@@ -3132,15 +3140,55 @@ export async function startServer({
       // branch/repository selection while an older activation was in flight.
       const metadata = getProject(db, projectId)?.metadata ?? requestedMetadata;
       if (!isDeferredProjectGitWorktree(metadata)) return metadata;
+      const requestedBranch = metadata?.defaultGitBranch ?? null;
+      // A long clone can outlive the selection that asked for it. Anything
+      // that deletes or overwrites task-root content must first confirm the
+      // task still owes this exact worktree.
+      const stillOwesThisWorktree = () => {
+        try {
+          const current = getProject(db, projectId)?.metadata ?? null;
+          return isDeferredProjectGitWorktree(current)
+            && isSameProjectGitBranchBinding(current?.defaultGitBranch, requestedBranch);
+        } catch {
+          return false;
+        }
+      };
       const activeMetadata = await activateProjectGitWorktreeSelection({
         metadata,
         projectId,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
+        shouldProceed: stillOwesThisWorktree,
       });
-      const updatedProject = updateProject(db, projectId, {
-        metadata: activeMetadata,
-      });
+      if (!activeMetadata) {
+        // Superseded mid-flight: another surface owns the selection now, so
+        // this activation must neither persist nor clean up anything.
+        const current = getProject(db, projectId)?.metadata ?? null;
+        if (!current) {
+          throw new Error('Project disappeared during Git worktree activation.');
+        }
+        return current;
+      }
+      // Re-read inside the transaction so a concurrent metadata write (runtime
+      // dependencies, folder moves) survives; only the worktree state flips.
+      const updatedProject = db.transaction(() => {
+        const current = getProject(db, projectId);
+        if (!current) return null;
+        const currentMetadata = current.metadata ?? {};
+        const currentBranch = currentMetadata.defaultGitBranch;
+        if (
+          !isDeferredProjectGitWorktree(currentMetadata)
+          || !isSameProjectGitBranchBinding(currentBranch, requestedBranch)
+        ) {
+          return current;
+        }
+        return updateProject(db, projectId, {
+          metadata: {
+            ...currentMetadata,
+            defaultGitBranch: { ...currentBranch, worktreeState: 'active' },
+          },
+        });
+      })();
       if (!updatedProject) {
         throw new Error('Project disappeared during Git worktree activation.');
       }
@@ -8908,6 +8956,12 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     }, () => resolveProjectFilePath(root, id, name, metadata, taskDependencyAccess)),
     copyTaskDependencies: (sourceId, source, target, dependencies) => copyTaskDependencies(source, target, dependencies,
       taskDependencyAccess, binding => recoverDirectoryDependency(sourceId, source, binding)),
+    // Creation warms the managed worktree off the response path so a
+    // Git-linked task owns its repository before the first conversation needs
+    // it. The run path shares the same per-project activation queue, so a chat
+    // that starts immediately waits for the in-flight activation instead of
+    // cloning a second time.
+    activateProjectGitWorktree: activateProjectGitWorktreeForRun,
     beginTaskDependencyAccess: (metadata?: ProjectMetadata | null) => beginTaskDependencyAccess(metadata?.runtimeDependencies, taskDependencyAccess),
     checkTaskDependencyAccess: (metadata) => checkTaskDependencyAccess(metadata?.runtimeDependencies, taskDependencyAccess),
     revokePreviewScope: (scope: string) => projectPreviewScopes.revoke(scope),
@@ -9375,6 +9429,16 @@ const projectRouteResult = registerProjectRoutes(app, {
     db,
     onLocalCommentsChanged: (projectId) => {
       emitProjectEvent(projectId, { type: 'comment-changed', projectId, at: Date.now() });
+    },
+    // Creation warms the Git worktree off the response path; this pushes the
+    // thin signal once that background write lands so an open view re-fetches
+    // the record instead of keeping the response's `pending` selection.
+    notifyProjectMetadataChanged: (projectId) => {
+      emitProjectEvent(projectId, {
+        type: 'project-metadata-changed',
+        projectId,
+        at: Date.now(),
+      });
     },
     design,
     http: httpDeps,

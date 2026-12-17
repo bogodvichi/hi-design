@@ -46,9 +46,14 @@ const temporaryRoots: string[] = [];
 
 afterEach(async () => {
   beforeGitCommand = undefined;
+  // A fixture `git commit`/`push` can leave a short-lived background
+  // maintenance child holding the seed repo on Windows, so a single-shot
+  // `rm` reports EBUSY while that handle drains.
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, {
     recursive: true,
     force: true,
+    maxRetries: 5,
+    retryDelay: 100,
   })));
 });
 
@@ -235,7 +240,7 @@ describe('prepareProjectGitWorktree', () => {
       dataDir,
     });
 
-    expect(activeMetadata.defaultGitBranch?.worktreeState).toBe('active');
+    expect(activeMetadata?.defaultGitBranch?.worktreeState).toBe('active');
     expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
     expect(await currentBranch(worktreeRoot)).toBe('HEAD');
     expect(await git(['config', 'od.repositoryUrl'], worktreeRoot)).toBe(remoteDir);
@@ -277,7 +282,7 @@ describe('prepareProjectGitWorktree', () => {
       dataDir,
     });
 
-    expect(activeMetadata.defaultGitBranch?.worktreeState).toBe('active');
+    expect(activeMetadata?.defaultGitBranch?.worktreeState).toBe('active');
     expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
     expect(await currentBranch(worktreeRoot)).toBe('HEAD');
     expect(await git(['rev-parse', 'HEAD'], worktreeRoot))
@@ -298,6 +303,35 @@ describe('prepareProjectGitWorktree', () => {
       '?? preview.config.json',
     ]);
     expect((await readdir(outerRoot)).sort()).toEqual(['.worktree']);
+  });
+
+  it('leaves stranded task-root content alone when another surface settles the selection', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/pending');
+    const projectId = 'git-workspace-superseded';
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
+    const stranded = path.join(worktreeRoot, '.od-resources', 'web-fixture');
+    await mkdir(stranded, { recursive: true });
+    await writeFile(path.join(stranded, 'runtime.js'), 'window.platformRuntime = "fixed-v1";\n', 'utf8');
+
+    // The activation is allowed to start, then another surface settles the
+    // selection while it is still in flight.
+    let checks = 0;
+    const activeMetadata = await activateProjectGitWorktreeSelection({
+      metadata: pendingMetadata('feature/pending', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+      shouldProceed: () => ++checks <= 2,
+    });
+
+    expect(activeMetadata).toBeNull();
+    expect(await readFile(path.join(stranded, 'runtime.js'), 'utf8'))
+      .toBe('window.platformRuntime = "fixed-v1";\n');
+    expect(await stat(path.join(worktreeRoot, '.git')).catch(() => null)).toBeNull();
   });
 
   it('refreshes the shared context checkout when pulling the selected branch', { timeout: 120_000 }, async () => {
