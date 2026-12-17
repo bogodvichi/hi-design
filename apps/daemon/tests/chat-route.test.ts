@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DEVELOPMENT_PREVIEW_TAB_ID } from '@open-design/contracts';
-import type { ChatRunCreateResponse, ConversationResponse, CreateProjectResponse, ProjectMetadata } from '@open-design/contracts';
+import type { ChatRunCreateRequest, ChatRunCreateResponse, ConversationResponse, CreateProjectResponse, ProjectMetadata } from '@open-design/contracts';
 import {
   bufferedAntigravityGeminiFirstTokenAt,
   composeLiveInstructionPrompt,
@@ -100,8 +100,8 @@ describe('/api/chat', () => {
   const originalAgentHome = process.env.OD_AGENT_HOME;
   const tempDirs: string[] = [];
 
-  function runGitFixture(args: readonly string[], cwd: string): void {
-    execFileSync('git', args, { cwd, windowsHide: true });
+  function runGitFixture(args: readonly string[], cwd: string): string {
+    return execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8' }).trim();
   }
 
   function makeLocalGitRemoteFixture(): string {
@@ -154,6 +154,45 @@ describe('/api/chat', () => {
       sqlite.close();
     }
     return projectId;
+  }
+
+  async function conversationTurnFixture(
+    projectId: string,
+    { message, skillIds }: Pick<ChatRunCreateRequest, 'message' | 'skillIds'>,
+  ) {
+    const response = await fetch(`${baseUrl}/api/projects/${projectId}/conversations`);
+    expect(response.ok).toBe(true);
+    const { conversations } = await response.json() as { conversations: Array<{ id: string }> };
+    const conversationId = conversations[0]!.id;
+    const userMessageId = randomUUID();
+    // The client retries with the same conversation and user turn, and new run and assistant IDs.
+    return async () => {
+      const request: ChatRunCreateRequest = {
+        agentId: 'opencode',
+        projectId,
+        conversationId,
+        userMessageId,
+        assistantMessageId: randomUUID(),
+        clientRequestId: randomUUID(),
+        currentPrompt: message,
+        message,
+        ...(skillIds ? { skillIds } : {}),
+      };
+      const started = await fetch(`${baseUrl}/api/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      });
+      expect(started.status).toBe(202);
+      const { runId } = await started.json() as ChatRunCreateResponse;
+      const eventsResponse = await fetch(`${baseUrl}/api/runs/${runId}/events`);
+      expect(eventsResponse.ok).toBe(true);
+      const events = await eventsResponse.text();
+      const finished = await fetch(`${baseUrl}/api/runs/${runId}`);
+      expect(finished.ok).toBe(true);
+      const { status } = await finished.json() as { status: string };
+      return { status, events };
+    };
   }
 
   function worktreeInitializationPhases(events: string): string[] {
@@ -2115,6 +2154,47 @@ process.stdin.on('end', () => {
     expect(stagedFileBody).toBe(expectedChecklist);
   });
 
+  it('restores a missing pinned Skill before retrying an existing conversation', async () => {
+    const projectId = `proj-${randomUUID()}`;
+    const skillId = `retry-skill-${randomUUID()}`;
+    const skillDir = resolve(process.env.OD_DATA_DIR!, 'skills', skillId);
+    const taskDir = resolve(process.env.OD_DATA_DIR!, 'projects', projectId);
+    const sideFile = 'references/checklist.md';
+    const content = 'Use the pinned checklist';
+    const aliasPath = `.od-skills/${skillCwdAliasSegment(skillDir)}/${sideFile}`;
+    await fsp.mkdir(resolve(skillDir, 'references'), { recursive: true });
+    await fsp.writeFile(resolve(skillDir, 'SKILL.md'), '# Retry fixture\nRead references/checklist.md.');
+    await fsp.writeFile(resolve(skillDir, sideFile), content);
+    try {
+      const response = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: projectId, name: 'Retry a pinned Skill' }),
+      });
+      expect(response.ok).toBe(true);
+      const run = await conversationTurnFixture(projectId, { message: 'Use the checklist', skillIds: [skillId] });
+      await withFakeAgent('opencode', `
+const fs = require('node:fs');
+if (process.argv.includes('--version')) { console.log('1.0.0'); process.exit(0); }
+if (fs.readFileSync(${JSON.stringify(aliasPath)}, 'utf8') !== ${JSON.stringify(content)}) process.exit(2);
+if (!fs.existsSync('retry-ready.txt')) process.exit(1);
+console.log(JSON.stringify({ type: 'text', part: { text: 'pinned-skill-retry-completed' } }));
+`, async () => {
+        expect((await run()).status).toBe('failed');
+        expect(await fsp.readFile(resolve(taskDir, aliasPath), 'utf8')).toBe(content);
+        await fsp.rm(resolve(taskDir, '.od-skills'), { recursive: true });
+        await fsp.writeFile(resolve(taskDir, 'retry-ready.txt'), 'ready');
+
+        const retried = await run();
+        expect(retried.events).toContain('pinned-skill-retry-completed');
+        expect(retried.status).toBe('succeeded');
+        expect(await fsp.readFile(resolve(taskDir, aliasPath), 'utf8')).toBe(content);
+      });
+    } finally {
+      await fsp.rm(skillDir, { recursive: true, force: true });
+    }
+  });
+
   it('stages side files for every composed skill into the project cwd', async () => {
     const projectId = `project-${randomUUID()}`;
     const stagedPaths = [
@@ -3441,6 +3521,47 @@ console.log(JSON.stringify({ type: 'text', part: { text: 'done' } }));
       const source = await fetch(`${baseUrl}/api/projects/${projectId}/raw/${editedFile}`);
       expect(source.ok).toBe(true);
       expect(await source.text()).toBe(editedSource);
+    });
+  });
+
+  it('clears missing private sparse index entries when retrying an existing Git conversation', async () => {
+    const repositoryUrl = makeLocalGitRemoteFixture();
+    const projectId = await createProjectWithGitWorktreeStateFixture(repositoryUrl, 'pending');
+    const worktree = resolve(process.env.OD_DATA_DIR!, 'projects', projectId, '.worktree');
+    const missingResource = '.od-resources/pull-fixture/vue.min.js';
+    const pinnedResource = '.od-resources/pinned-fixture/vue.min.js';
+    const output = 'Index.vue';
+    const outputBytes = '<template>Existing task output</template>';
+    const ready = resolve(dirname(repositoryUrl), 'retry-ready.txt');
+    const run = await conversationTurnFixture(projectId, { message: 'Edit the Vue source code' });
+
+    await withFakeAgent('opencode', `
+const fs = require('node:fs');
+if (process.argv.includes('--version')) { console.log('1.0.0'); process.exit(0); }
+if (!fs.existsSync(${JSON.stringify(ready)})) process.exit(1);
+console.log(JSON.stringify({ type: 'text', part: { text: 'git-worktree-retry-completed' } }));
+`, async () => {
+      expect((await run()).status).toBe('failed');
+      for (const resource of [missingResource, pinnedResource]) {
+        const file = resolve(worktree, resource);
+        await fsp.mkdir(dirname(file), { recursive: true });
+        await fsp.writeFile(file, 'Vue fixture');
+      }
+      await fsp.writeFile(resolve(worktree, output), outputBytes);
+      runGitFixture(['add', '--sparse', '--force', '--', missingResource, pinnedResource, output], worktree);
+      await fsp.unlink(resolve(worktree, missingResource));
+      runGitFixture(['update-index', '--skip-worktree', '--', missingResource], worktree);
+      expect(runGitFixture(['ls-files', '-t', '--', missingResource], worktree)).toBe(`S ${missingResource}`);
+      await fsp.writeFile(ready, 'ready');
+
+      const retried = await run();
+      expect(retried.events).toContain('git-worktree-retry-completed');
+      expect(retried.status).toBe('succeeded');
+      expect(runGitFixture(['ls-files', '--', '.od-resources'], worktree)).toBe('');
+      expect(runGitFixture(['diff', '--cached', '--name-only'], worktree)).toBe(output);
+      expect(runGitFixture(['show', `:${output}`], worktree)).toBe(outputBytes);
+      expect(await fsp.readFile(resolve(worktree, output), 'utf8')).toBe(outputBytes);
+      expect(await fsp.readFile(resolve(worktree, pinnedResource), 'utf8')).toBe('Vue fixture');
     });
   });
 
