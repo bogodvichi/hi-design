@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -549,28 +549,53 @@ describe('buildOpenCodeMcpConfigContent', () => {
     );
 
     expect(raw).not.toBeNull();
-    const parsed = JSON.parse(raw as string) as {
-      permission?: { external_directory?: Record<string, string> };
-      permissions?: Array<{ action: string; resource: string; effect: string }>;
-    };
+    const parsed = JSON.parse(raw as string);
+    const rootRelativeDaemonDir = path.relative(path.parse(daemonDir).root, daemonDir);
 
-    expect(parsed.permission?.external_directory).toEqual({
-      [projectDir]: 'allow',
+    expect(parsed).not.toHaveProperty('permissions');
+    expect(parsed.permission.external_directory).toMatchObject({
       [`${projectDir}${path.sep}*`]: 'allow',
-      [`${projectDir}${path.sep}**`]: 'allow',
+      [`${daemonDir}${path.sep}*`]: 'allow',
     });
-    expect(parsed.permissions).toEqual([
-      { action: 'external_directory', resource: daemonDir, effect: 'allow' },
-      { action: 'external_directory', resource: `${daemonDir}${path.sep}*`, effect: 'allow' },
-      { action: 'external_directory', resource: `${daemonDir}${path.sep}**`, effect: 'allow' },
-      { action: 'read', resource: daemonDir, effect: 'allow' },
-      { action: 'read', resource: `${daemonDir}${path.sep}*`, effect: 'allow' },
-      { action: 'read', resource: `${daemonDir}${path.sep}**`, effect: 'allow' },
-      { action: 'edit', resource: daemonDir, effect: 'deny' },
-      { action: 'edit', resource: `${daemonDir}${path.sep}*`, effect: 'deny' },
-      { action: 'edit', resource: `${daemonDir}${path.sep}**`, effect: 'deny' },
-    ]);
-    expect(parsed.permissions?.every(({ resource }) => resource.startsWith(daemonDir))).toBe(true);
+    expect(parsed.permission.read).toMatchObject({
+      [daemonDir]: 'allow',
+      [`${daemonDir}${path.sep}*`]: 'allow',
+      [rootRelativeDaemonDir]: 'allow',
+      [`${rootRelativeDaemonDir}${path.sep}*`]: 'allow',
+    });
+    expect(parsed.permission.edit).toMatchObject({
+      [daemonDir]: 'deny',
+      [`${daemonDir}${path.sep}*`]: 'deny',
+      [rootRelativeDaemonDir]: 'deny',
+      [`${rootRelativeDaemonDir}${path.sep}*`]: 'deny',
+    });
+  });
+
+  it('matches read-only paths relative to the Git worktree when OpenCode starts in a subdirectory', async () => {
+    const fixtureDir = await mkdtemp(path.join(tmpdir(), 'od-mcp-permission-'));
+    try {
+      const root = await realpath(fixtureDir);
+      const worktree = path.join(root, 'worktree');
+      const workingDirectory = path.join(worktree, 'nested');
+      const daemonDir = path.join(root, 'runtime');
+      await mkdir(workingDirectory, { recursive: true });
+      await mkdir(path.join(worktree, '.git'));
+
+      const raw = buildOpenCodeMcpConfigContent([], {}, {
+        workingDirectory,
+        readOnlyExternalDirectories: [daemonDir],
+        extraConfig: { permission: { edit: { '*': 'allow' }, bash: 'ask' } },
+      });
+      const { permission } = JSON.parse(raw as string);
+      const relativeDaemonDir = path.relative(worktree, daemonDir);
+
+      expect(permission.bash).toBe('ask');
+      expect(permission.read[`${relativeDaemonDir}${path.sep}*`]).toBe('allow');
+      expect(Object.entries(permission.edit)[0]).toEqual(['*', 'allow']);
+      expect(permission.edit[`${relativeDaemonDir}${path.sep}*`]).toBe('deny');
+    } finally {
+      await rm(fixtureDir, { recursive: true, force: true });
+    }
   });
 
   it('serialises a stdio server to OpenCode local schema (type=local, command=[cmd,...args])', () => {

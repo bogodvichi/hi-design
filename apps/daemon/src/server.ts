@@ -14235,6 +14235,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           oauthTokensForSpawn,
           {
             allowedDirectories: [effectiveCwd, ...extraAllowedDirs],
+            workingDirectory: effectiveCwd,
             readOnlyExternalDirectories: [path.dirname(OD_BIN)],
             ...(byokOpenCodeProvider
               ? { extraConfig: byokOpenCodeProvider.config }
