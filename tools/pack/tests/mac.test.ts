@@ -170,7 +170,6 @@ describe("copyResourceTree", () => {
       const config = makeConfig(root);
       const paths = resolveMacPaths(config);
       const resourceNames = [
-        "skills",
         "design-templates",
         "design-systems",
         "craft",
@@ -184,6 +183,20 @@ describe("copyResourceTree", () => {
 
       for (const name of resourceNames) {
         await mkdir(join(root, name), { recursive: true });
+      }
+      const forDesignerRoot = join(root, "for-designer");
+      await mkdir(join(forDesignerRoot, "config"), { recursive: true });
+      await mkdir(join(forDesignerRoot, "scripts"), { recursive: true });
+      await writeFile(join(forDesignerRoot, "README.txt"), "installer", "utf8");
+      await writeFile(join(forDesignerRoot, "version.json"), '{"version":"0.0.0"}\n', "utf8");
+      for (const name of ["install.bat", "install.command", "install.ps1"]) {
+        await writeFile(join(forDesignerRoot, name), "installer", "utf8");
+      }
+      for (const name of ["server.json", "groups.json", "group-map.json", "pricing.json", "member-groups.json"]) {
+        await writeFile(join(forDesignerRoot, "config", name), "{}", "utf8");
+      }
+      for (const name of ["collect_cowork.py", "parse.py", "static_org_map.py", "update_collector.py"]) {
+        await writeFile(join(forDesignerRoot, "scripts", name), "script", "utf8");
       }
       const dshRuntimeRoot = join(root, "packages", "dsh-runtime");
       await mkdir(join(dshRuntimeRoot, "dist", "types"), { recursive: true });
