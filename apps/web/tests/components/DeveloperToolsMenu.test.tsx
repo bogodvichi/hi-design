@@ -42,6 +42,24 @@ it('updates the directory toolbar when a project appears or is removed', async (
   expect(screen.queryByRole('button', { name: 'Developer tools' })).toBeNull();
 });
 
+it('uses the discovered offline export and exposes its failure in the build panel', async () => {
+  state.capabilities = { preview: true, build: true, offlineBuild: true, checkoutPending: false };
+  render(<DeveloperToolsMenu taskId="task" conversationId="offline-conversation" streaming={false}
+    onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
+  await settle(); menu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Compile artifact' }));
+  await settle();
+  expect(requestDeveloperTools).toHaveBeenCalledWith('task', 'offline-conversation', undefined,
+    { action: 'prompt-build', offlineBuild: true }, expect.any(AbortSignal));
+  state.build = { ...state.build!, status: 'failed', completedAt: Date.now(),
+    error: 'Offline export did not produce preview-dist/index.html.' };
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  menu();
+  const build = within(screen.getByRole('region', { name: 'Compiled delivery' }));
+  expect(build.getByText('The export did not generate preview-dist/index.html.')).toBeVisible();
+  expect(build.getByRole('menuitem', { name: 'Retry compilation' })).toBeEnabled();
+});
+
 it('treats a confirmed Vue project as capable before discovery responds', async () => {
   state.capabilities = { preview: false, build: false, checkoutPending: false };
   render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} assumedCapabilities

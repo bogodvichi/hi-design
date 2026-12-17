@@ -2,6 +2,7 @@ import type { BuildRecipe, CompiledArtifactBuild, DeveloperToolsStatus, PreviewL
 import path from 'node:path';
 import { redactSecrets } from '../redact.js';
 import { COMPILED_OUTPUT_FILE, isCompiledOutputFile } from '../artifacts/compiled-artifact.js';
+import type { OfflineBuild } from '../services/frontend-capabilities.js';
 
 export function agentOdCliEntry(platform: NodeJS.Platform = process.platform): string {
   return platform === 'win32' ? '& $env:OD_NODE_BIN $env:OD_BIN' : '"$OD_NODE_BIN" "$OD_BIN"';
@@ -44,6 +45,7 @@ export function developerToolsPrompt(input: {
   lastRecipe?: { recipe: BuildRecipe; sourceFile: string; outputFile: string; changed: boolean } | undefined;
   preview?: DeveloperToolsStatus['preview'];
   previewConfig?: PreviewLaunchConfig | undefined;
+  offlineBuild?: OfflineBuild | undefined;
   platform?: NodeJS.Platform | undefined;
 }): string {
   // JSON-quoted arguments are examples for the agent to adapt to its actual shell.
@@ -99,6 +101,22 @@ export function developerToolsPrompt(input: {
     `本次输出位置："${COMPILED_OUTPUT_FILE}"。`,
     declareOutputRule,
   ];
+
+  if (input.action === 'prompt-build' && input.offlineBuild) {
+    const { sourceFile, packageManager } = input.offlineBuild;
+    const command = (input.platform ?? process.platform) === 'win32' && packageManager !== 'bun'
+      ? `${packageManager}.cmd` : packageManager;
+    const buildId = JSON.stringify(input.buildId ?? '');
+    const fileArgs = `--file ${COMPILED_OUTPUT_FILE} --source-file ${sourceFile}`;
+    return [actionOrigin, userActionIntent('用户通过开发工具发起了「编译成果物」，要求执行项目声明的 build:offline 并登记经验证的离线页面。'),
+      cliContext, shellRule, ...runtimeRules, cliUsage, installRule,
+      `在工程根目录 ${JSON.stringify(runtimeRoot ?? input.cwd)} 中执行项目声明的离线导出。依赖准备好后，先执行 ${shortCli} begin-build --build-id ${buildId} ${fileArgs} 捕获输入。`,
+      `随后执行 ${cliEntry} run-logged --build-id ${buildId} --json -- ${command} run build:offline。构建和资源、演示数据由项目脚本负责。保留实际退出码和日志；不要选择其他构建脚本或修改工程和导出结果。`,
+      `脚本成功后，用本轮提供的宿主浏览器通过 file:// 打开 ${JSON.stringify(path.join(runtimeRoot ?? input.cwd, COMPILED_OUTPUT_FILE))} 并验证首屏初始化和资源加载，检查控制台与网络错误。Git 会话登记成功后由守护进程将已验证的输出同步到任务目录。`,
+      `通过验证后执行 ${shortCli} build-complete --build-id ${buildId} ${fileArgs}。启动命令失败、缺少入口或离线验证失败时，若构建状态仍是 building，执行 ${shortCli} build-failed --build-id ${buildId} --error <失败步骤及具体原因>；有日志时引用日志。不要登记失败的输出。`,
+      saveRecipe, endAfterRegistration,
+    ].join('\n\n');
+  }
   if (input.action === 'prompt-preview' && input.preview?.state === 'failed') {
     const preview = input.preview;
     const staticConfig = input.previewConfig;

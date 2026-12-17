@@ -4,6 +4,7 @@ import { readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
+  OFFLINE_BUILD_NOT_AVAILABLE,
   RUN_STOPPED_BUILD_ERROR,
   type CompiledArtifactBuild,
   type DeveloperToolsAction,
@@ -30,7 +31,7 @@ import {
   projectWorktreePreparations,
 } from '../git-workspace.js';
 import type { GitRuntimeSync } from '../git-runtime-sync.js';
-import { frontendCapabilities } from '../services/frontend-capabilities.js';
+import { frontendCapabilities, inspectFrontend } from '../services/frontend-capabilities.js';
 import { parseTaskBrowserCommand, type TaskBrowserService } from '../browser/task-browser.js';
 import { TaskBrowserError } from '../browser/task-browser-error.js';
 import type { RepresentativePageObservation } from '@open-design/contracts';
@@ -308,8 +309,8 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     const root = ctx.projectFiles.resolveProjectDir(ctx.paths.PROJECTS_DIR, project.id, project.metadata);
     const key = conversation.id;
     const preparesRuntimeCheckout = action === 'prompt-preview' || action === 'prompt-build';
-  const reusesRuntimeCheckout = action === 'begin-build' || action === 'run-logged' || action === 'start'
-    || action === 'restart' || action === 'build-complete';
+    const reusesRuntimeCheckout = action === 'begin-build' || action === 'run-logged' || action === 'start'
+      || action === 'restart' || action === 'build-complete';
     const gitContext = developerToolsGitContext({
       projectsRoot: ctx.paths.PROJECTS_DIR,
       dataDir: ctx.paths.RUNTIME_DATA_DIR,
@@ -444,6 +445,9 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
           const existingBuildFile = artifactPresent ? status.artifactFile ?? previousBuild?.outputFile : undefined;
           let previewConfig;
           let lastRecipe;
+          const offlineBuild = body.action === 'prompt-build' && project.metadata?.framework !== 'vue'
+            ? (await inspectFrontend(root, gitContext, runtimeRoot ?? undefined)).offlineBuild
+            : undefined;
           if (body.action === 'prompt-preview') {
             const prepared = await ctx.developerTools.preparePreview(key, root, runtimeRoot ?? undefined);
             status = prepared.status;
@@ -451,7 +455,10 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             if (status.preview.state === 'running') return await finish(status, 'preview');
             if (prepared.attemptedProjectConfig && status.preview.state === 'failed') return await finish(status);
           } else {
-            lastRecipe = await previousBuildRecipe(root, key, runtimeRoot ?? undefined);
+            if (body.offlineBuild && !offlineBuild) {
+              return ctx.http.sendApiError(res, 409, 'DEVELOPER_TOOLS_FAILED', OFFLINE_BUILD_NOT_AVAILABLE);
+            }
+            if (!offlineBuild) lastRecipe = await previousBuildRecipe(root, key, runtimeRoot ?? undefined);
             if (previousBuild?.status !== 'building') {
               status = await ctx.developerTools.beginBuild(key, root, undefined, runtimeRoot ?? undefined);
             }
@@ -465,7 +472,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             workspaceType: toolGrant ? undefined : req.get('x-od-workspace-type'),
             buildId: status.build?.id,
             previousBuild, lastRecipe, previewConfig, preview: status.preview,
-            existingBuildFile,
+            existingBuildFile, offlineBuild,
           }) });
         }
         case 'stop-build': {
@@ -501,12 +508,19 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             return ctx.http.sendApiError(res, 400, 'BAD_REQUEST',
               'Expected command, args, cwd, and an allocated TaskCommandLogScope');
           }
+          const offlineBuild = body.buildId && body.args.length === 2 && body.args[0] === 'run'
+            && body.args[1] === 'build:offline' && project.metadata?.framework !== 'vue'
+            ? (await inspectFrontend(root, gitContext, runtimeRoot ?? undefined)).offlineBuild
+            : undefined;
+          if (offlineBuild && body.command.toLowerCase().replace(/\.cmd$/, '') !== offlineBuild.packageManager) {
+            throw new Error('Run build:offline with the project package manager.');
+          }
           const { status, run } = await runLoggedWithBuildKeepAlive({
             runId: toolGrant.runId,
             buildId: body.buildId,
             noteRunActivity: ctx.noteRunActivity,
             operation: () => ctx.developerTools.runLogged(
-              key, root, body, runtimeRoot ?? undefined,
+              key, root, body, runtimeRoot ?? undefined, Boolean(offlineBuild),
             ),
           });
           return res.json({ status, run });
@@ -548,8 +562,11 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
             throw new Error('Git runtime runner is missing; run prompt-build again before completing this build');
           }
           if (runtimeRoot) await ctx.gitRuntimeSync?.ensure(root, runtimeRoot);
+          const offlineBuild = project.metadata?.framework !== 'vue'
+            ? (await inspectFrontend(root, gitContext, runtimeRoot ?? undefined)).offlineBuild
+            : undefined;
           const status = await ctx.developerTools.completeBuild(
-            key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined,
+            key, root, body.file, body.buildId, body.sourceFile, body.recipe, runtimeRoot ?? undefined, Boolean(offlineBuild),
           );
           const completedBuild = status.build;
           if (!completedBuild) throw new Error('Compiled artifact receipt is missing');

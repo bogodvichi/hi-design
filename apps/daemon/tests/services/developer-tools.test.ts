@@ -278,6 +278,50 @@ it('keeps a started build protected after its command exits until it is reported
   }
 });
 
+it('runs a declared offline export and keeps the last deliverable when a retry fails', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'offline-build-task-'));
+  const service = createDeveloperToolsService();
+  const file = 'preview-dist/index.html', sourceFile = 'public/index.html';
+  const previous = '<!doctype html><title>Offline collection</title><h1>Sample collection</h1>';
+  const run = async (script: string, attempt: number) => {
+    await writeFile(path.join(root, 'export.cjs'), script);
+    const { build } = await service.beginBuild('build', root, { file, sourceFile });
+    const logDirectory = `.od-process/run/command-${attempt}`;
+    await mkdir(path.join(root, logDirectory), { recursive: true });
+    return service.runLogged('build', root, {
+      command: process.platform === 'win32' ? 'npm.cmd' : 'npm', args: ['run', 'build:offline'], cwd: root,
+      scope: { taskRoot: root, logDirectory }, buildId: build!.id,
+    }, undefined, true);
+  };
+  try {
+    await mkdir(path.join(root, 'public'));
+    await writeFile(path.join(root, sourceFile), '<h1>Collection source</h1>');
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({ scripts: { 'build:offline': 'node export.cjs' } }));
+
+    const first = await run(`const fs = require('node:fs'); fs.mkdirSync('preview-dist'); fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(previous)});`, 1);
+    expect(first.status.build?.status).toBe('building');
+    expect((await service.completeBuild('build', root, file, first.status.build!.id, sourceFile)).build?.status).toBe('ready');
+
+    const missing = await run('console.log("no output")', 2);
+    expect(missing.run.exitCode).toBe(0);
+    expect(missing.status.build).toMatchObject({ status: 'failed', error: 'Offline export did not produce preview-dist/index.html.' });
+    expect(await readFile(path.join(root, file), 'utf8')).toBe(previous);
+
+    const failed = await run('console.error("export failed"); process.exitCode = 7;', 3);
+    expect(failed.run.stderr.tail).toContain('export failed');
+    expect(failed.status.build).toMatchObject({ status: 'failed', error: expect.stringContaining('exit code 7') });
+    expect(await readFile(path.join(root, file), 'utf8')).toBe(previous);
+
+    const invalid = await run(`const fs = require('node:fs'); fs.mkdirSync('preview-dist'); fs.writeFileSync(${JSON.stringify(file)}, '<script type="module" src="/main.js"></script>');`, 4);
+    await expect(service.completeBuild('build', root, file, invalid.status.build!.id, sourceFile)).rejects.toThrow('without ES modules');
+    expect((await service.status('build', root)).build?.status).toBe('failed');
+    expect(await readFile(path.join(root, file), 'utf8')).toBe(previous);
+  } finally {
+    await service.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('runs a built-in static preview from the Git runtime checkout', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'git-static-preview-task-'));
   const runtimeRoot = await mkdtemp(path.join(tmpdir(), 'git-static-preview-runtime-'));

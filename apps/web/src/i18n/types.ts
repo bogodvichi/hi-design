@@ -82,6 +82,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.error.manualBuildRequired': string;
   'developerTools.error.noReadyCompiledArtifact': string;
   'developerTools.error.receiptMissing': string;
+  'developerTools.error.offlineBuildUnavailable': string;
+  'developerTools.error.offlineBuildMissingOutput': string;
+  'developerTools.error.offlineBuildScriptFailed': string;
   'developerTools.error.runnerMissing': string;
   'developerTools.error.receiptInvalid': string;
   'developerTools.error.taskRelativePath': string;

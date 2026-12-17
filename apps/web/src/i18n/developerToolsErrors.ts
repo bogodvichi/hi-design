@@ -1,10 +1,12 @@
-import { RUN_STOPPED_BUILD_ERROR } from '@open-design/contracts';
+import { OFFLINE_BUILD_NOT_AVAILABLE, OFFLINE_BUILD_OUTPUT_MISSING, RUN_STOPPED_BUILD_ERROR } from '@open-design/contracts';
 import type { Dict } from './types';
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
 const KNOWN_ERRORS: Record<string, keyof Dict> = {
   [RUN_STOPPED_BUILD_ERROR]: 'developerTools.build.stopped',
+  [OFFLINE_BUILD_NOT_AVAILABLE]: 'developerTools.error.offlineBuildUnavailable',
+  [OFFLINE_BUILD_OUTPUT_MISSING]: 'developerTools.error.offlineBuildMissingOutput',
   'Task not found': 'developerTools.error.taskNotFound',
   'Conversation not found in this task': 'developerTools.error.conversationNotFound',
   'Click "Compile artifact" in the client to start a build.': 'developerTools.error.manualBuildRequired',
@@ -67,6 +69,11 @@ interface ErrorPattern {
 }
 
 const ERROR_PATTERNS: ErrorPattern[] = [
+  {
+    pattern: /^Offline export script failed \(exit code (-?\d+)\)\. See the build logs\.$/,
+    key: 'developerTools.error.offlineBuildScriptFailed',
+    vars: match => ({ code: Number(match[1]) }),
+  },
   {
     pattern: /^Build completion was not registered within (\d+) minutes$/,
     key: 'developerTools.error.buildCompletionTimeout',
