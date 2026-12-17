@@ -2294,6 +2294,21 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
     countWorkspaceProjectRefs,
   } = ctx.projectStore;
   const { writeProjectFile, readProjectFile, ensureProject, listFiles, listTabs, setTabs, resolveProjectDir } = ctx.projectFiles;
+  // Copying a task keeps its resource paths. The daemon-injected copy also
+  // restores a missing snapshot against the source task, which it can only
+  // identify by id: a managed Git task resolves to `<task root>/.worktree`.
+  const copySourceTaskDependencies = async (
+    sourceProject: NonNullable<ReturnType<typeof getProject>>,
+    targetDir: string,
+  ) => {
+    const sourceDir = resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata);
+    const dependencies = sourceProject.metadata?.runtimeDependencies;
+    if (ctx.projectFiles.copyTaskDependencies) {
+      await ctx.projectFiles.copyTaskDependencies(sourceProject.id, sourceDir, targetDir, dependencies);
+      return;
+    }
+    await copyTaskDependencies(sourceDir, targetDir, dependencies);
+  };
   const { insertConversation } = ctx.conversations;
   const { getTemplate, listTemplates, deleteTemplate, insertTemplate, findTemplateByNameAndProject, updateTemplate } = ctx.templates;
   const { listLatestProjectRunStatuses, listProjectsAwaitingInput, normalizeProjectDisplayStatus, composeProjectDisplayStatus, listProjects, listUnboundProjects } = ctx.status;
@@ -6140,7 +6155,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       let insertedProject = false;
       try {
         const targetDir = await ensureProject(PROJECTS_DIR, targetProjectId, metadata);
-        await (ctx.projectFiles.copyTaskDependencies ?? copyTaskDependencies)(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata), targetDir, sourceProject.metadata?.runtimeDependencies);
+        await copySourceTaskDependencies(sourceProject, targetDir);
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
@@ -6280,9 +6295,15 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           err.retryable ? { retryable: true } : {},
         );
       }
-     sendApiError(res, 400, 'BAD_REQUEST', String(err));
-   }
- });
+      if (sendDependencyAccessFailure(err, res, sendApiError)) return;
+      sendApiError(
+        res,
+        400,
+        err instanceof TaskDependencyError ? err.code : 'BAD_REQUEST',
+        err instanceof TaskDependencyError ? err.message : String(err),
+      );
+    }
+  });
   // Copy a team-shared project into the caller's personal workspace. Unlike
   // /duplicate, this route does NOT require the caller to be the project
   // creator — any active member of the source team workspace may copy a
@@ -6418,7 +6439,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       let insertedProject = false;
       try {
         const targetDir = await ensureProject(PROJECTS_DIR, targetProjectId, metadata);
-        await (ctx.projectFiles.copyTaskDependencies ?? copyTaskDependencies)(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata), targetDir, sourceProject.metadata?.runtimeDependencies);
+        await copySourceTaskDependencies(sourceProject, targetDir);
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
@@ -6554,7 +6575,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         throw err;
       }
     } catch (err: any) {
-      sendApiError(res, 400, 'BAD_REQUEST', String(err));
+      if (sendDependencyAccessFailure(err, res, sendApiError)) return;
+      sendApiError(
+        res,
+        400,
+        err instanceof TaskDependencyError ? err.code : 'BAD_REQUEST',
+        err instanceof TaskDependencyError ? err.message : String(err),
+      );
     }
   });
 
