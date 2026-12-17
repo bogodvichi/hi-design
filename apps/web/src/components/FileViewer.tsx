@@ -95,7 +95,7 @@ import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirm
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import type { Dict, Locale } from '../i18n/types';
 import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchProjectFileTextPreview, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
-import type { PreviewCommentLocationKind, PreviewCommentLocationReason, ProjectFilePreview } from '@open-design/contracts';
+import type { PreviewCommentRecovery, PreviewCommentLocationKind, PreviewCommentLocationReason, ProjectFilePreview } from '@open-design/contracts';
 import { SpreadsheetWorkbookPreview } from './SpreadsheetPreview';
 import { openLocalSpreadsheet } from '../providers/registry';
 import {
@@ -256,7 +256,7 @@ import { ManualEditPanel, emptyManualEditDraft, type ManualEditDraft } from './M
 import { formatEditHistory } from '../edit-mode/history';
 import { variableFiles, type EditVariable } from '../edit-mode/variables';
 import { manualEditRuntimeSelector } from '../edit-mode/runtime-target';
-import { isProjectHtmlFile } from './project-file-html';
+import { isProjectHtmlFile, isSourceProjectHtmlFile } from './project-file-html';
 import {
   applyManualEditPatch,
   isManualEditFullHtmlDocument,
@@ -1565,6 +1565,7 @@ interface Props {
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
   commentPagePaths?: ReadonlySet<string>;
+  onRecoverPreviewComment?: (id: string, recovery: PreviewCommentRecovery) => Promise<boolean>;
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
   onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
   onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
@@ -1658,6 +1659,7 @@ function FileViewerContent({
   commentSendDisabled = false,
   previewComments = [],
   commentPagePaths,
+  onRecoverPreviewComment,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -1762,6 +1764,7 @@ function FileViewerContent({
         commentSendDisabled={commentSendDisabled}
         previewComments={previewComments}
         commentPagePaths={commentPagePaths}
+        onRecoverPreviewComment={onRecoverPreviewComment}
         onSavePreviewComment={onSavePreviewComment}
         onReplyPreviewComment={onReplyPreviewComment}
         onRemovePreviewComment={onRemovePreviewComment}
@@ -7494,6 +7497,7 @@ function HtmlViewer({
   commentSendDisabled = false,
   previewComments = [],
   commentPagePaths,
+  onRecoverPreviewComment,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -7544,6 +7548,7 @@ function HtmlViewer({
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
   commentPagePaths?: ReadonlySet<string>;
+  onRecoverPreviewComment?: (id: string, recovery: PreviewCommentRecovery) => Promise<boolean>;
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
  onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
  onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
@@ -8046,13 +8051,14 @@ function HtmlViewer({
  const [unifiedActionTab, setUnifiedActionTab] = useState<'share' | 'export'>('share');
   const [unifiedShareOpen, setUnifiedShareOpen] = useState(false);
   const isVueProject = projectFramework === 'vue';
+  const shareCompileRequired = isVueProject || isSourceProjectHtmlFile(file);
   const {
     state: vueShareCompileState,
     artifactPresent: vueArtifactPresent,
     compileArtifact: compileVueArtifactForShare,
   } = useVueShareCompileGate({
     open: unifiedShareOpen,
-    enabled: isVueProject,
+    enabled: shareCompileRequired,
     projectId,
     conversationId: previewConversationId,
     workspaceContext,
@@ -12782,6 +12788,26 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     return positions;
   }, [commentArtifactSource, file.name, previewComments, previewStateKey, recoveredCommentAnchors]);
+  const myMemberId = previewCommentAuthorId(workspaceContext, collab.member?.memberId);
+  const sharedComments = collab.enabled || workspaceContext?.isSharedSpace === true;
+  const recoveryWrites = useRef(new Set<string>());
+  useEffect(() => {
+    if (!onRecoverPreviewComment || !recoveredPositions.size) return;
+    for (const comment of previewComments) {
+      const position = recoveredPositions.get(comment.id);
+      const evidence = position?.artifactAnchor;
+      if (!position?.anchorId || !evidence?.display || !isPreviewCommentAuthor(comment, myMemberId, sharedComments)) continue;
+      const key = JSON.stringify([previewStateKey, comment.id, evidence.sourceRevision, position.anchorId]);
+      if (recoveryWrites.current.has(key)) continue;
+      recoveryWrites.current.add(key);
+      void onRecoverPreviewComment(comment.id, {
+        anchorId: position.anchorId, sourceRevision: evidence.sourceRevision,
+        imageRevision: evidence.imageRevision, display: evidence.display,
+      }).then(saved => {
+        if (!saved) recoveryWrites.current.delete(key);
+      }, () => recoveryWrites.current.delete(key));
+    }
+  }, [myMemberId, onRecoverPreviewComment, previewComments, previewStateKey, recoveredPositions, sharedComments]);
   const watchedCommentAnchors = useMemo(() => ({
     type: 'od:comment-watch-anchors',
     targetScope: 'watched',
@@ -16351,8 +16377,6 @@ async function openReviewListModal() {
     ) : null;
   const activeComposerAttachments =
     activeComposerComment?.attachments ?? activeCommentExistingAttachments;
-  const myMemberId = previewCommentAuthorId(workspaceContext, collab.member?.memberId);
-  const sharedComments = collab.enabled || workspaceContext?.isSharedSpace === true;
   const permissions = commentCapabilities({
     canCreate: Boolean(onSavePreviewComment),
     canReply: Boolean(onReplyPreviewComment),
@@ -17974,11 +17998,11 @@ async function openReviewListModal() {
         canGenerateLink={canGenerateProjectLink}
         canRevokeLink={collab.isOwner && !viewerOnly}
         publishBeforeGenerate={!viewerOnly}
-        vueCompileRequired={isVueProject}
+        vueCompileRequired={shareCompileRequired}
         vueCompileState={vueShareCompileState}
         vueArtifactPresent={vueArtifactPresent}
         vueCompileDisabled={
-          !isVueProject
+          !shareCompileRequired
           || !previewConversationId
           || !onDevelopmentPrompt
           || streaming

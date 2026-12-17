@@ -34,7 +34,6 @@ async function createWorkspaceFixture(workspaceRoot: string): Promise<void> {
     await mkdir(target, { recursive: true });
     for (const name of names) await writeFile(join(target, name), 'fixture');
   }
-  await mkdir(join(workspaceRoot, "skills", "sample"), { recursive: true });
   await mkdir(join(workspaceRoot, "design-templates", "orbit-general"), {
     recursive: true,
   });
@@ -99,21 +98,24 @@ async function createDshRuntimeFixture(workspaceRoot: string): Promise<void> {
 }
 
 describe("prepareResourceTree", () => {
-  it("ignores retired pet assets in both the resource tree and cache key", async () => {
+  it("ignores retired pets and untracked skills in the resource tree and cache key", async () => {
     const root = await mkdtemp(join(tmpdir(), "hi-design-team-retired-pets-"));
     const workspaceRoot = join(root, "workspace");
     const resourceRoot = join(root, "resources");
     const cache = new ToolPackCache(join(root, "cache"));
     try {
       await createWorkspaceFixture(workspaceRoot);
+      await mkdir(join(workspaceRoot, "skills", "sample"), { recursive: true });
       const config = { workspaceRoot } as ToolPackConfig;
       const paths = { resourceRoot } as WinPaths;
       const first = await prepareResourceTree(config, paths, cache, { materialize: true });
       await writeFile(join(workspaceRoot, "assets", "community-pets", "sample", "pet.json"), '{}');
+      await writeFile(join(workspaceRoot, "skills", "sample", "SKILL.md"), '{}');
       const second = await prepareResourceTree(config, paths, cache, { materialize: true });
       expect(second.key).toBe(first.key);
       expect(cache.report().entries.map((entry) => entry.status)).toEqual(["miss", "hit"]);
       await expect(access(join(resourceRoot, "community-pets"))).rejects.toThrow();
+      await expect(access(join(resourceRoot, "skills"))).rejects.toThrow();
     } finally {
       await rm(root, { force: true, recursive: true });
     }

@@ -23,6 +23,51 @@ describe('share review comment anchors', () => {
     return controller;
   }
 
+  it('persists a recovered dialog on the live author record without editing other fields', async () => {
+    const view = { hash: '', tabs: [] };
+    const container = { selector: '#modal', tag: 'div', text: 'Upload' };
+    const sourceRevision = '642:82d5b2ee';
+    const position = { x: 8, y: 22, width: 100, height: 50, homePoint: { x: 10, y: 12, view },
+      reference: { view, fingerprint: container, unresolved: { sourceRevision } } };
+    const recovery = { anchorId: 'auto_0123456789abcdef', sourceRevision, display: { view, steps: [{
+      kind: 'dialog', action: 'click', trigger: { selector: '#open', tag: 'button', text: 'Upload' }, container,
+    }] } };
+    const controller = createReview({ action: 'recover', id: 'old', recovery });
+    const row = { id: 'old', member_id: 'reviewer', file_path: 'index.html', position, selector: '#modal', updated_at: 12 };
+    let changes;
+    const query = {
+      where() { return this; },
+      first() { return row; },
+      update(values) { changes = values; return this; },
+      returning() { return [{ seq: 42 }]; },
+    };
+    controller.getKnex = () => Object.assign(() => query, { raw: sql => sql });
+    controller.ctx.state.reviewActor = { id: 'other', canModerate: true };
+    await assert.rejects(controller.review(), /NOT_COMMENT_AUTHOR/);
+    controller.ctx.state.reviewActor.id = row.member_id;
+    await controller.review();
+    assert.deepEqual(Object.keys(changes).sort(), ['position', 'seq', 'updated_at']);
+    assert.equal(changes.position.anchorId, recovery.anchorId);
+    assert.deepEqual(changes.position.artifactAnchor.display, recovery.display);
+    assert.equal(changes.position.reference.unresolved, undefined);
+    assert.equal(changes.position.x, 8);
+    assert.equal(controller.ctx.body.seq, 42);
+    const persisted = changes.position;
+    row.position = persisted;
+    await assert.rejects(controller.review(), /INVALID_COMMENT_RECOVERY/);
+
+    // A delayed desktop delivery cannot overwrite a newer cloud edit.
+    row.position = position;
+    changes = null;
+    controller.ctx.state.commentRecoveryTarget = row;
+    controller.ctx.request.body = { comment: {
+      id: row.id, filePath: row.file_path, recoveryOnly: true, position: persisted, note: 'Stale text', status: 'open',
+    } };
+    await CommentController.prototype.pushComment.call(controller);
+    assert.deepEqual(Object.keys(changes).sort(), ['position', 'seq', 'updated_at']);
+    assert.deepEqual(changes.position, persisted);
+  });
+
   it('preserves the semantic marker, display entry and ancestor reference when saving', async () => {
     const position = {
       x: 32, y: -40, width: 720, height: 600, mx: 300, my: 210,

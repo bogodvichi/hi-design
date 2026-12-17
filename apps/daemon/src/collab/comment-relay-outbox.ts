@@ -133,7 +133,10 @@ export function createCommentRelayOutboxStore(
     DO UPDATE SET
       team_id = excluded.team_id,
       expected_owner_member_id = excluded.expected_owner_member_id,
-      payload_json = excluded.payload_json,
+      -- An unsent create or edit must still deliver the whole record.
+      payload_json = CASE WHEN json_extract(excluded.payload_json, '$.recoveryOnly') = 1
+        AND json_extract(comment_relay_outbox.payload_json, '$.recoveryOnly') IS NULL
+        THEN json_remove(excluded.payload_json, '$.recoveryOnly') ELSE excluded.payload_json END,
       revision = comment_relay_outbox.revision + 1,
       attempt_count = 0,
       next_attempt_at = excluded.next_attempt_at,

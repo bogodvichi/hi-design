@@ -22,10 +22,14 @@ export type VueShareCompileState =
   | 'failed';
 
 export function vueShareCompileStateFromBuild(
-  status: { build: { status: string } | null },
+  status: { build: { status: string } | null; artifactPresent?: boolean },
 ): VueShareCompileState {
   if (status.build?.status === 'ready') return 'ready';
   if (status.build?.status === 'building') return 'building';
+  // A deleted output makes recorded stale state meaningless for sharing.
+  if (status.artifactPresent === false && status.build?.status !== 'failed') {
+    return 'uncompiled';
+  }
   if (status.build?.status === 'stale') return 'stale';
   if (status.build?.status === 'failed') return 'failed';
   return 'uncompiled';

@@ -473,6 +473,7 @@ describe('FileViewer presentation comments', () => {
   });
 
   it.each(['reference', 'automatic', 'keyed'])('replays the verified drawer root after reopening the viewer (%s)', async kind => {
+    const persist = vi.fn().mockResolvedValue(true);
     const projectId = 'project-comment-drawer-root-' + kind;
     installFetchMock(projectId);
     const comment = savedComment();
@@ -489,7 +490,7 @@ describe('FileViewer presentation comments', () => {
       const viewer = render(
         <Wrap>
           <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
-            liveHtml={PAGE_HTML} previewComments={[comment]} />
+            liveHtml={PAGE_HTML} previewComments={[comment]} onRecoverPreviewComment={persist} />
         </Wrap>,
       );
       fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
@@ -509,6 +510,10 @@ describe('FileViewer presentation comments', () => {
         sourceRevision: previewCommentSourceRevision(PAGE_HTML),
       } }));
     });
+    expect(persist).toHaveBeenCalledWith(comment.id, {
+      anchorId, sourceRevision: previewCommentSourceRevision(PAGE_HTML), display,
+    });
+    expect(persist).toHaveBeenCalledTimes(1);
     viewer.unmount();
     await open();
     const position = expect.objectContaining({ anchorId, artifactAnchor: expect.objectContaining({ target, display }) });

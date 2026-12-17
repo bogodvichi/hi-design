@@ -13,6 +13,7 @@ import type {
   OdNextDevicePlatformV1,
   ProjectBrowserWorkspaceTab,
   ProjectTabsState,
+  PreviewComment,
   PreviewCommentPosition,
   SharedGitRepositoryOption,
 } from '@open-design/contracts';
@@ -4626,6 +4627,14 @@ export function reorderPreviewComment(
       WHERE id = ? AND project_id = ? AND conversation_id = ?`,
   ).run(sortKey, id, projectId, conversationId);
   return getPreviewComment(db, projectId, conversationId, id);
+}
+
+export function recoverPreviewCommentPosition(db: SqliteDb, comment: PreviewComment, position: PreviewCommentPosition) {
+  const result = db.prepare(
+    `UPDATE preview_comments SET position_json = ?, updated_at = MAX(updated_at + 1, ?)
+      WHERE id = ? AND project_id = ? AND conversation_id = ? AND updated_at = ? AND parent_id IS NULL`,
+  ).run(JSON.stringify(position), Date.now(), comment.id, comment.projectId, comment.conversationId, comment.updatedAt);
+  return result.changes ? getPreviewComment(db, comment.projectId, comment.conversationId, comment.id) : null;
 }
 
 export function updatePreviewCommentStatus(db: SqliteDb, projectId: string, conversationId: string, id: string, status: string) {

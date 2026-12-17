@@ -14,6 +14,7 @@ import {
   fetchProjectFiles,
   liveArtifactPreviewUrl,
   patchPreviewCommentSortKey,
+  patchPreviewCommentRecovery,
   patchPreviewCommentStatus,
   upsertPreviewComment,
 } from '../providers/registry';
@@ -320,6 +321,12 @@ function StandaloneFileViewer({
         commentActivationRequest={activation} onCommentActivationConsumed={onActivationConsumed}
         externalCommentToolbar={{ actionsTarget: commentActionsTarget, showShare: showShareDialog }}
         onSavePreviewComment={conversationId ? save : undefined}
+        onRecoverPreviewComment={async (id, recovery) => {
+          if (!conversationId) return false;
+          const saved = await patchPreviewCommentRecovery(taskId, conversationId, id, recovery, context);
+          if (saved) refreshRef.current?.();
+          return Boolean(saved);
+        }}
         onReplyPreviewComment={conversationId ? (comment, note) => save(targetFromSnapshot(comment), note, false, undefined, comment.id) : undefined}
         onRemovePreviewComment={conversationId ? async id => {
           const removed = await deletePreviewComment(taskId, conversationId, id, context);

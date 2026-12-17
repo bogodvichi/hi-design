@@ -53,6 +53,28 @@ function vueHtmlFile(): ProjectFile {
   };
 }
 
+function sourceHtmlFile(): ProjectFile {
+  return {
+    name: 'page.html',
+    path: 'pages/page.html',
+    type: 'file',
+    size: 96,
+    mtime: 1710000000,
+    kind: 'html',
+    mime: 'text/html',
+  };
+}
+
+function stubProjectFetch() {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/api/workspace/context')) {
+      return new Response(JSON.stringify({ context: null }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ deployments: [] }), { status: 200 });
+  }));
+}
+
 afterEach(() => {
   cleanup();
   requestDeveloperToolsMock.mockReset();
@@ -122,5 +144,88 @@ describe('FileViewer Vue sharing', () => {
       null,
       { action: 'prompt-build' },
     );
+  });
+});
+
+describe('FileViewer source HTML sharing', () => {
+  it('requires compilation for a non-Vue source HTML without an artifact', async () => {
+    requestDeveloperToolsMock.mockImplementation(async (
+      _projectId: string,
+      _conversationId: string,
+      _workspaceContext: unknown,
+      action?: unknown,
+    ) => action
+      ? {
+          status: { build: null, artifactPresent: false },
+          prompt: 'compile the artifact',
+        }
+      : { status: { build: null, artifactPresent: false } });
+    const onDevelopmentPrompt = vi.fn().mockResolvedValue(undefined);
+    stubProjectFetch();
+
+    const props: ComponentProps<typeof FileViewer> = {
+      projectId: 'project-static-html',
+      projectKind: 'prototype',
+      projectFramework: 'other',
+      file: sourceHtmlFile(),
+      liveHtml: '<html><body><h1>Static page</h1></body></html>',
+      previewConversationId: 'conversation-static-html',
+      onDevelopmentPrompt,
+    };
+
+    render(
+      <I18nProvider initial="en">
+        <FileViewer {...props} />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
+        'data-vue-state',
+        'uncompiled',
+      );
+    });
+    expect(screen.getByRole('dialog', { name: 'Share' })).toHaveAttribute(
+      'data-vue-required',
+      'true',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'mock-compile' }));
+    await waitFor(() => {
+      expect(onDevelopmentPrompt).toHaveBeenCalledWith(
+        'compile the artifact',
+        'build',
+      );
+    });
+  });
+
+  it('derives non-Vue source HTML sharing from the existing artifact', async () => {
+    requestDeveloperToolsMock.mockResolvedValue({
+      status: { build: { status: 'stale' }, artifactPresent: true },
+    });
+    stubProjectFetch();
+
+    const props: ComponentProps<typeof FileViewer> = {
+      projectId: 'project-static-html',
+      projectKind: 'prototype',
+      projectFramework: 'other',
+      file: sourceHtmlFile(),
+      liveHtml: '<html><body><h1>Static page</h1></body></html>',
+      previewConversationId: 'conversation-static-html',
+    };
+
+    render(
+      <I18nProvider initial="en">
+        <FileViewer {...props} />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /^share$/i }));
+    const dialog = await screen.findByRole('dialog', { name: 'Share' });
+    expect(dialog).toHaveAttribute('data-vue-required', 'true');
+    await waitFor(() => {
+      expect(dialog).toHaveAttribute('data-vue-state', 'stale');
+    });
   });
 });

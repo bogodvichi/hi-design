@@ -155,6 +155,15 @@ function setupBridgeDom(
     },
   );
   const win = dom.window;
+  // jsdom has no layout engine. Model box generation for the getClientRects
+  // fallback. Individual tests supply their own rectangles for transitions.
+  Object.defineProperty(win.Element.prototype, 'getClientRects', {
+    configurable: true,
+    value(this: Element) {
+      const display = win.getComputedStyle(this).display;
+      return display === 'none' || display === 'contents' || this.closest('[hidden]') ? [] : [this.getBoundingClientRect()];
+    },
+  });
   const parentPostMessage = vi.fn();
   // jsdom defaults `window.parent` to `window` itself for top-level
   // documents; replace it with a stub that has a spied postMessage so
@@ -169,17 +178,17 @@ function setupBridgeDom(
   // `window` refer to our DOM. We don't use `runScripts: 'dangerously'`
   // — the IIFE is our trusted source, evaluated by `Function` in the
   // jsdom realm.
-  const listeners = vi.spyOn(win.document, 'addEventListener');
+  const listeners = vi.spyOn(win, 'addEventListener');
   const evaluate = new win.Function(script);
   evaluate.call(win);
   const clickCaptures = listeners.mock.calls.filter(([type, , capture]) => type === 'click' && capture === true);
   listeners.mockRestore();
 
   function clickAsUser(target: HTMLElement) {
-    // jsdom cannot dispatch trusted input. Run document capture before the authored handler.
+    // jsdom cannot dispatch trusted input. Run window capture before the authored handler.
     const event = { type: 'click', target, button: 0, isTrusted: true } as unknown as Event;
     for (const [, listener] of clickCaptures) {
-      if (typeof listener === 'function') listener.call(win.document, event);
+      if (typeof listener === 'function') listener.call(win, event);
     }
     target.click();
   }
@@ -565,7 +574,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
   });
 
   it.each([
-    'saved', 'legacy', 'ambiguous', 'legacy ambiguous', 'legacy late mount', 'legacy missing', 'legacy no reference',
+    'saved', 'home retry', 'legacy', 'ambiguous', 'legacy ambiguous', 'legacy late mount', 'legacy missing', 'legacy no reference',
   ])('restores the HUI table category before its page (%s)', async kind => {
     const item = (code: string, active = '') =>
       `<div class="sub-item${active}" title="Devices (${code})"><span>Devices</span><span>${code}</span></div>`;
@@ -577,6 +586,10 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['td span', 'section'], html);
     try {
       const doc = win.document;
+      if (kind === 'home retry') {
+        doc.querySelector('main')!.insertAdjacentHTML('afterbegin', '<h1>Events</h1>');
+        markVisible(win, 'h1');
+      }
       const cell = doc.querySelector('td span')!;
       const parent = {};
       const table = { type: { name: 'HTable' }, parent, vnode: { el: doc.querySelector('.h-table') },
@@ -621,8 +634,20 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       }
       if (kind === 'legacy missing') doc.querySelector('.sub-item:last-child')!.remove();
       if (kind.endsWith('ambiguous')) doc.querySelector('aside > div')!.insertAdjacentHTML('beforeend', item('access'));
+      if (kind === 'home retry') {
+        delete position.homePoint!.view!.landmark;
+        doc.querySelector('h1')!.textContent = 'Resources';
+        win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+          type: 'od:comment-focus', requestId: 'other-page', position,
+        } }));
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+          .toMatchObject({ homeRequired: true, hidden: true });
+        expect(transitions).toEqual([]);
+        parentPostMessage.mockClear();
+        doc.querySelector('h1')!.textContent = 'Events';
+      }
       win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
-        type: 'od:comment-focus', requestId: 'row', position,
+        type: 'od:comment-focus', requestId: 'row', position, homeOnly: kind === 'home retry',
       } }));
       const result = (await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1);
       if (kind.endsWith('ambiguous') || ['legacy missing', 'legacy no reference'].includes(kind)) {
@@ -1050,6 +1075,71 @@ describe('selection bridge — empty annotation surface (#890)', () => {
       const result = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
       expect(opened).toEqual(['b', 'b']);
       expect(result[0]).toMatchObject({ locationKind: 'exact' });
+    } finally { win.close(); }
+  });
+
+  it.each([2, 3])('restores a verified expansion by parent key after sorting in Vue %i', async version => {
+    const prefix = version === 2 ? 'el' : 'h';
+    const html = `<main data-v-app><div class="${prefix}-table"><table><tbody></tbody></table></div></main>`;
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', [], html);
+    try {
+      const doc = win.document;
+      const host = doc.querySelector('main > div')!;
+      const rows = [{ code: 'A' }, { code: 'B' }];
+      const columns = [{ id: 'toggle', type: 'expand' }, { id: 'code' }];
+      function render(open: string) {
+        doc.querySelector('tbody')!.innerHTML = rows.map(({ code }) =>
+          `<tr><td class="toggle"></td><td class="code">${code}</td></tr>`
+          + (open === code ? `<tr><td class="${prefix}-table__expanded-cell" colspan="2"></td></tr>` : '')).join('');
+        markVisible(win, 'td[colspan]');
+      }
+      const toggleRowExpansion = vi.fn((row: typeof rows[number], open: boolean) => {
+        if (open) render(row.code);
+      });
+      if (version === 2) {
+        Object.assign(host, { __vue__: { $el: host, store: { states: { columns } }, rowKey: 'code', data: rows, toggleRowExpansion } });
+      } else {
+        const component = { vnode: { el: host }, props: { rowKey: 'code', data: rows },
+          setupState: { store: { states: { columns: { value: columns } } }, toggleRowExpansion } };
+        Object.assign(doc.querySelector('main')!, { _vnode: { children: [{ component }] } });
+      }
+      render('B');
+      doc.querySelector('td[colspan]')!.dispatchEvent(new win.MouseEvent('click', {
+        altKey: true, bubbles: true, clientX: 30, clientY: 32,
+      }));
+      const position = normalizePreviewCommentMarker(postedMessages(parentPostMessage, 'od:comment-target').at(-1)?.position);
+      expect(position.artifactAnchor?.row).toMatchObject({ expanded: true, key: { property: 'code', value: 'B' } });
+      rows.reverse();
+      render('A');
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'return', position,
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ locationKind: 'exact' });
+      expect(toggleRowExpansion).toHaveBeenCalledExactlyOnceWith(rows[0], true);
+      const cell = doc.querySelector('td[colspan]')!;
+      expect(cell.parentElement!.previousElementSibling!.textContent).toBe('B');
+      expect(cell.getAttribute('data-comment-anchor')).toBe(position.anchorId);
+      rows.push({ code: 'B' });
+      render('B');
+      await advanceGeometryFrames(win);
+      expect(doc.querySelector('td[data-comment-anchor]')).toBeNull();
+      expect(toggleRowExpansion).toHaveBeenCalledTimes(1);
+    } finally { win.close(); }
+  });
+
+  it('does not report a duplicate anchor for a legacy empty expansion without a row identity', async () => {
+    const html = '<main><table><tbody><tr><td>Record</td></tr></tbody></table></main>';
+    const { win, parentPostMessage } = setupBridgeDom(html, 'comment', ['main'], html);
+    try {
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent, data: {
+        type: 'od:comment-focus', requestId: 'legacy-empty', position: { reference: {
+          view: { hash: '', tabs: [] }, viewportOffset: { x: 0.5, y: 0.5 }, ancestorChain: [],
+          unresolved: { sourceRevision: previewCommentSourceRevision(html) },
+        } },
+      } }));
+      expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result'))[0])
+        .toMatchObject({ locationKind: 'reference', locationReason: 'notVisible' });
     } finally { win.close(); }
   });
 
@@ -2133,7 +2223,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     } finally { win.close(); }
   });
 
-  it.each(['new', 'existing'] as const)('replays a replaced dialog opener for the %s comment', async kind => {
+  it.each(['new', 'existing', 'new without home landmark'] as const)('replays a replaced dialog opener for the %s comment', async kind => {
     const opener = '<button type="button">Open settings</button>';
     const homeHeading = 'Home overview';
     const body = '<main><h1>' + homeHeading + '</h1>' + opener + '</main>';
@@ -2175,19 +2265,28 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-display-recovered')).at(-1))
           .toMatchObject({ anchorId: existing.position.anchorId, display });
         saved = existing;
-        render(false, 'Category view');
-        send({ ...saved, type: 'od:comment-focus', requestId: 'dialog-from-category' });
-        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
-          .toMatchObject({ requestId: 'dialog-from-category', homeRequired: true });
-        expect(app.querySelector('[role="dialog"]')).toBeNull();
-        parentPostMessage.mockClear();
       } else {
         app.querySelector('#setting')!.dispatchEvent(new win.MouseEvent('click', { altKey: true, bubbles: true, clientX: 30, clientY: 32 }));
         saved = postedMessages(parentPostMessage, 'od:comment-target').at(-1)!;
         expect(saved.position).toMatchObject({ artifactAnchor: { display } });
       }
-      render(false);
-      send({ ...saved, type: 'od:comment-focus', requestId: 'replaced-opener', homeOnly: kind === 'existing' });
+      if (kind === 'new without home landmark') {
+        const position = saved.position as PreviewCommentPosition;
+        position.homePoint = { x: 20, y: 30, view: { hash: '', tabs: [] } };
+      }
+      if (kind !== 'new') {
+        render(false, 'Category view');
+        send({ ...saved, type: 'od:comment-focus', requestId: 'dialog-from-category' });
+        expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
+          .toMatchObject({ requestId: 'dialog-from-category', homeRequired: true, hidden: true });
+        expect(app.querySelector('[role="dialog"]')).toBeNull();
+        parentPostMessage.mockClear();
+      }
+      if (kind === 'new without home landmark') {
+        app.replaceChildren();
+        win.requestAnimationFrame(() => win.requestAnimationFrame(() => render(false)));
+      } else render(false);
+      send({ ...saved, type: 'od:comment-focus', requestId: 'replaced-opener', homeOnly: kind !== 'new' });
       expect((await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result')).at(-1))
         .toMatchObject({ requestId: 'replaced-opener', outcome: 'located' });
       expect(app.querySelector('#setting')?.getAttribute('data-comment-anchor'))

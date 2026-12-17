@@ -1,4 +1,4 @@
-import type { CloudSkillUploadResponse } from '@open-design/contracts';
+import type { CloudSkillUploadResponse, PreviewCommentRecovery } from '@open-design/contracts';
 import {
   PUBLIC_FILE_MANUAL_REVOKE_REQUIRED,
   workspaceContextHasTeamIdentity,
@@ -2781,11 +2781,31 @@ export async function upsertPreviewComment(
   }
 }
 
-export async function patchPreviewCommentStatus(
+export function patchPreviewCommentStatus(
   projectId: string,
   conversationId: string,
   commentId: string,
   status: PreviewCommentStatus,
+  workspaceContext?: WorkspaceCollabContext | null,
+) {
+  return patchPreviewComment(projectId, conversationId, commentId, { status }, workspaceContext);
+}
+
+export function patchPreviewCommentRecovery(
+  projectId: string,
+  conversationId: string,
+  commentId: string,
+  recovery: PreviewCommentRecovery,
+  workspaceContext?: WorkspaceCollabContext | null,
+) {
+  return patchPreviewComment(projectId, conversationId, commentId, { recovery }, workspaceContext);
+}
+
+async function patchPreviewComment(
+  projectId: string,
+  conversationId: string,
+  commentId: string,
+  change: { status: PreviewCommentStatus } | { recovery: PreviewCommentRecovery },
   workspaceContext?: WorkspaceCollabContext | null,
 ): Promise<PreviewComment | null> {
   try {
@@ -2797,7 +2817,7 @@ export async function patchPreviewCommentStatus(
           'Content-Type': 'application/json',
           ...(workspaceContext ? workspaceProjectHeaders(workspaceContext) : {}),
         },
-        body: JSON.stringify({ status }),
+        body: JSON.stringify(change),
       },
     );
     if (!resp.ok) return null;

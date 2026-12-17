@@ -7,7 +7,9 @@ import type { RouteDeps } from '../../server-context.js';
 import type { BoundWorkspaceResourceMutationGate } from '../../collab/workspace-resource-mutation.js';
 import { readSsoConfigFile } from '../../http/hik_logins/hicoo.js';
 import { normalizeHdwCommunityImageUrl } from '../../http/hdw-community-cover.js';
-import { isProjectCommentAnchorConversationId } from '../../db.js';
+import { mergePreviewCommentRecovery } from '@open-design/contracts';
+import { recoveredCommentEvidence } from '@open-design/preview-comments';
+import { isProjectCommentAnchorConversationId, recoverPreviewCommentPosition } from '../../db.js';
 
 export type ProjectCommentWorkspaceContextResolution =
   | { ok: true; context: WorkspaceCollabContext | null }
@@ -118,12 +120,12 @@ export interface RegisterProjectCommentRoutesDeps extends RouteDeps<'db' | 'proj
     context: WorkspaceCollabContext | null,
   ) => boolean | void;
   /**
-   * Fired after a comment's status changes (the send-to-agent lifecycle), so the
-   * new status propagates to other members. Best-effort.
+   * Relay status changes and verified anchor repairs with the local transaction.
    */
   onCommentUpdated?: (
     comment: PreviewComment,
     context: WorkspaceCollabContext | null,
+    mode?: 'recovery',
   ) => boolean | void;
   /**
    * Fired after a comment is deleted, with the comment as it last existed, so a
@@ -627,14 +629,14 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
           workspaceContext,
         );
         if (!existing) return res.status(404).json({ error: 'comment not found' });
-        // Status change is the send-to-agent lifecycle: allowed for the author
-        // and the project owner, blocked for other members.
+        // Only the author can change an anchor. Owners may moderate status.
+        const recovering = req.body?.recovery !== undefined;
         if (!(await callerMayManageComment(
           req,
           req.params.id,
           existing,
           workspaceContext,
-          true,
+          !recovering,
         ))) {
           return res.status(403).json({ error: 'not permitted' });
         }
@@ -643,8 +645,12 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
           workspaceContext,
           Boolean(ctx.onCommentUpdated),
         );
+        const position = recovering && !existing.parentId
+          ? mergePreviewCommentRecovery(existing.position, recoveredCommentEvidence(existing, req.body.recovery))
+          : undefined;
+        if (recovering && !position) return res.status(400).json({ error: 'invalid or stale comment recovery' });
         const comment = db.transaction(() => {
-          const saved = updatePreviewCommentStatus(
+          const saved = position ? recoverPreviewCommentPosition(db, existing, position) : updatePreviewCommentStatus(
             db,
             req.params.id,
             existing.conversationId,
@@ -657,6 +663,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
             requireRelayEnqueued(ctx.onCommentUpdated?.(
               saved as unknown as PreviewComment,
               workspaceContext,
+              recovering ? 'recovery' : undefined,
             ));
           }
           return saved;
