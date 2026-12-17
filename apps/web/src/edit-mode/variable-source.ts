@@ -1,8 +1,98 @@
 import parseCss from 'css-tree/parser';
 import { parse as parseHtml, type DefaultTreeAdapterTypes as Html } from 'parse5';
-import { safeCssVariableValue, variableName, type EditVariable } from './variables';
+import type { ProjectFile } from '@open-design/contracts';
+import { safeCssVariableValue, variableFiles, variableName, type EditVariable } from './variables';
 
 type Located = EditVariable & { start: number; end: number; unit?: string };
+
+function imports(text: string): string[] {
+  if (!/@import/i.test(text)) return [];
+  const paths: string[] = [];
+  try {
+    const css = parseCss(text, { positions: true, parseRulePrelude: false, parseAtrulePrelude: false });
+    for (const node of css.children) {
+      if (node.type !== 'Atrule' || node.name?.toLowerCase() !== 'import') continue;
+      const ref = /^(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^)\s]+))/i.exec(node.prelude?.value.trim() ?? '');
+      if (ref) paths.push(ref[1] ?? ref[2] ?? ref[3]!);
+    }
+  } catch { /* Other linked sheets may still be readable. */ }
+  return paths;
+}
+
+function linkedStyles(html: string) {
+  const paths: string[] = [];
+  let base: string | undefined;
+  function visit(node: Html.Node) {
+    if ('tagName' in node) {
+      const attr = (key: string) => node.attrs.find(item => item.name === key)?.value;
+      if (node.tagName === 'base') base ??= attr('href');
+      if (node.tagName === 'link' && /\bstylesheet\b/i.test(attr('rel') ?? '') && attr('href')) paths.push(attr('href')!);
+      if (node.tagName === 'style') {
+        const asset = attr('data-od-inline-asset');
+        if (asset) paths.push(asset);
+        for (const child of node.childNodes) if ('value' in child) paths.push(...imports(child.value));
+      }
+    }
+    if ('childNodes' in node) node.childNodes.forEach(visit);
+  }
+  visit(parseHtml(html));
+  return { paths, base };
+}
+
+// Resolve against project paths only. Never fetch URLs supplied by an artifact.
+export async function projectVariables(
+  files: readonly ProjectFile[], entry: string, html: string, read: (name: string) => Promise<string | null>,
+  loaded: readonly string[] = [], signal?: AbortSignal,
+): Promise<EditVariable[]> {
+  const assets = new Map(files.map(file => [file.name, file]));
+  const queue: string[] = [];
+  const seen = new Set<string>();
+  const rows: EditVariable[] = [];
+  const root = 'https://project.invalid/';
+  const urlFor = (path: string) => root + path.split('/').map(encodeURIComponent).join('/');
+  let remaining = 16 * 1024 * 1024;
+  function enqueue(name: string) {
+    const file = assets.get(name);
+    if (!file || seen.has(name) || queue.length >= 64 || file.size > remaining || file.size > 4 * 1024 * 1024) return;
+    remaining -= file.size;
+    seen.add(name);
+    queue.push(name);
+  }
+  function link(ref: string, base: string) {
+    try {
+      const url = new URL(ref, base);
+      if (url.origin !== new URL(root).origin || !/\.css$/i.test(url.pathname)) return;
+      enqueue(decodeURIComponent(url.pathname.slice(1)));
+    } catch { /* Invalid URL or escape sequence. */ }
+  }
+  const document = linkedStyles(html);
+  const page = urlFor(entry);
+  let base = page;
+  try { if (document.base) base = new URL(document.base, page).href; } catch { /* Invalid base. */ }
+  for (const path of loaded) if (/\.css$/i.test(path)) enqueue(path);
+  for (const path of document.paths) link(path, base);
+  let cursor = 0;
+  async function drain(linked: boolean) {
+    while (cursor < queue.length && !signal?.aborted) {
+      const batch = queue.slice(cursor, cursor + 6);
+      cursor += batch.length;
+      const texts = await Promise.all(batch.map(name => read(name).catch(() => null)));
+      if (signal?.aborted) return;
+      texts.forEach((text, i) => {
+        if (!text) return;
+        const name = batch[i]!;
+        if (/\.css$/i.test(name)) for (const path of imports(text)) link(path, urlFor(name));
+        const variables = fileVariables(name, text);
+        if (linked) for (const variable of variables) variable.linked = true;
+        rows.push(...variables);
+      });
+    }
+  }
+  await drain(true);
+  for (const file of variableFiles(files.filter(file => !seen.has(file.name)), entry)) enqueue(file.name);
+  await drain(false);
+  return rows;
+}
 
 function cssDefinitions(source: string, text: string, offset = 0): Located[] {
   if (!text.includes('--')) return [];
@@ -79,7 +169,7 @@ function definitions(source: string, text: string): Located[] {
     if (!/<style\b/i.test(text) || !text.includes('--')) return [];
     const entries: Located[] = [];
     function visit(node: Html.Node) {
-      if (node.nodeName === 'style' && 'tagName' in node) {
+      if (node.nodeName === 'style' && 'tagName' in node && !node.attrs.some(attr => attr.name === 'data-od-inline-asset')) {
         const loc = node.sourceCodeLocation;
         if (loc?.startTag && loc.endTag) {
           const start = loc.startTag.endOffset;
@@ -98,17 +188,31 @@ export function fileVariables(source: string, text: string): EditVariable[] {
   const result = new Map<string, EditVariable>();
   for (const { name, value, scope } of definitions(source, text)) {
     const key = JSON.stringify([scope, name]);
-    result.set(key, { name, value, source, ...(scope ? { scope } : {}), ...(result.has(key) ? { ambiguous: true } : {}) });
+    const previous = result.get(key);
+    if (previous) {
+      previous.duplicates ??= [previous.value];
+      previous.duplicates.push(value);
+      previous.ambiguous = true;
+      previous.value = value;
+    } else {
+      result.set(key, { name, value, source, ...(scope ? { scope } : {}) });
+    }
   }
-  return [...result.values()].slice(0, 1500);
+  // Component libraries can declare thousands of variables ahead of a
+  // theme override. Truncation here loses the winning declaration entirely.
+  return [...result.values()];
 }
 
 export function replaceVariable(text: string, variable: EditVariable, value: string): string | null {
   const { source, scope, name } = variable;
   if (!source || !value.trim() || value.length > 256) return null;
   const matches = definitions(source, text).filter(item => item.name === name && item.scope === scope);
-  const item = matches[0];
-  if (!item || matches.length !== 1 || item.value !== variable.value) return null;
+  const { occurrence, duplicates } = variable;
+  if (occurrence !== undefined) {
+    if (!duplicates || matches.length !== duplicates.length || matches.some((row, i) => row.value !== duplicates[i])) return null;
+  } else if (matches.length !== 1) return null;
+  const item = matches[occurrence ?? 0];
+  if (!item || item.value !== variable.value) return null;
   let insert = value;
   if (/\.json$/i.test(source)) {
     const raw = text.slice(item.start, item.end);
@@ -125,5 +229,6 @@ export function replaceVariable(text: string, variable: EditVariable, value: str
     }
   } else if (!safeCssVariableValue(value)) return null;
   const next = text.slice(0, item.start) + insert + text.slice(item.end);
-  return definitions(source, next).some(row => row.name === name && row.scope === scope && row.value === value) ? next : null;
+  const updated = definitions(source, next).filter(row => row.name === name && row.scope === scope);
+  return updated.length === matches.length && updated[occurrence ?? 0]?.value === value ? next : null;
 }

@@ -4,15 +4,15 @@ import panelStyles from './ManualEditPanel.module.css';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ProjectDesignTokenSuggestion, ProjectDesignTokenSuggestionProp } from '../providers/registry';
 import { useT } from '../i18n';
-import { INTERACTION_STATES, type ManualEditBridgeMessage, type InteractionState, emptyManualEditStyles, type ManualEditHistoryEntry, type ManualEditPatch, type ManualEditStyles, type ManualEditTarget } from '../edit-mode/types';
+import { INTERACTION_STATES, MANUAL_EDIT_STYLE_PROPS, type ManualEditBridgeMessage, type InteractionState, emptyManualEditStyles, type ManualEditHistoryEntry, type ManualEditPatch, type ManualEditStyles, type ManualEditTarget } from '../edit-mode/types';
 import { Icon } from './Icon';
-import { mergeManualEditInspectorStyles } from '../edit-mode/inspector-styles';
+import { manualEditInspectorStyleValue, mergeManualEditInspectorStyles } from '../edit-mode/inspector-styles';
 import { interactionRules } from '../edit-mode/interaction-styles';
 import { ManualEditSelect } from './ManualEditSelect';
 import { ManualEditControls } from './ManualEditControls';
 import { ColorRow, UnitRow, VariableButton, stripPxUnit } from './ManualEditFields';
 import type { SaveVariable } from './ManualEditVariables';
-import type { EditVariable } from '../edit-mode/variables';
+import { boundVariable, type EditVariable } from '../edit-mode/variables';
 
 export interface ManualEditDraft {
   text: string;
@@ -137,15 +137,21 @@ export function ManualEditPanel({
     const previous = selectedTargetRef.current;
     selectedTargetRef.current = selectedTarget;
     if (!selectedTarget || !previous || previous === selectedTarget || previous.id !== selectedTarget.id) return;
-    // Only follow measurements that still match the previous frame. A different
-    // draft value can be an authored unit, a variable, or an in-progress edit.
+    // Let layout and theme changes refresh the inspector without replacing an
+    // authored unit, an in-progress edit, or an unsaved draft.
     const next = { ...fieldStyles };
-    for (const key of ['width', 'height'] as const) {
-      if (fieldStyles[key] === previous.styles[key] && selectedTarget.styles[key]) {
-        next[key] = selectedTarget.styles[key];
+    let changed = false;
+    for (const key of MANUAL_EDIT_STYLE_PROPS) {
+      const before = previous.styles[key];
+      const after = selectedTarget.styles[key];
+      if (!after || before === after) continue;
+      if (key !== 'width' && key !== 'height' && !boundVariable(before) && !boundVariable(after)) continue;
+      if (fieldStyles[key] === manualEditInspectorStyleValue(key, before)) {
+        next[key] = manualEditInspectorStyleValue(key, after);
+        changed = true;
       }
     }
-    if (next.width !== fieldStyles.width || next.height !== fieldStyles.height) updateFields(next);
+    if (changed) updateFields(next);
   });
   function saveStyles(id: string, styles: Partial<ManualEditStyles>, label: string) {
     if (!active) return onStyleChange?.(id, styles, label);

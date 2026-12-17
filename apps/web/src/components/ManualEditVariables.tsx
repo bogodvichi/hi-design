@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@open-design/components';
-import { boundVariable, compatibleValue, isJsonVariable, tableName, variableGraph, type EditVariable } from '../edit-mode/variables';
+import { boundVariable, compatibleValue, displayVariableValue, isJsonVariable, resolveVariableSources, tableName, type variableGraph, type EditVariable } from '../edit-mode/variables';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
 import { ColorRow, UnitRow } from './ManualEditFields';
@@ -35,18 +35,15 @@ export function ManualEditVariables({ files, live, name, pageName, source, onSav
     return () => { active = false; };
   }, [pageName, source]);
 
-  const { graph, initial } = useMemo(() => {
-    const rows = [...inline, ...files];
-    const declared = new Set(rows.filter(item => !isJsonVariable(item)).map(item => item.name));
-    const graph = variableGraph([...rows, ...live.filter(item => !declared.has(item.name))]);
-    const matches = rows.filter(item => !isJsonVariable(item) && item.name === name);
-    const resolved = live.find(item => item.name === name)?.value;
-    const initial = matches.find(item => graph.trace(item).resolved === resolved) ?? matches[0]
-      ?? live.find(item => item.name === name);
-    return { graph, initial };
-  }, [inline, files, live, name]);
+  const { graph, initial } = useMemo(
+    () => resolveVariableSources([...inline, ...files], live, pageName, name),
+    [inline, files, live, pageName, name],
+  );
   const keys = [...graph.tables.keys()];
-  const active = table !== undefined && graph.tables.has(table) ? table : initial ? tableName(initial) : keys[0] ?? '';
+  // Page variables are a view of the active cascade. Reuse the resolved
+  // source objects, so opening a card here edits the same declaration.
+  if (graph.active.size && !graph.tables.has('')) keys.push('');
+  const active = table !== undefined && keys.includes(table) ? table : initial ? tableName(initial) : keys[0] ?? '';
   const target = selected ?? (initial && tableName(initial) === active ? JSON.stringify([active, initial.name]) : undefined);
   const search = query.trim().toLowerCase();
   const searching = Boolean(search);
@@ -54,12 +51,12 @@ export function ManualEditVariables({ files, live, name, pageName, source, onSav
     const sources = searching ? [...graph.tables.keys()] : [active];
     return sources.map(key => ({
       key,
-      rows: [...(graph.tables.get(key)?.values() ?? [])].map(item => {
+      rows: [...(!searching && !key ? graph.active.values() : graph.tables.get(key)?.values() ?? [])].map(item => {
         const { path, resolved, cycle } = graph.trace(item);
         const references = path.slice(1).map(row => row.name);
-        const finalValue = cycle ? '↻' : resolved ?? '';
+        const finalValue = cycle ? '↻' : displayVariableValue(resolved ?? '');
         return { item, references, resolved, finalValue,
-          text: [item.name, item.value, ...references, finalValue].join(' ').toLowerCase() };
+          text: [item.name, item.value, ...references, resolved, finalValue].join(' ').toLowerCase() };
       }),
     }));
   }, [graph, active, searching]);
@@ -101,15 +98,18 @@ export function ManualEditVariables({ files, live, name, pageName, source, onSav
                   <span className={css.chain} title={item.value}>
                     {references.length > 0 && references.join(' → ') + ' → '}
                     {resolved && compatibleValue('color', resolved)
-                      ? <span className={css.colorValue}><i aria-hidden style={{ backgroundColor: resolved }} />{resolved}</span>
+                      ? <span className={css.colorValue}><i aria-hidden style={{ backgroundColor: resolved }} />{finalValue}</span>
                       : finalValue}
                   </span>
                 </span>
                 <Icon name={open ? 'chevron-down' : 'chevron-right'} size={18} />
               </button>
+              {open && !key && item.source && <small>{tableName(item)}</small>}
               {open && (item.source && !item.ambiguous
-                ? <VariableForm key={item.value} item={item} graph={graph} onSave={onSave} busy={busy} />
-                : <small>{t('manualEdit.variableReadOnly')}</small>)}
+                ? <VariableForm key={JSON.stringify([tableName(item), item.occurrence, item.value])} item={item} graph={graph} onSave={onSave} busy={busy} />
+                : <small>{t(item.ambiguous ? 'manualEdit.variableAmbiguous'
+                  : item.origin === 'runtime' ? 'manualEdit.variableRuntime'
+                  : item.origin === 'mismatch' ? 'manualEdit.variableMismatch' : 'manualEdit.variableReadOnly')}</small>)}
             </div>;
           })}
         </Fragment>;
@@ -123,7 +123,8 @@ function VariableForm({ item, graph, onSave, busy }: {
   item: EditVariable; graph: ReturnType<typeof variableGraph>; onSave: SaveVariable; busy?: boolean;
 }) {
   const t = useT();
-  const [value, setValue] = useState(item.value);
+  const initial = displayVariableValue(item.value);
+  const [value, setValue] = useState(initial);
   const json = isJsonVariable(item);
   const [picker, setPicker] = useState<{ button: HTMLButtonElement; anchor: DOMRect } | null>(null);
   const groups = useMemo(() => !picker ? [] : [...graph.referenceGroups(item)].map(([table, names]) => ({
@@ -149,7 +150,7 @@ function VariableForm({ item, graph, onSave, busy }: {
   const numeric = /^-?\d+(?:\.\d+)?(?:[a-z]+|%)?$/i.test(base);
   return <form className={css.editor} onSubmit={event => {
     event.preventDefault();
-    if (!invalid && !busy && value.trim() !== item.value) void onSave(item, value.trim());
+    if (!invalid && !busy && value.trim() !== initial) void onSave(item, value.trim());
   }}>
     {!alias && (compatibleValue('color', base)
       ? <ColorRow label={label} value={value} onChange={setValue} />
@@ -173,6 +174,6 @@ function VariableForm({ item, graph, onSave, busy }: {
       </ManualEditPopover>}
     </div>
     <small role={invalid ? 'alert' : undefined}>{t(invalid ? 'manualEdit.invalidVariable' : 'manualEdit.variableScope')}</small>
-    <Button type="submit" variant="subtle" disabled={busy || invalid || item.value === value.trim()}>{t('common.save')}</Button>
+    <Button type="submit" variant="subtle" disabled={busy || invalid || initial === value.trim()}>{t('common.save')}</Button>
   </form>;
 }
