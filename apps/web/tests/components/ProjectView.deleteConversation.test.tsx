@@ -41,6 +41,7 @@ const saveTabs = vi.fn();
 const chatPaneProps: {
   onDeleteConversation?: (id: string) => Promise<void> | void;
   onForkFromMessage?: (message: ChatMessage) => Promise<void> | void;
+  forkingMessageId?: string | null;
   onSubmitQuestionForm?: (
     text: string,
     attachments?: unknown[],
@@ -135,6 +136,7 @@ vi.mock('../../src/components/ChatPane', () => ({
   ChatPane: (props: {
     onDeleteConversation?: (id: string) => Promise<void> | void;
     onForkFromMessage?: (message: ChatMessage) => Promise<void> | void;
+    forkingMessageId?: string | null;
     onSubmitQuestionForm?: (
       text: string,
       attachments?: unknown[],
@@ -148,6 +150,7 @@ vi.mock('../../src/components/ChatPane', () => ({
   }) => {
     chatPaneProps.onDeleteConversation = props.onDeleteConversation;
     chatPaneProps.onForkFromMessage = props.onForkFromMessage;
+    chatPaneProps.forkingMessageId = props.forkingMessageId;
     chatPaneProps.onSubmitQuestionForm = props.onSubmitQuestionForm;
     chatPaneProps.questionFormSubmitDisabled = props.questionFormSubmitDisabled;
     chatPaneProps.activeConversationId = props.activeConversationId;
@@ -464,6 +467,7 @@ describe('ProjectView conversation fork analytics', () => {
       agentId: 'claude',
       runId: 'run-1',
       runStatus: 'succeeded',
+      endedAt: 1,
     },
     { id: 'user-2', role: 'user', content: 'Second request' },
     {
@@ -473,6 +477,7 @@ describe('ProjectView conversation fork analytics', () => {
       agentId: 'claude',
       runId: 'run-2',
       runStatus: 'succeeded',
+      endedAt: 2,
     },
   ];
 
@@ -504,16 +509,25 @@ describe('ProjectView conversation fork analytics', () => {
     reattachDaemonRun.mockResolvedValue(undefined);
   }
 
-  it('tracks the fork click and successful result with one request id', async () => {
+  it('reports fork progress to the chat panel and tracks both events with one request id', async () => {
     prepareForkHarness();
-    createConversation.mockResolvedValue({ id: 'conv-fork', title: 'Conversation 1 fork' });
+    const fork = { id: 'conv-fork', title: 'Conversation 1 fork' };
+    let finishFork!: (conversation: typeof fork) => void;
+    createConversation.mockReturnValueOnce(new Promise<typeof fork>((resolve) => {
+      finishFork = resolve;
+    }));
 
     renderProjectView(vi.fn());
 
     await waitFor(() => expect(chatPaneProps.messages).toEqual(sourceMessages));
+    act(() => { void chatPaneProps.onForkFromMessage?.(sourceMessages[1]!); });
+    expect(chatPaneProps.forkingMessageId).toBe('assistant-1');
+    act(() => { void chatPaneProps.onForkFromMessage?.(sourceMessages[3]!); });
+    expect(createConversation).toHaveBeenCalledTimes(1);
     await act(async () => {
-      await chatPaneProps.onForkFromMessage?.(sourceMessages[1]!);
+      finishFork(fork);
     });
+    expect(chatPaneProps.forkingMessageId).toBeNull();
 
     expect(analyticsMocks.newRequestId).toHaveBeenCalledTimes(1);
     expect(analyticsMocks.track).toHaveBeenCalledWith(

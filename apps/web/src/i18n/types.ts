@@ -3800,6 +3800,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.untitledConversation': string;
   'chat.forkedConversationTitle': string;
   'chat.forkConversationFailed': string;
+  'chat.continuedFromConversation': string;
   'chat.startTitle': string;
   'chat.workspaceWelcome': string;
   'chat.startHint': string;

@@ -178,6 +178,8 @@ function migrate(db: SqliteDb): void {
       title TEXT,
       session_mode TEXT NOT NULL DEFAULT 'design',
       intent_signals_json TEXT,
+      fork_source_conversation_id TEXT,
+      fork_last_copied_message_id TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -479,6 +481,12 @@ function migrate(db: SqliteDb): void {
   }
   if (!conversationCols.some((c: DbRow) => c.name === 'intent_signals_json')) {
     db.exec(`ALTER TABLE conversations ADD COLUMN intent_signals_json TEXT`);
+  }
+  if (!conversationCols.some((c: DbRow) => c.name === 'fork_source_conversation_id')) {
+    db.exec(`ALTER TABLE conversations ADD COLUMN fork_source_conversation_id TEXT`);
+  }
+  if (!conversationCols.some((c: DbRow) => c.name === 'fork_last_copied_message_id')) {
+    db.exec(`ALTER TABLE conversations ADD COLUMN fork_last_copied_message_id TEXT`);
   }
   const messageCols = db.prepare(`PRAGMA table_info(messages)`).all() as DbRow[];
   if (!messageCols.some((c: DbRow) => c.name === 'agent_id')) {
@@ -3102,6 +3110,8 @@ export function listConversations(db: SqliteDb, projectId: string) {
     .prepare(
       `WITH project_conversations AS (
           SELECT id, project_id AS projectId, title, session_mode AS sessionMode, execution_selection_json AS executionSelectionJson,
+                 fork_source_conversation_id AS forkSourceConversationId,
+                 fork_last_copied_message_id AS forkLastCopiedMessageId,
                  created_at AS createdAt, updated_at AS updatedAt
            FROM conversations
            WHERE project_id = ?
@@ -3148,6 +3158,7 @@ export function listConversations(db: SqliteDb, projectId: string) {
            GROUP BY m.conversation_id
         )
         SELECT c.id, c.projectId, c.title, c.sessionMode, c.executionSelectionJson, c.createdAt, c.updatedAt,
+               c.forkSourceConversationId, c.forkLastCopiedMessageId,
                COALESCE(mc.messageCount, 0) AS messageCount,
                COALESCE(mc.userMessageCount, 0) AS userMessageCount,
                lr.latestRunStatus, lr.latestRunStartedAt,
@@ -3233,6 +3244,8 @@ export function getConversation(db: SqliteDb, id: string) {
   const r = db
     .prepare(
       `SELECT id, project_id AS projectId, title, session_mode AS sessionMode, execution_selection_json AS executionSelectionJson,
+              fork_source_conversation_id AS forkSourceConversationId,
+              fork_last_copied_message_id AS forkLastCopiedMessageId,
               created_at AS createdAt, updated_at AS updatedAt,
               (SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id) AS messageCount,
               (SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id AND role = 'user') AS userMessageCount
@@ -3260,6 +3273,9 @@ function normalizeConversation(r: DbRow) {
     title: r.title ?? null,
     sessionMode: normalizeConversationSessionMode(r.sessionMode),
     executionSelection: r.executionSelectionJson ? JSON.parse(r.executionSelectionJson) : null,
+    ...(typeof r.forkSourceConversationId === 'string' && typeof r.forkLastCopiedMessageId === 'string'
+      ? { forkOrigin: { sourceConversationId: r.forkSourceConversationId, lastCopiedMessageId: r.forkLastCopiedMessageId } }
+      : {}),
     messageCount: Number(r.messageCount ?? 0),
     userMessageCount: Number(r.userMessageCount ?? 0),
     createdAt: Number(r.createdAt),
@@ -3385,13 +3401,15 @@ function latestUsageDurationMs(eventsJson: unknown): number | undefined {
 export function insertConversation(db: SqliteDb, c: DbRow) {
   db.prepare(
     `INSERT INTO conversations
-       (id, project_id, title, session_mode, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+       (id, project_id, title, session_mode, fork_source_conversation_id, fork_last_copied_message_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     c.id,
     c.projectId,
     c.title ?? null,
     normalizeConversationSessionMode(c.sessionMode),
+    c.forkOrigin?.sourceConversationId ?? null,
+    c.forkOrigin?.lastCopiedMessageId ?? null,
     c.createdAt,
     c.updatedAt ?? c.createdAt ?? Date.now(),
   );

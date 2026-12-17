@@ -321,45 +321,46 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
         : sourceConversation && sourceConversation.projectId === req.params.id
           ? normalizeChatSessionMode(sourceConversation.sessionMode)
           : 'design';
-    const conv = insertConversation(db, {
+    const copiedMessages = seedMessages.map((message) => ({
+      ...message,
+      // Give every copy a fresh ID and detach it from runs in the source conversation.
+      id: randomId(),
+      runId: undefined,
+      runStatus: undefined,
+      lastRunEventId: undefined,
+    }));
+    const lastCopiedMessage = copiedMessages.at(-1);
+    const forkOrigin = sourceConversation && requestedForkMessageId && lastCopiedMessage
+      ? { sourceConversationId: sourceConversation.id, lastCopiedMessageId: lastCopiedMessage.id }
+      : undefined;
+    const newConversation = {
       id: randomId(),
       projectId: req.params.id,
       title: typeof title === 'string' ? title.trim() || null : null,
       sessionMode,
+      forkOrigin,
       createdAt: now,
       updatedAt: now,
-    });
-    prepareFirstConversationWorkspace({
-      id: req.params.id,
-      metadata: getProject(db, req.params.id)?.metadata,
-    });
+    };
     // TODO(native-session-clone): Add a runtime-capability-gated adapter contract
     // that forks the source agent session at this exact message and persists the
     // clone's independent handle for `conv.id`. Never copy/reuse the source
     // `agent_sessions.session_id`, because branch turns could then advance the
     // original conversation. Unsupported runtimes, historical fork-point
     // mismatches, and clone failures must keep today's transcript-reseed path.
-    // Side Chat: inherit the source conversation's context by copying its
-    // messages into the fresh conversation. Be defensive — a missing or
-    // cross-project source id silently yields an empty conversation.
-    if (conv && seedMessages.length > 0) {
-      for (const m of seedMessages) {
-        // Fresh id per copied message; upsertMessage assigns the next
-        // position so role/content ordering is preserved. Drop the source's
-        // run pointers (runId/runStatus/lastRunEventId): they belong to the
-        // OTHER conversation's runs, and a copied still-`running` assistant
-        // turn would otherwise render a perpetual spinner in the side chat.
-        upsertMessage(db, conv.id, {
-          ...m,
-          id: randomId(),
-          runId: undefined,
-          runStatus: undefined,
-          lastRunEventId: undefined,
-        });
-      }
-      return res.json({ conversation: getConversation(db, conv.id) });
-    }
-    res.json({ conversation: conv });
+    const conversation = copiedMessages.length === 0
+      ? insertConversation(db, newConversation)
+      : db.transaction(() => {
+          const created = insertConversation(db, newConversation);
+          if (!created) return created;
+          for (const message of copiedMessages) upsertMessage(db, created.id, message);
+          return getConversation(db, created.id);
+        })();
+    prepareFirstConversationWorkspace({
+      id: req.params.id,
+      metadata: getProject(db, req.params.id)?.metadata,
+    });
+    res.json({ conversation });
   });
 
   app.patch('/api/projects/:id/conversations/:cid', async (req, res) => {

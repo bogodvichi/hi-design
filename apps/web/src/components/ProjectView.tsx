@@ -2546,6 +2546,7 @@ export function ProjectView({
   const [messageLoadRetryNonce, setMessageLoadRetryNonce] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [forkingMessageId, setForkingMessageId] = useState<string | null>(null);
+  const forkInFlightRef = useRef(false);
   const [activePluginActionPaths, setActivePluginActionPaths] = useState<Set<string>>(() => new Set());
   const [hiddenAssistantPluginActionPaths, setHiddenAssistantPluginActionPaths] = useState<Set<string>>(() => new Set());
   const [forceStreamingPluginMessageIds, setForceStreamingPluginMessageIds] = useState<Set<string>>(() => new Set());
@@ -10151,7 +10152,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
 
   const handleForkFromMessage = useCallback(
     async (assistantMessage: ChatMessage) => {
-      if (!activeConversationId || forkingMessageId || projectMutationReadOnly) return;
+      if (!activeConversationId || forkInFlightRef.current || projectMutationReadOnly) return;
       const requestId = analytics.newRequestId();
       const startedAt = Date.now();
       const forkIndex = messages.findIndex((message) => message.id === assistantMessage.id);
@@ -10174,6 +10175,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         messages_after_fork_count: forkIndex < 0 ? null : messages.length - forkIndex - 1,
       };
       trackConversationForkClick(analytics.track, forkContext, { requestId });
+      forkInFlightRef.current = true;
       setForkingMessageId(assistantMessage.id);
       setConversationLoadError(null);
       let emptyResponse = false;
@@ -10249,6 +10251,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         setConversationLoadError(message);
         setError(message);
       } finally {
+        forkInFlightRef.current = false;
         setForkingMessageId(null);
       }
     },
@@ -10258,7 +10261,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
       activeSessionMode,
       analytics,
       commitPreviewComments,
-      forkingMessageId,
       messages,
       navigate,
       onProjectsRefresh,
