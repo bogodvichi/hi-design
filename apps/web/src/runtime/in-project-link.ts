@@ -1,4 +1,4 @@
-import { parseRoute } from '../router';
+import { parseRoute, type Route } from '../router';
 
 /**
  * Decide whether a markdown link href in chat output should resolve to
@@ -59,15 +59,44 @@ export type ChatFileLinkTarget =
   | { kind: 'workspace-file'; filePath: string }
   | { kind: 'project-file'; projectId: string; filePath: string };
 
+/** Resolve a studio link, including its conversation and optional entry file. */
+export function resolveChatTaskLink(href: string, appHref: string): Extract<Route, { kind: 'project' }> | null {
+  const link = href.trim();
+  if (!link.startsWith('/projects/') && !/^(?:https?|od):\/\//i.test(link)) return null;
+
+  try {
+    const app = new URL(appHref);
+    const url = new URL(link, app);
+    if (!isChatAppUrl(url, app)) return null;
+
+    // The router also accepts unknown suffixes as project routes. Match the
+    // studio URL shapes explicitly before handing them to the router.
+    if (!/^\/projects\/[^/]+(?:\/conversations\/[^/]+(?:\/files\/[^/]+(?:\/[^/]+)*)?)?\/?$/u.test(url.pathname)) return null;
+
+    const route = parseRoute(url.pathname);
+    if (route.kind !== 'project') return null;
+    if (/[/\\]/u.test(route.projectId) || /[/\\]/u.test(route.conversationId ?? '')) return null;
+    if (route.fileName?.includes('\\') || route.fileName?.split('/').some((part) => !part || part === '..')) return null;
+    return route;
+  } catch {
+    return null;
+  }
+}
+
+function isChatAppUrl(url: URL, app: URL): boolean {
+  if (url.username || url.password) return false;
+  // Packaged desktop uses od://app while its browser-facing links use loopback HTTP.
+  return (url.protocol === app.protocol && url.host === app.host)
+    || ((url.protocol === 'http:' || url.protocol === 'https:')
+      && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+}
+
 /** Recover the durable file target from a preview URL saved in chat. */
 export function resolveChatPreviewLink(href: string, appHref: string): { projectId: string; filePath: string; hash: string } | null {
   try {
     const app = new URL(appHref);
     const url = new URL(href, app);
-    const sameApp = url.protocol === app.protocol && url.host === app.host;
-    const loopback = (url.protocol === 'http:' || url.protocol === 'https:')
-      && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-    if ((!sameApp && !loopback) || url.username || url.password) return null;
+    if (!isChatAppUrl(url, app)) return null;
 
     const match = /^\/api\/projects\/([^/]+)\/preview\/[A-Za-z0-9_-]{8,128}\/(.+)$/u.exec(url.pathname);
     if (!match) return null;
@@ -217,8 +246,8 @@ function resolveAgainstResolvedDir(
  * Routability is decided by `parseRoute` itself, not a heuristic: its
  * catch-all home fallback IS the detached-home-window symptom, so exactly
  * the hrefs that would trigger it are swallowed. Recognized SPA routes
- * (`/automations`, `/projects/<id>`, `/design-systems/<id>`, …) keep their
- * default behavior, while filesystem-style paths — with or without a file
+ * (`/automations`, `/projects/<id>`, `/design-systems/<id>`, …) stay clickable,
+ * while filesystem-style paths — with or without a file
  * extension (`/Users/…/bar.ts`, `/tmp/README`, `../Makefile`) — are inert.
  * Windows drive-letter paths (`C:\…\README.md`) are filesystem paths too,
  * even though they match the URI scheme grammar. Relative hrefs can only

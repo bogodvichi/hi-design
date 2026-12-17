@@ -14,10 +14,12 @@ import {
   isPathLikeChatHref,
   resolveChatFileLink,
   resolveChatPreviewLink,
+  resolveChatTaskLink,
 } from "../runtime/in-project-link";
 import { openArtifactPreview } from "../runtime/artifact-preview-link";
 import { fetchPreviewIsolation } from "../runtime/powered-preview";
 import { navigate } from "../router";
+import { dispatchOpenWorkspaceTab } from "./workspaceTabEvents";
 import { deleteProjectFile, fetchProjectPreviewDocument, uploadProjectFiles } from "../providers/registry";
 import { useProjectCollabContext } from "../collab/collab-context";
 import { workspaceProjectHeaders } from "../collab/workspace-identity";
@@ -2116,8 +2118,8 @@ function hasPluginFinalActionHint(content: string): boolean {
 }
 
 /**
- * Route preview links through a fresh browser handoff and file links inside
- * the app. Current-project files open through the workspace tab opener;
+ * Open studio links in workspace tabs and preview URLs in the browser.
+ * Current-project files open through the workspace tab opener;
  * files of another project (e.g. an @-referenced project linked by absolute
  * disk path or app route) navigate to that project's file route in the same
  * window; any remaining path-like href is swallowed, because its only
@@ -2140,6 +2142,13 @@ function useChatLinkClick(
   const { workspaceContext } = useProjectCollabContext();
   const t = useT();
   return useCallback((href, event) => {
+    const taskRoute = resolveChatTaskLink(href, window.location.href);
+    if (taskRoute) {
+      event.preventDefault();
+      dispatchOpenWorkspaceTab(taskRoute);
+      return;
+    }
+
     const browserPreview = resolveChatPreviewLink(href, window.location.href);
     if (browserPreview) {
       event.preventDefault();
