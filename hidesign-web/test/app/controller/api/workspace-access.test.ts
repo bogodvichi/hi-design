@@ -130,6 +130,9 @@ function reviewController(
       if (id === './share_link') return { readPreviewData: () => ({
         files: [{ filePath: 'index.html' }], comments: [{ id: 'removed' }],
       }) };
+      if (id === '../../../../packages/preview-comments/src/comment-runtime.ts') {
+        return require(fileURLToPath(new URL('../packages/preview-comments/src/comment-runtime.ts', root)));
+      }
       if (id === '../../../../packages/contracts/src/api/comments.ts') {
         return require(fileURLToPath(new URL('../packages/contracts/src/api/comments.ts', root)));
       }
@@ -1016,6 +1019,7 @@ test('project owner can moderate a recipient comment without taking its authorsh
     assert.equal(result.ctx.request.body.comment.memberId, undefined);
   }
   assert.equal((await call({ note: 'replace recipient text' })).ctx.status, 403);
+  assert.equal((await call({ recoveryOnly: true, status: 'resolved' })).ctx.status, 403);
 });
 
 test('department reads follow the verified organization, never a caller-supplied department', async () => {

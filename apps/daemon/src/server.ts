@@ -9657,9 +9657,9 @@ const projectRouteResult = registerProjectRoutes(app, {
             }
             return enqueued;
           },
-          onCommentUpdated: (comment, context) => {
+          onCommentUpdated: (comment, context, mode) => {
             if (!context) return;
-            const enqueued = collabCloud.enqueueComment(comment, context);
+            const enqueued = collabCloud.enqueueComment(comment, context, mode);
             if (!enqueued) {
               console.warn('[od] refused to enqueue comment update without exact Team authority');
             }

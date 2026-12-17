@@ -186,6 +186,7 @@ export interface CollabCloudService {
   enqueueComment(
     comment: PreviewComment,
     context: WorkspaceCollabContext,
+    mode?: 'recovery',
   ): boolean;
   /** Persist a delete tombstone for asynchronous, restart-safe delivery. */
   enqueueCommentDeletion(
@@ -315,6 +316,7 @@ export function createCollabCloudService(deps: CollabCloudServiceDeps): CollabCl
     comment: PreviewComment,
     context: WorkspaceCollabContext,
     deleted: boolean,
+    mode?: 'recovery',
   ): boolean {
     if (!deps.commentOutbox) return false;
     const identity = explicitTeamIdentity(context);
@@ -326,6 +328,7 @@ export function createCollabCloudService(deps: CollabCloudServiceDeps): CollabCl
       || localBinding.workspaceId !== context.workspaceId
     ) return false;
     const cloud = previewCommentToCloud(comment, identity.memberId, identity.displayName);
+    if (mode === 'recovery') cloud.recoveryOnly = true;
     if (deleted) {
       cloud.deleted = true;
       cloud.updatedAt = now();
@@ -734,8 +737,8 @@ export function createCollabCloudService(deps: CollabCloudServiceDeps): CollabCl
     registerSelf,
     pushComment,
     pushCommentDeletion,
-    enqueueComment(comment, context) {
-      return queuedCloudComment(comment, context, false);
+    enqueueComment(comment, context, mode) {
+      return queuedCloudComment(comment, context, false, mode);
     },
     enqueueCommentDeletion(comment, context) {
       return queuedCloudComment(comment, context, true);

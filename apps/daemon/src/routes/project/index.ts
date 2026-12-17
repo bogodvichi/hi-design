@@ -387,6 +387,7 @@ export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | '
   onCommentUpdated?: (
     comment: PreviewComment,
     context: WorkspaceCollabContext | null,
+    mode?: 'recovery',
   ) => boolean | void;
   onCommentDeleted?: (
     comment: PreviewComment,

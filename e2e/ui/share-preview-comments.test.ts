@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { clusterTest as test, expect } from '@/playwright/suite';
+import { recoveredCommentEvidence } from '../../packages/preview-comments/src/comment-runtime.ts';
+import { mergePreviewCommentRecovery, type PreviewCommentPosition } from '../../packages/contracts/src/api/comments.ts';
 import { SHARE_REVIEW_LOOPBACK } from '@open-design/contracts';
 const { makeShareCommentDocument, COMMENT_POINTER_FACTORY, COMMENT_ELEMENT_ANNOTATOR, COMMENT_SOURCE_REVISION } = createRequire(import.meta.url)('../../hidesign-web/app/utils/share-preview-comments.ts') as
   typeof import('../../hidesign-web/app/utils/share-preview-comments.ts');
@@ -336,6 +338,17 @@ for (const overview of [false, true]) {
           actor = guest;
           return route.fulfill({ json: { ok: true } });
         }
+        if (body.action === 'recover') {
+          const saved = comments.find(comment => comment.id === body.id)!;
+          expect(saved.authoredByViewer).toBe(true);
+          expect(body.filePath).toBe(saved.filePath);
+          const position = saved.position as PreviewCommentPosition;
+          const evidence = recoveredCommentEvidence({ selector: String(saved.selector), position }, body.recovery);
+          const updated = mergePreviewCommentRecovery(position, evidence);
+          expect(updated?.artifactAnchor?.display?.steps.at(-1)?.kind).toBe('dialog');
+          saved.position = updated;
+          return route.fulfill({ json: { seq: comments.length } });
+        }
         expect(body.action).toBe('create');
         if (!actor) return route.fulfill({ status: 401 });
         writes.push(actor.id);
@@ -380,13 +393,13 @@ for (const overview of [false, true]) {
     const view = { hash: '', tabs: [] };
     const fingerprint = { tag: 'dialog', text: 'Image details', selector: 'body > dialog:nth-of-type(1)', key: { attribute: 'id', value: 'image-dialog' } };
     comments.push({
-      id: 'legacy-image', filePath: 'index.html', elementId: 'image', selector: '#image-dialog',
+      id: 'legacy-image', authoredByViewer: !overview, filePath: 'index.html', elementId: 'image', selector: '#image-dialog',
       note: 'Legacy image', status: 'open', createdAt: Date.now(),
       position: { x: 20, y: 30, width: 90, height: 30, homePoint: { x: 20, y: 30, view },
         reference: { fingerprint, view, ancestorChain: [], viewportOffset: { x: 0.5, y: 0.5 } } },
     });
     comments.push({
-      id: 'legacy-child', filePath: 'index.html', elementId: 'dom:img',
+      id: 'legacy-child', authoredByViewer: !overview, filePath: 'index.html', elementId: 'dom:img',
       selector: fingerprint.selector + ' > img:nth-of-type(1)', note: 'Legacy child image', status: 'open', createdAt: Date.now(),
       position: { x: 20, y: 30, width: 60, height: 40, homePoint: { x: 20, y: 30, view },
         reference: { view, ancestorChain: [{ identity: fingerprint, anchorOffset: { x: 0.5, y: 0.5 } }],
@@ -432,6 +445,11 @@ for (const overview of [false, true]) {
     await expect(cardFor('legacy-image')).toBeVisible();
     await artifact.getByRole('button', { name: 'View image' }).click();
     await expect(artifact.locator('#image-dialog')).toBeVisible();
+    if (!overview) {
+      await expect.poll(() => comments.filter(comment =>
+        (comment.position as PreviewCommentPosition)?.artifactAnchor?.display).length).toBe(2);
+      await page.evaluate(() => sessionStorage.clear());
+    }
     await page.reload();
     await open.click();
     await cardFor('legacy-image').click();
@@ -456,6 +474,7 @@ for (const overview of [false, true]) {
     await popover.getByRole('button', { name: '评论', exact: true }).click();
     await expect(cardFor('member-comment')).toBeVisible();
     expect(comments.at(-1)?.position).toMatchObject({ artifactAnchor: { display: { steps: [
+      { kind: 'view', action: 'click', trigger: { text: 'Go home' }, view: { hash: '', landmark: 'Go home' } },
       { kind: 'dialog', table: { row: { category: { key: 'b' }, page: 2, key: { value: 'R2' } } } },
     ] } } });
     await page.reload();

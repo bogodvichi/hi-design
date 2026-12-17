@@ -411,6 +411,8 @@ type PreviewCommentDisplayView = PreviewCommentReference['view'] & { route?: str
 export interface PreviewCommentTableRow {
   cells: string[];
   column: number;
+  /** The target belongs to the keyed row's expansion, not the toggle cell. */
+  expanded?: true;
   tableKey?: string;
   key?: { property: string; value: string };
   columnKey?: string;
@@ -513,6 +515,7 @@ function normalizeCommentRow(row: PreviewCommentTableRow | undefined): PreviewCo
   if (!row || !Array.isArray(row.cells) || row.cells.length > 64
     || !row.cells.every(cell => typeof cell === 'string' && cell.length <= 160)
     || !Number.isInteger(row.column) || row.column < 0 || row.column >= row.cells.length
+    || (row.expanded !== undefined && (row.expanded !== true || !row.key))
     || (row.tableKey !== undefined && !validMarkerKey(row.tableKey))
     || (row.columnKey !== undefined && !validMarkerKey(row.columnKey))
     || (row.page !== undefined && (!Number.isSafeInteger(row.page) || row.page < 1))
@@ -522,6 +525,7 @@ function normalizeCommentRow(row: PreviewCommentTableRow | undefined): PreviewCo
       || typeof row.category.label !== 'string' || !row.category.label.trim() || row.category.label.length > 160))) return undefined;
   return {
     cells: [...row.cells], column: row.column,
+    ...(row.expanded ? { expanded: true } : {}),
     ...(row.tableKey ? { tableKey: row.tableKey } : {}),
     ...(row.key ? { key: { property: row.key.property, value: row.key.value } } : {}),
     ...(row.columnKey ? { columnKey: row.columnKey } : {}),
@@ -858,6 +862,28 @@ export interface PreviewCommentUpsertRequest {
    * identity (B token → member context); clients do not supply it.
    */
   authorMemberId?: string;
+}
+
+export interface PreviewCommentRecovery {
+  anchorId: string;
+  sourceRevision: string;
+  imageRevision?: string;
+  display: NonNullable<PreviewCommentArtifactAnchor['display']>;
+}
+
+/** Merge only validated marker evidence into the stored position, never client-supplied geometry. */
+export function mergePreviewCommentRecovery(position: PreviewCommentPosition, evidence: unknown) {
+  const { anchorId, artifactAnchor } = normalizePreviewCommentMarker(evidence);
+  if (!anchorId || !artifactAnchor?.display || position.artifactAnchor?.display
+    || (position.anchorId && position.anchorId !== anchorId)) return;
+  const revision = position.artifactAnchor?.sourceRevision ?? position.reference?.unresolved?.sourceRevision;
+  if (revision && revision !== artifactAnchor.sourceRevision) return;
+  const recovered = { ...position, anchorId, artifactAnchor };
+  if (position.reference?.unresolved) {
+    recovered.reference = { ...position.reference };
+    delete recovered.reference.unresolved;
+  }
+  return recovered;
 }
 
 export interface PreviewCommentStatusRequest {

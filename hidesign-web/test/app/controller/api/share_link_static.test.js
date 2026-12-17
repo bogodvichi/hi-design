@@ -16,9 +16,9 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
     const controller = Object.create(ShareLinkController.prototype);
     controller.app = { baseDir: path.join(__dirname, '../../../..') };
     const html = await controller._livePreview({ files: [] });
-    const context = { doctype: '', parsed: { documentElement: { outerHTML: '<html></html>' } } };
+    const context = { bundle: undefined, doctype: '', parsed: { documentElement: { outerHTML: '<html></html>' } } };
     vm.runInNewContext(html.slice(html.indexOf('var annotateCommentElements ='), html.indexOf('var PREVIEW_TITLE =')), context);
-    const assemble = html.match(/var sourceRevision = [^;]+;\s+observedDocument = doctype [^;]+;/)[0];
+    const assemble = html.match(/var servedRevision = [^;]+;\s+var sourceRevision = [^;]+;\s+observedDocument = doctype [^;]+;/)[0];
     for (const source of [ '<main>Room 1</main>', '<main>Room 2</main>' ]) {
       context.source = source;
       vm.runInNewContext(assemble, context);
@@ -26,6 +26,10 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       assert(context.observedDocument.includes(context.sourceRevision));
       assert(!context.observedDocument.includes(source));
     }
+    context.bundle = { sourceRevision: previewCommentSourceRevision('<main>Original</main>') };
+    vm.runInNewContext(assemble, context);
+    assert.equal(context.sourceRevision, context.bundle.sourceRevision);
+    assert(context.observedDocument.includes(context.bundle.sourceRevision));
   });
 
   function digest(content) {

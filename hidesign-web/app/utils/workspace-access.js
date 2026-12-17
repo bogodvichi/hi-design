@@ -214,6 +214,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
         const memberId = actor?.workspace_member_id || getCollaboratorMemberId(username);
         const existing = await k('project_comments').where({ team_id: ws, project_id: p.projectId, id: body.comment.id }).first();
         if (existing && ![memberId, getCollaboratorMemberId(username)].includes(existing.member_id)) {
+          if (body.comment.recoveryOnly === true) throw denied(403, 'NOT_COMMENT_AUTHOR');
           const statusChanged = ['open', 'resolved', 'archived'].includes(body.comment.status)
             && body.comment.status !== existing.status;
           if (!statusChanged && body.comment.deleted !== true) throw denied(403, 'NOT_COMMENT_AUTHOR');
@@ -227,6 +228,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
           };
           return;
         }
+        if (body.comment.recoveryOnly === true) ctx.state.commentRecoveryTarget = existing;
         body.comment.memberId = memberId;
         body.comment.displayName = actor?.displayname || username;
         body.comment.username = actor?.username || username;

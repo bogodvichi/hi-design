@@ -277,11 +277,16 @@ describe('durable Team comment relay outbox', () => {
 
     service.enqueueComment(comment(), queuedContext);
     service.enqueueComment(comment({ note: 'edited note', updatedAt: 20 }), queuedContext);
+    const recovered = comment({ note: 'edited note', updatedAt: 21 });
+    service.enqueueComment(recovered, queuedContext, 'recovery');
+    expect(outbox.listDue(300)[0]?.comment.recoveryOnly).toBeUndefined();
     expect(outbox.count()).toBe(1);
     await service.flushPendingComments();
     expect(pushed).toEqual([{ note: 'edited note', deleted: false }]);
 
-    service.enqueueCommentDeletion(comment({ note: 'edited note', updatedAt: 20 }), queuedContext);
+    service.enqueueComment(recovered, queuedContext, 'recovery');
+    expect(outbox.listDue(300)[0]?.comment.recoveryOnly).toBe(true);
+    service.enqueueCommentDeletion(comment({ note: 'edited note', updatedAt: 22 }), queuedContext);
     await service.flushPendingComments();
     expect(pushed).toEqual([
       { note: 'edited note', deleted: false },

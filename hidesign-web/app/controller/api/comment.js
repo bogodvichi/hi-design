@@ -6,7 +6,8 @@ const crypto = require('node:crypto');
 const blobStore = require('../../utils/blob-store.js');
 const { readPreviewData } = require('./share_link');
 const { ReviewOaError, verifyReviewPassword } = require('../../utils/share-review-oa');
-const { normalizePreviewCommentPageAnchor, normalizePreviewCommentNoticePresentation, normalizePreviewCommentContentPoint, normalizePreviewCommentMarker } =
+const { recoveredCommentEvidence } = require('../../../../packages/preview-comments/src/comment-runtime.ts');
+const { mergePreviewCommentRecovery, normalizePreviewCommentPageAnchor, normalizePreviewCommentNoticePresentation, normalizePreviewCommentContentPoint, normalizePreviewCommentMarker } =
   require('../../../../packages/contracts/src/api/comments.ts');
 
 const VALID_ROLES = new Set(['owner', 'admin', 'member', 'guest']);
@@ -66,6 +67,13 @@ async function reviewScope(digest) {
   if (reviewScopes.size >= 32) reviewScopes.delete(reviewScopes.keys().next().value);
   reviewScopes.set(digest, scope);
   return scope;
+}
+
+function recoveredPosition(target, recovery) {
+  const position = parseJsonb(target.position);
+  if (!position || target.parent_id) return;
+  const evidence = recoveredCommentEvidence({ position, selector: target.selector }, recovery);
+  return mergePreviewCommentRecovery(position, evidence);
 }
 
 function parseJsonb(value) {
@@ -360,16 +368,25 @@ class CommentController extends Controller {
       return;
     }
 
-    if (!['edit', 'delete', 'resolve', 'reopen'].includes(action)) ctx.throw(400, 'INVALID_ACTION');
+    if (!['edit', 'delete', 'resolve', 'reopen', 'recover'].includes(action)) ctx.throw(400, 'INVALID_ACTION');
     const changesStatus = action === 'resolve' || action === 'reopen';
     const author = authoredByActor(target.member_id, target.username)
       || (!changesStatus && authoredByGuest(target.member_id));
-    if (!author && (!actor.canModerate || action === 'edit')) ctx.throw(403, 'NOT_COMMENT_AUTHOR');
+    if (!author && (!actor.canModerate || action === 'edit' || action === 'recover')) ctx.throw(403, 'NOT_COMMENT_AUTHOR');
     if (target.parent_id && changesStatus) ctx.throw(400, 'INVALID_ACTION');
-    const changes = action === 'edit' ? { note: text } : action === 'delete' ? { deleted: true }
-      : { status: action === 'resolve' ? 'resolved' : 'open' };
+    const match = { id, member_id: target.member_id, deleted: false };
+    let changes;
+    if (action === 'recover') {
+      const recovered = target.file_path === filePath && recoveredPosition(target, ctx.request.body.recovery);
+      if (!recovered) ctx.throw(400, 'INVALID_COMMENT_RECOVERY');
+      match.updated_at = target.updated_at;
+      changes = { position: recovered };
+    } else {
+      changes = action === 'edit' ? { note: text } : action === 'delete' ? { deleted: true }
+        : { status: action === 'resolve' ? 'resolved' : 'open' };
+    }
     const k = this.getKnex();
-    const rows = await scopedComments().where({ id, member_id: target.member_id, deleted: false })
+    const rows = await scopedComments().where(match)
       .update({ ...changes, updated_at: k.raw('GREATEST(updated_at + 1, ?)', [Date.now()]),
         seq: k.raw('DEFAULT') }).returning('seq');
     if (!rows.length) ctx.throw(404, 'COMMENT_NOT_FOUND');
@@ -522,6 +539,26 @@ class CommentController extends Controller {
       return;
     }
 
+    const target = ctx.state.commentRecoveryTarget;
+    if (target && comment.recoveryOnly === true) {
+      const { anchorId, artifactAnchor } = comment.position || {};
+      const position = !target.deleted && target.file_path === comment.filePath
+        && recoveredPosition(target, { ...artifactAnchor, anchorId });
+      // A later repair or deletion wins over delayed outbox deliveries.
+      if (!position) {
+        ctx.body = { seq: Number(target.seq) };
+        return;
+      }
+      const k = this.getKnex();
+      const rows = await k('project_comments').where({ team_id: teamId, project_id: projectId, id: target.id,
+        deleted: false, updated_at: target.updated_at })
+        .update({ position, updated_at: k.raw('GREATEST(updated_at, ?, ?) + 1', [Date.now(), comment.updatedAt]),
+          seq: k.raw('DEFAULT') }).returning('seq');
+      if (!rows.length) ctx.throw(409, 'COMMENT_CHANGED');
+      ctx.body = { seq: Number(rows[0].seq) };
+      return;
+    }
+
     if (ctx.state.commentModeration) {
       const moderation = ctx.state.commentModeration;
       try {
@@ -665,6 +702,7 @@ class CommentController extends Controller {
             parent_id = COALESCE(EXCLUDED.parent_id, project_comments.parent_id),
             root_comment_id = COALESCE(EXCLUDED.root_comment_id, project_comments.root_comment_id),
             seq = DEFAULT
+          WHERE NOT ?::boolean
           RETURNING seq`,
         [
           comment.id, teamId, projectId,
@@ -682,10 +720,15 @@ class CommentController extends Controller {
           typeof comment.htmlHint === 'string' ? comment.htmlHint : '',
           position, style, selectionKind, memberCount, podMembers,
           slideIndex, attachments, status, anchorState, anchoredVersion,
-          lastGoodPosition, createdAt, updatedAt, deleted,
+          lastGoodPosition, createdAt, updatedAt, deleted, comment.recoveryOnly === true,
         ],
       );
 
+      if (comment.recoveryOnly === true && !result.rows?.length) {
+        ctx.status = 409;
+        ctx.body = { error: 'comment_changed' };
+        return;
+      }
       const seq = Number(result.rows && result.rows[0] ? result.rows[0].seq : 0);
       ctx.body = { seq };
     } catch (err) {
