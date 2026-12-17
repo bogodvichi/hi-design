@@ -57,6 +57,39 @@
 .centered :global(.chat-pinned-todo) {
   padding-inline: calc(var(--project-composer-inset) + var(--project-composer-shell-inset));
 }
+.forkDivider {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: var(--font-size-13);
+  line-height: 20px;
+}
+
+.forkDivider::before,
+.forkDivider::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--content-divider);
+}
+
+.forkToastAnchor {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.forkToastAnchor > :global(.od-toast.placement-top) {
+  /* The fixed toast uses its flex parent's horizontal alignment. */
+  position: fixed;
+  inset: 64px auto auto;
+  transform: none;
+  animation: none;
+}
+
 .actionRequest {
   width: 100%;
   min-width: 0;

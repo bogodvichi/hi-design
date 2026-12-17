@@ -547,6 +547,11 @@ export interface Conversation {
   projectId: string;
   title: string | null;
   sessionMode?: ChatSessionMode;
+  forkOrigin?: {
+    sourceConversationId: string;
+    /** The final inherited message's ID in the new conversation. */
+    lastCopiedMessageId: string;
+  };
   messageCount?: number;
   userMessageCount?: number;
   createdAt: number;

@@ -201,6 +201,7 @@ interface Props {
   commentSendDisabled?: boolean;
   openRequest?: WorkspaceOpenRequest | null;
   browserOpenRequest?: BrowserOpenRequest | null;
+  browserCloseRequest?: BrowserCloseRequest | null;
   // Browser tab whose <webview> must stay mounted even while another workspace
   // tab is active. Set for programmatic brand extraction: the chat "Continue
   // extraction" handler reads the live, post-wall DOM out of this tab's webview,
@@ -483,6 +484,14 @@ export interface BrowserAttentionRequest {
   action: 'download-page';
   nonce: number;
 }
+/** Programmatically closes an already-open browser tab. Unlike a manual close,
+ *  the tab is NOT pushed onto the "reopen closed tab" stack: the request is
+ *  issued because the page behind it is gone (a stopped local preview), so
+ *  reopening it would only restore a dead address. */
+export interface BrowserCloseRequest {
+  tabId: string;
+  nonce: number;
+}
 type WorkspaceOrderedTab =
   | { id: string; kind: 'browser'; browserTab: BrowserWorkspaceTab }
   | { id: string; kind: 'file'; name: string };
@@ -662,6 +671,7 @@ export function FileWorkspace({
   commentSendDisabled = false,
   openRequest,
   browserOpenRequest,
+  browserCloseRequest,
   pinnedBrowserTabId,
   shareRequest,
   downloadRequest,
@@ -1283,14 +1293,14 @@ export function FileWorkspace({
     });
   }
 
-  async function closeBrowserTab(tabId: string) {
+  async function closeBrowserTab(tabId: string, options?: { remember?: boolean }) {
     if (manualEditExitHandlersRef.current.has(tabId) && !await settleManualEdit(tabId)) return false;
     if (activeProjectIdRef.current !== projectId) return false;
     const current = tabsStateRef.current;
     const browsers = browserTabsFromState(current.browserTabs);
     const closing = browsers.find(tab => tab.id === tabId);
     const nextTabs = browsers.filter((tab) => tab.id !== tabId);
-    if (closing) rememberClosedTab(tabId, closing);
+    if (closing && options?.remember !== false) rememberClosedTab(tabId, closing);
     setBrowserTabs(nextTabs);
     const nextActive = activeTabRef.current === tabId ? nextTabAfterClose(tabId) : activeTabRef.current;
     tabNavigationRef.current.navigation.closed(tabId);
@@ -1421,6 +1431,17 @@ export function FileWorkspace({
     openRequestedBrowserTab(browserOpenRequest);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browserOpenRequest]);
+
+  // Programmatic close (e.g. the local preview service stopped, so its tab
+  // points at a dead address). No-ops when the tab is not open so a request
+  // that outlives a workspace remount cannot close an unrelated later tab.
+  useEffect(() => {
+    if (!browserCloseRequest) return;
+    const { tabId } = browserCloseRequest;
+    if (!browserTabsFromState(tabsStateRef.current.browserTabs).some(tab => tab.id === tabId)) return;
+    void closeBrowserTab(tabId, { remember: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [browserCloseRequest]);
 
   // Share request: ensure the target file is open + active so the FileViewer
   // below receives the matching `shareRequest` and opens its Share menu.

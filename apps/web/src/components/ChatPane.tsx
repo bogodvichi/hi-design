@@ -2,6 +2,7 @@ import { Modal } from './Modal';
 import type { FocusDevelopmentResult } from './DevelopmentResults';
 import { Button } from '@open-design/components';
 import { compactConversation } from '../state/projects';
+import { buildPath } from '../router';
 import {
   Fragment,
   memo,
@@ -86,6 +87,7 @@ import { ContextRecoveryActions } from './ContextRecoveryActions';
 import { AmrGuidance } from './AmrGuidance';
 import { AmrLoginPill } from './AmrLoginPill';
 import { CenteredLoader } from './Loading';
+import { Toast } from './Toast';
 import {
   AMR_LOGIN_STATUS_EVENT,
   amrLoginStatusEventReason,
@@ -1072,6 +1074,14 @@ export function ChatPane({
     ),
     [messages, projectMetadata],
   );
+  const activeConversation = conversations.find((c) => c.id === activeConversationId) ?? null;
+  const forkOrigin = activeConversation?.forkOrigin;
+  const forkDividerBeforeId = useMemo(() => {
+    if (!forkOrigin || loading) return undefined;
+    const boundaryIndex = messages.findIndex((message) => message.id === forkOrigin.lastCopiedMessageId);
+    const continuationIds = new Set(messages.slice(boundaryIndex + 1).map((message) => message.id));
+    return displayMessages.find((message) => continuationIds.has(message.id))?.id ?? null;
+  }, [displayMessages, forkOrigin, loading, messages]);
   const amrProfile = config?.agentCliEnv?.amr?.[AMR_PROFILE_ENV_KEY] ?? null;
   // The Git binding is decided when the project is created: the daemon locks
   // `defaultGitBranch` at that point, so a linked branch is frozen and an
@@ -2163,8 +2173,6 @@ export function ChatPane({
     return () => window.clearInterval(timer);
   }, [showConvList]);
 
-  const activeConversation =
-    conversations.find((c) => c.id === activeConversationId) ?? null;
   const hasUnreadConversation = conversations.some(
     (conversation) => unreadConversationIds?.has(conversation.id) && conversation.id !== activeConversationId,
   );
@@ -2746,6 +2754,15 @@ export function ChatPane({
               ) : null}
               <ChatRows
                 messages={displayMessages}
+                forkDividerBeforeId={forkDividerBeforeId}
+                forkDivider={forkOrigin && forkDividerBeforeId !== undefined ? (
+                  <ConversationForkDivider
+                    projectId={projectId}
+                    source={conversations.find((c) => c.id === forkOrigin.sourceConversationId)}
+                    onSelectConversation={onSelectConversation}
+                    label={t('chat.continuedFromConversation')}
+                  />
+                ) : null}
                 streaming={streaming}
                 liveToolInput={liveToolInput}
                 projectId={projectId}
@@ -3057,6 +3074,11 @@ export function ChatPane({
               <div className="chat-log-tail-spacer" ref={tailSpacerRef} aria-hidden />
             </div>
             {chatLogTray}
+            {forkingMessageId ? (
+              <div className={styles.forkToastAnchor}>
+                <Toast message={t('assistant.forkingConversation')} tone="loading" ttlMs={0} local />
+              </div>
+            ) : null}
             {/* Always mounted so the CSS transition can play in both
                 directions; the `chat-jump-btn-active` class flips the
                 slide + opacity, and `aria-hidden` + `tabIndex={-1}`
@@ -3426,12 +3448,39 @@ function scrollChatLogToMessage(
   });
 }
 
-type ChatRenderItem = {
-  kind: 'message';
-  key: string;
-  message: ChatMessage;
-  inputPaths?: readonly string[];
-};
+function ConversationForkDivider({
+  projectId,
+  source,
+  onSelectConversation,
+  label,
+}: {
+  projectId: string | null;
+  source: Conversation | undefined;
+  onSelectConversation: (id: string) => void;
+  label: string;
+}) {
+  return (
+    <div className={`${styles.forkDivider} link-text-content`}>
+      <Icon name="fork" size={14} />
+      {projectId && source ? (
+        <a
+          href={buildPath({ kind: 'project', projectId, conversationId: source.id, fileName: null })}
+          onClick={(event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            onSelectConversation(source.id);
+          }}
+        >
+          {label}
+        </a>
+      ) : <span>{label}</span>}
+    </div>
+  );
+}
+
+type ChatRenderItem =
+  | { kind: 'message'; key: string; message: ChatMessage; inputPaths?: readonly string[] }
+  | { kind: 'fork-divider'; key: string };
 
 type AppliedContextItem =
   | { kind: 'plugin'; title: string; pluginId: string }
@@ -3440,6 +3489,8 @@ type AppliedContextItem =
 
 function ChatRows({
   messages,
+  forkDividerBeforeId,
+  forkDivider,
   streaming,
   liveToolInput,
   projectId,
@@ -3480,6 +3531,8 @@ function ChatRows({
   highlightedUserMessageId,
 }: {
   messages: ChatMessage[];
+  forkDividerBeforeId?: string | null;
+  forkDivider?: ReactNode;
   streaming: boolean;
   liveToolInput?: Record<string, { name: string; text: string; seq?: number }>;
   projectId: string | null;
@@ -3522,8 +3575,8 @@ function ChatRows({
   highlightedUserMessageId?: string | null;
 }) {
   const items = useMemo(
-    () => buildChatRenderItems(messages),
-    [messages],
+    () => buildChatRenderItems(messages, forkDividerBeforeId),
+    [messages, forkDividerBeforeId],
   );
   const appliedContextByMessageId = useMemo(() => {
     const skillNames = new Map(
@@ -3607,6 +3660,7 @@ function ChatRows({
   });
 
   const renderItem = (item: ChatRenderItem) => {
+    if (item.kind === 'fork-divider') return forkDivider;
     const m = item.message;
     const messageStreaming = isAssistantMessageStreaming(
       m,
@@ -3764,11 +3818,14 @@ function VirtualChatRow({
   );
 }
 
-function buildChatRenderItems(messages: ChatMessage[]): ChatRenderItem[] {
+function buildChatRenderItems(messages: ChatMessage[], forkDividerBeforeId?: string | null): ChatRenderItem[] {
   const items: ChatRenderItem[] = [];
   let inputPaths: readonly string[] | undefined;
   for (let i = 0; i < messages.length; i += 1) {
     const message = messages[i]!;
+    if (message.id === forkDividerBeforeId) {
+      items.push({ kind: 'fork-divider', key: 'fork-divider' });
+    }
     // Structured form answers are rendered as a compact summary on the
     // preceding assistant message. Keeping the raw machine payload in a
     // separate user bubble duplicates the same decision and exposes stable IDs.
@@ -3787,10 +3844,12 @@ function buildChatRenderItems(messages: ChatMessage[]): ChatRenderItem[] {
       ...(message.role === 'assistant' && inputPaths?.length ? { inputPaths } : {}),
     });
   }
+  if (forkDividerBeforeId === null) items.push({ kind: 'fork-divider', key: 'fork-divider' });
   return items;
 }
 
 function estimateChatRenderItemHeight(item: ChatRenderItem): number {
+  if (item.kind === 'fork-divider') return 20 + CHAT_VIRTUAL_ROW_GAP_PX;
   const message = item.message;
   if (message.role === 'user' && chatMessageActionKind(message)) return 96;
   const contentLength = message.content?.length ?? 0;

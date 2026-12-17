@@ -17,6 +17,7 @@ import { mkdir, readdir, readFile, realpath, stat, symlink, writeFile } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { ConversationResponse, ConversationsResponse } from '@open-design/contracts';
 
 import { startServer } from '../../src/server.js';
 
@@ -322,9 +323,7 @@ describe('GET /api/projects/:id resolvedDir', () => {
       }),
     });
     expect(forkResp.status).toBe(200);
-    const forkBody = (await forkResp.json()) as {
-      conversation: { id: string; title: string; sessionMode: string };
-    };
+    const forkBody = (await forkResp.json()) as ConversationResponse;
     expect(forkBody.conversation).toMatchObject({
       title: 'Fork',
       sessionMode: 'chat',
@@ -359,6 +358,18 @@ describe('GET /api/projects/:id resolvedDir', () => {
     expect(forkMessagesBody.messages[1]?.runId).toBeUndefined();
     expect(forkMessagesBody.messages[1]?.runStatus).toBeUndefined();
     expect(forkMessagesBody.messages[1]?.lastRunEventId).toBeUndefined();
+
+    const forkOrigin = {
+      sourceConversationId: sourceId,
+      lastCopiedMessageId: forkMessagesBody.messages[1]?.id,
+    };
+    expect(forkBody.conversation.forkOrigin).toEqual(forkOrigin);
+    const listResp = await fetch(`${baseUrl}/api/projects/${projectId}/conversations`);
+    expect(listResp.status).toBe(200);
+    const listed = (await listResp.json()) as ConversationsResponse;
+    expect(listed.conversations.find((conversation) => conversation.id === forkBody.conversation.id)?.forkOrigin)
+      .toEqual(forkOrigin);
+    expect(listed.conversations.find((conversation) => conversation.id === sourceId)?.forkOrigin).toBeUndefined();
   });
 
   it('forks from a client-supplied snapshot when the fork point was never persisted', async () => {

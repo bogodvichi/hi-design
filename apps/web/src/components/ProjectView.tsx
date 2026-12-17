@@ -68,6 +68,7 @@ import {
   runAgentProviderId,
 } from '../analytics/run-task';
 import { useCoalescedCallback } from '../hooks/useCoalescedCallback';
+import { useDevelopmentPreviewTabAutoClose } from '../hooks/useDevelopmentPreviewTabAutoClose';
 import {
   resolveQuestionFormStrategyTaskExecutionId,
   strategySettledMessageFields,
@@ -269,6 +270,7 @@ import { collectReferencedJsxNames } from '../runtime/jsx-module-refs';
 import {
   DESIGN_SYSTEM_TAB,
   FileWorkspace,
+  type BrowserCloseRequest,
   type BrowserOpenRequest,
   type FileRefreshResult,
   type WorkspaceOpenRequest,
@@ -2546,6 +2548,7 @@ export function ProjectView({
   const [messageLoadRetryNonce, setMessageLoadRetryNonce] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [forkingMessageId, setForkingMessageId] = useState<string | null>(null);
+  const forkInFlightRef = useRef(false);
   const [activePluginActionPaths, setActivePluginActionPaths] = useState<Set<string>>(() => new Set());
   const [hiddenAssistantPluginActionPaths, setHiddenAssistantPluginActionPaths] = useState<Set<string>>(() => new Set());
   const [forceStreamingPluginMessageIds, setForceStreamingPluginMessageIds] = useState<Set<string>>(() => new Set());
@@ -3003,6 +3006,27 @@ export function ProjectView({
   // tab still focuses it.
   const [openRequest, setOpenRequest] = useState<WorkspaceOpenRequest | null>(null);
   const [browserOpenRequest, setBrowserOpenRequest] = useState<BrowserOpenRequest | null>(null);
+  const [browserCloseRequest, setBrowserCloseRequest] = useState<BrowserCloseRequest | null>(null);
+  const developmentPreviewTabOpen = openTabsState.browserTabs?.some(
+    tab => tab.id === DEVELOPMENT_PREVIEW_TAB_ID,
+  ) === true;
+  const requestCloseDevelopmentPreview = useCallback(() => {
+    setBrowserCloseRequest({ tabId: DEVELOPMENT_PREVIEW_TAB_ID, nonce: Date.now() });
+  }, []);
+  useDevelopmentPreviewTabAutoClose({
+    projectId: project.id,
+    conversationId: activeConversationId ?? '',
+    workspaceContext: projectRunWorkspaceContext,
+    snapshot: developerToolsStatusSnapshot,
+    previewTabOpen: developmentPreviewTabOpen,
+    onClose: requestCloseDevelopmentPreview,
+  });
+  // Drop a consumed close request so a later FileWorkspace remount cannot
+  // replay it against a tab the user opened in between.
+  useEffect(() => {
+    if (developmentPreviewTabOpen) return;
+    setBrowserCloseRequest(current => (current ? null : current));
+  }, [developmentPreviewTabOpen]);
   // When a queued chat send starts processing, ask the workspace to flip the
   // deck preview to the slide its marked element lives on, so the user watches
   // the edit land in context instead of staying parked on slide 1.
@@ -10151,7 +10175,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
 
   const handleForkFromMessage = useCallback(
     async (assistantMessage: ChatMessage) => {
-      if (!activeConversationId || forkingMessageId || projectMutationReadOnly) return;
+      if (!activeConversationId || forkInFlightRef.current || projectMutationReadOnly) return;
       const requestId = analytics.newRequestId();
       const startedAt = Date.now();
       const forkIndex = messages.findIndex((message) => message.id === assistantMessage.id);
@@ -10174,6 +10198,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         messages_after_fork_count: forkIndex < 0 ? null : messages.length - forkIndex - 1,
       };
       trackConversationForkClick(analytics.track, forkContext, { requestId });
+      forkInFlightRef.current = true;
       setForkingMessageId(assistantMessage.id);
       setConversationLoadError(null);
       let emptyResponse = false;
@@ -10249,6 +10274,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         setConversationLoadError(message);
         setError(message);
       } finally {
+        forkInFlightRef.current = false;
         setForkingMessageId(null);
       }
     },
@@ -10258,7 +10284,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
       activeSessionMode,
       analytics,
       commitPreviewComments,
-      forkingMessageId,
       messages,
       navigate,
       onProjectsRefresh,
@@ -11746,6 +11771,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           commentSendDisabled={currentConversationQueueDisabled}
           openRequest={openRequest}
           browserOpenRequest={browserOpenRequest}
+          browserCloseRequest={browserCloseRequest}
           pinnedBrowserTabId={projectIsProgrammaticBrandExtraction ? BRAND_BROWSER_TAB_ID : null}
           slideNavRequest={slideNavRequest}
           liveArtifactEvents={liveArtifactEvents}

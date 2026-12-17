@@ -16,7 +16,7 @@
 // translation.
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { resolveHdwAddress } from './http/hdw-constants.js';
@@ -526,6 +526,7 @@ export function buildAcpMcpServers(servers: McpServerConfig[]): AcpMcpServer[] {
  */
 export interface OpenCodeConfigBuildOptions {
   allowedDirectories?: string[];
+  workingDirectory?: string;
   readOnlyExternalDirectories?: string[];
   extraConfig?: Record<string, unknown>;
 }
@@ -566,107 +567,88 @@ export function buildOpenCodeMcpConfigContent(
       mcp[s.id] = entry;
     }
   }
-  const externalDirectory = buildOpenCodeExternalDirectoryAllowlist(
-    options.allowedDirectories,
-  );
-  const readOnlyPermissions = buildOpenCodeReadOnlyPermissionRules(
-    options.readOnlyExternalDirectories,
+  const readOnlyDirectories = normalizeOpenCodeDirectories(options.readOnlyExternalDirectories);
+  const externalDirectories = openCodeDirectoryPatterns([
+    ...normalizeOpenCodeDirectories(options.allowedDirectories),
+    ...readOnlyDirectories,
+  ]);
+  const worktree = options.workingDirectory
+    ? resolveOpenCodeWorktree(options.workingDirectory)
+    : undefined;
+  // OpenCode v1 uses absolute paths for external_directory and
+  // worktree-relative paths for its read and edit tools.
+  const readOnlyPaths = openCodeDirectoryPatterns(
+    readOnlyDirectories.flatMap((dir) => [
+      dir,
+      path.relative(worktree ?? path.parse(dir).root, dir),
+    ]),
   );
   const extraConfig = options.extraConfig ?? {};
   if (
     Object.keys(mcp).length === 0 &&
-    !externalDirectory &&
-    readOnlyPermissions.length === 0 &&
+    externalDirectories.length === 0 &&
     Object.keys(extraConfig).length === 0
   ) return null;
 
   const config: Record<string, unknown> = { ...extraConfig };
   if (Object.keys(mcp).length > 0) config.mcp = mcp;
-  if (externalDirectory) {
-    const priorPermission =
-      config.permission && typeof config.permission === 'object' && !Array.isArray(config.permission)
-        ? config.permission as Record<string, unknown>
-        : {};
-    config.permission = {
-      ...priorPermission,
-      external_directory: externalDirectory,
-    };
-  }
-  if (readOnlyPermissions.length > 0) {
-    const priorPermissions = Array.isArray(config.permissions)
-      ? config.permissions as OpenCodePermissionRule[]
-      : [];
-    config.permissions = [...priorPermissions, ...readOnlyPermissions];
+  if (externalDirectories.length > 0) {
+    const permission = openCodePermissionMap(config.permission);
+    permission.external_directory = appendOpenCodePathRules(
+      permission.external_directory, externalDirectories, 'allow',
+    );
+    if (readOnlyPaths.length > 0) {
+      permission.read = appendOpenCodePathRules(permission.read, readOnlyPaths, 'allow');
+      permission.edit = appendOpenCodePathRules(permission.edit, readOnlyPaths, 'deny');
+    }
+    config.permission = permission;
   }
   return JSON.stringify(config);
 }
 
-function buildOpenCodeExternalDirectoryAllowlist(
-  directories: string[] | undefined,
-): Record<string, 'allow'> | null {
-  const normalized = Array.from(
-    new Set(
-      (directories ?? [])
-        .filter((dir) => typeof dir === 'string' && dir.trim().length > 0)
-        .filter((dir) => path.isAbsolute(dir))
-        .flatMap((dir) => normalizeAllowedDirectoryVariants(dir)),
-    ),
-  );
-  if (normalized.length === 0) return null;
-
-  const allowlist: Record<string, 'allow'> = {};
-  for (const dir of normalized) {
-    allowlist[dir] = 'allow';
-    allowlist[joinPermissionGlob(dir, '*')] = 'allow';
-    allowlist[joinPermissionGlob(dir, '**')] = 'allow';
-  }
-  return allowlist;
+function normalizeOpenCodeDirectories(directories: string[] | undefined): string[] {
+  return (directories ?? [])
+    .filter((dir) => typeof dir === 'string' && path.isAbsolute(dir))
+    .flatMap((dir) => normalizeAllowedDirectoryVariants(dir));
 }
 
-export interface OpenCodePermissionRule {
-  action: string;
-  resource: string;
-  effect: 'allow' | 'deny' | 'ask';
+function openCodeDirectoryPatterns(directories: string[]): string[] {
+  return [...new Set(directories.flatMap((dir) => [
+    dir,
+    joinPermissionGlob(dir, '*'),
+    joinPermissionGlob(dir, '**'),
+  ]))];
 }
 
-function buildOpenCodeReadOnlyPermissionRules(
-  directories: string[] | undefined,
-): OpenCodePermissionRule[] {
-  const normalized = Array.from(
-    new Set(
-      (directories ?? [])
-        .filter((dir) => typeof dir === 'string' && dir.trim().length > 0)
-        .filter((dir) => path.isAbsolute(dir))
-        .flatMap((dir) => normalizeAllowedDirectoryVariants(dir)),
-    ),
-  );
-  if (normalized.length === 0) return [];
+function openCodePermissionMap(value: unknown): Record<string, unknown> {
+  if (typeof value === 'string') return { '*': value };
+  if (value && typeof value === 'object' && !Array.isArray(value)) return { ...value };
+  return {};
+}
 
-  const rules: OpenCodePermissionRule[] = [];
-  for (const dir of normalized) {
-    for (const suffix of ['', '*', '**'] as const) {
-      rules.push({
-        action: 'external_directory',
-        resource: joinPermissionGlob(dir, suffix),
-        effect: 'allow',
-      });
-    }
-    for (const suffix of ['', '*', '**'] as const) {
-      rules.push({
-        action: 'read',
-        resource: joinPermissionGlob(dir, suffix),
-        effect: 'allow',
-      });
-    }
-    for (const suffix of ['', '*', '**'] as const) {
-      rules.push({
-        action: 'edit',
-        resource: joinPermissionGlob(dir, suffix),
-        effect: 'deny',
-      });
-    }
+function appendOpenCodePathRules(
+  existing: unknown,
+  patterns: string[],
+  action: 'allow' | 'deny',
+): Record<string, unknown> {
+  const rules = openCodePermissionMap(existing);
+  for (const pattern of patterns) {
+    // OpenCode evaluates the last matching rule.
+    delete rules[pattern];
+    rules[pattern] = action;
   }
   return rules;
+}
+
+function resolveOpenCodeWorktree(workingDirectory: string): string {
+  let directory = normalizeAllowedDirectoryVariants(workingDirectory).at(-1)!;
+  for (;;) {
+    const parent = path.dirname(directory);
+    if (existsSync(path.join(directory, '.git')) || parent === directory) {
+      return directory;
+    }
+    directory = parent;
+  }
 }
 
 function normalizeAllowedDirectory(dir: string): string {
@@ -687,9 +669,8 @@ function normalizeAllowedDirectoryVariants(dir: string): string[] {
   return real && real !== normalized ? [normalized, real] : [normalized];
 }
 
-function joinPermissionGlob(dir: string, suffix: '' | '*' | '**'): string {
-  if (suffix === '') return dir;
-  return dir.endsWith(path.sep) ? `${dir}${suffix}` : `${dir}${path.sep}${suffix}`;
+function joinPermissionGlob(dir: string, suffix: '*' | '**'): string {
+  return !dir || dir.endsWith(path.sep) ? `${dir}${suffix}` : `${dir}${path.sep}${suffix}`;
 }
 
 // ───────────────────────────────────────────────────────────────────────

@@ -5,6 +5,7 @@ import { forwardRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatPane } from '../../src/components/ChatPane';
+import { ToastProvider } from '../../src/components/ToastProvider';
 import type { ChatMessage, Conversation } from '../../src/types';
 
 const translate = (key: string, vars?: Record<string, string | number>) => {
@@ -81,5 +82,50 @@ describe('ChatPane conversation activity', () => {
 
     expect(screen.getAllByTestId(/^conversation-meta-/).map((time) => time.textContent))
       .toEqual(['common.now', '17m', '2h', '2d']);
+  });
+
+  it('keeps fork progress in the panel and places the source link at the branch point', () => {
+    const source = { id: 'source', projectId: 'project-1', title: 'Source', createdAt: 1, updatedAt: 1 };
+    const onSelectConversation = vi.fn();
+    render(
+      <ChatPane
+        messages={[
+          { id: 'copied-answer', role: 'assistant', content: 'Inherited reply' },
+          { id: 'new-answer', role: 'assistant', content: 'New reply' },
+        ]}
+        streaming={false}
+        error={null}
+        projectId="project-1"
+        projectFiles={[]}
+        onEnsureProject={async () => 'project-1'}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        conversations={[
+          source,
+          {
+            ...source,
+            id: 'branch',
+            forkOrigin: { sourceConversationId: source.id, lastCopiedMessageId: 'copied-answer' },
+          },
+        ]}
+        activeConversationId="branch"
+        forkingMessageId="new-answer"
+        onSelectConversation={onSelectConversation}
+      />,
+      { wrapper: ToastProvider },
+    );
+
+    const toast = screen.getByText('assistant.forkingConversation').closest('.od-toast');
+    expect(toast?.closest('.chat-log-wrap')).toBeTruthy();
+    expect(toast?.getAttribute('role')).toBe('status');
+    expect(toast?.querySelector('.od-toast-icon .icon-spin')).toBeTruthy();
+
+    const link = screen.getByText('chat.continuedFromConversation', { selector: 'a' });
+    expect(link.getAttribute('href')).toBe('/projects/project-1/conversations/source');
+    expect(link.parentElement?.classList.contains('link-text-content')).toBe(true);
+    expect(screen.getByText('Inherited reply').compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(link.compareDocumentPosition(screen.getByText('New reply')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(link);
+    expect(onSelectConversation).toHaveBeenCalledWith(source.id);
   });
 });

@@ -86,6 +86,13 @@ export interface PrepareProjectGitWorktreeInput {
    * cover image may exist before the task root owns its `.git`.
    */
   preserveExistingFiles?: boolean;
+  /**
+   * Re-checked before every step that can delete or overwrite task-root
+   * content. A preparation that another surface already settled (branch
+   * switched, selection activated, task deleted) must leave the directory
+   * untouched instead of cleaning up content it no longer owns.
+   */
+  shouldProceed?: () => boolean | Promise<boolean>;
 }
 
 export interface PrepareProjectGitWorktreeResult {
@@ -108,6 +115,8 @@ export interface ActivatePendingProjectGitWorktreeInput {
   projectId: string;
   projectsRoot: string;
   dataDir: string;
+  /** See `PrepareProjectGitWorktreeInput.shouldProceed`. */
+  shouldProceed?: () => boolean | Promise<boolean>;
 }
 
 export interface ProjectGitPullResult {
@@ -167,6 +176,25 @@ function withProjectWorktreePreparation(
     }
   });
   return nextOperation;
+}
+
+/**
+ * A guard that cannot confirm the task still owes its worktree must not let a
+ * destructive cleanup run, so an unreadable state aborts the preparation.
+ */
+async function preparationShouldProceed(
+  input: Pick<PrepareProjectGitWorktreeInput, 'shouldProceed'>,
+): Promise<boolean> {
+  if (!input.shouldProceed) return true;
+  try {
+    return await input.shouldProceed();
+  } catch (error) {
+    console.warn(
+      '[project-git-worktree] supersede guard failed, leaving the task root untouched:',
+      error instanceof Error ? error.message : error,
+    );
+    return false;
+  }
 }
 
 /**
@@ -1399,8 +1427,9 @@ async function createSparseTaskWorktree(
   repositoryUrl: string,
   branch: string,
   rootExisted: boolean,
-  beforeWorktreeAdd: () => Promise<void>,
-): Promise<PrepareProjectGitWorktreeResult> {
+  beforeWorktreeAdd: () => Promise<boolean>,
+): Promise<PrepareProjectGitWorktreeResult | null> {
+  if (!await preparationShouldProceed(input)) return null;
   const { cachePath } = await ensureGitObjectCache(
     repositoryUrl,
     branch,
@@ -1409,13 +1438,17 @@ async function createSparseTaskWorktree(
   );
 
   await runGit(['worktree', 'prune'], cachePath);
+  let superseded = false;
   await withGitObjectCacheOperation(cachePath, async () => {
     for (let attempt = 1; ; attempt++) {
       // The daemon can write into the task root (covers, file versions,
       // process storage) while the object cache is being fetched, and
       // `git worktree add` refuses a non-empty directory even with --force.
       // Empty it again right before attaching and retry if a writer wins.
-      await beforeWorktreeAdd();
+      if (!await beforeWorktreeAdd()) {
+        superseded = true;
+        return;
+      }
       try {
         await runGit(
           [
@@ -1437,6 +1470,7 @@ async function createSparseTaskWorktree(
         if (!occupied || attempt >= WORKTREE_ADD_MAX_ATTEMPTS) throw error;
       }
     }
+    if (superseded) return;
     await runGit(
       ['config', '--worktree', 'core.bare', 'false'],
       worktreeRoot,
@@ -1452,6 +1486,7 @@ async function createSparseTaskWorktree(
     await ensureProjectGitExcludeRules(worktreeRoot);
   });
 
+  if (superseded) return null;
   const checkedOut = await currentGitBranch(worktreeRoot);
   if (checkedOut !== 'HEAD') {
     throw new Error('git workspace did not detach HEAD');
@@ -1579,6 +1614,8 @@ async function prepareProjectGitWorktreeUnlocked(
   const nestedLayout = !samePath(worktreeRoot, outerRoot);
   const targetDir = worktreeRoot;
 
+  if (!await preparationShouldProceed(input)) return null;
+
   // A crashed preparation can leave a partial worktree whose `.git` never
   // received the selection markers. It holds no deliverables, so rebuild it
   // instead of rejecting the task as a foreign repository. The outer entries
@@ -1591,6 +1628,7 @@ async function prepareProjectGitWorktreeUnlocked(
     && await isUnmanagedProjectGitAdminPath(worktreeRoot, repositoryUrl)
   ) {
     rebuildingPartialNestedWorktree = true;
+    if (!await preparationShouldProceed(input)) return null;
     await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 });
   }
 
@@ -1642,6 +1680,7 @@ async function prepareProjectGitWorktreeUnlocked(
   // preparation stranded. Merge them back into the outer root so the strict
   // content check below sees them and nothing is deleted.
   if (rootStat?.isDirectory()) {
+    if (!await preparationShouldProceed(input)) return null;
     for (const entry of await readdir(worktreeRoot)) {
       if (entry !== '.git') {
         await cp(
@@ -1651,8 +1690,10 @@ async function prepareProjectGitWorktreeUnlocked(
         );
       }
     }
+    if (!await preparationShouldProceed(input)) return null;
     await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 });
   } else if (rootStat) {
+    if (!await preparationShouldProceed(input)) return null;
     await rm(worktreeRoot, { force: true });
   }
 
@@ -1687,14 +1728,21 @@ async function prepareProjectGitWorktreeUnlocked(
       branch,
       rootStat?.isDirectory() === true,
       async () => {
+        if (!await preparationShouldProceed(input)) return false;
         // `git worktree add` refuses a non-empty directory even with --force.
         for (const entry of await readdir(worktreeRoot).catch(() => [] as string[])) {
           if (entry !== '.git') {
             await rm(path.join(worktreeRoot, entry), { recursive: true, force: true });
           }
         }
+        return true;
       },
     );
+    // Another surface settled this task while the clone was in flight. The
+    // task root now belongs to that surface, so neither the migration below
+    // nor the cleanup in `catch` may touch it.
+    if (!result) return null;
+    if (!await preparationShouldProceed(input)) return null;
     // Copying keeps every watched outer entry in place while it is read; only
     // after the worktree owns a full copy are the outer entries removed.
     if (nestedLayout) {
@@ -1704,6 +1752,7 @@ async function prepareProjectGitWorktreeUnlocked(
     }
     return result;
   } catch (error) {
+    if (!await preparationShouldProceed(input)) return null;
     await rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 })
       .catch(() => undefined);
     throw error;
@@ -1999,13 +2048,14 @@ export async function pushProjectGitBranch(input: {
  */
 export async function activateProjectGitWorktreeSelection(
   input: ActivatePendingProjectGitWorktreeInput,
-): Promise<ProjectMetadata> {
+): Promise<ProjectMetadata | null> {
   const metadata = input.metadata!;
   const defaultGitBranch = metadata?.defaultGitBranch;
   if (!defaultGitBranch || !isDeferredProjectGitWorktreeState(defaultGitBranch.worktreeState)) {
     return metadata;
   }
   if (!isSafeId(input.projectId)) throw new Error('invalid project id');
+  if (!await preparationShouldProceed(input)) return null;
 
   const worktreeRoot = resolveProjectWorktreeRoot(
     input.projectsRoot,
@@ -2029,9 +2079,15 @@ export async function activateProjectGitWorktreeSelection(
     // A plain chat run may have created the task root before Git was attached,
     // so earlier agent output must survive as the worktree's untracked files.
     preserveExistingFiles: true,
+    ...(input.shouldProceed ? { shouldProceed: input.shouldProceed } : {}),
   });
 
-  if (!prepared) throw new Error('git workspace preparation returned no result');
+  if (!prepared) {
+    // Superseded while preparing. The caller re-reads the persisted metadata
+    // instead of overwriting a selection another surface already settled.
+    if (input.shouldProceed && !await preparationShouldProceed(input)) return null;
+    throw new Error('git workspace preparation returned no result');
+  }
   return activeMetadata;
 }
 

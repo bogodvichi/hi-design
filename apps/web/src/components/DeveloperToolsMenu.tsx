@@ -81,7 +81,8 @@ function ResultButton({ label, detail, note, icon, locked, onOpen }: {
 }
 
 function PanelDetail({ message, error }: { message: string; error?: boolean }) {
-  return <p className={styles.detail} data-error={error || undefined} title={message}>
+  return <p className={`${styles.detail} od-tooltip`} data-error={error || undefined} title={message}
+    data-tooltip={message} data-tooltip-placement="bottom" data-tooltip-align="start">
     <RemixIcon className={styles.detailIcon} name="error-warning-line" size={15} />
     <span className={styles.detailText}>{message}</span>
   </p>;
@@ -292,10 +293,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     id: 'preview-group', label: previewHeading,
     content: <section className={styles.section} aria-label={previewHeading}>
       <GroupStatus heading={previewHeading} label={previewLabel} state={previewState} />
-      {previewError ? <PanelDetail message={previewError} error /> : null}
-      {observation && observation.state !== 'observed' ? <PanelDetail
-        message={t(`developerTools.pageObservation.${observation.state}`)}
-        error={observation.state === 'render-error'} /> : null}
+      {previewError ? <PanelDetail message={previewError} error />
+        : observation && observation.state !== 'observed' ? <PanelDetail
+          message={t(`developerTools.pageObservation.${observation.state}`)}
+          error={observation.state === 'render-error'} /> : null}
       {previewUrl ? <ResultButton label={t('developerTools.open')} detail={previewUrl} icon="computer-line" locked={locked}
         onOpen={() => props.onOpenPreview(previewUrl)} /> : null}
       {active || canStartNow || preview?.canRestart ? <div className={styles.actions}>
@@ -311,7 +312,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
         {canStartNow ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
           onClick={() => void run({ action: 'prompt-preview' })}>
           <RemixIcon name="play-line" size={16} />
-          {t(previewState === 'failed' ? 'developerTools.preview.retry' : 'developerTools.start')}
+          {t(previewState === 'failed' ? 'developerTools.preview.retry' : 'developerTools.preview.start')}
         </Button> : null}
         {preview?.canRestart ? <Button role="menuitem" className={styles.action} disabled={previewWritesDisabled} title={actionDisabledReason}
           onClick={() => void run({ action: 'restart' })}>
@@ -324,9 +325,9 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     id: 'build-group', label: buildHeading,
     content: <section className={styles.section} aria-label={buildHeading}>
       <GroupStatus heading={buildHeading} label={buildLabel} state={buildState} />
-      {buildError ? <PanelDetail message={buildError} error={buildState === 'failed' || buildState === 'missing'} /> : null}
-      {building && build.outputFile !== artifactFile ? <PanelDetail
-        message={t('developerTools.build.outputPath', { path: build.outputFile })} /> : null}
+      {buildError ? <PanelDetail message={buildError} error={buildState === 'failed' || buildState === 'missing'} />
+        : building && build.outputFile !== artifactFile ? <PanelDetail
+          message={t('developerTools.build.outputPath', { path: build.outputFile })} /> : null}
       {artifactFile ? <ResultButton label={t('developerTools.openBuild')} detail={artifactFile} icon="file-code-line" locked={locked}
         note={buildState !== 'ready' ? t('developerTools.build.previous') : undefined}
         onOpen={() => void Promise.resolve(props.onOpenBuild(artifactFile))

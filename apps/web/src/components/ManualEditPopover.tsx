@@ -1,7 +1,7 @@
 import { Button } from '@open-design/components';
 import { useEffect, useRef, useState, type KeyboardEventHandler, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { compatibleValue, type EditVariable } from '../edit-mode/variables';
+import { compatibleValue, displayVariableValue, type EditVariable } from '../edit-mode/variables';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
 import css from './ManualEditControls.module.css';
@@ -99,7 +99,7 @@ export function VariableOptions({ groups, current, detach, choose, configure }: 
   const filtered = groups.map(({ label, items }) => ({
     label,
     items: search ? items.filter(({ name, value, source, scope }) =>
-      [label, name, value, source, scope].join(' ').toLowerCase().includes(search)) : items,
+      [label, name, value, displayVariableValue(value), source, scope].join(' ').toLowerCase().includes(search)) : items,
   })).filter(group => group.items.length > 0);
 
   return <>
@@ -118,7 +118,7 @@ export function VariableOptions({ groups, current, detach, choose, configure }: 
     </div>
     <div className={css.options} ref={list}>
       {detach && !search && <button type="button" className={css.option} onClick={detach}>
-        {t('manualEdit.detachVariable')}<small>{current?.value}</small>
+        {t('manualEdit.detachVariable')}<small>{displayVariableValue(current?.value ?? '')}</small>
       </button>}
       {filtered.map(({ label, items }) => (
         <div key={label}>
@@ -128,7 +128,7 @@ export function VariableOptions({ groups, current, detach, choose, configure }: 
               title={[item.source, item.scope, item.name, item.value].filter(Boolean).join(' · ')}
               aria-pressed={item === current} onClick={() => choose(item)}>
               {compatibleValue('color', item.value) && <i aria-hidden style={{ backgroundColor: item.value }} />}
-              <span>{item.name}</span><small>{item.value}</small>
+              <span>{item.name}</span><small>{displayVariableValue(item.value)}</small>
             </button>
           ))}
         </div>

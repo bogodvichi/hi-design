@@ -616,34 +616,22 @@ process.stdin.on('end', () => {
         const parsed = JSON.parse(raw) as {
           permission?: {
             external_directory?: Record<string, string>;
+            read?: Record<string, string>;
+            edit?: Record<string, string>;
           };
-          permissions?: Array<{
-            action: string;
-            resource: string;
-            effect: string;
-          }>;
         };
 
+        expect(parsed).not.toHaveProperty('permissions');
         const externalDirectory = parsed.permission?.external_directory ?? {};
         expect(externalDirectory[effectiveCwd]).toBe('allow');
         expect(externalDirectory[`${effectiveCwd}${sep}*`]).toBe('allow');
         expect(externalDirectory[`${effectiveCwd}${sep}**`]).toBe('allow');
 
         const daemonRuntimeRoot = dirname(resolve(process.cwd(), 'dist/cli.js'));
-        const daemonRules = (parsed.permissions ?? [])
-          .filter((rule) => rule.resource.startsWith(daemonRuntimeRoot));
-        expect(daemonRules.some((rule) => (
-          rule.action === 'external_directory' && rule.effect === 'allow'
-        ))).toBe(true);
-        expect(daemonRules.some((rule) => (
-          rule.action === 'read' && rule.effect === 'allow'
-        ))).toBe(true);
-        expect(daemonRules.some((rule) => (
-          rule.action === 'edit' && rule.effect === 'deny'
-        ))).toBe(true);
-        expect(daemonRules.some((rule) => (
-          rule.action === 'edit' && rule.effect !== 'deny'
-        ))).toBe(false);
+        const daemonPattern = `${daemonRuntimeRoot}${sep}*`;
+        expect(externalDirectory[daemonPattern]).toBe('allow');
+        expect(parsed.permission?.read?.[daemonPattern]).toBe('allow');
+        expect(parsed.permission?.edit?.[daemonPattern]).toBe('deny');
       },
     );
   });

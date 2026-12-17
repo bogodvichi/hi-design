@@ -1,4 +1,5 @@
 import { interactionBridgeScript } from './interaction-bridge';
+import { variableOriginsScript } from './variable-origins';
 import { styleBindingsScript } from './style-bindings';
 import { layoutDragScript } from './layout-drag';
 import { MANUAL_EDIT_RUNTIME_TARGET_PREFIX } from './runtime-target';
@@ -527,17 +528,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     visit(selected.parentElement, 0);
     window.parent.postMessage({ type:'od-edit-tree', id:id, nodes:nodes, anchor:anchor }, '*');
   }
-  function postVariables(el, id){
-    var computed = window.getComputedStyle(el);
-    var values = {};
-    for (var i = 0; i < computed.length; i++) {
-      var key = computed.item(i);
-      if (!key.startsWith('--')) continue;
-      var value = computed.getPropertyValue(key).trim();
-      if (value && value.length <= 256) values[key] = value;
-    }
-    window.parent.postMessage({ type:'od-edit-variables', id:id, values:values }, '*');
-  }
+  ${variableOriginsScript}
   function postTargets(){
     if (!enabled) return;
     window.parent.postMessage({ type: 'od-edit-targets', targets: withStyleBindings(allTargets) }, '*');
@@ -966,6 +957,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       if (!enabled) {
         restoreInteraction();
         cancelDrag();
+        watchVariables(null);
         // Leaving edit mode commits the pending inline edit rather than
         // dropping it (the #3647 exit-path regression).
         finishActiveTextEdit(true);
@@ -1004,10 +996,11 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     }
     if (ev.data.type === 'od-edit-selected-target') {
       setSelectedTarget(ev.data.id || null);
+      var selected = enabled && findById(ev.data.id);
+      watchVariables(selected);
       if (!ev.data.id) clearGuidesLayer();
       else {
-        var selected = findById(ev.data.id);
-        if (enabled && selected) {
+        if (selected) {
           postVariables(selected, ev.data.id);
           if (currentInteraction?.el !== selected) inspectInteraction(selected, ev.data.id, 'normal');
         }

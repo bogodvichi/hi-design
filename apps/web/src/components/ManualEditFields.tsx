@@ -138,7 +138,7 @@ export function ColorRow({ field, label, value, placeholder, onChange, onFocus }
         <button type="button" className="cc-swatch" style={{ backgroundColor: preview || 'transparent' }}
           onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-label={t('manualEdit.pickColor', { label })} />
         <input id={id} value={value} title={value || placeholder} placeholder={placeholder || '#000000'}
-          onChange={(e) => onChange(e.currentTarget.value)} onFocus={() => { setOpen(true); onFocus?.(); }} />
+          onChange={(e) => { setOpen(false); onChange(e.currentTarget.value); }} onFocus={() => { setOpen(true); onFocus?.(); }} />
         {open ? (
           <div className="cc-color-popover">
             <div className="cc-color-grid">
