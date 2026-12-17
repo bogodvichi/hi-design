@@ -7,6 +7,7 @@ import { installMockOpenDesignHost } from '@open-design/host/testing';
 
 import { requestDeveloperToolsMock } from '../helpers/developer-tools-mock';
 import { DesignBrowserPanel } from '../../src/components/DesignBrowserPanel';
+import { DEVELOPMENT_PREVIEW_TAB_ID } from '../../src/components/design-browser-tools';
 import { ToastProvider } from '../../src/components/ToastProvider';
 import { I18nProvider } from '../../src/i18n';
 import { writeProjectBase64File, writeProjectTextFile } from '../../src/providers/registry';
@@ -761,12 +762,13 @@ describe('DesignBrowserPanel <webview> navigation', () => {
     expect(prompt).toContain('browser-use / browser-harness style evidence');
   });
 
-  it('opens the project share dialog from a primary browser action', () => {
+  it('opens the project share dialog from the development-tools browser action', () => {
     render(
       <I18nProvider initial="zh-CN">
         <DesignBrowserPanel
           projectId="proj-webview-share"
           projectName="分享项目"
+          browserTabId={DEVELOPMENT_PREVIEW_TAB_ID}
           initialUrl="https://example.com"
           onOpenFile={() => {}}
           onRefreshFiles={() => {}}
@@ -822,6 +824,7 @@ describe('DesignBrowserPanel <webview> navigation', () => {
           projectId="proj-webview-vue-share"
           projectName="Vue 项目"
           projectFramework="vue"
+          browserTabId={DEVELOPMENT_PREVIEW_TAB_ID}
           activeConversationId="conversation-1"
           onDevelopmentPrompt={onDevelopmentPrompt}
           initialUrl="https://example.com"

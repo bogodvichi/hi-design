@@ -4720,6 +4720,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.fixedValue': string;
   'manualEdit.invalidVariable': string;
   'manualEdit.variableReadOnly': string;
+  'manualEdit.variableAmbiguous': string;
+  'manualEdit.variableRuntime': string;
+  'manualEdit.variableMismatch': string;
   'manualEdit.variableScope': string;
   'manualEdit.copyHistory': string;
   'manualEdit.historyCopied': string;

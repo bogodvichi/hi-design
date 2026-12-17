@@ -304,7 +304,12 @@
   font-size: 12px;
 }
 
-.chain { font-family: inherit; }
+.chain {
+  min-width: 0;
+  font-family: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .colorValue { white-space: nowrap; }
 .chain i {
   display: inline-block;

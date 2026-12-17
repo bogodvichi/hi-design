@@ -27,6 +27,10 @@ import {
 } from '../utils/fileSystemErrors';
 import { isVisualStabilityMode } from '../utils/visualStability';
 import { designFileNameParts } from './design-files/fileName';
+import {
+  buildArtifactOutputVisibility,
+  isHiddenArtifactOutputDir,
+} from './design-files/artifactOutputVisibility';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { getPluginFolderCandidates } from './design-files/pluginFolders';
 import { FileSyncBadge } from '../collab/FileSyncBadge';
@@ -161,13 +165,6 @@ const SECTION_ORDER: FileCategory[] = [
 ];
 
 const STYLESHEET_EXTENSIONS = new Set(['css', 'scss', 'sass', 'less']);
-const COMPILED_OUTPUT_DIRECTORY_NAMES = new Set([
-  'dist',
-  'build',
-  'out',
-  'output',
-  'preview-dist',
-]);
 const HTML_THUMBNAIL_INLINE_MAX_BYTES = 512 * 1024;
 const PAGE_CARD_NAME_LIMIT = 32;
 const pageCardNameSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -262,15 +259,6 @@ function fileCategory(file: ProjectFile): FileCategory {
   const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : '';
   if (STYLESHEET_EXTENSIONS.has(ext)) return 'stylesheet';
   return file.kind;
-}
-
-function isCompiledArtifactResource(file: ProjectFile): boolean {
-  if (file.kind === 'html') return false;
-  return file.name
-    .replace(/\\/g, '/')
-    .split('/')
-    .slice(0, -1)
-    .some((directory) => COMPILED_OUTPUT_DIRECTORY_NAMES.has(directory.toLowerCase()));
 }
 
 type FileSystemEntryWithReader = FileSystemEntry & {
@@ -551,6 +539,14 @@ export function DesignFilesPanel({
   const [copiedLocalPath, setCopiedLocalPath] = useState<string | null>(null);
   const [currentDir, setCurrentDir] = useState<string>(() => navState?.currentDir ?? '');
 
+  // Output directories only ever surface deliverable pages: non-HTML files
+  // under them stay hidden, and a directory without any HTML beneath it is
+  // hidden entirely.
+  const { visibleFiles, visibleOutputDirs } = useMemo(
+    () => buildArtifactOutputVisibility(files),
+    [files],
+  );
+
   // Keep the parent's create-target in sync with the folder being viewed, so
   // uploads / pastes / new sketches / dropped files land in the open folder
   // rather than the project root.
@@ -574,7 +570,7 @@ export function DesignFilesPanel({
     const prefix = currentDir === '' ? '' : `${currentDir}/`;
     const dirs = new Set<string>();
     const localFiles: ProjectFile[] = [];
-    for (const f of files) {
+    for (const f of visibleFiles) {
       if (!f.name.startsWith(prefix)) continue;
       const remainder = f.name.slice(prefix.length);
       const slashIdx = remainder.indexOf('/');
@@ -592,20 +588,22 @@ export function DesignFilesPanel({
       const remainder = folder.path.slice(prefix.length);
       if (!remainder) continue; // the current directory itself
       const slashIdx = remainder.indexOf('/');
-      dirs.add(slashIdx === -1 ? remainder : remainder.slice(0, slashIdx));
+      const dir = slashIdx === -1 ? remainder : remainder.slice(0, slashIdx);
+      const dirPath = currentDir === '' ? dir : `${currentDir}/${dir}`;
+      if (isHiddenArtifactOutputDir(dirPath, visibleOutputDirs)) continue;
+      dirs.add(dir);
     }
     return {
       dirsAtCurrentDir: [...dirs].sort((a, b) => a.localeCompare(b)),
       filesAtCurrentDir: localFiles,
     };
-  }, [files, folders, currentDir]);
+  }, [visibleFiles, folders, currentDir, visibleOutputDirs]);
 
   // Group files at the current level into semantic sections, ordered by
   // SECTION_ORDER. Files within a section sort most-recently-modified first.
   const sections = useMemo(() => {
     const grouped = new Map<FileCategory, ProjectFile[]>();
     for (const f of filesAtCurrentDir) {
-      if (isCompiledArtifactResource(f)) continue;
       const category = fileCategory(f);
       const bucket = grouped.get(category) ?? [];
       bucket.push(f);
@@ -639,8 +637,10 @@ export function DesignFilesPanel({
   useEffect(() => {
     if (currentDir === '') return;
     const dirExists = (dir: string) =>
-      files.some((f) => f.name.startsWith(`${dir}/`)) ||
-      (folders ?? []).some((fo) => fo.path === dir || fo.path.startsWith(`${dir}/`));
+      !isHiddenArtifactOutputDir(dir, visibleOutputDirs) && (
+        visibleFiles.some((f) => f.name.startsWith(`${dir}/`)) ||
+        (folders ?? []).some((fo) => fo.path === dir || fo.path.startsWith(`${dir}/`))
+      );
     if (dirExists(currentDir)) return;
     const parts = currentDir.split('/');
     for (let i = parts.length - 1; i > 0; i--) {
@@ -651,9 +651,9 @@ export function DesignFilesPanel({
       }
     }
     setCurrentDir('');
-  }, [files, folders, currentDir]);
+  }, [visibleFiles, folders, currentDir, visibleOutputDirs]);
 
-  const pluginFolders = useMemo(() => getPluginFolderCandidates(files), [files]);
+  const pluginFolders = useMemo(() => getPluginFolderCandidates(visibleFiles), [visibleFiles]);
 
   // Category tabs: the panel shows one group at a time behind a tab bar
   // instead of stacking every section into one long list. A tab exists only
@@ -743,7 +743,7 @@ export function DesignFilesPanel({
   // O(files * directories), on every panel render.
   const descendantFileCountByDir = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const file of files) {
+    for (const file of visibleFiles) {
       const parts = file.name.split('/');
       let dir = '';
       for (let index = 0; index < parts.length - 1; index += 1) {
@@ -752,7 +752,14 @@ export function DesignFilesPanel({
       }
     }
     return counts;
-  }, [files]);
+  }, [visibleFiles]);
+
+  // Persisted folders survive a task whose only files are hidden build
+  // resources, so the empty-state gate has to look at what is actually shown.
+  const hasVisibleFolder = useMemo(
+    () => (folders ?? []).some((folder) => !isHiddenArtifactOutputDir(folder.path, visibleOutputDirs)),
+    [folders, visibleOutputDirs],
+  );
 
   // Prune selections that no longer exist in the current file list
   // (e.g. after a refresh or delete within the same project).
@@ -1570,7 +1577,7 @@ export function DesignFilesPanel({
               </div>
             </div>
           ) : null}
-          {files.length === 0 && liveArtifacts.length === 0 && (folders?.length ?? 0) === 0 && !previewServiceUrl ? (
+          {visibleFiles.length === 0 && liveArtifacts.length === 0 && !hasVisibleFolder && !previewServiceUrl ? (
             downloadPending ? (
               // A shared project whose local mirror has not caught up yet
               // reads as EXACTLY the same zero-files result as a genuinely

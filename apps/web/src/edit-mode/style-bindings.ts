@@ -37,41 +37,19 @@ export const styleBindingsScript = String.raw`
   function withStyleBindings(read) {
     if (!document.adoptedStyleSheets || !window.CSSStyleSheet) return read();
     var declarations = [], fields = new Set(), prefix = bindingPrefix;
-    function mirrorRules(rules) {
-      var result = '';
-      for (var rule of rules) {
-        if (rule.selectorText && rule.style) {
-          var body = '';
-          for (var key of styleProps) {
-            var entry = fieldDeclaration(rule.style, key);
-            if (!entry) continue;
-            if (entry.binding) fields.add(key);
-            body += prefix + key + ':' + declarations.push(entry) + (entry.important ? '!important;' : ';');
-          }
-          if (rule.cssRules?.length) body += mirrorRules(rule.cssRules);
-          if (body) result += rule.selectorText + '{' + body + '}';
-        } else if (rule.type === 3 && rule.styleSheet) {
-          result += mirrorSheet(rule.styleSheet);
-        } else if (rule.cssRules && /^@(media|supports|layer|container|scope)\b/.test(rule.cssText)) {
-          result += rule.cssText.split('{', 1)[0] + '{' + mirrorRules(rule.cssRules) + '}';
-        } else if (/^@layer\s/.test(rule.cssText)) {
-          result += rule.cssText;
-        }
-      }
-      return result;
-    }
-    function mirrorSheet(sheet) {
-      if (sheet.disabled || sheet.ownerNode?.matches(hostNodeSelector)) return '';
-      var rules;
-      try { rules = sheet.cssRules; } catch (_) { return ''; }
-      var media = sheet.media?.mediaText;
-      var body = mirrorRules(rules);
-      return media ? '@media ' + media + '{' + body + '}' : body;
-    }
     var original = Array.from(document.adoptedStyleSheets);
     var probe;
     try {
-      var body = Array.from(document.styleSheets).concat(original).map(mirrorSheet).join('\n');
+      var body = mirrorStylesheets(original, function(style) {
+        var result = '';
+        for (var key of styleProps) {
+          var entry = fieldDeclaration(style, key);
+          if (!entry) continue;
+          if (entry.binding) fields.add(key);
+          result += prefix + key + ':' + declarations.push(entry) + (entry.important ? '!important;' : ';');
+        }
+        return result;
+      });
       if (fields.size) {
         var definitions = Array.from(fields, function(key){
           return '@property ' + prefix + key + '{syntax:"*";inherits:false;initial-value:0;}';

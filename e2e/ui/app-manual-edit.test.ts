@@ -753,6 +753,115 @@ test('[P1] manual edit previews and saves independent button states', async ({ p
   await expect(next).toHaveCSS('background-color', 'rgb(173, 40, 118)');
 });
 
+test('[P1] manual edit writes a page variable back to its materialized stylesheet and compacts RGB', async ({ page }, testInfo) => {
+  await routeMockAgents(page);
+  const projectId = await createProjectViaApi(page, 'Page variables');
+  const conversationId = await latestConversationId(page, projectId);
+  const raw = 'rgb(93.137254902%, 38.7843137255%, 41.5294117647%)';
+  const name = 'runtime/palette.css';
+  const content = ':root{--tone:red}:root{--tone:' + raw + ';--brand:#f78020}';
+  const created = await page.request.post(`/api/projects/${projectId}/files`, { data: { name, content } });
+  expect(created.ok()).toBeTruthy();
+  const file = 'index.html';
+  await seedHtmlArtifact(page, projectId, file, `<!doctype html><html><head>
+    <link rel="stylesheet" href="/runtime/palette.css">
+    <style>main { color: var(--tone); background-color: var(--brand) }</style>
+    </head><body><main>Preview</main></body></html>`);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await openDesignFile(page, file);
+  await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
+  const main = artifactPreviewFrame(page).locator('main');
+  await expect(main).toHaveCSS('background-color', 'rgb(247, 128, 32)');
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await page.locator('[data-variable-field="color"]').click();
+  const tone = page.getByRole('dialog', { name: 'Bind variable' }).getByRole('button').filter({ hasText: '--tone' });
+  await expect(tone).toContainText('#EE636A');
+  await page.getByRole('button', { name: 'Configure variables' }).click();
+  const panel = page.locator('.manual-edit-right');
+  const table = panel.getByRole('combobox', { name: 'Variable table' });
+  await expect(table).toHaveValue('runtime/palette.css · :root');
+  await table.selectOption({ label: 'Page variables' });
+  await panel.getByRole('button', { name: '--tone', exact: true }).click();
+  const active = panel.locator('[data-active=true]');
+  await expect(active).toContainText('runtime/palette.css · :root');
+  await expect(active.getByRole('textbox')).toHaveValue('#EE636A');
+  await expect(active.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await page.screenshot({ path: testInfo.outputPath('page-variable.png') });
+  await active.getByRole('textbox').fill('#FF5500');
+  await active.getByRole('button', { name: 'Save' }).click();
+  await expectFileSource(page, projectId, name, [':root{--tone:red}:root{--tone:#FF5500;--brand:#f78020}']);
+  await expect(main).toHaveCSS('color', 'rgb(255, 85, 0)');
+});
+
+test('[P1] manual edit traces the active theme through imported stylesheets and edits only the winning declaration', async ({ page }, testInfo) => {
+  await routeMockAgents(page);
+  await page.emulateMedia({ colorScheme: 'light' });
+  const projectId = await createProjectViaApi(page, 'Variable origins');
+  const conversationId = await latestConversationId(page, projectId);
+  for (const [name, content] of [
+    ['screen.css', '@import "./bundle.css";'],
+    ['bundle.css', '@import url("./scheme.css"); :root{ --ink: #235599; --accent: #bb2366 } main { color: var(--ink) } [data-theme=contrast] main { color: var(--contrast) }'],
+    ['scheme.css', [
+      '[data-theme=night]{ --ink: #235599 !important } [data-theme=night]{ --ink: #334455 }',
+      '[data-theme=contrast]{ --contrast: #bb2366 }',
+      '@media(prefers-color-scheme:dark){html[data-theme=day]{ --ink: #222222 }}',
+    ].join('\n')],
+    ['theme.css', ':root{ --ink: #235599 }'],
+  ]) {
+    const created = await page.request.post(`/api/projects/${projectId}/files`, { data: { name, content } });
+    expect(created.ok()).toBeTruthy();
+  }
+  const file = 'schemes.html';
+  await seedHtmlArtifact(page, projectId, file, `<!doctype html><html data-theme="night"><head>
+    <link rel="stylesheet" href="screen.css">
+    </head><body><main>Color preview</main></body></html>`);
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${file}`);
+  await openDesignFile(page, file);
+  await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
+  const frame = artifactPreviewFrame(page);
+  const main = frame.locator('main');
+  await expect(main).toHaveCSS('color', 'rgb(35, 85, 153)');
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  const color = page.locator('[data-variable-field="color"]');
+  await expect(color).toHaveAttribute('title', /--ink/);
+  await color.click();
+  await page.getByRole('button', { name: 'Configure variables' }).click();
+  const panel = page.locator('.manual-edit-right');
+  const table = panel.getByRole('combobox', { name: 'Variable table' });
+  const night = 'scheme.css · [data-theme=night]';
+  await expect(table).toHaveValue(night);
+  await expect(panel.locator('[data-active=true]')).toContainText('#235599');
+  await main.evaluate(el => { el.ownerDocument.documentElement.dataset.theme = 'day'; });
+  await expect(table).toHaveValue('bundle.css · :root');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(main).toHaveCSS('color', 'rgb(34, 34, 34)');
+  await expect(table).toHaveValue('scheme.css · @media (prefers-color-scheme:dark) · html[data-theme=day]');
+  await expect(panel.locator('[data-active=true]')).toContainText('#222222');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(table).toHaveValue('bundle.css · :root');
+  await main.evaluate(el => { el.ownerDocument.documentElement.dataset.theme = 'contrast'; });
+  await expect(table).toHaveValue('scheme.css · [data-theme=contrast]');
+  await expect(panel.locator('[data-active=true]')).toContainText('--contrast');
+  await main.evaluate(el => { el.ownerDocument.documentElement.dataset.theme = 'day'; });
+  await expect(table).toHaveValue('bundle.css · :root');
+  await main.evaluate(el => { el.ownerDocument.documentElement.style.setProperty('--ink', '#654321'); });
+  await expect(panel.getByText(/Runtime or inline style override/)).toBeVisible();
+  await main.evaluate(el => {
+    el.ownerDocument.documentElement.style.removeProperty('--ink');
+    el.ownerDocument.documentElement.dataset.theme = 'night';
+  });
+  await expect(table).toHaveValue(night);
+  await page.screenshot({ path: testInfo.outputPath('active-theme.png') });
+  await panel.getByRole('button', { name: 'Reference another variable' }).click();
+  await page.getByRole('dialog', { name: 'Reference another variable' }).getByText('--accent', { exact: true }).click();
+  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await expectFileSource(page, projectId, 'scheme.css', ['--ink: var(--accent) !important', '--ink: #334455']);
+  await expectFileSource(page, projectId, 'bundle.css', ['--ink: #235599']);
+  await expect(main).toHaveCSS('color', 'rgb(187, 35, 102)');
+  await panel.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(main).toHaveCSS('color', 'rgb(35, 85, 153)');
+});
+
 test('[P1] manual edit picks covered layers and persists live CSS bindings and JSON fixed values', async ({ page }, testInfo) => {
   await routeMockAgents(page);
   const projectId = await createProjectViaApi(page, 'Manual edit variables');

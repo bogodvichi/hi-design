@@ -60,6 +60,7 @@ import type {
   PreviewCommentTarget,
 } from '../types';
 import {
+  DEVELOPMENT_PREVIEW_TAB_ID,
   BROWSER_CANCEL_PICKER_SCRIPT,
   BROWSER_CAPTURE_PAGE_ARCHIVE_SCRIPT,
   BROWSER_PAGE_ARCHIVE_INDEX_FILE,
@@ -1098,6 +1099,10 @@ export function DesignBrowserPanel({
   const canInitiateTeamShare = activeTeamViewer && !isTeamGuest;
   const canInspectExistingTeamLink = activeTeamViewer;
   const canOpenShareDialog = !viewerOnly || canInspectExistingTeamLink;
+  // Sharing belongs to the development-tools browser alone: it previews the
+  // task's running service, so the entry stays there and nowhere else. An
+  // ordinary browser tab never offers it, whatever the task directory holds.
+  const showShareButton = browserTabId === DEVELOPMENT_PREVIEW_TAB_ID;
   const canShareProjectFile = !isTeamGuest && (!viewerOnly || canInitiateTeamShare);
   const canGenerateProjectLink = !isTeamGuest && (!viewerOnly || canInitiateTeamShare);
   const canCompileVueArtifact = isVueProject
@@ -2798,21 +2803,23 @@ export function DesignBrowserPanel({
           >
             <Icon name="more-circle" size={16} />
           </IconTooltipButton>
-          <Button
-            variant="primary"
-            className="db-share-button"
-            disabled={!canOpenShareDialog}
-            title={!canOpenShareDialog ? t('fileViewer.readonlySharedNoExport') : undefined}
-            onClick={() => {
-              setMenuOpen(false);
-              setBrowserUseOpen(false);
-              setSuggestionsOpen(false);
-              setUnifiedShareOpen(true);
-            }}
-          >
-            <RemixIcon name="share-forward-line" size={16} />
-            <span>{t('fileViewer.share')}</span>
-          </Button>
+          {showShareButton ? (
+            <Button
+              variant="primary"
+              className="db-share-button"
+              disabled={!canOpenShareDialog}
+              title={!canOpenShareDialog ? t('fileViewer.readonlySharedNoExport') : undefined}
+              onClick={() => {
+                setMenuOpen(false);
+                setBrowserUseOpen(false);
+                setSuggestionsOpen(false);
+                setUnifiedShareOpen(true);
+              }}
+            >
+              <RemixIcon name="share-forward-line" size={16} />
+              <span>{t('fileViewer.share')}</span>
+            </Button>
+          ) : null}
           {menuOpen ? (
             <div className="db-menu" role="menu">
               <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setBrowserUseOpen(true); }}>

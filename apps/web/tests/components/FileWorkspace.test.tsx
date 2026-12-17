@@ -4348,6 +4348,118 @@ describe('FileWorkspace add-module menu', () => {
     });
   });
 
+  it('closes the local-preview tab for a close request and keeps it out of the reopen stack', async () => {
+    const onTabsStateChange = vi.fn();
+    render(
+      <FileWorkspace
+        projectId="project-1"
+        projectKind="prototype"
+        files={[workspaceFile('cover.html')]}
+        liveArtifacts={[]}
+        onRefreshFiles={vi.fn()}
+        isDeck={false}
+        tabsState={{
+          tabs: ['cover.html'],
+          active: '__browser__:dev-preview',
+          browserTabs: [
+            {
+              id: '__browser__:dev-preview',
+              insertAfter: 'cover.html',
+              label: 'Browser',
+              url: 'http://127.0.0.1:5173/',
+            },
+          ],
+        }}
+        browserCloseRequest={{ tabId: '__browser__:dev-preview', nonce: 1 }}
+        onTabsStateChange={onTabsStateChange}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onTabsStateChange).toHaveBeenLastCalledWith({
+        tabs: ['cover.html'],
+        active: 'cover.html',
+      });
+    });
+    expect(screen.queryByTestId('design-browser-panel')).toBeNull();
+
+    // The preview behind the auto-closed tab is gone, so the reopen shortcut
+    // must not resurrect a dead address.
+    fireEvent.keyDown(window, { key: 't', ctrlKey: true, shiftKey: true });
+    expect(screen.queryByTestId('design-browser-panel')).toBeNull();
+    expect(onTabsStateChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a manually closed browser tab available for reopen', async () => {
+    const onTabsStateChange = vi.fn();
+    render(
+      <FileWorkspace
+        projectId="project-1"
+        projectKind="prototype"
+        files={[workspaceFile('cover.html')]}
+        liveArtifacts={[]}
+        onRefreshFiles={vi.fn()}
+        isDeck={false}
+        tabsState={{
+          tabs: ['cover.html'],
+          active: '__browser__:dev-preview',
+          browserTabs: [
+            {
+              id: '__browser__:dev-preview',
+              insertAfter: 'cover.html',
+              label: 'Browser',
+              url: 'http://127.0.0.1:5173/',
+            },
+          ],
+        }}
+        onTabsStateChange={onTabsStateChange}
+      />,
+    );
+
+    const previewTab = document.querySelector<HTMLElement>(
+      '[data-file-tab-id="__browser__:dev-preview"]',
+    )!;
+    act(() => {
+      fireEvent.click(within(previewTab).getByRole('button', { name: 'Close tab' }));
+    });
+    expect(screen.queryByTestId('design-browser-panel')).toBeNull();
+
+    fireEvent.keyDown(window, { key: 't', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(screen.getByTestId('design-browser-panel')).toBeTruthy());
+    expect(onTabsStateChange).toHaveBeenLastCalledWith({
+      tabs: ['cover.html'],
+      active: '__browser__:dev-preview',
+      browserTabs: [
+        {
+          id: '__browser__:dev-preview',
+          insertAfter: 'cover.html',
+          label: 'Browser',
+          url: 'http://127.0.0.1:5173/',
+        },
+      ],
+    });
+  });
+
+  it('ignores a browser close request for a tab that is not open', async () => {
+    const onTabsStateChange = vi.fn();
+    render(
+      <FileWorkspace
+        projectId="project-1"
+        projectKind="prototype"
+        files={[workspaceFile('cover.html')]}
+        liveArtifacts={[]}
+        onRefreshFiles={vi.fn()}
+        isDeck={false}
+        tabsState={{ tabs: ['cover.html'], active: 'cover.html' }}
+        browserCloseRequest={{ tabId: '__browser__:dev-preview', nonce: 1 }}
+        onTabsStateChange={onTabsStateChange}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByRole('tab', { name: /cover\.html/ })).toBeTruthy());
+    expect(onTabsStateChange).not.toHaveBeenCalled();
+  });
+
   it('opens the new-tab page list and switches between previewable HTML files', async () => {
     const projectId = 'project-new-tab-page-list';
     const files = [
