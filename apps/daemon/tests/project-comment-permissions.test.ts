@@ -202,6 +202,91 @@ function asMember(memberId: string): { authorization: string } {
 }
 
 describe('preview comment permission gating', () => {
+  it('repairs only the author’s legacy media evidence, preserving concurrent edits and the document', async () => {
+    const api = await startServer();
+    const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
+    const pageId = 'gallery';
+    const root = { tag: 'main', selector: 'body > main:nth-of-type(1)', key: { attribute: 'id', value: 'root' } };
+    const page = { tag: 'section', selector: root.selector + ' > section:nth-of-type(1)', label: 'Sea',
+      key: { attribute: 'data-od-page-id', value: pageId } };
+    const selector = page.selector + ' > img:nth-of-type(1)';
+    const sourceRevision = '123:abcd';
+    const recovery = { anchorId: 'auto_0123456789abcdef', resourceHash: '0123456789abcdef', sourceRevision };
+    const position = { x: 8, y: 12, width: 80, height: 120, pageId, reference: {
+      view: { pageId, hash: '', tabs: [] }, viewportOffset: { x: 0.1, y: 0.2 },
+      ancestorChain: [{ identity: page, anchorOffset: { x: 0.4, y: 0.5 } }],
+      unresolved: { reason: 'targetInsufficient', sourceRevision, owner: { root } },
+    } };
+    const original = Buffer.from('<main id="root"><section data-od-page-id="gallery" aria-label="Sea"><img alt="Sea"></section></main>');
+    fs.mkdirSync(path.dirname(api.artifactPath), { recursive: true });
+    fs.writeFileSync(api.artifactPath, original);
+    const target = { ...api.commentTarget, selector, position, label: 'img' };
+    const saved = await api.json(route, { member: 'alice', method: 'POST', body: { target, note: 'Review' } });
+    expect(saved.status).toBe(200);
+    const id = saved.body.comment.id;
+    const repair = (member: string, patch = recovery) => api.json(route + '/' + id, {
+      member, method: 'PATCH', body: { recovery: patch },
+    });
+    expect((await repair(OWNER)).status).toBe(403);
+    expect((await repair('alice', { ...recovery, sourceRevision: '456:abc' })).status).toBe(400);
+    expect((await repair('alice', { ...recovery, resourceHash: 'invalid' })).status).toBe(400);
+    const [edited, upgraded] = await Promise.all([
+      api.json(route, { member: 'alice', method: 'POST', body: { id, target, note: 'Updated' } }),
+      repair('alice'),
+    ]);
+    expect([edited.status, upgraded.status]).toEqual([200, 200]);
+    expect((await repair('alice')).status).toBe(400);
+    const listed = await api.json(route, { member: OWNER });
+    expect(listed.body.comments[0]).toMatchObject({ id, note: 'Updated', position: {
+      anchorId: recovery.anchorId, pageId, x: 8, y: 12, artifactAnchor: { sourceRevision,
+        target: { selector, tag: 'img', label: 'Sea', resourceHash: recovery.resourceHash } },
+    } });
+    expect(listed.body.comments[0].position.reference.unresolved).toBeUndefined();
+    expect(fs.readFileSync(api.artifactPath)).toEqual(original);
+  });
+
+  it('persists a recovered region only once for the original pin without changing its coordinates', async () => {
+    const api = await startServer();
+    const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
+    const original = Buffer.from('\uFEFF<!doctype html>\r\n<section><h3>Plans</h3></section>\r\n');
+    fs.mkdirSync(path.dirname(api.artifactPath), { recursive: true });
+    fs.writeFileSync(api.artifactPath, original);
+    const unchanged = () => expect(fs.readFileSync(api.artifactPath)).toEqual(original);
+    const position = { ...api.commentTarget.position, pageId: 'reports', pagePoint: { x: 0.2, y: 0.8 },
+      homePoint: { x: 10, y: 20, view: { hash: '#reports', pageId: 'reports' } }, contentPoint: { x: 10, y: 20 } };
+    const saved = await api.json(route, { member: 'alice', method: 'POST', body: {
+      target: { ...api.commentTarget, elementId: 'pin-123', selector: '[data-od-pin="pin-123"]', position }, note: 'Keep',
+    } });
+    expect(saved.status).toBe(200);
+    unchanged();
+    const region = { tag: 'section', heading: 'Plans', x: 0.25, y: 0.4 };
+    const patch = (member: string, x = region.x) => api.json(route + '/' + saved.body.comment.id, {
+      member, method: 'PATCH', body: { recovery: { region: { ...region, x }, pageId: 'reports' } },
+    });
+    expect((await patch(OWNER)).status).toBe(403);
+    expect((await patch('alice', 2)).status).toBe(400);
+    expect((await patch('alice')).status).toBe(200);
+    expect((await patch('alice')).status).toBe(400);
+    const listed = await api.json(route, { member: 'alice' });
+    expect(listed.body.comments[0].position.contentPoint).toEqual({ x: 10, y: 20, region });
+    unchanged();
+    const { id, elementId, selector } = saved.body.comment;
+    const edited = await api.json(route, { member: 'alice', method: 'POST', body: {
+      id, target: { ...api.commentTarget, elementId, selector, position }, note: 'Edited',
+    } });
+    expect(edited.status).toBe(200);
+    expect(edited.body.comment.position.contentPoint.region).toEqual(region);
+    unchanged();
+    const reply = await api.json(route, { member: OWNER, method: 'POST', body: {
+      parentId: id, target: { ...api.commentTarget, elementId, selector, position }, note: 'Reply',
+    } });
+    expect(reply.status).toBe(200);
+    expect(reply.body.comment.parentId).toBe(id);
+    unchanged();
+    expect((await api.json(route + '/' + id, { member: 'alice', method: 'DELETE' })).status).toBe(200);
+    unchanged();
+  });
+
   it('patches only the original author’s missing marker and relays it once', async () => {
     const api = await startServer();
     const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;

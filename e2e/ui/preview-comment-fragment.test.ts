@@ -391,7 +391,7 @@ for (const version of [2, 3]) for (const shareReview of [false, true]) {
     await frame.getByRole('button', { name: 'Filter' }).click();
     const field = frame.getByPlaceholder('Event name');
     const saved = await capture(field);
-    expect(saved.position.artifactAnchor).toMatchObject({ target: { tag: 'input', text: 'Event name' } });
+    expect(saved.position.artifactAnchor).toMatchObject({ target: { tag: 'input', placeholder: 'Event name' } });
     expect(JSON.stringify(saved.position.artifactAnchor)).not.toContain('h-id-201-1');
     for (const scenario of ['new', 'legacy', 'ambiguous']) {
       await reload();
@@ -403,7 +403,6 @@ for (const version of [2, 3]) for (const shareReview of [false, true]) {
       const comment = structuredClone(saved);
       if (scenario !== 'new') {
         const target = comment.position.artifactAnchor.target;
-        delete target.text;
         target.key = { attribute: 'id', value: 'h-id-201-1' };
       }
       if (scenario === 'ambiguous') {

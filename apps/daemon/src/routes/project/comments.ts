@@ -7,7 +7,7 @@ import type { RouteDeps } from '../../server-context.js';
 import type { BoundWorkspaceResourceMutationGate } from '../../collab/workspace-resource-mutation.js';
 import { readSsoConfigFile } from '../../http/hik_logins/hicoo.js';
 import { normalizeHdwCommunityImageUrl } from '../../http/hdw-community-cover.js';
-import { mergePreviewCommentRecovery } from '@open-design/contracts';
+import { mergePreviewCommentRecovery, recoverPreviewCommentTarget } from '@open-design/contracts';
 import { recoveredCommentEvidence } from '@open-design/preview-comments';
 import { isProjectCommentAnchorConversationId, recoverPreviewCommentPosition } from '../../db.js';
 
@@ -646,7 +646,8 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
           Boolean(ctx.onCommentUpdated),
         );
         const position = recovering && !existing.parentId
-          ? mergePreviewCommentRecovery(existing.position, recoveredCommentEvidence(existing, req.body.recovery))
+          ? recoverPreviewCommentTarget(existing.position, existing.selector, existing.elementId, req.body.recovery)
+            ?? mergePreviewCommentRecovery(existing.position, recoveredCommentEvidence(existing, req.body.recovery))
           : undefined;
         if (recovering && !position) return res.status(400).json({ error: 'invalid or stale comment recovery' });
         const comment = db.transaction(() => {

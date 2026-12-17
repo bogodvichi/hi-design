@@ -137,11 +137,15 @@ test('[P1] comments switch between a dropdown and a HUI confirmation without con
   await expect(option).toBeHidden();
   await expect(form).toBeVisible();
   await expect(form).toHaveAttribute('data-comment-anchor', dialogAnchor);
+  await form.locator('input').fill('Unsaved value');
   await page.getByTestId('comment-side-item').filter({ hasText: 'Review station option' }).click();
-  await expect(form).toBeHidden();
-  await expect(frame.locator('.el-message-box__wrapper')).toHaveAttribute('data-action', 'cancel');
-  await expect(option).toBeVisible();
-  await expect(option).toHaveAttribute('data-comment-anchor', menuAnchor);
+  // The dialog exposes a business callback only. Leave its form intact and
+  // verify that the isolated replay is the visible document.
+  const replay = page.frameLocator('[data-testid="artifact-comment-replay-frame"]:not([aria-hidden="true"])');
+  await expect(replay.getByRole('option', { name: 'Research station' })).toHaveAttribute('data-comment-anchor', menuAnchor);
+  await expect(replay.locator('.form-region')).toBeHidden();
+  await expect(frame.locator('.el-message-box__wrapper')).not.toHaveAttribute('data-action', /.+/);
+  await expect(form.locator('input')).toHaveValue('Unsaved value');
 });
 
 for (const compiled of [false, true]) test(`[P1] new comments restore views and homepage coordinates in ${compiled ? 'compiled HTML' : 'HTML'}`, async ({ page }, testInfo) => {
@@ -464,7 +468,7 @@ test('[P1] numbered comments keep their marked drawer for the same record and re
   // Use the declared anchor without a home point here. Newer comments can
   // replay in another frame instead of reporting a blocked target.
   await select('Also check name A');
-  await expect(page.getByRole('status').filter({ hasText: 'An open overlay covers the comment target' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Couldn’t find this comment’s location.' })).toBeVisible();
   await expect(frame.getByLabel('Draft name')).toHaveValue('Unsaved value');
   await expect(frame.locator('#transitions')).toHaveText('open A;close record:A;open B;close record:B;');
 });
