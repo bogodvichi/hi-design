@@ -3836,7 +3836,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.activeFileViewingLabel': string;
   'chat.activeFileDismiss': string;
   'chat.activeFilePlaceholder': string;
-  'chat.designArtifactsShowMore': string;
   'chat.mode.chat.label': string;
   'chat.mode.chat.title': string;
   'chat.mode.chat.summary': string;
