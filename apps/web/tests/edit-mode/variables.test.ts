@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ProjectFile } from '@open-design/contracts';
-import { fileVariables, replaceVariable } from '../../src/edit-mode/variable-source';
-import { boundVariable, variableFiles, variableGraph } from '../../src/edit-mode/variables';
+import { fileVariables, projectVariables, replaceVariable } from '../../src/edit-mode/variable-source';
+import { boundVariable, displayVariableValue, resolveVariableSources, variableFiles, variableGraph } from '../../src/edit-mode/variables';
 
 describe('manual edit variable tables', () => {
   it('reads nested tokens, dimension units and the exported design-token array without interpreting code', () => {
@@ -26,6 +26,93 @@ describe('manual edit variable tables', () => {
     const files = entries.map(name => ({ name, size: name.startsWith('large/') ? 1024 ** 2 : 100 } as ProjectFile));
     expect(variableFiles(files, 'src/index.html').map(file => file.name))
       .toEqual(['src/design-tokens.json', 'src/global.css', 'src/tokens/dark.json', 'theme.css']);
+  });
+
+  it('prioritizes linked files, follows nested imports once and only reads project assets', async () => {
+    const sources = new Map([
+      ['assets/screen.css', '@import url("./layout/bundle.css?v=1") screen; @import "https://other.test/ignore.css";'],
+      ['assets/layout/bundle.css', '@import "../screen.css"; @import "../day%20mode.css#colors" layer(day);'],
+      ['assets/day mode.css', ':root { --light: #fff }'],
+      ['extra.css', ':root { --extra: 10px }'],
+      ['ignore.css', ':root { --ignore: red }'],
+      ['tokens.json', '{"gap": 4}'],
+    ]);
+    const files = [...sources.keys()].map(name => ({ name, size: 64 } as ProjectFile));
+    const read = vi.fn(async (name: string) => sources.get(name) ?? null);
+    const rows = await projectVariables(files, 'pages/index.html', '<base href="../assets/"><link rel="stylesheet" href="screen.css"><style>@import "/extra.css";</style>', read);
+    expect(rows.map(item => item.name)).toEqual(['--extra', '--light', 'gap']);
+    expect(read.mock.calls.map(([name]) => name)).toEqual(['assets/screen.css', 'extra.css', 'assets/layout/bundle.css', 'assets/day mode.css', 'tokens.json']);
+  });
+
+  it('uses the winning theme even for identical computed values and writes only the proven occurrence', () => {
+    const css = ':root{--ink:red} [data-theme=dark]{--ink:blue} [data-theme=dark]{--ink:red}';
+    const rows = fileVariables('app.css', css);
+    const live = { name: '--ink', value: 'red', origin: { file: 'app.css', scope: '[data-theme="dark"]', value: 'red', index: 1, count: 2 } };
+    const { initial } = resolveVariableSources(rows, [live], 'index.html', '--ink');
+    expect(initial?.scope).toBe('[data-theme=dark]');
+    expect(replaceVariable(css, initial!, 'orange')).toBe(css.replace('blue} [data-theme=dark]{--ink:red', 'blue} [data-theme=dark]{--ink:orange'));
+    expect(replaceVariable(css.replace('blue', 'green'), initial!, 'orange')).toBeNull();
+    const conflicting = resolveVariableSources(rows, [{ ...live, origin: undefined }], 'index.html', '--ink');
+    expect(conflicting.initial?.source).toBeUndefined();
+  });
+
+  it('recovers active page variables from materialized project CSS, including late declarations', async () => {
+    const source = 'runtime/hui.css';
+    const raw = 'rgb(93.137254902%, 38.7843137255%, 41.5294117647%)';
+    const text = ':root{--ink:red;' + Array.from({ length: 1550 }, (_, i) => '--v' + i + ':1;').join('')
+      + '}:root{--ink:' + raw + ';--late:blue}';
+    const html = '<style data-od-inline-asset="./runtime/hui.css">' + text + '</style>';
+    const files = [source, 'theme.css'].map(name => ({ name, size: text.length } as ProjectFile));
+    const rows = await projectVariables(files, 'index.html', html, async file => file === source ? text : ':root{--ink:' + raw + '}');
+    expect(fileVariables('index.html', html)).toHaveLength(0);
+    const live = [{ name: '--ink', value: raw, origin: 'missing' as const }, { name: '--late', value: 'blue' }];
+    const { graph, initial } = resolveVariableSources(rows, live, 'index.html', '--ink');
+    expect(graph.active.get('--ink')).toBe(initial);
+    expect(graph.active.get('--late')?.source).toBe(source);
+    expect(initial).toMatchObject({ source, occurrence: 1, value: raw, ambiguous: false });
+    expect(replaceVariable(text, initial!, '#fff')).toBe(text.replace(raw, '#fff'));
+    const more = rows.map(item => ({ ...item, linked: true }));
+    expect(resolveVariableSources(more, live, 'index.html', '--ink').initial?.ambiguous).toBe(true);
+  });
+
+  it('handles properties collapsed into one CSSOM rule and rejects indistinguishable occurrences', () => {
+    const css = '@media(prefers-color-scheme:dark){:root{--ink:red;--ink:blue}}';
+    const origin = { file: 'screen.css', scope: '@media (prefers-color-scheme: dark) · :root', value: 'blue', index: 0, count: 1 };
+    const locate = (text: string) => resolveVariableSources(fileVariables('screen.css', text),
+      [{ name: '--ink', value: 'blue', origin }], 'index.html', '--ink').initial!;
+    expect(replaceVariable(css, locate(css), 'green')).toBe(css.replace('blue', 'green'));
+    expect(locate(css.replace('red', 'blue'))).toMatchObject({ ambiguous: true });
+    expect(locate(css.replace('blue', 'green'))).toMatchObject({ origin: 'mismatch' });
+  });
+
+  it('keeps unreadable rules read-only and traces aliases through the active theme', () => {
+    const rows = fileVariables('theme.css', ':root{--brand:var(--ink);--ink:red}.dark{--ink:blue}');
+    const active = (scope: string, value: string) => ({ file: 'theme.css', scope, value, index: 0, count: 1 });
+    const { graph, initial } = resolveVariableSources(rows, [
+      { name: '--brand', value: 'blue', origin: active(':root', 'var(--ink)') },
+      { name: '--ink', value: 'blue', origin: active('.dark', 'blue') },
+    ], 'index.html', '--brand');
+    expect(graph.trace(initial!).path.map(item => item.scope)).toEqual([':root', '.dark']);
+    expect(graph.trace(initial!).resolved).toBe('blue');
+    for (const origin of ['missing', 'runtime', 'mismatch'] as const) {
+      const unresolved = resolveVariableSources(rows, [{ name: '--ink', value: 'blue', origin }], 'index.html', '--ink');
+      expect(unresolved.initial?.source).toBeUndefined();
+      expect(unresolved.initial?.origin).toBe(origin);
+    }
+  });
+
+  it('compacts percentage RGB for display without changing the source or other expressions', () => {
+    const color = 'rgb(93.137254902%, 38.7843137255%, 41.5294117647%)';
+    expect(displayVariableValue(color)).toBe('#EE636A');
+    expect(displayVariableValue('rgb(100% 50% 0% / 40%)')).toBe('rgba(255, 128, 0, 0.4)');
+    expect(displayVariableValue('rgba(0%, 0%, 0%, 0.25)')).toBe('rgba(0, 0, 0, 0.25)');
+    expect(displayVariableValue('rgb(1, 2, 3)')).toBe('rgb(1, 2, 3)');
+    expect(displayVariableValue('var(--brand)')).toBe('var(--brand)');
+    expect(displayVariableValue('1px solid ' + color)).toBe('1px solid ' + color);
+    const css = ':root{--tone:' + color + '}';
+    const [item] = fileVariables('palette.css', css);
+    expect(item!.value).toBe(color);
+    expect(replaceVariable(css, item!, 'red')).toBe(':root{--tone:red}');
   });
 
   it('preserves case and distinguishes references from fixed values and expressions', () => {

@@ -1295,8 +1295,16 @@ export function buildPreviewCommentDocument(
       sendFrame("od:comment-watch-anchors", { targetScope:"watched", draftContentContainer:currentTarget?.position.contentPoint?.containerSelector, comments:comments.filter(function(comment) {
         return !comment.parentId && comment.filePath === CONFIG.filePath;
       }).map(function(comment) {
+        var position = recoveredPosition(comment);
+        var anchor = position.artifactAnchor;
+        if (CONFIG.sharePreview && comment.canEdit && position !== comment.position && anchor?.display) {
+          postHost("recover-comment", { commentId:comment.id, filePath:comment.filePath, recovery:{
+            anchorId:position.anchorId, sourceRevision:anchor.sourceRevision,
+            imageRevision:anchor.imageRevision, display:anchor.display
+          } });
+        }
         return { id:comment.id, elementId:comment.elementId, selector:comment.selector, label:comment.label, htmlHint:comment.htmlHint,
-          text:comment.text, position:recoveredPosition(comment), contentPoint:comment.position.contentPoint };
+          text:comment.text, position:position, contentPoint:comment.position.contentPoint };
       }) });
     }
     function renderPreview(next) {

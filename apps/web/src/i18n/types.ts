@@ -21,6 +21,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileApproval.failed': string;
   'developerTools.label': string;
   'developerTools.preview.heading': string;
+  'developerTools.preview.start': string;
   'developerTools.preview.none': string;
   'developerTools.preview.stopped': string;
   'developerTools.preview.checking': string;
@@ -4718,6 +4719,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.fixedValue': string;
   'manualEdit.invalidVariable': string;
   'manualEdit.variableReadOnly': string;
+  'manualEdit.variableAmbiguous': string;
+  'manualEdit.variableRuntime': string;
+  'manualEdit.variableMismatch': string;
   'manualEdit.variableScope': string;
   'manualEdit.copyHistory': string;
   'manualEdit.historyCopied': string;

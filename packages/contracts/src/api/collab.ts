@@ -953,6 +953,8 @@ export interface CollabCloudMembersResponse {
  * removes the comment by `id` on every receiver.
  */
 export interface CollabCloudComment {
+  /** Push only. On an existing row, merge verified anchor evidence without editing its content. */
+  recoveryOnly?: true;
   /**
    * The author daemon's local comment id — the GLOBAL dedup key. A receiver
    * merges idempotently by this id, so a member's own comment pulled back is a

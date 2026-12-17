@@ -216,7 +216,8 @@ export interface ManualEditTreeNode {
 
 export type ManualEditBridgeMessage =
   | { type: 'od-edit-interaction'; id: string; interaction: StyleInteraction; states: InteractionState[]; styles: ManualEditStyles }
-  | { type: 'od-edit-variables'; id: string; values: Record<string, string> }
+  | { type: 'od-edit-variables'; id: string; values: Record<string, string>; sheets?: string[]; styles?: ManualEditStyles;
+      origins?: Record<string, NonNullable<import('./variables').EditVariable['origin']>> }
   | { type: 'od-edit-tree'; id: string; nodes: ManualEditTreeNode[]; anchor?: ManualEditRect }
   | { type: 'od-edit-dismiss' }
   | ManualEditTargetMessage

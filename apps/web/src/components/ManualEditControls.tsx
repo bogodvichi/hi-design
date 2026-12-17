@@ -26,7 +26,7 @@ export function ManualEditControls({ frame, id, files, styles, onApply, pageName
   children: (layers: ReactNode, configuration: ReactNode) => ReactNode;
 }) {
   const t = useT();
-  const [editing, setEditing] = useState<{ name?: string } | null>(null);
+  const [editing, setEditing] = useState<Field | null>(null);
   const [live, setLive] = useState<EditVariable[]>([]);
   const [popup, setPopup] = useState<Popup | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -48,7 +48,17 @@ export function ManualEditControls({ frame, id, files, styles, onApply, pageName
       if (data?.type === 'od-edit-dismiss') setPopup(null);
       if (data?.type === 'od-edit-variables' && data.id === id && data.values) {
         setLive(Object.entries(data.values).filter(([name, value]) => variableName.test(name) && typeof value === 'string')
-          .map(([name, value]) => ({ name, value })));
+          .map(([name, value]) => {
+            const origin = data.origins?.[name];
+            if (origin === 'runtime' || origin === 'mismatch' || origin === 'missing') return { name, value, origin };
+            if (origin && typeof origin.file === 'string' && typeof origin.scope === 'string'
+              && typeof origin.value === 'string' && Number.isInteger(origin.index) && Number.isInteger(origin.count)) {
+              return { name, value, origin };
+            }
+            // A current preview can explicitly report that no readable rule
+            // matched. The source resolver can still check linked CSS.
+            return data.origins ? { name, value, origin: 'missing' as const } : { name, value };
+          }));
       }
       if (data?.type !== 'od-edit-tree' || data.id !== id || !Array.isArray(data.nodes)
         || !data.nodes.every(node => node && typeof node.id === 'string' && typeof node.label === 'string'
@@ -86,7 +96,7 @@ export function ManualEditControls({ frame, id, files, styles, onApply, pageName
       setPopup(field === key ? null : { kind: 'value', key, button, anchor: button.getBoundingClientRect() });
     } }}>
       {children(layers, editing && onSave && (
-        <ManualEditVariables files={files} live={live} name={editing.name} pageName={pageName}
+        <ManualEditVariables files={files} live={live} name={boundVariable(styles[editing])} pageName={pageName}
           source={source} onSave={onSave} back={() => setEditing(null)} busy={busy} />
       ))}
       {popup && (
@@ -104,7 +114,7 @@ export function ManualEditControls({ frame, id, files, styles, onApply, pageName
               { label: t('manualEdit.fixedValues'), items: options.filter(item => item.source) },
             ]} current={fixed} detach={fixed && (() => apply(fixed.value))}
               configure={onSave && (() => {
-                setEditing({ name: current });
+                setEditing(popup.key);
                 setPopup(null);
               })}
               choose={item => apply(item.source ? item.value : 'var(' + item.name + ')')} />

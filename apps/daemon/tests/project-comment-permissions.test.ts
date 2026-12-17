@@ -67,6 +67,7 @@ function asMember(memberId: string): { authorization: string } {
   insertConversation(db, { id: CONVERSATION, projectId: PROJECT, title: 'Chat', createdAt: 1, updatedAt: 1 });
 
   const updated: string[] = [];
+  const repairs: string[] = [];
   const deleted: string[] = [];
   const created: string[] = [];
   const localChanges: string[] = [];
@@ -111,7 +112,10 @@ function asMember(memberId: string): { authorization: string } {
         }
       : {}),
     onCommentCreated: (c) => { created.push(c.id); },
-    onCommentUpdated: (c) => { updated.push(c.id); },
+    onCommentUpdated: (c, _context, mode) => {
+      updated.push(c.id);
+      if (mode === 'recovery') repairs.push(c.id);
+    },
     onCommentDeleted: (c) => { deleted.push(c.id); },
     onLocalCommentsChanged: (projectId) => { localChanges.push(projectId); },
     telemetry: {
@@ -189,6 +193,7 @@ function asMember(memberId: string): { authorization: string } {
     listComments,
     created,
     updated,
+    repairs,
     deleted,
     localChanges,
     productEvents,
@@ -197,6 +202,42 @@ function asMember(memberId: string): { authorization: string } {
 }
 
 describe('preview comment permission gating', () => {
+  it('patches only the original author’s missing marker and relays it once', async () => {
+    const api = await startServer();
+    const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
+    const view = { hash: '', tabs: [] };
+    const container = { selector: '#drawer', tag: 'aside', text: 'Image' };
+    const fingerprint = { selector: '#drawer > p', tag: 'p', text: 'Details' };
+    const sourceRevision = '642:82d5b2ee';
+    const reference = { view, fingerprint, ancestorChain: [{ identity: container, anchorOffset: { x: 0, y: 0 } }],
+      viewportOffset: { x: 0.5, y: 0.5 }, unresolved: { sourceRevision } };
+    const position = { ...api.commentTarget.position, homePoint: { x: 1, y: 2, view }, reference };
+    const saved = await api.json(route, { member: 'alice', method: 'POST', body: {
+      target: { ...api.commentTarget, selector: fingerprint.selector, position }, note: 'Keep me',
+    } });
+    const { id } = saved.body.comment;
+    const recovery = { anchorId: 'auto_0123456789abcdef', sourceRevision, display: { view, steps: [{
+      kind: 'dialog', action: 'click', trigger: { selector: '#show', tag: 'button', text: 'Show' }, container,
+    }] } };
+    const patch = (member: string, evidence = recovery) => api.json(`${route}/${id}`, {
+      member, method: 'PATCH', body: { recovery: evidence, note: 'Ignore', status: 'resolved' },
+    });
+    expect((await patch(OWNER)).status).toBe(403);
+    expect((await patch('alice', { ...recovery, sourceRevision: '1:abc' })).status).toBe(400);
+    expect((await patch('alice')).status).toBe(200);
+    await patch('alice');
+    expect(api.updated).toEqual([id]);
+    expect(api.repairs).toEqual([id]);
+    const listed = await api.json(route, { member: 'alice' });
+    expect(listed.body.comments).toHaveLength(1);
+    expect(listed.body.comments[0]).toMatchObject({
+      id, authorMemberId: 'alice', note: 'Keep me', status: 'open',
+      position: { anchorId: recovery.anchorId, homePoint: position.homePoint,
+        artifactAnchor: { target: fingerprint, scope: container, sourceRevision, display: recovery.display } },
+    });
+    expect(listed.body.comments[0].position.reference.unresolved).toBeUndefined();
+  });
+
   it('round-trips a verified view path without assigning an anchor to ambiguous buttons', async () => {
     const api = await startServer();
     const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;

@@ -95,7 +95,7 @@ import { MoveToTeamConfirmDialog, moveConfirmSkipped } from './MoveToTeamConfirm
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import type { Dict, Locale } from '../i18n/types';
 import { fetchLiveArtifact, fetchLiveArtifactCode, fetchLiveArtifactRefreshes, fetchProjectFileVersion, fetchProjectFileVersions, fetchProjectFilePreview, fetchProjectPreviewBaseHref, fetchProjectFiles, fetchProjectFilePublicPublication, fetchProjectFileText, fetchProjectFileTextPreview, uploadProjectFiles, liveArtifactPreviewUrl, projectFileUrl, projectRawUrl, renewProjectPreviewBaseScope, publishProjectFilePublic, unpublishProjectFilePublic, openExternalUrl, LiveArtifactRefreshError, refreshLiveArtifact, restoreProjectFileVersion, type ProjectPreviewBaseScope, writeProjectTextFile, writeProjectTextFileDetailed } from '../providers/registry';
-import type { PreviewCommentLocationKind, PreviewCommentLocationReason, ProjectFilePreview } from '@open-design/contracts';
+import type { PreviewCommentRecovery, PreviewCommentLocationKind, PreviewCommentLocationReason, ProjectFilePreview } from '@open-design/contracts';
 import { SpreadsheetWorkbookPreview } from './SpreadsheetPreview';
 import { openLocalSpreadsheet } from '../providers/registry';
 import {
@@ -254,7 +254,7 @@ import type {
 } from '../types';
 import { ManualEditPanel, emptyManualEditDraft, type ManualEditDraft } from './ManualEditPanel';
 import { formatEditHistory } from '../edit-mode/history';
-import { variableFiles, type EditVariable } from '../edit-mode/variables';
+import type { EditVariable } from '../edit-mode/variables';
 import { manualEditRuntimeSelector } from '../edit-mode/runtime-target';
 import { isProjectHtmlFile, isSourceProjectHtmlFile } from './project-file-html';
 import {
@@ -1565,6 +1565,7 @@ interface Props {
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
   commentPagePaths?: ReadonlySet<string>;
+  onRecoverPreviewComment?: (id: string, recovery: PreviewCommentRecovery) => Promise<boolean>;
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
   onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
   onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
@@ -1658,6 +1659,7 @@ function FileViewerContent({
   commentSendDisabled = false,
   previewComments = [],
   commentPagePaths,
+  onRecoverPreviewComment,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -1762,6 +1764,7 @@ function FileViewerContent({
         commentSendDisabled={commentSendDisabled}
         previewComments={previewComments}
         commentPagePaths={commentPagePaths}
+        onRecoverPreviewComment={onRecoverPreviewComment}
         onSavePreviewComment={onSavePreviewComment}
         onReplyPreviewComment={onReplyPreviewComment}
         onRemovePreviewComment={onRemovePreviewComment}
@@ -7494,6 +7497,7 @@ function HtmlViewer({
   commentSendDisabled = false,
   previewComments = [],
   commentPagePaths,
+  onRecoverPreviewComment,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -7544,6 +7548,7 @@ function HtmlViewer({
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
   commentPagePaths?: ReadonlySet<string>;
+  onRecoverPreviewComment?: (id: string, recovery: PreviewCommentRecovery) => Promise<boolean>;
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
  onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
  onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
@@ -10386,26 +10391,31 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     };
   }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext, applicationCandidate, previewProjectFiles, projectResourceReadBlocked]);
   const [editFileVariables, setEditFileVariables] = useState<EditVariable[]>([]);
+  const [editStylesheets, setEditStylesheets] = useState<string[]>([]);
   useEffect(() => {
     setEditFileVariables([]);
+    setEditStylesheets([]);
   }, [currentSourceIdentity, manualEditMode]);
   useEffect(() => {
     if (!manualEditMode || !workspaceActive || projectResourceReadBlocked) return;
     const controller = new AbortController();
     const options = { workspaceContext, signal: controller.signal };
     void (async () => {
-      const files = previewProjectFiles ?? await fetchProjectFiles(projectId, options);
+      // A retained viewer can hold a file list from before a generated
+      // theme was added. Recheck the list when the frame proves it is stale.
+      const stale = previewProjectFiles && editStylesheets.some(path => !previewProjectFiles.some(file => file.name === path));
+      const files = !previewProjectFiles || stale
+        ? await fetchProjectFiles(projectId, { ...options, fresh: stale })
+        : previewProjectFiles;
       if (controller.signal.aborted) return;
-      const entries = variableFiles(files, file.name);
-      const { fileVariables } = await import('../edit-mode/variable-source');
-      const tables = await Promise.all(entries.map(async entry => {
-        const text = await fetchProjectFileText(projectId, entry.name, { ...options, cache: 'no-store' });
-        return text ? fileVariables(entry.name, text) : [];
-      }));
-      if (!controller.signal.aborted) setEditFileVariables(tables.flat());
+      const { projectVariables } = await import('../edit-mode/variable-source');
+      const variables = await projectVariables(files, file.name, manualEditFrozenSource ?? sourceRef.current ?? '',
+        name => fetchProjectFileText(projectId, name, { ...options, cache: 'no-store' }), editStylesheets, controller.signal);
+      if (!controller.signal.aborted) setEditFileVariables(variables);
     })();
     return () => controller.abort();
-  }, [manualEditMode, workspaceActive, projectResourceReadBlocked, projectId, file.name, previewProjectFiles, workspaceContext]);
+  }, [manualEditMode, workspaceActive, projectResourceReadBlocked, projectId, file.name, previewProjectFiles,
+    workspaceContext, manualEditFrozenSource, editStylesheets]);
   const projectRootAssetRefs = useMemo(
     () => source != null && htmlHasRootRelativeProjectAssetRefs(source, projectFilePathSet),
     [source, projectFilePathSet],
@@ -12783,6 +12793,26 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     return positions;
   }, [commentArtifactSource, file.name, previewComments, previewStateKey, recoveredCommentAnchors]);
+  const myMemberId = previewCommentAuthorId(workspaceContext, collab.member?.memberId);
+  const sharedComments = collab.enabled || workspaceContext?.isSharedSpace === true;
+  const recoveryWrites = useRef(new Set<string>());
+  useEffect(() => {
+    if (!onRecoverPreviewComment || !recoveredPositions.size) return;
+    for (const comment of previewComments) {
+      const position = recoveredPositions.get(comment.id);
+      const evidence = position?.artifactAnchor;
+      if (!position?.anchorId || !evidence?.display || !isPreviewCommentAuthor(comment, myMemberId, sharedComments)) continue;
+      const key = JSON.stringify([previewStateKey, comment.id, evidence.sourceRevision, position.anchorId]);
+      if (recoveryWrites.current.has(key)) continue;
+      recoveryWrites.current.add(key);
+      void onRecoverPreviewComment(comment.id, {
+        anchorId: position.anchorId, sourceRevision: evidence.sourceRevision,
+        imageRevision: evidence.imageRevision, display: evidence.display,
+      }).then(saved => {
+        if (!saved) recoveryWrites.current.delete(key);
+      }, () => recoveryWrites.current.delete(key));
+    }
+  }, [myMemberId, onRecoverPreviewComment, previewComments, previewStateKey, recoveredPositions, sharedComments]);
   const watchedCommentAnchors = useMemo(() => ({
     type: 'od:comment-watch-anchors',
     targetScope: 'watched',
@@ -13277,6 +13307,21 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         && data.type !== 'od-edit-text-commit'
         && data.type !== 'od-edit-text-session'
       ) return;
+      if (data.type === 'od-edit-variables' && Array.isArray(data.sheets)) {
+        const paths = data.sheets.filter(path => typeof path === 'string' && /\.css$/i.test(path)).slice(0, 64);
+        setEditStylesheets(previous => previous.length === paths.length && paths.every((path, i) => previous[i] === path)
+          ? previous : paths);
+        const styles = data.styles;
+        if (styles) {
+          setSelectedManualEditTarget(current => {
+            if (!current || current.id !== data.id) return current;
+            const keys = Object.keys(current.styles) as (keyof ManualEditStyles)[];
+            return keys.every(key => typeof styles[key] === 'string') && keys.some(key => styles[key] !== current.styles[key])
+              ? { ...current, styles } : current;
+          });
+        }
+        return;
+      }
       if (data.type === 'od-edit-targets' && Array.isArray(data.targets)) {
         setManualEditTargets(data.targets);
         // Select once on entry; later broadcasts must preserve element/page
@@ -13826,9 +13871,19 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const { fileVariables } = await import('../edit-mode/variable-source');
     if (manualEditIdentityRef.current !== currentSourceIdentity) return;
     const rows = fileVariables(name, content);
-    setEditFileVariables(current => [...current.filter(item => item.source !== name), ...rows]);
+    // A root-relative or workspace-scoped page needs the same materialized
+    // assets after save/undo as on entry. Reloading raw HTML drops those styles.
+    const html = sourceRef.current;
+    const preview = html && (projectRootAssetRefs || scopedRelativeAssetRefs) && !usesScopedModuleAssets
+      ? await inlineRelativeAssets(html, projectId, file.name, projectFilePathSet, workspaceContext)
+      : html;
+    if (manualEditIdentityRef.current !== currentSourceIdentity) return;
+    setEditFileVariables(current => [
+      ...current.filter(item => item.source !== name),
+      ...(current.some(item => item.source === name && item.linked) ? rows.map(item => ({ ...item, linked: true })) : rows),
+    ]);
     manualEditPersistedDocumentRef.current = null;
-    setManualEditFrozenSource(sourceRef.current);
+    setManualEditFrozenSource(preview);
     setReloadKey(key => key + 1);
     await onFileSaved?.();
   }
@@ -16352,8 +16407,6 @@ async function openReviewListModal() {
     ) : null;
   const activeComposerAttachments =
     activeComposerComment?.attachments ?? activeCommentExistingAttachments;
-  const myMemberId = previewCommentAuthorId(workspaceContext, collab.member?.memberId);
-  const sharedComments = collab.enabled || workspaceContext?.isSharedSpace === true;
   const permissions = commentCapabilities({
     canCreate: Boolean(onSavePreviewComment),
     canReply: Boolean(onReplyPreviewComment),

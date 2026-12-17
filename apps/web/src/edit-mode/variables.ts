@@ -1,12 +1,25 @@
 import type { ProjectFile } from '@open-design/contracts';
 import type { ManualEditStyles } from './types';
 
+export interface VariableOrigin {
+  file: string; // Empty for a <style> in the document.
+  scope: string;
+  value: string;
+  index: number;
+  count: number;
+}
+
 export interface EditVariable {
   name: string;
   value: string;
   source?: string;
   scope?: string;
   ambiguous?: boolean;
+  duplicates?: string[];
+  occurrence?: number;
+  origin?: VariableOrigin | 'runtime' | 'mismatch' | 'missing';
+  activeValue?: string;
+  linked?: boolean;
 }
 
 export const variableName = /^--[\w\u0080-\uFFFF-]+$/u;
@@ -22,6 +35,18 @@ export function variableFiles(files: readonly ProjectFile[], entry: string) {
     && /(?:^|[/._-])(?:globals?|variables?|vars|tokens?|theme|colors?|palette|design-tokens)(?:[._/-][^/]*)?\.(?:css|json)$/i.test(name))
     .sort((a, b) => Number(b.name.startsWith(folder)) - Number(a.name.startsWith(folder)))
     .slice(0, 12);
+}
+
+// Compiled theme CSS can contain ten decimal places per RGB channel.
+// Keep the authored string for source matching, binding and round trips.
+export function displayVariableValue(value: string): string {
+  if (!value.includes('%')) return value;
+  const match = /^rgba?\(\s*(\d*\.?\d+)%(?:\s*,\s*|\s+)(\d*\.?\d+)%(?:\s*,\s*|\s+)(\d*\.?\d+)%(?:\s*[,/]\s*(\d*\.?\d+)(%)?)?\s*\)$/i.exec(value);
+  if (!match) return value;
+  const channels = match.slice(1, 4).map(n => Math.round(Math.min(100, Number(n)) * 255 / 100));
+  const alpha = match[4] === undefined ? 1 : Number(match[4]) / (match[5] ? 100 : 1);
+  if (alpha < 1) return 'rgba(' + channels.join(', ') + ', ' + Number(alpha.toFixed(4)) + ')';
+  return '#' + channels.map(n => n.toString(16).padStart(2, '0')).join('').toUpperCase();
 }
 
 export function compatibleValue(key: keyof ManualEditStyles, value: string) {
@@ -52,13 +77,99 @@ function referenceScope(item: EditVariable) {
   return !item.source || /^(?:html|:root)$/i.test(item.scope ?? '') ? ':root' : item.scope;
 }
 
+// CSSOM serializes attribute selectors with quotes and normalizes whitespace.
+function canonicalScope(scope: string) {
+  return scope.replace(/=\s*(['"])([\w-]+)\1/g, '=$2')
+    .replace(/\s*([,>+~])\s*/g, '$1').replace(/:\s+/g, ':').replace(/@media\s*\(/gi, '@media(').trim();
+}
+
+export function resolveVariableSources(rows: EditVariable[], live: EditVariable[], page: string, name?: string) {
+  const byName = new Map<string, EditVariable[]>();
+  for (const row of rows) {
+    if (isJsonVariable(row)) continue;
+    if (!byName.has(row.name)) byName.set(row.name, []);
+    byName.get(row.name)!.push(row);
+  }
+  const winners = new Map<EditVariable, EditVariable>();
+  const unlocated: EditVariable[] = [];
+  let initial: EditVariable | undefined;
+  let fallback: ReturnType<typeof variableGraph> | undefined;
+  for (const variable of live) {
+    const candidates = byName.get(variable.name) ?? [];
+    const origin = variable.origin;
+    let match: EditVariable | undefined;
+    let occurrence: number | undefined;
+    let ambiguous = false;
+    if (origin && typeof origin === 'object') {
+      const matches = candidates.filter(row => row.source === (origin.file || page)
+        && canonicalScope(row.scope ?? '') === canonicalScope(origin.scope));
+      const row = matches.length === 1 ? matches[0] : undefined;
+      ambiguous = matches.length > 1;
+      if (row?.duplicates) {
+        // CSSOM combines repeated properties inside one rule. A unique raw
+        // value can still identify the winning declaration in the source.
+        const values = row.duplicates;
+        const index = values.length === origin.count ? origin.index : values.indexOf(origin.value);
+        ambiguous = values.length !== origin.count && index !== values.lastIndexOf(origin.value);
+        if (!ambiguous && values[index] === origin.value) {
+          match = row;
+          occurrence = index;
+        }
+      } else if (row && !row.ambiguous && origin.count === 1 && row.value === origin.value) {
+        match = row;
+      }
+    } else if ((!origin || origin === 'missing') && candidates.length) {
+      // Some preview transports expose computed values but not CSS rules.
+      // Only use the page's dependency graph, never a file found by name.
+      // A repeated :root may have one unambiguous matching occurrence.
+      const eligible = candidates.filter(row => row.linked || row.source === page);
+      if (eligible.length) {
+        fallback ??= variableGraph(rows.filter(row => row.linked || row.source === page));
+        for (const row of eligible) {
+          const values = row.duplicates ?? [row.value];
+          for (let i = 0; i < values.length; i++) {
+            const raw = values[i]!;
+            if (raw !== variable.value && (!boundVariable(raw)
+              || fallback.trace({ ...row, value: raw }).resolved !== variable.value)) continue;
+            if (match) ambiguous = true;
+            match = row;
+            occurrence = row.duplicates ? i : undefined;
+          }
+        }
+        if (ambiguous) match = undefined;
+      }
+    }
+    if (match) {
+      const current = { ...match, activeValue: variable.value, ...(occurrence === undefined ? {} : {
+        occurrence, ambiguous: false, value: match.duplicates![occurrence]!,
+      }) };
+      winners.set(match, current);
+      if (variable.name === name) initial = current;
+    } else {
+      const missing: EditVariable = { ...variable, activeValue: variable.value,
+        ambiguous: ambiguous || (!origin && (candidates.length > 1 || candidates.some(row => row.ambiguous))),
+        origin: typeof origin === 'object'
+          ? candidates.some(row => row.source === (origin.file || page)) ? 'mismatch' : 'missing'
+          : origin };
+      unlocated.push(missing);
+      if (variable.name === name) initial = missing;
+    }
+  }
+  // Before a live snapshot arrives, a missing binding must not select an
+  // unrelated theme's definition just because it appears first in the list.
+  const graph = variableGraph([...rows.map(row => winners.get(row) ?? row), ...unlocated]);
+  return { graph, initial };
+}
+
 export function variableGraph(items: EditVariable[]) {
   const tables = new Map<string, Map<string, EditVariable>>();
+  const active = new Map<string, EditVariable>();
   const scopes = new Map<ReturnType<typeof referenceScope>, Map<string, EditVariable | null>>();
   for (const item of items) {
     const key = tableName(item);
     if (!tables.has(key)) tables.set(key, new Map());
     tables.get(key)!.set(item.name, item);
+    if (item.activeValue !== undefined) active.set(item.name, item);
     const scope = referenceScope(item);
     if (!scopes.has(scope)) scopes.set(scope, new Map());
     const shared = scopes.get(scope)!;
@@ -71,6 +182,7 @@ export function variableGraph(items: EditVariable[]) {
     const local = tables.get(tableName(item));
     const shared = scopes.get(scope);
     const globals = scopes.get(':root');
+    if (item.activeValue !== undefined) result.push(active);
     if (local) result.push(local);
     if (shared) result.push(shared);
     if (scope !== null && scope !== ':root' && globals) result.push(globals);
@@ -108,7 +220,9 @@ export function variableGraph(items: EditVariable[]) {
       if (!reference || !(boundVariable(current.value) || /^\{[^{}]+\}$/.test(current.value))) break;
       current = reference;
     }
-    return { path, cycle: false, resolved: current?.value };
+    const original = tables.get(tableName(item))?.get(item.name);
+    const liveValue = original?.value === item.value ? original.activeValue : undefined;
+    return { path, cycle: false, resolved: liveValue ?? current?.value };
   }
   function invalid(item: EditVariable, value: string) {
     if (!value || value.length > 256 || item.ambiguous || !item.source) return true;
@@ -128,5 +242,5 @@ export function variableGraph(items: EditVariable[]) {
     }
     return references({ ...item, value }).some(unsafe);
   }
-  return { tables, trace, invalid, referenceGroups };
+  return { tables, active, trace, invalid, referenceGroups };
 }

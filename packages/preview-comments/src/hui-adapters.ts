@@ -150,7 +150,7 @@ export const HUI_ADAPTERS = String.raw`
         return { kind:'select', popup:popup, expanded:expanded, setOpen:function(open){
           if (open !== expanded && !control.matches(selectors.disabled)
             && !trigger.closest('a, [inert], [download], :disabled, [aria-disabled="true"]')
-            && !trigger.form && !commentElementHidden(trigger)) trigger.click();
+            && !trigger.form && commentElementRendered(trigger)) trigger.click();
         } };
       }
       if (popup?.isConnected && popup.matches(selectors.popovers + ', [role="tooltip"]')) {
@@ -220,7 +220,7 @@ export const HUI_ADAPTERS = String.raw`
         if (!item.hasAttribute('title')
           || item.closest('a, button, form, [role="button"]')
           || item.querySelector('a, button, input, select, textarea, [role="button"]')) return null;
-        var parts = Array.from(item.querySelectorAll('*')).filter(node => !node.children.length)
+        var parts = Array.from(item.querySelectorAll('*')).filter(node => !node.children.length && commentElementRendered(node))
           .map(commentTargetText).filter(text => text && item.title.includes(text));
         if (parts.length !== 2) return null;
         var name = parts[0], code = parts[1];
@@ -228,23 +228,23 @@ export const HUI_ADAPTERS = String.raw`
           ? { label:name, key:code } : null;
       }
       var headings = Array.from(section.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')).filter(function(heading){
-        return !host.contains(heading) && !commentElementHidden(heading);
+        return !host.contains(heading) && commentElementRendered(heading);
       });
       var active = Array.from(layout.querySelectorAll(':is(aside,nav,[role="navigation"]) [title]')).filter(function(item){
         var value = identity(item);
         return value && headings.some(function(heading){
           if (commentTargetText(heading) !== value.label) return false;
           var keys = Array.from(section.querySelectorAll('*')).filter(node => !node.children.length && !host.contains(node)
-            && node !== heading && commentTargetText(node) === value.key && !commentElementHidden(node));
+            && node !== heading && commentTargetText(node) === value.key && commentElementRendered(node));
           return keys.length === 1;
-        }) && !commentElementHidden(item);
+        }) && commentElementRendered(item);
       });
       if (active.length !== 1) return null;
       function match(predicate){
         var found;
         for (var item of active[0].parentElement.children) {
           var value = identity(item);
-          if (!value || !predicate(value) || commentElementHidden(item)) continue;
+          if (!value || !predicate(value) || !commentElementRendered(item)) continue;
           // Identical entries still identify the legacy category, but do not
           // identify a unique control that replay may activate.
           if (found) {
@@ -285,21 +285,26 @@ export const HUI_ADAPTERS = String.raw`
       var tables = owner.matches?.(grids) ? [owner] : Array.from(owner.querySelectorAll(grids));
       return Array.from(new Set(tables.map(tableHost).filter(Boolean)));
     }
+    function expansionCell(row){
+      var cell = row?.cells?.length === 1 && row.cells[0];
+      return cell && cell.matches('td.h-table__expanded-cell, td.el-table__expanded-cell') ? cell : null;
+    }
     function tableRows(host, region = 'main'){
       var rows = region === 'main' ? host.querySelectorAll(selectors.bodyRows) : [];
       if (!rows.length) rows = host.querySelectorAll('tbody > tr, [role="row"]');
       return Array.from(rows).filter(function(row){
-        return tableHost(row) === host && displayRowRegion(row) === region;
+        return !expansionCell(row) && tableHost(row) === host && displayRowRegion(row) === region;
       });
     }
     function currentPageControl(root){
-      var current = root.querySelectorAll('[aria-current="page"]');
+      var current = Array.from(root.querySelectorAll('[aria-current="page"]')).filter(commentElementRendered);
       return current.length === 1 && Number.isSafeInteger(Number(current[0].textContent)) ? current[0] : null;
     }
     function numericPeers(item){
       var peers = Array.from(item.parentElement.children).filter(function(node){
         return node.localName === item.localName && /^[1-9][0-9]*$/.test(node.textContent.trim())
-          && !node.closest('form, a, [download], [contenteditable]') && !node.querySelector('button, a, input');
+          && !node.closest('form, a, [download], [contenteditable]') && !node.querySelector('button, a, input')
+          && commentElementRendered(node);
       });
       return peers.length > 1 && peers.every(function(node, i){
         return !i || Number(node.textContent) > Number(peers[i-1].textContent);
@@ -354,6 +359,7 @@ export const HUI_ADAPTERS = String.raw`
       var vm = host.__vue__;
       if (vm?.$el === host && tableColumns(vm.store)) return {
         columns:tableColumns(vm.store), rowKey:vm.rowKey,
+        expand:vm.toggleRowExpansion?.bind(vm),
         fixedRow:function(side, rows, row){
           var mirrors = tableRows(host, side);
           return mirrors.length === rows.length ? mirrors[rows.indexOf(row)] : null;
@@ -376,6 +382,7 @@ export const HUI_ADAPTERS = String.raw`
       if (!next) return null;
       return {
         columns:tableColumns(next.setupState?.store), rowKey:next.props?.rowKey,
+        expand:next.setupState.toggleRowExpansion || next.exposed?.toggleRowExpansion,
         get data(){ return next.props?.data; },
         pager:function(owner){
           var matches = pagerRoots(owner, next.parent, true).map(function(node){
@@ -448,9 +455,12 @@ export const HUI_ADAPTERS = String.raw`
       close.call(dialog);
       return !displayPopupVisible(popup) || dialog.visible === false ? true : null;
     }
+    function generatedFieldId(tag, id){
+      return (tag === 'input' || tag === 'textarea') && /^(?:h|el)-id-\d+-\d+$/.test(id);
+    }
     return {
-      control, fieldFor, triggerFor, optionValue, closeDialog,
-      table, tableHost, tableHosts, tableRows, tableCategory, pageControls, displayRowRegion, displayPrimaryRow, navigationPageKey,
+      control, fieldFor, triggerFor, optionValue, closeDialog, generatedFieldId,
+      table, tableHost, tableHosts, tableRows, expansionCell, tableCategory, pageControls, displayRowRegion, displayPrimaryRow, navigationPageKey,
       calendarDay, calendarReplayMonth, calendarShowsMonth,
       selectors,
     };
