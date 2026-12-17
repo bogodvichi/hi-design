@@ -14,21 +14,6 @@ async function file(name: string, content = '') {
   await writeFile(full, content);
 }
 
-it('offers offline compilation only while the selected branch has an explicit script and a source entry', async () => {
-  const manifest = (scripts: Record<string, string>) => JSON.stringify({ scripts, dependencies: { express: '*' } });
-  const branch = { directory: path.join(root, 'selected'), preparing: false };
-  await file('selected/public/index.html', '<h1>Collection</h1>');
-  await file('selected/package.json', manifest({ start: 'node server.js', build: 'node scripts/export.js' }));
-  expect((await frontendCapabilities(root, branch)).build).toBe(false);
-
-  await file('selected/package.json', manifest({ start: 'node server.js', 'build:offline': 'node scripts/export.js' }));
-  expect((await frontendCapabilities(root, branch)).build).toBe(true);
-  expect((await frontendCapabilities(root, { directory: path.join(root, 'other'), preparing: false })).build).toBe(false);
-
-  await file('selected/package.json', manifest({ 'build:offline': '  ' }));
-  expect((await frontendCapabilities(root, branch)).build).toBe(false);
-});
-
 it.each([
   ['Vue with Vite', 'vue vite', 'index.html', true, true],
   ['React with CRA', 'react-dom react-scripts', 'src/index.tsx', true, true],

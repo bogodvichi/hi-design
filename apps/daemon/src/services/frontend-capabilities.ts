@@ -12,15 +12,6 @@ const compiledOutputDirs = new Set(['.output', 'build', 'dist', 'output', 'previ
 const preferred = new Set(['source', 'apps', 'web', 'frontend', 'client', 'packages']);
 const configFile = /^(?:vite|webpack|next|nuxt|svelte|astro)\.config\.[cm]?[jt]s$/;
 const browserFrameworks = ['vue', 'react-dom', 'preact', 'svelte', 'solid-js', '@angular/core'];
-const packageManagerLocks = [
-  ['pnpm', ['pnpm-lock.yaml']], ['yarn', ['yarn.lock']],
-  ['bun', ['bun.lock', 'bun.lockb']], ['npm', ['package-lock.json', 'npm-shrinkwrap.json']],
-] as const;
-
-export interface OfflineBuild {
-  sourceFile: string;
-  packageManager: (typeof packageManagerLocks)[number][0];
-}
 
 type ConfirmedCapabilities = Pick<Capabilities, 'preview' | 'build'>;
 
@@ -165,39 +156,11 @@ async function inspectTree(directory: string, actions: Actions) {
   }
 }
 
-async function readOfflineBuild(directory: string): Promise<OfflineBuild | undefined> {
-  const root = await realpath(directory).catch(() => null);
-  if (!root) return;
-  let manifest;
-  try { manifest = JSON.parse(await readPrefix(root, path.join(root, 'package.json'), 256 * 1024)); }
-  catch { return; }
-  const script = manifest?.scripts?.['build:offline'];
-  if (typeof script !== 'string' || !script.trim()) return;
-
-  const entries = await directoryEntries(root);
-  let sourceFile: string | undefined;
-  for (const subdirectory of ['', 'public', 'src']) {
-    if (subdirectory && !entries.some(entry => entry.name === subdirectory && entry.isDirectory())) continue;
-    const files = subdirectory ? await directoryEntries(path.join(root, subdirectory)) : entries;
-    if (files.some(entry => entry.name === 'index.html' && entry.isFile())) {
-      sourceFile = subdirectory ? `${subdirectory}/index.html` : 'index.html';
-      break;
-    }
-  }
-  if (!sourceFile) return;
-
-  const declared = typeof manifest.packageManager === 'string' ? manifest.packageManager.split('@', 1)[0] : undefined;
-  const packageManager = packageManagerLocks.find(([name]) => name === declared)?.[0]
-    ?? packageManagerLocks.find(([, locks]) => entries.some(entry => entry.isFile() && locks.some(lock => lock === entry.name)))?.[0]
-    ?? 'npm';
-  return { sourceFile, packageManager };
-}
-
-export async function inspectFrontend(
+export async function frontendCapabilities(
   root: string,
   git: { directory: string; preparing: boolean } | null,
   runtimeRoot?: string,
-): Promise<{ capabilities: Capabilities; offlineBuild?: OfflineBuild }> {
+): Promise<Capabilities> {
   const canonicalRoot = path.resolve(root);
   const canonicalRuntime = runtimeRoot ? path.resolve(runtimeRoot) : undefined;
   const cacheKey = [canonicalRoot, canonicalRuntime].filter(Boolean).join('\0');
@@ -207,12 +170,12 @@ export async function inspectFrontend(
     build: confirmed?.build ?? false,
     checkoutPending: git?.preparing ?? false,
   };
-  const runtime = canonicalRuntime && (await stat(canonicalRuntime).catch(() => null))?.isDirectory()
-    ? canonicalRuntime
-    : null;
   if (!(confirmed?.preview && confirmed?.build)) {
     await inspectTree(canonicalRoot, result);
     result.preview ||= (await artifactPreviewActions(canonicalRoot)).preview;
+    const runtime = canonicalRuntime && (await stat(canonicalRuntime).catch(() => null))?.isDirectory()
+      ? canonicalRuntime
+      : null;
     if (runtime) {
       await inspectTree(runtime, result);
       result.preview ||= (await artifactPreviewActions(runtime)).preview;
@@ -224,17 +187,5 @@ export async function inspectFrontend(
   if (result.preview || result.build) {
     confirmedCapabilities.set(cacheKey, { preview: result.preview, build: result.build });
   }
-  // Explicit exports follow the active checkout and can be added or removed while the daemon runs.
-  const offlineBuild = result.build ? undefined : await readOfflineBuild(runtime ?? git?.directory ?? canonicalRoot);
-  return offlineBuild
-    ? { capabilities: { ...result, build: true, offlineBuild: true }, offlineBuild }
-    : { capabilities: result };
-}
-
-export async function frontendCapabilities(
-  root: string,
-  git: { directory: string; preparing: boolean } | null,
-  runtimeRoot?: string,
-): Promise<Capabilities> {
-  return (await inspectFrontend(root, git, runtimeRoot)).capabilities;
+  return result;
 }

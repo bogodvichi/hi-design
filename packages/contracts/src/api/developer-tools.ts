@@ -107,8 +107,6 @@ export interface DeveloperToolsStatus {
   capabilities?: {
     preview: boolean;
     build: boolean;
-    /** The current build action uses the project's explicit offline export script. */
-    offlineBuild?: true;
     checkoutPending: boolean;
   };
   preview: {
@@ -134,8 +132,7 @@ export interface DeveloperToolsStatus {
 }
 
 export type DeveloperToolsAction = (
-  | { action: 'prompt-preview' }
-  | { action: 'prompt-build'; offlineBuild?: true }
+  | { action: 'prompt-preview' | 'prompt-build' }
   | { action: 'stop-build' }
   | { action: 'run-logged'; command: string; args: string[]; cwd: string; scope: TaskCommandLogScope; buildId?: string }
   | { action: 'begin-build'; file: string; sourceFile: string; buildId: string }
@@ -160,8 +157,6 @@ export interface DeveloperToolsResponse {
 
 /** Marks a build retired because its owning Run stopped. */
 export const RUN_STOPPED_BUILD_ERROR = 'Run ended before the build completed';
-export const OFFLINE_BUILD_NOT_AVAILABLE = 'The offline build is no longer available in the current checkout.';
-export const OFFLINE_BUILD_OUTPUT_MISSING = 'Offline export did not produce preview-dist/index.html.';
 
 /** Allocated using the calling Agent's active Run token. */
 export const TASK_COMMAND_LOGS_API_PATH = '/api/tools/task-process/command-logs';

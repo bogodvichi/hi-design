@@ -2,15 +2,14 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import type { Server } from 'node:http';
-import { lstat, readFile, realpath, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { collectProcessTreePids, createCommandInvocation, listProcessSnapshots, stopProcesses } from '@open-design/platform';
-import {
-  OFFLINE_BUILD_OUTPUT_MISSING,
-  type BuildRecipe, type DevelopmentResult, type DeveloperToolsStatus, type PreviewLaunchConfig,
-  type ProcessPreviewLaunchConfig, type RepresentativePageObservation, type StaticPreviewLaunchConfig,
-  type TaskCommandLogScope, type TaskCommandRunResult,
+import type {
+  BuildRecipe, DevelopmentResult, DeveloperToolsStatus, PreviewLaunchConfig,
+  ProcessPreviewLaunchConfig, RepresentativePageObservation, StaticPreviewLaunchConfig,
+  TaskCommandLogScope, TaskCommandRunResult,
 } from '@open-design/contracts';
 import type { SqliteDb } from '../db.js';
 import { verifyViteEntryModules, viteEntry } from './vite-preview.js';
@@ -18,7 +17,7 @@ import { closeStaticPreviewServer, startStaticPreviewServer } from './static-pre
 import { runTaskCommandWithLogs, type LoggedCommandProcess } from './task-command-logs.js';
 import {
   abandonCompiledArtifact, beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, declareCompiledArtifactOutput, readCompiledArtifactStatus,
-  COMPILED_OUTPUT_FILE, failCompiledArtifact, reserveCompiledArtifactOutput, resolveCompiledArtifactStatus, syncCompiledArtifactOutputs
+  failCompiledArtifact, resolveCompiledArtifactStatus, syncCompiledArtifactOutputs
 } from '../artifacts/compiled-artifact.js';
 
 type Entry = {
@@ -44,15 +43,6 @@ type TrackedCommandProcess = LoggedCommandProcess & { root: string; runtimeRoot?
 type TrackedBuildProcess = TrackedCommandProcess & {
   buildId: string;
   stopRequested: boolean;
-};
-
-type OfflineOutput = {
-  buildId: string;
-  root: string;
-  backup: ReturnType<typeof reserveCompiledArtifactOutput>;
-  ready: boolean;
-  restoring?: Promise<void>;
-  completing?: Promise<DeveloperToolsStatus>;
 };
 
 /** Realpath containment also rejects task-relative symlinks escaping an imported workspace. */
@@ -173,7 +163,6 @@ export function createDeveloperToolsService(
   const buildProcesses = new Map<string, TrackedBuildProcess>();
   const commandProcesses = new Map<string, Set<TrackedCommandProcess>>();
   const startedBuilds = new Map<string, string>();
-  const offlineOutputs = new Map<string, OfflineOutput>();
   let closed = false;
   const entryFor = (key: string, root: string, runtimeRoot?: string) => {
     let entry = entries.get(key);
@@ -215,29 +204,15 @@ export function createDeveloperToolsService(
     if (process.platform !== 'win32') { try { process.kill(-rootPid, 'SIGKILL'); } catch { /* already exited */ } }
   }
 
-  function restoreOfflineOutput(key: string, buildId?: string): Promise<void> | undefined {
-    const output = offlineOutputs.get(key);
-    if (!output || (buildId && output.buildId !== buildId)) return;
-    if (output.completing) return output.completing.then(() => {}, () => {});
-    return output.restoring ??= output.backup.then(backup => backup.restore()).then(() => {
-      if (offlineOutputs.get(key) === output) offlineOutputs.delete(key);
-    }).catch(error => { delete output.restoring; throw error; });
-  }
-
   async function stopBuildProcess(key: string): Promise<boolean> {
     const tracked = buildProcesses.get(key);
-    if (!tracked) {
-      const restoring = restoreOfflineOutput(key);
-      await restoring;
-      return startedBuilds.delete(key) || Boolean(restoring);
-    }
+    if (!tracked) return startedBuilds.delete(key);
     tracked.stopRequested = true;
     if (tracked.pid) {
       const pids = collectProcessTreePids(await listProcessSnapshots(), [tracked.pid]);
       await forceStopTree(tracked.pid, pids, 'Build processes');
     }
     await tracked.closed;
-    await restoreOfflineOutput(key, tracked.buildId);
     if (buildProcesses.get(key) === tracked) buildProcesses.delete(key);
     startedBuilds.delete(key);
     return true;
@@ -492,7 +467,6 @@ export function createDeveloperToolsService(
       sourceRoot?: string,
     ) {
       const entry = entryFor(key, root, sourceRoot);
-      if (offlineOutputs.has(key)) throw new Error('An offline export is already pending in this project.');
       startedBuilds.delete(key);
       entry.status.build = await beginCompiledArtifact(root, key, input, sourceRoot);
       return snapshot(entry);
@@ -507,7 +481,6 @@ export function createDeveloperToolsService(
       root: string,
       input: { command: string; args: string[]; cwd: string; scope: TaskCommandLogScope; buildId?: string },
       runtimeRoot?: string,
-      offlineBuild = false,
     ): Promise<{ status: DeveloperToolsStatus; run: TaskCommandRunResult }> {
       if (closed) throw new Error('Daemon is shutting down');
       const command = input.command;
@@ -519,27 +492,10 @@ export function createDeveloperToolsService(
       }
       if (buildProcesses.has(key)) throw new Error('Only one daemon-owned build command can run for this conversation');
       const buildId = input.buildId?.trim();
-      const entry = entryFor(key, root, runtimeRoot);
-      let output: OfflineOutput | undefined;
       if (buildId) {
         const currentBuild = await resolveCompiledArtifactStatus(root, key, runtimeRoot);
         if (currentBuild?.id !== buildId || currentBuild.status !== 'building') {
           throw new Error('No matching pending build; run prompt-build before compiling');
-        }
-        if (offlineBuild) {
-          if (!currentBuild.inputCaptured || currentBuild.outputFile !== COMPILED_OUTPUT_FILE) {
-            throw new Error('Capture inputs with begin-build before compiling or verifying this artifact');
-          }
-          const outputRoot = await realpath(runtimeRoot ?? root);
-          if (await realpath(input.cwd) !== outputRoot) throw new Error('Run build:offline from the project root.');
-          if (offlineOutputs.has(key) || [...offlineOutputs.values()].some(value => value.root === outputRoot)) {
-            throw new Error('An offline export is already pending in this project.');
-          }
-          output = { buildId, root: outputRoot, backup: reserveCompiledArtifactOutput(outputRoot), ready: false };
-          offlineOutputs.set(key, output);
-          try { await output.backup; }
-          catch (error) { offlineOutputs.delete(key); throw error; }
-          if (output.restoring) throw new Error('Build attempt is no longer current');
         }
       }
       let tracked: TrackedBuildProcess | undefined;
@@ -570,25 +526,10 @@ export function createDeveloperToolsService(
             startedBuilds.set(key, buildId);
           },
         });
-        if (output && !tracked?.stopRequested && !output.restoring) {
-          const file = await compiledArtifactPath(output.root, COMPILED_OUTPUT_FILE)
-            .then(() => lstat(path.join(output.root, COMPILED_OUTPUT_FILE))).catch(() => null);
-          const error = result.exitCode !== 0 || result.signal || result.launchError
-            ? `Offline export script failed (exit code ${result.exitCode}). See the build logs.`
-            : !file?.isFile() ? OFFLINE_BUILD_OUTPUT_MISSING : undefined;
-          if (error && !tracked?.stopRequested && !output.restoring) {
-            await restoreOfflineOutput(key, output.buildId);
-            entry.status.build = await failCompiledArtifact(root, key, output.buildId, error);
-            startedBuilds.delete(key);
-          } else if (!error && !output.restoring) output.ready = true;
-        }
-      } catch (error) {
-        if (output && !tracked?.stopRequested) await restoreOfflineOutput(key, output.buildId);
-        throw error;
       } finally {
         if (tracked && buildProcesses.get(key) === tracked) buildProcesses.delete(key);
       }
-      return { status: snapshot(entry), run: result };
+      return { status: snapshot(entryFor(key, root, runtimeRoot)), run: result };
     },
     attach(key: string, root: string, rawUrl: string) {
       const entry = entryFor(key, root);
@@ -644,35 +585,8 @@ export function createDeveloperToolsService(
       sourceFile?: string,
       recipe?: BuildRecipe,
       sourceRoot?: string,
-      offlineRequired = false,
     ) {
       const entry = entryFor(key, root, sourceRoot);
-      const offline = offlineOutputs.get(key);
-      if (offlineRequired && offline?.buildId !== buildId) throw new Error('Run build:offline through run-logged before registering the export.');
-      if (offline?.buildId === buildId) {
-        if (offline.completing) return offline.completing;
-        if (!offline.ready || offline.restoring || buildProcesses.has(key)) throw new Error('The offline export has not finished.');
-        if (file !== COMPILED_OUTPUT_FILE) throw new Error(OFFLINE_BUILD_OUTPUT_MISSING);
-        offline.completing = serial(entry, async () => {
-          const builtOutput = await offline.backup;
-          let taskBackup: Awaited<OfflineOutput['backup']> | undefined;
-          try {
-            if (offline.root !== await realpath(root)) taskBackup = await reserveCompiledArtifactOutput(root);
-            if (sourceRoot) await syncCompiledArtifactOutputs(sourceRoot, root);
-            entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile, recipe, sourceRoot);
-          } catch (error) {
-            await Promise.all([taskBackup?.restore(), builtOutput.restore()]);
-            entry.status.build = await failCompiledArtifact(root, key, buildId, error instanceof Error ? error.message : String(error));
-            throw error;
-          } finally {
-            offlineOutputs.delete(key);
-            startedBuilds.delete(key);
-          }
-          await Promise.allSettled([taskBackup?.discard(), builtOutput.discard()]);
-          return snapshot(entry);
-        });
-        return offline.completing;
-      }
       if (startedBuilds.get(key) === buildId) startedBuilds.delete(key);
       if (sourceRoot) await syncCompiledArtifactOutputs(sourceRoot, root);
       entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile, recipe, sourceRoot);
@@ -680,7 +594,6 @@ export function createDeveloperToolsService(
     },
     async failBuild(key: string, root: string, buildId: string, error: string) {
       const entry = entryFor(key, root);
-      await restoreOfflineOutput(key, buildId);
       if (startedBuilds.get(key) === buildId) startedBuilds.delete(key);
       entry.status.build = await failCompiledArtifact(root, key, buildId, error);
       return snapshot(entry);
@@ -709,12 +622,11 @@ export function createDeveloperToolsService(
     /** A stopped conversation run may retire only a build whose command has not started. */
     async abandonBuild(key: string, root: string, reason: string) {
       const entry = entryFor(key, root);
-      await restoreOfflineOutput(key);
       entry.status.build = await abandonCompiledArtifact(root, key, reason);
       return snapshot(entry);
     },
     async abandonBuildIfNotStarted(key: string, root: string, reason: string) {
-      if (buildProcesses.has(key) || startedBuilds.has(key) || offlineOutputs.has(key)) return snapshot(entryFor(key, root));
+      if (buildProcesses.has(key) || startedBuilds.has(key)) return snapshot(entryFor(key, root));
       return this.abandonBuild(key, root, reason);
     },
     stopBuildProcess(key: string) {
@@ -776,7 +688,7 @@ export function createDeveloperToolsService(
     },
     async shutdown() {
       closed = true;
-      await Promise.allSettled([...new Set([...buildProcesses.keys(), ...offlineOutputs.keys()])].map(key => stopBuildProcess(key)));
+      await Promise.allSettled([...buildProcesses.keys()].map(key => stopBuildProcess(key)));
       await Promise.allSettled([...commandProcesses.keys()].map(key => stopLoggedCommands(key)));
       for (const entry of entries.values()) entry.controller?.abort(new Error('Daemon stopped'));
       await Promise.allSettled([...entries.values()].map(entry => serial(entry, () => stopOwned(entry))));

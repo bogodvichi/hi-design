@@ -2,7 +2,6 @@ import { ActionMenu, Button } from '@open-design/components';
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  OFFLINE_BUILD_NOT_AVAILABLE,
   type DevelopmentAction,
   type DeveloperToolsAction,
   type DeveloperToolsStatus,
@@ -228,10 +227,8 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
         if (kind === 'preview') setPreparingPreview(false);
         if (timedOut) props.onError(t('developerTools.preparationTimeout'));
         else {
-          const message = error instanceof Error ? error.message : String(error);
-          if (message === OFFLINE_BUILD_NOT_AVAILABLE) refreshDeveloperToolsStatus(statusInput);
-          else markDeveloperToolsStatusUnavailable(statusInput);
-          props.onError(localizeDeveloperToolsError(message, t, 'developerTools.requestFailed'));
+          markDeveloperToolsStatusUnavailable(statusInput);
+          props.onError(localizeDeveloperToolsError(error instanceof Error ? error.message : String(error), t, 'developerTools.requestFailed'));
         }
       }
     } finally {
@@ -341,7 +338,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           <RemixIcon name="stop-circle-line" size={16} />{t('developerTools.build.stop')}
         </Button> : <Button role="menuitem" className={styles.action} disabled={buildWritesDisabled || props.aiDisabled}
           title={actionDisabledReason ?? (props.aiDisabled ? t('developerTools.chatUnavailable') : undefined)}
-          onClick={() => void run({ action: 'prompt-build', ...(capabilities?.offlineBuild ? { offlineBuild: true } : {}) })}>
+          onClick={() => void run({ action: 'prompt-build' })}>
           <RemixIcon name="hammer-line" size={16} />{buildActionLabel}
         </Button>}
       </div> : null}

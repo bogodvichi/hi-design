@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { pathContains } from '@open-design/platform';
@@ -70,33 +70,6 @@ export async function compiledArtifactPath(root: string, relative: string) {
 /** The only directory holding compiled deliverables, directly under the task root. */
 export const COMPILED_OUTPUT_DIRECTORY = 'preview-dist';
 export const COMPILED_OUTPUT_FILE = `${COMPILED_OUTPUT_DIRECTORY}/index.html`;
-
-/** Move the last output out of the way until a new offline export is verified. */
-export async function reserveCompiledArtifactOutput(root: string) {
-  const directory = path.join(root, COMPILED_OUTPUT_DIRECTORY);
-  const stat = await lstat(directory).catch(error => {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return undefined;
-  });
-  let backup: string | undefined;
-  if (stat) {
-    if (!stat.isDirectory()) throw new Error('preview-dist must be a regular directory');
-    await mkdir(path.join(root, '.od-process'), { recursive: true });
-    const processDirectory = await compiledArtifactPath(root, '.od-process');
-    backup = await mkdtemp(path.join(processDirectory, 'offline-output-'));
-    try { await rename(directory, path.join(backup, COMPILED_OUTPUT_DIRECTORY)); }
-    catch (error) { await rm(backup, { recursive: true, force: true }); throw error; }
-  }
-  const discard = async () => { if (backup) await rm(backup, { recursive: true, force: true }); };
-  return {
-    discard,
-    async restore() {
-      await rm(directory, { recursive: true, force: true });
-      if (backup) await rename(path.join(backup, COMPILED_OUTPUT_DIRECTORY), directory);
-      await discard();
-    },
-  };
-}
 
 /**
  * Compiled deliverables always live inside the task root's preview-dist

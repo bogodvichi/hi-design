@@ -93,12 +93,9 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
     }
     const run = result.run;
     if (!run) throw new Error('Daemon did not return a logged command result');
-    const buildError = buildId && result.status.build?.id === buildId && result.status.build.status === 'failed'
-      ? result.status.build.error : null;
-    const output = values.json ? JSON.stringify(buildError ? { ...run, buildError } : run) : [
+    const output = values.json ? JSON.stringify(run) : [
       `Exit code: ${run.exitCode}${run.signal ? ` (${run.signal})` : ''}`,
       run.launchError,
-      buildError,
       `stdout: ${run.stdout.file} (${run.stdout.bytes} bytes)`,
       run.stdout.tail,
       `stderr: ${run.stderr.file} (${run.stderr.bytes} bytes)`,
@@ -107,7 +104,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
     await new Promise<void>((resolve, reject) => {
       process.stdout.write(output + '\n', (error) => error ? reject(error) : resolve());
     });
-    process.exitCode = run.exitCode || (buildError ? 1 : 0);
+    process.exitCode = run.exitCode;
     return;
   }
   if (action === 'install-pnpm') {

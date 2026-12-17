@@ -157,49 +157,6 @@ it('keeps prompt-build on preview-dist when the project already has dist or buil
   }
 });
 
-it('uses the explicit offline script for a plain HTML project and rejects a stale compile click', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'development-offline-route-'));
-  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
-  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
-  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
-  const app = express(); app.use(express.json()); const service = createDeveloperToolsService();
-  registerDeveloperToolsRoutes(app, {
-    db, projectStore: { getProject: () => ({ id: 'task', metadata: { framework: 'other' } }) },
-    conversations: { getConversation: () => ({ id: 'conversation', projectId: 'task' }) },
-    projectFiles: { resolveProjectDir: () => root }, paths: { PROJECTS_DIR: root },
-    http: { resolvedPortRef: { current: 1234 }, sendApiError: (res: express.Response, code: number, kind: string, message: string) => res.status(code).json({ error: { code: kind, message } }) },
-    developerTools: service, authorizeProjectRequest: async () => true,
-  } as unknown as RegisterDeveloperToolsRoutesDeps);
-  const server = createServer(app); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No port');
-  const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
-  const post = (body: unknown) => fetch(url, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(url).origin },
-    body: JSON.stringify(body),
-  });
-  try {
-    await mkdir(path.join(root, 'public'));
-    await writeFile(path.join(root, 'public/index.html'), '<h1>Collection</h1>');
-    const manifest = path.join(root, 'package.json');
-    await writeFile(manifest, JSON.stringify({ scripts: { 'build:offline': 'node scripts/export.js' }, dependencies: { express: '*' } }));
-    const status = await fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>);
-    expect(status.status.capabilities).toMatchObject({ build: true, offlineBuild: true });
-    const prepared = await post({ action: 'prompt-build' }).then(response => response.json() as Promise<DeveloperToolsResponse>);
-    expect(prepared.prompt).toMatch(/npm(?:\.cmd)? run build:offline/);
-    expect(prepared.prompt).toContain('--file preview-dist/index.html --source-file public/index.html');
-
-    await writeFile(manifest, '{}');
-    expect((await post({ action: 'prompt-build', offlineBuild: true })).status).toBe(409);
-
-    await writeFile(manifest, JSON.stringify({ scripts: { 'build:offline': 'node scripts/export.js' }, devDependencies: { vite: '*' } }));
-    const legacy = await post({ action: 'prompt-build' }).then(response => response.json() as Promise<DeveloperToolsResponse>);
-    expect(legacy.prompt).not.toMatch(/npm(?:\.cmd)? run build:offline/);
-  } finally {
-    await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
-    closeDatabase(); await rm(root, { recursive: true, force: true });
-  }
-});
-
 it('reports preview and build capabilities directly for a Vue project', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'development-vue-route-'));
   const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
