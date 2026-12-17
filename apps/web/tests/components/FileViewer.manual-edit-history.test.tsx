@@ -348,6 +348,135 @@ describe('FileViewer manual edit history regressions', () => {
     expect(frame.srcdoc).toBe(transportBeforeSave);
   });
 
+  it('ignores a delayed watcher read from before an undo when redoing the edit', async () => {
+    const initial = '<!doctype html><html><body><h1 data-od-id="hero">Hero</h1></body></html>';
+    let persisted = initial;
+    let hold = false;
+    let release: (() => void) | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('/files') && init?.method === 'POST') {
+        persisted = projectFileWriteContent(init.body, persisted);
+        return Response.json({ file: htmlPreviewFile() });
+      }
+      if (String(input).includes('/files/preview.html?')) {
+        if (hold) await new Promise<void>(resolve => { release = resolve; });
+        return new Response(null, { status: 304 });
+      }
+      if (String(input).includes('/raw/')) return new Response(persisted);
+      return Response.json({ deployments: [], versions: [] });
+    }));
+    const file = htmlPreviewFile();
+    const viewer = (mtime: number) => <FileViewer projectId="history-watch" projectKind="prototype" file={{ ...file, mtime }} />;
+    const { rerender } = render(viewer(file.mtime));
+    await enterManualEditMode();
+    await selectManualEditTarget();
+    await act(async () => {
+      await panelState.props!.onApplyPatch({ kind: 'set-text', id: 'hero', value: 'Edited' }, 'Text');
+    });
+    expect(persisted).toContain('Edited');
+    hold = true;
+    rerender(viewer(file.mtime + 1));
+    await waitFor(() => expect(release).toBeDefined());
+    act(() => panelState.props!.onUndo());
+    await waitFor(() => expect(panelState.props).toMatchObject({ busy: false, canRedo: true }), { timeout: 3000 });
+    expect(persisted).toBe(initial);
+    hold = false;
+    await act(async () => { release!(); });
+    act(() => panelState.props!.onRedo());
+    await waitFor(() => expect(panelState.props!.busy).toBe(false));
+    expect(panelState.props!.error).toBeFalsy();
+    expect(persisted).toContain('Edited');
+    expect(panelState.props!.canUndo).toBe(true);
+  });
+
+  it('keeps history retryable and discards queued reversals when the first undo POST fails', async () => {
+    const initial = '<!doctype html><html><body><h1 data-od-id="hero">Hero</h1></body></html>';
+    let persisted = initial;
+    let rejectUndo: (() => void) | undefined;
+    const writes: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('/files') && init?.method === 'POST') {
+        writes.push(JSON.parse(String(init.body)).versionLabel);
+        if (writes.length === 2) {
+          await new Promise<void>(resolve => { rejectUndo = resolve; });
+          return Response.json({ error: { code: 'INTERNAL_ERROR', message: 'upload failed' } }, { status: 500 });
+        }
+        persisted = projectFileWriteContent(init.body, persisted);
+        return Response.json({ file: htmlPreviewFile() });
+      }
+      return Response.json({ deployments: [], versions: [] });
+    }));
+    render(<FileViewer projectId="history-retry" projectKind="prototype" file={htmlPreviewFile()} liveHtml={initial} />);
+    await enterManualEditMode();
+    await selectManualEditTarget();
+    await act(async () => {
+      await panelState.props!.onApplyPatch({ kind: 'set-text', id: 'hero', value: 'Edited' }, 'Text');
+    });
+    act(() => panelState.props!.onUndo());
+    await waitFor(() => expect(rejectUndo).toBeDefined());
+    act(() => panelState.props!.onRedo());
+    rejectUndo!();
+    await waitFor(() => expect(panelState.props).toMatchObject({ busy: false, canUndo: true, canRedo: false }));
+    expect(panelState.props!.error).toBeTruthy();
+    expect(persisted).toContain('Edited');
+    expect(writes).toEqual(['Text', 'Undo Text']);
+    act(() => panelState.props!.onUndo());
+    await waitFor(() => expect(persisted).toBe(initial));
+    expect(writes).toEqual(['Text', 'Undo Text', 'Undo Text']);
+  });
+
+  it('combines rapid history clicks, cancels opposite clicks and keeps individual steps for redo', async () => {
+    const initial = '<!doctype html><html><body><h1 data-od-id="hero">Hero</h1></body></html>';
+    let persisted = initial;
+    const writes: string[] = [];
+    let resume: (() => void) | undefined;
+    let pause = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('/files') && init?.method === 'POST') {
+        persisted = projectFileWriteContent(init.body, persisted);
+        writes.push(persisted);
+        if (pause) await new Promise<void>(resolve => { resume = resolve; });
+        return Response.json({ file: htmlPreviewFile() });
+      }
+      if (String(input).includes('/raw/')) return new Response(persisted);
+      return Response.json({ deployments: [], versions: [] });
+    }));
+    render(<FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()} liveHtml={initial} />);
+    await enterManualEditMode();
+    await selectManualEditTarget();
+    for (const value of ['One', 'Two', 'Three']) {
+      await act(async () => {
+        await panelState.props!.onApplyPatch({ kind: 'set-text', id: 'hero', value }, value);
+      });
+    }
+    const undo = () => panelState.props!.onUndo();
+    const redo = () => panelState.props!.onRedo();
+    act(() => { undo(); undo(); undo(); redo(); });
+    await waitFor(() => expect(panelState.props!.draft.text).toBe('One'));
+    expect(writes).toHaveLength(4);
+    expect(panelState.props!.history).toHaveLength(1);
+    act(redo);
+    await waitFor(() => expect(panelState.props!.draft.text).toBe('Two'));
+    expect(writes).toHaveLength(5);
+    act(() => { undo(); redo(); });
+    await waitFor(() => expect(panelState.props!.busy).toBe(false));
+    expect(writes).toHaveLength(5);
+    pause = true;
+    act(undo);
+    await waitFor(() => expect(resume).toBeDefined());
+    act(() => { redo(); redo(); });
+    pause = false;
+    resume!();
+    await waitFor(() => expect(panelState.props!.draft.text).toBe('Three'));
+    expect(panelState.props!.canRedo).toBe(false);
+    expect(writes).toHaveLength(7);
+    act(() => { undo(); undo(); undo(); });
+    clickManualTool('manual-edit-mode-toggle');
+    await waitFor(() => expect(screen.getByTestId('manual-edit-mode-toggle')).toHaveAttribute('aria-pressed', 'false'));
+    expect(persisted).toBe(initial);
+    expect(writes).toHaveLength(8);
+  });
+
   it('can undo automatically saved text and restores the inspector values', async () => {
     let persistedSource = '<!doctype html><html><body><h1 data-od-id="hero">Hero</h1></body></html>';
     const initial = persistedSource;

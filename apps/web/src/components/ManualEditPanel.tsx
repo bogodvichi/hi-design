@@ -10,7 +10,9 @@ import { manualEditInspectorStyleValue, mergeManualEditInspectorStyles } from '.
 import { interactionRules } from '../edit-mode/interaction-styles';
 import { ManualEditSelect } from './ManualEditSelect';
 import { ManualEditControls } from './ManualEditControls';
-import { ColorRow, UnitRow, VariableButton, stripPxUnit } from './ManualEditFields';
+import { UnitRow, VariableButton, stripPxUnit } from './ManualEditFields';
+import { ColorRow, PaintPreview } from './ManualEditColor';
+import { parseGradient } from '../edit-mode/fill';
 import type { SaveVariable } from './ManualEditVariables';
 import { boundVariable, type EditVariable } from '../edit-mode/variables';
 
@@ -45,12 +47,14 @@ export function ManualEditPanel({
   error,
   canUndo,
   canRedo,
+  historyPending = false,
   onUndo,
   onRedo,
   busy,
   onDraftChange,
   onStyleChange,
   onInteractionStyle,
+  onFlushPaint,
   onInvalidStyle,
   onError,
   onRetrySave,
@@ -76,11 +80,13 @@ export function ManualEditPanel({
   error: string | null;
   canUndo: boolean;
   canRedo: boolean;
+  historyPending?: boolean;
   busy?: boolean;
   pageStylesEnabled?: boolean;
   onSelectTarget: (target: ManualEditTarget) => void;
   onDraftChange: (draft: ManualEditDraft) => void;
   onStyleChange?: (id: string, styles: Partial<ManualEditStyles>, label: string) => void;
+  onFlushPaint?: () => void;
   onInteractionStyle?: (patch: Extract<ManualEditPatch, { kind: 'set-style' }>, label: string) => void;
   onInvalidStyle?: (id: string, keys: Array<keyof ManualEditStyles>, state?: InteractionState) => void;
   onApplyPatch: (patch: ManualEditPatch, label: string) => void;
@@ -145,7 +151,7 @@ export function ManualEditPanel({
       const before = previous.styles[key];
       const after = selectedTarget.styles[key];
       if (!after || before === after) continue;
-      if (key !== 'width' && key !== 'height' && !boundVariable(before) && !boundVariable(after)) continue;
+      if (key !== 'width' && key !== 'height' && key !== 'backgroundImage' && !boundVariable(before) && !boundVariable(after)) continue;
       if (fieldStyles[key] === manualEditInspectorStyleValue(key, before)) {
         next[key] = manualEditInspectorStyleValue(key, after);
         changed = true;
@@ -210,15 +216,22 @@ export function ManualEditPanel({
 
   return (
     <aside className={`manual-edit-right ${panelStyles.panel}`}>
+      <PaintPreview.Provider value={{
+        key: JSON.stringify([targetId, active?.interaction.state]),
+        flush: onFlushPaint,
+        preview: styles => frame?.current?.contentWindow?.postMessage({
+          type: 'od-edit-preview-style', id: targetId ?? '__body__', paint: true, styles,
+        }, '*'),
+      }}>
       <ManualEditControls frame={frame} id={selectedTarget?.id ?? ''} files={fileVariables} styles={fieldStyles}
         pageName={pageName} source={draft.fullSource} onSave={onSaveVariable} busy={busy}
-        onApply={(key, value) => {
+        onApply={values => {
           if (!selectedTarget) return;
           // Choices are validated against the CSS property in the picker. Keep
           // the original unit or variable name instead of coercing it to px.
-          const patch = key === 'borderTopWidth'
-            ? { borderTopWidth: value, borderRightWidth: value, borderBottomWidth: value, borderLeftWidth: value }
-            : { [key]: value };
+          const width = values.borderTopWidth;
+          const patch = width === undefined ? values
+            : { ...values, borderRightWidth: width, borderBottomWidth: width, borderLeftWidth: width };
           updateFields({ ...fieldStyles, ...patch });
           onError('');
           saveStyles(selectedTarget.id, patch, 'Style: ' + selectedTarget.label);
@@ -352,12 +365,12 @@ export function ManualEditPanel({
                 </Button>
               ) : null}
               <Button variant="ghost" size="icon" className={panelStyles.historyButton}
-                disabled={busy || !canUndo} onClick={onUndo}
+                disabled={(busy && !historyPending) || !canUndo} onClick={onUndo}
                 aria-label={t('manualEdit.undo')} title={t('manualEdit.undo')}>
                 <Icon name="undo" size={14} />
               </Button>
               <Button variant="ghost" size="icon" className={panelStyles.historyButton}
-                disabled={busy || !canRedo} onClick={onRedo}
+                disabled={(busy && !historyPending) || !canRedo} onClick={onRedo}
                 aria-label={t('manualEdit.redo')} title={t('manualEdit.redo')}>
                 <Icon name="redo" size={14} />
               </Button>
@@ -374,6 +387,7 @@ export function ManualEditPanel({
         </div>
       </section>}
       </ManualEditControls>
+      </PaintPreview.Provider>
     </aside>
   );
 }
@@ -550,6 +564,7 @@ function PageInspector({
 }) {
   const t = useT();
   const [bg, setBg] = useState('');
+  const [image, setImage] = useState('');
   const [font, setFont] = useState('');
   const [size, setSize] = useState('');
   const update = (next: { bg?: string; font?: string; size?: string }) => {
@@ -575,7 +590,12 @@ function PageInspector({
       <Section title={t('manualEdit.sectionPage')}>
         {enabled ? (
           <>
-            <ColorRow label={t('manualEdit.pageBackground')} value={bg} onChange={(value) => update({ bg: value })} />
+            <ColorRow label={t('manualEdit.pageBackground')} value={bg} image={image} onChange={(value) => update({ bg: value })}
+              onFill={patch => {
+                if (patch.backgroundColor !== undefined) setBg(patch.backgroundColor);
+                if (patch.backgroundImage !== undefined) setImage(patch.backgroundImage);
+                onStyleChange(patch);
+              }} />
             <FontRow label={t('manualEdit.fontFamily')} value={font} onChange={(value) => update({ font: value })} />
             <UnitRow label={t('manualEdit.pageBaseSize')} value={size} onChange={(value) => update({ size: value })} unit="px" />
           </>
@@ -645,8 +665,15 @@ export function normalizeManualEditStyles(
       normalized[rawKey] = px;
       continue;
     }
+    if (rawKey === 'backgroundImage') {
+      if (value !== 'none' && !boundVariable(value) && !parseGradient(value)) return { ok: false, error: 'Unsupported background image.' };
+      normalized.backgroundImage = value;
+      continue;
+    }
     if (COLOR_STYLE_PROPS.has(rawKey)) {
-      const color = normalizeHexColor(value);
+      const color = normalizeHexColor(value) ?? (
+        !/[;{}<>\\]|\/\*|!\s*important|url\s*\(/i.test(value)
+        && (boundVariable(value) || (typeof CSS !== 'undefined' && CSS.supports?.('color', value))) ? value : null);
       if (!color) return { ok: false, error: `${styleLabel(rawKey)} must be a hex color.` };
       normalized[rawKey] = color;
       continue;
@@ -696,7 +723,7 @@ function normalizeLineHeightValue(value: string): string | null {
 
 function normalizeHexColor(value: string): string | null {
   const trimmed = value.trim();
-  if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
+  if (/^#(?:[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed)) return trimmed.toLowerCase();
   if (/^#[0-9a-f]{3}$/i.test(trimmed)) {
     const r = trimmed[1]!, g = trimmed[2]!, b = trimmed[3]!;
     return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
@@ -806,7 +833,9 @@ function StyleInspector({
     <div className="cc-inspector">
       <Section title={t('manualEdit.parameters')} action={stateSelect}>
         <ColorRow label={t('manualEdit.textColor')} field="color" value={styles.color} placeholder={summary?.color} onChange={(v) => u('color', v)} onFocus={() => activate('color', t('manualEdit.textColor'))} />
-        <ColorRow label={t('manualEdit.background')} field="backgroundColor" value={styles.backgroundColor} placeholder={summary?.backgroundColor} onChange={(v) => u('backgroundColor', v)} onFocus={() => activate('backgroundColor', t('manualEdit.background'))} />
+        <ColorRow key={target.id} label={t('manualEdit.background')} field="backgroundColor" value={styles.backgroundColor}
+          image={styles.backgroundImage ?? ''} onFill={onApply} placeholder={summary?.backgroundColor}
+          onChange={(v) => u('backgroundColor', v)} onFocus={() => activate('backgroundColor', t('manualEdit.background'))} />
         <UnitRow label={t('manualEdit.opacity')} field="opacity" value={styles.opacity} placeholder="1" onChange={(v) => u('opacity', v)} unit="" onFocus={() => activate('opacity', t('manualEdit.opacity'))} />
         <FontRow label={t('manualEdit.fontFamily')} field="fontFamily" value={styles.fontFamily} placeholder={summary?.fontFamily} onChange={(v) => u('fontFamily', v)} onFocus={() => activate('fontFamily', t('manualEdit.fontFamily'))} />
         <PairRow>

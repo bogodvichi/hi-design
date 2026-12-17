@@ -1,6 +1,7 @@
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useId, useMemo } from 'react';
 import type { ManualEditStyles } from '../edit-mode/types';
-import { boundVariable, compatibleValue, type EditVariable } from '../edit-mode/variables';
+import { boundVariable, type EditVariable } from '../edit-mode/variables';
+import { acceptsVariable } from '../edit-mode/fill';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
 import css from './ManualEditControls.module.css';
@@ -12,13 +13,14 @@ export const Variables = createContext<{
   values: EditVariable[];
   open: (key: Field, button: HTMLButtonElement) => void;
   active?: Field;
+  configure?: (name: string) => void;
 } | null>(null);
 
 export function VariableButton({ field, value }: { field?: Field; value: string }) {
   const context = useContext(Variables);
   const t = useT();
   const values = context?.values;
-  const available = useMemo(() => field && values?.some(item => compatibleValue(field, item.value)), [field, values]);
+  const available = useMemo(() => field && values?.some(item => acceptsVariable(field, item.value)), [field, values]);
   if (!field || !context) return null;
   const binding = boundVariable(value);
   if (!binding && !available) return null;
@@ -36,27 +38,6 @@ export function VariableButton({ field, value }: { field?: Field; value: string 
     </button>
   );
 }
-
-export function useVariablePreview(value: string) {
-  const context = useContext(Variables);
-  const name = boundVariable(value);
-  return name ? context?.values.find(item => !item.source && item.name === name)?.value : value;
-}
-
-const EDITOR_SWATCH_COLORS = [
-  '#000000',
-  '#ffffff',
-  '#374151',
-  '#ef4444',
-  '#f97316',
-  '#f59e0b',
-  '#84cc16',
-  '#22c55e',
-  '#06b6d4',
-  '#3b82f6',
-  '#8b5cf6',
-  '#ec4899',
-] as const;
 
 export function UnitRow({ field, label, value, onChange, unit, disabled, placeholder, onFocus, axis }: {
   field?: keyof ManualEditStyles;
@@ -111,51 +92,6 @@ export function UnitRow({ field, label, value, onChange, unit, disabled, placeho
   );
 }
 
-export function ColorRow({ field, label, value, placeholder, onChange, onFocus }: {
-  field?: keyof ManualEditStyles;
-  label: string; value: string; placeholder?: string; onChange: (v: string) => void; onFocus?: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLSpanElement | null>(null);
-  const id = useId();
-  const t = useT();
-  const preview = useVariablePreview(value);
-  useEffect(() => {
-    if (!open) return;
-    const onDocClick = (event: MouseEvent) => {
-      if (!ref.current) return;
-      if (ref.current.contains(event.target as Node)) return;
-      setOpen(false);
-    };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, [open]);
-  return (
-    <div className="cc-row">
-      <label className="cc-label" htmlFor={id}>{label}</label>
-      <VariableButton field={field} value={value} />
-      <span className="cc-value cc-color" ref={ref}>
-        <button type="button" className="cc-swatch" style={{ backgroundColor: preview || 'transparent' }}
-          onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-label={t('manualEdit.pickColor', { label })} />
-        <input id={id} value={value} title={value || placeholder} placeholder={placeholder || '#000000'}
-          onChange={(e) => { setOpen(false); onChange(e.currentTarget.value); }} onFocus={() => { setOpen(true); onFocus?.(); }} />
-        {open ? (
-          <div className="cc-color-popover">
-            <div className="cc-color-grid">
-              {EDITOR_SWATCH_COLORS.map((hex) => (
-                <button key={hex} type="button" className="cc-color-tile" style={{ background: hex }}
-                  onClick={() => { onChange(hex); setOpen(false); }} aria-label={hex} />
-              ))}
-            </div>
-            <input type="color" className="cc-color-native" value={normalizeColorForPicker(preview ?? value)}
-              onChange={(e) => onChange(e.currentTarget.value)} />
-          </div>
-        ) : null}
-      </span>
-    </div>
-  );
-}
-
 export function stripPxUnit(value: string): string {
   const match = value.trim().match(/^(-?\d+(?:\.\d+)?)px$/i);
   return match?.[1] ?? value;
@@ -175,21 +111,4 @@ function formatSteppedNumber(value: number, current: string, step: number): stri
 function decimalPlaces(value: string): number {
   const match = value.match(/\.(\d+)/);
   return match?.[1]?.length ?? 0;
-}
-
-function normalizeColorForPicker(value: string): string {
-  const trimmed = value.trim();
-  if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(trimmed)) {
-    if (trimmed.length === 4) {
-      const r = trimmed[1]!, g = trimmed[2]!, b = trimmed[3]!;
-      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
-    }
-    return trimmed.toLowerCase();
-  }
-  const match = trimmed.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
-  if (match) {
-    const toHex = (n: string) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, '0');
-    return `#${toHex(match[1]!)}${toHex(match[2]!)}${toHex(match[3]!)}`;
-  }
-  return '#000000';
 }

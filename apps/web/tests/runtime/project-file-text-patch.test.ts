@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { applyProjectFileTextEdits } from '@open-design/contracts';
-import { createProjectFileTextPatch, reverseProjectFileTextEdits } from '../../src/runtime/project-file-text-patch';
+import { composeProjectFileTextEdits, createProjectFileTextPatch, reverseProjectFileTextEdits } from '../../src/runtime/project-file-text-patch';
 import { prepareManualEditSource } from '../../src/edit-mode/source-patches';
 import { buildSourceRangeEdits } from '../../src/edit-mode/source-edit-plan';
 import type { SourceEditRequest } from '../../src/edit-mode/source-edit-worker-client';
@@ -12,6 +12,24 @@ async function computeRanges(request: SourceEditRequest) {
 }
 
 describe('incremental file writes', () => {
+  it('composes distant and overlapping history steps without sending the untouched middle', () => {
+    const source = 'ab' + 'x'.repeat(7 * 1024 * 1024) + 'cd';
+    const steps = [
+      [{ start: 1, deleteCount: 1, insert: '蓝色🎨' }, { start: source.length, deleteCount: 0, insert: '!' }],
+      [{ start: 2, deleteCount: 1, insert: '天' }, { start: source.length + 2, deleteCount: 2, insert: '?' }],
+      [{ start: 0, deleteCount: 2, insert: '' }],
+    ];
+    const edits = composeProjectFileTextEdits(source.length, steps);
+    expect(edits).toHaveLength(2);
+    expect(JSON.stringify(edits).length).toBeLessThan(200);
+    const next = applyProjectFileTextEdits(source, edits);
+    expect(next).toBe(steps.reduce(applyProjectFileTextEdits, source));
+    expect(applyProjectFileTextEdits(next, reverseProjectFileTextEdits(source, edits))).toBe(source);
+    expect(composeProjectFileTextEdits(0, [
+      [{ start: 0, deleteCount: 0, insert: 'x' }], [{ start: 0, deleteCount: 1, insert: '' }],
+    ])).toEqual([]);
+  });
+
   it('updates runtime overrides without rewriting a seven MiB document', async () => {
     const dom = new JSDOM('');
     globalThis.DOMParser = dom.window.DOMParser;

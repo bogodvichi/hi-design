@@ -404,6 +404,34 @@ describe('ManualEditPanel', () => {
     }
   });
 
+  it('keeps fill modes independent and only emits a final change on picker close', () => {
+    const onStyleChange = vi.fn();
+    const styles = { ...emptyManualEditStyles(), backgroundColor: '#111111', backgroundImage: 'none' };
+    renderPanel({ styles, onStyleChange });
+    const click = (label: string) => {
+      const button = dom.window.document.querySelector<HTMLButtonElement>((label === 'Close' ? '[role="dialog"] ' : '') + 'button[aria-label="' + label + '"]');
+      if (!button) throw new Error('No button ' + label);
+      act(() => button.click());
+    };
+    click('Pick Background');
+    click('Linear gradient');
+    click('#ef4444');
+    click('Radial gradient');
+    click('#3b82f6');
+    click('Solid');
+    click('Close');
+    expect(onStyleChange).not.toHaveBeenCalled();
+    click('Pick Background');
+    click('Radial gradient');
+    click('Linear gradient');
+    expect(onStyleChange).not.toHaveBeenCalled();
+    click('Close');
+    expect(onStyleChange).toHaveBeenCalledTimes(1);
+    expect(onStyleChange).toHaveBeenCalledWith('hero-title', {
+      backgroundImage: expect.stringContaining('linear-gradient(90deg, #ef4444'),
+    }, 'Style: Hero Title');
+  });
+
   it('emits only the changed page style field', () => {
     const onStyleChange = vi.fn();
     renderPanel({ onStyleChange, selectedTarget: null });
@@ -414,12 +442,15 @@ describe('ManualEditPanel', () => {
     act(() => {
       bgSwatch.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     });
-    const colorTile = host.querySelector('button[aria-label="#3b82f6"]') as HTMLButtonElement | null;
+    const colorTile = dom.window.document.querySelector('button[aria-label="#3b82f6"]') as HTMLButtonElement | null;
     if (!colorTile) throw new Error('Background color tile not found');
     act(() => {
       colorTile.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     });
 
+    expect(onStyleChange).not.toHaveBeenCalled();
+    act(() => bgSwatch.click());
+    expect(onStyleChange).toHaveBeenCalledTimes(1);
     expect(onStyleChange).toHaveBeenCalledWith('__body__', { backgroundColor: '#3b82f6' }, 'Page styles');
     expect(onStyleChange).not.toHaveBeenCalledWith(
       '__body__',

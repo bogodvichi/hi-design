@@ -7,9 +7,18 @@ import {
   PREVIEW_URL_GUARD_MAX_HTML_BYTES,
   previewHtmlHasLoadTimeLocationNavigation,
   previewHtmlNeedsDocumentUrl,
+  previewHtmlWritesSrcdoc,
 } from '../../src/runtime/preview-guards';
 
 describe('preview document guards', () => {
+  it('detects dynamic srcdoc writes while leaving ordinary iframe URLs and reads alone', () => {
+    expect(previewHtmlWritesSrcdoc('frame.srcdoc = child')).toBe(true);
+    expect(previewHtmlWritesSrcdoc('card["srcdoc"]=template')).toBe(true);
+    expect(previewHtmlWritesSrcdoc("view.setAttribute('srcDoc', template)")).toBe(true);
+    expect(previewHtmlWritesSrcdoc('if (frame.srcdoc === other.srcdoc) frame.src = url')).toBe(false);
+    expect(previewHtmlWritesSrcdoc('<iframe src="other.html"></iframe>')).toBe(false);
+  });
+
   it('selects real document URLs for inline and local modules while retaining plain HTML and Babel', () => {
     expect(previewHtmlNeedsDocumentUrl('<script type="module">import "./runtime.js";</script>')).toBe(true);
     expect(previewHtmlNeedsDocumentUrl('<script type=module src="./main.js"></script>')).toBe(true);

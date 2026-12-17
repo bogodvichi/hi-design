@@ -30,7 +30,7 @@ function normalizeManualEditInspectorColor(value: string): string {
   }
   const rgba = trimmed.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
   if (!rgba) return trimmed;
-  if (rgba[4] !== undefined && Number(rgba[4]) === 0) return '';
+  if (rgba[4] !== undefined && Number(rgba[4]) < 1) return trimmed;
   const toHex = (raw: string) => Math.max(0, Math.min(255, Math.round(Number(raw))))
     .toString(16)
     .padStart(2, '0');

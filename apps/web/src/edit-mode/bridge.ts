@@ -1,11 +1,22 @@
+import { MANUAL_EDIT_STYLE_PROPS } from './types';
 import { interactionBridgeScript } from './interaction-bridge';
 import { variableOriginsScript } from './variable-origins';
 import { styleBindingsScript } from './style-bindings';
 import { layoutDragScript } from './layout-drag';
-import { MANUAL_EDIT_RUNTIME_TARGET_PREFIX } from './runtime-target';
+import { MANUAL_EDIT_RUNTIME_TARGET_PREFIX, NESTED_TARGET_KEYS, NESTED_TARGET_VALUE, syncNestedOverrides, uniqueRuntimeElement } from './runtime-target';
 
-export const MANUAL_EDIT_DISCOVERY_SELECTOR =
-  'main, nav, section, article, aside, header, footer, div, h1, h2, h3, h4, h5, h6, p, a, button, img, ul, ol, li, dl, dt, dd, table, thead, tbody, tfoot, tr, td, th, caption, blockquote, figure, figcaption, label, summary, pre, code, strong, em, b, i, small, mark, span';
+// Source annotation, canvas picking and the layer tree must agree on the
+// hierarchy. Include ordinary HTML and custom wrappers by default. Skip
+// metadata, non-rendered helpers and subtrees owned by another renderer.
+export const MANUAL_EDIT_DISCOVERY_SELECTOR = [
+  ':not(html,head,body,base,link,meta,title,style,script,noscript,template,slot)',
+  ':not(br,wbr,source,track,param,area,col,colgroup,datalist,option,optgroup,input[type="hidden"])',
+  ':not(iframe,frame,frameset,object,embed,svg,math)',
+  ':not(svg *,math *,object *,noscript *,datalist *)',
+].join('');
+// These elements can expose fallback text or a default value in textContent.
+// Selecting them must not start a contenteditable session on that text.
+const NON_TEXT_TARGETS = 'textarea,select,canvas,audio,video,progress,meter';
 export const MANUAL_EDIT_SOURCE_PATH_ATTR = 'data-od-source-path';
 export const MANUAL_EDIT_HOST_NODE_SELECTOR = [
   '[data-od-sandbox-shim]',
@@ -76,7 +87,7 @@ export function isSourceMappableManualEditElement(el: Element): boolean {
 export function manualEditElementIsTextLeaf(el: Element): boolean {
   const text = (el.textContent || '').trim();
   if (!text) return false;
-  return el.children.length === 0;
+  return el.children.length === 0 && !el.matches(NON_TEXT_TARGETS);
 }
 
 /**
@@ -181,24 +192,35 @@ export function buildManualEditKeyboardGuard(): string {
 export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): string {
   return `<script data-od-edit-bridge>(function(){
   var enabled = ${JSON.stringify(enabled)};
+  var nestedEditFrame = ${JSON.stringify(runtimeOnly)};
   var discoverySelector = ${JSON.stringify(MANUAL_EDIT_DISCOVERY_SELECTOR)};
   var hostNodeSelector = ${JSON.stringify(MANUAL_EDIT_HOST_NODE_SELECTOR)};
   var sourcePathAttr = ${JSON.stringify(MANUAL_EDIT_SOURCE_PATH_ATTR)};
-  var styleProps = ['fontFamily','fontSize','fontWeight','color','textAlign','lineHeight','letterSpacing','width','height','minHeight','gap','flexDirection','justifyContent','alignItems','backgroundColor','opacity','padding','paddingTop','paddingRight','paddingBottom','paddingLeft','margin','marginTop','marginRight','marginBottom','marginLeft','border','borderTopWidth','borderRightWidth','borderBottomWidth','borderLeftWidth','borderStyle','borderColor','borderRadius','transform','display'];
+  var styleProps = ${JSON.stringify(MANUAL_EDIT_STYLE_PROPS)};
   function isHostNode(el){
     return !!(el && el.matches && el.matches(hostNodeSelector));
   }
   function stableId(el){
-    if (${JSON.stringify(runtimeOnly)}) return runtimeId(el);
+    if (nestedEditFrame) return runtimeId(el);
     var explicit = el.getAttribute('data-od-id');
     if (explicit) return explicit;
     var generated = el.getAttribute(sourcePathAttr) || el.getAttribute('data-od-runtime-id') || runtimeId(el);
     if (generated) el.setAttribute('data-od-runtime-id', generated);
     return generated || 'unknown';
   }
+  var nestedKeys = ${JSON.stringify(NESTED_TARGET_KEYS)};
+  var uniqueRuntimeElement = ${uniqueRuntimeElement.toString()};
   function runtimeId(el){
     var parts = [];
     for (var node = el; node && node !== document.body; node = node.parentElement) {
+      if (nestedEditFrame) {
+        for (var key of nestedKeys) {
+          var value = node.getAttribute(key);
+          if (!value || !${NESTED_TARGET_VALUE}.test(value)) continue;
+          var anchor = node.localName + '[' + key + '="' + value + '"]';
+          return 'runtime:body ' + [anchor].concat(parts).join(' > ');
+        }
+      }
       var index = 1;
       for (var sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
         if (sibling.tagName === node.tagName) index++;
@@ -283,7 +305,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   function isTextLeaf(el){
     var text = (el.textContent || '').trim();
     if (!text) return false;
-    return el.children.length === 0;
+    return el.children.length === 0 && !el.matches(${JSON.stringify(NON_TEXT_TARGETS)});
   }
   function inferKind(el){
     var explicit = el.getAttribute('data-od-edit');
@@ -324,6 +346,12 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       styles[prop] = inline || computed[prop] || '';
     });
     if (bindings) bindings(el, computed, styles);
+    // A shorthand var() may resolve to a color or to an image. Do not
+    // mistake a color token for an image (or display an image as the base).
+    if (computed.backgroundImage === 'none') styles.backgroundImage = 'none';
+    else if (styles.backgroundImage && styles.backgroundImage === styles.backgroundColor) {
+      styles.backgroundColor = computed.backgroundColor;
+    }
     return styles;
   }
   function rectFor(el){
@@ -530,7 +558,8 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   }
   ${variableOriginsScript}
   function postTargets(){
-    if (!enabled) return;
+    // Nested targets are inspected on demand. The parent does not consume a child inventory.
+    if (!enabled || nestedEditFrame) return;
     window.parent.postMessage({ type: 'od-edit-targets', targets: withStyleBindings(allTargets) }, '*');
   }
   var lastHoverId = null;
@@ -544,6 +573,45 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   var guidesMemoryClearedAt = 0;
   var guidesEnabled = true;
   var selectedTargetId = null;
+  var selectedNode = null;
+  var nestedStyles = {}, nestedScopes = {}, nestedSheet;
+  var syncNested = ${syncNestedOverrides.toString()};
+  function refreshNestedOverrides(){
+    if (!nestedSheet) {
+      nestedSheet = document.createElement('style');
+      document.head.appendChild(nestedSheet);
+    }
+    syncNested(nestedStyles, nestedScopes, nestedSheet, uniqueRuntimeElement);
+  }
+  if (nestedEditFrame && window.MutationObserver) {
+    var pendingReconcile = false;
+    new MutationObserver(function(changes){
+      if (pendingReconcile || (!nestedSheet && !(enabled && selectedTargetId))) return;
+      if (changes.every(function(change){ return change.target.closest?.(hostNodeSelector); })) return;
+      pendingReconcile = true;
+      requestAnimationFrame(function(){
+        pendingReconcile = false;
+        if (nestedSheet) refreshNestedOverrides();
+        if (!enabled || !selectedTargetId) return;
+        var id = selectedTargetId;
+        var next = findById(id);
+        // A positional path provides no evidence that a replacement is the same item.
+        if (!next || (id.startsWith('runtime:body > ') && next !== selectedNode)) {
+          releaseSelection();
+          window.parent.postMessage({type:'od-edit-selection-lost', id:id}, '*');
+          return;
+        }
+        if (next !== selectedNode) {
+          var state = selectedNode?.getAttribute('data-od-edit-state') || 'normal';
+          finishActiveTextEdit(true);
+          setSelectedTarget(id);
+          watchVariables(next);
+          postVariables(next, id);
+          inspectInteraction(next, id, state);
+        } else renderSelectedChromeForCurrent();
+      });
+    }).observe(document.body || document.documentElement, {childList:true, subtree:true, attributeFilter:nestedKeys});
+  }
   ${layoutDragScript(runtimeOnly)}
   function clearHoverTracking(){
     if (lastHoverEl) guidesMemoryClearedAt = Date.now();
@@ -772,12 +840,22 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     var selected = document.querySelectorAll('[data-od-edit-selected]');
     for (var i = 0; i < selected.length; i++) selected[i].removeAttribute('data-od-edit-selected');
   }
+  function releaseSelection(){
+    // A click in another frame never reaches this document's click handler.
+    // Finish inline text here so a later click can select the same node again.
+    finishActiveTextEdit(true);
+    setSelectedTarget(null);
+    watchVariables(null);
+    clearHoverTracking();
+    clearGuidesLayer();
+  }
   function setSelectedTarget(id){
-    if (id !== selectedTargetId) { clearGrabCursor(); restoreInteraction(); }
+    if (id !== selectedTargetId) { clearPaintPreview(); clearGrabCursor(); restoreInteraction(); }
     clearSelectedTarget();
     selectedTargetId = id || null;
+    selectedNode = id ? findById(id) : null;
     if (!id) return;
-    var el = findById(id);
+    var el = selectedNode;
     if (el) el.setAttribute('data-od-edit-selected', 'true');
     renderSelectedChromeForCurrent();
   }
@@ -785,7 +863,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     annotateBrandKitRuntimeTargets();
     var el = event.target;
     while (el && el !== document.documentElement) {
-      if (el !== document.body && el !== document.documentElement && isEditableTarget(el) && isDiscoveryTarget(el)) {
+      if (el !== document.body && el !== document.documentElement && isEditableTarget(el)) {
         return el;
       }
       el = el.parentElement;
@@ -849,19 +927,22 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     el.removeEventListener('input', session.onInput);
     el.removeEventListener('compositionend', session.onInput);
     if (guard) guard.editingEl = null;
-    var value = (el.textContent || '').trim();
+    // A framework may recycle the same DOM node for a different row while
+    // the editor is open. Only commit the original session's own input.
+    var recycled = nestedEditFrame && findById(session.id) !== el;
+    var value = (recycled ? session.lastInput : el.textContent || '').trim();
     var changed = value !== session.originalText.trim();
     if (commit && changed) {
       window.parent.postMessage({
         type: 'od-edit-text-commit',
-        id: stableId(el),
+        id: session.id,
         value: value
       }, '*');
     } else if (!commit) {
-      el.textContent = session.originalText;
-      if (session.drafted) window.parent.postMessage({ type: 'od-edit-text-draft', id: stableId(el), value: session.originalText }, '*');
+      if (!recycled) el.textContent = session.originalText;
+      if (session.drafted) window.parent.postMessage({ type: 'od-edit-text-draft', id: session.id, value: session.originalText }, '*');
     }
-    postTextSession(el, false, { committed: !!commit, changed: changed });
+    postTextSession(el, false, { id: session.id, committed: !!commit, changed: changed });
     return true;
   }
   function makeEditable(el, clickEvent){
@@ -873,7 +954,8 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     if (activeTextEdit) finishActiveTextEdit(true);
     if (el.getAttribute('contenteditable') === 'true') return;
     var originalText = el.textContent || '';
-    setSelectedTarget(stableId(el));
+    var editId = stableId(el);
+    setSelectedTarget(editId);
     el.setAttribute('contenteditable', 'plaintext-only');
     el.setAttribute('data-od-editing', 'true');
     if (guard) guard.editingEl = el;
@@ -892,11 +974,12 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     function onInput(ev){
       if (!activeTextEdit || ev.isComposing) return;
       activeTextEdit.drafted = true;
-      window.parent.postMessage({ type: 'od-edit-text-draft', id: stableId(el), value: el.textContent || '' }, '*');
+      activeTextEdit.lastInput = el.textContent || '';
+      window.parent.postMessage({ type: 'od-edit-text-draft', id: editId, value: el.textContent || '' }, '*');
       renderSelectedChromeForCurrent();
     }
     clearGrabCursor();
-    activeTextEdit = { el: el, originalText: originalText, onKey: onKey, onInput: onInput, drafted: false };
+    activeTextEdit = { el: el, id: editId, originalText: originalText, lastInput: originalText, onKey: onKey, onInput: onInput, drafted: false };
     el.addEventListener('keydown', onKey);
     el.addEventListener('input', onInput);
     el.addEventListener('compositionend', onInput);
@@ -907,6 +990,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   function findById(id){
     if (!id) return null;
     if (id === '__body__') return document.body;
+    if (nestedEditFrame && id.startsWith('runtime:body ')) return uniqueRuntimeElement(id.slice(8));
     var el = document.querySelector('[data-od-id="' + cssEscapeId(id) + '"]')
           || document.querySelector('[data-od-runtime-id="' + cssEscapeId(id) + '"]')
           || document.querySelector('[' + sourcePathAttr + '="' + cssEscapeId(id) + '"]');
@@ -926,6 +1010,33 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     }
     return null;
   }
+  // A paint session uses a temporary rule, leaving the authored inline styles
+  // and the interaction stylesheet untouched until the picker closes.
+  var paintPreview = null;
+  function clearPaintPreview(){
+    if (!paintPreview) return;
+    paintPreview.el.removeAttribute('data-od-edit-paint');
+    paintPreview.sheet.remove();
+    paintPreview = null;
+  }
+  function previewPaint(id, styles){
+    var el = styles && findById(id);
+    if (paintPreview && paintPreview.el !== el) clearPaintPreview();
+    if (!el) return;
+    if (!paintPreview) {
+      var sheet = document.createElement('style');
+      sheet.setAttribute('data-od-edit-bridge-style', '');
+      document.head.appendChild(sheet);
+      sheet.sheet.insertRule(':is(#od-edit-paint,[data-od-edit-paint])[data-od-edit-paint] {}');
+      el.setAttribute('data-od-edit-paint', '');
+      paintPreview = {el:el, sheet:sheet};
+    }
+    var rule = paintPreview.sheet.sheet.cssRules[0].style;
+    rule.cssText = '';
+    for (var key of ['color','backgroundColor','backgroundImage','borderColor']) {
+      if (styles[key]) rule.setProperty(camelToKebab(key), styles[key], 'important');
+    }
+  }
   function applyPreviewStyles(id, styles, version){
     var el = findById(id);
     if (!el) {
@@ -934,12 +1045,19 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     }
     var keys = Object.keys(styles || {});
     try {
+      var keyed = nestedEditFrame && !id.startsWith('runtime:body > ');
+      var targetStyle = keyed ? document.createElement('div').style : el.style;
+      if (keyed) targetStyle.cssText = nestedStyles[id.slice(8)] || '';
       for (var i = 0; i < keys.length; i++) {
         var key = keys[i];
         var value = styles[key];
         var cssName = camelToKebab(key);
-        if (typeof value !== 'string' || value.trim() === '') el.style.removeProperty(cssName);
-        else el.style.setProperty(cssName, value.trim());
+        if (typeof value !== 'string' || value.trim() === '') targetStyle.removeProperty(cssName);
+        else targetStyle.setProperty(cssName, value.trim(), keyed ? 'important' : '');
+      }
+      if (keyed) {
+        nestedStyles[id.slice(8)] = targetStyle.cssText;
+        refreshNestedOverrides();
       }
       renderSelectedChromeForCurrent();
       window.parent.postMessage({ type: 'od-edit-preview-style-applied', id: id, version: Number(version) || 0, ok: true }, '*');
@@ -948,20 +1066,28 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
     }
   }
   window.addEventListener('message', function(ev){
-    if (!ev.data || (${JSON.stringify(runtimeOnly)} && ev.source !== window.parent)) return;
-    if (/^runtime:iframe#/.test(ev.data.id || ev.data.patch?.id || '')) return;
+    if (!ev.data || (nestedEditFrame && ev.source !== window.parent)) return;
+    if (/^runtime:iframe#/.test(ev.data.id || ev.data.patch?.id || '')) {
+      // The nested router selects the child. Release the parent selection
+      // too, including guides which would otherwise return on resize.
+      if (ev.source === window.parent && ev.data.type === 'od-edit-selected-target') {
+        releaseSelection();
+      }
+      return;
+    }
     if (ev.data.type === 'od-edit-mode') {
       enabled = !!ev.data.enabled;
       if (ev.data.treeLabel) treeLabel = ev.data.treeLabel;
       document.documentElement.toggleAttribute('data-od-edit-mode', enabled);
       if (!enabled) {
+        clearPaintPreview();
         restoreInteraction();
         cancelDrag();
         watchVariables(null);
         // Leaving edit mode commits the pending inline edit rather than
         // dropping it (the #3647 exit-path regression).
         finishActiveTextEdit(true);
-        clearSelectedTarget();
+        setSelectedTarget(null);
         clearGuidesLayer();
         // Re-entering Edit must treat the first pointerover as fresh. Keeping
         // lastHoverId here made the same element look deduplicated forever
@@ -995,15 +1121,13 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       return;
     }
     if (ev.data.type === 'od-edit-selected-target') {
-      setSelectedTarget(ev.data.id || null);
+      if (!ev.data.id) { releaseSelection(); return; }
+      setSelectedTarget(ev.data.id);
       var selected = enabled && findById(ev.data.id);
       watchVariables(selected);
-      if (!ev.data.id) clearGuidesLayer();
-      else {
-        if (selected) {
-          postVariables(selected, ev.data.id);
-          if (currentInteraction?.el !== selected) inspectInteraction(selected, ev.data.id, 'normal');
-        }
+      if (selected) {
+        postVariables(selected, ev.data.id);
+        if (currentInteraction?.el !== selected) inspectInteraction(selected, ev.data.id, 'normal');
       }
       return;
     }
@@ -1059,6 +1183,7 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
       return;
     }
     if (ev.data.type === 'od-edit-preview-style') {
+      if (ev.data.paint) { previewPaint(ev.data.id, ev.data.styles); return; }
       applyPreviewStyles(ev.data.id, ev.data.styles || {}, ev.data.version);
       return;
     }
@@ -1136,6 +1261,11 @@ export function buildManualEditBridge(enabled: boolean, runtimeOnly = false): st
   }, true);
   function selectElement(el){
     var selectedTarget = selectionTarget(el);
+    if (nestedEditFrame && findById(selectedTarget.id) !== el) {
+      releaseSelection();
+      window.parent.postMessage({ type: 'od-edit-background' }, '*');
+      return;
+    }
     setSelectedTarget(selectedTarget.id);
     window.parent.postMessage({ type: 'od-edit-select', target: selectedTarget }, '*');
     window.parent.postMessage({ type: 'od-edit-inspect-select', target: selectedTarget }, '*');

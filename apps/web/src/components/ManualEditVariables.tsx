@@ -1,11 +1,13 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@open-design/components';
 import { boundVariable, compatibleValue, displayVariableValue, isJsonVariable, resolveVariableSources, tableName, type variableGraph, type EditVariable } from '../edit-mode/variables';
+import { parseGradient } from '../edit-mode/fill';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
-import { ColorRow, UnitRow } from './ManualEditFields';
+import { UnitRow } from './ManualEditFields';
+import { ColorRow } from './ManualEditColor';
 import { ManualEditSelect } from './ManualEditSelect';
-import { ManualEditPopover, VariableOptions, VariableSearch } from './ManualEditPopover';
+import { ManualEditPopover, VariableOptions, VariableSearch, VariableSwatch } from './ManualEditPopover';
 import css from './ManualEditControls.module.css';
 
 export type SaveVariable = (variable: EditVariable, value: string) => Promise<boolean>;
@@ -97,9 +99,7 @@ export function ManualEditVariables({ files, live, name, pageName, source, onSav
                   <strong>{item.name}</strong>
                   <span className={css.chain} title={item.value}>
                     {references.length > 0 && references.join(' → ') + ' → '}
-                    {resolved && compatibleValue('color', resolved)
-                      ? <span className={css.colorValue}><i aria-hidden style={{ backgroundColor: resolved }} />{finalValue}</span>
-                      : finalValue}
+                    <span className={css.colorValue}>{resolved && <VariableSwatch value={resolved} />}{finalValue}</span>
                   </span>
                 </span>
                 <Icon name={open ? 'chevron-down' : 'chevron-right'} size={18} />
@@ -127,14 +127,20 @@ function VariableForm({ item, graph, onSave, busy }: {
   const [value, setValue] = useState(initial);
   const json = isJsonVariable(item);
   const [picker, setPicker] = useState<{ button: HTMLButtonElement; anchor: DOMRect } | null>(null);
-  const groups = useMemo(() => !picker ? [] : [...graph.referenceGroups(item)].map(([table, names]) => ({
+  const base = graph.trace(item).resolved ?? item.value;
+  const fill = !!parseGradient(base) || compatibleValue('color', base);
+  const groups = useMemo(() => !picker && !(fill && !json) ? [] : [...graph.referenceGroups(item)].map(([table, names]) => ({
     label: table || t('manualEdit.pageVariables'),
     items: names.map(name => {
       const row = graph.tables.get(table)!.get(name)!;
       const { resolved, cycle } = graph.trace(row);
       return { ...row, value: cycle ? '↻' : resolved ?? row.value };
     }),
-  })), [picker, graph, item, t]);
+  })), [picker, graph, item, t, fill, json]);
+  // Resolve stops in this declaration's scope, including other files in the
+  // same theme. The element's active theme may be different from this card.
+  const stopVariables = useMemo(() => json ? [] : groups.flatMap(group => group.items.map(({ name, value }) => ({ name, value }))),
+    [groups, json]);
   const alias = json ? /^\{([^{}]+)\}$/.exec(value)?.[1] : boundVariable(value);
   const reference = (name: string) => json ? '{' + name + '}' : 'var(' + name + ')';
   const current = alias ? groups.flatMap(group => group.items).find(row => row.name === alias) : undefined;
@@ -145,15 +151,15 @@ function VariableForm({ item, graph, onSave, busy }: {
   }
   const invalid = graph.invalid(item, value.trim());
   // Classify the saved value so typing an incomplete value never remounts the input.
-  const base = graph.trace(item).resolved ?? item.value;
   const label = t('manualEdit.variableValue');
   const numeric = /^-?\d+(?:\.\d+)?(?:[a-z]+|%)?$/i.test(base);
   return <form className={css.editor} onSubmit={event => {
     event.preventDefault();
     if (!invalid && !busy && value.trim() !== initial) void onSave(item, value.trim());
   }}>
-    {!alias && (compatibleValue('color', base)
-      ? <ColorRow label={label} value={value} onChange={setValue} />
+    {!alias && (fill
+      ? <ColorRow label={label} image={parseGradient(value) ? value : ''} value={value} onChange={setValue}
+          stopVariables={stopVariables} onFill={patch => setValue(patch.backgroundColor ?? patch.backgroundImage ?? '')} />
       : numeric ? <UnitRow label={label} value={value} onChange={setValue} unit="raw" />
       : <label className="cc-row">
           <span className="cc-label">{label}</span>
@@ -170,7 +176,11 @@ function VariableForm({ item, graph, onSave, busy }: {
       {picker && <ManualEditPopover label={t('manualEdit.referenceVariable')} alignRight
         button={picker.button} anchor={picker.anchor} close={() => setPicker(null)}>
         <VariableOptions groups={groups} current={current} choose={row => choose(reference(row.name))}
-          detach={alias ? () => choose(graph.trace({ ...item, value }).resolved ?? '') : undefined} />
+          detach={alias ? () => {
+            const { path, resolved } = graph.trace({ ...item, value });
+            const source = path.at(-1)?.value;
+            choose(source && parseGradient(source) ? source : resolved ?? '');
+          } : undefined} />
       </ManualEditPopover>}
     </div>
     <small role={invalid ? 'alert' : undefined}>{t(invalid ? 'manualEdit.invalidVariable' : 'manualEdit.variableScope')}</small>

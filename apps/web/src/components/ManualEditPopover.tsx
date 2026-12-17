@@ -1,18 +1,20 @@
 import { Button } from '@open-design/components';
 import { useEffect, useRef, useState, type KeyboardEventHandler, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { compatibleValue, displayVariableValue, type EditVariable } from '../edit-mode/variables';
+import { fillSwatch } from '../edit-mode/fill';
+import { displayVariableValue, type EditVariable } from '../edit-mode/variables';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
 import css from './ManualEditControls.module.css';
 
 export type Anchor = Pick<DOMRect, 'left' | 'top' | 'bottom'> & Partial<Pick<DOMRect, 'right'>>;
 
-export function ManualEditPopover({ anchor, button, label, alignRight, close, children }: {
+export function ManualEditPopover({ anchor, button, label, alignRight, side, close, children }: {
   anchor: Anchor;
   button: HTMLButtonElement | null;
   label: string;
   alignRight: boolean;
+  side?: boolean;
   close: () => void;
   children: ReactNode;
 }) {
@@ -26,6 +28,10 @@ export function ManualEditPopover({ anchor, button, label, alignRight, close, ch
         const rect = button.getBoundingClientRect();
         if (rect.left === anchor.left && rect.top === anchor.top) return;
       }
+      // A document capture listener fires before the input's native blur.
+      // Commit an unfinished color value before the popup leaves the tree.
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && menu.current?.contains(focused)) focused.blur();
       close();
     }
     function escape(event: KeyboardEvent) {
@@ -49,13 +55,13 @@ export function ManualEditPopover({ anchor, button, label, alignRight, close, ch
   }, [anchor, button, alignRight, close]);
 
   const above = window.innerHeight - anchor.bottom < 300 && anchor.top > window.innerHeight / 2;
-  const left = alignRight ? (anchor.right ?? anchor.left) - 288 : anchor.left;
+  const left = side ? anchor.left - 298 : alignRight ? (anchor.right ?? anchor.left) - 288 : anchor.left;
   return createPortal(
     <div ref={menu} className={css.menu} role="dialog" aria-label={label}
       style={{
         left: Math.max(8, Math.min(window.innerWidth - 296, left)),
-        ...(above ? { bottom: window.innerHeight - anchor.top + 4 } : { top: anchor.bottom + 4 }),
-        maxHeight: Math.min(370, (above ? anchor.top : window.innerHeight - anchor.bottom) - 12),
+        ...(side ? { top: Math.max(8, Math.min(anchor.top - 8, window.innerHeight - 510)) } : above ? { bottom: window.innerHeight - anchor.top + 4 } : { top: anchor.bottom + 4 }),
+        maxHeight: side ? window.innerHeight - 16 : Math.min(370, (above ? anchor.top : window.innerHeight - anchor.bottom) - 12),
       }}>
       {children}
     </div>, document.body);
@@ -83,6 +89,11 @@ export function VariableSearch({ query, onChange, autoFocus, onKeyDown }: {
       </Button>}
     </div>
   );
+}
+
+export function VariableSwatch({ value }: { value: string }) {
+  const style = fillSwatch(value);
+  return style ? <i aria-hidden style={style} /> : null;
 }
 
 export function VariableOptions({ groups, current, detach, choose, configure }: {
@@ -127,7 +138,7 @@ export function VariableOptions({ groups, current, detach, choose, configure }: 
             <button type="button" className={css.option} key={JSON.stringify([item.source, item.scope, item.name])}
               title={[item.source, item.scope, item.name, item.value].filter(Boolean).join(' · ')}
               aria-pressed={item === current} onClick={() => choose(item)}>
-              {compatibleValue('color', item.value) && <i aria-hidden style={{ backgroundColor: item.value }} />}
+              <VariableSwatch value={item.value} />
               <span>{item.name}</span><small>{displayVariableValue(item.value)}</small>
             </button>
           ))}

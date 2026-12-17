@@ -1,5 +1,5 @@
 export const FLOW_CONTAINERS = 'body,main,div,section,article,aside,nav,header,footer,li,ul,ol,blockquote';
-export const RESTRICTED_CHILDREN = 'tr,td,th,thead,tbody,tfoot,caption,dt,dd,summary,figcaption';
+export const RESTRICTED_CHILDREN = 'tr,td,th,thead,tbody,tfoot,caption,dt,dd,summary,figcaption,legend,rt,rp';
 
 // Embedded inside the srcDoc edit bridge. Only paint guides while dragging:
 // the host patches source first and the refreshed document lays out the move.

@@ -75,6 +75,47 @@ describe('manual edit source patches', () => {
     expect((await prepareManualEditSource(next.source, { ...base, interaction, styles: { color: '</style>' } })).ok).toBe(false);
   });
 
+  it('accepts only constrained nested identity paths and preserves them across content and style edits', async () => {
+    const id = 'runtime:iframe#detail > body tr[data-row-key="item:7"] > td:nth-of-type(2)';
+    const first = await prepareManualEditSource(baseSource, { kind: 'set-text', id, value: 'New title' });
+    expect(first.ok).toBe(true);
+    expect(readManualEditFields(first.source, id)).toEqual({ text: 'New title' });
+    const edited = await prepareManualEditSource(first.source, { kind: 'set-style', id, styles: { fontSize: '21px' } });
+    expect(edited.ok).toBe(true);
+    expect(readManualEditStyles(edited.source, id).fontSize).toBe('21px');
+    expect(edited.source).toContain('nested.keyedStyles');
+    for (const invalid of [
+      id.replace('data-row-key', 'class'), id.replace('item:7', 'a"], body, [id="b'),
+      id.replace('item:7', '</style>'), id.replace('iframe#detail > ', ''), id + ' *',
+    ]) {
+      expect((await prepareManualEditSource(baseSource, { kind: 'set-text', id: invalid, value: 'No' })).ok).toBe(false);
+    }
+  });
+
+  it('keeps nested state rules scoped to the frame across repeated edits and legacy applier upgrades', async () => {
+    const id = 'runtime:iframe#foo > body > button:nth-of-type(1)';
+    const other = id.replace('#foo', '#bar');
+    const interaction = { scope: 's1', state: 'hover' as const, exclusions: {} };
+    const patch = { kind: 'set-style', id, interaction, styles: { color: '#123456' } } as const;
+    const legacy = baseSource.replace('<head>', '<head><script id="od-manual-edit-nested-apply">/* legacy */</script>');
+    const first = await prepareManualEditSource(legacy, patch);
+    expect(first.ok).toBe(true);
+    expect(first.source).not.toContain('/* legacy */');
+    expect(first.source).toContain('nested.states');
+    const second = await prepareManualEditSource(first.source, { ...patch, id: other });
+    const edited = await prepareManualEditSource(second.source, { ...patch, styles: { color: '#abcdef' } });
+    const result = await prepareManualEditSource(edited.source, { kind: 'set-text', id, value: 'Changed' });
+    const data = readRuntimeOverrides(result.source);
+    expect(data.text?.[id]).toBe('Changed');
+    expect(data.states?.[id]?.css).toContain(':hover { color: #abcdef !important; }');
+    expect(data.states?.[id]?.css).not.toContain('#123456');
+    expect(data.states?.[other]?.css).toContain('#123456');
+    expect(result.source.match(/id="od-manual-edit-nested-apply"/g)).toHaveLength(1);
+    expect((await prepareManualEditSource(result.source, { ...patch, id: id.replace('(1)', '(2)') })).ok).toBe(false);
+    expect((await prepareManualEditSource(result.source, { ...patch, id: 'runtime:body > button:nth-of-type(1)' })).ok).toBe(false);
+    expect((await prepareManualEditSource(result.source, { ...patch, styles: { color: '</style>' } })).ok).toBe(false);
+  });
+
   it('moves the original HTML bytes between containers and computes the new selection path', async () => {
     const source = `<main><div><p style='transform:rotate(1deg)'>&amp; A</p><p>B</p></div><div><p>C</p></div></main>`;
     const move = await prepareManualEditSource(source, {
@@ -439,6 +480,7 @@ function readBrandPayload(source: string): {
 }
 
 function readRuntimeOverrides(source: string): {
+  states?: Record<string, { scope: string; css: string }>;
   text?: Record<string, string>;
 } {
   const dom = new JSDOM(source);

@@ -680,13 +680,16 @@ describe('buildSrcdoc', () => {
     const dom = new JSDOM('');
     globalThis.DOMParser = dom.window.DOMParser;
     const srcdoc = buildSrcdoc(
-      '<main><h1>Source title</h1><script>document.body.prepend(document.createElement("h1"));</script></main>',
+      '<main><h1>Source title</h1><faq-list><details open><summary>Question</summary></details></faq-list><script>document.body.prepend(document.createElement("h1"));</script></main>',
       { editBridge: true },
     );
     Reflect.deleteProperty(globalThis, 'DOMParser');
 
     expect(srcdoc).toContain('data-od-source-path="path-0"');
     expect(srcdoc).toContain('data-od-source-path="path-0-0"');
+    expect(srcdoc).toContain('<faq-list data-od-source-path="path-0-1"');
+    expect(srcdoc).toMatch(/<details [^>]*data-od-source-path="path-0-1-0"/);
+    expect(srcdoc).toContain('<summary data-od-source-path="path-0-1-0-0"');
     expect(srcdoc).not.toContain('<script data-od-source-path=');
     expect(srcdoc.indexOf('data-od-source-path="path-0"')).toBeLessThan(srcdoc.indexOf('document.body.prepend'));
   });

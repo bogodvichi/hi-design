@@ -31,6 +31,7 @@ import {
   previewHtmlHasLoadTimeLocationNavigation,
   previewHtmlKeepsLegacyTransport,
   previewHtmlNeedsDocumentUrl,
+  previewHtmlWritesSrcdoc,
 } from '@open-design/contracts/runtime/preview-guards';
 import { readMeta as readBrandMeta } from '../../brands/store.js';
 import { createProjectArtifactFile } from '../../artifacts/create.js';
@@ -8379,11 +8380,11 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     return Number.isFinite(since) && Math.floor(mtimeMs / 1000) * 1000 <= since;
   }
 
-  async function detectPoweredPreviewHint(meta: {
+  async function detectHtmlPreviewHints(meta: {
     filePath: string;
     mime: string;
     size: number;
-  }): Promise<ProjectFileTextPreviewResponse['poweredPreview']> {
+  }): Promise<ProjectFileTextPreviewResponse['poweredPreview'] & { hasNestedSrcdoc?: boolean }> {
     if (!/^text\/html(?:;|$)/i.test(meta.mime)) {
       return { required: false, scannedBytes: 0, complete: true };
     }
@@ -8394,6 +8395,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
 
     let scannedBytes = 0;
     const scanner = createPoweredPreviewScanner();
+    let hasNestedSrcdoc = false;
+    let tail = '';
     const decoder = new TextDecoder();
     for await (const chunk of fs.createReadStream(meta.filePath, {
       start: 0,
@@ -8402,7 +8405,14 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     })) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       scannedBytes += buffer.byteLength;
-      if (scanner.write(decoder.decode(buffer, { stream: true }))) {
+      const text = decoder.decode(buffer, { stream: true });
+      if (!hasNestedSrcdoc) {
+        // A property name or setAttribute call can straddle two stream chunks.
+        const sample = tail + text;
+        hasNestedSrcdoc = previewHtmlWritesSrcdoc(sample);
+        tail = sample.slice(-128);
+      }
+      if (scanner.write(text)) {
         return {
           required: true,
           scannedBytes,
@@ -8412,6 +8422,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
 
     return {
+      hasNestedSrcdoc,
       required: scannedBytes >= meta.size && scanner.end(decoder.decode()),
       scannedBytes,
       complete: scannedBytes >= meta.size,
@@ -9634,7 +9645,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         ? await opened.read(buffer, 0, bytesToRead, 0)
         : { bytesRead: 0 };
       const text = buffer.subarray(0, result.bytesRead).toString('utf8');
-      const poweredPreview = await detectPoweredPreviewHint(meta);
+      const { hasNestedSrcdoc, ...poweredPreview } = await detectHtmlPreviewHints(meta);
       const body: ProjectFileTextPreviewResponse = {
         text,
         truncated: meta.size > result.bytesRead,
@@ -9642,6 +9653,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         limit,
         mime: meta.mime,
         kind: meta.kind,
+        ...(hasNestedSrcdoc ? { hasNestedSrcdoc } : {}),
         poweredPreview,
       };
       res.setHeader('Cache-Control', 'no-store');

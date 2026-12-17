@@ -4,6 +4,21 @@ import { fileVariables, projectVariables, replaceVariable } from '../../src/edit
 import { boundVariable, displayVariableValue, resolveVariableSources, variableFiles, variableGraph } from '../../src/edit-mode/variables';
 
 describe('manual edit variable tables', () => {
+  it('round-trips long gradient tokens in stylesheets and JSON without loosening limits for other values', () => {
+    const stops = Array.from({ length: 21 }, (_, i) => 'rgba(10, 20, 30, .5) ' + i * 5 + '%').join(', ');
+    const value = 'linear-gradient(' + stops + ')';
+    const next = 'radial-gradient(' + stops + ')';
+    for (const [name, text] of [
+      ['theme.css', ':root{--paint:' + value + ';--large:' + stops + '}'],
+      ['tokens.json', JSON.stringify({ paint: value, large: stops })],
+    ] as const) {
+      const rows = fileVariables(name, text);
+      expect(rows).toHaveLength(1);
+      expect(variableGraph(rows).invalid(rows[0]!, next)).toBe(false);
+      expect(replaceVariable(text, rows[0]!, next)).toBe(text.replace(value, next));
+    }
+  });
+
   it('reads nested tokens, dimension units and the exported design-token array without interpreting code', () => {
     const source = 'theme/tokens.json';
     expect(fileVariables(source, JSON.stringify({

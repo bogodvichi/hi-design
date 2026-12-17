@@ -1,3 +1,4 @@
+import type { ProjectFileTextPreviewResponse } from '@open-design/contracts';
 import type http from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
@@ -366,6 +367,17 @@ describe('GET /api/projects/:id/raw/* range request route', () => {
     expect(body.mime).toContain('text/html');
     expect(body.poweredPreview.required).toBe(false);
     expect(body.poweredPreview.complete).toBe(true);
+  });
+
+  it('recognizes late nested documents across scan chunks without expanding the routing payload', async () => {
+    const prefix = '<!doctype html><script>';
+    const html = prefix.padEnd(2 * 1024 * 1024 - 9) + 'frame.srcdoc = "<main>Child</main>"</script>';
+    await writeFile(path.join(projectsRoot, projectId, 'frames.html'), html);
+    const response = await fetch(`${baseUrl}/api/projects/${projectId}/text-preview/frames.html?limit=1024`);
+    const body = await response.json() as ProjectFileTextPreviewResponse;
+    expect(body.hasNestedSrcdoc).toBe(true);
+    expect(body.text).toHaveLength(1024);
+    expect(body.poweredPreview.required).toBe(false);
   });
 
   it('returns powered-preview hints even when the Worker/WASM signal is late in a large HTML file', async () => {

@@ -36,6 +36,34 @@ describe('manual edit bridge target normalization', () => {
     }
   });
 
+  it('keeps disclosure, form and custom wrappers selectable without flattening their children', () => {
+    const dom = new JSDOM(
+      `<main><faq-list><details open><summary>Question</summary><p>Answer</p></details>
+       <details><summary>Next</summary><p>Other</p></details><form><fieldset><legend>Info</legend></fieldset></form>
+       <script type="application/json">{}</script><svg><path /></svg><template><p>Template</p></template>
+       </faq-list></main>${buildManualEditBridge(true)}`,
+      { runScripts: 'dangerously', url: 'http://localhost' },
+    );
+    try {
+      const { document } = dom.window;
+      const post = vi.spyOn(dom.window.parent, 'postMessage');
+      const details = document.querySelector('details')!;
+      details.click();
+      expect(document.querySelector('[data-od-edit-selected]')).toBe(details);
+      document.querySelector<HTMLButtonElement>('.od-edit-guide-label button')!.click();
+      const tree = post.mock.calls.find(([message]) => message.type === 'od-edit-tree')?.[0];
+      expect(tree.nodes.map(({ tag, depth }: { tag: string; depth: number }) => [tag, depth])).toEqual([
+        ['faq-list', 0], ['details', 1], ['summary', 2], ['p', 2], ['details', 1], ['summary', 2], ['p', 2],
+        ['form', 1], ['fieldset', 2], ['legend', 3],
+      ]);
+      dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'od-edit-pick', id: tree.nodes[4].id } }));
+      expect(document.querySelector('[data-od-edit-selected]')).toBe(document.querySelectorAll('details')[1]);
+      expect(Array.from(document.querySelectorAll('details'), item => item.open)).toEqual([true, false]);
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it('keeps preview scrollbar chrome out of edit targets and lets it handle clicks', () => {
     const dom = new JSDOM(
       `<main><p>Design content</p></main><div class="od-scrollbar-layer"><div class="od-scrollbar-track"><div class="od-scrollbar-thumb"></div></div></div>${buildManualEditBridge(true)}`,
