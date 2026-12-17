@@ -1,0 +1,124 @@
+import { expect, it } from 'vitest';
+import { mergePreviewCommentRecovery, normalizePreviewCommentMarker } from '../../src/api/comments.js';
+
+const choice = { kind: 'radio', group: 'Action', options: ['Work order', 'Reset'], value: 'Work order' };
+const view = { hash: '', choices: [choice] };
+const target = { tag: 'textarea', selector: 'form textarea', placeholder: 'Repairs' };
+const sourceRevision = '123:abcd';
+const marker = {
+  anchorId: 'auto_1234567890abcdef', artifactAnchor: { sourceRevision, target, view },
+  reference: { view, fingerprint: target, ancestorChain: [], viewportOffset: { x: 0.4, y: 0.7 } },
+};
+
+it('round trips field identity and required choices without persisting typed values', () => {
+  const input = { ...marker, artifactAnchor: { ...marker.artifactAnchor, target: { ...target, value: 'private' } } };
+  expect(normalizePreviewCommentMarker(normalizePreviewCommentMarker(input))).toEqual(marker);
+});
+
+it.each([[{ ...choice, value: 'Other' }], [choice, choice], [{ ...choice, options: ['Work order', 'Work order'] }]].map(choices => ({ choices })))(
+  'rejects an automatic marker rather than dropping an invalid choice ($choices)', ({ choices }) => {
+    const saved = normalizePreviewCommentMarker({ ...marker, artifactAnchor: { ...marker.artifactAnchor, view: { ...view, choices } } });
+    expect(saved.anchorId).toBeUndefined();
+    expect(saved.reference?.unresolved).toMatchObject({ sourceRevision, reason: 'invalidEvidence' });
+  },
+);
+
+it('keeps scoped dependencies and the selected record through persistence and rejects a partial owner', () => {
+  const root = { selector: '#detail', tag: 'section', key: { attribute: 'id', value: 'detail' } };
+  const owner = { root, record: { key: 'data-key:order1', tag: 'button', list: { selector: '#list', tag: 'div' }, link: 'controls' } };
+  const choices = [{ ...choice, scope: root }];
+  const artifactAnchor = { ...marker.artifactAnchor, owner, view: { ...view, choices } };
+  const saved = normalizePreviewCommentMarker({ ...marker, artifactAnchor });
+  expect(normalizePreviewCommentMarker(saved).artifactAnchor).toEqual(artifactAnchor);
+  const invalid = normalizePreviewCommentMarker({ ...marker, artifactAnchor: { ...artifactAnchor, owner: { root, record: {} } } });
+  expect(invalid.anchorId).toBeUndefined();
+  expect(invalid.reference?.unresolved?.reason).toBe('invalidEvidence');
+});
+
+it('preserves a keyed item as the target and rejects a self reference without a key', () => {
+  const root = { selector: '#list', tag: 'section' };
+  const owner = { root, itemKey: 'vue:row-42', itemSelf: true };
+  const artifactAnchor = { ...marker.artifactAnchor, owner };
+  const saved = normalizePreviewCommentMarker({ ...marker, artifactAnchor });
+  expect(normalizePreviewCommentMarker(saved).artifactAnchor?.owner).toEqual(owner);
+  const invalid = normalizePreviewCommentMarker({ ...marker, artifactAnchor: { ...artifactAnchor, owner: { root, itemSelf: true } } });
+  expect(invalid.anchorId).toBeUndefined();
+  expect(invalid.reference?.unresolved?.reason).toBe('invalidEvidence');
+});
+
+it('keeps the full ownership path independently of an executable display', () => {
+  const root = { selector: '#details', tag: 'section' };
+  const owner = { root, parentKeys: ['data-record-id:r1', 'vue:line2'], itemKey: 'data-key:amount', itemSelf: true,
+    record: { key: 'data-key:order1', tag: 'button', list: { selector: '#orders', tag: 'nav' }, link: 'controls' } };
+  const saved = normalizePreviewCommentMarker({ ...marker, artifactAnchor: { ...marker.artifactAnchor, owner } });
+  expect(normalizePreviewCommentMarker(saved).artifactAnchor?.owner).toEqual(owner);
+  const unresolved = { sourceRevision, reason: 'targetInsufficient', owner };
+  const partial = normalizePreviewCommentMarker({ reference: { ...marker.reference, unresolved } });
+  expect(normalizePreviewCommentMarker(partial).reference?.unresolved).toEqual(unresolved);
+  const broken = { ...owner, parentKeys: ['ok', ''] };
+  const invalid = normalizePreviewCommentMarker({ ...marker, artifactAnchor: { ...marker.artifactAnchor, owner: broken } });
+  expect(invalid.reference?.unresolved?.reason).toBe('invalidEvidence');
+  expect(invalid.anchorId).toBeUndefined();
+});
+it('never promotes an ambiguous candidate into executable display steps', () => {
+  const candidate = { view: { hash: '' }, steps: [{ kind: 'menu', action: 'click',
+    trigger: { selector: 'button', tag: 'button', text: 'Open' }, container: { selector: 'ul', tag: 'ul', text: 'One' } }] };
+  const unresolved = { sourceRevision, reason: 'entryAmbiguous', candidate };
+  const saved = normalizePreviewCommentMarker({ reference: { ...marker.reference, unresolved: { ...unresolved, display: candidate } } });
+  expect(normalizePreviewCommentMarker(saved).reference?.unresolved).toEqual(unresolved);
+  const bounds = { x: 1, y: 2, width: 3, height: 4 };
+  const recovery = { ...marker, artifactAnchor: { ...marker.artifactAnchor, display: candidate } };
+  expect(mergePreviewCommentRecovery({ ...bounds, ...saved }, recovery)).toBeUndefined();
+  expect(mergePreviewCommentRecovery(bounds, recovery)?.anchorId).toBe(marker.anchorId);
+});
+
+it('distinguishes an empty parent path from missing historical evidence', () => {
+  const owner = { root: { selector: '#list', tag: 'section' }, itemKey: 'data-key:entry', parentKeys: [] };
+  const artifactAnchor = { ...marker.artifactAnchor, owner, target: { ...target, label: 'Notes' } };
+  const saved = normalizePreviewCommentMarker({ ...marker, artifactAnchor });
+  expect(normalizePreviewCommentMarker(JSON.parse(JSON.stringify(saved))).artifactAnchor).toEqual(artifactAnchor);
+});
+
+it('rejects malformed layer ownership instead of replaying a partial path', () => {
+  const step = { kind: 'dialog', action: 'click', trigger: { selector: 'button', tag: 'button', text: 'Edit' },
+    container: { selector: 'dialog', tag: 'dialog', text: 'Editor' } };
+  for (const invalid of [{ contentKeys: ['order', ''] }, { contentKeys: [], contentOwner: {} }]) {
+    const display = { steps: [{ ...step, ...invalid }], view: { hash: '' } };
+    const saved = normalizePreviewCommentMarker({ ...marker, artifactAnchor: { ...marker.artifactAnchor, display } });
+    expect(saved.anchorId).toBeUndefined();
+    expect(saved.reference?.unresolved?.reason).toBe('invalidEvidence');
+  }
+});
+
+it('keeps both sides of a record link, target attributes and each layer’s required choices', () => {
+  const root = { selector: '#details', tag: 'div' };
+  const record = { key: 'data-key:line', tag: 'button', list: { selector: '#orders', tag: 'nav' }, link: 'controls',
+    listKeys: ['data-key:account'], detailKeys: ['data-key:account', 'data-key:order'] };
+  const step = { kind: 'dialog', action: 'click', trigger: { selector: '#edit', tag: 'button', text: 'Edit' },
+    container: { selector: '#editor', tag: 'dialog', label: 'Order' }, contentKeys: [], contentChoices: [choice] };
+  const artifactAnchor = { ...marker.artifactAnchor, target: { ...target, attributes: { name: 'notes', 'data-comment-key': 'field' } },
+    owner: { root, record }, display: { steps: [step], view: { hash: '' } } };
+  const save = (anchor: unknown) => normalizePreviewCommentMarker(JSON.parse(JSON.stringify({ ...marker, artifactAnchor: anchor })));
+  expect(save(artifactAnchor).artifactAnchor).toEqual(artifactAnchor);
+  for (const invalid of [
+    { ...artifactAnchor, owner: { root, record: { ...record, listKeys: [''] } } },
+    { ...artifactAnchor, target: { ...target, attributes: { value: 'private' } } },
+    { ...artifactAnchor, display: { ...artifactAnchor.display, steps: [{ ...step, contentChoices: [{}] }] } },
+  ]) {
+    expect(save(invalid).anchorId).toBeUndefined();
+    expect(save(invalid).reference?.unresolved?.reason).toBe('invalidEvidence');
+  }
+});
+
+it('preserves both sides of an object transition and rejects incomplete evidence', () => {
+  const trigger = { tag: 'button', selector: 'button', key: { attribute: 'aria-label', value: 'Edit North' }, text: 'Edit' };
+  const caption = { tag: 'span', selector: 'span', text: 'North' };
+  const artifactAnchor = { ...marker.artifactAnchor, objectView: { trigger, caption } };
+  const saved = normalizePreviewCommentMarker({ ...marker, artifactAnchor });
+  expect(normalizePreviewCommentMarker(JSON.parse(JSON.stringify(saved))).artifactAnchor).toEqual(artifactAnchor);
+  for (const objectView of [{ trigger }, { caption }, { trigger, caption: { ...caption, text: 'South' } }]) {
+    const invalid = normalizePreviewCommentMarker({ ...marker, artifactAnchor: { ...artifactAnchor, objectView } });
+    expect(invalid.anchorId).toBeUndefined();
+    expect(invalid.reference?.unresolved?.reason).toBe('invalidEvidence');
+  }
+});

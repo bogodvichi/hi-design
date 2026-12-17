@@ -375,7 +375,8 @@ export function normalizePreviewCommentIdentity(input: unknown): Pick<PreviewCom
 
 export const PREVIEW_COMMENT_MARKER_KEY = /^[a-zA-Z0-9_:.~-]{1,180}$/;
 export type PreviewCommentLocationKind = 'exact' | 'historical' | 'reference' | 'text';
-export type PreviewCommentLocationReason = 'targetRemoved' | 'markerConflict' | 'missingEntry' | 'blockedByOverlay' | 'notVisible';
+type EvidenceFailure = 'entryAmbiguous' | 'ownerAmbiguous' | 'targetInsufficient' | 'missingEntry' | 'invalidEvidence';
+export type PreviewCommentLocationReason = EvidenceFailure | 'targetRemoved' | 'markerConflict' | 'blockedByOverlay' | 'notVisible' | 'stateMismatch' | 'renderTimeout';
 
 const anchorSemanticKeys = ['tabGroupKey', 'tabKey', 'tableKey', 'rowKey', 'colKey', 'fieldKey'] as const;
 export type PreviewCommentSemantics = Partial<Record<(typeof anchorSemanticKeys)[number], string>>;
@@ -389,19 +390,55 @@ export interface PreviewCommentPresentation {
   dependencies?: Array<{ key: string; value: string | number | boolean }>;
 }
 
+const fingerprintAttributes = ['id', 'data-od-page-id', 'data-comment-key', 'data-testid', 'data-key', 'data-row-key', 'data-device-id',
+  'data-comment-row-key', 'data-record-id', 'data-item-id', 'name', 'aria-label'] as const;
+
 export interface PreviewCommentFingerprint {
   selector: string;
   tag: string;
-  key?: { attribute: 'id' | 'data-od-page-id' | 'data-comment-key' | 'data-testid' | 'data-key' | 'data-row-key' | 'data-device-id' | 'name' | 'aria-label'; value: string };
+  placeholder?: string;
+  label?: string;
+  key?: { attribute: typeof fingerprintAttributes[number]; value: string };
+  attributes?: Partial<Record<typeof fingerprintAttributes[number] | 'type' | 'role', string>>;
+  textHash?: string;
   text?: string;
+}
+
+type CommentScope = Pick<PreviewCommentFingerprint, 'selector' | 'tag' | 'key'>;
+
+interface PreviewCommentOwner {
+  root: CommentScope;
+  parentKeys?: string[];
+  itemKey?: string;
+  itemSelf?: true;
+  record?: {
+    key: string; tag: string; list: CommentScope; link: 'controls' | 'text'; detailKey?: true;
+    /** Ancestors of the selection and the controlled region can belong to separate records. */
+    listKeys?: string[];
+    detailKeys?: string[];
+  };
+}
+
+interface PreviewCommentChoice {
+  scope?: CommentScope;
+  kind: 'radio' | 'filter';
+  group: string;
+  value: string;
+  options: string[];
 }
 
 export interface PreviewCommentReference {
   /** The authored active page and URL fragment at creation. */
-  view: { pageId?: string; hash: string; tabs?: string[] };
+  view: { pageId?: string; hash: string; tabs?: string[]; choices?: PreviewCommentChoice[] };
   fingerprint?: PreviewCommentFingerprint;
   /** The view can be restored even when its controls have no distinct identity. */
-  unresolved?: { sourceRevision: string; display?: PreviewCommentArtifactAnchor['display'] };
+  unresolved?: {
+    sourceRevision: string;
+    owner?: PreviewCommentOwner;
+    display?: PreviewCommentArtifactAnchor['display'];
+    reason?: EvidenceFailure;
+    candidate?: PreviewCommentArtifactAnchor['display'];
+  };
   ancestorChain: Array<{ identity: PreviewCommentFingerprint; anchorOffset: { x: number; y: number } }>;
   viewportOffset: { x: number; y: number };
 }
@@ -424,6 +461,10 @@ export interface PreviewCommentDisplayStep {
   kind: 'view' | 'menu' | 'dialog' | 'popover';
   action: 'click' | 'pointerdown' | 'hover' | 'focus' | 'ArrowDown' | 'ArrowRight' | 'Enter' | ' ';
   trigger: PreviewCommentFingerprint;
+  /** Record path from this popup to its next opener or final target. */
+  contentKeys?: string[];
+  contentOwner?: PreviewCommentOwner;
+  contentChoices?: PreviewCommentChoice[];
   owner?: PreviewCommentFingerprint;
   table?: { sourceRevision: string; row: PreviewCommentTableRow };
   ownerRegion?: 'main' | 'left' | 'right';
@@ -433,6 +474,8 @@ export interface PreviewCommentDisplayStep {
 
 /** Platform-captured evidence. The revision identifies the HTML seen at the click. */
 export interface PreviewCommentArtifactAnchor {
+  objectView?: { trigger: PreviewCommentFingerprint; caption: PreviewCommentFingerprint };
+  owner?: PreviewCommentOwner;
   sourceRevision: string;
   target: PreviewCommentFingerprint;
   imageRevision?: string;
@@ -490,13 +533,74 @@ function validMarkerKey(value: unknown): value is string {
 
 function normalizeCommentFingerprint(input: unknown): PreviewCommentFingerprint | undefined {
   if (!input || typeof input !== 'object') return undefined;
-  const { selector, tag, key, text } = input as PreviewCommentFingerprint;
+  const { selector, tag, key, text, placeholder, label, attributes, textHash } = input as PreviewCommentFingerprint;
   if (typeof selector !== 'string' || !selector || selector.length > 1024
     || typeof tag !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(tag)) return undefined;
-  const stableKey = key && ['id', 'data-od-page-id', 'data-comment-key', 'data-testid', 'data-key', 'data-row-key', 'data-device-id', 'name', 'aria-label'].includes(key.attribute)
+  const stableKey = key && fingerprintAttributes.includes(key.attribute)
     && typeof key.value === 'string' && key.value.length > 0 && key.value.length <= 180 ? key : undefined;
-  const excerpt = typeof text === 'string' && text.trim() && text.length <= 160 ? text : undefined;
-  return stableKey || excerpt ? { selector, tag, ...(stableKey ? { key: { ...stableKey } } : {}), ...(excerpt ? { text: excerpt } : {}) } : undefined;
+  if (key !== undefined && !stableKey) return;
+  if (attributes !== undefined && (!attributes || typeof attributes !== 'object' || Array.isArray(attributes)
+    || !Object.entries(attributes).every(([name, value]) => (name === 'type' || name === 'role'
+      || fingerprintAttributes.some(attribute => attribute === name))
+      && typeof value === 'string' && value.length > 0 && value.length <= 180))) return;
+  if (textHash !== undefined && (typeof textHash !== 'string' || !/^[0-9a-f]{16}$/.test(textHash) || text?.length !== 160)) return;
+  if (label !== undefined && (typeof label !== 'string' || !label.trim() || label.length > 160)) return;
+  if (text !== undefined && (typeof text !== 'string' || text.length > 160)) return;
+  if (placeholder !== undefined && (!['input', 'textarea'].includes(tag)
+    || typeof placeholder !== 'string' || !placeholder.trim() || placeholder.length > 160)) return;
+  if (!stableKey && !text?.trim() && !placeholder && !label) return;
+  return { selector, tag, ...(stableKey ? { key: { attribute: stableKey.attribute, value: stableKey.value } } : {}),
+    ...(attributes ? { attributes: { ...attributes } } : {}), ...(textHash ? { textHash } : {}),
+    ...(text?.trim() ? { text } : {}), ...(placeholder ? { placeholder } : {}), ...(label ? { label } : {}) };
+}
+
+function normalizeScope(input: CommentScope | undefined): CommentScope | undefined {
+  if (!input || typeof input.selector !== 'string' || !input.selector || input.selector.length > 1024
+    || typeof input.tag !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(input.tag)) return;
+  const key = normalizeCommentFingerprint(input)?.key;
+  if (input.key !== undefined && !key) return;
+  return { selector: input.selector, tag: input.tag, ...(key ? { key: { attribute: key.attribute, value: key.value } } : {}) };
+}
+
+function normalizeOwner(input: PreviewCommentOwner | undefined): PreviewCommentOwner | undefined {
+  const root = normalizeScope(input?.root);
+  if (!input || !root) return;
+  const { parentKeys, itemKey, itemSelf, record } = input;
+  if (itemSelf !== undefined && (itemSelf !== true || itemKey === undefined)) return;
+  const valid = (value: unknown) => typeof value === 'string' && value.length <= 210 && value.trim();
+  if (itemKey !== undefined && !valid(itemKey)) return;
+  if (parentKeys !== undefined && (!itemKey || !Array.isArray(parentKeys)
+    || parentKeys.length > 24 || !parentKeys.every(valid))) return;
+  const owner: PreviewCommentOwner = { root, ...(parentKeys ? { parentKeys: [...parentKeys] } : {}),
+    ...(itemKey ? { itemKey } : {}), ...(itemSelf ? { itemSelf } : {}) };
+  if (record === undefined) return owner;
+  const list = normalizeScope(record?.list);
+  if (!list || !valid(record.key) || typeof record.tag !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(record.tag)
+    || (record.detailKey !== undefined && (record.detailKey !== true || record.link !== 'controls'))
+    || (record.link !== 'controls' && record.link !== 'text')) return;
+  for (const path of [record.listKeys, record.detailKeys]) {
+    if (path !== undefined && (!Array.isArray(path) || path.length > 25 || !path.every(valid))) return;
+  }
+  return { ...owner, record: { key: record.key, tag: record.tag, list, link: record.link, ...(record.detailKey ? { detailKey: true } : {}),
+    ...(record.listKeys ? { listKeys: [...record.listKeys] } : {}), ...(record.detailKeys ? { detailKeys: [...record.detailKeys] } : {}) } };
+}
+
+function normalizeChoices(input: unknown): PreviewCommentChoice[] | undefined {
+  if (!Array.isArray(input) || !input.length || input.length > 8) return;
+  const valid = (value: unknown) => typeof value === 'string' && value.trim() && value.length < 160;
+  const choices: PreviewCommentChoice[] = [];
+  for (const item of input) {
+    const scope = normalizeScope(item?.scope);
+    if (!item || (item.kind !== 'filter' && item.kind !== 'radio') || !valid(item.group)
+      || (item.scope !== undefined && !scope)
+      || !Array.isArray(item.options) || item.options.length < 2 || item.options.length > 32
+      || !item.options.every(valid) || !item.options.includes(item.value)
+      || new Set(item.options).size !== item.options.length
+      || choices.some(choice => choice.kind === item.kind && choice.group === item.group
+        && choice.scope?.selector === scope?.selector && JSON.stringify(choice.options) === JSON.stringify(item.options))) return;
+    choices.push({ kind: item.kind, group: item.group, value: item.value, options: [...item.options], ...(scope ? { scope } : {}) });
+  }
+  return choices;
 }
 
 function normalizeCommentDisplayView(view: unknown): PreviewCommentDisplayView | undefined {
@@ -554,7 +658,17 @@ function normalizeCommentDisplay(input: unknown): PreviewCommentArtifactAnchor['
     if (!trigger || (step.owner !== undefined && !owner)
       || (step.ownerRegion !== undefined && (!owner || !['main', 'left', 'right'].includes(step.ownerRegion)))
       || (step.kind === 'view' ? !nextView : !container)) return undefined;
+    const { contentKeys } = step;
+    const contentOwner = normalizeOwner(step.contentOwner);
+    const contentChoices = normalizeChoices(step.contentChoices);
+    if (step.contentChoices !== undefined && (!contentKeys || !contentChoices)) return;
+    if (step.contentOwner !== undefined && (!contentKeys || !contentOwner?.record || contentOwner.itemKey)) return;
+    if (contentKeys !== undefined && (step.kind === 'view' || !Array.isArray(contentKeys) || contentKeys.length > 25
+      || !contentKeys.every(key => typeof key === 'string' && key.trim() && key.length <= 210))) return;
     normalized.push({ kind: step.kind, action: step.action, trigger,
+      ...(contentKeys ? { contentKeys: [...contentKeys] } : {}),
+      ...(contentOwner ? { contentOwner } : {}),
+      ...(contentChoices ? { contentChoices } : {}),
       ...(row && step.table ? { table: { sourceRevision: step.table.sourceRevision, row } } : {}),
       ...(owner ? { owner } : {}),
       ...(step.ownerRegion ? { ownerRegion: step.ownerRegion } : {}),
@@ -566,7 +680,7 @@ function normalizeCommentDisplay(input: unknown): PreviewCommentArtifactAnchor['
 
 function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentArtifactAnchor | undefined {
   if (!input || typeof input !== 'object') return undefined;
-  const { sourceRevision, target, imageRevision, scope, sourceMarked, display, row, view } = input as PreviewCommentArtifactAnchor;
+  const { sourceRevision, target, imageRevision, scope, sourceMarked, display, row, view, objectView } = input as PreviewCommentArtifactAnchor;
   const identity = normalizeCommentFingerprint(target);
   const owner = normalizeCommentFingerprint(scope);
   const displayChain = normalizeCommentDisplay(display);
@@ -577,18 +691,33 @@ function normalizePreviewCommentArtifactAnchor(input: unknown): PreviewCommentAr
     || (view.tabs !== undefined && (!Array.isArray(view.tabs) || view.tabs.length > 24 || !view.tabs.every(validMarkerKey)))) {
     return undefined;
   }
+  const trigger = normalizeCommentFingerprint(objectView?.trigger);
+  const caption = normalizeCommentFingerprint(objectView?.caption);
+  if (objectView !== undefined) {
+    const label = trigger?.key?.attribute === 'aria-label' ? trigger.key.value : trigger?.attributes?.['aria-label'];
+    if (!trigger?.text || !caption?.text || caption.textHash || !label?.startsWith(trigger.text)
+      || label.slice(trigger.text.length).trim() !== caption.text) return;
+  }
   const normalizedRow = normalizeCommentRow(row);
+  const savedOwner = (input as PreviewCommentArtifactAnchor).owner;
+  const binding = normalizeOwner(savedOwner);
+  if (savedOwner !== undefined && !binding) return;
+  const choices = normalizeChoices(view.choices);
+  if (view.choices !== undefined && !choices) return;
   // A partial chain could resolve the same label or row in the wrong view.
   if ((row !== undefined && !normalizedRow) || (display !== undefined && !displayChain)) return undefined;
   return {
     sourceRevision, target: identity,
+    ...(trigger && caption ? { objectView: { trigger, caption } } : {}),
+    ...(binding ? { owner: binding } : {}),
     ...(identity.tag === 'img' && typeof imageRevision === 'string' && /^\d{1,12}:[0-9a-f]{1,8}$/.test(imageRevision)
       ? { imageRevision } : {}),
     ...(owner ? { scope: owner } : {}),
     ...(displayChain ? { display: displayChain } : {}),
     ...(sourceMarked === true ? { sourceMarked: true } : {}),
     ...(normalizedRow ? { row: normalizedRow } : {}),
-    view: { hash: view.hash, ...(view.pageId ? { pageId: view.pageId } : {}), ...(view.tabs ? { tabs: [...view.tabs] } : {}) },
+    view: { hash: view.hash, ...(view.pageId ? { pageId: view.pageId } : {}), ...(view.tabs ? { tabs: [...view.tabs] } : {}),
+      ...(choices ? { choices } : {}) },
   };
 }
 
@@ -618,10 +747,16 @@ export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewComme
     ? presentation.dependencies.map(({ key, value }) => ({ key, value })) : undefined;
   const viewportOffset = referenceOffset(reference?.viewportOffset);
   const view = reference?.view;
+  const choices = normalizeChoices(view?.choices);
   const fingerprint = normalizeCommentFingerprint(reference?.fingerprint);
-  const unresolved = invalidEvidence ? { sourceRevision: artifactAnchor?.sourceRevision, display: undefined }
-    : !anchorId && reference?.unresolved;
-  const display = unresolved && normalizeCommentDisplay(unresolved.display);
+  const unresolved: PreviewCommentReference['unresolved'] = invalidEvidence && artifactAnchor
+    ? { sourceRevision: artifactAnchor.sourceRevision, reason: 'invalidEvidence',
+      ...(artifactAnchor.owner ? { owner: artifactAnchor.owner } : {}) }
+    : !anchorId ? reference?.unresolved : undefined;
+  const owner = normalizeOwner(unresolved?.owner);
+  const reason = unresolved?.owner !== undefined && !owner ? 'invalidEvidence' : unresolved?.reason;
+  const candidate = normalizeCommentDisplay(unresolved?.candidate);
+  const display = !reason && !unresolved?.candidate && normalizeCommentDisplay(unresolved?.display);
   const homeView = normalizeCommentDisplayView(homePoint?.view);
   return {
     ...(homePoint && [homePoint.x, homePoint.y].every(value => Number.isFinite(value) && value >= 0 && value <= 10_000_000)
@@ -643,10 +778,15 @@ export function normalizePreviewCommentMarker(input: unknown): Pick<PreviewComme
     } } : {}),
     ...(view && typeof view.hash === 'string' && view.hash.length <= 1024 && viewportOffset ? { reference: {
       view: { hash: view.hash, ...(validMarkerKey(view.pageId) ? { pageId: view.pageId } : {}),
+        ...(choices ? { choices } : {}),
         ...(Array.isArray(view.tabs) && view.tabs.length <= 24 && view.tabs.every(validMarkerKey) ? { tabs: [...view.tabs] } : {}) },
       ...(fingerprint ? { fingerprint } : {}),
       ...(unresolved && typeof unresolved.sourceRevision === 'string' && /^\d{1,12}:[0-9a-f]{1,8}$/.test(unresolved.sourceRevision)
-        ? { unresolved: { sourceRevision: unresolved.sourceRevision, ...(display ? { display } : {}) } } : {}),
+        ? { unresolved: {
+          sourceRevision: unresolved.sourceRevision, ...(owner ? { owner } : {}), ...(display ? { display } : {}),
+          ...(reason === 'invalidEvidence' || reason === 'entryAmbiguous' || reason === 'ownerAmbiguous' || reason === 'targetInsufficient' || reason === 'missingEntry'
+            ? { reason, ...(candidate ? { candidate } : {}) } : {}),
+        } } : {}),
       viewportOffset,
       ancestorChain: Array.isArray(reference?.ancestorChain) ? reference.ancestorChain.slice(0, 24).flatMap(item => {
         const identity = normalizeCommentFingerprint(item?.identity);
@@ -873,11 +1013,13 @@ export interface PreviewCommentRecovery {
 
 /** Merge only validated marker evidence into the stored position, never client-supplied geometry. */
 export function mergePreviewCommentRecovery(position: PreviewCommentPosition, evidence: unknown) {
+  if (position.reference?.unresolved?.reason || position.reference?.unresolved?.candidate) return;
   const { anchorId, artifactAnchor } = normalizePreviewCommentMarker(evidence);
   if (!anchorId || !artifactAnchor?.display || position.artifactAnchor?.display
     || (position.anchorId && position.anchorId !== anchorId)) return;
   const revision = position.artifactAnchor?.sourceRevision ?? position.reference?.unresolved?.sourceRevision;
   if (revision && revision !== artifactAnchor.sourceRevision) return;
+  if (position.artifactAnchor?.owner && JSON.stringify(position.artifactAnchor.owner) !== JSON.stringify(artifactAnchor.owner)) return;
   const recovered = { ...position, anchorId, artifactAnchor };
   if (position.reference?.unresolved) {
     recovered.reference = { ...position.reference };

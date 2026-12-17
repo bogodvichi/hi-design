@@ -9380,6 +9380,10 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [savingComment, setSavingComment] = useState(false);
  const [sendingBoardBatch, setSendingBoardBatch] = useState(false);
   const [commentSavedToast, setCommentSavedToast] = useState<string | null>(null);
+  const [locationNotice, setLocationNotice] = useState<{
+    id: string;
+    label: NonNullable<ReturnType<typeof commentFocusLabel>>;
+  } | null>(null);
   const [unlocatedCommentId, setUnlocatedCommentId] = useState<string | null>(null);
   const [commentPreview] = useState(() => createCommentPreviewLifecycle<PreviewComment>({
     requestId: () => commentFocusPrefix + '-' + ++commentFocusSerial.current,
@@ -9391,7 +9395,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     },
     timedOut: comment => {
       setUnlocatedCommentId(comment.id);
-      if (comment.position.anchorId) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
+      setLocationNotice({ id: comment.id, label: 'anchorUnavailable' });
     },
   }));
   const [templateSavedToast, setTemplateSavedToast] = useState<string | null>(null);
@@ -13054,8 +13058,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         const valid = Boolean(target.elementId && isValidCommentOverlayPosition(target.position) && !data.hidden);
         if (!focus || !commentPreview.result(data.requestId, activePreviewCommentIdRef.current, data, valid)) return;
         commentFocusWindow.current = null;
-        const label = commentFocusLabel(data);
-        setCommentSavedToast(label ? t(`chat.comments.${label}`) : null);
+        const label = commentFocusLabel(valid ? data : { ...data, locationKind: 'text' });
+        setLocationNotice(label ? { id: focus.comment.id, label } : null);
         if (!valid) {
           setActiveCommentTarget(null);
           setHoveredCommentTarget(null);
@@ -15056,6 +15060,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const recovered = recoveredPositions.get(comment.id);
     if (recovered) comment = { ...comment, position: recovered };
     setCommentSavedToast(null);
+    setLocationNotice(null);
     setUnlocatedCommentId(null);
     resumedCommentDraftRef.current = null;
     revealCommentInFrameRef.current = comment.position.anchorId ? comment.id : null;
@@ -15069,6 +15074,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     } else {
       commentPreview.cancel();
       setUnlocatedCommentId(comment.id);
+      setLocationNotice({ id: comment.id, label: 'anchorUnavailable' });
     }
     setActiveCommentTarget(null);
     setHoveredCommentTarget(null);
@@ -17402,7 +17408,16 @@ async function openReviewListModal() {
                     document.body,
                   )
                 : null}
-              {workspaceActive && commentSavedToast ? (
+              {workspaceActive && boardMode && locationNotice && activeComposerComment?.id === locationNotice.id ? (
+                <div className="comment-toast-anchor">
+                  <Toast
+                    key={locationNotice.label}
+                    message={t(`chat.comments.${locationNotice.label}`)}
+                    ttlMs={4000}
+                    onDismiss={() => setLocationNotice(null)}
+                  />
+                </div>
+              ) : workspaceActive && commentSavedToast ? (
                 <div className="comment-toast-anchor">
                   <Toast
                     message={commentSavedToast}

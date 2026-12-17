@@ -645,6 +645,17 @@ describe('new-tab comments wrapper', () => {
       expect(window.getComputedStyle(original).display).toBe('none');
       click();
       result(pending, { hidden: true, homeRequired: true });
+      const failed = document.querySelector<HTMLIFrameElement>('iframe:not(#preview):not(#original-preview)')!;
+      failed.dispatchEvent(new window.Event('load'));
+      result(failed, { hidden: true, locationKind: 'text', locationReason: 'entryAmbiguous' });
+      const toast = document.querySelector<HTMLElement>('#comment-save-toast')!;
+      expect(toast.textContent).toContain('Couldn’t find this comment’s location');
+      expect(document.querySelector('[data-comment-card]')?.textContent).not.toContain('Couldn’t find');
+      expect(document.querySelector('#status')?.textContent).toBe('');
+      expect(toast.childElementCount).toBe(0);
+      click();
+      expect(toast.textContent).toBe('');
+      result(pending, { hidden: true, homeRequired: true });
       click();
       expect(document.querySelector('#preview')).toBe(pending);
       expect(document.querySelectorAll('iframe')).toHaveLength(2);

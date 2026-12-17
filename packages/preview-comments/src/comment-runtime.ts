@@ -109,14 +109,10 @@ export function createCommentPreviewLifecycle<T extends { id: string; position: 
 }
 
 export function commentFocusLabel(result: FocusResult) {
-  switch (result.locationReason) {
-    case 'targetRemoved': return 'anchorTargetRemoved';
-    case 'markerConflict': return 'anchorMarkerConflict';
-    case 'missingEntry': return 'anchorMissingEntry';
-    case 'blockedByOverlay': return 'anchorObscured';
-  }
+  if (result.locationKind === 'exact' || result.locationKind === 'historical') return null;
+  if (result.locationReason === 'targetRemoved') return 'anchorTargetRemoved';
   if (result.locationKind === 'reference') return 'anchorReferenceArea';
-  return result.anchorUnavailable ? 'anchorUnavailable' : null;
+  return result.locationKind === 'text' || result.hidden || result.anchorUnavailable ? 'anchorUnavailable' : null;
 }
 
 type Fingerprint = { tag: string; selector: string; text?: string };
@@ -127,7 +123,7 @@ type SavedPosition = {
     fingerprint?: Fingerprint;
     view: unknown;
     ancestorChain?: { identity: Fingerprint }[];
-    unresolved?: { sourceRevision: string; display?: unknown };
+    unresolved?: { sourceRevision: string; display?: unknown; reason?: string };
   };
   homePoint?: unknown;
 };
@@ -192,14 +188,14 @@ export function installCommentCardTooltips(panel: HTMLElement) {
 
 export function recoveredCommentDisplayKey(previewKey: string, comment: { id: string; position: SavedPosition }) {
   const { anchorId, reference } = comment.position;
-  return `od-comment-display:${JSON.stringify([previewKey, anchorId ?? [comment.id, reference?.fingerprint]])}`;
+  return `od-comment-display:${JSON.stringify([previewKey, comment.id, anchorId ?? reference?.fingerprint])}`;
 }
 
 export function recoveredCommentEvidence(comment: { position: SavedPosition; selector: string }, recovery: {
   anchorId?: string; sourceRevision?: string; imageRevision?: string; display?: unknown;
 }) {
   const { anchorId, artifactAnchor, reference } = comment.position;
-  if (!recovery || !/^auto_[0-9a-f]{16}$/.test(recovery.anchorId ?? '')
+  if (reference?.unresolved?.reason || !recovery || !/^auto_[0-9a-f]{16}$/.test(recovery.anchorId ?? '')
     || !/^\d{1,12}:[0-9a-f]{1,8}$/.test(recovery.sourceRevision ?? '')) return;
   if (anchorId ? !artifactAnchor || artifactAnchor.display || anchorId !== recovery.anchorId
     || artifactAnchor.sourceRevision !== recovery.sourceRevision : !comment.position.homePoint || !reference) return;

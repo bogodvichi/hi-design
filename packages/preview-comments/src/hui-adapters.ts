@@ -426,7 +426,7 @@ export const HUI_ADAPTERS = String.raw`
       var date = target.panel.date;
       return date instanceof Date && date.getFullYear() === target.year && date.getMonth() === target.month;
     }
-    function closeDialog(popup){
+    async function closeDialog(popup){
       // Never infer a close action from a header, icon or button style.
       // Only ask the owning dialog to close. A veto leaves the layer intact.
       if (popup.matches('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
@@ -444,22 +444,56 @@ export const HUI_ADAPTERS = String.raw`
           return !displayPopupVisible(popup) || api.visible?.value === false ? true : null;
         }
       }
-      var dialog = popup.__vue__;
-      if (dialog?.$el !== popup) return false;
+      var root = popup;
+      while (root && !root.__vue__) root = root.parentElement;
+      var dialog = root?.__vue__;
+      if (!dialog || dialog.$el !== root) return false;
       // A transition can share the Vue 2 root. Never emit a model update,
       // choose cancel or invoke a business callback to dismiss a message.
-      while (dialog.$parent?.$el === popup && !dialog.handleClose && !dialog.handleAction) dialog = dialog.$parent;
+      while (dialog.$parent?.$el === root && !dialog.requestClose && !dialog.handleClose && !dialog.handleAction) dialog = dialog.$parent;
+      if (root !== popup) {
+        if (dialog.$parent?.$refs?.drawer === popup) dialog = dialog.$parent;
+        if (dialog.$refs?.drawer !== popup) return false;
+      }
       if (dialog.handleAction) return null;
       var close = dialog.requestClose || dialog.handleClose;
       if (typeof close !== 'function') return null;
       close.call(dialog);
+      // Vue 2 applies the parent visibility update on the next microtask.
+      await Promise.resolve();
       return !displayPopupVisible(popup) || dialog.visible === false ? true : null;
     }
+    function generatedId(id){
+      return /^(?:h|el)-id-\d+-\d+$/.test(id);
+    }
     function generatedFieldId(tag, id){
-      return (tag === 'input' || tag === 'textarea') && /^(?:h|el)-id-\d+-\d+$/.test(id);
+      return (tag === 'input' || tag === 'textarea') && generatedId(id);
+    }
+    var renderedKeys = new WeakMap();
+    function itemKey(element){
+      var key = element.__vnode?.key;
+      if (key == null) {
+        var root = element;
+        while (root && !root.__vue__?._vnode) root = root.parentElement;
+        var tree = root?.__vue__?._vnode;
+        if (!tree) return;
+        var keys = renderedKeys.get(tree);
+        if (!keys) {
+          keys = new WeakMap();
+          var pending = [tree];
+          while (pending.length) {
+            var node = pending.pop();
+            if (node?.elm && node.key != null) keys.set(node.elm, node.key);
+            if (Array.isArray(node?.children)) for (var child of node.children) pending.push(child);
+          }
+          renderedKeys.set(tree, keys);
+        }
+        key = keys.get(element);
+      }
+      return typeof key === 'string' && key.length <= 180 && /[^0-9]/.test(key) && !key.startsWith('__vlist') && !key.startsWith('__transition-') ? key : undefined;
     }
     return {
-      control, fieldFor, triggerFor, optionValue, closeDialog, generatedFieldId,
+      control, fieldFor, triggerFor, optionValue, closeDialog, generatedId, generatedFieldId, itemKey,
       table, tableHost, tableHosts, tableRows, expansionCell, tableCategory, pageControls, displayRowRegion, displayPrimaryRow, navigationPageKey,
       calendarDay, calendarReplayMonth, calendarShowsMonth,
       selectors,
