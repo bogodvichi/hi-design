@@ -36,6 +36,26 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
     function visible(frame) {
       return frame.isConnected && frame.getClientRects().length && getComputedStyle(frame).visibility === 'visible';
     }
+    // Only the selected frame owns the inspector. A replacement with the same
+    // DOM id is a new browsing context and must not inherit pending commands.
+    let editSelection = null;
+    const finishingText = new WeakMap();
+    const selectionObserver = new MutationObserver(() => {
+      if (!editSelection) return;
+      const { frame, frameId } = editSelection;
+      if (frameFor(frameId) !== frame || !visible(frame) || !frame.hasAttribute('srcdoc')) {
+        stopSelection(true);
+      }
+    });
+    function stopSelection(notify) {
+      selectionObserver.disconnect();
+      const previous = editSelection;
+      editSelection = null;
+      if (!previous || !notify) return;
+      finishingText.set(previous.frame, previous.id);
+      post(previous.frame, {type:'od-edit-selected-target', id:null});
+      window.parent.postMessage({type:'od-edit-selection-lost', id:previous.id}, '*');
+    }
     function syncFrame(frame) {
       modes.forEach(message => post(frame, message));
       sendWatchedAnchors(frame);
@@ -43,6 +63,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
     install(function(frame, html, points) {
       if (!frameId(frame) || !html.trim()) return html;
       if (frames.has(frame) && html.includes('data-od-nested-preview-ready')) return html;
+      if (editSelection?.frame === frame) stopSelection(true);
       frame.setAttribute('data-od-nested-preview-frame', '');
       frames.add(frame);
       childTargets.delete(frame);
@@ -80,7 +101,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
       };
     }
     function scopedEdit(frame, id) {
-      return typeof id === 'string' && id.startsWith('runtime:body > ')
+      return typeof id === 'string' && id.startsWith('runtime:body ')
         ? 'runtime:iframe#' + frame.id + ' > ' + id.slice(8) : null;
     }
     function scopedComment(frame, data) {
@@ -183,6 +204,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
       for (const frame of frames) if (!frame.isConnected) frames.delete(frame);
       if (event.source === window.parent) {
         if (['od:comment-mode', 'od-edit-mode', 'od-edit-guides-mode', 'od-edit-capture-chrome'].includes(data.type)) {
+          if (data.type === 'od-edit-mode' && !data.enabled) stopSelection(false);
           modes.set(data.type, data);
           frames.forEach(frame => post(frame, data));
         } else if (data.type === 'od-edit-hover-reset' || data.type === 'od:comment-focus-cancel') {
@@ -197,13 +219,26 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
           watchedAnchors = data;
           frames.forEach(sendWatchedAnchors);
         } else if (['od-edit-selected-target', 'od-edit-request-tree', 'od-edit-pick', 'od-edit-preview-style', 'od-edit-preview-content',
-          'od-edit-preview-text', 'od-edit-text-finish'].includes(data.type)) {
+          'od-edit-preview-text', 'od-edit-text-finish', 'od-edit-state-request', 'od-edit-state-preview'].includes(data.type)) {
           const id = data.patch?.id ?? data.id;
-          const scope = /^runtime:iframe#([a-zA-Z_][a-zA-Z0-9_-]{0,100}) > (body > .+)$/.exec(id || '');
+          const scope = /^runtime:iframe#([a-zA-Z_][a-zA-Z0-9_-]{0,100}) > (body .+)$/.exec(id || '');
           const frame = scope && frameFor(scope[1]);
-          if (data.type === 'od-edit-selected-target') frames.forEach(other => {
-            if (other !== frame) post(other, { ...data, id: null });
-          });
+          if (data.type === 'od-edit-selected-target') {
+            stopSelection(false);
+            frames.forEach(other => {
+              if (other !== frame) post(other, { ...data, id: null });
+            });
+            if (frame && visible(frame)) {
+              finishingText.delete(frame);
+              editSelection = {frame, frameId:scope[1], id};
+              selectionObserver.observe(document.documentElement, {
+                subtree:true, childList:true, attributeFilter:['id','srcdoc','hidden','class','style'],
+              });
+            } else if (scope) {
+              window.parent.postMessage({type:'od-edit-selection-lost', id}, '*');
+              return;
+            }
+          }
           if (frame && scope) {
             const localId = 'runtime:' + scope[2];
             post(frame, data.patch ? { ...data, patch: { ...data.patch, id: localId } } : { ...data, id: localId });
@@ -235,7 +270,13 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
         }
         return;
       }
-      if (!visible(frame)) return;
+      // A just-hidden child can still be acknowledging the active text edit.
+      // Only allow that exact session to finish, never accept a new hidden pick.
+      if (!visible(frame)) {
+        if (data.type !== 'od-edit-text-commit' && !(data.type === 'od-edit-text-session' && data.active === false)) return;
+        if (!finishingText.has(frame) || finishingText.get(frame) !== scopedEdit(frame, data.id)) return;
+        if (data.type === 'od-edit-text-session') finishingText.delete(frame);
+      }
       let message;
       if (data.type === 'od:comment-targets' && Array.isArray(data.targets)) {
         childTargets.set(frame, data.targets);
@@ -253,7 +294,7 @@ export function buildNestedPreviewTools(comment: boolean, edit: boolean) {
         const id = scopedEdit(frame, data.id);
         if (id) message = { ...data, id, anchor: translate(frame, data.anchor),
           nodes: data.nodes.map(node => ({ ...node, id: scopedEdit(frame, node.id) })).filter(node => node.id) };
-      } else if (['od-edit-variables', 'od-edit-text-session', 'od-edit-text-draft', 'od-edit-text-commit',
+      } else if (['od-edit-selection-lost', 'od-edit-variables', 'od-edit-interaction', 'od-edit-text-session', 'od-edit-text-draft', 'od-edit-text-commit',
         'od-edit-preview-style-applied'].includes(data.type)) {
         const id = scopedEdit(frame, data.id);
         if (id) message = { ...data, id };

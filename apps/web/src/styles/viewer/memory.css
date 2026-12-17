@@ -715,7 +715,7 @@
 }
 .manual-edit-content-inspector {
   padding-bottom: var(--spacing-12);
-  border-bottom: var(--stroke-thin) solid var(--border);
+  border-bottom: var(--stroke-thin) solid var(--content-divider);
 }
 .cc-section { display: flex; flex-direction: column; gap: var(--spacing-8); }
 .cc-section-inactive { opacity: 0.58; }
@@ -964,7 +964,7 @@
 .cc-color-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
 .cc-color-tile {
   width: 100%; aspect-ratio: 1; border-radius: var(--radius-xs); padding: 0;
-  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent); cursor: pointer;
+  border: 1px solid var(--content-divider); cursor: pointer;
 }
 .cc-color-native {
   width: 100%; height: 22px; border: 1px solid var(--manual-edit-field-border);
@@ -1015,7 +1015,7 @@
 .cc-suggest-swatch {
   width: 14px; height: 14px; flex: 0 0 auto;
   border-radius: var(--radius-xs);
-  border: var(--stroke-thin) solid var(--border-strong);
+  border: var(--stroke-thin) solid var(--content-divider);
   background-clip: padding-box;
 }
 .cc-suggest-token {
@@ -1056,7 +1056,7 @@
 .manual-edit-layers,
 .manual-edit-modal,
 .manual-edit-changes {
-  border: 1px solid var(--border);
+  border: 1px solid var(--content-divider);
   border-radius: var(--radius);
   background: var(--bg-panel);
 }
@@ -1073,7 +1073,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--content-divider);
 }
 
 .manual-edit-panel-head h3 {
@@ -1101,7 +1101,7 @@
   height: auto;
   padding: 9px 10px;
   text-align: left;
-  border: 1px solid var(--border);
+  border: 1px solid var(--content-divider);
   border-radius: var(--radius);
   background: var(--bg-panel);
 }
@@ -1132,7 +1132,7 @@
 .manual-edit-modal {
   --manual-edit-field-bg: var(--bg-panel);
   --manual-edit-field-bg-hover: var(--bg-subtle);
-  --manual-edit-field-border: var(--border);
+  --manual-edit-field-border: var(--content-divider);
   --manual-edit-field-text: var(--text);
   --manual-edit-field-muted: var(--text-muted);
   color: var(--text);
@@ -1160,7 +1160,7 @@
   max-height: 100%;
   padding-bottom: 0;
   border-radius: var(--radius-xlarge);
-  border-color: var(--border);
+  border-color: var(--content-divider);
   background: color-mix(in srgb, var(--bg-panel) 94%, transparent);
   box-shadow: var(--shadow-lg);
 }
@@ -1175,7 +1175,7 @@
 .manual-edit-footer {
   flex: 0 0 auto;
   padding: var(--spacing-12) var(--spacing-16) var(--spacing-16);
-  border-top: var(--stroke-thin) solid var(--border);
+  border-top: var(--stroke-thin) solid var(--content-divider);
   background: color-mix(in srgb, var(--bg-panel) 94%, transparent);
 }
 .manual-edit-footer .cc-section {
@@ -1395,7 +1395,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 13px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--content-divider);
 }
 
 .manual-edit-modal-head span {
@@ -1419,7 +1419,7 @@
 .manual-edit-modal-head em {
   flex: 0 0 auto;
   padding: 4px 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--content-divider);
   border-radius: var(--radius-pill);
   color: var(--text-muted);
   font-size: 12px;
@@ -1439,7 +1439,7 @@
   gap: 10px;
   margin: 12px 12px 10px;
   padding: 10px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--content-divider);
   border-radius: var(--radius);
   background: var(--bg);
 }
@@ -1469,13 +1469,13 @@
   display: flex;
   gap: 6px;
   padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--content-divider);
   overflow-x: auto;
 }
 
 .manual-edit-tabs button {
   flex: 0 0 auto;
-  border: 1px solid var(--border);
+  border: 1px solid var(--content-divider);
   border-radius: var(--radius-sm);
   padding: 6px 9px;
   color: var(--text-muted);
@@ -1515,7 +1515,7 @@
 .manual-edit-field textarea,
 .manual-edit-field select {
   width: 100%;
-  border: var(--stroke-thin) solid var(--border);
+  border: var(--stroke-thin) solid var(--content-divider);
   border-radius: var(--radius-medium);
   padding: var(--spacing-10) var(--spacing-12);
   color: var(--text);
@@ -1607,7 +1607,7 @@
   display: grid;
   gap: 6px;
   padding: 9px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--content-divider);
   border-radius: var(--radius);
   background: var(--bg);
 }

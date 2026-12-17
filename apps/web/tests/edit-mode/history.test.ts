@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { formatEditHistory } from '../../src/edit-mode/history';
+import { formatEditHistory, historyBatch, historyPreviewPatches } from '../../src/edit-mode/history';
 import type { ManualEditHistoryEntry, ManualEditPatch } from '../../src/edit-mode/types';
 
 function record(patch: ManualEditPatch, before = {}): ManualEditHistoryEntry {
@@ -30,4 +30,39 @@ it('omits source payloads and embedded image data and keeps text edits on one li
   ], [], 'en');
   expect(text).toContain('`old` → `first\\nsecond`');
   expect(text).not.toContain('secret');
+});
+
+it('includes each gradient stop binding when copying edit history', () => {
+  const image = 'linear-gradient(135deg, var(--start), var(--end))';
+  const text = formatEditHistory('index.html', [
+    record({ kind: 'set-style', id: 'cta', styles: { backgroundImage: image } }),
+  ], [
+    { name: '--start', value: '#1277ff', source: 'colors.css', scope: ':root' },
+    { name: '--end', value: '#7744ff', source: 'colors.css', scope: ':root' },
+  ], 'en');
+  expect(text).toContain(image);
+  expect(text).toContain('#1277ff');
+  expect(text).toContain('#7744ff');
+});
+
+it('stops a history batch at another file or a broken digest chain', () => {
+  const page = record({ kind: 'set-text', id: 'hero', value: 'Changed' });
+  const table = record({ kind: 'set-token', token: '--ink', value: 'blue',
+    definition: { source: 'global.css', name: '--ink', value: 'red', scope: ':root' } });
+  const earlier = { ...page, inverse: { baseDigest: 'other-revision', edits: [] } };
+  expect(historyBatch([page, table, page], 3, 'index.html')?.group).toEqual([page]);
+  expect(historyBatch([table, table, page], -3, 'index.html')?.group).toEqual([table, table]);
+  expect(historyBatch([page, earlier], 2, 'index.html')?.group).toEqual([page]);
+  expect(historyBatch([earlier, page], -2, 'index.html')?.group).toEqual([earlier]);
+});
+
+it('collects all restored style keys per target and refreshes structural changes once', () => {
+  const color = record({ kind: 'set-style', id: 'button', styles: { color: 'red' } });
+  const size = record({ kind: 'set-style', id: 'button', styles: { fontSize: '16px' } });
+  const text = record({ kind: 'set-text', id: 'label', value: 'Next' });
+  expect(historyPreviewPatches([color, text, size, color, text])).toEqual([
+    { kind: 'set-style', id: 'button', styles: { color: 'red', fontSize: '16px' } },
+    text.patch,
+  ]);
+  expect(historyPreviewPatches([size, record({ kind: 'remove-element', id: 'button' })])).toBeNull();
 });

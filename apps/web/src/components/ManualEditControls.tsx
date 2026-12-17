@@ -3,7 +3,8 @@ import { ManualEditPopover, VariableOptions, type Anchor } from './ManualEditPop
 import type { ManualEditBridgeMessage, ManualEditStyles, ManualEditTreeNode } from '../edit-mode/types';
 import { Variables } from './ManualEditFields';
 import { ManualEditVariables, type SaveVariable } from './ManualEditVariables';
-import { variableGraph, boundVariable, compatibleValue, variableName, type EditVariable } from '../edit-mode/variables';
+import { variableGraph, boundVariable, variableName, type EditVariable } from '../edit-mode/variables';
+import { acceptsVariable, backgroundPatch, gradientDefinition } from '../edit-mode/fill';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
 import css from './ManualEditControls.module.css';
@@ -18,7 +19,7 @@ export function ManualEditControls({ frame, id, files, styles, onApply, pageName
   id: string;
   files: EditVariable[];
   styles: ManualEditStyles;
-  onApply: (field: Field, value: string) => void;
+  onApply: (patch: Partial<ManualEditStyles>) => void;
   pageName: string;
   source: string;
   onSave?: SaveVariable;
@@ -26,7 +27,7 @@ export function ManualEditControls({ frame, id, files, styles, onApply, pageName
   children: (layers: ReactNode, configuration: ReactNode) => ReactNode;
 }) {
   const t = useT();
-  const [editing, setEditing] = useState<Field | null>(null);
+  const [editing, setEditing] = useState<Field | { name: string } | null>(null);
   const [live, setLive] = useState<EditVariable[]>([]);
   const [popup, setPopup] = useState<Popup | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -78,10 +79,17 @@ export function ManualEditControls({ frame, id, files, styles, onApply, pageName
 
   const field = popup?.kind === 'value' ? popup.key : undefined;
   const current = field && boundVariable(styles[field]);
-  const options = useMemo(() => field ? values.filter(item => compatibleValue(field, item.value)) : [], [field, values]);
+  const options = useMemo(() => field ? values.filter(item => acceptsVariable(field, item.value)) : [], [field, values]);
   const fixed = options.find(item => !item.source && item.name === current);
-  function apply(value: string) {
-    if (field) onApply(field, value);
+  function apply(item: EditVariable, detach = false) {
+    if (!field) return;
+    const binding = 'var(' + item.name + ')';
+    const value = detach && field === 'backgroundImage'
+      ? gradientDefinition(binding, new Map(live.map(row => [row.name, row])))
+      : detach || item.source ? item.value : binding;
+    onApply(field === 'backgroundImage' || field === 'backgroundColor'
+      ? backgroundPatch(field, value, item.value)
+      : { [field]: value });
     setPopup(null);
   }
   const layers = id && frame ? (
@@ -92,11 +100,11 @@ export function ManualEditControls({ frame, id, files, styles, onApply, pageName
     </button>
   ) : null;
   return (
-    <Variables.Provider value={{ values, active: field, open(key, button) {
+    <Variables.Provider value={{ values, active: field, configure: onSave ? name => setEditing({ name }) : undefined, open(key, button) {
       setPopup(field === key ? null : { kind: 'value', key, button, anchor: button.getBoundingClientRect() });
     } }}>
       {children(layers, editing && onSave && (
-        <ManualEditVariables files={files} live={live} name={boundVariable(styles[editing])} pageName={pageName}
+        <ManualEditVariables files={files} live={live} name={typeof editing === 'string' ? boundVariable(styles[editing]) : editing.name} pageName={pageName}
           source={source} onSave={onSave} back={() => setEditing(null)} busy={busy} />
       ))}
       {popup && (
@@ -112,12 +120,12 @@ export function ManualEditControls({ frame, id, files, styles, onApply, pageName
             <VariableOptions key={field} groups={[
               { label: t('manualEdit.pageVariables'), items: options.filter(item => !item.source) },
               { label: t('manualEdit.fixedValues'), items: options.filter(item => item.source) },
-            ]} current={fixed} detach={fixed && (() => apply(fixed.value))}
+            ]} current={fixed} detach={fixed && (() => apply(fixed, true))}
               configure={onSave && (() => {
                 setEditing(popup.key);
                 setPopup(null);
               })}
-              choose={item => apply(item.source ? item.value : 'var(' + item.name + ')')} />
+              choose={item => apply(item)} />
           )}
         </ManualEditPopover>
       )}

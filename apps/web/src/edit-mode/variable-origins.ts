@@ -1,3 +1,5 @@
+import { MAX_GRADIENT_LENGTH } from './variables';
+
 // The preview lives in an opaque iframe. A temporary mirror of
 // the declarations lets the browser decide cascade order (including imports,
 // layers, media, specificity and inheritance) without changing the variable.
@@ -159,7 +161,8 @@ export const variableOriginsScript = String.raw`
       var key = computed.item(i);
       if (!key.startsWith('--') || key.startsWith(bindingPrefix)) continue;
       var value = computed.getPropertyValue(key).trim();
-      if (value && value.length <= 256) values[key] = value;
+      if (value && (value.length <= 256 || (value.length <= ${MAX_GRADIENT_LENGTH}
+        && /^(?:linear|radial)-gradient\(/i.test(value)))) values[key] = value;
     }
     var detail;
     try { detail = variableOrigins(el, values); } catch (_) { detail = { origins:{}, sheets:[] }; }

@@ -1,5 +1,7 @@
-import type { ManualEditHistoryEntry } from './types';
-import { boundVariable, tableName, variableGraph, type EditVariable } from './variables';
+import { applyProjectFileTextEdits } from '@open-design/contracts';
+import { composeProjectFileTextEdits } from '../runtime/project-file-text-patch';
+import type { ManualEditHistoryEntry, ManualEditPatch } from './types';
+import { tableName, variableGraph, type EditVariable } from './variables';
 
 // Keep pasted context readable. Never include source patches, full documents
 // or embedded binary assets in a conversation.
@@ -49,10 +51,10 @@ export function formatEditHistory(page: string, entries: ManualEditHistoryEntry[
       : patch.kind === 'set-link' ? { text: patch.text, href: patch.href } : { text: patch.value };
     const values = Object.entries(changes).map(([key, value]) => {
       const prop = patch.kind === 'set-style' ? key.replace(/[A-Z]/g, c => '-' + c.toLowerCase()) : key;
-      const name = patch.kind === 'set-style' && boundVariable(value);
-      if (name) {
+      if (patch.kind === 'set-style' && value.includes('var(')) {
+        const names = new Set(Array.from(value.matchAll(/var\(\s*(--[\w\u0080-\uFFFF-]+)/gu), match => match[1]));
         for (const item of variables) {
-          if (item.name === name && item.scope && !item.ambiguous) chain(item);
+          if (names.has(item.name) && item.scope && !item.ambiguous) chain(item);
         }
       }
       const old = before?.[key];
@@ -62,4 +64,53 @@ export function formatEditHistory(page: string, entries: ManualEditHistoryEntry[
   }
   if (chains.size) lines.push('', '### ' + (zh ? '当前变量引用' : 'Current variable references'), ...[...chains].map(value => '- ' + value));
   return lines.join('\n');
+}
+
+export function historyTargetFile({ patch }: ManualEditHistoryEntry, page: string) {
+  return patch.kind === 'set-token' ? patch.definition?.source ?? page : page;
+}
+
+// A history step stores both endpoints. Check the chain before applying any
+// offsets, and never combine across a file boundary or an external revision.
+export function historyBatch(entries: ManualEditHistoryEntry[], offset: number, page: string) {
+  const first = entries[0];
+  if (!first || !offset) return null;
+  const file = historyTargetFile(first, page);
+  const undo = offset > 0;
+  const start = undo ? 'inverse' : 'forward';
+  const end = undo ? 'forward' : 'inverse';
+  const group = [first];
+  let editCount = first[start].edits.length;
+  for (let i = 1; i < Math.min(entries.length, Math.abs(offset)); i++) {
+    const entry = entries[i]!;
+    if (historyTargetFile(entry, page) !== file || entries[i - 1]![end].baseDigest !== entry[start].baseDigest) break;
+    // Keep the merged request within the projectFileTextPatchSchema limit.
+    editCount += entry[start].edits.length;
+    if (editCount > 10_000) break;
+    group.push(entry);
+  }
+  return {
+    group, initial: first[start],
+    apply(source: string) {
+      const textPatch = group.length === 1 ? first[start] : {
+        baseDigest: first[start].baseDigest,
+        edits: composeProjectFileTextEdits(source.length, group.map(entry => entry[start].edits)),
+      };
+      return { textPatch, next: applyProjectFileTextEdits(source, textPatch.edits) };
+    },
+  };
+}
+
+// Read each affected field once from the final revision. Anything that needs
+// new markup or interaction rules is restored by one document refresh.
+export function historyPreviewPatches(group: ManualEditHistoryEntry[]) {
+  const patches = new Map<string, ManualEditPatch>();
+  for (const { patch } of group) {
+    if (patch.kind !== 'set-text' && (patch.kind !== 'set-style' || patch.interaction)) return null;
+    const key = patch.kind + ':' + patch.id;
+    const previous = patches.get(key);
+    patches.set(key, previous?.kind === 'set-style' && patch.kind === 'set-style'
+      ? { ...patch, styles: { ...previous.styles, ...patch.styles } } : patch);
+  }
+  return [...patches.values()];
 }

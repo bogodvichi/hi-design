@@ -21,6 +21,11 @@ export const PREVIEW_REDIRECT_LOOP_MESSAGE = 'od:redirect-loop-blocked';
  */
 export const PREVIEW_URL_GUARD_MAX_HTML_BYTES = 2 * 1024 * 1024;
 
+/** Matches the two writes intercepted by the nested preview bridge. */
+export function previewHtmlWritesSrcdoc(source: string): boolean {
+  return /(?:\.\s*srcdoc|\[\s*['"]srcdoc['"]\s*\])\s*=(?!=)|\bsetAttribute\s*\(\s*['"]srcdoc['"]/i.test(source);
+}
+
 /** Preserve the established Babel preview adapter. */
 export function previewHtmlKeepsLegacyTransport(source: string): boolean {
   return /<script\b[^>]*\btype\s*=\s*["']?text\/babel\b/i.test(source);
