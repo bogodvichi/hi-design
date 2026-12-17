@@ -259,6 +259,23 @@ describe('preview comment permission gating', () => {
     expect(listed.body.comments[0].position.anchorId).toBeUndefined();
   });
 
+  it('keeps the textarea placeholder and radio selection when reloading a saved comment', async () => {
+    const api = await startServer();
+    const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
+    const anchorId = 'auto_0123456789abcdef';
+    const fingerprint = { tag: 'textarea', selector: 'form > textarea', placeholder: 'Work order' };
+    const view = { hash: '', tabs: ['todo'], choices: [
+      { kind: 'radio', group: 'Action', value: 'Dispatch', options: ['Reset', 'Dispatch', 'Close'] },
+    ] };
+    const artifactAnchor = { sourceRevision: '642:82d5b2ee', target: fingerprint, view };
+    const reference = { view, fingerprint, ancestorChain: [], viewportOffset: { x: 0.5, y: 0.5 } };
+    const position = { ...api.commentTarget.position, anchorId, artifactAnchor, reference };
+    const target = { ...api.commentTarget, selector: `[data-comment-anchor="${anchorId}"]`, position };
+    expect((await api.json(route, { member: OWNER, method: 'POST', body: { target, note: 'Review' } })).status).toBe(200);
+    const listed = await api.json(route, { member: OWNER });
+    expect(listed.body.comments[0].position).toMatchObject({ anchorId, artifactAnchor, reference });
+  });
+
   it('keeps anchor evidence in each comment without rewriting the artifact on save or delete', async () => {
     const api = await startServer();
     const original = '<!doctype html><table data-comment-table-key="records"><tr><td>Room 6</td><td id="date">Sep 1</td></tr></table>';

@@ -140,7 +140,7 @@ describe('FileViewer manual edit regressions', () => {
       const rule = css.split(selector)[1]?.split('}')[0];
       expect(rule).toMatch(/border: 0;\s+border-radius: 0;/);
       expect(rule).toContain('box-shadow: none;');
-      if (selector === '.panel:global') expect(rule).toContain('border-left: 1px solid var(--border);');
+      if (selector === '.panel:global') expect(rule).toContain('border-left: 1px solid var(--content-divider);');
     }
   });
 

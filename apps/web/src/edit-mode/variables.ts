@@ -49,6 +49,14 @@ export function displayVariableValue(value: string): string {
   return '#' + channels.map(n => n.toString(16).padStart(2, '0')).join('').toUpperCase();
 }
 
+// Long gradients can contain many named stops. Keep the tighter bound for
+// unrelated custom properties (including embedded assets).
+export const MAX_GRADIENT_LENGTH = 4096;
+
+export function variableValueFits(value: string) {
+  return value.length <= 256 || (value.length <= MAX_GRADIENT_LENGTH && /^(?:linear|radial)-gradient\(/i.test(value));
+}
+
 export function compatibleValue(key: keyof ManualEditStyles, value: string) {
   if (!value || value.length > 256 || /[;{}<>\\]|(?:url|var|attr|env)\s*\(|\/\*/i.test(value)) return false;
   if (/^(?:initial|inherit|unset|revert|revert-layer)$/i.test(value)) return false;
@@ -208,7 +216,7 @@ export function variableGraph(items: EditVariable[]) {
     const order = sources(item);
     return names.map(([, name]) => order.find(source => source.has(name!))?.get(name!) ?? undefined);
   }
-  function trace(item: EditVariable) {
+  function trace(item: EditVariable, resolveStops = true) {
     const path: EditVariable[] = [];
     const seen = new Set<EditVariable>();
     let current: EditVariable | undefined = item;
@@ -222,10 +230,21 @@ export function variableGraph(items: EditVariable[]) {
     }
     const original = tables.get(tableName(item))?.get(item.name);
     const liveValue = original?.value === item.value ? original.activeValue : undefined;
-    return { path, cycle: false, resolved: liveValue ?? current?.value };
+    let resolved = liveValue ?? current?.value;
+    // Non-active tables have no browser-computed preview. Substitute simple
+    // color aliases only in the preview, keeping the source path intact.
+    if (resolveStops && !liveValue && current && resolved && /^(?:linear|radial)-gradient\(/i.test(resolved)) {
+      const order = sources(current);
+      resolved = resolved.replace(/var\(\s*(--[\w\u0080-\uFFFF-]+)\s*\)/gu, (raw, name: string) => {
+        const stop = order.find(source => source.has(name))?.get(name);
+        const color: string | undefined = stop && !stop.ambiguous ? trace(stop, false).resolved : undefined;
+        return color && compatibleValue('color', color) ? color : raw;
+      });
+    }
+    return { path, cycle: false, resolved };
   }
   function invalid(item: EditVariable, value: string) {
-    if (!value || value.length > 256 || item.ambiguous || !item.source) return true;
+    if (!value || !variableValueFits(value) || item.ambiguous || !item.source) return true;
     const json = isJsonVariable(item);
     if (!json && !safeCssVariableValue(value)) return true;
     if (json && /[{}]/.test(value) && !/^\{[^{}]+\}$/.test(value)) return true;

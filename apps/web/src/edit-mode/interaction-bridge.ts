@@ -22,7 +22,7 @@ export const interactionBridgeScript = String.raw`
   }
   function inspectInteraction(el, id, requested, editing) {
     restoreInteraction();
-    if (!enabled || !el || typeof id !== 'string' || id.startsWith('runtime:') || !el.matches(discoverySelector)) return;
+    if (!enabled || !el || typeof id !== 'string' || (!nestedEditFrame && id.startsWith('runtime:')) || !el.matches(discoverySelector)) return;
     var states = new Set(), rules = [], exclusions = {};
     el.setAttribute('data-od-edit-state','normal');
     function visit(sheet) {
@@ -87,7 +87,10 @@ export const interactionBridgeScript = String.raw`
     if (!el || !data.rules || stateScopes.get(el) !== data.scope) return;
     var state = el.getAttribute('data-od-edit-state') || 'normal';
     restoreInteraction();
-    el.setAttribute('data-od-state-key', data.scope);
+    if (nestedEditFrame) {
+      nestedScopes[data.id.slice(8)] = data.scope;
+      refreshNestedOverrides();
+    } else el.setAttribute('data-od-state-key', data.scope);
     var sheet = document.querySelector('style[data-od-state-styles]');
     if (!sheet) {
       sheet = document.createElement('style');

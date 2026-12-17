@@ -44,7 +44,7 @@
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--content-divider);
   background: var(--comment-panel-bg);
 }
 
@@ -189,7 +189,7 @@
   gap: 4px;
 }
 
-.panel :global(.cc-value) > input {
+.panel :global(.cc-value) > :is(input, button[data-fill-label]) {
   min-width: 0;
   flex: 1 1 0;
   height: 26px;
@@ -204,6 +204,8 @@
   text-overflow: ellipsis;
 }
 
+.panel button[data-fill-label] { display: block; cursor: pointer; white-space: nowrap; overflow: hidden; }
+.panel button[data-fill-label]:disabled { color: var(--text-muted); cursor: help; }
 .panel :global(.cc-value) > input::placeholder { color: var(--text-muted); }
 .panel :global(.cc-row):has([data-bound=true]) .steps { display: none; }
 
@@ -269,7 +271,7 @@
   height: 18px;
   padding: 0;
   background-clip: padding-box;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--content-divider);
   border-radius: var(--radius-medium);
   cursor: pointer;
 }

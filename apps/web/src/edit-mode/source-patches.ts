@@ -3,7 +3,7 @@ import { emptyManualEditStyles, MANUAL_EDIT_STYLE_PROPS, type ManualEditFields, 
 import { interactionRules, replaceInteractionRules } from './interaction-styles';
 import { FLOW_CONTAINERS, RESTRICTED_CHILDREN } from './layout-drag';
 import { manualEditDomPathForElement, MANUAL_EDIT_DISCOVERY_SELECTOR } from './bridge';
-import { manualEditRuntimeSelector } from './runtime-target';
+import { manualEditRuntimeSelector, NESTED_TARGET_KEYS, syncNestedOverrides, uniqueRuntimeElement } from './runtime-target';
 import type { SourceChange, SourceEdit, SourceNode } from './source-edit-plan';
 import { requestSourceEdits, type SourceEditRequest } from './source-edit-worker-client';
 import { nestedScriptArgument, nestedSrcdocInstallerSource } from '../runtime/nested-srcdoc';
@@ -27,7 +27,11 @@ const RUNTIME_OVERRIDE_APPLIER_SOURCE = `
     if (window.CSS && CSS.escape) return CSS.escape(value);
     return String(value).replace(/"/g, '\\\\"');
   }
+  var uniqueElement = ${uniqueRuntimeElement.toString()};
+  var syncNested = ${syncNestedOverrides.toString()};
+  var keyedSheet;
   function byId(id) {
+    if (id.startsWith('runtime:body ')) return uniqueElement(id.slice(8));
     if (id.indexOf('runtime:') === 0) return document.querySelector(id.slice('runtime:'.length));
     return document.querySelector('[data-od-id="' + cssEscape(id) + '"]');
   }
@@ -36,6 +40,17 @@ const RUNTIME_OVERRIDE_APPLIER_SOURCE = `
   }
   function applyAll() {
     var data = readOverrides();
+    if (data.states || data.keyedStyles) {
+      if (!keyedSheet) {
+        keyedSheet = document.createElement('style');
+        document.head.appendChild(keyedSheet);
+      }
+      var scopes = {};
+      for (var id of Object.keys(data.states || {})) {
+        if (id.startsWith('runtime:body ')) scopes[id.slice(8)] = data.states[id].scope;
+      }
+      syncNested(data.keyedStyles || {}, scopes, keyedSheet, uniqueElement);
+    }
     Object.keys(data.text || {}).forEach(function (id) {
       var el = byId(id);
       var value = textValue(data.text[id]);
@@ -88,19 +103,20 @@ const RUNTIME_OVERRIDE_APPLIER_SOURCE = `
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', applyAll, { once: true });
   else applyAll();
-  var root = document.getElementById('root') || document.body;
+  var root = document.body;
   if (window.MutationObserver && root) {
     var pending = 0;
-    new MutationObserver(function () {
-      if (pending) return;
+    new MutationObserver(function (changes) {
+      if (pending || changes.every(function(change) { return change.target.closest?.('[data-od-edit-guides-layer]'); })) return;
       pending = window.setTimeout(function () {
         pending = 0;
         applyAll();
       }, 0);
-    }).observe(root, { childList: true, subtree: true });
+    }).observe(root, { childList: true, subtree: true, attributeFilter: ${JSON.stringify(NESTED_TARGET_KEYS)} });
   }
 })();`;
 interface RuntimeContentOverrides {
+  states?: Record<string, { scope: string; css: string }>;
   text?: Record<string, string>;
   links?: Record<string, { text: string; href: string }>;
   images?: Record<string, { src: string; alt: string }>;
@@ -183,7 +199,22 @@ function editManualDocument(
   if (patch.kind === 'set-style' && patch.interaction) {
     const { scope } = patch.interaction;
     const rules = interactionRules(patch.interaction, patch.styles);
-    if (!el || !rules || (el.hasAttribute('data-od-state-key') && el.getAttribute('data-od-state-key') !== scope)
+    if (!rules) return { ok: false };
+    if (manualEditRuntimeSelector(patch.id)?.startsWith('iframe#')) {
+      // A srcdoc target has no element in the parent source. Keep its state
+      // rules with the frame-local overrides, never on the parent document.
+      const overrides = readRuntimeContentOverrides(doc);
+      const states = overrides.states ??= {};
+      const previous = states[patch.id];
+      const prefix = patch.id.split(' > ')[0] + ' > ';
+      if ((previous && previous.scope !== scope) || Object.entries(states).some(([id, entry]) =>
+        id !== patch.id && id.startsWith(prefix) && entry.scope === scope)) return { ok: false };
+      states[patch.id] = { scope, css: replaceInteractionRules(previous?.css ?? '', rules) };
+      runtimeOverridesElement(doc).textContent = safeJsonForScript(overrides);
+      ensureNestedRuntimeOverrideApplier(doc);
+      return { ok: true };
+    }
+    if (!el || (el.hasAttribute('data-od-state-key') && el.getAttribute('data-od-state-key') !== scope)
       || Array.from(doc.querySelectorAll('[data-od-state-key="' + scope + '"]')).some(other => other !== el)) return { ok: false };
     el.setAttribute('data-od-state-key', scope);
     let sheet = doc.querySelector('style[data-od-state-styles]');
@@ -320,6 +351,10 @@ function escapeSourceText(text: string): string {
 
 function planManualEditChanges(doc: Document, source: string, patch: ManualEditPatch): (() => SourceChange[]) | null {
   if (!('id' in patch)) return null;
+  if (manualEditRuntimeSelector(patch.id)) {
+    if (patch.id.startsWith('runtime:iframe#') && !doc.getElementById(NESTED_MANUAL_EDIT_APPLY_ID)) return null;
+    return isManualEditFullHtmlDocument(source) ? planRuntimeOverrideChanges(doc) : null;
+  }
   if (patch.kind === 'set-style' && patch.interaction) {
     const el = findEditableElement(doc, patch.id);
     if (!el) return null;
@@ -333,10 +368,6 @@ function planManualEditChanges(doc: Document, source: string, patch: ManualEditP
       if (!before) changes.push({ kind: 'attribute', node, name, before, value: name + '="' + patch.interaction!.scope + '"' });
       return changes;
     };
-  }
-  if (manualEditRuntimeSelector(patch.id)) {
-    if (patch.id.startsWith('runtime:iframe#') && !doc.getElementById(NESTED_MANUAL_EDIT_APPLY_ID)) return null;
-    return isManualEditFullHtmlDocument(source) ? planRuntimeOverrideChanges(doc) : null;
   }
   if (patch.kind !== 'set-text' && patch.kind !== 'set-style' && patch.kind !== 'set-link' && patch.kind !== 'set-image') return null;
   const el = findEditableElement(doc, patch.id);
@@ -379,6 +410,7 @@ function planRuntimeOverrideChanges(doc: Document): (() => SourceChange[]) | nul
     () => doc.getElementById(MANUAL_EDIT_RUNTIME_OVERRIDES_ID),
     () => doc.getElementById(MANUAL_EDIT_RUNTIME_APPLY_ID),
     () => doc.querySelector('style[data-od-state-styles]'),
+    () => doc.getElementById(NESTED_MANUAL_EDIT_APPLY_ID),
   ];
   const payload = doc.getElementById('od-brand-payload');
   const head = sourceNode(doc.head);
@@ -745,6 +777,7 @@ function writeRuntimeContentOverrides(doc: Document, overrides: RuntimeContentOv
 
 function pruneRuntimeContentOverrides(overrides: RuntimeContentOverrides): RuntimeContentOverrides {
   const next: RuntimeContentOverrides = {};
+  if (overrides.states && Object.keys(overrides.states).length) next.states = overrides.states;
   if (overrides.text && Object.keys(overrides.text).length > 0) next.text = overrides.text;
   if (overrides.links && Object.keys(overrides.links).length > 0) next.links = overrides.links;
   if (overrides.images && Object.keys(overrides.images).length > 0) next.images = overrides.images;
@@ -774,8 +807,10 @@ function ensureRuntimeOverrideApplier(doc: Document): void {
 }
 
 function ensureNestedRuntimeOverrideApplier(doc: Document): void {
-  if (doc.getElementById(NESTED_MANUAL_EDIT_APPLY_ID)) return;
-  const script = doc.createElement('script');
+  const existing = doc.getElementById(NESTED_MANUAL_EDIT_APPLY_ID);
+  // Previously generated child appliers only understood positional selectors.
+  if (existing && (existing.localName !== 'script' || existing.textContent?.includes('nested.keyedStyles'))) return;
+  const script = existing ?? doc.createElement('script');
   script.id = NESTED_MANUAL_EDIT_APPLY_ID;
   script.style.display = 'none';
   script.textContent = `(function(){
@@ -790,19 +825,29 @@ function ensureNestedRuntimeOverrideApplier(doc: Document): void {
       let data = {};
       try { data = JSON.parse(source?.textContent || '{}'); } catch (_) {}
       const nested = {};
-      for (const kind of ['text', 'links', 'images', 'attrs', 'html']) {
+      for (const kind of ['text', 'links', 'images', 'attrs', 'html', 'states']) {
         const values = Object.entries(data[kind] || {}).filter(([id]) => id.startsWith(idPrefix));
         if (values.length) nested[kind] = Object.fromEntries(values.map(([id, value]) => ['runtime:' + id.slice(idPrefix.length), value]));
       }
       const rules = document.querySelector('style[data-od-manual-edit-runtime-overrides]')?.sheet?.cssRules;
-      const css = Array.from(rules || []).filter(rule => rule.selectorText?.startsWith(prefix))
-        .map(rule => rule.cssText.slice(prefix.length)).join('\\n');
+      const positional = [];
+      for (const rule of Array.from(rules || [])) {
+        if (!rule.selectorText?.startsWith(prefix)) continue;
+        const selector = rule.selectorText.slice(prefix.length);
+        if (selector.startsWith('body > ')) positional.push(rule.cssText.slice(prefix.length));
+        else (nested.keyedStyles ||= {})[selector] = rule.style.cssText;
+      }
+      const css = positional.join('\\n');
       if (!css && !Object.keys(nested).length) return html;
       const encode = value => JSON.stringify(value).replace(/</g, '\\\\u003c');
       const content = '<scr' + 'ipt type="application/json" id="od-manual-edit-runtime-overrides">' + encode(nested) + '</scr' + 'ipt>';
       const style = '<scr' + 'ipt>(()=>{const s=document.createElement("style");s.textContent=' + encode(css)
         + ';document.head.append(s)})()</scr' + 'ipt>';
-      const apply = '<scr' + 'ipt>' + childApplier + '</scr' + 'ipt>';
+      const stateCss = Object.values(nested.states || {}).map(entry => entry.css).join('\\n');
+      const stateStyle = stateCss ? '<scr' + 'ipt>(()=>{const s=document.createElement("style");'
+        + 's.setAttribute("data-od-state-styles","");s.textContent=' + encode(stateCss)
+        + ';document.head.append(s)})()</scr' + 'ipt>' : '';
+      const apply = stateStyle + '<scr' + 'ipt>' + childApplier + '</scr' + 'ipt>';
       html = points.bodyEnd < 0
         ? html + apply
         : html.slice(0, points.bodyEnd) + apply + html.slice(points.bodyEnd);
@@ -814,7 +859,7 @@ function ensureNestedRuntimeOverrideApplier(doc: Document): void {
         : content + style + html;
     });
   })();`;
-  doc.head.prepend(script);
+  if (!existing) doc.head.prepend(script);
 }
 
 function ensureRecord(parent: Record<string, unknown>, key: string): Record<string, unknown> {

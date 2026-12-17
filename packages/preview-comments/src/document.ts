@@ -12,10 +12,7 @@ export interface NewTabCommentLabels {
   comments: string;
   openComments: string;
   anchorUnavailable?: string;
-  anchorMissingEntry?: string;
-  anchorMarkerConflict?: string;
   anchorTargetRemoved?: string;
-  anchorObscured?: string;
   referenceArea?: string;
   altHint?: string;
   closeComments: string;
@@ -968,7 +965,7 @@ export function buildPreviewCommentDocument(
       render:renderPreview,
       abort:function(id) { sendFrame("od:comment-focus-cancel", { requestId:id }); },
       timedOut:function() {
-        setStatus(CONFIG.labels.anchorUnavailable || CONFIG.labels.failed, true);
+        showLocationNotice("anchorUnavailable");
         render();
       }
     });
@@ -1191,9 +1188,21 @@ export function buildPreviewCommentDocument(
       } catch (_) {}
       return "ntc-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
     }
+    function showLocationNotice(label) {
+      if (!label && !saveToast.hasAttribute("data-location")) return;
+      saveToast.toggleAttribute("data-location", Boolean(label));
+      clearTimeout(saveToastTimer);
+      saveToast.textContent = "";
+      if (!label) return;
+      var fallback = { anchorUnavailable:"Couldn’t find this comment’s location.",
+        anchorTargetRemoved:"The content this comment referred to was deleted.", anchorReferenceArea:"Couldn’t confirm the exact location." };
+      saveToast.textContent = CONFIG.labels[label === "anchorReferenceArea" ? "referenceArea" : label] || fallback[label];
+      saveToastTimer = setTimeout(function(){ saveToast.textContent = ""; }, 4000);
+    }
     function setStatus(message, isError) {
       if (!isError && message === CONFIG.labels.saved && message) {
         statusEl.textContent = "";
+        delete saveToast.dataset.location;
         saveToast.textContent = message;
         clearTimeout(saveToastTimer);
         saveToastTimer = setTimeout(function() { saveToast.textContent = ""; }, 2200);
@@ -1356,6 +1365,7 @@ export function buildPreviewCommentDocument(
     }
     function focusComment(comment) {
       preview.cancel();
+      showLocationNotice(null);
       if (activeCommentId !== comment.id) editDraft = null;
       activeCommentId = comment.id;
       currentTarget = null;
@@ -1401,6 +1411,7 @@ export function buildPreviewCommentDocument(
     }
     function closePopover() {
       preview.cancel();
+      showLocationNotice(null);
       activeCommentId = null;
       currentTarget = null;
       newDraft = "";
@@ -2521,10 +2532,7 @@ export function buildPreviewCommentDocument(
         if (!preview.result(data.requestId, activeComment.id, data, Boolean(focused))) return;
         if (!focused) hiddenCommentIds.add(activeComment.id);
         else hiddenCommentIds.delete(activeComment.id);
-        var label = focusLabel(data);
-        var anchorMessage = label === "anchorReferenceArea" ? CONFIG.labels.referenceArea || "Reference area"
-          : label && (CONFIG.labels[label] || CONFIG.labels.anchorUnavailable);
-        if (anchorMessage) setStatus(anchorMessage, Boolean(data.anchorUnavailable));
+        showLocationNotice(focusLabel(focused ? data : Object.assign({}, data, {locationKind:"text"})));
         if (focused) {
           if (Array.isArray(data.origins)) updateContentOrigins(data.origins);
           liveTargets[focused.elementId] = focused;
@@ -2685,9 +2693,7 @@ export function buildPreviewCommentDocument(
       }
       if (CONFIG.sharePreview && data.type === "share-focus") {
         if (!preview.result(data.requestId, activeCommentId, {}, data.ok)) return;
-        if (!data.ok) {
-          setStatus(CONFIG.labels.anchorUnavailable || CONFIG.labels.failed, true);
-        }
+        showLocationNotice(data.ok ? null : "anchorUnavailable");
         render();
         return;
       }

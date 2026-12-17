@@ -21,7 +21,7 @@ export const styleBindingsScript = String.raw`
           var index = ['Top','Right','Bottom','Left'].indexOf(side[2]);
           value = parts[index] || (index === 3 && parts[1]) || parts[0];
         }
-      } else if (key === 'backgroundColor') {
+      } else if (key === 'backgroundColor' || key === 'backgroundImage') {
         name = 'background';
         value = style.getPropertyValue(name);
       } else if (key === 'borderTopWidth') {
@@ -31,8 +31,11 @@ export const styleBindingsScript = String.raw`
     }
     if (!value) return null;
     value = value.trim();
+    // Retain the winning authored image, including var() inside individual
+    // color stops. The computed gradient has already lost those references.
+    var image = key === 'backgroundImage' && /^(?:linear|radial)-gradient\(/i.test(value);
     return { value: value, important: style.getPropertyPriority(name) === 'important',
-      binding: /^var\(\s*--[\w\u0080-\uFFFF-]+\s*(?:,[\s\S]*)?\)$/.test(value) ? value : '' };
+      binding: image || /^var\(\s*--[\w\u0080-\uFFFF-]+\s*(?:,[\s\S]*)?\)$/.test(value) ? value : '' };
   }
   function withStyleBindings(read) {
     if (!document.adoptedStyleSheets || !window.CSSStyleSheet) return read();

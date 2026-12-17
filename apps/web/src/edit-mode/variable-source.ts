@@ -1,7 +1,7 @@
 import parseCss from 'css-tree/parser';
 import { parse as parseHtml, type DefaultTreeAdapterTypes as Html } from 'parse5';
 import type { ProjectFile } from '@open-design/contracts';
-import { safeCssVariableValue, variableFiles, variableName, type EditVariable } from './variables';
+import { safeCssVariableValue, variableValueFits, variableFiles, variableName, type EditVariable } from './variables';
 
 type Located = EditVariable & { start: number; end: number; unit?: string };
 
@@ -107,7 +107,7 @@ function cssDefinitions(source: string, text: string, offset = 0): Located[] {
         const { start, end } = node.value.loc;
         const raw = text.slice(start.offset, end.offset);
         const value = raw.trim();
-        if (!value || value.length > 256) continue;
+        if (!value || !variableValueFits(value)) continue;
         const from = offset + start.offset + raw.indexOf(value);
         entries.push({ source, scope, name: node.property, value, start: from, end: from + value.length });
       }
@@ -155,7 +155,7 @@ function jsonDefinitions(source: string, text: string): Located[] {
       if (close !== '}' && close !== ']') throw new Error('Ambiguous JSON key');
     } else if (enabled && path.length && (typeof node === 'number' || typeof node === 'string')) {
       const value = String(node).trim();
-      if (value && value.length <= 256) entries.push({ source, name: path.join('.'), value, start, end: start + token[0].length });
+      if (value && variableValueFits(value)) entries.push({ source, name: path.join('.'), value, start, end: start + token[0].length });
     }
   }
   visit(data, [], true, 0);
@@ -205,7 +205,7 @@ export function fileVariables(source: string, text: string): EditVariable[] {
 
 export function replaceVariable(text: string, variable: EditVariable, value: string): string | null {
   const { source, scope, name } = variable;
-  if (!source || !value.trim() || value.length > 256) return null;
+  if (!source || !value.trim() || !variableValueFits(value)) return null;
   const matches = definitions(source, text).filter(item => item.name === name && item.scope === scope);
   const { occurrence, duplicates } = variable;
   if (occurrence !== undefined) {

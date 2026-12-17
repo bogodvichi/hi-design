@@ -344,6 +344,8 @@ export interface ProjectFileTextPreviewResponse {
   limit: number;
   mime: string;
   kind: ProjectFileKind;
+  /** A dynamically assigned child document was detected during the bounded HTML scan. */
+  hasNestedSrcdoc?: boolean;
   poweredPreview: {
     required: boolean;
     scannedBytes: number;
