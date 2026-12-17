@@ -32,7 +32,6 @@ const KNOWN_ERRORS: Record<string, keyof Dict> = {
   'Capture inputs with begin-build before compiling or verifying this artifact': 'developerTools.error.captureInputsFirst',
   'Build inputs changed; begin a new build after preparing source and configuration': 'developerTools.error.buildInputsChanged',
   'Build environment changed; begin a new build': 'developerTools.error.buildEnvironmentChanged',
-  'Build completion was not registered within 15 minutes': 'developerTools.error.buildCompletionTimeout',
   'The build runner changed; compile the artifact again': 'developerTools.error.buildRunnerChanged',
   'Source files changed since the last compilation': 'developerTools.error.sourceFilesChanged',
   'Build changed during verification': 'developerTools.error.buildChangedDuringVerification',
@@ -68,6 +67,11 @@ interface ErrorPattern {
 }
 
 const ERROR_PATTERNS: ErrorPattern[] = [
+  {
+    pattern: /^Build completion was not registered within (\d+) minutes$/,
+    key: 'developerTools.error.buildCompletionTimeout',
+    vars: match => ({ minutes: Number(match[1]) }),
+  },
   {
     pattern: /^Compiled artifact is (.+); compile it before sharing or reviewing$/,
     key: 'developerTools.error.compiledStatus',

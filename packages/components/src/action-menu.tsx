@@ -16,6 +16,7 @@ export interface ActionMenuEntry {
 
 export interface ActionMenuProps {
   label: string;
+  className?: string;
   groups: readonly (readonly ActionMenuEntry[])[];
   anchorRef: RefObject<HTMLButtonElement | null>;
   open: boolean;
@@ -26,7 +27,7 @@ export interface ActionMenuProps {
 }
 
 /** A controlled, anchored action list with adjacent, independently positioned submenus. */
-export function ActionMenu({ label, groups, anchorRef, open, onClose, submenuId, onSubmenuChange, submenuIndicator = '›' }: ActionMenuProps) {
+export function ActionMenu({ label, className, groups, anchorRef, open, onClose, submenuId, onSubmenuChange, submenuIndicator = '›' }: ActionMenuProps) {
   const id = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const submenuRef = useRef<HTMLDivElement>(null);
@@ -137,7 +138,8 @@ export function ActionMenu({ label, groups, anchorRef, open, onClose, submenuId,
   };
 
   return (
-    <div ref={panelRef} className={styles.menu} style={position} role="menu" aria-label={label} onKeyDown={onKeyDown}>
+    <div ref={panelRef} className={className ? `${styles.menu} ${className}` : styles.menu}
+      style={position} role="menu" aria-label={label} onKeyDown={onKeyDown}>
       {groups.filter(group => group.length).map((group, index) => (
         <div key={index} role="group" className={styles.group}>
           {group.map(entry => entry.content ? (

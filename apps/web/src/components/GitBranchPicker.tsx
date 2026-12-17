@@ -5,7 +5,8 @@ import type {
 } from '@open-design/contracts';
 import { normalizeGitRepositoryUrl } from '@open-design/contracts';
 import { useT } from '../i18n';
-import { CreateGitRepositoryDialog } from './CreateGitRepositoryDialog';
+import { ComposerPickerTrigger } from './ComposerPickerTrigger';
+import { CreateGitRepositoryDialog, GIT_REPOSITORY_OPTIONS_CHANGED } from './CreateGitRepositoryDialog';
 import { Icon } from './Icon';
 import styles from './GitBranchPicker.module.css';
 
@@ -16,6 +17,8 @@ interface Props {
   teamId: string | null;
   /** Team projects also expose the git refs configured in Project Config. */
   isTeamProject?: boolean;
+  /** Restrict repository configuration to the selected project. */
+  projectConfigurationOnly?: boolean;
   /** Selected project display name for the project-scope info row. */
   workspaceName?: string | null;
   /** Current workspace context used when creating a shared repository. */
@@ -97,7 +100,7 @@ function GitActionHint({
       data-testid={testId}
       aria-hidden
     >
-      <Icon name="alert-triangle" size={12} />
+      <Icon name="alert-triangle" size={16} />
     </span>
   );
 }
@@ -314,6 +317,7 @@ export function GitBranchPicker({
   value,
   teamId,
   isTeamProject = false,
+  projectConfigurationOnly = false,
   workspaceName,
   workspaceContext = null,
   onChange,
@@ -335,6 +339,14 @@ export function GitBranchPicker({
   const [createOpen, setCreateOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const repositoryScopeKey = isTeamProject && teamId ? `team:${teamId}` : 'shared';
+
+  useEffect(() => {
+    function reloadRepositories() {
+      setRepositoryRequest((token) => token + 1);
+    }
+    window.addEventListener(GIT_REPOSITORY_OPTIONS_CHANGED, reloadRepositories);
+    return () => window.removeEventListener(GIT_REPOSITORY_OPTIONS_CHANGED, reloadRepositories);
+  }, []);
 
   useEffect(() => {
     if (!open && !actionsOpen) return;
@@ -403,6 +415,12 @@ export function GitBranchPicker({
     setOpen(false);
   }
 
+  function clearSelectedBranch() {
+    onChange(null);
+    setOpen(false);
+  }
+
+  const canClear = value !== null && !readOnly;
   const triggerLabel = value?.branch ?? t('homeGitBranch.trigger');
   const selectedRepositoryKey = value ? repositoryUrlKey(value.repositoryUrl) : null;
   // Never let a result from the previous project leak into the current scope,
@@ -424,14 +442,19 @@ export function GitBranchPicker({
       className={`git-branch-picker ${styles.wrap}${className ? ` ${className}` : ''}`}
       data-testid="git-branch-picker"
     >
-      <button
-        type="button"
-        className={`git-branch-picker-trigger ${styles.trigger}`}
+      <ComposerPickerTrigger
+        icon="fork"
+        iconClassName={styles.triggerIcon}
+        className={`git-branch-picker-trigger ${styles.trigger} od-tooltip`}
         data-testid="git-branch-trigger"
-        data-composer-directory-trigger
         aria-expanded={triggerControlsActions ? actionsPanelOpen : panelOpen}
         aria-label={t('homeGitBranch.trigger')}
         title={value?.repositoryUrl ?? t('homeGitBranch.trigger')}
+        data-tooltip={canClear ? t('homeGitBranch.change') : undefined}
+        clearAction={canClear ? {
+          label: t('homeGitBranch.clear'),
+          onClear: clearSelectedBranch,
+        } : undefined}
         onClick={() => {
           if (triggerControlsActions) {
             setOpen(false);
@@ -442,7 +465,6 @@ export function GitBranchPicker({
           setOpen((v) => !v);
         }}
       >
-        <Icon name="fork" size={14} className={styles.triggerIcon} />
         <span className={`git-branch-picker-label ${styles.triggerLabel}`}>
           {triggerLabel}
         </span>
@@ -460,7 +482,7 @@ export function GitBranchPicker({
           size={14}
           className={styles.triggerChevron}
         />
-      </button>
+      </ComposerPickerTrigger>
 
       {actionsPanelOpen ? (
         <div
@@ -482,7 +504,7 @@ export function GitBranchPicker({
                 onOpenCommit?.();
               }}
             >
-              <Icon name="check" size={14} className={styles.itemIcon} />
+              <Icon name="check" size={16} className={styles.itemIcon} />
               <span className={styles.itemLabel}>{t('homeGitBranch.commit')}</span>
               <GitActionHint
                 hint={t('homeGitBranch.commitHint')}
@@ -500,7 +522,7 @@ export function GitBranchPicker({
                 onPull?.();
               }}
             >
-              <Icon name="refresh" size={14} className={styles.itemIcon} />
+              <Icon name="refresh" size={16} className={styles.itemIcon} />
               <span className={styles.itemLabel}>{t('homeGitBranch.pull')}</span>
               <GitActionHint
                 hint={t('homeGitBranch.pullHint')}
@@ -518,7 +540,7 @@ export function GitBranchPicker({
                 onPush?.();
               }}
             >
-              <Icon name="upload" size={14} className={styles.itemIcon} />
+              <Icon name="upload" size={16} className={styles.itemIcon} />
               <span className={styles.itemLabel}>{t('homeGitBranch.push')}</span>
               <GitActionHint
                 hint={t('homeGitBranch.pushHint')}
@@ -585,10 +607,10 @@ export function GitBranchPicker({
                               title={branch}
                               onClick={() => selectBranch(repo, branch)}
                             >
-                              <Icon name="fork" size={14} className={styles.itemIcon} />
+                              <Icon name="fork" size={16} className={styles.itemIcon} />
                               <span className={styles.itemLabel}>{branch}</span>
                               {isSelected ? (
-                                <Icon name="check" size={14} className={styles.itemActiveIcon} />
+                                <Icon name="check" size={16} className={styles.itemActiveIcon} />
                               ) : null}
                             </button>
                           );
@@ -611,7 +633,7 @@ export function GitBranchPicker({
                 data-testid="git-branch-configure"
                 onClick={() => setCreateOpen(true)}
               >
-                <Icon name="plus" size={14} className={styles.itemIcon} />
+                <Icon name="plus" size={16} className={styles.itemIcon} />
                 <span className={styles.itemLabel}>{t('homeGitBranch.configure')}</span>
               </button>
               {value ? (
@@ -620,12 +642,9 @@ export function GitBranchPicker({
                   role="menuitem"
                   className={styles.item}
                   data-testid="git-branch-clear"
-                  onClick={() => {
-                    onChange(null);
-                    setOpen(false);
-                  }}
+                  onClick={clearSelectedBranch}
                 >
-                  <Icon name="close" size={14} className={styles.itemIcon} />
+                  <Icon name="close" size={16} className={styles.itemIcon} />
                   <span className={styles.itemLabel}>{t('homeGitBranch.clear')}</span>
                 </button>
               ) : null}
@@ -636,12 +655,13 @@ export function GitBranchPicker({
 
       {createOpen ? (
         <CreateGitRepositoryDialog
+          key={`${teamId ?? ''}:${projectConfigurationOnly}`}
           teamId={teamId}
           isTeamProject={isTeamProject}
+          projectOnly={projectConfigurationOnly}
           workspaceName={workspaceName}
           workspaceContext={workspaceContext}
           onClose={() => setCreateOpen(false)}
-          onChanged={() => setRepositoryRequest((token) => token + 1)}
         />
       ) : null}
     </div>

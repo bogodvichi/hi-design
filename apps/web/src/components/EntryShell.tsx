@@ -2069,6 +2069,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
         ) : null}
         {view === 'personal-all' ? (
         <PersonalAllView
+          active={active}
           onCreateTask={() => startBlankProjectFromRail()}
           tab={entryRoute.view === 'personal-all' ? entryRoute.tab : undefined}
           onOpenProject={onOpenProject}

@@ -51,6 +51,7 @@ vi.mock('../src/integrations/static-web-resources.js', async original => {
   }) };
 });
 import { startServer } from '../src/server.js';
+import { getProject, openDatabase, updateProject } from '../src/db.js';
 import { PROJECT_CONTEXT_TOOL_ENDPOINT, PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT, toolTokenRegistry } from '../src/tool-tokens.js';
 
 let server: http.Server;
@@ -218,6 +219,44 @@ it('automatically restores missing pinned resources on read without changing bin
   state.repositoryReadable = false;
   expect((await read()).status).toBe(403);
   expect(state.rawReads).toBe(previous);
+});
+
+it('recovers a missing resource snapshot when duplicating a managed Git worktree task', async () => {
+  const id = `worktree-${randomUUID()}`;
+  const created = await fetch(`${baseUrl}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id, name: 'Git worktree duplication fixture', metadata: {
+      defaultGitBranch: { repositoryUrl: 'https://iris.hikvision.com.cn/team/worktree.git', branch: 'main' },
+    } }) });
+  expect(created.status).toBe(200);
+  tasks.push(id);
+  // A settled pull activates the managed worktree; the pull route needs a real
+  // repository, so settle the state the same way the daemon records it.
+  const db = openDatabase(process.cwd(), { dataDir: process.env.OD_DATA_DIR! });
+  const current = getProject(db, id)!;
+  updateProject(db, id, { metadata: { ...current.metadata,
+    defaultGitBranch: { ...current.metadata?.defaultGitBranch, worktreeState: 'active' } } });
+  const worktree = path.join(process.env.OD_DATA_DIR!, 'projects', id, '.worktree');
+  const resolved = await (await fetch(`${baseUrl}/api/projects/${id}`)).json() as { resolvedDir: string };
+  expect(resolved.resolvedDir).toBe(worktree);
+  const { dependency } = await (await acquire(id)).json() as AcquireTaskDependencyResponse;
+  expect(await readdir(worktree)).toContain(dependency.root.split('/')[0]);
+  await rm(path.join(worktree, dependency.root), { recursive: true });
+  const previous = state.rawReads;
+  const copied = await fetch(`${baseUrl}/api/projects/${id}/duplicate`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Recovered worktree copy' }),
+  });
+  expect(copied.status, await copied.clone().text()).toBe(200);
+  const { project: copy } = await copied.json() as { project: Project };
+  tasks.push(copy.id);
+  expect(copy.metadata?.runtimeDependencies).toEqual([dependency]);
+  expect(state.rawReads).toBe(previous + 1);
+  // Archive export resolves the same worktree directory and recovers by id too.
+  await rm(path.join(worktree, dependency.root), { recursive: true });
+  const archive = await fetch(`${baseUrl}/api/projects/${id}/archive`);
+  expect(archive.status, await archive.clone().text()).toBe(200);
+  const zip = await JSZip.loadAsync(await archive.arrayBuffer());
+  expect(await zip.file(`${dependency.root}/assets/runtime.js`)!.async('string')).toBe('window.platformRuntime = "fixed-v1";');
+  expect(state.rawReads).toBe(previous + 2);
 });
 
 it('preserves an ordinary ZIP with an unrelated same-named JSON file', async () => {

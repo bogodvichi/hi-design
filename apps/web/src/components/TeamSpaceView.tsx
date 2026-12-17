@@ -721,6 +721,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
         <>
           {showProjectSettings ? (
             <ProjectConfigDialog
+              key={teamId}
               onClose={() => setShowProjectSettings(false)}
               teamId={teamId}
               title={title}

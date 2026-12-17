@@ -75,7 +75,6 @@ import {
   composeSystemPrompt,
   detectDeckIntentSignal,
   detectMediaIntentSignal,
-  detectProjectGitWorkspaceIntent,
   detectPlatformIntentSignal,
   extractUserAuthoredSignalText,
   renderConnectedExternalMcpDirective,
@@ -83,6 +82,7 @@ import {
   resolvePromptCoreVariant,
   selectNativeSkillContext,
 } from './prompts/system.js';
+import { shouldPrepareProjectGitWorkspace } from './runtimes/project-git-workspace-intent.js';
 import {
   computeStableSectionHashes,
   serializeStableSections,
@@ -8871,8 +8871,9 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     authorizeEnterpriseGit: enterpriseGitResources.authorize,
     authorizeStaticWeb: staticWebResources.authorize,
   });
-  const recoverDirectoryDependency = async (cwd: string, binding: import('@open-design/contracts').TaskDependencyBinding) => {
-    const id = path.basename(cwd);
+  // A managed Git task resolves to `<task root>/.worktree`, so the directory
+  // name is not the task id. Callers pass the id they already own.
+  const recoverDirectoryDependency = async (id: string, cwd: string, binding: import('@open-design/contracts').TaskDependencyBinding) => {
     const task = getProject(db, id);
     if (!task || task.metadata?.baseDir || resolveProjectDir(PROJECTS_DIR, id, task.metadata) !== cwd) {
       throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'The managed task is no longer available');
@@ -8905,8 +8906,8 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
       access: taskDependencyAccess, git: enterpriseGitResources, web: staticWebResources,
       signal,
     }, () => resolveProjectFilePath(root, id, name, metadata, taskDependencyAccess)),
-    copyTaskDependencies: (source, target, dependencies) => copyTaskDependencies(source, target, dependencies,
-      taskDependencyAccess, binding => recoverDirectoryDependency(source, binding)),
+    copyTaskDependencies: (sourceId, source, target, dependencies) => copyTaskDependencies(source, target, dependencies,
+      taskDependencyAccess, binding => recoverDirectoryDependency(sourceId, source, binding)),
     beginTaskDependencyAccess: (metadata?: ProjectMetadata | null) => beginTaskDependencyAccess(metadata?.runtimeDependencies, taskDependencyAccess),
     checkTaskDependencyAccess: (metadata) => checkTaskDependencyAccess(metadata?.runtimeDependencies, taskDependencyAccess),
     revokePreviewScope: (scope: string) => projectPreviewScopes.revoke(scope),
@@ -9026,7 +9027,7 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
   const projectExportDeps = {
     createProjectArchiveStream: (root, id, dir, metadata, options) => createProjectArchiveStream(root, id, dir, metadata, {
       ...options, dependencyAccess: taskDependencyAccess,
-      recoverDependency: binding => recoverDirectoryDependency(resolveProjectDir(root, id, metadata), binding),
+      recoverDependency: binding => recoverDirectoryDependency(id, resolveProjectDir(root, id, metadata), binding),
     }),
     createBatchArchiveStream,
     buildDesktopPdfExportInput,
@@ -9043,7 +9044,7 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     const prepared = await prepareProjectPublicationFiles(PROJECTS_DIR, projectId, project.metadata,
       path.join(ARTIFACTS_DIR, 'task-publications'), {
         dependencyAccess: taskDependencyAccess,
-        recoverDependency: binding => recoverDirectoryDependency(resolveProjectDir(PROJECTS_DIR, projectId, project.metadata), binding),
+        recoverDependency: binding => recoverDirectoryDependency(projectId, resolveProjectDir(PROJECTS_DIR, projectId, project.metadata), binding),
       });
     if (!prepared) return null;
     try {
@@ -11698,14 +11699,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       sessionMode === 'chat' || sessionMode === 'design' || sessionMode === 'plan'
         ? normalizeConversationSessionMode(sessionMode)
         : normalizeConversationSessionMode(conversationSession?.sessionMode);
-    const projectGitWorkspaceIntent = titleGeneration !== true && (
-      chatBody.developmentAction === 'preview'
-      || chatBody.developmentAction === 'build'
-      || detectProjectGitWorkspaceIntent(
-        extractUserAuthoredSignalText(message),
-        extractUserAuthoredSignalText(currentPrompt),
-      )
-    );
+    const projectGitWorkspaceIntent = shouldPrepareProjectGitWorkspace(chatBody);
     const def = getAgentDef(agentId);
     if (!def)
       return failRun(

@@ -244,12 +244,18 @@ export async function listProjectFolders(projectsRoot, projectId, opts = {}) {
   const metadata = opts?.metadata;
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const out = [];
-  await collectFolders(dir, '', out, isIgnoredProjectDirName);
+  await collectFolders(dir, '', out, isIgnoredProjectDirName, Boolean(opts?.hideDisplaylessFolders));
   out.sort((a, b) => a.name.localeCompare(b.name));
   return out;
 }
 
-async function collectFolders(dir, relDir, out, shouldSkipDir?: (name: string) => boolean) {
+async function collectFolders(
+  dir,
+  relDir,
+  out,
+  shouldSkipDir?: (name: string) => boolean,
+  hideDisplaylessFolders = false,
+) {
   let entries = [];
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -261,8 +267,9 @@ async function collectFolders(dir, relDir, out, shouldSkipDir?: (name: string) =
     if (!e.isDirectory()) continue;
     if (e.name.startsWith('.')) continue;
     if (shouldSkipDir?.(e.name)) continue;
-    const rel = relDir ? `${relDir}/${e.name}` : e.name;
     const full = path.join(dir, e.name);
+    if (hideDisplaylessFolders && !(await hasDisplayableEntries(full, shouldSkipDir))) continue;
+    const rel = relDir ? `${relDir}/${e.name}` : e.name;
     let st;
     try {
       st = await stat(full);
@@ -277,8 +284,32 @@ async function collectFolders(dir, relDir, out, shouldSkipDir?: (name: string) =
       size: 0,
       mtime: st.mtimeMs,
     });
-    await collectFolders(full, rel, out, shouldSkipDir);
+    await collectFolders(full, rel, out, shouldSkipDir, hideDisplaylessFolders);
   }
+}
+
+// Display-only pruning: a folder must reach a non-hidden file to remain visible.
+async function hasDisplayableEntries(
+  dir,
+  shouldSkipDir?: (name: string) => boolean,
+): boolean {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false;
+    throw err;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
+    if (entry.isDirectory()) {
+      if (shouldSkipDir?.(entry.name)) continue;
+      if (await hasDisplayableEntries(path.join(dir, entry.name), shouldSkipDir)) return true;
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 async function assertResolvedDependencyWritable(dir, target, metadata?) {

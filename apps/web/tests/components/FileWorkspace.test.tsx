@@ -97,12 +97,14 @@ vi.mock('../../src/components/DesignBrowserPanel', () => ({
     initialIconUrl,
     initialTitle,
     initialUrl,
+    previewServiceUrl,
     navigateRequest,
     onPageSnapshotToast,
   }: {
     initialIconUrl?: string;
     initialTitle?: string;
     initialUrl?: string;
+    previewServiceUrl?: string | null;
     navigateRequest?: { url: string; nonce: number };
     onPageSnapshotToast?: (event: {
       actionFileName?: string;
@@ -120,6 +122,7 @@ vi.mock('../../src/components/DesignBrowserPanel', () => ({
       data-initial-icon-url={initialIconUrl ?? ''}
       data-initial-title={initialTitle ?? ''}
       data-initial-url={initialUrl ?? ''}
+      data-preview-service-url={previewServiceUrl ?? ''}
       data-navigate-url={navigateRequest?.url ?? ''}
       data-navigate-nonce={navigateRequest?.nonce ?? ''}
     >
@@ -2879,7 +2882,8 @@ describe('FileWorkspace launcher tab creation', () => {
   it.each(['review.html', '__browser__:dev-preview'])('activates an already-open result (%s) without reopening it', async name => {
     const onTabsStateChange = vi.fn();
     const tabs = ['cover.html', 'review.html'];
-    const browserTabs = [{ id: '__browser__:dev-preview', label: 'Browser', url: 'http://127.0.0.1:5173/' }];
+    const previewServiceUrl = 'http://127.0.0.1:5173/';
+    const browserTabs = [{ id: '__browser__:dev-preview', label: 'Browser', url: previewServiceUrl }];
     render(
       <FileWorkspace
         projectId="project-1"
@@ -2887,6 +2891,7 @@ describe('FileWorkspace launcher tab creation', () => {
         files={tabs.map(workspaceFile)}
         liveArtifacts={[]}
         onRefreshFiles={vi.fn()}
+        previewServiceUrl={previewServiceUrl}
         isDeck={false}
         tabsState={{ tabs, active: 'cover.html', browserTabs }}
         openRequest={{ name, nonce: 1, focusOnly: true }}
@@ -2896,7 +2901,9 @@ describe('FileWorkspace launcher tab creation', () => {
 
     await waitFor(() => expect(onTabsStateChange).toHaveBeenCalledWith({ tabs, active: name, browserTabs }));
     if (name === '__browser__:dev-preview') {
-      expect(await screen.findByTestId('design-browser-panel')).toHaveAttribute('data-navigate-url', '');
+      const panel = await screen.findByTestId('design-browser-panel');
+      expect(panel).toHaveAttribute('data-navigate-url', '');
+      expect(panel).toHaveAttribute('data-preview-service-url', previewServiceUrl);
     }
   });
 
@@ -2910,6 +2917,7 @@ describe('FileWorkspace launcher tab creation', () => {
         files={[workspaceFile('cover.html')]}
         liveArtifacts={[]}
         onRefreshFiles={vi.fn()}
+        previewServiceUrl="http://127.0.0.1:5173/"
         isDeck={false}
         tabsState={{ tabs: ['cover.html'], active: 'cover.html' }}
         browserOpenRequest={{ tabId: '__browser__:1', url: 'https://economist.com/', nonce: 7 }}
@@ -2933,8 +2941,9 @@ describe('FileWorkspace launcher tab creation', () => {
       });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('design-browser-panel').getAttribute('data-navigate-url'))
-        .toBe('https://economist.com/');
+      const panel = screen.getByTestId('design-browser-panel');
+      expect(panel).toHaveAttribute('data-navigate-url', 'https://economist.com/');
+      expect(panel).toHaveAttribute('data-preview-service-url', '');
     });
   });
 

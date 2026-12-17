@@ -1343,13 +1343,20 @@ test('[P0] @critical clearing the home working directory removes linked dirs fro
 
   await gotoEntryHome(page);
 
-  await page.getByTestId('working-dir-trigger').click();
+  const folderTrigger = page.getByTestId('working-dir-trigger');
+  await folderTrigger.click();
   await page.getByTestId('working-dir-pick').click();
-  await expect(page.getByTestId('working-dir-trigger')).toHaveAccessibleDescription('Dashboard-UI-Liquid-Glass');
+  await expect(folderTrigger).toHaveAccessibleDescription('Dashboard-UI-Liquid-Glass');
 
-  await page.getByTestId('working-dir-trigger').click();
-  await page.getByTestId('working-dir-clear').click();
-  await expect(page.getByTestId('working-dir-trigger')).not.toHaveAttribute('data-folder-linked');
+  const folderIcon = folderTrigger.locator('[data-picker-leading-icon]');
+  const folderIconBounds = await folderIcon.boundingBox();
+  expect(folderIconBounds).not.toBeNull();
+  await folderTrigger.getByText('Dashboard-UI-Liquid-Glass').hover();
+  const clearFolder = page.getByRole('button', { name: 'Stop reading this folder' });
+  await expect(clearFolder).toHaveCSS('opacity', '1');
+  await expect.poll(() => clearFolder.locator('svg').boundingBox()).toEqual(folderIconBounds);
+  await clearFolder.click();
+  await expect(folderTrigger).not.toHaveAttribute('data-folder-linked');
 
   await page.getByTestId('home-hero-input').fill('Create a premium dashboard without local folder context.');
 

@@ -12,7 +12,6 @@ import { ARTIFACT_OUTPUT_DIRECTORY_NAMES } from '../artifact-output-dirs.js';
 // Project-owned build receipt, alongside generated artifact metadata. Hidden from design-file lists.
 const RECEIPT = '.od-compiled-artifacts.json';
 const PLATFORM_COVER_FILE_NAMES = new Set(['.cover.png', '.cover.tmp.png']);
-const INVENTORY_MAX_ENTRIES = 20_000;
 const BUILD_COMPLETION_TIMEOUT_MS = 60 * 60_000;
 const execFileAsync = promisify(execFile);
 type SavedRecipe = {
@@ -182,9 +181,16 @@ export async function previousBuildRecipe(root: string, conversationId: string, 
   catch { /* The working directory or a recorded config may have moved. */ }
   return { recipe: saved.recipe, sourceFile: saved.sourceFile, outputFile: saved.outputFile, changed };
 }
+/**
+ * Build receipts fingerprint file metadata (path, size, mtime) instead of file
+ * contents. One stat-only walk costs the same for a small task and for a
+ * multi-gigabyte repository, so receipts carry no inventory budget; an edit
+ * that keeps both size and mtime stays as invisible here as it is to Git's index.
+ */
+const statFingerprint = (name: string, info: { size: number; mtimeMs: number }) => `${name}\0${info.size}\0${info.mtimeMs}\0`;
+
 async function sourceDigest(root: string, outputFile: string): Promise<string> {
   const hash = createHash('sha256');
-  let count = 0, total = 0;
   async function walk(dir: string, prefix: string) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       const name = prefix ? `${prefix}/${item.name}` : item.name;
@@ -194,12 +200,7 @@ async function sourceDigest(root: string, outputFile: string): Promise<string> {
           || item.name === 'coverage')) continue;
       const full = path.join(dir, item.name);
       if (item.isDirectory()) await walk(full, name);
-      else if (item.isFile()) {
-        const info = await lstat(full);
-        total += info.size;
-        if (++count > 10_000 || total > 256 * 1024 * 1024) throw new Error('Source inventory exceeds build receipt budget');
-        hash.update(name); hash.update('\0'); hash.update(await readFile(full)); hash.update('\0');
-      }
+      else if (item.isFile()) hash.update(statFingerprint(name, await lstat(full)));
     }
   }
   await walk(root, ''); return hash.digest('hex');
@@ -241,7 +242,7 @@ export interface CompiledArtifactInventory {
   outputFile: string | null;
   /** Latest modification time across the artifact output. */
   outputMtime: number | null;
-  /** Latest source-file modification time, or null when the scan was truncated. */
+  /** Latest source-file modification time. */
   sourceMtime: number | null;
 }
 
@@ -255,10 +256,9 @@ function sourceIsNewer(
 }
 
 async function latestSourceMtime(sourceRoot: string, excludeSourceFile?: string): Promise<number | null> {
-  let entries = 0, truncated = false, latest = 0;
+  let latest = 0;
   async function walk(dir: string) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (++entries > INVENTORY_MAX_ENTRIES) { truncated = true; return; }
       if (item.isSymbolicLink()) continue;
       const full = path.join(dir, item.name);
       if (item.isDirectory()) {
@@ -276,7 +276,7 @@ async function latestSourceMtime(sourceRoot: string, excludeSourceFile?: string)
   try { await walk(sourceRoot); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  return truncated ? null : latest;
+  return latest;
 }
 
 /**
@@ -289,10 +289,9 @@ export async function inspectCompiledArtifactInventory(
 ): Promise<CompiledArtifactInventory> {
   type Candidate = { file: string; mtime: number; depth: number; index: boolean; html: boolean };
   const outputs: Candidate[] = [];
-  let entries = 0, truncated = false, maxSourceMtime = 0;
+  let maxSourceMtime = 0;
   async function collectOutput(dir: string, prefix: string, depth: number) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (++entries > INVENTORY_MAX_ENTRIES) { truncated = true; return; }
       if (item.isSymbolicLink()) continue;
       const name = prefix ? `${prefix}/${item.name}` : item.name;
       if (item.isDirectory()) {
@@ -306,7 +305,6 @@ export async function inspectCompiledArtifactInventory(
   }
   async function walk(dir: string, prefix: string) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (++entries > INVENTORY_MAX_ENTRIES) { truncated = true; return; }
       const name = prefix ? `${prefix}/${item.name}` : item.name;
       const full = path.join(dir, item.name);
       if (item.isSymbolicLink()) continue;
@@ -326,7 +324,7 @@ export async function inspectCompiledArtifactInventory(
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   if (sourceRoot !== root) maxSourceMtime = await latestSourceMtime(sourceRoot) ?? 0;
-  const sourceMtime = truncated ? null : maxSourceMtime;
+  const sourceMtime = maxSourceMtime;
   if (!outputs.length) return { outputFile: null, outputMtime: null, sourceMtime };
   const outputMtime = Math.max(...outputs.map(item => item.mtime));
   outputs.sort((a, b) => Number(b.html) - Number(a.html)
@@ -359,7 +357,7 @@ async function runnerDirtyDigest(root: string): Promise<string | null> {
       hash.update(record).update('\0');
       const file = path.resolve(root, ...relative.split('/'));
       const info = await lstat(file).catch(() => null);
-      if (info?.isFile()) hash.update(await readFile(file));
+      if (info?.isFile()) hash.update(statFingerprint(relative, info));
     }
     return hash.digest('hex');
   } catch { return null; }
@@ -381,7 +379,7 @@ function sameBuildEnvironment(left?: BuildEnvironment, right?: BuildEnvironment)
 
 async function outputTreeDigest(root: string): Promise<string | null> {
   const hash = createHash('sha256');
-  let count = 0, total = 0;
+  let count = 0;
   async function collect(dir: string, prefix: string) {
     for (const item of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       if (item.isSymbolicLink()) continue;
@@ -390,9 +388,8 @@ async function outputTreeDigest(root: string): Promise<string | null> {
         if (item.name === 'node_modules' || item.name === '.git') continue;
         await collect(path.join(dir, item.name), name);
       } else if (item.isFile()) {
-        if (++count > INVENTORY_MAX_ENTRIES || (total += (await lstat(path.join(dir, item.name))).size)
-          > 256 * 1024 * 1024) throw new Error('Artifact inventory exceeds build receipt budget');
-        hash.update(name).update('\0').update(await readFile(path.join(dir, item.name))).update('\0');
+        count += 1;
+        hash.update(statFingerprint(name, await lstat(path.join(dir, item.name))));
       }
     }
   }

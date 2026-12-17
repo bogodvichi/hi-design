@@ -74,12 +74,14 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-function dispatchWebviewNavigate(webview: HTMLElement, url: string) {
+function dispatchWebviewNavigate(webview: HTMLElement, url: string, httpResponseCode?: number) {
   act(() => {
-    const event = new Event('did-navigate') as Event & { url?: string; isMainFrame?: boolean };
-    event.url = url;
-    event.isMainFrame = true;
-    webview.dispatchEvent(event);
+    if (httpResponseCode !== undefined) {
+      webview.dispatchEvent(Object.assign(new Event('did-frame-navigate'), {
+        url, isMainFrame: true, httpResponseCode,
+      }));
+    }
+    webview.dispatchEvent(Object.assign(new Event('did-navigate'), { url }));
   });
 }
 
@@ -99,6 +101,108 @@ function getAddressDisplay(container: HTMLElement) {
 }
 
 describe('DesignBrowserPanel <webview> navigation', () => {
+  it.each(['task restore', 'reload', 'task restore before service status'] as const)(
+    'restores the original local preview route on %s', async (trigger) => {
+      const entry = 'http://127.0.0.1:54533/app/';
+      const subpage = new URL('super/users?filter=active#table', entry).href;
+      const onPageInfoChange = vi.fn();
+      const panel = (previewServiceUrl: string | null) => (
+        <DesignBrowserPanel projectId="local-preview-recovery"
+          initialUrl={trigger === 'reload' ? entry : subpage}
+          previewServiceUrl={previewServiceUrl}
+          onPageInfoChange={onPageInfoChange}
+          onOpenFile={() => {}} onRefreshFiles={() => {}} />
+      );
+      const { container, rerender } = render(panel(trigger === 'task restore before service status' ? null : entry));
+      const webview = container.querySelector<HTMLElement>('webview.db-webview')!;
+      const location = new URL(trigger === 'reload' ? entry : subpage);
+      const replace = vi.fn((url: string) => { location.href = url; });
+      const guestWindow = new EventTarget();
+      let renderedPage = '/app/';
+      guestWindow.addEventListener('popstate', () => { renderedPage = location.pathname; });
+      const history = {
+        state: { routerIndex: 1 },
+        replaceState: vi.fn((_state: unknown, _title: string, url: string) => { location.href = url; }),
+      };
+      const executeJavaScript = vi.fn(async (source: string) => {
+        const run = new Function('window', 'location', 'history', 'PopStateEvent', `return ${source}`);
+        return run(guestWindow, Object.assign(location, { replace }), history, PopStateEvent);
+      });
+      const reload = vi.fn();
+      Object.assign(webview, { executeJavaScript, getURL: () => location.href, reload });
+
+      if (trigger === 'reload') {
+        dispatchWebviewNavigate(webview, entry, 200);
+        location.href = subpage;
+        act(() => {
+          webview.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), { url: subpage, isMainFrame: true }));
+        });
+        fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+        expect(reload).toHaveBeenCalledOnce();
+      }
+      onPageInfoChange.mockClear();
+      await act(async () => dispatchWebviewNavigate(webview, subpage, 400));
+      if (trigger === 'task restore before service status') {
+        expect(replace).not.toHaveBeenCalled();
+        await act(async () => rerender(panel(entry)));
+      }
+      expect(replace).toHaveBeenCalledExactlyOnceWith(entry);
+      dispatchWebviewNavigate(webview, entry, 200);
+      expect(getAddressDisplay(container).url).toContain('/super/users');
+      expect(webview.style.visibility).toBe('hidden');
+      expect(history.replaceState).not.toHaveBeenCalled();
+
+      await act(async () => { webview.dispatchEvent(new Event('did-finish-load')); });
+
+      expect(history.replaceState).toHaveBeenCalledExactlyOnceWith(history.state, '', subpage);
+      expect(location.href).toBe(subpage);
+      expect(renderedPage).toBe('/app/super/users');
+      expect(getAddressDisplay(container).url).toContain('/super/users');
+      expect(webview.style.visibility).toBe('');
+      expect(onPageInfoChange).not.toHaveBeenCalledWith(expect.objectContaining({ url: entry }));
+    },
+  );
+
+  it.each([
+    ['http://127.0.0.1:54533/super/users', 200],
+    ['http://127.0.0.1:54533/', 400],
+    ['https://example.com/super/users', 400],
+  ] as const)('keeps the restored page %s with HTTP %s', (url, code) => {
+    const { container } = render(
+      <DesignBrowserPanel projectId="restored-preview-page" initialUrl={url}
+        previewServiceUrl="http://127.0.0.1:54533/"
+        onOpenFile={() => {}} onRefreshFiles={() => {}} />,
+    );
+    const webview = container.querySelector<HTMLElement>('webview.db-webview')!;
+    const executeJavaScript = vi.fn();
+    Object.assign(webview, { executeJavaScript });
+    dispatchWebviewNavigate(webview, url, code);
+    expect(executeJavaScript).not.toHaveBeenCalled();
+  });
+
+  it('leaves an entry page redirect to another origin to the browser', async () => {
+    const entry = 'http://127.0.0.1:54533/';
+    const route = new URL('/super/users', entry).href;
+    const redirect = 'https://example.com/sign-in';
+    const { container } = render(
+      <DesignBrowserPanel projectId="local-preview-redirect" initialUrl={route} previewServiceUrl={entry}
+        onOpenFile={() => {}} onRefreshFiles={() => {}} />,
+    );
+    const webview = container.querySelector<HTMLElement>('webview.db-webview')!;
+    const executeJavaScript = vi.fn(async () => true);
+    Object.assign(webview, { executeJavaScript });
+
+    await act(async () => dispatchWebviewNavigate(webview, route, 400));
+    expect(webview.style.visibility).toBe('hidden');
+    dispatchWebviewNavigate(webview, redirect, 200);
+    await act(async () => { webview.dispatchEvent(new Event('did-finish-load')); });
+
+    expect(executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('location.replace('));
+    expect(executeJavaScript).not.toHaveBeenCalledWith(expect.stringContaining('new PopStateEvent('));
+    expect(getAddressDisplay(container).url).toContain('example.com/sign-in');
+    expect(webview.style.visibility).toBe('');
+  });
+
   it.each([
     { original: 'data:image/webp;base64,b3JpZ2luYWw=', extension: 'webp', contents: 'b3JpZ2luYWw=' },
     { original: null, extension: 'png', contents: 'c2NyZWVuc2hvdA==' },

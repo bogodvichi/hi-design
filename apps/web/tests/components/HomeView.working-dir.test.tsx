@@ -167,7 +167,7 @@ describe('HomeView working-dir picker host fallback', () => {
 
   // The pure web path (no desktop host) has no token gate, so the raw browser
   // folder path is the expected input and the dialog fallback is correct.
-  it('uses the browser folder dialog on the pure web path', async () => {
+  it('links a folder through the browser dialog and clears it from the trigger', async () => {
     mockedIsHostAvailable.mockReturnValue(false);
     mockedOpenFolderDialog.mockResolvedValue('/Users/me/web-folder');
 
@@ -176,9 +176,14 @@ describe('HomeView working-dir picker host fallback', () => {
     fireEvent.click(screen.getByTestId('working-dir-trigger'));
     fireEvent.click(screen.getByTestId('working-dir-pick'));
 
-    await waitFor(() => {
-      expect(mockedOpenFolderDialog).toHaveBeenCalledTimes(1);
-    });
+    fireEvent.click(await screen.findByText('web-folder'));
+    expect(mockedOpenFolderDialog).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('menuitem', { name: 'Stop reading this folder' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop reading this folder' }));
+
+    expect(screen.queryByTestId('working-dir-panel')).toBeNull();
+    expect(screen.queryByText('web-folder')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop reading this folder' })).toBeNull();
     expect(mockedPickHostWorkingDir).not.toHaveBeenCalled();
   });
 

@@ -111,10 +111,23 @@ test('[P1] conversation directory bar exposes compiled artifact status and opens
     expect(triggerRect!.x + triggerRect!.width).toBeLessThanOrEqual(rowRect!.x + rowRect!.width + 1);
     await expect(page.locator('[data-composer-surface-part="input"]').getByRole('button', { name: 'Developer tools' })).toHaveCount(0);
     await trigger.click();
-    const compiledRecord = page.getByTestId('compiled-artifact-record');
-    await expect(compiledRecord.getByRole('status')).toHaveText('Compiled');
-    await expect(compiledRecord).toContainText('preview-dist/index.html');
+    const menu = page.getByRole('menu', { name: 'Developer tools' });
+    await menu.hover();
+    const selectedBackground = await trigger.evaluate(button => {
+      const swatch = document.createElement('span');
+      swatch.style.backgroundColor = 'var(--bg-subtle)';
+      button.append(swatch);
+      const color = getComputedStyle(swatch).backgroundColor;
+      swatch.remove();
+      return color;
+    });
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await expect(trigger).toHaveCSS('background-color', selectedBackground);
+    await expect(menu.getByRole('region', { name: 'Compiled delivery' }).getByRole('status')).toHaveText('Compiled');
+    await expect(menu.getByRole('menuitem', { name: 'Compiled artifact' })).toHaveAccessibleDescription('preview-dist/index.html');
+    await expect(menu.getByRole('menuitem', { name: 'Local preview service' })).toHaveAccessibleDescription(previewUrl);
     await page.keyboard.press('Escape');
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
     const frame = page.frameLocator('[data-testid="artifact-preview-frame"]:visible, [data-testid="artifact-preview-frame-srcdoc"]:visible, [data-testid="artifact-preview-frame-url-load"]:visible');
     const compiledTab = page.getByRole('tab', { name: 'preview-dist/index.html', exact: true });
     if (await compiledTab.isVisible()) await compiledTab.getByRole('button', { name: 'Close tab' }).click();
@@ -172,7 +185,7 @@ test('[P1] conversation directory bar exposes compiled artifact status and opens
     expect((await beforeClick.json()).status.build).toMatchObject({ id: buildId, status: 'ready' });
     const clicked = page.waitForResponse(response => new URL(response.url()).pathname === api
       && response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'prompt-build');
-    await page.getByRole('menuitem', { name: /^Compile artifact/ }).click();
+    await menu.getByRole('menuitem', { name: 'Recompile' }).click();
     const compiling = await clicked;
     expect(compiling.ok(), await compiling.text()).toBeTruthy();
     expect((await compiling.json()).status.build).toMatchObject({ id: expect.not.stringMatching(buildId), status: 'building' });

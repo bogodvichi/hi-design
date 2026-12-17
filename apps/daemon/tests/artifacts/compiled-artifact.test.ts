@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { lstat, mkdtemp, mkdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, rm, truncate, unlink, utimes, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -172,6 +172,11 @@ it('derives compiled status from the task root preview-dist and source freshness
     await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
     await writeFile(path.join(root, 'main.ts'), 'export const version = 1');
     await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    expect(await readCompiledArtifactStatus(root, 'conversation')).toMatchObject({
+      build: null,
+      artifactFile: null,
+      artifactPresent: false,
+    });
     const output = path.join(root, 'preview-dist/index.html');
     await writeFile(output, '<!doctype html><title>Compiled</title>');
     await utimes(path.join(root, 'index.html'), new Date(past), new Date(past));
@@ -416,5 +421,55 @@ it('keeps a legacy dist receipt usable until the next build registers preview-di
     expect((await resolveCompiledDelivery(root, 'index.html'))?.file).toBe('dist/index.html');
     // The next build attempt moves the deliverable to the fixed location.
     expect((await beginCompiledArtifact(root, 'conversation')).outputFile).toBe('preview-dist/index.html');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('registers a build whose source tree and output tree exceed the former inventory budgets', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-large-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(root, 'main.ts'), 'export const version = 1');
+    // Sparse files: 300 MiB each, past the 256 MiB source and artifact budgets
+    // that used to reject begin-build and build-complete outright.
+    await writeFile(path.join(root, 'vendor.bin'), '');
+    await truncate(path.join(root, 'vendor.bin'), 300 * 1024 * 1024);
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><button>Compiled</button>');
+    await writeFile(path.join(root, 'preview-dist/model.bin'), '');
+    await truncate(path.join(root, 'preview-dist/model.bin'), 300 * 1024 * 1024);
+
+    const build = await beginCompiledArtifact(root, 'conversation', { file: 'preview-dist/index.html', sourceFile: 'index.html' });
+    expect((await completeCompiledArtifact(root, 'conversation', build.id, 'preview-dist/index.html', 'index.html')).status).toBe('ready');
+    expect((await readCompiledArtifactStatus(root, 'conversation')).build?.status).toBe('ready');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('tracks source edits through file metadata instead of file contents', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-fingerprint-'));
+  const past = 1_700_000_000_000, edited = past + 5_000;
+  const main = path.join(root, 'main.ts');
+  try {
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await utimes(path.join(root, 'index.html'), new Date(past), new Date(past));
+    await writeFile(main, 'export const version = 1');
+    await utimes(main, new Date(past), new Date(past));
+    await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(root, 'preview-dist/index.html'), '<!doctype html><button>Compiled</button>');
+    const input = { file: 'preview-dist/index.html', sourceFile: 'index.html' };
+    const build = await beginCompiledArtifact(root, 'conversation', input);
+    expect((await completeCompiledArtifact(root, 'conversation', build.id, input.file, input.sourceFile)).status).toBe('ready');
+
+    // A same-size rewrite that still predates the build only shows up in the
+    // metadata fingerprint, so the timestamp comparison alone would miss it.
+    await writeFile(main, 'export const version = 2');
+    await utimes(main, new Date(edited), new Date(edited));
+    expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('stale');
+
+    const retry = await beginCompiledArtifact(root, 'conversation', input);
+    expect((await completeCompiledArtifact(root, 'conversation', retry.id, input.file, input.sourceFile)).status).toBe('ready');
+    // Size and mtime unchanged: content-only rewrites stay invisible, as they do to Git's index.
+    await writeFile(main, 'export const version = 3');
+    await utimes(main, new Date(edited), new Date(edited));
+    expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('ready');
   } finally { await rm(root, { recursive: true, force: true }); }
 });

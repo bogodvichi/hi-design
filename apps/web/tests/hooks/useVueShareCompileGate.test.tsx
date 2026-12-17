@@ -135,6 +135,19 @@ describe('useVueShareCompileGate', () => {
     expect(result.current.artifactPresent).toBe(true);
   });
 
+  it('treats a stale receipt without an artifact output as uncompiled', async () => {
+    requestDeveloperToolsMock.mockResolvedValue({ status: developerToolsStatus('stale', false) });
+    const { result } = renderHook(() => useVueShareCompileGate({
+      open: true,
+      enabled: true,
+      projectId: 'project-1',
+      conversationId: 'conversation-1',
+    }));
+
+    await waitFor(() => expect(result.current.state).toBe('uncompiled'));
+    expect(result.current.artifactPresent).toBe(false);
+  });
+
   it('reports a failed build so sharing cannot expose tabbed sharing', async () => {
     requestDeveloperToolsMock.mockResolvedValue({ status: developerToolsStatus('failed', false) });
     const { result } = renderHook(() => useVueShareCompileGate({

@@ -5,7 +5,7 @@
   box-sizing: border-box;
   position: fixed;
   z-index: var(--viewer-action-menu-z, 1000);
-  width: min(240px, calc(100vw - 16px));
+  width: min(var(--action-menu-width, 240px), calc(100vw - 16px));
   max-height: calc(100vh - 16px);
   overflow-y: auto;
   padding: 4px;

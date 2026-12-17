@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  DEVELOPMENT_PREVIEW_TAB_ID,
   OD_NEXT_BUNDLE_ECHO_GUARD_V2,
   type OdNextPromptBundleHeadV2,
   type OdNextPromptBundleRecipeIdentityV2,
@@ -34,6 +35,7 @@ vi.mock('../../../src/git-workspace.js', async (importOriginal) => {
   >();
   return {
     ...actual,
+    ensureProjectGitRuntimeCheckout: vi.fn(async () => '/mock-git-runtime'),
     prepareProjectGitWorktree: vi.fn(
       async (): Promise<PrepareProjectGitWorktreeResult> => ({
         gitDir: '/mock-task/.git',
@@ -167,6 +169,27 @@ describe('OD Next initial prompt bundle service', () => {
       projectsRoot: dataRoot,
       preserveExistingFiles: true,
     }));
+
+    mockedPrepareProjectGitWorktree.mockClear();
+    const resumedEdit = await service({
+      meta: {
+        agentId: 'hint-agent',
+        message: '继续修改',
+        currentPrompt: '继续修改',
+        projectId,
+        conversationId: 'conversation-1',
+        appliedPluginSnapshotId: 'snapshot-1',
+        context: { workspaceItems: [{
+          id: 'preview', kind: 'browser', label: '工程预览',
+          tabId: DEVELOPMENT_PREVIEW_TAB_ID, url: 'http://127.0.0.1:5173/',
+        }] },
+      },
+      frozenSkillPackage: createEmptyFrozenSkillPackage(),
+      taskInputSnapshot: snapshotDescriptor,
+    });
+
+    expect(mockedPrepareProjectGitWorktree).toHaveBeenCalledOnce();
+    expect(resumedEdit.text).toContain('Managed Git workspace rule');
 
     mockedPrepareProjectGitWorktree.mockClear();
     const conversational = await service({

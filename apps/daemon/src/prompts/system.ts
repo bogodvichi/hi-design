@@ -332,6 +332,10 @@ const PROJECT_GIT_CONVERSATION_OUTPUT_SIGNAL =
 const PROJECT_GIT_CONVERSATION_ONLY_SIGNAL =
   /\b(?:only|just)\s+(?:answer|explain|summarize|describe|review|critique|write copy|give advice)|do not\s+(?:edit|create|generate|build|run|commit|push)|without\s+(?:editing|creating|generating|building|running)|只(?:回答|解释|总结|分析|介绍|说明|写文案|给建议|列要点)|仅(?:回答|解释|总结|分析|介绍|说明|写文案|给建议|列要点)|不要(?:修改|生成|创建|初始化|构建|运行|启动|提交|推送)|不用(?:修改|生成|创建|初始化|构建|运行|启动|提交|推送)/i;
 
+export function isProjectGitConversationOnly(text: string): boolean {
+  return PROJECT_GIT_CONVERSATION_ONLY_SIGNAL.test(text) || PROJECT_GIT_CONVERSATION_OUTPUT_SIGNAL.test(text);
+}
+
 /**
  * Whether the user's own words request repository or file-deliverable work.
  * Feed USER-AUTHORED text only so assistant summaries containing words such
@@ -342,8 +346,7 @@ export function detectProjectGitWorkspaceIntent(
 ): boolean {
   return texts.some((text) => {
     if (typeof text !== 'string' || text.trim().length === 0) return false;
-    if (PROJECT_GIT_CONVERSATION_ONLY_SIGNAL.test(text)) return false;
-    if (PROJECT_GIT_CONVERSATION_OUTPUT_SIGNAL.test(text)) return false;
+    if (isProjectGitConversationOnly(text)) return false;
     if (PROJECT_GIT_WORKSPACE_ACTION_ONLY_SIGNAL.test(text)) return true;
     if (PROJECT_GIT_FILE_OUTPUT_ACTION_SIGNAL.test(text)) {
       return PROJECT_GIT_FILE_OUTPUT_TARGET_SIGNAL.test(text);
@@ -450,12 +453,14 @@ function narrowFormAnswerSignalText(body: string): string {
  * - Packed transcript (contains `## user` / `## assistant` marker lines):
  *   returns only the bodies of `## user` sections; `## assistant` sections
  *   and the leading `## context warning` block are dropped entirely.
+ *   `latestOnly` selects the last user section for turn-local decisions.
  * - Plain message (no role markers): returned unchanged (legacy whole-scan).
  * - `[form answers — <id>]` blocks in either shape are narrowed to the value
  *   part of each `- label: value` line (see narrowFormAnswerSignalText).
  */
 export function extractUserAuthoredSignalText(
   message: string | null | undefined,
+  { latestOnly = false }: { latestOnly?: boolean } = {},
 ): string {
   if (typeof message !== 'string' || message.length === 0) return '';
   // Marker lines are compared with any trailing CR stripped so CRLF
@@ -482,7 +487,7 @@ export function extractUserAuthoredSignalText(
     }
     currentUserSection?.push(line);
   }
-  return userSections
+  return (latestOnly ? userSections.slice(-1) : userSections)
     .map((sectionLines) => narrowFormAnswerSignalText(sectionLines.join('\n')))
     .join('\n\n');
 }
