@@ -13,8 +13,10 @@ import {
   getSharedProjectGitContextCheckout,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
+  renderProjectGitWorktreeHintForRun,
   settlePulledProjectGitWorktree,
 } from '../src/git-workspace.js';
+import { repositoryObjectCachePath } from '../src/git-cache-paths.js';
 import { resolveProjectDir, usesProjectGitWorktree } from '../src/projects.js';
 
 let beforeGitCommand: ((args: readonly string[] | null | undefined) => Promise<void>) | undefined;
@@ -43,9 +45,44 @@ vi.mock(import('node:child_process'), async (importOriginal) => {
 
 const execFileAsync = promisify(execFile);
 const temporaryRoots: string[] = [];
+const gitEnvRestores: Array<() => void> = [];
+
+const GIT_ENV_KEYS = [
+  'GIT_SSH',
+  'GIT_SSH_COMMAND',
+  'LC_ALL',
+  'GIT_CONFIG_COUNT',
+  'GIT_CONFIG_KEY_0',
+  'GIT_CONFIG_VALUE_0',
+  'GIT_CONFIG_KEY_1',
+  'GIT_CONFIG_VALUE_1',
+] as const;
+
+/**
+ * Applies Git configuration through the environment so every `git` child
+ * process in this file sees it, including the daemon's own commands. The
+ * previous values are restored after the test.
+ */
+function useGitConfigEnv(entries: ReadonlyArray<readonly [string, string]>): void {
+  const saved = GIT_ENV_KEYS.map((key) => [key, process.env[key]] as const);
+  for (const key of GIT_ENV_KEYS) delete process.env[key];
+  process.env.LC_ALL = 'C';
+  process.env.GIT_CONFIG_COUNT = String(entries.length);
+  entries.forEach(([key, value], index) => {
+    process.env[`GIT_CONFIG_KEY_${index}`] = key;
+    process.env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  gitEnvRestores.push(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
 
 afterEach(async () => {
   beforeGitCommand = undefined;
+  gitEnvRestores.splice(0).forEach((restore) => restore());
   // A fixture `git commit`/`push` can leave a short-lived background
   // maintenance child holding the seed repo on Windows, so a single-shot
   // `rm` reports EBUSY while that handle drains.
@@ -129,6 +166,15 @@ async function pushBranch(
   await git(['add', 'README.md'], seedDir);
   await git(['commit', '-m', `branch ${branch}`], seedDir);
   await git(['push', 'origin', `${branch}:refs/heads/${branch}`], seedDir);
+}
+
+/** An object cache from an earlier run whose `origin` still uses SSH. */
+async function makeSshObjectCache(dataDir: string, repositoryUrl: string): Promise<string> {
+  const cachePath = repositoryObjectCachePath(dataDir, repositoryUrl);
+  await mkdir(path.dirname(cachePath), { recursive: true });
+  await git(['init', '--bare', cachePath], dataDir);
+  await git(['remote', 'add', 'origin', repositoryUrl], cachePath);
+  return cachePath;
 }
 
 async function currentBranch(dir: string): Promise<string> {
@@ -1176,5 +1222,209 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('Never write to another task\'s runner');
     expect(hint).toContain('Pulling updates refreshes the shared read-only Git context');
     expect(hint).toContain('Never create a service directory inside the task directory');
+  });
+
+  it('gives agents the configured repository address', () => {
+    const hint = renderProjectGitWorktreeHint(
+      branchMetadata('feature/repository-hint', 'git@git.example.com:team/repo.git'),
+      'git-workspace-repository-hint',
+    );
+
+    expect(hint).toContain(JSON.stringify('git@git.example.com:team/repo.git'));
+    expect(hint).not.toContain('https://git.example.com');
+  });
+
+  it('names a prompt address in place of the configured one', () => {
+    const metadata = branchMetadata('feature/repository-override', 'git@git.example.com:team/repo.git');
+    const workspaceHint = renderProjectGitWorktreeHint(
+      metadata,
+      'git-workspace-repository-override',
+      undefined,
+      true,
+      undefined,
+      'https://git.example.com/team/repo.git',
+    );
+    const conversationHint = renderProjectGitWorktreeHint(
+      metadata,
+      'git-workspace-repository-override',
+      undefined,
+      false,
+      undefined,
+      'https://git.example.com/team/repo.git',
+    );
+
+    expect(workspaceHint).toContain(JSON.stringify('https://git.example.com/team/repo.git'));
+    expect(conversationHint).toContain(JSON.stringify('https://git.example.com/team/repo.git'));
+    expect(workspaceHint).not.toContain('git@git.example.com');
+    expect(conversationHint).not.toContain('git@git.example.com');
+  });
+});
+
+describe('renderProjectGitWorktreeHintForRun', () => {
+  const repositoryUrl = 'git@git.example.com:team/repo.git';
+  const httpsUrl = 'https://git.example.com/team/repo.git';
+  const insteadOf = (target: string): string => `url.${target.replace(/\\/gu, '/')}.insteadOf`;
+
+  it('names the HTTPS address when SSH cannot reach the repository', async () => {
+    // The SSH transport fails before any network access.
+    useGitConfigEnv([['core.sshCommand', 'false']]);
+
+    const hint = await renderProjectGitWorktreeHintForRun(
+      branchMetadata('feature/prompt-unreachable', repositoryUrl),
+      'git-workspace-prompt-unreachable',
+    );
+
+    expect(hint).toContain(JSON.stringify(httpsUrl));
+    expect(hint).not.toContain('git@git.example.com');
+  });
+
+  it('keeps the configured SSH address when it reaches the repository', async () => {
+    const dataDir = await makeDataRoot();
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/prompt-reachable');
+    // The fixture remote answers for the SSH address instead of the network.
+    useGitConfigEnv([[insteadOf(remoteDir), repositoryUrl]]);
+
+    const hint = await renderProjectGitWorktreeHintForRun(
+      branchMetadata('feature/prompt-reachable', repositoryUrl),
+      'git-workspace-prompt-reachable',
+    );
+
+    expect(hint).toContain(JSON.stringify(repositoryUrl));
+    expect(hint).not.toContain('https://git.example.com');
+  });
+
+  it('keeps the configured SSH address when the remote answers without the branch', async () => {
+    const dataDir = await makeDataRoot();
+    const { remoteDir } = await makeBareRemote(dataDir);
+    useGitConfigEnv([[insteadOf(remoteDir), repositoryUrl]]);
+
+    const hint = await renderProjectGitWorktreeHintForRun(
+      branchMetadata('feature/prompt-missing', repositoryUrl),
+      'git-workspace-prompt-missing',
+    );
+
+    expect(hint).toContain(JSON.stringify(repositoryUrl));
+    expect(hint).not.toContain('https://git.example.com');
+  });
+
+  it('never probes an address that is not SSH', async () => {
+    const commands: string[][] = [];
+    beforeGitCommand = async (args) => {
+      if (args) commands.push([...args]);
+    };
+
+    const hint = await renderProjectGitWorktreeHintForRun(
+      branchMetadata('feature/prompt-https', httpsUrl),
+      'git-workspace-prompt-https',
+    );
+
+    expect(hint).toContain(JSON.stringify(httpsUrl));
+    expect(commands).toEqual([]);
+  });
+
+  it('skips the probe for a task without a managed Git binding', async () => {
+    const commands: string[][] = [];
+    beforeGitCommand = async (args) => {
+      if (args) commands.push([...args]);
+    };
+
+    const hint = await renderProjectGitWorktreeHintForRun(
+      { kind: 'prototype' } as unknown as ProjectMetadata,
+      'git-workspace-prompt-unbound',
+    );
+
+    expect(hint).toBe('');
+    expect(commands).toEqual([]);
+  });
+});
+
+describe('SSH remote fallback', () => {
+  const repositoryUrl = 'git@git.example.com:team/repo.git';
+  const httpsUrl = 'https://git.example.com/team/repo.git';
+  const insteadOf = (target: string): string => `url.${target.replace(/\\/gu, '/')}.insteadOf`;
+
+  it('fetches a new cache over HTTPS when SSH cannot reach the repository', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/ssh-fallback');
+    // SSH cannot reach the host, and the HTTPS address resolves to the fixture
+    // remote instead of the network.
+    useGitConfigEnv([
+      ['core.sshCommand', 'false'],
+      [insteadOf(remoteDir), httpsUrl],
+    ]);
+
+    const projectId = 'git-workspace-ssh-fallback';
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
+    const result = await prepareProjectGitWorktree({
+      metadata: branchMetadata('feature/ssh-fallback', repositoryUrl),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+
+    expect(result?.worktreeCreated).toBe(true);
+    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    // The cache keeps the address that worked, so the task worktree shares it.
+    const cachePath = repositoryObjectCachePath(dataDir, repositoryUrl);
+    expect(await git(['config', 'remote.origin.url'], cachePath)).toBe(httpsUrl);
+    // The configured address is what task metadata and worktree markers keep.
+    expect(await git(['config', 'od.repositoryUrl'], worktreeRoot)).toBe(repositoryUrl);
+  });
+
+  it('keeps the configured SSH address when it reaches the repository', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/ssh-reachable');
+    const cachePath = await makeSshObjectCache(dataDir, repositoryUrl);
+    // The fixture remote answers for the SSH address instead of the network.
+    await git(['config', insteadOf(remoteDir), repositoryUrl], cachePath);
+    const commands: string[][] = [];
+    beforeGitCommand = async (args) => {
+      if (args) commands.push([...args]);
+    };
+
+    const projectId = 'git-workspace-ssh-reachable';
+    const worktreeRoot = path.join(projectsRoot, projectId, '.worktree');
+    const result = await prepareProjectGitWorktree({
+      metadata: branchMetadata('feature/ssh-reachable', repositoryUrl),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+
+    expect(result?.worktreeCreated).toBe(true);
+    expect(await git(['config', 'remote.origin.url'], cachePath)).toBe(repositoryUrl);
+    expect(commands.some((args) => args[0] === 'remote' && args[1] === 'set-url')).toBe(false);
+    expect(await git(['config', 'od.repositoryUrl'], worktreeRoot)).toBe(repositoryUrl);
+  });
+
+  it('reports the HTTPS failure and restores the configured address when neither works', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/unreachable');
+    const cachePath = await makeSshObjectCache(dataDir, repositoryUrl);
+    // SSH cannot reach the host, and the HTTPS address resolves to a directory
+    // that is not a repository.
+    useGitConfigEnv([
+      ['core.sshCommand', 'false'],
+      [insteadOf(path.join(root, 'missing.git')), httpsUrl],
+    ]);
+
+    await expect(prepareProjectGitWorktree({
+      metadata: branchMetadata('feature/unreachable', repositoryUrl),
+      projectId: 'git-workspace-ssh-unreachable',
+      projectsRoot,
+      dataDir,
+    })).rejects.toThrow(/does not appear to be a git repository/);
+    // A failed fallback leaves `origin` on the configured address.
+    expect(await git(['config', 'remote.origin.url'], cachePath)).toBe(repositoryUrl);
   });
 });

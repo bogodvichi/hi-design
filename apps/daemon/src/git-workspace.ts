@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { isActiveProjectGitWorktreeState } from '@open-design/contracts';
@@ -37,9 +38,13 @@ import {
   resolveRepositoryObjectCachePath,
   sameRepositoryUrlForCache,
 } from './git-cache-paths.js';
+import { gitRemoteUrlAttempts } from './services/git-remote-url.js';
 
 const GIT_COMMAND_TIMEOUT_MS = 120_000;
 const GIT_CLONE_TIMEOUT_MS = 600_000;
+// A prompt is waiting on this probe, so it only has to tell a reachable SSH
+// address from one that never answers.
+const GIT_PROMPT_REMOTE_PROBE_TIMEOUT_MS = 15_000;
 const WORKTREE_ADD_MAX_ATTEMPTS = 3;
 const GIT_EMPTY_SPARSE_PATH = '/.od-no-checkout';
 // The task worktree materializes ignore files so the repository's own
@@ -208,14 +213,17 @@ export function renderProjectGitWorktreeHint(
   contextCheckoutPath?: string,
   workspaceIntent?: boolean,
   runtimeRoot?: string,
+  /** Address the prompt names instead of the configured one; see `resolvePromptGitRepositoryUrl`. */
+  promptRepositoryUrl?: string,
 ): string {
   if (!usesProjectGitWorktree(metadata) || !isSafeId(projectId)) return '';
   const branch = typeof metadata?.defaultGitBranch?.branch === 'string'
     ? metadata.defaultGitBranch.branch.trim()
     : '';
-  const repositoryUrl = typeof metadata?.defaultGitBranch?.repositoryUrl === 'string'
+  const configuredRepositoryUrl = typeof metadata?.defaultGitBranch?.repositoryUrl === 'string'
     ? metadata.defaultGitBranch.repositoryUrl.trim()
     : '';
+  const repositoryUrl = promptRepositoryUrl?.trim() || configuredRepositoryUrl;
   if (!branch) return '';
   if (workspaceIntent === false) {
     return [
@@ -269,6 +277,75 @@ export function renderProjectGitWorktreeHint(
     ] : []),
     'Do not change remotes, Git config, branches, or rewrite repository history.',
   ].join('\n');
+}
+
+/**
+ * The address a prompt may name for the linked repository. The configured
+ * address is probed first when it is an SSH address, and a prompt only carries
+ * an address that answered: an SSH address that cannot reach the repository is
+ * replaced by its HTTPS form. Configuration and task metadata keep the address
+ * the user typed.
+ */
+export async function resolvePromptGitRepositoryUrl(
+  metadata: ProjectMetadata | null | undefined,
+): Promise<string | undefined> {
+  const branch = typeof metadata?.defaultGitBranch?.branch === 'string'
+    ? metadata.defaultGitBranch.branch.trim()
+    : '';
+  const configured = typeof metadata?.defaultGitBranch?.repositoryUrl === 'string'
+    ? metadata.defaultGitBranch.repositoryUrl.trim()
+    : '';
+  if (!branch || !configured) return undefined;
+  const httpsUrl = gitRemoteUrlAttempts(configured)[1];
+  // Every other transport is used exactly as configured, without a probe.
+  if (!httpsUrl) return undefined;
+  const reachability = await probeGitRemoteBranch(tmpdir(), configured, branch, {
+    env: {
+      ...process.env,
+      LC_ALL: 'C',
+      // A prompt is waiting: the probe must never stop for a human at a
+      // terminal, an askpass helper, or a credential manager.
+      GIT_ASKPASS: '',
+      GIT_TERMINAL_PROMPT: '0',
+      GCM_INTERACTIVE: 'never',
+      SSH_ASKPASS_REQUIRE: 'never',
+    },
+    timeoutMs: GIT_PROMPT_REMOTE_PROBE_TIMEOUT_MS,
+  });
+  // A remote that answered without the branch still proves the address works.
+  return reachability === 'unreachable' ? httpsUrl : undefined;
+}
+
+/**
+ * The Git hint a run sends: the managed-workspace rules with a repository
+ * address the agent can actually use.
+ */
+export async function renderProjectGitWorktreeHintForRun(
+  metadata: ProjectMetadata | null | undefined,
+  projectId: string,
+  contextCheckoutPath?: string,
+  workspaceIntent?: boolean,
+  runtimeRoot?: string,
+): Promise<string> {
+  const hint = renderProjectGitWorktreeHint(
+    metadata,
+    projectId,
+    contextCheckoutPath,
+    workspaceIntent,
+    runtimeRoot,
+  );
+  if (!hint) return hint;
+  const promptRepositoryUrl = await resolvePromptGitRepositoryUrl(metadata);
+  return promptRepositoryUrl
+    ? renderProjectGitWorktreeHint(
+      metadata,
+      projectId,
+      contextCheckoutPath,
+      workspaceIntent,
+      runtimeRoot,
+      promptRepositoryUrl,
+    )
+    : hint;
 }
 
 interface ProjectGitWorktreeInput {
@@ -393,21 +470,86 @@ async function isRemoteObjectCacheBranchMissing(
   cachePath: string,
   branch: string,
 ): Promise<boolean> {
+  const configured = await configuredValue(cachePath, 'remote.origin.url');
+  if (configured == null) return false;
+  // The first address that reaches the repository decides: an SSH address that
+  // cannot connect says nothing about whether the branch exists.
+  for (const remoteUrl of gitRemoteUrlAttempts(configured)) {
+    const reachability = await probeGitRemoteBranch(cachePath, remoteUrl, branch);
+    if (reachability !== 'unreachable') return reachability === 'branch-missing';
+  }
+  return false;
+}
+
+type GitRemoteReachability = 'reachable' | 'branch-missing' | 'unreachable';
+
+interface GitRemoteProbeOptions {
+  /** Environment overrides for a probe that must not wait for a human. */
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}
+
+/**
+ * How one address answers for a branch. Git exits 0 when the ref exists and 2
+ * when the remote answered without a matching ref; every other failure means
+ * the address itself could not reach the repository.
+ */
+async function probeGitRemoteBranch(
+  cwd: string,
+  remoteUrl: string,
+  branch: string,
+  options: GitRemoteProbeOptions = {},
+): Promise<GitRemoteReachability> {
   try {
     await execFileAsync(
       'git',
-      ['ls-remote', '--exit-code', '--refs', 'origin', `refs/heads/${branch}`],
+      ['ls-remote', '--exit-code', '--refs', '--', remoteUrl, `refs/heads/${branch}`],
       {
-        cwd: cachePath,
-        timeout: GIT_CLONE_TIMEOUT_MS,
+        cwd,
+        ...(options.env ? { env: options.env } : {}),
+        timeout: options.timeoutMs ?? GIT_COMMAND_TIMEOUT_MS,
         maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
       },
     );
-    return false;
+    return 'reachable';
   } catch (error) {
     // Git exits with 2 when the remote was queried successfully but no ref matched.
-    return (error as { code?: unknown }).code === 2;
+    return (error as { code?: unknown }).code === 2 ? 'branch-missing' : 'unreachable';
+  }
+}
+
+/**
+ * Runs a network operation against `origin` on the address configured there.
+ * An SSH address that cannot reach the repository is retried over its HTTPS
+ * form, and `origin` then keeps the address that worked so agents in the
+ * worktree use the same transport. Task metadata and `od.repositoryUrl` always
+ * keep the configured address.
+ */
+async function runGitRemoteOperation(
+  cwd: string,
+  branch: string,
+  run: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await run();
+    return;
+  } catch (error) {
+    const configured = await configuredValue(cwd, 'remote.origin.url');
+    const fallback = configured == null ? undefined : gitRemoteUrlAttempts(configured)[1];
+    if (!configured || !fallback) throw error;
+    // Only an address that cannot reach the repository justifies switching
+    // transports; a missing branch or a rejected push must surface unchanged.
+    if (await probeGitRemoteBranch(cwd, configured, branch) !== 'unreachable') throw error;
+
+    await runGit(['remote', 'set-url', 'origin', fallback], cwd);
+    try {
+      await run();
+    } catch (retryError) {
+      await runGit(['remote', 'set-url', 'origin', configured], cwd)
+        .catch(() => undefined);
+      throw retryError;
+    }
   }
 }
 
@@ -416,7 +558,7 @@ async function fetchObjectCacheBranch(
   branch: string,
 ): Promise<void> {
   try {
-    await runGit(
+    await runGitRemoteOperation(cachePath, branch, () => runGit(
       [
         'fetch',
         '--atomic',
@@ -428,7 +570,7 @@ async function fetchObjectCacheBranch(
       ],
       cachePath,
       GIT_CLONE_TIMEOUT_MS,
-    );
+    ));
   } catch (error) {
     if (await isRemoteObjectCacheBranchMissing(cachePath, branch)) {
       throw new Error(`selected git branch does not exist: ${branch}`);
@@ -783,7 +925,7 @@ async function fetchLinkedProjectGitBranch(
   worktreeRoot: string,
   branch: string,
 ): Promise<string> {
-  await runGit(
+  await runGitRemoteOperation(worktreeRoot, branch, () => runGit(
     [
       'fetch',
       '--no-tags',
@@ -792,7 +934,7 @@ async function fetchLinkedProjectGitBranch(
     ],
     worktreeRoot,
     GIT_CLONE_TIMEOUT_MS,
-  );
+  ));
   return (await runGit(
     ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`],
     worktreeRoot,
@@ -1829,7 +1971,7 @@ export async function fetchSelectedProjectGitBranch(input: {
     activeMetadata,
   );
   const selectedBranch = defaultGitBranch.branch.trim();
-  await runGit(
+  await runGitRemoteOperation(workspace.worktreeRoot, selectedBranch, () => runGit(
     [
       'fetch',
       '--no-tags',
@@ -1838,7 +1980,7 @@ export async function fetchSelectedProjectGitBranch(input: {
     ],
     workspace.worktreeRoot,
     GIT_CLONE_TIMEOUT_MS,
-  );
+  ));
   // Refreshing the shared context checkout fetches the same branch into the
   // daemon-owned cache and rebuilds the detached checkout when it lags, so
   // agent context follows the pulled branch tip without touching the task
@@ -1989,11 +2131,11 @@ export async function pushProjectGitBranch(input: {
   );
   const commit = (await runGit(['rev-parse', 'HEAD'], workspace.worktreeRoot)).trim();
   try {
-    await runGitWithDiagnostics(
+    await runGitRemoteOperation(workspace.worktreeRoot, branch, () => runGitWithDiagnostics(
       ['push', 'origin', `HEAD:refs/heads/${branch}`],
       workspace.worktreeRoot,
       GIT_CLONE_TIMEOUT_MS,
-    );
+    ));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (

@@ -62,6 +62,12 @@ export const API_ERROR_CODES = [
   'AGENT_RUNTIME_DEF_INVALID',
   'PROJECT_NOT_FOUND',
   'PROJECT_MATERIALIZATION_PENDING',
+  // A linked directory the daemon refuses to link or to grant writes on: it
+  // does not exist, is not a directory, overlaps daemon-owned data, or is a
+  // credential / home directory. Write grants to an outside folder must fail
+  // with this code so a client can tell "you may not write here" apart from
+  // a malformed request.
+  'INVALID_LINKED_DIR',
   // A task delete was refused because a compile, preview, or terminal process
   // owned by the task survived the daemon's SIGTERM-then-SIGKILL escalation.
   // The task row and its files are untouched, so the caller can stop the

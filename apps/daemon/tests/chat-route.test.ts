@@ -4738,4 +4738,46 @@ describe('chat prompt helpers', () => {
     ]);
   });
 
+  it('grants Codex only the linked dirs the user authorized for writing', () => {
+    // Codex runs inside a real sandbox where every extra directory becomes a
+    // writable root, so read-only reference code must stay out of its set.
+    const existingDirs = new Set([
+      '/repo/skills',
+      '/linked/reference',
+      '/linked/writable',
+    ]);
+    const dirs = resolveChatExtraAllowedDirs({
+      agentId: 'codex',
+      skillsDir: '/repo/skills',
+      designSystemsDir: '/repo/design-systems',
+      linkedDirs: ['/linked/reference'],
+      linkedWritableDirs: ['/linked/writable'],
+      existsSync: (dir: string) => existingDirs.has(dir),
+    });
+
+    expect(dirs).toEqual(['/linked/writable']);
+  });
+
+  it('keeps read-only and writable linked dirs for non-Codex agents', () => {
+    const existingDirs = new Set([
+      '/repo/skills',
+      '/linked/reference',
+      '/linked/writable',
+    ]);
+    const dirs = resolveChatExtraAllowedDirs({
+      agentId: 'claude',
+      skillsDir: '/repo/skills',
+      designSystemsDir: '/repo/design-systems',
+      linkedDirs: ['/linked/reference', '/linked/writable'],
+      linkedWritableDirs: ['/linked/writable'],
+      existsSync: (dir: string) => existingDirs.has(dir),
+    });
+
+    expect(dirs).toEqual([
+      '/repo/skills',
+      '/linked/reference',
+      '/linked/writable',
+    ]);
+  });
+
 });

@@ -123,7 +123,7 @@ import {
   ensureProjectGitRuntimeCheckout,
   prepareProjectGitWorktree,
   removeOrphanProjectGitRuntimeRunners,
-  renderProjectGitWorktreeHint,
+  renderProjectGitWorktreeHintForRun,
 } from './git-workspace.js';
 import {
   buildBrowserUseRunState,
@@ -806,6 +806,7 @@ import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
 import { createBrowserSessionService } from './browser-sessions.js';
 import { capturePreviewCover, observeRepresentativePage } from './browser/representative-page.js';
+import { captureOfflinePage } from './browser/offline-page.js';
 import { createTaskBrowserService } from './browser/task-browser.js';
 import { registerSocialShareRoutes } from './routes/social-share.js';
 import { registerOpenDesignPublicMetadataRoutes } from './routes/open-design-public-metadata.js';
@@ -9445,6 +9446,7 @@ const projectRouteResult = registerProjectRoutes(app, {
     paths: pathDeps,
     projectStore: projectStoreDeps,
     projectFiles: projectFileDeps,
+    auth: authDeps,
     conversations: conversationDeps,
     templates: templateDeps,
    status: projectStatusDeps,
@@ -9757,6 +9759,7 @@ const projectRouteResult = registerProjectRoutes(app, {
     },
     observePreviewPage: url => observeRepresentativePage(browserSessionService, url),
     capturePreviewPage: url => capturePreviewCover(browserSessionService, url),
+    captureOfflinePage: url => captureOfflinePage(browserSessionService, url),
     syncPreviewCoverToHdw: projectRouteResult.coverHelpers.syncCoverToHdw,
     notifyPreviewCoverChanged: (projectId, coverDigest) => {
       const wp = getWorkspaceProjectByProjectId(db, projectId);
@@ -9767,6 +9770,9 @@ const projectRouteResult = registerProjectRoutes(app, {
         coverDigest,
         at: Date.now(),
       });
+    },
+    notifyPreviewRefresh: (projectId, payload) => {
+      emitProjectEvent(projectId, payload);
     },
     gitRuntimeSync,
     authorizeProjectToolRequest, auth: authDeps, isApiTokenAuthorization,
@@ -9968,6 +9974,17 @@ const projectRouteResult = registerProjectRoutes(app, {
   hdwCloudClient,
   collabSync: { resolveShareAccess },
   waitForProjectContentSync,
+  // Entering a task through its file inventory warms a worktree the task
+  // still owes; push the thin signal once that background write lands so an
+  // open view follows the task root instead of keeping the stale `pending`
+  // selection (and its emptied outer root).
+  notifyProjectMetadataChanged: (projectId) => {
+    emitProjectEvent(projectId, {
+      type: 'project-metadata-changed',
+      projectId,
+      at: Date.now(),
+    });
+  },
   notifyProjectFileChange: (projectId) =>
     collab.scheduler.notifyChanged(projectId, 'file-change'),
 });
@@ -12202,7 +12219,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }
     };
     const projectGitWorktreeHint = projectRecord
-      ? renderProjectGitWorktreeHint(
+      ? await renderProjectGitWorktreeHintForRun(
           projectRecord.metadata,
           projectRecord.id,
           projectGitContextCheckoutPath ?? undefined,
@@ -12218,6 +12235,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const v = validateLinkedDirs(projectRecord.metadata.linkedDirs);
       return v.dirs ?? [];
     })();
+    // The subset of linked directories the user explicitly authorized the
+    // agent to write to. A grant only counts while its directory is still
+    // linked, so a stale entry can never widen the agent's reach.
+    const linkedWritableDirs = (() => {
+      if (!Array.isArray(projectRecord?.metadata?.linkedWritableDirs)) return [];
+      const v = validateLinkedDirs(projectRecord.metadata.linkedWritableDirs);
+      return (v.dirs ?? []).filter((dir) => linkedDirs.includes(dir));
+    })();
     const windowsOpenCodeProject = process.platform === 'win32' && Boolean(cwd) &&
       (def.id === 'opencode' || def.id === 'byok-opencode');
     const cwdHint = [
@@ -12226,11 +12251,35 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         : '',
       windowsOpenCodeProject ? WINDOWS_OPENCODE_FILE_SCRIPT_HINT : '',
     ].filter(Boolean).join('\n\n');
-   const linkedDirsHint = linkedDirs.length > 0
-      ? `\n\n${nativePromptCore ? 'Linked directories' : 'Linked code folders (read-only reference code the user wants you to see)'}:\n${
-         linkedDirs.map((d) => `- \`${d}\``).join('\n')
-       }`
-     : '';
+    const readOnlyLinkedDirs = linkedDirs.filter((d) => !linkedWritableDirs.includes(d));
+   const linkedDirsHint = (() => {
+      const sections: string[] = [];
+      if (readOnlyLinkedDirs.length > 0) {
+        sections.push(
+          `${nativePromptCore
+            ? 'Linked directories (read-only)'
+            : 'Linked code folders (read-only reference code the user wants you to see; never create, edit, or delete files there)'}:\n${
+            readOnlyLinkedDirs.map((d) => `- \`${d}\``).join('\n')
+          }`,
+        );
+        sections.push(
+          'If the task needs you to write in one of those folders, ask first: '
+          + `\`od project linked-dir-access ${projectRecord?.id ?? '<projectId>'} "<dir>" --writable --reason "<why>" [--wait]\`. `
+          + 'The user answers with a confirmation button in the chat. Until they do, '
+          + 'create, edit, and delete nothing there.',
+        );
+      }
+      if (linkedWritableDirs.length > 0) {
+        sections.push(
+          `${nativePromptCore
+            ? 'Linked directories (writable)'
+            : 'Linked code folders the user authorized you to write to (treat them like the working directory)'}:\n${
+            linkedWritableDirs.map((d) => `- \`${d}\``).join('\n')
+          }`,
+        );
+      }
+      return sections.length > 0 ? `\n\n${sections.join('\n\n')}` : '';
+    })();
    const managedProjectGitRoot = projectRecord && usesProjectGitWorktree(projectRecord.metadata)
       ? resolveProjectWorktreeRoot(
         PROJECTS_DIR,
@@ -12740,11 +12789,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           cwd,
         })
       : null;
-    const agentContextVersion = byokOpenCodeProvider?.sessionContextVersion ?? (
+    const baseAgentContextVersion = byokOpenCodeProvider?.sessionContextVersion ?? (
       chatBody.executionSelection
         ? JSON.stringify([def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null, chatBody.executionSelection.kind, chatBody.executionSelection.connectionId ?? null, byokProvider?.baseUrl ?? null])
         : def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null
     );
+    // Codex bakes its writable roots into a session when that session is
+    // created, and a resumed turn cannot add `--add-dir`. Fold the
+    // user-authorized writable directories into the context version so a grant
+    // or a revoke starts a fresh session that carries the current roots.
+    const agentContextVersion = def.id === 'codex'
+      && baseAgentContextVersion != null
+      && linkedWritableDirs.length > 0
+      ? `${baseAgentContextVersion}+wr:${createHash('sha256').update(linkedWritableDirs.join('\n'), 'utf8').digest('hex').slice(0, 16)}`
+      : baseAgentContextVersion;
     // Start the project-artifact baseline immediately, but do not block the
     // prompt/session/MCP/runtime preparation that follows. We join this promise
     // immediately before the agent can execute, preserving the exact "before"
@@ -12944,6 +13002,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         agentId,
         skillsDir: SKILLS_DIR,
         linkedDirs,
+        linkedWritableDirs,
       }),
       ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
       ...(projectGitRuntimeRoot ? [projectGitRuntimeRoot] : []),

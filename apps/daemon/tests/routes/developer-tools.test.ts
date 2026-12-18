@@ -59,7 +59,7 @@ it('registers a user-started build on the originating Run and invalidates change
   const read = (response: Response) => response.json() as Promise<DeveloperToolsResponse>;
   const requestBuild = () => post({ action: 'prompt-build' }, origin).then(read);
   try {
-    expect((await fetch(url).then(read)).status.capabilities).toEqual({ preview: false, build: false, checkoutPending: false });
+    expect((await fetch(url).then(read)).status.capabilities).toEqual({ preview: false, build: false, service: false, checkoutPending: false });
     await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>');
     expect((await post({ action: 'begin-build', file: 'preview-dist/review.html', sourceFile: 'source.html', runId: 'run' })).status).toBe(403);
     expect((await fetch(url).then(read)).status.build).toBeNull();
@@ -83,7 +83,7 @@ it('registers a user-started build on the originating Run and invalidates change
     expect((await post({ action: 'use-build', runId: 'reuse' })).ok).toBe(true);
     const reused = await fetch(`${url}?runId=reuse`).then(read);
     expect(reused.status.build?.status).toBe('ready');
-    expect((await fetch(url).then(read)).status.capabilities).toEqual({ preview: true, build: false, checkoutPending: false });
+    expect((await fetch(url).then(read)).status.capabilities).toEqual({ preview: true, build: false, service: false, checkoutPending: false });
     const prompt = await requestBuild();
     expect(prompt.status.build?.status).toBe('building');
     expect(prompt.status.build?.id).not.toBe(status.build!.id);
@@ -175,7 +175,7 @@ it('reports preview and build capabilities directly for a Vue project', async ()
   const url = `http://127.0.0.1:${address.port}/api/projects/task/conversations/conversation/developer-tools`;
   try {
     const { status } = await fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>);
-    expect(status.capabilities).toEqual({ preview: true, build: true, checkoutPending: false });
+    expect(status.capabilities).toEqual({ preview: true, build: true, service: false, checkoutPending: false });
   } finally {
     await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
     closeDatabase(); await rm(root, { recursive: true, force: true });
@@ -204,7 +204,7 @@ it('treats a dist output as an ordinary file, not a compiled artifact', async ()
     const { status } = await fetch(url).then(response => response.json() as Promise<DeveloperToolsResponse>);
     expect(status.artifactPresent).toBe(false);
     expect(status.build).toBeNull();
-    expect(status.capabilities).toEqual({ preview: true, build: false, checkoutPending: false });
+    expect(status.capabilities).toEqual({ preview: true, build: false, service: false, checkoutPending: false });
   } finally {
     await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
     closeDatabase(); await rm(root, { recursive: true, force: true });

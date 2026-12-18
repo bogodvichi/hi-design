@@ -207,7 +207,7 @@ async function sourceDigest(root: string, outputFile: string): Promise<string> {
 }
 
 /** Validate that an HTML artifact can be opened directly with file://. */
-function assertStandaloneHtml(buffer: Buffer) {
+export function assertStandaloneHtml(buffer: Buffer) {
   const document = load(buffer.toString('utf8'));
   const fileRelativeReference = (value: string) => {
     const raw = value.trim();
@@ -464,6 +464,17 @@ export async function resolveCompiledArtifactStatus(
   root: string, conversationId: string, runtimeRoot?: string,
 ): Promise<CompiledArtifactBuild | null> {
   return (await readCompiledArtifactStatus(root, conversationId, runtimeRoot)).build;
+}
+
+/**
+ * True while this conversation has a compile in flight. Receipt-only on
+ * purpose: a file watcher asks this on every debounced burst, so it must never
+ * walk the tree or mutate the receipt. A receipt older than the completion
+ * timeout is stale state, not a running compile.
+ */
+export async function isCompiledArtifactBuilding(root: string, conversationId: string): Promise<boolean> {
+  const build = (await records(root)).builds[conversationId];
+  return build?.status === 'building' && Date.now() - build.startedAt <= BUILD_COMPLETION_TIMEOUT_MS;
 }
 
 /** End an in-progress build because its conversation run stopped. */

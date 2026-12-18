@@ -263,7 +263,9 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const assumed = Boolean(props.assumedCapabilities);
   const locked = preparingKind ? t(`developerTools.preparing.${preparingKind}`) : undefined;
   const canStart = assumed || (capabilities?.preview ?? Boolean(status));
-  const canBuild = assumed || (capabilities?.build ?? Boolean(status));
+  // A branch that can only start a local service still compiles: static
+  // templates are built by hand, otherwise the preview page is captured.
+  const canBuild = assumed || (capabilities ? Boolean(capabilities.build || capabilities.service) : Boolean(status));
   const detecting = capabilities?.checkoutPending === true;
   const triggerLabel = detecting ? t('developerTools.detecting') : t('developerTools.label');
   const building = build?.status === 'building';

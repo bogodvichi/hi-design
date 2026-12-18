@@ -15,6 +15,21 @@ interface Props {
   onSelectRecent: (dir: string) => void;
   /** Clear the current selection. Only reachable when `workingDir` is set. */
   onClear?: () => void;
+  /**
+   * The linked directory is authorized for agent writes, not just reads.
+   * Omitted by hosts that cannot change access (e.g. the Home composer,
+   * which picks a folder before a project exists).
+   */
+  writable?: boolean;
+  /**
+   * Authorize the agent to write inside the linked directory. Picking a
+   * working directory is the user's request to work in it, so hosts that can
+   * change access wire this to their write-confirmation prompt. The directory
+   * is already chosen; this never opens a picker.
+   */
+  onAuthorizeWrite?: () => void;
+  /** Return the linked directory to read-only awareness. */
+  onRevokeWrite?: () => void;
   /** Extra class applied to the outer wrapper, for layout by the host. */
   className?: string;
   /** In composers with a project picker, use an icon until a folder is linked. */
@@ -38,10 +53,12 @@ function basename(dir: string): string {
 /**
  * Working-directory picker: a borderless trigger that opens a panel with
  * "Choose folder" and a "Recent folders" submenu. Picking a directory grants
- * the agent read-only awareness of those local files (via the project's
- * `linkedDirs` → `--add-dir`); it does NOT import the folder into Design
- * Files. Shared by the Home composer and the in-project composer; layout is
- * left to the host via `className`.
+ * the agent access to those local files (via the project's `linkedDirs` →
+ * `--add-dir`); it does NOT import the folder into Design Files. Reads are
+ * always allowed; writes need the host to wire `onAuthorizeWrite`, which the
+ * in-project composer does because designating a working directory is the
+ * user asking the agent to work in it. Shared by the Home composer and the
+ * in-project composer; layout is left to the host via `className`.
  */
 export function WorkingDirPicker({
   workingDir,
@@ -49,6 +66,9 @@ export function WorkingDirPicker({
   onPickDirectory,
   onSelectRecent,
   onClear,
+  writable = false,
+  onAuthorizeWrite,
+  onRevokeWrite,
   className,
   compact = false,
   placement = 'down',
@@ -100,6 +120,7 @@ export function WorkingDirPicker({
       className={`working-dir-picker ${styles.wrap}${className ? ` ${className}` : ''}`}
       data-testid="working-dir-picker"
       data-compact={compact || undefined}
+      data-writable={writable || undefined}
     >
       <ComposerPickerTrigger
         icon="link"
@@ -201,6 +222,38 @@ export function WorkingDirPicker({
               </div>
             ) : null}
           </div>
+
+          {workingDir && !writable && onAuthorizeWrite ? (
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.item}
+              data-testid="working-dir-write-allow"
+              onClick={() => {
+                setOpen(false);
+                onAuthorizeWrite();
+              }}
+            >
+              <Icon name="edit" size={16} className={styles.itemIcon} />
+              <span>{t('homeWorkingDir.writeAllow')}</span>
+            </button>
+          ) : null}
+
+          {workingDir && writable && onRevokeWrite ? (
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.item}
+              data-testid="working-dir-write-revoke"
+              onClick={() => {
+                setOpen(false);
+                onRevokeWrite();
+              }}
+            >
+              <Icon name="lock" size={16} className={styles.itemIcon} />
+              <span>{t('homeWorkingDir.writeRevoke')}</span>
+            </button>
+          ) : null}
 
           {workingDir && onClear ? (
             <button

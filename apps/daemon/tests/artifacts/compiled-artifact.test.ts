@@ -8,8 +8,8 @@ import JSZip from 'jszip';
 import { expect, it } from 'vitest';
 import {
   beginCompiledArtifact, completeCompiledArtifact, failCompiledArtifact,
-  declareCompiledArtifactOutput, readCompiledArtifact, readCompiledArtifactStatus, resolveCompiledArtifactStatus,
-  resolveCompiledDelivery, syncCompiledArtifactOutputs,
+  declareCompiledArtifactOutput, readCompiledArtifact, readCompiledArtifactStatus, readRunBuildOutput,
+  resolveCompiledArtifactStatus, resolveCompiledDelivery, syncCompiledArtifactOutputs, verifyCompiledArtifact,
 } from '../../src/artifacts/compiled-artifact.js';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
 import { createProjectArchiveStream } from '../../src/projects.js';
@@ -323,6 +323,56 @@ it('uses source mtime and ignores output-tree changes for ready builds', async (
     await writeFile(path.join(root, 'preview-dist/asset.js'), 'console.log("added")');
     expect((await readCompiledArtifactStatus(root, 'conversation', runner)).build?.status).toBe('ready');
     await rm(path.join(root, 'preview-dist/asset.js'));
+  } finally { await rm(parent, { recursive: true, force: true }); }
+});
+
+it('offers a recompilation when a service branch changes after its offline page was captured', async () => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'compiled-service-'));
+  const runner = path.join(parent, 'runner'), root = path.join(parent, 'task');
+  try {
+    await execFileAsync('git', ['init', '--initial-branch=main', runner]);
+    await execFileAsync('git', ['-C', runner, 'config', 'user.email', 'test@example.com']);
+    await execFileAsync('git', ['-C', runner, 'config', 'user.name', 'Test']);
+    await mkdir(path.join(runner, 'views'), { recursive: true });
+    await writeFile(path.join(runner, 'server.js'), 'const app = require("express")();');
+    await writeFile(path.join(runner, 'views/orders.ejs'), '<main><%= orders %></main>');
+    await execFileAsync('git', ['-C', runner, 'add', 'server.js']);
+    await execFileAsync('git', ['-C', runner, 'add', 'views/orders.ejs']);
+    await execFileAsync('git', ['-C', runner, 'commit', '-m', 'base']);
+    await mkdir(root, { recursive: true });
+
+    // begin-build records the branch runtime as the source of truth.
+    const build = await beginCompiledArtifact(root, 'conversation', {
+      file: 'preview-dist/orders.html', sourceFile: 'server.js',
+    }, runner);
+    // capture-offline-page writes the offline page into the runtime preview-dist.
+    await mkdir(path.join(runner, 'preview-dist'), { recursive: true });
+    await writeFile(path.join(runner, 'preview-dist/orders.html'), '<!doctype html><main>orders</main>');
+    // build-complete mirrors the runtime preview-dist into the task directory.
+    await syncCompiledArtifactOutputs(runner, root);
+    expect((await completeCompiledArtifact(
+      root, 'conversation', build.id, 'preview-dist/orders.html', 'server.js', undefined, runner,
+    )).status).toBe('ready');
+    const recorded = (await readCompiledArtifactStatus(root, 'conversation', runner)).build!;
+    expect(recorded).toMatchObject({ status: 'ready', outputFile: 'preview-dist/orders.html' });
+
+    // Capturing again only writes output: the branch is still current.
+    await writeFile(path.join(runner, 'preview-dist/orders.html'), '<!doctype html><main>orders v2</main>');
+    expect((await readCompiledArtifactStatus(root, 'conversation', runner)).build?.status).toBe('ready');
+
+    // Editing the branch offers a recompilation and keeps the artifact openable.
+    await writeFile(path.join(runner, 'views/orders.ejs'), '<main><%= orders %> v2</main>');
+    const edited = await readCompiledArtifactStatus(root, 'conversation', runner);
+    expect(edited).toMatchObject({
+      artifactPresent: true, artifactFile: 'preview-dist/orders.html', build: { status: 'stale' },
+    });
+    expect(await readRunBuildOutput(
+      root, await verifyCompiledArtifact(root, recorded, undefined, runner), edited.build,
+    )).toBe('stale');
+
+    // Deleting a branch file is a source change too.
+    await rm(path.join(runner, 'views/orders.ejs'));
+    expect((await readCompiledArtifactStatus(root, 'conversation', runner)).build?.status).toBe('stale');
   } finally { await rm(parent, { recursive: true, force: true }); }
 });
 

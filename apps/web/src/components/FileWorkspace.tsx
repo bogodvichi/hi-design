@@ -479,6 +479,11 @@ export interface BrowserOpenRequest {
    *  a background-throttled webview before reading its DOM (brand browser
    *  assist) WITHOUT reloading the page and re-triggering an anti-bot wall. */
   focusOnly?: boolean;
+  /** Refresh fallback: reload an already-open tab in place and foreground it,
+   *  and open the tab when it is closed, so the latest source is on screen
+   *  without the user having to click. A tab the user pointed at another
+   *  origin is left untouched. */
+  refreshIfOpen?: boolean;
 }
 export interface BrowserAttentionRequest {
   action: 'download-page';
@@ -491,6 +496,12 @@ export interface BrowserAttentionRequest {
 export interface BrowserCloseRequest {
   tabId: string;
   nonce: number;
+}
+/** Same origin, so an in-place reload can never navigate the tab elsewhere. */
+function sameBrowserOrigin(left: string | undefined, right: string): boolean {
+  const a = URL.parse(left ?? '');
+  const b = URL.parse(right);
+  return Boolean(a && b && a.origin === b.origin && a.origin !== 'null');
 }
 type WorkspaceOrderedTab =
   | { id: string; kind: 'browser'; browserTab: BrowserWorkspaceTab }
@@ -846,7 +857,7 @@ export function FileWorkspace({
     () => browserTabsFromState(tabsState.browserTabs),
   );
   const [browserNavigateRequests, setBrowserNavigateRequests] = useState<
-    Record<string, { url: string; nonce: number }>
+    Record<string, { url: string; nonce: number; reload?: boolean }>
   >({});
   const [browserAttentionRequests, setBrowserAttentionRequests] = useState<
     Record<string, BrowserAttentionRequest>
@@ -1233,6 +1244,22 @@ export function FileWorkspace({
           [tabId]: { action: attentionAction, nonce: request.nonce },
         }));
       }
+      commitTabsState(workspaceTabsState(persistedTabs, tabId, browserTabs));
+      return;
+    }
+    // Refresh fallback (files behind a running preview changed): reload the
+    // open tab in place and foreground it, so the change is on screen without
+    // a click. It never navigates a tab the user pointed somewhere else, and
+    // never persists a navigation nobody asked for.
+    const existingTab = browserTabs.find((tab) => tab.id === tabId);
+    if (request.refreshIfOpen && existingTab) {
+      if (!sameBrowserOrigin(existingTab.url, normalizedUrl)) return;
+      setUploadError(null);
+      setBrowserNavigateRequests((current) => ({
+        ...current,
+        [tabId]: { url: normalizedUrl, nonce: request.nonce, reload: true },
+      }));
+      setActiveTab(tabId);
       commitTabsState(workspaceTabsState(persistedTabs, tabId, browserTabs));
       return;
     }

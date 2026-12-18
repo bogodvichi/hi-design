@@ -678,6 +678,70 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(fallbackRecompile).not.toContain('任务目录已有旧的编译成果物');
 });
 
+it('compiles a branch that can only start a local service through static templates or the running preview page', () => {
+  const input = { taskId: 'task', conversationId: 'conversation', cwd: 'task-root',
+    daemonUrl: 'http://127.0.0.1:1234', runtimeRoot: 'runtime-root' };
+  const service = developerToolsPrompt({ ...input, action: 'prompt-build', service: true, buildId: 'build-123' });
+  expect(service.startsWith('ACTION_ORIGIN=developer-tools-button')).toBe(true);
+  expect(service).toContain('用户通过开发工具发起了「编译成果物」');
+  // The branch has no build pipeline, so every build command stays forbidden
+  // and the shared "output-only branches never compile" rule is lifted.
+  expect(service).toContain('本分支没有编译流水线：严禁执行任何编译、构建、打包或导出命令');
+  expect(service).toContain('vite build、npm/pnpm run build、tsc、生产打包、导出 HTML 等一律不要运行');
+  expect(service).toContain('也不要调用 use-build');
+  expect(service.split('vite build').length - 1).toBe(1);
+  expect(service.split('npm/pnpm run build').length - 1).toBe(1);
+  expect(service.split('use-build').length - 1).toBe(1);
+  expect(service).toContain('在本流程不适用');
+  expect(service).toContain('适用范围自检：本流程只用于已关联 Git 分支、且该分支具备本地服务自启动能力的仓库');
+  expect(service).toContain('立即停止并报告原因，不要生成或登记任何 preview-dist 成果物');
+  // Static templates first; the running preview page only without a template.
+  expect(service).toContain('路径一（存在静态模板）');
+  expect(service).toContain('public、views、static、templates、client');
+  expect(service).toContain('路径二（确实没有静态模板，页面完全靠接口数据渲染）');
+  expect(service).toContain('capture-offline-page --file <preview-dist/xxx.html> [--path <页面路由>]');
+  expect(service).toContain('预览服务已在运行时直接复用；未运行时该命令会自动启动托管预览服务');
+  // The managed preview and a temporary data-fetching service must stay apart.
+  expect(service).toContain('本流程有两类本地服务，必须严格区分：① 托管预览服务');
+  expect(service).toContain('② 临时取数服务');
+  expect(service).toContain('临时取数服务的隔离规则：不写 preview.config.json，不调用 prompt-preview、start、restart、stop 或 attach-preview');
+  expect(service).toContain('不复用托管预览服务的端口和地址');
+  expect(service).toContain('不登记为预览结果');
+  // Existing local APIs are the preferred mock source.
+  expect(service).toContain('先检查并优先复用工程已有的 mock');
+  expect(service).toContain('优先用临时取数服务拿到本地接口的真实响应作为 mock 数据');
+  expect(service).toContain('才手写最小、可剥离的 mock 数据兜底');
+  // There is no build command to record, so no recipe is registered.
+  expect(service).toContain('build-complete 不要传 --recipe-file');
+  expect(service).not.toContain('在 build-complete 时用 --recipe-file');
+  expect(service).toContain('begin-build --build-id "build-123" --file "preview-dist/index.html"');
+  expect(service).toContain('build-complete --build-id "build-123" --file "preview-dist/index.html"');
+  expect(service).toContain('最终回复只写「编译完成」');
+
+  const serviceRecompile = developerToolsPrompt({ ...input, action: 'prompt-build', service: true, buildId: 'build-123',
+    existingBuildFile: 'preview-dist/orders.html' });
+  expect(serviceRecompile).toContain('用户通过开发工具发起了「重新编译」');
+  expect(serviceRecompile).toContain('任务目录已有成果物 "preview-dist/orders.html"：本次必须实际重新生成并覆盖该文件');
+  expect(serviceRecompile).toContain('set-build-output --build-id "build-123" --file "preview-dist/orders.html"');
+  const serviceLegacy = developerToolsPrompt({ ...input, action: 'prompt-build', service: true, buildId: 'build-123',
+    existingBuildFile: 'dist/index.html' });
+  expect(serviceLegacy).toContain('任务目录已有旧的成果物 "dist/index.html"，但成果物统一输出到 "preview-dist/index.html"');
+
+  // Every other flow keeps its own rules and never mentions the capture flow.
+  const preview = developerToolsPrompt({ ...input, action: 'prompt-preview' });
+  const build = developerToolsPrompt({ ...input, action: 'prompt-build' });
+  const recompile = developerToolsPrompt({ ...input, action: 'prompt-build', existingBuildFile: 'preview-dist/index.html' });
+  for (const prompt of [preview, build, recompile,
+    developerToolsPrompt({ ...input, action: 'prompt-build', service: false })]) {
+    expect(prompt).not.toContain('capture-offline-page');
+    expect(prompt).not.toContain('临时取数服务');
+    expect(prompt).not.toContain('托管预览服务');
+    expect(prompt).not.toContain('路径一（存在静态模板）');
+  }
+  expect(build).toContain('编译成果物统一输出到任务目录根下的 preview-dist/index.html');
+  expect(recompile).not.toContain('use-build');
+});
+
 it('prefers built-in HTML preview and reserves managed services for unmet runtime needs', () => {
   const hint = renderDevelopmentContract({ taskId: 'task', conversationId: 'conv', daemonUrl: 'http://127.0.0.1:1234' });
   expect(hint).toContain("Use the client's built-in artifact preview by default for generated or edited HTML");

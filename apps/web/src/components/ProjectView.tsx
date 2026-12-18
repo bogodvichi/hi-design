@@ -60,6 +60,11 @@ import {
   writeProjectTextFile,
 } from '../providers/registry';
 import { useProjectFileEvents, type ProjectEvent } from '../providers/project-events';
+import {
+  DEVELOPMENT_PREVIEW_REFRESH_EVENT,
+  LINKED_DIR_ACCESS_REQUEST_EVENT,
+  LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT,
+} from '@open-design/contracts';
 import { useDeveloperToolsStatus } from '../providers/developer-tools-status';
 import { claimProjectTurnIndex, claimRunTurnIndex } from '../analytics/identity';
 import {
@@ -1824,6 +1829,17 @@ function isOpenCodeByokChatProtocol(
 function projectEventToAgentEvent(evt: ProjectEvent): LiveArtifactEventItem['event'] | null {
   if (evt.type === 'file-changed') return null;
   if (evt.type === 'conversation-created' || evt.type === 'conversation-messages-changed') return null;
+  // A preview refresh reopens or reloads the preview tab; it is never
+  // artifact activity.
+  if (evt.type === DEVELOPMENT_PREVIEW_REFRESH_EVENT) return null;
+  // Write-access questions render their own card above the composer; they
+  // are never artifact activity.
+  if (
+    evt.type === LINKED_DIR_ACCESS_REQUEST_EVENT ||
+    evt.type === LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT
+  ) {
+    return null;
+  }
   // Collab realtime hop-2 invalidations are handled directly in
   // `handleProjectEvent` (they trigger targeted re-fetches, not artifact cards).
   if (
@@ -4307,6 +4323,18 @@ export function ProjectView({
     expandDesignFiles();
     setBrowserOpenRequest({ tabId: DEVELOPMENT_PREVIEW_TAB_ID, url, nonce: Date.now() });
   }, [expandDesignFiles]);
+  // Fallback for a linked branch whose preview service does not hot-reload:
+  // an open preview tab is reloaded in place and foregrounded, a closed one
+  // is opened, so the latest source is on screen without a click.
+  const requestRefreshDevelopmentPreview = useCallback((url: string) => {
+    expandDesignFiles();
+    setBrowserOpenRequest({
+      tabId: DEVELOPMENT_PREVIEW_TAB_ID,
+      url,
+      nonce: Date.now(),
+      refreshIfOpen: true,
+    });
+  }, [expandDesignFiles]);
   const captureDevelopmentPreviewCover = useCallback(() => {
     const conversationId = activeConversationIdRef.current;
     if (!conversationId) return;
@@ -4678,6 +4706,19 @@ const coalescedCoverRefresh = useCoalescedCallback(
      }
      return;
    }
+    if (evt.type === DEVELOPMENT_PREVIEW_REFRESH_EVENT) {
+      // Whoever changed the files (agent or user), a running linked-branch
+      // preview must show the latest source: an open tab is reloaded and
+      // foregrounded, a closed one is opened only for the conversation the
+      // user is looking at, so a background conversation's preview cannot
+      // steal the view. A workspace that is still restoring its tabs is
+      // skipped: the next change re-signals once the tabs are settled.
+      if (evt.projectId !== project.id || workspaceRestoring) return;
+      const tabOpen = openTabsState.browserTabs?.some(tab => tab.id === DEVELOPMENT_PREVIEW_TAB_ID) ?? false;
+      if (!tabOpen && activeConversationIdRef.current !== evt.conversationId) return;
+      requestRefreshDevelopmentPreview(evt.url);
+      return;
+    }
     if (evt.type === 'conversation-messages-changed') {
       if (evt.projectId === project.id) void refreshConversationMessagesRef.current?.(evt.conversationId);
       return;
@@ -4817,13 +4858,16 @@ const coalescedCoverRefresh = useCoalescedCallback(
     onProjectChange,
     onProjectsRefresh,
     refreshLiveArtifacts,
+    requestRefreshDevelopmentPreview,
     recoverMaterializedConversations,
     resolveAuthoritativeProjectName,
+    openTabsState.browserTabs,
     project.id,
     projectAuthorizationKey,
     projectRunAuthorityKey,
     projectRunWorkspaceContext,
     taskWorkspaceCacheKey,
+    workspaceRestoring,
   ]);
   // A bound project must not open a headerless EventSource while its exact
   // authority is unresolved or forbidden: that request can only fail and the

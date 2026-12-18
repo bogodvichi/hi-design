@@ -2,8 +2,12 @@ import { useEffect, useRef } from 'react';
 import { BackoffController } from '../lib/backoff';
 import {
   COLLAB_PROJECT_INVALIDATION_EVENTS,
+  DEVELOPMENT_PREVIEW_REFRESH_EVENT,
+  LINKED_DIR_ACCESS_EVENTS,
   PROJECT_CONTENT_TRANSFER_STATE_EVENT,
   type CollabProjectInvalidationSsePayload,
+  type DevelopmentPreviewRefreshSsePayload,
+  type LinkedDirAccessSsePayload,
   type LiveArtifactRefreshSsePayload,
   type LiveArtifactSsePayload,
   type ProjectConversationCreatedSsePayload,
@@ -41,7 +45,13 @@ export type ProjectEvent =
   | ProjectConversationMessagesChangedSsePayload
   | ProjectLiveArtifactEvent
   | ProjectCollabInvalidationEvent
-  | ProjectContentTransferStateSsePayload;
+  | ProjectContentTransferStateSsePayload
+  // Linked-branch preview fallback: files behind a running preview service
+  // changed, so the preview tab must be reopened or reloaded.
+  | DevelopmentPreviewRefreshSsePayload
+  // Linked-directory write-access approvals: thin signals that tell the chat
+  // to re-read the pending list, never the request body itself.
+  | LinkedDirAccessSsePayload;
 
 export interface ProjectEventsConnectionOptions {
   /** Test seam: substitute a mock EventSource constructor. */
@@ -207,6 +217,28 @@ export function createProjectEventsConnection(
         }
       });
     }
+    // Linked-directory write-access approvals. Same thin-signal rule: the
+    // consumer re-fetches `GET .../linked-dir-access-requests` on receipt.
+    for (const eventName of LINKED_DIR_ACCESS_EVENTS) {
+      es.addEventListener(eventName, (evt) => {
+        try {
+          const data = JSON.parse(
+            (evt as MessageEvent).data,
+          ) as LinkedDirAccessSsePayload;
+          if (data?.projectId === projectId && typeof data.requestId === 'string') {
+            onChange(data);
+          }
+        } catch (err) {
+          if (
+            typeof process !== 'undefined' &&
+            process.env?.NODE_ENV === 'development'
+          ) {
+            // eslint-disable-next-line no-console
+            console.warn(`[project-events] malformed ${eventName} payload`, err);
+          }
+        }
+      });
+    }
     es.addEventListener(PROJECT_CONTENT_TRANSFER_STATE_EVENT, (evt) => {
       try {
         // Thin invalidation only. The consumer must re-read exact-scoped
@@ -223,6 +255,30 @@ export function createProjectEventsConnection(
           // eslint-disable-next-line no-console
           console.warn(
             `[project-events] malformed ${PROJECT_CONTENT_TRANSFER_STATE_EVENT} payload`,
+            err,
+          );
+        }
+      }
+    });
+    // Linked-branch preview refresh: forward only signals scoped to this
+    // project that carry a conversation and a reloadable URL.
+    es.addEventListener(DEVELOPMENT_PREVIEW_REFRESH_EVENT, (evt) => {
+      try {
+        const data = JSON.parse(
+          (evt as MessageEvent).data,
+        ) as DevelopmentPreviewRefreshSsePayload;
+        if (data?.type === DEVELOPMENT_PREVIEW_REFRESH_EVENT && data.projectId === projectId
+          && typeof data.conversationId === 'string' && typeof data.url === 'string' && data.url) {
+          onChange(data);
+        }
+      } catch (err) {
+        if (
+          typeof process !== 'undefined'
+          && process.env?.NODE_ENV === 'development'
+        ) {
+          // eslint-disable-next-line no-console
+          console.warn(
+            `[project-events] malformed ${DEVELOPMENT_PREVIEW_REFRESH_EVENT} payload`,
             err,
           );
         }

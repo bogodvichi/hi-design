@@ -384,18 +384,26 @@ export const codexAgentDef = {
       // before the first event. The daemon already spawns the child with
       // `cwd: effectiveCwd`, and resuming by explicit SESSION_ID does not use
       // codex's cwd-based session filtering, so the resumed turn still runs in
-      // the right workspace without `-C`. The extra writable dirs were granted
-      // when the session was created and are carried by the resumed session.
+      // the right workspace without `-C`. The writable roots the create turn
+      // granted through `--add-dir` have to be restated on a resume turn as
+      // the `sandbox_workspace_write.writable_roots` config override the
+      // sandbox is rebuilt from; otherwise a directory the user authorized for
+      // writing would silently turn read-only again on the next turn.
+      const extraDirs = (extraAllowedDirs || []).filter(
+        (d) => typeof d === 'string' && d.length > 0,
+      );
       if (!resumeSessionId) {
         if (runtimeContext.cwd) {
           args.push('-C', runtimeContext.cwd);
         }
-        const dirs = (extraAllowedDirs || []).filter(
-          (d) => typeof d === 'string' && d.length > 0,
-        );
-        for (const d of dirs) {
+        for (const d of extraDirs) {
           args.push('--add-dir', d);
         }
+      } else if (!needsDangerFullAccess && extraDirs.length > 0) {
+        args.push(
+          '-c',
+          `sandbox_workspace_write.writable_roots=${JSON.stringify(extraDirs)}`,
+        );
       }
       if (options.model && options.model !== 'default') {
         args.push('--model', options.model);

@@ -318,7 +318,7 @@ interface DesignBrowserPanelProps {
     action: DevelopmentAction,
   ) => Promise<unknown> | unknown;
   onDevelopmentError?: (message: string) => void;
-  navigateRequest?: { url: string; nonce: number };
+  navigateRequest?: { url: string; nonce: number; reload?: boolean };
   attentionRequest?: { action: 'download-page'; nonce: number };
   projectId: string;
   resolvedDir?: string | null;
@@ -1156,6 +1156,10 @@ export function DesignBrowserPanel({
   const recoverPreviewOnLoadRef = useRef(true);
   const previewRouteRecoveryRef = useRef<PreviewRouteRecovery | null>(null);
   const lastNavigateRequestNonceRef = useRef<number | null>(null);
+  // `reload` is declared further down this component; a ref lets the
+  // navigate-request effect refresh the current page without depending on its
+  // per-render identity.
+  const reloadRef = useRef<((hard?: boolean) => void) | null>(null);
   const archiveRunIdRef = useRef(0);
   const archiveRunRef = useRef<{ controller: AbortController; id: number; startedAt: number } | null>(null);
   const pageSnapshotToastRef = useRef(onPageSnapshotToast);
@@ -1465,7 +1469,10 @@ export function DesignBrowserPanel({
     if (!navigateRequest) return;
     if (lastNavigateRequestNonceRef.current === navigateRequest.nonce) return;
     lastNavigateRequestNonceRef.current = navigateRequest.nonce;
-    navigateTo(navigateRequest.url);
+    // A refresh reloads whatever the tab currently shows, so the route the
+    // user is on survives; a plain request navigates to the given address.
+    if (navigateRequest.reload) reloadRef.current?.(true);
+    else navigateTo(navigateRequest.url);
   }, [navigateRequest, navigateTo]);
 
   useEffect(() => {
@@ -2298,6 +2305,7 @@ export function DesignBrowserPanel({
     }
     setMenuOpen(false);
   }
+  reloadRef.current = reload;
 
   // Halt any pending navigation/load, the way Chrome's address-bar X does. A
   // page stuck mid-load (perpetual spinner) otherwise blocks the user from

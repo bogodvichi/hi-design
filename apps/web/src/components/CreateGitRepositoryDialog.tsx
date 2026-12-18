@@ -16,7 +16,13 @@ import type {
 } from '@open-design/contracts';
 import { normalizeGitRepositoryUrl } from '@open-design/contracts';
 import { createPortal } from 'react-dom';
-import { parseGitRepository } from '../lib/git-repository';
+import {
+  deriveGitRepositoryUrl,
+  parseGitRepository,
+  resolveGitRepositoryUrlEdit,
+  toAutoAppendedGitSuffix,
+  type AutoAppendedGitSuffix,
+} from '../lib/git-repository';
 import { fetchGitRemoteBranches, type GitBranchesState } from '../lib/git-remote-branches';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { useT } from '../i18n';
@@ -322,6 +328,7 @@ export function useGitRepositoryConfig({
 }) {
   const t = useT();
   const branchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoGitSuffixRef = useRef<AutoAppendedGitSuffix | null>(null);
   const [scopeStates, setScopeStates] = useState<Record<GitRepositoryScope, GitScopeState>>({
     project: { loaded: false, loading: false, repositories: [], error: null },
     personal: { loaded: false, loading: false, repositories: [], error: null },
@@ -400,6 +407,7 @@ export function useGitRepositoryConfig({
   function resetDraft() {
     if (branchTimerRef.current) clearTimeout(branchTimerRef.current);
     branchTimerRef.current = null;
+    autoGitSuffixRef.current = null;
     setActionError(null);
     setDraftMode('idle');
     setDraftId(null);
@@ -411,6 +419,7 @@ export function useGitRepositoryConfig({
 
   function startAdd() {
     if (draftOpen || isMutating || !canManageRepositories) return;
+    autoGitSuffixRef.current = null;
     setActionError(null);
     setDraftMode('new');
     setDraftId(null);
@@ -422,16 +431,24 @@ export function useGitRepositoryConfig({
 
   function startEdit(repository: GitRepositoryRecord) {
     if (draftOpen || isMutating || !canManageRepositories) return;
+    autoGitSuffixRef.current = null;
+    const repositoryUrl = deriveGitRepositoryUrl(repository.repositoryUrl);
     setActionError(null);
     setDraftMode('edit');
     setDraftId(repository.id);
-    setDraft({ repositoryUrl: repository.repositoryUrl, branch: repository.branch });
+    setDraft({ repositoryUrl, branch: repository.branch });
     setBranches({ status: 'idle', options: [] });
     setBranchRequest({
-      repositoryUrl: repository.repositoryUrl,
+      repositoryUrl,
       attempt: Date.now(),
     });
     setRefCheck({ status: 'idle' });
+  }
+
+  function applyRepositoryUrlInput(value: string): string {
+    const edit = resolveGitRepositoryUrlEdit(value, autoGitSuffixRef.current);
+    autoGitSuffixRef.current = edit.appended;
+    return edit.value;
   }
 
   function scheduleBranchFetch(repositoryUrl: string) {
@@ -447,8 +464,18 @@ export function useGitRepositoryConfig({
     setBranches({ status: 'idle', options: [] });
     branchTimerRef.current = setTimeout(() => {
       branchTimerRef.current = null;
+      const derivedRepositoryUrl = deriveGitRepositoryUrl(trimmedRepositoryUrl);
+      autoGitSuffixRef.current = toAutoAppendedGitSuffix(
+        trimmedRepositoryUrl,
+        derivedRepositoryUrl,
+      );
+      if (derivedRepositoryUrl !== repositoryUrl) {
+        setDraft((current) => (current.repositoryUrl === repositoryUrl
+          ? { ...current, repositoryUrl: derivedRepositoryUrl }
+          : current));
+      }
       setBranchRequest({
-        repositoryUrl: trimmedRepositoryUrl,
+        repositoryUrl: derivedRepositoryUrl,
         attempt: Date.now(),
       });
     }, GIT_BRANCH_FETCH_DEBOUNCE_MS);
@@ -632,7 +659,7 @@ export function useGitRepositoryConfig({
 
   async function saveDraft() {
     if (!canSave || saving || !parsedDraft || !canManageRepositories) return;
-    const repositoryUrl = draftRepositoryUrl;
+    const repositoryUrl = deriveGitRepositoryUrl(draftRepositoryUrl);
     const branch = trimmedBranch;
     const isEdit = draftMode === 'edit' && Boolean(draftId);
     const editId = draftId;
@@ -929,7 +956,7 @@ export function useGitRepositoryConfig({
                 type="text"
                 value={draft.repositoryUrl}
                 onChange={(event) => {
-                  const repositoryUrl = event.target.value;
+                  const repositoryUrl = applyRepositoryUrlInput(event.target.value);
                   setDraft((current) => ({
                     ...current,
                     repositoryUrl,

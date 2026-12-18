@@ -3,12 +3,48 @@ export interface ParsedGitRepository {
   provider: string;
 }
 
-export function parseGitRepository(value: string): ParsedGitRepository | null {
-  const input = value.trim();
-  if (!input) return null;
+/** `.git` suffix the dialog appended on its own, kept so typing can replace it. */
+export interface AutoAppendedGitSuffix {
+  base: string;
+  derived: string;
+}
 
+const GIT_SUFFIX = '.git';
+const SCP_LIKE_PATTERN = /^(?:([^/@\s]+)@)?([^/:@\s]+):([^/\\].*)$/;
+
+// Segments that only appear in browser URLs of a repository page, never in a clone URL.
+const WEB_PAGE_PATH_SEGMENTS = new Set([
+  '-',
+  'blame',
+  'blob',
+  'branches',
+  'commit',
+  'commits',
+  'compare',
+  'edit',
+  'files',
+  'find_file',
+  'graphs',
+  'history',
+  'issues',
+  'merge_requests',
+  'network',
+  'pulls',
+  'raw',
+  'refs',
+  'releases',
+  'search',
+  'settings',
+  'snippets',
+  'src',
+  'tags',
+  'tree',
+  'wikis',
+]);
+
+function toHttpsRepositoryUrl(input: string): URL | null {
   let normalized = input;
-  const scpLikeMatch = /^(?:([^/@\s]+)@)?([^/:@\s]+):([^/\\].*)$/.exec(input);
+  const scpLikeMatch = SCP_LIKE_PATTERN.exec(input);
   const scpHost = scpLikeMatch?.[2];
   const scpPath = scpLikeMatch?.[3];
   if (input.startsWith('ssh://')) {
@@ -23,7 +59,15 @@ export function parseGitRepository(value: string): ParsedGitRepository | null {
   } catch {
     return null;
   }
-  if (url.protocol !== 'https:') return null;
+  return url.protocol === 'https:' ? url : null;
+}
+
+export function parseGitRepository(value: string): ParsedGitRepository | null {
+  const input = value.trim();
+  if (!input) return null;
+
+  const url = toHttpsRepositoryUrl(input);
+  if (!url) return null;
 
   const pathParts = url.pathname.split('/').filter(Boolean);
   if (pathParts.length < 2) return null;
@@ -44,4 +88,52 @@ export function parseGitRepository(value: string): ParsedGitRepository | null {
     name: `${owner} / ${repositoryName}`,
     provider,
   };
+}
+
+/**
+ * Clone URL for a repository address typed without the `.git` suffix.
+ * Addresses that are not repository URLs come back trimmed and unchanged.
+ */
+export function deriveGitRepositoryUrl(value: string): string {
+  const input = value.trim();
+  const url = toHttpsRepositoryUrl(input);
+  if (!url || /[?#]/.test(input)) return input;
+
+  const pathParts = url.pathname.split('/').filter(Boolean);
+  if (pathParts.length < 2) return input;
+  if (pathParts.slice(2).some((part) => WEB_PAGE_PATH_SEGMENTS.has(part.toLowerCase()))) {
+    return input;
+  }
+
+  const withoutTrailingSlashes = input.replace(/\/+$/, '');
+  return withoutTrailingSlashes.toLowerCase().endsWith(GIT_SUFFIX)
+    ? withoutTrailingSlashes
+    : `${withoutTrailingSlashes}${GIT_SUFFIX}`;
+}
+
+/** Records a `.git` suffix that `deriveGitRepositoryUrl` appended to `base`. */
+export function toAutoAppendedGitSuffix(
+  base: string,
+  derived: string,
+): AutoAppendedGitSuffix | null {
+  return derived === `${base}${GIT_SUFFIX}` ? { base, derived } : null;
+}
+
+/**
+ * Keeps typing fluid behind an auto-appended `.git`: characters typed after it
+ * replace the suffix instead of landing behind it. Edits elsewhere in the URL
+ * are kept as typed.
+ */
+export function resolveGitRepositoryUrlEdit(
+  value: string,
+  appended: AutoAppendedGitSuffix | null,
+): { value: string; appended: AutoAppendedGitSuffix | null } {
+  if (!appended || value === appended.derived) return { value, appended };
+  if (!value.startsWith(appended.base)) return { value, appended: null };
+
+  const remainder = value.slice(appended.base.length);
+  if (remainder.startsWith(GIT_SUFFIX)) {
+    return { value: appended.base + remainder.slice(GIT_SUFFIX.length), appended: null };
+  }
+  return { value: GIT_SUFFIX.startsWith(remainder) ? appended.base : value, appended: null };
 }

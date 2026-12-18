@@ -47,6 +47,90 @@ async function waitForActiveWorktree(id: string, dataDir: string): Promise<void>
   }
 }
 
+/**
+ * Read one named SSE frame. Keepalives keep the stream chatty, so a plain read
+ * would eventually return; the deadline only guards a stream that never emits
+ * the frame at all.
+ */
+async function readSseEvent(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  event: string,
+  timeoutMs = 60_000,
+): Promise<void> {
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (buffer.includes(`event: ${event}\n`)) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${event}`);
+    const chunk = await Promise.race([
+      reader.read(),
+      new Promise<never>((_, rejectPromise) => {
+        const timer = setTimeout(
+          () => rejectPromise(new Error(`timed out waiting for ${event}`)),
+          Math.max(1, deadline - Date.now()),
+        );
+        timer.unref?.();
+      }),
+    ]);
+    if (chunk.done) throw new Error(`stream ended before ${event}`);
+    buffer += decoder.decode(chunk.value, { stream: true });
+  }
+}
+
+/**
+ * A task whose repository/branch selection was never activated: it owes its
+ * managed worktree and its task root holds no branch file at all.
+ */
+async function createUnsyncedGitSource(baseUrl: string, name: string, ids: {
+  sourceId: string;
+  repositoryUrl: string;
+  gitRefId: string;
+  dataDir: string;
+}): Promise<string> {
+  const createResponse = await fetch(`${baseUrl}/api/projects`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: ids.sourceId, name }),
+  });
+  expect(createResponse.status).toBe(200);
+  const db = openDatabase(process.cwd(), { dataDir: ids.dataDir });
+  updateProject(db, ids.sourceId, {
+    metadata: {
+      kind: 'prototype',
+      defaultGitBranch: {
+        repositoryUrl: ids.repositoryUrl,
+        branch: 'feature/created',
+        gitRefId: ids.gitRefId,
+        worktreeState: 'pending',
+      },
+    },
+  });
+  return ids.sourceId;
+}
+
+async function duplicateUnsyncedSource(baseUrl: string, sourceId: string, name: string): Promise<{
+  targetId: string;
+  copiedFiles: string[];
+  worktreeState?: string | undefined;
+}> {
+  const duplicateResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(sourceId)}/duplicate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  expect(duplicateResponse.status).toBe(200);
+  const duplicate = await duplicateResponse.json() as {
+    project: { id: string; metadata?: { defaultGitBranch?: { worktreeState?: string } } };
+    copiedFiles: string[];
+  };
+  return {
+    targetId: duplicate.project.id,
+    copiedFiles: duplicate.copiedFiles,
+    worktreeState: duplicate.project.metadata?.defaultGitBranch?.worktreeState,
+  };
+}
+
 describe('project routes materialize selected git branches', () => {
   let server: import('node:http').Server;
   let baseUrl: string;
@@ -514,5 +598,74 @@ describe('project routes materialize selected git branches', () => {
       { cwd: repositoryUrl, windowsHide: true },
     );
     expect(remoteBranches.stdout).not.toContain(`feature/hd_${targetId}`);
+  });
+
+  it('syncs a copy taken before its source synced any file when the copy is entered', async () => {
+    const sourceId = `git-worktree-unsynced-source-${randomUUID()}`;
+    createdProjects.push(sourceId);
+    await createUnsyncedGitSource(baseUrl, 'Unsynced copy source', {
+      sourceId,
+      repositoryUrl,
+      gitRefId,
+      dataDir,
+    });
+
+    const { targetId, copiedFiles, worktreeState } = await duplicateUnsyncedSource(
+      baseUrl,
+      sourceId,
+      'Copy of an unsynced task',
+    );
+    createdProjects.push(targetId);
+    // The source had nothing to copy, yet the copy still owns the same
+    // repository/branch binding and owes its own worktree.
+    expect(copiedFiles).toEqual([]);
+    expect(worktreeState).toBe('pending');
+    expect(existsSync(resolve(projectsRoot, targetId, '.worktree', '.git'))).toBe(false);
+
+    // Entering the copy is what syncs it; the response path stays cheap.
+    const detailResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(targetId)}`);
+    expect(detailResponse.status).toBe(200);
+    await waitForActiveWorktree(targetId, dataDir);
+    expect(existsSync(resolve(projectsRoot, targetId, '.worktree', '.git'))).toBe(true);
+    expect(existsSync(resolve(projectsRoot, targetId, '.git'))).toBe(false);
+
+    // Only the task that was entered syncs: the source still owes its own.
+    const db = openDatabase(process.cwd(), { dataDir });
+    expect(getProject(db, sourceId)?.metadata?.defaultGitBranch?.worktreeState).toBe('pending');
+    expect(existsSync(resolve(projectsRoot, sourceId, '.worktree', '.git'))).toBe(false);
+  });
+
+  it('lets an open copy follow the worktree it syncs when entered through its file inventory', async () => {
+    const sourceId = `git-worktree-unsynced-events-source-${randomUUID()}`;
+    createdProjects.push(sourceId);
+    await createUnsyncedGitSource(baseUrl, 'Unsynced events source', {
+      sourceId,
+      repositoryUrl,
+      gitRefId,
+      dataDir,
+    });
+    const { targetId } = await duplicateUnsyncedSource(baseUrl, sourceId, 'Watched copy');
+    createdProjects.push(targetId);
+
+    const controller = new AbortController();
+    const stream = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(targetId)}/events`, {
+      signal: controller.signal,
+    });
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.getReader();
+    try {
+      await readSseEvent(reader, 'ready');
+      // The workspace enters a task through its file inventory.
+      const filesResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(targetId)}/files`);
+      expect(filesResponse.status).toBe(200);
+      await waitForActiveWorktree(targetId, dataDir);
+      // The tree moved into `.worktree`, a dot-directory the outer watcher
+      // ignores, so the open view needs an explicit signal to re-read it.
+      await readSseEvent(reader, 'file-changed');
+      expect(existsSync(resolve(projectsRoot, targetId, '.worktree', '.git'))).toBe(true);
+    } finally {
+      await reader.cancel().catch(() => {});
+      controller.abort();
+    }
   });
 });

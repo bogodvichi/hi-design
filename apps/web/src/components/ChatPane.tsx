@@ -56,6 +56,7 @@ import { appendResourceQuery } from '../collab/workspace-identity';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import { TaskFileDeleteApproval } from './TaskFileDeleteApproval';
+import { LinkedDirAccessApproval } from './LinkedDirAccessApproval';
 import { splitOnQuestionForms } from '../artifacts/question-form';
 import { stripArtifact } from '../artifacts/strip';
 import type { TodoItem } from '../runtime/todos';
@@ -3149,6 +3150,12 @@ export function ChatPane({
           {streaming && projectId && activeConversationId && !viewerOnly && (
             <TaskFileDeleteApproval projectId={projectId} conversationId={activeConversationId}
               onDeleted={onProjectFilesChange} />
+          )}
+          {/* A write-access question is not tied to a run: an agent or the CLI
+              can park one at any time, so it shows whenever one is waiting. */}
+          {projectId && !viewerOnly && (
+            <LinkedDirAccessApproval projectId={projectId}
+              onResolved={onProjectMetadataChange} />
           )}
           <div
             className="chat-composer-slot"

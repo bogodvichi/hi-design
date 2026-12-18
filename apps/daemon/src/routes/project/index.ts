@@ -16,7 +16,7 @@ import path from 'node:path';
 import { load } from 'cheerio';
 import { buildNativeScrollbarsScript } from '@open-design/components/overlay-scrollbars-runtime';
 import type { Express, Request, Response } from 'express';
-import { applyProjectFileTextEdits, automaticStrategyTaskProfileForProjectMetadata, DEVELOPMENT_PREVIEW_TAB_ID, projectFileTextPatchSchema, type ChatSessionMode, type LocalCatalogScope, type PluginManifest, type PreviewComment, type ProjectDesignTokenSuggestionProp, type ProjectDesignTokenSuggestionQuery, type ProjectFile, type ProjectFileTextPreviewResponse, type ProjectFileVersion, type ProjectFileVersionPromptSource, type ProjectFileVersionSource, type ProjectFileVersionWarning, type ProjectMetadata, type ProjectSyncState, type ProjectTabsState, type RestoreProjectAutomaticScenarioRequest, type RestoreProjectAutomaticScenarioResponse, type TaskContextProject, type WorkspaceCollabContext } from '@open-design/contracts';
+import { applyProjectFileTextEdits, automaticStrategyTaskProfileForProjectMetadata, DEVELOPMENT_PREVIEW_TAB_ID, projectFileTextPatchSchema, type ChatSessionMode, type LocalCatalogScope, type PluginManifest, type PreviewComment, type ProjectDesignTokenSuggestionProp, type ProjectDesignTokenSuggestionQuery, type ProjectFile, type ProjectFileTextPreviewResponse, type ProjectFileVersion, type ProjectFileVersionPromptSource, type ProjectFileVersionSource, type ProjectFileVersionWarning, type ProjectMetadata, type ProjectSyncState, type ProjectTabsState, type RestoreProjectAutomaticScenarioRequest, type RestoreProjectAutomaticScenarioResponse, type SetProjectLinkedDirAccessResponse, type TaskContextProject, type WorkspaceCollabContext } from '@open-design/contracts';
 import {
   PREVIEW_OBSERVABILITY_BRIDGE_MARKER,
   buildPreviewBaseHrefBridge,
@@ -47,6 +47,23 @@ import {
   usesProjectGitWorktree,
 } from '../../projects.js';
 import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
+import { isBlockedWriteGrantDir } from '../../linked-dirs.js';
+import {
+  LINKED_DIR_ACCESS_REQUEST_EVENT,
+  LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT,
+  type CreateLinkedDirAccessRequestResponse,
+  type LinkedDirAccessRequestResponse,
+  type LinkedDirAccessRequestsResponse,
+  type LinkedDirAccessSsePayload,
+  type ResolveLinkedDirAccessRequestResponse,
+} from '@open-design/contracts';
+import {
+  createLinkedDirAccessRequest,
+  getLinkedDirAccessRequest,
+  listPendingLinkedDirAccessRequests,
+  normalizeLinkedDirAccessReason,
+  resolveLinkedDirAccessRequest,
+} from '../../services/linked-dir-access-requests.js';
 import { isLikelyBlankCover, normalizeProjectCover, renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
 import { createProjectCoverQueue } from '../../artifacts/project-cover-queue.js';
 import { ArtifactPublicationBlockedError } from '../../artifacts/publication-guard.js';
@@ -287,7 +304,7 @@ function sameLocalCatalogScopes(left: unknown, right: unknown): boolean {
   return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
 }
 
-export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'templates' | 'status' | 'events' | 'ids' | 'telemetry' | 'appConfig' | 'agents' | 'validation' | 'collabSync'> {
+export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'templates' | 'status' | 'events' | 'ids' | 'telemetry' | 'appConfig' | 'agents' | 'validation' | 'collabSync' | 'auth'> {
   onLocalCommentsChanged?: (projectId: string) => void;
   /**
    * Push the `project-metadata-changed` thin signal after a background
@@ -2203,6 +2220,36 @@ function hasPendingProjectGitWorktree(
   return hasGitWorktreeMetadata(metadata);
 }
 
+/**
+ * A copied task inherits the source's repository/branch binding but owns a new,
+ * empty worktree, so none of the source's file tree exists in it yet. Entering
+ * such a task must therefore warm the managed worktree exactly like a freshly
+ * created one: off the response path, through the shared per-project queue, and
+ * idempotent — a completed activation flips the selection to `active`, so
+ * repeated entry reads never re-clone, and a failed clone leaves the selection
+ * `pending` for the next entry (or the first run) to retry.
+ */
+function warmPendingProjectGitWorktree(
+  ctx: Pick<RegisterProjectRoutesDeps, 'projectFiles' | 'notifyProjectMetadataChanged'>,
+  projectId: string,
+  metadata: unknown,
+): void {
+  const activateProjectGitWorktree = ctx.projectFiles?.activateProjectGitWorktree;
+  if (typeof activateProjectGitWorktree !== 'function') return;
+  if (!hasPendingProjectGitWorktree(metadata as Record<string, unknown> | null | undefined)) return;
+  void (async () => {
+    try {
+      await activateProjectGitWorktree(projectId, metadata as ProjectMetadata);
+      ctx.notifyProjectMetadataChanged?.(projectId);
+    } catch (error) {
+      console.warn(
+        `[project-git-worktree] activation on task entry failed for ${projectId}:`,
+        error,
+      );
+    }
+  })();
+}
+
 function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, unknown> {
   const sourceMetadata: Record<string, unknown> =
     sourceProject?.metadata && typeof sourceProject.metadata === 'object'
@@ -3194,7 +3241,11 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
         ? ctx.workspaceMemberId
         : remote.ownerMemberId;
     const creator = effectiveOwnerId === ctx.workspaceMemberId;
-   if (!creator || remote.access.frozen || !remote.access.canEdit) return 'denied';
+    // remote.access.canEdit is still required for everyone except the
+    // project's own owner: the HDW catalog reports canEdit: false on every
+    // record it returns, so requiring it from the creator would block them
+    // from recovering their own unbound project.
+    if (!creator || remote.access.frozen || (!creator && !remote.access.canEdit)) return 'denied';
    ensureWorkspaceProject(db, {
      projectId,
      workspaceId: ctx.workspaceId,
@@ -3249,12 +3300,18 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
         : remote.ownerMemberId;
     const managesTeamFolders = operation === 'organize' && !isPersonalProjectWorkspace(ctx)
       && (ctx.role === 'owner' || ctx.role === 'admin');
+    const isRemoteOwner = effectiveRemoteOwnerId === ctx.workspaceMemberId;
+    // remote.access.canEdit is still required for everyone except the
+    // project's own owner: the HDW catalog reports canEdit: false on every
+    // record it returns, including the caller's own projects, so requiring it
+    // from the owner would deny the exact person
+    // accessForRemoteTeamProjectWithOwner already grants rename/delete.
     if (
       !effectiveRemoteOwnerId
       || (effectiveRemoteOwnerId !== ctx.workspaceMemberId && !managesTeamFolders)
       || remote.access.frozen
+      || (operation !== 'organize' && !remote.access.canEdit && !isRemoteOwner)
       || (operation === 'organize' && (ctx.role === 'guest' || ctx.memberStatus !== 'active' || isWorkspaceLocked(ctx)))
-      || (operation !== 'organize' && !remote.access.canEdit)
     ) {
       return 'denied';
     }
@@ -5286,6 +5343,9 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         if ('applicationPreviewVersion' in metadata) {
           return sendApiError(res, 400, 'BAD_REQUEST', 'applicationPreviewVersion is daemon-owned');
         }
+        if ('frontendCapabilities' in metadata) {
+          return sendApiError(res, 400, 'BAD_REQUEST', 'frontendCapabilities is daemon-owned');
+        }
         if ('baseDir' in metadata) {
           return sendApiError(
             res, 400, 'BAD_REQUEST',
@@ -5302,6 +5362,14 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           return sendApiError(
             res, 400, 'BAD_REQUEST',
             'orchestratorWorkspace can only be set via POST /api/import/folder or POST /api/projects/:id/working-dir',
+          );
+        }
+        // Write access to a linked directory is authority, not preference:
+        // only the desktop-verified linked-dir-access route may hand it out.
+        if ('linkedWritableDirs' in metadata) {
+          return sendApiError(
+            res, 400, 'BAD_REQUEST',
+            'linkedWritableDirs can only be set via POST /api/projects/:id/linked-dir-access',
           );
         }
         // Reject invalid linked working directories up front (consistent with
@@ -5780,26 +5848,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
      // response path on purpose: creation is already durable, a failed clone
      // leaves the selection `pending`, and the first run (or the Git panel
      // pull) retries the same activation through the shared per-project queue.
-     const activateProjectGitWorktree = ctx.projectFiles.activateProjectGitWorktree;
-     if (
-       typeof activateProjectGitWorktree === 'function'
-       && hasPendingProjectGitWorktree(pendingProjectMetadata)
-     ) {
-       void (async () => {
-         try {
-           await activateProjectGitWorktree(
-             id,
-             pendingProjectMetadata as unknown as ProjectMetadata,
-           );
-           ctx.notifyProjectMetadataChanged?.(id);
-         } catch (error) {
-           console.warn(
-             `[project-git-worktree] activation after project create failed for ${id}:`,
-             error,
-           );
-         }
-       })();
-     }
+    warmPendingProjectGitWorktree(ctx, id, pendingProjectMetadata);
      // After seeding template HTML, generate a cover screenshot so the
      // new project's list card shows a preview image immediately.
      coverHelpers.triggerCoverForProjectEntry(id, { name: name.trim(), metadata: projectMetadata });
@@ -6667,6 +6716,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       }
     }
     if (!referenceAuthorized && !await authorizeProjectReadWithShare(req, res, project.id)) return;
+    // Entering a task that still owes its managed worktree — a copy taken
+    // before the source synced its repository — syncs that branch here instead
+    // of waiting for the first run.
+    warmPendingProjectGitWorktree(ctx, project.id, project.metadata);
     // When a caller is about to *reference* this project (add it as read-only
     // context for another run), materialize its managed folder first so the
     // reference resolves to a real directory. See ensureReferencedProjectDir.
@@ -7004,6 +7057,14 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             'metadata cannot be cleared while exampleBinding is daemon-owned',
           );
         }
+        if (existing?.metadata?.frontendCapabilities) {
+          return sendApiError(
+            res,
+            400,
+            'BAD_REQUEST',
+            'metadata cannot be cleared while frontendCapabilities is daemon-owned',
+          );
+        }
         if (existing?.metadata?.baseDir) {
           return sendApiError(
             res,
@@ -7056,6 +7117,16 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         if ('runtimeDependencies' in patch.metadata
           && JSON.stringify(patch.metadata.runtimeDependencies) !== JSON.stringify(existingMeta?.runtimeDependencies)) {
           return sendApiError(res, 400, 'BAD_REQUEST', 'runtimeDependencies is daemon-owned');
+        }
+        if ('frontendCapabilities' in patch.metadata
+          && JSON.stringify(patch.metadata.frontendCapabilities)
+            !== JSON.stringify(existingMeta?.frontendCapabilities)) {
+          return sendApiError(
+            res,
+            400,
+            'BAD_REQUEST',
+            'frontendCapabilities is daemon-owned',
+          );
         }
         if (
           'localCatalogScopes' in patch.metadata
@@ -7222,6 +7293,15 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             exampleBinding: existingMeta.exampleBinding,
           };
         }
+        // Same for the confirmed frontend capability record: losing it would
+        // make the next task entry rescan a repository/branch whose answer
+        // was already proven. Only the daemon's own detection writes it.
+        if (existingMeta?.frontendCapabilities) {
+          patch.metadata = {
+            ...patch.metadata,
+            frontendCapabilities: existingMeta.frontendCapabilities,
+          };
+        }
       }
       if (patch.metadata?.linkedDirs) {
         const existing = getProject(db, req.params.id);
@@ -7233,6 +7313,54 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           existing?.metadata?.fromTrustedPicker === true
             ? patch.metadata.linkedDirs
             : validated.dirs;
+      }
+      if (patch.metadata && typeof patch.metadata === 'object') {
+        const existing = getProject(db, req.params.id);
+        const existingMeta = existing?.metadata;
+        // `linkedWritableDirs` is daemon-owned: it is the record of what the
+        // user authorized the agent to write. A client that re-spreads the
+        // whole metadata object keeps the current grants; any other value is
+        // an attempt to widen or narrow that authority through a generic
+        // patch, which this route never accepts.
+        const normalizeGrants = (value: unknown) => JSON.stringify(
+          (Array.isArray(value) ? value : [])
+            .filter((dir): dir is string => typeof dir === 'string' && dir.length > 0)
+            .filter((dir, index, all) => all.indexOf(dir) === index)
+            .sort(),
+        );
+        if (
+          'linkedWritableDirs' in patch.metadata
+          && normalizeGrants(patch.metadata.linkedWritableDirs)
+            !== normalizeGrants(existingMeta?.linkedWritableDirs)
+        ) {
+          return sendApiError(
+            res,
+            400,
+            'BAD_REQUEST',
+            'linkedWritableDirs can only be changed via POST /api/projects/:id/linked-dir-access',
+          );
+        }
+        // `updateProject` replaces metadata wholesale, so a patch that simply
+        // omits the grants must not erase them. The whitelist is per directory
+        // and outlives the link: re-linking a directory the user already
+        // authorized must never ask again. Authority stays bounded at run
+        // time, where only the grants whose directory is currently linked
+        // reach the agent (see `linkedWritableDirs` in server.ts). Revoking is
+        // the one way to leave the whitelist, via POST
+        // /api/projects/:id/linked-dir-access with `writable: false`.
+        const storedGrants = Array.isArray(existingMeta?.linkedWritableDirs)
+          ? existingMeta.linkedWritableDirs.filter(
+              (dir: unknown): dir is string => typeof dir === 'string' && dir.length > 0,
+            )
+          : [];
+        const keptGrants = storedGrants.filter(
+          (dir: string, index: number) => storedGrants.indexOf(dir) === index,
+        );
+        if (keptGrants.length > 0) {
+          patch.metadata.linkedWritableDirs = keptGrants;
+        } else {
+          delete patch.metadata.linkedWritableDirs;
+        }
       }
       if (patch.customInstructions !== undefined
           && typeof patch.customInstructions !== 'string'
@@ -7358,6 +7486,360 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       /** @type {import('@open-design/contracts').ProjectResponse} */
       const body = { project };
       res.json(body);
+    } catch (err: any) {
+      sendApiError(res, 400, 'BAD_REQUEST', String(err));
+    }
+  });
+
+  // ---- Linked-directory write access -------------------------------------
+  //
+  // Linked directories are read-only reference code by default. Write access
+  // is the user's explicit decision, and the decision is made by pressing the
+  // confirmation button in the web chat. An agent (or a person at the `od`
+  // CLI) can therefore only ASK: `POST .../linked-dir-access-requests` parks a
+  // request, the chat shows it, and the grant below is spent when the user
+  // answers. A run token can neither spend the grant nor answer its own
+  // request, so the agent has to ask a human.
+
+  function linkedDirStringList(value: unknown): string[] {
+    return Array.isArray(value)
+      ? value.filter(
+          (dir: unknown): dir is string => typeof dir === 'string' && dir.length > 0,
+        )
+      : [];
+  }
+
+  /** Canonical path a grant may be recorded against, or why the directory is refused. */
+  function resolveWritableLinkedDir(rawDir: string): { canonical: string } | { error: string } {
+    const validated = validateLinkedDirs([rawDir.trim()]);
+    const canonical = validated.dirs?.[0];
+    if (validated.error || !canonical) {
+      return { error: validated.error ?? 'directory does not exist or is not accessible' };
+    }
+    if (locationOverlapsDaemonData(canonical)) {
+      return { error: 'linked dir cannot overlap daemon data' };
+    }
+    if (isBlockedWriteGrantDir(canonical)) {
+      return { error: 'cannot grant write access to the home directory or a credential directory' };
+    }
+    return { canonical };
+  }
+
+  /** Links the directory (if it was not linked yet) and adds it to the write whitelist. */
+  function grantLinkedDirWrite(projectId: string, canonical: string) {
+    const existing = getProject(db, projectId);
+    if (!existing) return null;
+    const existingMeta = existing.metadata ?? {};
+    const metadata = {
+      ...existingMeta,
+      linkedDirs: [...new Set([...linkedDirStringList(existingMeta.linkedDirs), canonical])],
+      linkedWritableDirs: [
+        ...new Set([...linkedDirStringList(existingMeta.linkedWritableDirs), canonical]),
+      ],
+    };
+    return updateProject(db, projectId, { metadata });
+  }
+
+  /** Thin signal to every open `/api/projects/:id/events` stream; the web re-reads on receipt. */
+  function emitLinkedDirAccessEvent(projectId: string, payload: LinkedDirAccessSsePayload) {
+    const sinks = activeProjectEventSinks.get(projectId) as
+      | Set<(payload: LinkedDirAccessSsePayload) => void>
+      | undefined;
+    if (!sinks || sinks.size === 0) return;
+    for (const sink of Array.from(sinks)) {
+      try {
+        sink(payload);
+      } catch {
+        sinks.delete(sink);
+      }
+    }
+    if (sinks.size === 0) activeProjectEventSinks.delete(projectId);
+  }
+
+  /** True when the caller is an agent run rather than the user's browser. */
+  function hasRunToolToken(req: Request): boolean {
+    if (/^Bearer\s+odtt_/i.test(req.get('authorization')?.trim() ?? '')) return true;
+    return ctx.auth?.optionalToolGrantFromRequest?.(req) != null;
+  }
+
+  /**
+   * Who is asking. An agent run token bypasses the workspace read gate for
+   * its own project (a run cannot present workspace headers); everything else
+   * is treated as the user at a CLI and goes through the normal gate.
+   */
+  async function authorizeLinkedDirAccessRequester(
+    req: Request,
+    res: Response,
+    projectId: string,
+  ): Promise<'agent' | 'cli' | null> {
+    const grant = ctx.auth?.optionalToolGrantFromRequest?.(req);
+    if (grant) {
+      if (ctx.auth?.requestProjectOverride?.(projectId, grant.projectId)) {
+        sendApiError(res, 403, 'FORBIDDEN', 'the run token is scoped to another project');
+        return null;
+      }
+      return 'agent';
+    }
+    if (await authorizeProjectReadWithShare(req, res, projectId)) return 'cli';
+    return null;
+  }
+
+  // Grant or revoke the agent's write access to one linked directory.
+  app.post('/api/projects/:id/linked-dir-access', async (req, res) => {
+    try {
+      const projectId = req.params.id;
+      const existing = getProject(db, projectId);
+      if (!existing) {
+        return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
+      }
+      const rawDir = req.body?.dir;
+      const writable = req.body?.writable;
+      if (typeof rawDir !== 'string' || !rawDir.trim()) {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'dir required');
+      }
+      if (typeof writable !== 'boolean') {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'writable must be a boolean');
+      }
+      // An agent may never authorize itself. This runs before the workspace
+      // gate because a run token cannot present workspace headers.
+      if (writable && hasRunToolToken(req)) {
+        return sendApiError(
+          res,
+          403,
+          'TOOL_OPERATION_DENIED',
+          'A run token cannot grant write access to a linked directory; ask the user to confirm it in the chat',
+        );
+      }
+      if (!await enforceWorkspaceProjectMutation(
+        req,
+        res,
+        sendApiError,
+        getWorkspaceProject,
+        getWorkspaceProjectByProjectId,
+        db,
+        existing.id,
+        'writeFiles',
+      )) return;
+      const existingMeta = existing.metadata ?? {};
+      const currentLinked = linkedDirStringList(existingMeta.linkedDirs);
+      const currentWritable = linkedDirStringList(existingMeta.linkedWritableDirs);
+      const trimmed = rawDir.trim();
+
+      if (!writable) {
+        // A revoked directory may already be gone; match the stored canonical
+        // path when it still resolves and fall back to the literal path.
+        const validated = validateLinkedDirs([trimmed]);
+        const canonical = validated.error ? null : (validated.dirs?.[0] ?? null);
+        const kept = currentWritable.filter(
+          (dir: string) => dir !== trimmed && dir !== canonical,
+        );
+        const metadata: Record<string, unknown> = {
+          ...existingMeta,
+          linkedDirs: currentLinked,
+        };
+        if (kept.length > 0) metadata.linkedWritableDirs = kept;
+        else delete metadata.linkedWritableDirs;
+        const project = updateProject(db, projectId, { metadata });
+        if (!project) {
+          return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
+        }
+        const body: SetProjectLinkedDirAccessResponse = { project };
+        return res.json(body);
+      }
+
+      const resolved = resolveWritableLinkedDir(trimmed);
+      if ('error' in resolved) {
+        return sendApiError(res, 400, 'INVALID_LINKED_DIR', resolved.error);
+      }
+      const project = grantLinkedDirWrite(projectId, resolved.canonical);
+      if (!project) {
+        return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
+      }
+      const body: SetProjectLinkedDirAccessResponse = { project };
+      return res.json(body);
+    } catch (err: any) {
+      sendApiError(res, 400, 'BAD_REQUEST', String(err));
+    }
+  });
+
+  // Ask for write access to one linked directory. Nothing is granted here:
+  // the request waits until the user presses the confirmation button, which
+  // reaches the resolve route below.
+  app.post('/api/projects/:id/linked-dir-access-requests', async (req, res) => {
+    try {
+      const projectId = req.params.id;
+      const existing = getProject(db, projectId);
+      if (!existing) {
+        return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
+      }
+      const source = await authorizeLinkedDirAccessRequester(req, res, projectId);
+      if (!source) return;
+      const rawDir = req.body?.dir;
+      if (typeof rawDir !== 'string' || !rawDir.trim()) {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'dir required');
+      }
+      const reason = normalizeLinkedDirAccessReason(req.body?.reason);
+      const resolved = resolveWritableLinkedDir(rawDir);
+      if ('error' in resolved) {
+        return sendApiError(res, 400, 'INVALID_LINKED_DIR', resolved.error);
+      }
+      // Already whitelisted: there is nothing for the user to decide and the
+      // requester may go ahead. A directory is never asked about twice.
+      if (linkedDirStringList(existing.metadata?.linkedWritableDirs).includes(resolved.canonical)) {
+        const body: CreateLinkedDirAccessRequestResponse = { request: null, alreadyGranted: true };
+        return res.json(body);
+      }
+      const { request, created } = createLinkedDirAccessRequest({
+        projectId,
+        dir: rawDir.trim(),
+        canonicalDir: resolved.canonical,
+        reason,
+        source,
+      });
+      if (created) {
+        emitLinkedDirAccessEvent(projectId, {
+          type: LINKED_DIR_ACCESS_REQUEST_EVENT,
+          projectId,
+          requestId: request.requestId,
+          at: Date.now(),
+        });
+      }
+      const body: CreateLinkedDirAccessRequestResponse = { request, alreadyGranted: false };
+      return res.json(body);
+    } catch (err: any) {
+      sendApiError(res, 400, 'BAD_REQUEST', String(err));
+    }
+  });
+
+  app.get('/api/projects/:id/linked-dir-access-requests', async (req, res) => {
+    try {
+      const projectId = req.params.id;
+      if (!getProject(db, projectId)) {
+        return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
+      }
+      if (!await authorizeLinkedDirAccessRequester(req, res, projectId)) return;
+      res.setHeader('Cache-Control', 'no-store');
+      const body: LinkedDirAccessRequestsResponse = {
+        requests: listPendingLinkedDirAccessRequests(projectId),
+      };
+      return res.json(body);
+    } catch (err: any) {
+      sendApiError(res, 400, 'BAD_REQUEST', String(err));
+    }
+  });
+
+  app.get('/api/projects/:id/linked-dir-access-requests/:requestId', async (req, res) => {
+    try {
+      const projectId = req.params.id;
+      if (!getProject(db, projectId)) {
+        return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
+      }
+      if (!await authorizeLinkedDirAccessRequester(req, res, projectId)) return;
+      const request = getLinkedDirAccessRequest(projectId, req.params.requestId);
+      if (!request) {
+        return sendApiError(res, 404, 'NOT_FOUND', 'request not found');
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      const body: LinkedDirAccessRequestResponse = { request };
+      return res.json(body);
+    } catch (err: any) {
+      sendApiError(res, 400, 'BAD_REQUEST', String(err));
+    }
+  });
+
+  // The user's answer. Only a browser request reaches this: a run token is
+  // exactly the caller that must not be able to answer its own question.
+  app.post('/api/projects/:id/linked-dir-access-requests/:requestId/resolve', async (req, res) => {
+    try {
+      const projectId = req.params.id;
+      const existing = getProject(db, projectId);
+      if (!existing) {
+        return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
+      }
+      if (hasRunToolToken(req)) {
+        return sendApiError(
+          res,
+          403,
+          'TOOL_OPERATION_DENIED',
+          'A run token cannot resolve a linked-dir access request',
+        );
+      }
+      if (!await enforceWorkspaceProjectMutation(
+        req,
+        res,
+        sendApiError,
+        getWorkspaceProject,
+        getWorkspaceProjectByProjectId,
+        db,
+        existing.id,
+        'writeFiles',
+      )) return;
+      const approve = req.body?.approve;
+      if (typeof approve !== 'boolean') {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'approve must be a boolean');
+      }
+      const pending = getLinkedDirAccessRequest(projectId, req.params.requestId);
+      if (!pending) {
+        return sendApiError(res, 404, 'NOT_FOUND', 'request not found');
+      }
+      if (pending.status !== 'pending') {
+        return sendApiError(res, 409, 'CONFLICT', 'This request is no longer pending');
+      }
+
+      if (!approve) {
+        const request = resolveLinkedDirAccessRequest(projectId, pending.requestId, 'denied');
+        if (!request) {
+          return sendApiError(res, 409, 'CONFLICT', 'This request is no longer pending');
+        }
+        emitLinkedDirAccessEvent(projectId, {
+          type: LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT,
+          projectId,
+          requestId: request.requestId,
+          approved: false,
+          at: Date.now(),
+        });
+        const body: ResolveLinkedDirAccessRequestResponse = { request, project: existing };
+        return res.json(body);
+      }
+
+      // Re-validate at decision time: the folder may have been deleted,
+      // replaced, or moved under daemon data while the request was waiting.
+      const resolved = resolveWritableLinkedDir(pending.dir);
+      if ('error' in resolved) {
+        const request = resolveLinkedDirAccessRequest(projectId, pending.requestId, 'failed');
+        if (request) {
+          emitLinkedDirAccessEvent(projectId, {
+            type: LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT,
+            projectId,
+            requestId: request.requestId,
+            approved: false,
+            at: Date.now(),
+          });
+        }
+        return sendApiError(
+          res,
+          409,
+          'CONFLICT',
+          request ? resolved.error : 'This request is no longer pending',
+        );
+      }
+      const project = grantLinkedDirWrite(projectId, resolved.canonical);
+      if (!project) {
+        return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
+      }
+      const request = resolveLinkedDirAccessRequest(projectId, pending.requestId, 'approved');
+      if (!request) {
+        return sendApiError(res, 409, 'CONFLICT', 'This request is no longer pending');
+      }
+      emitLinkedDirAccessEvent(projectId, {
+        type: LINKED_DIR_ACCESS_REQUEST_RESOLVED_EVENT,
+        projectId,
+        requestId: request.requestId,
+        approved: true,
+        at: Date.now(),
+      });
+      const body: ResolveLinkedDirAccessRequestResponse = { request, project };
+      return res.json(body);
     } catch (err: any) {
       sendApiError(res, 400, 'BAD_REQUEST', String(err));
     }
@@ -7522,31 +8004,77 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         { allowNavigationQuery: true },
       )) return;
     let sub: any;
+    let closed = false;
     try {
       const sse = createSseResponse(res);
+      const projectId = req.params.id;
+      // The watched directory is resolved once, when the stream opens. A task
+      // that still owes its managed worktree resolves to its outer root, and
+      // the background activation that later flips the selection to `active`
+      // puts the real tree in `<root>/.worktree` — a dot-directory the outer
+      // watcher deliberately ignores, so the stream would keep watching an
+      // emptied root forever. Follow the root whenever metadata changes, and
+      // tell the open view to re-read its inventory once the tree has moved.
+      let watchedDir: string | null = null;
+      const resolveWatchedDir = (metadata: unknown): string | null => {
+        try {
+          return resolveProjectDir(PROJECTS_DIR, projectId, metadata);
+        } catch {
+          return null;
+        }
+      };
+      const watchProjectFiles = (metadata: unknown) => {
+        const next = subscribeFileEvents(PROJECTS_DIR, projectId, (evt: any) => {
+          sse.send('file-changed', evt);
+        }, { metadata });
+        watchedDir = resolveWatchedDir(metadata);
+        return next;
+      };
+      const followProjectRoot = () => {
+        if (closed) return;
+        try {
+          const metadata = getProject(db, projectId)?.metadata;
+          const nextDir = resolveWatchedDir(metadata);
+          // Unresolvable (sandbox-unavailable import) or unchanged: the
+          // current subscription still describes the tree the view reads.
+          if (!nextDir || nextDir === watchedDir) return;
+          const previous = sub;
+          sub = watchProjectFiles(metadata);
+          if (previous) Promise.resolve(previous.unsubscribe()).catch(() => {});
+          // The new watcher starts with `ignoreInitial`, so nothing else
+          // would announce the files that now live under the new root.
+          sse.send('file-changed', { type: 'file-changed', path: '', kind: 'change' });
+        } catch (err) {
+          // A failed rebind must not read as a dead subscriber (the sink
+          // emitter drops a throwing sink): keep the existing watcher until
+          // the next metadata change.
+          console.warn('[project-events] failed to follow project root for', projectId, err);
+        }
+      };
       const projectEventSink = (payload: any) => {
         sse.send(payload.type, payload);
+        if (payload?.type === 'project-metadata-changed') followProjectRoot();
       };
-      let sinks = activeProjectEventSinks.get(req.params.id);
+      let sinks = activeProjectEventSinks.get(projectId);
       if (!sinks) {
         sinks = new Set();
-        activeProjectEventSinks.set(req.params.id, sinks);
+        activeProjectEventSinks.set(projectId, sinks);
       }
       sinks.add(projectEventSink);
-      const watchProject = getProject(db, req.params.id);
-      sub = subscribeFileEvents(PROJECTS_DIR, req.params.id, (evt: any) => {
-        sse.send('file-changed', evt);
-      }, { metadata: watchProject?.metadata });
-      sub.ready.then(() => sse.send('ready', { projectId: req.params.id })).catch(() => {});
+      // Register the sink before reading metadata: a root change that lands
+      // between this read and the subscription still reaches followProjectRoot.
+      sub = watchProjectFiles(getProject(db, projectId)?.metadata);
+      sub.ready.then(() => sse.send('ready', { projectId })).catch(() => {});
       const cleanup = () => {
+        closed = true;
         if (sub) {
           const { unsubscribe } = sub;
           sub = null;
           Promise.resolve(unsubscribe()).catch(() => {});
         }
-        const currentSinks = activeProjectEventSinks.get(req.params.id);
+        const currentSinks = activeProjectEventSinks.get(projectId);
         currentSinks?.delete(projectEventSink);
-        if (currentSinks?.size === 0) activeProjectEventSinks.delete(req.params.id);
+        if (currentSinks?.size === 0) activeProjectEventSinks.delete(projectId);
       };
       res.on('close', cleanup);
       res.on('finish', cleanup);
@@ -7811,6 +8339,12 @@ export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' |
   notifyProjectCoverChanged?: (workspaceId: string, projectId: string, coverDigest: string) => void;
   /** Gate cover capture behind in-flight content pulls and version mirrors. */
   waitForProjectContentSync?: (projectId: string) => Promise<boolean>;
+  /**
+   * Thin signal to every open `/api/projects/:id/events` stream. Entering a
+   * task through its file inventory warms a worktree the task still owes, and
+   * that background write must reach an open view once it lands.
+   */
+  notifyProjectMetadataChanged?: (projectId: string) => void;
   /** Injectable for route tests and for keeping Vue classification in one place. */
   inspectProjectVueArtifacts?: typeof inspectProjectVueArtifacts;
 }
@@ -9191,6 +9725,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       if (project?.metadata?.teamMirrorRevokedAt) {
         return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
       }
+      // The workspace is the surface a copied task is entered through, so this
+      // read warms a worktree the copy still owes. It runs off the response
+      // path; the inventory below answers from the outer task root meanwhile.
+      warmPendingProjectGitWorktree(ctx, project.id, project.metadata);
       const files = await listFiles(PROJECTS_DIR, req.params.id, {
         since: Number.isFinite(since) ? since : undefined,
         metadata: project?.metadata,

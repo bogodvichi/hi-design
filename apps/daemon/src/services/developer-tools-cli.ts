@@ -18,6 +18,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
     task: { type: 'string' }, conversation: { type: 'string' }, workspace: { type: 'string' },
     'workspace-member': { type: 'string' }, 'workspace-type': { type: 'string' },
     'daemon-url': { type: 'string' }, 'config-file': { type: 'string' }, file: { type: 'string' },
+    path: { type: 'string' },
     'build-id': { type: 'string' }, 'source-file': { type: 'string' }, 'recipe-file': { type: 'string' }, error: { type: 'string' },
     url: { type: 'string' }, 'run-id': { type: 'string' }, 'instance-id': { type: 'string' },
     pnpm: { type: 'string' }, 'check-only': { type: 'boolean' },
@@ -27,7 +28,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
   } });
   const [action = 'status'] = positionals;
   if (values.help) {
-    console.log('od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|capture-cover|attach-preview|browser|begin-build|set-build-output|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]\n'
+    console.log('od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|capture-cover|capture-offline-page|attach-preview|browser|begin-build|set-build-output|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]\n'
       + 'install-pnpm [--pnpm <executable-or-script>] [--check-only] [--json]   Validate project npm registries and install from the current package directory\n'
       + 'run-logged [--build-id <id>] [--json] -- <executable> [args...]   Run a daemon-owned process inside the current task and retain stdout/stderr; use --build-id for compile commands\n'
       + 'scratch-allocate [--json] | scratch-release --scratch-id <id> [--json]   Manage temporary files for the active Run\n'
@@ -37,6 +38,7 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
       + 'build-complete --build-id <id> --file <path> [--source-file <entry>] [--recipe-file <path|->]   Register verified HTML and reusable {cwd,buildCommand,verifyCommand,configFiles?}\n'
       + 'build-failed --build-id <id> --error <reason>   Record a failed compilation\n'
       + 'attach-preview --url <local-http-url>   Connect an existing service without taking process ownership\n'
+      + 'capture-offline-page --file <preview-dist/x.html> [--path <route>]   Convert the running preview page into an offline document\n'
       + 'browser --config-file <path|-> [--screenshot-file <new-png-path>]   Send a JSON operation to the current Run\'s task browser\n'
       + 'prompt-build   Start an offline HTML compilation attempt and return the build instructions\n'
       + 'begin-build --build-id <id> --file <output.html> --source-file <entry>   Capture inputs for the current build attempt\n'
@@ -176,6 +178,9 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
   } else if (action === 'build-failed') {
     if (!values['build-id'] || !values.error) throw new Error('build-failed requires --build-id and --error');
     body = { action, buildId: values['build-id'], error: values.error };
+  } else if (action === 'capture-offline-page') {
+    if (!values.file) throw new Error('capture-offline-page requires --file <preview-dist/xxx.html>');
+    body = { action, file: values.file, ...(values.path ? { path: values.path } : {}) };
   } else if (action === 'stop' || action === 'restart' || action === 'prompt-preview'
     || action === 'prompt-build' || action === 'use-build' || action === 'capture-cover') body = { action };
   else if (action !== 'status') throw new Error(`Unknown dev-tools action: ${action}`);
@@ -211,7 +216,8 @@ export async function runDeveloperToolsCli(args: string[], resolveBase: (flags: 
     }
     throw new Error(message);
   }
-  console.log(values.json ? JSON.stringify(result, null, 2) : result.prompt ?? JSON.stringify(result.status, null, 2));
+  console.log(values.json ? JSON.stringify(result, null, 2)
+    : result.prompt ?? JSON.stringify(result.capture ? { capture: result.capture, status: result.status } : result.status, null, 2));
   if (result.status.preview.state === 'failed' &&
       (action === 'start' || action === 'restart' || (action === 'prompt-preview' && !result.prompt))) process.exitCode = 1;
 }

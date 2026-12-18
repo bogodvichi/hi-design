@@ -1,0 +1,40 @@
+.list {
+  display: grid;
+  gap: 8px;
+  /* Same box as the composer below it: full width, and the same centered
+     cap when the chat pane centers its column. `--chat-centered-content-width`
+     only exists in that layout, so an undefined value leaves max-width at
+     none. */
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  max-width: calc(var(--chat-centered-content-width) + 2 * var(--project-composer-inset, 8px));
+  margin: 0 auto 8px;
+}
+
+.card {
+  display: grid;
+  gap: 8px;
+}
+
+.card p,
+.list > p {
+  margin: 0;
+}
+
+.path {
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* "Keep read-only" is a default-variant button next to a primary one; both
+   share the pill shape, as the shared Modal does for its action pair. */
+.actions > button {
+  border-radius: var(--radius-pill, 999px);
+}

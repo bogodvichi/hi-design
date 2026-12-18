@@ -30,7 +30,7 @@ const view = (aiDisabled = false, disabled = false) => render(<DeveloperToolsMen
 function menu() { fireEvent.click(screen.getByRole('button', { name: 'Developer tools' })); }
 
 it('updates the directory toolbar when a project appears or is removed', async () => {
-  state.capabilities = { preview: false, build: false, checkoutPending: false };
+  state.capabilities = { preview: false, build: false, service: false, checkoutPending: false };
   view(); await settle();
   expect(screen.queryByRole('button', { name: 'Developer tools' })).toBeNull();
   state.capabilities.preview = true;
@@ -43,7 +43,7 @@ it('updates the directory toolbar when a project appears or is removed', async (
 });
 
 it('treats a confirmed Vue project as capable before discovery responds', async () => {
-  state.capabilities = { preview: false, build: false, checkoutPending: false };
+  state.capabilities = { preview: false, build: false, service: false, checkoutPending: false };
   render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} assumedCapabilities
     onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
   expect((screen.getByRole('button', { name: 'Developer tools' }) as HTMLButtonElement).disabled).toBe(false);
@@ -53,7 +53,7 @@ it('treats a confirmed Vue project as capable before discovery responds', async 
 });
 
 it('keeps preview and build available while the chat is streaming', async () => {
-  state.capabilities = { preview: true, build: true, checkoutPending: false };
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
   render(<DeveloperToolsMenu taskId="task" conversationId="conversation" streaming
     onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);
   await settle(); menu();
@@ -68,7 +68,7 @@ it('keeps preview and build available while the chat is streaming', async () => 
 });
 
 it('shows tool detection while the checkout is pending', async () => {
-  state.capabilities = { preview: false, build: false, checkoutPending: true };
+  state.capabilities = { preview: false, build: false, service: false, checkoutPending: true };
   view(); await settle();
   const trigger = screen.getByRole('button', { name: 'Detecting available tools...' }) as HTMLButtonElement;
   expect(trigger.textContent).toContain('Detecting available tools...');
@@ -76,7 +76,7 @@ it('shows tool detection while the checkout is pending', async () => {
 });
 
 it('serializes preparations so a second prompt cannot overtake the first', async () => {
-  state.capabilities = { preview: true, build: true, checkoutPending: false };
+  state.capabilities = { preview: true, build: true, service: false, checkoutPending: false };
   view(); await settle(); menu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'Start' }));
   const trigger = screen.getByRole('button', { name: 'Developer tools' }) as HTMLButtonElement;
@@ -101,7 +101,7 @@ it('serializes preparations so a second prompt cannot overtake the first', async
 });
 
 it('offers compilation independently and explains when Git preparation blocks it', async () => {
-  state.capabilities = { preview: false, build: true, checkoutPending: true };
+  state.capabilities = { preview: false, build: true, service: false, checkoutPending: true };
   view(); await settle();
   fireEvent.click(screen.getByRole('button', { name: 'Detecting available tools...' }));
   expect(screen.queryByRole('menuitem', { name: 'Start' })).toBeNull();
@@ -111,7 +111,7 @@ it('offers compilation independently and explains when Git preparation blocks it
 });
 
 it('keeps an active preview and ready artifact accessible when discovery finds no sources', async () => {
-  state.capabilities = { preview: false, build: false, checkoutPending: false };
+  state.capabilities = { preview: false, build: false, service: false, checkoutPending: false };
   Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5173/' });
   state.build = { id: 'build', status: 'ready', sourceFile: 'source', outputFile: 'review.html',
     sourceDigest: 'source', outputDigest: 'output', startedAt: 1, completedAt: 2, error: null };
@@ -131,7 +131,7 @@ it('keeps an active preview and ready artifact accessible when discovery finds n
 });
 
 it('disables repeat compilation while a registered build is in progress', async () => {
-  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.capabilities = { preview: false, build: true, service: false, checkoutPending: false };
   state.build = { id: 'build', status: 'building', sourceFile: 'main.ts', outputFile: 'review.html',
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
@@ -140,7 +140,7 @@ it('disables repeat compilation while a registered build is in progress', async 
 });
 
 it('opens an existing compiled artifact even when the last build failed', async () => {
-  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.capabilities = { preview: false, build: true, service: false, checkoutPending: false };
   state.build = { id: 'build', status: 'failed', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: null, outputDigest: null, startedAt: 1, completedAt: 2, error: 'exit code 1' };
   state.artifactPresent = true;
@@ -154,7 +154,7 @@ it('opens an existing compiled artifact even when the last build failed', async 
 });
 
 it('shows an error icon and retry action when the build failed without producing a file', async () => {
-  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.capabilities = { preview: false, build: true, service: false, checkoutPending: false };
   state.build = { id: 'build', status: 'failed', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: null, outputDigest: null, startedAt: 1, completedAt: 2, error: 'exit code 1' };
   state.artifactPresent = false;
@@ -169,7 +169,7 @@ it('shows an error icon and retry action when the build failed without producing
 });
 
 it('stops an active build directly without sending an AI message', async () => {
-  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.capabilities = { preview: false, build: true, service: false, checkoutPending: false };
   state.build = { id: 'build', status: 'building', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
@@ -185,7 +185,7 @@ it('stops an active build directly without sending an AI message', async () => {
 it.each([
   ['ready', 'ready'], ['stale', 'stale'], ['failed', 'failed'], [null, 'none'],
 ] as const)('mirrors build state %s in the trigger and read-only section status', async (status, expected) => {
-  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.capabilities = { preview: false, build: true, service: false, checkoutPending: false };
   if (status) state.build = { id: 'build', status, sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: null, outputDigest: null, startedAt: 1, completedAt: 2, error: null };
   view(); await settle();
@@ -196,9 +196,23 @@ it.each([
 });
 
 it('omits the build dot when the project cannot compile', async () => {
-  state.capabilities = { preview: true, build: false, checkoutPending: false };
+  state.capabilities = { preview: true, build: false, service: false, checkoutPending: false };
   view(); await settle();
   expect(screen.getByRole('button', { name: 'Developer tools' }).querySelector('[data-status]')).toBeNull();
+});
+
+it('offers compilation for a branch that can only start a local service', async () => {
+  state.capabilities = { preview: true, build: false, service: true, checkoutPending: false };
+  view(); await settle(); menu();
+  const build = within(screen.getByRole('region', { name: 'Compiled delivery' }));
+  const compile = build.getByRole('menuitem', { name: 'Compile artifact' });
+  expect(compile).toBeEnabled();
+  fireEvent.click(compile); await settle();
+  expect(onPrompt).toHaveBeenCalledWith('AI:prompt-build', 'build');
+  // Losing the service entry removes the entry point again; nothing is implied by preview.
+  state.capabilities.service = false;
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); }); menu();
+  expect(screen.queryByRole('menuitem', { name: /^Compile artifact/ })).toBeNull();
 });
 
 it('sends initial preparation to chat and opens only a newly ready managed preview once', async () => {
@@ -285,7 +299,7 @@ it('cancels pending polling on unmount so another conversation cannot receive th
 });
 
 it('shows the output location declared by an in-progress build after polling', async () => {
-  state.capabilities = { preview: false, build: true, checkoutPending: false };
+  state.capabilities = { preview: false, build: true, service: false, checkoutPending: false };
   state.build = { id: 'build', status: 'building', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: null, outputDigest: null, startedAt: Date.now(), completedAt: null, error: null };
   view(); await settle(); menu();
@@ -300,7 +314,7 @@ it('shows the output location declared by an in-progress build after polling', a
 
 describe('chat lock around a preparation', () => {
   const PREPARATION_TIMEOUT_MS = 3 * 60_000;
-  const capable = () => { state.capabilities = { preview: true, build: true, checkoutPending: false }; };
+  const capable = () => { state.capabilities = { preview: true, build: true, service: false, checkoutPending: false }; };
   const viewWithLock = (onPrepare: (action: 'preview' | 'build') => () => void) => render(
     <DeveloperToolsMenu taskId="task" conversationId="conversation" streaming={false} onPrepare={onPrepare}
       onPrompt={onPrompt} onOpenPreview={onOpenPreview} onOpenBuild={onOpenBuild} onError={onError} />);

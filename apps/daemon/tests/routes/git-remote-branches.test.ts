@@ -104,3 +104,84 @@ describe('git remote branch request failures', () => {
     }), expect.any(Function));
   });
 });
+
+describe('git remote branch SSH fallback', () => {
+  async function startBranchServer(): Promise<string> {
+    const app = express();
+    registerGitRemoteBranchRoutes(app, { http: { requireLocalDaemonRequest: (_req, _res, next) => next() } });
+    const server = app.listen(0, '127.0.0.1');
+    onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('expected a TCP address');
+    return `http://127.0.0.1:${address.port}/api/git/remote-branches`;
+  }
+
+  it('lists branches on the configured SSH address first', async () => {
+    execFile.mockReset().mockImplementationOnce((_file, _args, _options, callback) => {
+      callback(null, { stdout: 'abc123\trefs/heads/main\n' });
+    });
+
+    const repo = 'git@iris.hikvision.com.cn:yebo/hi-design.git';
+    const response = await fetch(`${await startBranchServer()}?url=${encodeURIComponent(repo)}`);
+
+    expect(response.ok).toBe(true);
+    await expect(response.json()).resolves.toMatchObject({ ok: true, url: repo, branches: ['main'] });
+    expect(execFile).toHaveBeenCalledTimes(1);
+    expect(execFile).toHaveBeenCalledWith(
+      'git',
+      ['ls-remote', '--heads', '--', repo],
+      expect.anything(),
+      expect.any(Function),
+    );
+  });
+
+  it('retries over HTTPS when SSH cannot list branches', async () => {
+    execFile.mockReset()
+      .mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(Object.assign(new Error('ssh failed'), {
+          stderr: 'git@iris.hikvision.com.cn: Permission denied (publickey).',
+        }));
+      })
+      .mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(null, { stdout: 'abc123\trefs/heads/main\n' });
+      });
+
+    const repo = 'git@iris.hikvision.com.cn:yebo/hi-design.git';
+    const response = await fetch(`${await startBranchServer()}?url=${encodeURIComponent(repo)}`);
+
+    expect(response.ok).toBe(true);
+    // The response keeps the configured address; only the query used HTTPS.
+    await expect(response.json()).resolves.toMatchObject({ ok: true, url: repo, branches: ['main'] });
+    expect(execFile).toHaveBeenCalledTimes(2);
+    expect(execFile).toHaveBeenNthCalledWith(
+      2,
+      'git',
+      ['ls-remote', '--heads', '--', 'https://iris.hikvision.com.cn/yebo/hi-design.git'],
+      expect.anything(),
+      expect.any(Function),
+    );
+  });
+
+  it('reports the HTTPS failure when neither address lists branches', async () => {
+    execFile.mockReset()
+      .mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(Object.assign(new Error('ssh failed'), {
+          stderr: 'git@iris.hikvision.com.cn: Permission denied (publickey).',
+        }));
+      })
+      .mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(Object.assign(new Error('https failed'), {
+          stderr: 'remote: HTTP Basic: Access denied',
+        }));
+      });
+
+    const repo = 'git@iris.hikvision.com.cn:yebo/hi-design.git';
+    const response = await fetch(`${await startBranchServer()}?url=${encodeURIComponent(repo)}`);
+
+    expect(response.status).toBe(502);
+    // The last attempt decides the reported error, so it is the HTTPS one.
+    await expect(response.json()).resolves.toMatchObject({ ok: false, error: 'GIT_HTTP_AUTH_FAILED' });
+    expect(execFile).toHaveBeenCalledTimes(2);
+  });
+});

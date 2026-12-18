@@ -1696,6 +1696,101 @@ describe('project move to personal on an unbound (never-locally-shared) project'
     }
   });
 
+  // HDW's team catalog reports `canEdit: false` on every record it returns,
+  // including the caller's own projects. The listing path already treats
+  // ownership as authoritative for the delete affordance, so the delete gate
+  // must not contradict it for the exact owner.
+  it.each([
+    ['owner', 200],
+    ['other-owner', 403],
+  ] as const)('deletes a catalog-only project without remote canEdit (%s)', async (scenario, expectedStatus) => {
+    const projectId = `catalog-only-delete-${scenario}`;
+    const resourceId = `project-${projectId}`;
+    const ownerMemberId = scenario === 'other-owner' ? 'actual-project-owner' : OWNER_MEMBER_ID;
+    const teamProjectCatalog = {
+      list: vi.fn(async () => [{
+        id: `catalog-${projectId}`,
+        workspaceId: TEAM_WORKSPACE_ID,
+        projectId,
+        resourceId,
+        ownerMemberId,
+        displayName: 'Catalog-only delete project',
+        syncState: 'synced',
+        lastSyncedVersionId: 'version-1',
+        createdAt: new Date(10).toISOString(),
+        updatedAt: new Date(20).toISOString(),
+        access: { canView: true, canComment: true, canEdit: false, frozen: false },
+      }]),
+      upsert: vi.fn(),
+    };
+    const materializeTeamProject = vi.fn(async () => {
+      insertProject(db, {
+        id: projectId,
+        name: 'Catalog-only delete project',
+        skillId: null,
+        designSystemId: null,
+        pendingPrompt: null,
+        metadata: null,
+        customInstructions: null,
+        createdAt: 10,
+        updatedAt: 20,
+      });
+      ensureWorkspaceProject(db, {
+        projectId,
+        workspaceId: TEAM_WORKSPACE_ID,
+        visibility: 'team',
+        resourceState: 'active',
+        createdByWorkspaceMemberId: ownerMemberId,
+        updatedByWorkspaceMemberId: OWNER_MEMBER_ID,
+        resourceHubResourceId: resourceId,
+        cloudTombstonedAt: null,
+        syncState: 'synced',
+      });
+    });
+    const requestTeamUnshare = vi.fn(async () => undefined);
+    const deps = buildDeps({
+      teamProjectCatalog,
+      verifyWorkspaceRequestAuthority: verifiedTeamAuthority({ memberId: OWNER_MEMBER_ID, role: 'owner' }),
+      collabSync: {
+        requestTeamShare: vi.fn(),
+        requestTeamUnshare,
+        materializeTeamProject,
+        refreshTeamProjectMetadata: vi.fn(),
+        invalidateTeamProjectCatalog: vi.fn(),
+      },
+    });
+    const deleteLocalProject = vi.fn(dbDeleteProject);
+    deps.projectStore.dbDeleteProject = deleteLocalProject;
+    deps.projectStore.removeProjectDir = projectFiles.removeProjectDir;
+    deps.design = { runs: { list: () => [], cancel: vi.fn() } } as typeof deps.design;
+    const revokeGrants = vi.spyOn(hdw, 'unshareProjectFromSharedSpace').mockResolvedValue(true);
+    const app = express();
+    app.use(express.json());
+    registerProjectRoutes(app, deps);
+    const routeServer = await listen(app);
+    try {
+      expect(getProject(db, projectId)).toBeNull();
+      const response = await fetch(`${routeServer.url}/api/projects/${projectId}`, {
+        method: 'DELETE',
+        headers: ownerTeamHeaders(),
+      });
+      expect(response.status, await response.clone().text()).toBe(expectedStatus);
+      if (expectedStatus === 200) {
+        expect(materializeTeamProject).toHaveBeenCalledTimes(1);
+        expect(requestTeamUnshare).toHaveBeenCalledTimes(1);
+        expect(deleteLocalProject).toHaveBeenCalledTimes(1);
+        expect(getProject(db, projectId)).toBeNull();
+      } else {
+        expect(materializeTeamProject).not.toHaveBeenCalled();
+        expect(requestTeamUnshare).not.toHaveBeenCalled();
+        expect(deleteLocalProject).not.toHaveBeenCalled();
+      }
+    } finally {
+      await close(routeServer.server);
+      revokeGrants.mockRestore();
+    }
+  });
+
   it.each(['owner', 'admin', 'member'] as const)(
     'does not let a Workspace %s materialize or rename another member catalog-only project',
     async (role) => {
@@ -2164,6 +2259,75 @@ describe('project move to personal on an unbound (never-locally-shared) project'
      await close(routeServer.server);
    }
  });
+
+  // HDW reports `canEdit: false` on every catalog record it returns, including
+  // the caller's own projects, so the verified creator witness must stay the
+  // authority for binding an unbound project before moving it to personal.
+  it.each([
+    ['creator', 200],
+    ['other-owner', 403],
+  ] as const)('transfers an unbound project whose catalog record reports no canEdit (%s)', async (scenario, expectedStatus) => {
+    const projectId = `unbound-no-can-edit-${scenario}`;
+    insertProject(db, {
+      id: projectId,
+      name: 'Cloned website',
+      skillId: null,
+      designSystemId: null,
+      pendingPrompt: null,
+      metadata: null,
+      customInstructions: null,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    expect(getWorkspaceProjectByProjectId(db, projectId)).toBeUndefined();
+
+    const resourceId = `project-${projectId}`;
+    const teamProjectCatalog = {
+      list: vi.fn(async () => [
+        {
+          id: `catalog-${projectId}`,
+          workspaceId: TEAM_WORKSPACE_ID,
+          projectId,
+          resourceId,
+          ownerMemberId: scenario === 'other-owner' ? 'another-member' : OWNER_MEMBER_ID,
+          displayName: 'Cloned website',
+          syncState: 'synced',
+          lastSyncedVersionId: 'v1',
+          createdAt: new Date(10).toISOString(),
+          updatedAt: new Date(20).toISOString(),
+          access: { canView: true, canComment: true, canEdit: false, frozen: false },
+        },
+      ]),
+      upsert: vi.fn(),
+    };
+
+    const app = express();
+    app.use(express.json());
+    registerProjectRoutes(app, buildDeps({ teamProjectCatalog }));
+    const routeServer = await listen(app);
+    try {
+      const resp = await fetch(
+        `${routeServer.url}/api/workspaces/${TEAM_WORKSPACE_ID}/projects/${projectId}/move`,
+        {
+          method: 'POST',
+          headers: ownerTeamHeaders(),
+          body: JSON.stringify({ visibility: 'personal' }),
+        },
+      );
+      expect(resp.status, await resp.clone().text()).toBe(expectedStatus);
+      if (expectedStatus === 200) {
+        expect(teamProjectCatalog.list).toHaveBeenCalled();
+        expect(getWorkspaceProjectByProjectId(db, projectId)).toMatchObject({
+          workspaceId: PERSONAL_WORKSPACE_ID,
+          visibility: 'personal',
+        });
+      } else {
+        expect(getWorkspaceProjectByProjectId(db, projectId)).toBeUndefined();
+      }
+    } finally {
+      await close(routeServer.server);
+    }
+  });
 
  it('does not let a non-creator member consume the catalog recovery witness', async () => {
     const projectId = `orphan-non-creator-${Date.now()}`;

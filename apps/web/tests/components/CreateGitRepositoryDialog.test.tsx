@@ -347,4 +347,128 @@ describe('CreateGitRepositoryDialog', () => {
     expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled)
       .toBe(true);
   });
+
+  it('derives the .git suffix into the URL field before fetching branches', async () => {
+    const repositoryUrl = 'https://iris.hikvision.com.cn/huidesign/platform/aibuilder';
+    const derivedUrl = `${repositoryUrl}.git`;
+    const savedBodies: unknown[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!init?.method && url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
+      if (url === `/api/git/remote-branches?url=${encodeURIComponent(derivedUrl)}`) {
+        return Response.json({ ok: true, branches: ['main'] });
+      }
+      if (init?.method === 'POST' && url === '/api/git/repository-options') {
+        savedBodies.push(JSON.parse(String(init.body)));
+        return Response.json({
+          ok: true,
+          repository: {
+            ...personalRepository,
+            id: 'gitrepo-2',
+            repositoryUrl: derivedUrl,
+            branch: 'main',
+          },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderDialog();
+    fireEvent.click(await screen.findByRole('button', { name: '添加仓库' }));
+    const urlInput = screen.getByLabelText('仓库地址', {
+      selector: '#git-repository-url-new',
+    }) as HTMLInputElement;
+    vi.useFakeTimers();
+    fireEvent.change(urlInput, { target: { value: repositoryUrl } });
+
+    await act(() => vi.advanceTimersByTimeAsync(299));
+    expect(urlInput.value).toBe(repositoryUrl);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(urlInput.value).toBe(derivedUrl);
+
+    const branchSelect = screen.getByLabelText('分支', {
+      selector: '#git-repository-branch-new',
+    }) as HTMLSelectElement;
+    expect(branchSelect.disabled).toBe(false);
+    fireEvent.change(branchSelect, { target: { value: 'main' } });
+
+    const saveButton = screen.getByRole('button', { name: '保存' }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(saveButton);
+    });
+
+    expect(savedBodies).toEqual([{ repositoryUrl: derivedUrl, branch: 'main' }]);
+  });
+
+  it('drops the auto-derived suffix when typing continues behind it', async () => {
+    const baseUrl = 'https://iris.hikvision.com.cn/huidesign/platform/aibuilder';
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
+      if (url.startsWith('/api/git/remote-branches')) {
+        return Response.json({ ok: true, branches: [] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderDialog();
+    fireEvent.click(await screen.findByRole('button', { name: '添加仓库' }));
+    const urlInput = screen.getByLabelText('仓库地址', {
+      selector: '#git-repository-url-new',
+    }) as HTMLInputElement;
+    vi.useFakeTimers();
+    fireEvent.change(urlInput, { target: { value: baseUrl } });
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(urlInput.value).toBe(`${baseUrl}.git`);
+
+    fireEvent.change(urlInput, { target: { value: `${baseUrl}.git-web` } });
+    expect(urlInput.value).toBe(`${baseUrl}-web`);
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(urlInput.value).toBe(`${baseUrl}-web.git`);
+
+    const branchRequests = fetchMock.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.startsWith('/api/git/remote-branches'));
+    expect(branchRequests).toEqual([
+      `/api/git/remote-branches?url=${encodeURIComponent(`${baseUrl}.git`)}`,
+      `/api/git/remote-branches?url=${encodeURIComponent(`${baseUrl}-web.git`)}`,
+    ]);
+  });
+
+  it('derives the .git suffix when editing a stored repository URL', async () => {
+    const repositoryUrl = 'https://iris.hikvision.com.cn/huidesign/platform/aibuilder';
+    const derivedUrl = `${repositoryUrl}.git`;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [{ ...personalRepository, repositoryUrl }] });
+      }
+      if (url === `/api/git/remote-branches?url=${encodeURIComponent(derivedUrl)}`) {
+        return Response.json({ ok: true, branches: ['main'] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderDialog();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑仓库 platform / aibuilder' }));
+
+    const urlInput = screen.getByLabelText('仓库地址', {
+      selector: '#git-repository-url-gitrepo-1',
+    }) as HTMLInputElement;
+    expect(urlInput.value).toBe(derivedUrl);
+    await waitFor(() => {
+      expect(fetchMock.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.startsWith('/api/git/remote-branches')))
+        .toEqual([`/api/git/remote-branches?url=${encodeURIComponent(derivedUrl)}`]);
+    });
+  });
 });

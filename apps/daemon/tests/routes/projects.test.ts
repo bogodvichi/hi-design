@@ -16,10 +16,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ConversationResponse, ConversationsResponse } from '@open-design/contracts';
 
 import { startServer } from '../../src/server.js';
+import { resetLinkedDirAccessRequestsForTests } from '../../src/services/linked-dir-access-requests.js';
 
 describe('GET /api/projects/:id resolvedDir', () => {
   let server: http.Server;
@@ -2070,6 +2071,441 @@ describe('project locations routes', () => {
         }),
       ]),
     );
+  });
+
+  // Linked directories are read-only reference code by default. Write access
+  // is the user's explicit decision, pressed in the web chat: the browser may
+  // grant it here, a run token may not, and the generic create/patch metadata
+  // surface never can.
+  describe('POST /api/projects/:id/linked-dir-access', () => {
+    let projectSeq = 0;
+
+    type LinkedDirMetadata = {
+      linkedDirs?: string[];
+      linkedWritableDirs?: string[];
+    };
+
+    // The enclosing locations suite only exposes `makeTempDir`; these cases
+    // talk about linked folders, so keep the folder-named alias local.
+    function makeFolder(): string {
+      return makeTempDir();
+    }
+
+    // The pending-request store is module-level and shared with every other
+    // suite in this vitest pool, so each case starts and ends with it empty.
+    beforeEach(() => {
+      resetLinkedDirAccessRequestsForTests();
+    });
+
+    afterEach(() => {
+      resetLinkedDirAccessRequestsForTests();
+    });
+
+    async function createProject(metadata: Record<string, unknown> = {}): Promise<string> {
+      const projectId = `proj-linked-access-${Date.now()}-${projectSeq++}`;
+      const resp = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: projectId,
+          name: 'Linked dir access',
+          metadata: { kind: 'prototype', ...metadata },
+        }),
+      });
+      expect(resp.status).toBe(200);
+      return projectId;
+    }
+
+    function setAccess(
+      projectId: string,
+      body: unknown,
+      headers: Record<string, string> = {},
+    ) {
+      return fetch(`${baseUrl}/api/projects/${projectId}/linked-dir-access`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+      });
+    }
+
+    async function readMetadata(projectId: string): Promise<LinkedDirMetadata> {
+      const resp = await fetch(`${baseUrl}/api/projects/${projectId}`);
+      expect(resp.status).toBe(200);
+      const body = (await resp.json()) as { project?: { metadata?: LinkedDirMetadata } };
+      return body.project?.metadata ?? {};
+    }
+
+    function patchMetadata(projectId: string, metadata: Record<string, unknown>) {
+      return fetch(`${baseUrl}/api/projects/${projectId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ metadata }),
+      });
+    }
+
+    it('grants write access to a linked dir when the user asks', async () => {
+      const dir = makeFolder();
+      const canonical = await realpath(dir);
+      const projectId = await createProject({ linkedDirs: [dir] });
+
+      const resp = await setAccess(projectId, { dir, writable: true });
+
+      expect(resp.status).toBe(200);
+      const body = (await resp.json()) as { project?: { metadata?: LinkedDirMetadata } };
+      expect(body.project?.metadata?.linkedWritableDirs).toEqual([canonical]);
+      expect(body.project?.metadata?.linkedDirs).toContain(canonical);
+    });
+
+    it('links an unlinked dir when the user grants write access to it', async () => {
+      // Designating a folder as the working directory is the authorization, so
+      // a directory that was never linked still becomes linked and writable.
+      const dir = makeFolder();
+      const canonical = await realpath(dir);
+      const projectId = await createProject();
+
+      const resp = await setAccess(projectId, { dir, writable: true });
+
+      expect(resp.status).toBe(200);
+      const metadata = await readMetadata(projectId);
+      expect(metadata.linkedDirs).toEqual([canonical]);
+      expect(metadata.linkedWritableDirs).toEqual([canonical]);
+    });
+
+    it('revokes write access without a token and keeps the directory linked', async () => {
+      const dir = makeFolder();
+      const canonical = await realpath(dir);
+      const projectId = await createProject({ linkedDirs: [dir] });
+      const granted = await setAccess(projectId, { dir, writable: true });
+      expect(granted.status).toBe(200);
+
+      const resp = await setAccess(projectId, { dir, writable: false });
+
+      expect(resp.status).toBe(200);
+      const body = (await resp.json()) as { project?: { metadata?: LinkedDirMetadata } };
+      expect(body.project?.metadata?.linkedWritableDirs).toBeUndefined();
+      expect(body.project?.metadata?.linkedDirs).toContain(canonical);
+    });
+
+    it('refuses a grant that a run token asks for', async () => {
+      const dir = makeFolder();
+      const projectId = await createProject({ linkedDirs: [dir] });
+
+      const resp = await setAccess(
+        projectId,
+        { dir, writable: true },
+        { authorization: 'Bearer odtt_fake-run-token' },
+      );
+
+      expect(resp.status).toBe(403);
+      const body = (await resp.json()) as { error?: { code?: string } };
+      expect(body.error?.code).toBe('TOOL_OPERATION_DENIED');
+      expect((await readMetadata(projectId)).linkedWritableDirs).toBeUndefined();
+    });
+
+    it('rejects malformed requests and unknown projects', async () => {
+      const dir = makeFolder();
+      const projectId = await createProject({ linkedDirs: [dir] });
+
+      const missingDir = await setAccess(projectId, { writable: true });
+      expect(missingDir.status).toBe(400);
+      expect(((await missingDir.json()) as { error?: { code?: string } }).error?.code)
+        .toBe('BAD_REQUEST');
+
+      const badFlag = await setAccess(projectId, { dir, writable: 'yes' });
+      expect(badFlag.status).toBe(400);
+      expect(((await badFlag.json()) as { error?: { code?: string } }).error?.code)
+        .toBe('BAD_REQUEST');
+
+      const missingDirOnDisk = await setAccess(projectId, {
+        dir: path.join(dir, 'missing'),
+        writable: true,
+      });
+      expect(missingDirOnDisk.status).toBe(400);
+      expect(((await missingDirOnDisk.json()) as { error?: { code?: string } }).error?.code)
+        .toBe('INVALID_LINKED_DIR');
+
+      const unknownProject = await setAccess('proj-does-not-exist', { dir, writable: false });
+      expect(unknownProject.status).toBe(404);
+    });
+
+    it('rejects metadata.linkedWritableDirs on POST /api/projects', async () => {
+      const dir = makeFolder();
+      const projectId = `proj-linked-access-create-${Date.now()}`;
+
+      const resp = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: projectId,
+          name: 'Self-granted write access',
+          metadata: {
+            kind: 'prototype',
+            linkedDirs: [dir],
+            linkedWritableDirs: [dir],
+          },
+        }),
+      });
+
+      expect(resp.status).toBe(400);
+      const body = (await resp.json()) as { error?: { code?: string; message?: string } };
+      expect(body.error?.code).toBe('BAD_REQUEST');
+      expect(body.error?.message).toMatch(/linkedWritableDirs/);
+      const detail = await fetch(`${baseUrl}/api/projects/${projectId}`);
+      expect(detail.status).toBe(404);
+    });
+
+    it('rejects a PATCH that changes linkedWritableDirs', async () => {
+      const dir = makeFolder();
+      const otherDir = makeFolder();
+      const canonical = await realpath(dir);
+      const projectId = await createProject({ linkedDirs: [dir] });
+      expect((await setAccess(projectId, { dir, writable: true })).status).toBe(200);
+
+      const clear = await patchMetadata(projectId, {
+        kind: 'prototype',
+        linkedDirs: [dir],
+        linkedWritableDirs: [],
+      });
+      expect(clear.status).toBe(400);
+      expect(((await clear.json()) as { error?: { code?: string; message?: string } }).error?.message)
+        .toMatch(/linkedWritableDirs/);
+
+      const widen = await patchMetadata(projectId, {
+        kind: 'prototype',
+        linkedDirs: [dir, otherDir],
+        linkedWritableDirs: [canonical, await realpath(otherDir)],
+      });
+      expect(widen.status).toBe(400);
+
+      expect((await readMetadata(projectId)).linkedWritableDirs).toEqual([canonical]);
+    });
+
+    it('keeps stored grants when a PATCH re-spreads, omits, or unlinks them', async () => {
+      const dir = makeFolder();
+      const otherDir = makeFolder();
+      const canonical = await realpath(dir);
+      const otherCanonical = await realpath(otherDir);
+      const projectId = await createProject({ linkedDirs: [dir] });
+      expect((await setAccess(projectId, { dir, writable: true })).status).toBe(200);
+
+      // `updateProject` replaces metadata wholesale, so a patch that simply
+      // omits the grants must not erase what the user authorized.
+      const omitted = await patchMetadata(projectId, { kind: 'prototype', linkedDirs: [dir] });
+      expect(omitted.status).toBe(200);
+      expect(((await omitted.json()) as { project?: { metadata?: LinkedDirMetadata } })
+        .project?.metadata?.linkedWritableDirs).toEqual([canonical]);
+
+      // A client that re-spreads the whole metadata object keeps its grants.
+      const respread = await patchMetadata(projectId, {
+        kind: 'prototype',
+        linkedDirs: [dir],
+        linkedWritableDirs: [canonical],
+      });
+      expect(respread.status).toBe(200);
+      expect(((await respread.json()) as { project?: { metadata?: LinkedDirMetadata } })
+        .project?.metadata?.linkedWritableDirs).toEqual([canonical]);
+
+      // Unlinking the directory does not retire the grant: the whitelist is
+      // per directory, and run time only honours grants whose directory is
+      // currently linked.
+      const unlinked = await patchMetadata(projectId, {
+        kind: 'prototype',
+        linkedDirs: [otherDir],
+      });
+      expect(unlinked.status).toBe(200);
+      const unlinkedBody = (await unlinked.json()) as { project?: { metadata?: LinkedDirMetadata } };
+      expect(unlinkedBody.project?.metadata?.linkedDirs).toEqual([otherCanonical]);
+      expect(unlinkedBody.project?.metadata?.linkedWritableDirs).toEqual([canonical]);
+
+      // Re-linking the whitelisted directory restores write access without a
+      // second grant: the user already authorized exactly this directory.
+      const relinked = await patchMetadata(projectId, {
+        kind: 'prototype',
+        linkedDirs: [dir, otherDir],
+      });
+      expect(relinked.status).toBe(200);
+      const relinkedBody = (await relinked.json()) as { project?: { metadata?: LinkedDirMetadata } };
+      expect(relinkedBody.project?.metadata?.linkedWritableDirs).toEqual([canonical]);
+
+      // Revoking is the one way out of the whitelist, and it needs no token.
+      expect((await setAccess(projectId, { dir, writable: false })).status).toBe(200);
+      expect((await readMetadata(projectId)).linkedWritableDirs).toBeUndefined();
+    });
+
+    // An agent (or a person at the CLI) can only ASK: the request waits here
+    // until the user presses the confirmation button in the chat, and that
+    // answer is the only thing that writes the whitelist entry.
+    describe('linked-dir access requests', () => {
+      type RequestBody = {
+        requestId: string;
+        dir: string;
+        canonicalDir: string;
+        reason: string | null;
+        source: string;
+        status: string;
+      };
+
+      function requestsUrl(projectId: string): string {
+        return `${baseUrl}/api/projects/${projectId}/linked-dir-access-requests`;
+      }
+
+      function createRequest(
+        projectId: string,
+        body: unknown,
+        headers: Record<string, string> = {},
+      ) {
+        return fetch(requestsUrl(projectId), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify(body),
+        });
+      }
+
+      function resolveRequest(
+        projectId: string,
+        requestId: string,
+        approve: boolean,
+        headers: Record<string, string> = {},
+      ) {
+        return fetch(`${requestsUrl(projectId)}/${requestId}/resolve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ approve }),
+        });
+      }
+
+      async function pendingRequests(projectId: string): Promise<RequestBody[]> {
+        const resp = await fetch(requestsUrl(projectId));
+        expect(resp.status).toBe(200);
+        const body = (await resp.json()) as { requests: RequestBody[] };
+        return body.requests;
+      }
+
+      it('parks a request and grants only when the user approves it', async () => {
+        const dir = makeFolder();
+        const canonical = await realpath(dir);
+        const projectId = await createProject({ linkedDirs: [dir] });
+
+        const created = await createRequest(projectId, { dir, reason: 'fix the failing test' });
+        expect(created.status).toBe(200);
+        const createdBody = (await created.json()) as {
+          request: RequestBody | null;
+          alreadyGranted: boolean;
+        };
+        expect(createdBody.alreadyGranted).toBe(false);
+        expect(createdBody.request?.status).toBe('pending');
+        expect(createdBody.request?.source).toBe('cli');
+        expect(createdBody.request?.canonicalDir).toBe(canonical);
+        expect(createdBody.request?.reason).toBe('fix the failing test');
+        // Nothing is granted while the question is waiting.
+        expect((await readMetadata(projectId)).linkedWritableDirs).toBeUndefined();
+
+        const requestId = createdBody.request!.requestId;
+        expect((await pendingRequests(projectId)).map((r) => r.requestId)).toEqual([requestId]);
+
+        const single = await fetch(`${requestsUrl(projectId)}/${requestId}`);
+        expect(single.status).toBe(200);
+        expect(((await single.json()) as { request: RequestBody }).request.requestId).toBe(requestId);
+
+        const resolved = await resolveRequest(projectId, requestId, true);
+        expect(resolved.status).toBe(200);
+        const resolvedBody = (await resolved.json()) as {
+          request: RequestBody;
+          project?: { metadata?: LinkedDirMetadata };
+        };
+        expect(resolvedBody.request.status).toBe('approved');
+        expect(resolvedBody.project?.metadata?.linkedWritableDirs).toEqual([canonical]);
+
+        // An answered request leaves the list the chat renders.
+        expect(await pendingRequests(projectId)).toEqual([]);
+      });
+
+      it('grants nothing when the user denies the request', async () => {
+        const dir = makeFolder();
+        const projectId = await createProject({ linkedDirs: [dir] });
+        const created = await createRequest(projectId, { dir });
+        const { request } = (await created.json()) as { request: RequestBody };
+
+        const resolved = await resolveRequest(projectId, request.requestId, false);
+        expect(resolved.status).toBe(200);
+        expect(((await resolved.json()) as { request: RequestBody }).request.status).toBe('denied');
+        expect((await readMetadata(projectId)).linkedWritableDirs).toBeUndefined();
+        expect(await pendingRequests(projectId)).toEqual([]);
+      });
+
+      it('answers one request only once', async () => {
+        const dir = makeFolder();
+        const projectId = await createProject({ linkedDirs: [dir] });
+        const created = await createRequest(projectId, { dir });
+        const { request } = (await created.json()) as { request: RequestBody };
+
+        expect((await resolveRequest(projectId, request.requestId, true)).status).toBe(200);
+        expect((await resolveRequest(projectId, request.requestId, false)).status).toBe(409);
+        expect((await resolveRequest(projectId, 'no-such-request', true)).status).toBe(404);
+      });
+
+      it('does not ask again once the directory is whitelisted', async () => {
+        const dir = makeFolder();
+        const projectId = await createProject({ linkedDirs: [dir] });
+        expect((await setAccess(projectId, { dir, writable: true })).status).toBe(200);
+
+        const created = await createRequest(projectId, { dir });
+        expect(created.status).toBe(200);
+        const body = (await created.json()) as {
+          request: RequestBody | null;
+          alreadyGranted: boolean;
+        };
+        expect(body.alreadyGranted).toBe(true);
+        expect(body.request).toBeNull();
+        expect(await pendingRequests(projectId)).toEqual([]);
+      });
+
+      it('joins a second requester to the pending question', async () => {
+        const dir = makeFolder();
+        const projectId = await createProject({ linkedDirs: [dir] });
+        const first = await createRequest(projectId, { dir, reason: 'first' });
+        const second = await createRequest(projectId, { dir, reason: 'second' });
+
+        const firstBody = (await first.json()) as { request: RequestBody };
+        const secondBody = (await second.json()) as { request: RequestBody };
+        expect(secondBody.request.requestId).toBe(firstBody.request.requestId);
+        expect(await pendingRequests(projectId)).toHaveLength(1);
+      });
+
+      it('refuses to let a run token answer its own request', async () => {
+        const dir = makeFolder();
+        const projectId = await createProject({ linkedDirs: [dir] });
+        const created = await createRequest(projectId, { dir });
+        const { request } = (await created.json()) as { request: RequestBody };
+
+        const resolved = await resolveRequest(projectId, request.requestId, true, {
+          authorization: 'Bearer odtt_fake-run-token',
+        });
+
+        expect(resolved.status).toBe(403);
+        const body = (await resolved.json()) as { error?: { code?: string } };
+        expect(body.error?.code).toBe('TOOL_OPERATION_DENIED');
+        expect((await readMetadata(projectId)).linkedWritableDirs).toBeUndefined();
+        // The question is still waiting for the user.
+        expect(await pendingRequests(projectId)).toHaveLength(1);
+      });
+
+      it('rejects a request for a directory that cannot be granted', async () => {
+        const dir = makeFolder();
+        const projectId = await createProject({ linkedDirs: [dir] });
+
+        const missing = await createRequest(projectId, { dir: path.join(dir, 'missing') });
+        expect(missing.status).toBe(400);
+        expect(((await missing.json()) as { error?: { code?: string } }).error?.code)
+          .toBe('INVALID_LINKED_DIR');
+
+        const noDir = await createRequest(projectId, { reason: 'no directory' });
+        expect(noDir.status).toBe(400);
+        expect(((await noDir.json()) as { error?: { code?: string } }).error?.code)
+          .toBe('BAD_REQUEST');
+        expect(await pendingRequests(projectId)).toEqual([]);
+      });
+    });
   });
 });
 
